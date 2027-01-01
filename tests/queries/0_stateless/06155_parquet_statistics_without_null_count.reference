@@ -1,0 +1,23 @@
+statistics
+without	1	5	\N
+without	100	104	\N
+with	1	5	1
+with	100	104	0
+results
+1	2
+1	2
+5	35
+5	35
+4	8
+4	8
+9	43
+9	43
+profile events
+with_gt_50	1	1	0
+with_is_null	1	1	5
+with_lt_50	1	1	5
+with_prewhere_ge_1	0	2	5
+without_gt_50	1	1	5
+without_is_null	0	2	10
+without_lt_50	0	2	10
+without_prewhere_ge_1	0	2	10

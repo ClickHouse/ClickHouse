@@ -27,7 +27,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
 }
 
@@ -64,8 +64,7 @@ QueryPlanStepPtr roundTrip(DistinctStep & step)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
-    IQueryPlanStep::Serialization serialization{out, serialized_sets};
-    serialization.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    IQueryPlanStep::Serialization serialization(out, serialized_sets);
     step.serialize(serialization);
 
     QueryPlanSerializationSettings settings;
@@ -73,8 +72,8 @@ QueryPlanStepPtr roundTrip(DistinctStep & step)
     ReadBufferFromString in(out.str());
     DeserializedSetsRegistry deserialized_sets;
     ContextPtr context = getContext().context;
-    IQueryPlanStep::Deserialization deserialization{
-        in, deserialized_sets, {}, context, step.getInputHeaders(), step.getOutputHeader(), settings, 0, serialization.version, false};
+    IQueryPlanStep::Deserialization deserialization(
+        in, deserialized_sets, context, step.getInputHeaders(), step.getOutputHeader(), settings, serialization.version);
     auto restored = DistinctStep::deserialize(deserialization, step.isPreliminary());
     EXPECT_TRUE(in.eof());
     return restored;

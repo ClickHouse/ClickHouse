@@ -19,7 +19,12 @@ namespace DB
 class CachedObjectStorage final : public IObjectStorage
 {
 public:
-    CachedObjectStorage(ObjectStoragePtr object_storage_, FileCachePtr cache_, const FileCacheSettings & cache_settings_, const String & cache_config_name_);
+    CachedObjectStorage(
+        ObjectStoragePtr object_storage_,
+        FileCachePtr cache_,
+        const FileCacheSettings & cache_settings_,
+        const String & cache_config_name_,
+        bool are_blob_paths_random_);
 
     [[nodiscard]] std::string getName() const override { return fmt::format("CachedObjectStorage-{}({})", cache_config_name, object_storage->getName()); }
 
@@ -28,6 +33,8 @@ public:
     [[nodiscard]] std::string getCommonKeyPrefix() const override { return object_storage->getCommonKeyPrefix(); }
 
     [[nodiscard]] std::string getDescription() const override { return object_storage->getDescription(); }
+
+    [[nodiscard]] std::string getDataLocation() const override { return object_storage->getDataLocation(); }
 
     [[nodiscard]] bool exists(const StoredObject & object) const override;
 
@@ -151,12 +158,14 @@ public:
     }
 #endif
 
-    /// Forward to the underlying storage so DeltaLake's catalog-vended credentials
-    /// refresh path works through a cache disk too.
-    bool tryRefreshCredentialsViaCallback() override
+#if USE_GOOGLE_CLOUD
+    /// `getType()` reports the wrapped storage's type, so a caller that dispatches on it -- the
+    /// distributed cache does -- reaches this object believing it is the GCS storage itself.
+    [[nodiscard]] std::shared_ptr<const GCSObjectStorageSettings> getGCSObjectStorageSettings() const override
     {
-        return object_storage->tryRefreshCredentialsViaCallback();
+        return object_storage->getGCSObjectStorageSettings();
     }
+#endif
 
 #if USE_AZURE_BLOB_STORAGE || USE_AWS_S3
     void tagObjects( /// NOLINT
@@ -169,12 +178,18 @@ public:
     }
 #endif
 
+    [[nodiscard]] StorageCredentialsProviderPtr getCredentialsProvider() const override { return object_storage->getCredentialsProvider(); }
+    [[nodiscard]] std::optional<String> getCredentialsIdentityForCacheKey() const override { return object_storage->getCredentialsIdentityForCacheKey(); }
+
     ObjectStoragePtr getUnderlying() override { return object_storage; }
 
     [[nodiscard]] ObjectStoragePtr cloneImpl() const override;
 
-private:
     [[nodiscard]] FileCacheKey getCacheKey(const std::string & path) const;
+
+private:
+    /// Random blob paths do not repeat in another storage, so their keys do not need the hash of the storage.
+    [[nodiscard]] String getStorageHashForCacheKey() const;
 
     [[nodiscard]] ReadSettings patchSettings(const ReadSettings & read_settings) const override;
     [[nodiscard]] WriteSettings patchSettings(const WriteSettings & write_settings) const override;
@@ -183,6 +198,7 @@ private:
     FileCachePtr cache;
     FileCacheSettings cache_settings;
     std::string cache_config_name;
+    bool are_blob_paths_random;
     LoggerPtr log;
 };
 

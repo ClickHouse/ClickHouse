@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -99,7 +100,7 @@ private:
         }
     }
 
-    std::unordered_map<Child, size_t> positions;
+    UnorderedMapWithMemoryTracking<Child, size_t> positions;
 };
 
 class ASTStorageOrderByElement : public IAST

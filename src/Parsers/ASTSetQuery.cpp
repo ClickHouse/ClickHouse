@@ -1,15 +1,16 @@
 #include <Parsers/ASTSetQuery.h>
+#include <Common/HiddenSecret.h>
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Parsers/ASTFromJSON.h>
 
 #include <Core/SettingsSecrets.h>
 #include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 #include <Parsers/SecretArguments.h>
 #include <Parsers/formatSettingName.h>
+#include <Parsers/formatSettingValue.h>
 #include <Common/FieldVisitorHash.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 
@@ -39,50 +40,13 @@ std::optional<String> renderSecretChangeValue(const SettingChange & change)
 }
 
 
-class FieldVisitorToSetting : public StaticVisitor<String>
+NameToNameMap ASTSetQuery::getQueryParametersMap() const
 {
-public:
-    template <class T>
-    String operator() (const T & x) const
-    {
-        FieldVisitorToString visitor;
-        return visitor(x);
-    }
-
-    String operator() (const Map & x) const
-    {
-        WriteBufferFromOwnString wb;
-
-        wb << '{';
-
-        auto it = x.begin();
-        while (it != x.end())
-        {
-            if (it != x.begin())
-                wb << ", ";
-            wb << applyVisitor(*this, *it);
-            ++it;
-        }
-        wb << '}';
-
-        return wb.str();
-    }
-
-    String operator() (const Tuple & x) const
-    {
-        WriteBufferFromOwnString wb;
-
-        for (auto it = x.begin(); it != x.end(); ++it)
-        {
-            if (it != x.begin())
-                wb << ":";
-            wb << applyVisitor(*this, *it);
-        }
-
-        return wb.str();
-    }
-};
-
+    NameToNameMap result;
+    for (const auto & [name, value] : query_parameters)
+        result.insert_or_assign(name, value);
+    return result;
+}
 
 void ASTSetQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
@@ -161,9 +125,18 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             masked = renderSecretChangeValue(change);
 
         if (masked)
+        {
             ostr << " = " << *masked;
+            if (format.hidden_secrets && *masked == HIDDEN_SECRET_LITERAL)
+                format.hidden_secrets->add(change.value);
+            else if (format.hidden_secrets)
+            {
+                format.hidden_secrets->add(formatSettingValue(change.value), *masked);
+                format.hidden_secrets->addParameters(change.value);
+            }
+        }
         else
-            ostr << " = " << applyVisitor(FieldVisitorToSetting(), change.value);
+            ostr << " = " << formatSettingValue(change.value);
     }
 
     for (const auto & setting_name : default_settings)
@@ -185,7 +158,18 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             first = false;
 
         formatSettingName(QUERY_PARAMETER_NAME_PREFIX + name, ostr);
-        ostr << " = " << quoteString(value);
+        /// The binding of a placeholder that the query hides, which is formatted before its settings.
+        if (!format.show_secrets && format.hidden_secrets && format.hidden_secrets->hidesBinding(name, value))
+        {
+            ostr << " = " << HIDDEN_SECRET_LITERAL;
+            format.hidden_secrets->addText(value);
+        }
+        else
+        {
+            ostr << " = " << quoteString(value);
+            if (format.hidden_secrets)
+                format.hidden_secrets->addVisibleBinding();
+        }
     }
 }
 

@@ -1,0 +1,65 @@
+Made by the `iceberg_manifest` adapter of `tests/fuzz/seeds/make_seeds.py` from the tables listed in
+`../iceberg_metadata_fuzzer.in/README`, at most two per table, named `<table>_<n>`. Each input is the VarUInt size and
+the bytes of the newest `metadata.json` of the table, of the manifest list of its current snapshot (empty for the
+embedded manifests of format version 1) and of the file name of a manifest that it names, followed by the manifest.
+The full set, without the DuckDB tables, is the `repository-iceberg` source of `make_seeds.py`.
+
+`legacy_v1_1`, `add_columns_with_defaults_in_struct_1` and `add_columns_with_defaults_in_struct_2` contain files of
+the DuckDB Iceberg extension tests (`data_iceberg/duckdb/`), distributed under the MIT License of duckdb-iceberg:
+
+```
+Copyright 2018-2025 Stichting DuckDB Foundation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+The other tables written by other projects are under the Apache License 2.0 (see the README of their directory under
+`tests/queries/0_stateless/`). `nation_1`, `iceberg_v3_spark_variant_1` and `v3_geometry_1` come from directories with a
+`NOTICE` file, reproduced here.
+
+`data_iceberg/dremio/NOTICE` (`nation_1`):
+
+```
+Dremio
+Copyright 2015-2017 Dremio Corporation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/)
+```
+
+`data_iceberg/impala/NOTICE.txt` (`iceberg_v3_spark_variant_1`):
+
+```
+Apache Impala
+Copyright 2024 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Portions of this software were developed at
+Cloudera, Inc (http://www.cloudera.com/).
+
+This product includes software developed by the OpenSSL
+Project for use in the OpenSSL Toolkit (http://www.openssl.org/)
+
+This product includes cryptographic software written by Eric Young
+(eay@cryptsoft.com).  This product includes software written by Tim
+Hudson (tjh@cryptsoft.com).
+
+This product includes software developed by the University of Chicago,
+as Operator of Argonne National Laboratory.
+Copyright (C) 1999 University of Chicago. All rights reserved.
+```
+
+`data_iceberg/tileverse/NOTICE` (`v3_geometry_1`):
+
+```
+Parquetry
+Copyright 2026 Multiversio LLC.
+
+This project is licensed under the Apache License, Version 2.0.
+```

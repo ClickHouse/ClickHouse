@@ -8,7 +8,7 @@ namespace DB
 
 void registerDataTypeIPv4andIPv6(DataTypeFactory & factory)
 {
-    factory.registerSimpleDataType("IPv4", [] { return DataTypePtr(std::make_shared<DataTypeIPv4>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IPv4", [] { return DataTypePtr(make_intrusive<DataTypeIPv4>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
 ## IPv4 {#ipv4}
@@ -84,7 +84,7 @@ SELECT toIPv4('127.0.0.1') = toIPv6('::ffff:127.0.0.1');
             .related = {"IPv6"},
         });
     factory.registerAlias("INET4", "IPv4", DataTypeFactory::Case::Insensitive);
-    factory.registerSimpleDataType("IPv6", [] { return DataTypePtr(std::make_shared<DataTypeIPv6>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IPv6", [] { return DataTypePtr(make_intrusive<DataTypeIPv6>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
 ## IPv6 {#ipv6}

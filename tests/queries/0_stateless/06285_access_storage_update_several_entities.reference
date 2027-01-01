@@ -1,0 +1,8 @@
+-- IF EXISTS with no matching quota: the statement succeeds and creates nothing
+0
+-- the role is granted to neither user: the statement fails and no user is changed
+2
+-- a quota of the read-only users_xml storage in the list
+users_xml
+2
+0

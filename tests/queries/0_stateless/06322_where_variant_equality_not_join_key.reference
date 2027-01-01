@@ -1,0 +1,63 @@
+-- Query A
+1	1	1
+1	2	1
+2	1	1
+2	2	1
+-- Query B
+1	1
+1	2
+2	1
+2	2
+-- Query C
+1	1
+1	2
+2	1
+2	2
+-- Each rewrite alone, and the comma join
+1	1
+1	2
+2	1
+2	2
+1	1
+1	2
+2	1
+2	2
+1	1
+1	2
+2	1
+2	2
+-- Tuple
+1	1
+1	2
+2	1
+2	2
+1	1
+1	2
+2	1
+2	2
+1	1
+1	2
+2	1
+2	2
+-- A subquery with its own setting
+1	1
+1	2
+2	1
+2	2
+-- With use_variant_default_implementation_for_comparisons = 0 the comparison is native and the rewrite stays
+1	1
+2	2
+1	0
+0	1
+1	0
+1	0
+-- Dynamic = Variant with allow_dynamic_type_in_join_keys = 1: the rewrite follows the Variant setting
+1	0
+1	0
+0	1
+-- Alternatives that equals cannot compare
+1	1
+2	2
+1	1
+2	2
+-- cross_to_inner_join_rewrite = 2 finds no equi-join condition

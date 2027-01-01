@@ -28,6 +28,7 @@ struct RefreshSettings
     REFRESH_SETTINGS_SUPPORTED_TYPES(RefreshSettings, DECLARE_SETTING_SUBSCRIPT_OPERATOR)
 
     void applyChanges(const SettingsChanges & changes);
+    [[nodiscard]] bool has(std::string_view name) const;
 
 private:
     std::unique_ptr<RefreshSettingsImpl> impl;

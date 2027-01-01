@@ -1,0 +1,210 @@
+---
+title: '백업 크기를 줄이는 방법'
+sidebarTitle: '백업 크기 줄이기'
+slug: /resources/support-center/knowledge-base/data-management/reduce-backup-size
+description: 'ClickHouse 백업이 커지는 원인과 이를 줄이는 방법(보존 기간, 사용하지 않는 데이터, 뮤테이션과 머지로 재작성되는 파트, 컬럼 코덱)을 실제 측정 예시와 함께 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Best Practices', 'Performance and Optimizations']
+keywords: ['backup', 'incremental backup', 'retention', 'mutation', 'merge', 'compression', 'codec', 'Delta', 'T64']
+---
+
+백업이 차지하는 스토리지 용량은 대략 데이터 크기, 백업 보존 기간, 두 백업 사이에 재작성되는 데이터 양이라는 세 가지 요소를 곱한 값입니다. 이 요소들은 드는 노력이 적은 것부터 차례로 개선하십시오. 보존 기간은 설정만 바꾸면 되고, 사용하지 않는 데이터 제거는 결정만 내리면 됩니다. 재작성되는 양을 줄이려면 삭제 및 UPDATE 방식을 바꿔야 하며, 압축 효율을 높이려면 측정이 필요합니다.
+
+## 백업 수 줄이기 {#keep-fewer-backups}
+
+* ClickHouse Cloud의 Scale 및 Enterprise 요금제에서는 백업의 보존 기간과 주기를 구성할 수 있습니다. 허용되는 값은 [설정 가능한 백업](/ko/products/cloud/features/backups/overview#configurable-backups)을, 비용 관련 내용은 [백업 비용 이해하기](/ko/products/cloud/guides/backups/review-and-restore-backups#understanding-backup-cost)를 참조하십시오. 백업은 하나의 전체 백업(Full Backup)과 그 뒤에 이어지는 증분 백업들로 하나의 연쇄를 이루며, 연쇄에 속한 복원 지점 중 하나라도 보존 기간 내에 있으면 해당 연쇄 전체가 유지됩니다.
+* [백업을 사용자 소유 버킷으로 내보내더라도](/ko/products/cloud/features/backups/overview#byob) ClickHouse Cloud는 기본적으로 자체 백업을 계속 수행합니다. 클라우드 콘솔에서 구성한, 사용자 소유 버킷으로의 백업은 전체 백업입니다. 증분 백업을 생성하려면 `BACKUP` SQL 문에 `base_backup` 설정을 지정해야 합니다.
+* [`BACKUP`](/ko/concepts/features/backup-restore/overview) SQL 문을 사용하는 경우에는 연쇄를 직접 관리해야 합니다. 증분 백업을 생성할 때 ClickHouse는 기준 백업의 `.backup` 파일만 읽습니다. 반면 증분 백업을 복원할 때는 전체 백업까지 거슬러 올라가 연쇄 전체의 데이터 파일을 읽으므로, 백업을 삭제할 때는 반드시 해당 백업을 기반으로 하는 백업도 함께 삭제하십시오.
+
+## 백업할 데이터 줄이기 {#back-up-less-data}
+
+아무도 사용하지 않는 테이블과 파티션도 다른 데이터와 똑같이 백업됩니다. 다음 쿼리는 최근 30일 동안 파트가 하나도 기록되지 않은 테이블을 나열합니다. 이 쿼리로 방치된 복사본이나 마이그레이션 후 남은 테이블을 찾을 수 있습니다:
+
+```sql
+SELECT
+    database,
+    table,
+    formatReadableSize(sum(bytes_on_disk)) AS size,
+    max(modification_time) AS last_modified
+FROM system.parts
+WHERE active AND database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema')
+GROUP BY database, table
+HAVING last_modified < now() - INTERVAL 30 DAY
+ORDER BY sum(bytes_on_disk) DESC;
+```
+
+테이블 하나를 `partition` 기준으로 그룹화하면 오래된 데이터가 얼마나 남아 있는지 확인할 수 있습니다. 필요 없는 데이터는 삭제하거나, [TTL](/ko/concepts/features/operations/delete/ttl)을 사용해 오래된 행(rows)이 삭제되거나 롤업되도록 하십시오. 또한 `BACKUP` SQL 문에서 `EXCEPT TABLES`를 사용하면 특정 테이블(tables)을 백업 대상에서 제외할 수도 있습니다.
+
+## 백업 간 데이터 재작성 방지 {#avoid-rewriting-data-between-backups}
+
+증분 백업은 동일한 크기와 체크섬을 가진 파일이 기준 백업에 없으면 해당 파일을 모두 저장합니다. 데이터 파트 자체는 변경되지 않지만, 머지와 뮤테이션이 기존 파트를 새 파트로 대체하므로 새 파트는 다시 저장됩니다. 다음 테스트는 변경 유형별로 발생하는 비용을 보여 줍니다. 이 테스트는 [`BACKUP` / `RESTORE` to disk](/ko/concepts/features/backup-restore/local-disk#configure-a-backup-destination)에 설명된 대로 구성한 `backups` 디스크에 데이터를 씁니다. 두 가지 테이블 설정(table settings)을 사용하면 작은 예시도 대용량 테이블처럼 동작합니다. 즉, 컬럼은 별도의 파일에 저장되고, 코덱으로는 100 MiB 이상의 파트에 기본 적용되는 `ZSTD(3)`이 사용됩니다.
+
+```sql
+CREATE TABLE readings
+(
+    ts DateTime,
+    sensor_id UInt32,
+    value Float32,
+    status LowCardinality(String)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (sensor_id, ts)
+SETTINGS min_bytes_for_wide_part = 0, default_compression_codec = 'ZSTD(3)';
+
+INSERT INTO readings
+SELECT
+    toDateTime('2026-01-01 00:00:00') + number * 2 + cityHash64(number) % 600,
+    number % 1000,
+    round(20 + 10 * sin(number / 1000) + (cityHash64(number, 2) % 100) / 100, 2),
+    ['ok', 'ok', 'ok', 'warn'][cityHash64(number, 1) % 4 + 1]
+FROM numbers(4000000);
+
+OPTIMIZE TABLE readings FINAL;
+
+BACKUP TABLE readings TO Disk('backups', 'full');
+```
+
+이후 아래의 각 변경 사항을 적용한 뒤마다 이전 백업을 기반으로 증분 백업을 생성했습니다. 예를 들어 `BACKUP TABLE readings TO Disk('backups', 'inc_2_insert') SETTINGS base_backup = Disk('backups', 'inc_1_no_change')`와 같이 실행했습니다. 첫 번째 백업인 `inc_1_no_change`는 아무것도 변경하기 전에 생성했습니다.
+
+```sql
+-- inc_2_insert: 1% more rows
+INSERT INTO readings
+SELECT toDateTime('2026-04-03 00:00:00') + number, number % 1000, 21.5, 'ok'
+FROM numbers(40000);
+-- inc_3_lightweight_delete
+DELETE FROM readings WHERE sensor_id = 8;
+-- inc_4_update_one_column: a mutation that changes one column in every row
+ALTER TABLE readings UPDATE value = value + 1 WHERE 1 SETTINGS mutations_sync = 1;
+-- inc_5_delete_in_one_month: a mutation that deletes one sensor in one partition
+ALTER TABLE readings DELETE WHERE sensor_id = 7 AND ts < '2026-02-01' SETTINGS mutations_sync = 1;
+-- inc_6_delete_in_all_months: a mutation that deletes one sensor everywhere
+ALTER TABLE readings DELETE WHERE sensor_id = 9 SETTINGS mutations_sync = 1;
+-- inc_7_insert_and_merge: 1% more rows in every month, then a merge
+INSERT INTO readings
+SELECT toDateTime('2026-01-01 00:00:00') + number * 200, number % 1000, 21.5, 'ok'
+FROM numbers(40000);
+OPTIMIZE TABLE readings FINAL;
+```
+
+`total_size`는 복원 시 복구되는 데이터의 크기이고, `compressed_size`는 백업(backup)이 대상에 기록한 데이터의 크기입니다.
+
+```sql
+SELECT
+    name,
+    formatReadableSize(total_size) AS restores,
+    formatReadableSize(compressed_size) AS written
+FROM system.backups
+ORDER BY start_time;
+```
+
+```text
+   ┌─name──────────────────────────────────────────┬─restores──┬─written────┐
+1. │ Disk('backups', 'full')                       │ 22.04 MiB │ 22.05 MiB  │
+2. │ Disk('backups', 'inc_1_no_change')            │ 22.04 MiB │ 14.39 KiB  │
+3. │ Disk('backups', 'inc_2_insert')               │ 22.15 MiB │ 128.88 KiB │
+4. │ Disk('backups', 'inc_3_lightweight_delete')   │ 22.15 MiB │ 30.36 KiB  │
+5. │ Disk('backups', 'inc_4_update_one_column')    │ 22.15 MiB │ 8.87 MiB   │
+6. │ Disk('backups', 'inc_5_delete_in_one_month')  │ 22.14 MiB │ 7.38 MiB   │
+7. │ Disk('backups', 'inc_6_delete_in_all_months') │ 22.10 MiB │ 22.12 MiB  │
+8. │ Disk('backups', 'inc_7_insert_and_merge')     │ 22.34 MiB │ 22.35 MiB  │
+   └───────────────────────────────────────────────┴───────────┴────────────┘
+```
+
+* `ALTER TABLE ... UPDATE`는 UPDATE된 컬럼을 다시 저장합니다(`inc_4`). `ALTER TABLE ... DELETE`는 일치하는 행이 포함된 모든 파트를 통째로 다시 저장합니다. `inc_5`에서는 파티션 하나가, `inc_6`에서는 테이블 전체가 다시 저장되었습니다. 이 삭제로 제거된 행은 0.1%에 불과했지만, 모든 파트에 해당 센서의 행이 들어 있었습니다.
+* 머지는 새 파트를 생성하므로 머지된 파트의 모든 행이 다시 저장됩니다(`inc_7`). 새로 삽입된 데이터에도 백그라운드 머지가 동일하게 동작합니다.
+* 경량 `DELETE`(lightweight `DELETE`)는 각 파트에 작은 마스크만 추가했습니다(`inc_3`). 행은 이후의 머지에서 제거되며, 파트도 그때 재작성됩니다.
+
+증분 백업을 작게 유지하려면 가능한 한 행 단위가 아닌 파티션 단위로 데이터를 제거하고(`DROP PARTITION`, TTL), 파티션 키(partition key)에 대한 조건이나 `IN PARTITION`을 사용하여 뮤테이션 대상을 필요한 파티션으로 한정하십시오. 또한 행 수준(row-level) 삭제는 작은 배치로 여러 번 나누지 말고 큰 배치로 적은 횟수만 실행하며, [`OPTIMIZE ... FINAL`](/ko/concepts/best-practices/avoid-optimize-final)을 정기적으로 예약해 실행하지 마십시오. 서로 다른 파티션의 파트는 머지되지 않으므로, 더 이상 데이터가 들어오지 않는 파티션은 변경되지 않습니다.
+
+## 가장 큰 컬럼을 더 효율적으로 압축하기 {#compress-the-largest-columns-better}
+
+먼저 바이트가 어디에 집중되어 있는지 확인하세요:
+
+```sql
+SELECT
+    table,
+    column,
+    formatReadableSize(sum(column_data_compressed_bytes)) AS compressed,
+    formatReadableSize(sum(column_data_uncompressed_bytes)) AS uncompressed,
+    round(sum(column_data_uncompressed_bytes) / sum(column_data_compressed_bytes), 1) AS ratio
+FROM system.parts_columns
+WHERE active AND database = currentDatabase()
+GROUP BY table, column
+ORDER BY sum(column_data_compressed_bytes) DESC
+LIMIT 20;
+```
+
+위의 변경 사항을 적용하기 전의 `readings` 테이블은 다음과 같습니다:
+
+```text
+   ┌─table────┬─column────┬─compressed─┬─uncompressed─┬─ratio─┐
+1. │ readings │ ts        │ 12.47 MiB  │ 15.26 MiB    │   1.2 │
+2. │ readings │ value     │ 8.82 MiB   │ 15.26 MiB    │   1.7 │
+3. │ readings │ status    │ 704.05 KiB │ 3.82 MiB     │   5.6 │
+4. │ readings │ sensor_id │ 26.01 KiB  │ 15.26 MiB    │ 600.7 │
+   └──────────┴───────────┴────────────┴──────────────┴───────┘
+```
+
+세 컬럼은 압축되지 않은 크기가 같지만, 압축된 크기는 거의 500배까지 차이가 납니다. 이 차이를 결정하는 것은 정렬 키 내의 위치입니다. 첫 번째 키 컬럼(First Key Column)인 `sensor_id`는 같은 값이 길게 이어지는 구간으로 이루어져 있습니다. 마지막 키 컬럼인 `ts`는 센서별로 값이 증가하지만, 범용 코덱은 이를 거의 활용하지 못합니다. 따라서 공들여 최적화할 가치가 있는 컬럼은 `ts`와 `value`뿐입니다.
+
+테이블을 변경하기 전에 표본(sample) 데이터로 후보 코덱의 효과를 측정하십시오. `CREATE TABLE ... AS`를 사용하면 정렬 키, 파티셔닝, 설정이 동일하게 유지되므로 코덱만 달라집니다:
+
+```sql
+CREATE TABLE codec_test_default AS readings;
+CREATE TABLE codec_test_delta AS readings;
+CREATE TABLE codec_test_t64 AS readings;
+
+ALTER TABLE codec_test_delta
+    MODIFY COLUMN ts DateTime CODEC(Delta, ZSTD(3)),
+    MODIFY COLUMN value Float32 CODEC(Gorilla, ZSTD(3));
+ALTER TABLE codec_test_t64
+    MODIFY COLUMN ts DateTime CODEC(T64, ZSTD(3)),
+    MODIFY COLUMN value Float32 CODEC(FPC, ZSTD(3));
+
+INSERT INTO codec_test_default SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+INSERT INTO codec_test_delta SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+INSERT INTO codec_test_t64 SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+
+OPTIMIZE TABLE codec_test_default FINAL;
+OPTIMIZE TABLE codec_test_delta FINAL;
+OPTIMIZE TABLE codec_test_t64 FINAL;
+
+SELECT
+    table,
+    column,
+    formatReadableSize(sum(column_data_compressed_bytes)) AS compressed
+FROM system.parts_columns
+WHERE active AND database = currentDatabase() AND table LIKE 'codec_test_%' AND column IN ('ts', 'value')
+GROUP BY table, column
+ORDER BY column, table;
+```
+
+```text
+   ┌─table──────────────┬─column─┬─compressed─┐
+1. │ codec_test_default │ ts     │ 3.82 MiB   │
+2. │ codec_test_delta   │ ts     │ 2.07 MiB   │
+3. │ codec_test_t64     │ ts     │ 2.30 MiB   │
+4. │ codec_test_default │ value  │ 2.68 MiB   │
+5. │ codec_test_delta   │ value  │ 3.69 MiB   │
+6. │ codec_test_t64     │ value  │ 3.52 MiB   │
+   └────────────────────┴────────┴────────────┘
+```
+
+[`Delta`](/ko/reference/statements/create/table/codec#delta) 는 증가하는 키 컬럼의 크기를 46% 줄입니다. 행마다 값이 바뀌는 `value` 컬럼은 두 특화된 코덱 모두 일반 `ZSTD(3)`보다 압축 효과가 떨어지므로 그대로 둡니다. 이 수치는 이 데이터에 한정된 결과입니다. 직접 측정하고, 실제 파트에서 사용하는 범용 코덱(`system.parts`의 `default_compression_codec`)과 비교하십시오. 100 MiB 미만의 파트는 기본적으로 `LZ4`로 기록되므로, 코덱을 명시적으로 지정하지 않은 작은 벤치마크 테이블로는 큰 파트에서의 결과를 확인할 수 없습니다.
+
+컬럼의 코덱을 변경하면 테이블 메타데이터만 변경됩니다:
+
+```sql
+ALTER TABLE readings MODIFY COLUMN ts DateTime CODEC(Delta, ZSTD(3));
+```
+
+기존 파트는 변경되지 않으며 크기도 그대로 유지됩니다. 이후의 삽입과 머지에는 새 코덱이 적용됩니다. 기존 데이터를 재압축하려면 파티션을 하나씩 재작성하십시오.
+
+* 정렬(sorting) 키나 파티션 키(partition key)에 포함되지 않은 컬럼은 `ALTER TABLE ... UPDATE value = value IN PARTITION 202602 WHERE 1`로 해당 컬럼만 재작성할 수 있습니다.
+* 키 컬럼(Key column)은 UPDATE할 수 없으므로(`Cannot UPDATE key column`) 파트 전체를 재작성해야 합니다: `OPTIMIZE TABLE readings PARTITION 202601 FINAL`. 예시에서는 이 작업으로 파티션 크기가 7.42 MiB에서 5.50 MiB로 줄었습니다. 이후 증분 백업에는 재압축된 컬럼 크기와 비슷한 2.30 MiB가 기록되었습니다. 해당 파티션이 단일 파트로 구성되어 있었고, 나머지 컬럼의 파일은 변경되지 않았기 때문입니다.
+
+컬럼의 유형 변경은 코덱 변경과 다릅니다. 유형을 변경하면 모든 파트에서 [컬럼이 재작성](/ko/reference/statements/alter/index#execution-cost-and-completion)됩니다.
+
+[ClickHouse의 압축](/ko/guides/clickhouse/data-modelling/compression/compression-in-clickhouse), [컬럼 압축 코덱](/ko/reference/statements/create/table/codec) 참고 문서, [뮤테이션 피하기](/ko/concepts/best-practices/avoid-mutations)도 함께 참고하십시오.

@@ -21,6 +21,10 @@ enum class IdentifierQuotingStyle : uint8_t
     /// queries sent out to SQLite, not a `SHOW CREATE` style - ClickHouse does not read back what it
     /// prints in it (a name containing a backslash round-trips through the regular `Backticks` style).
     BackticksSQLite,
+    /// MySQL style as MySQL actually reads it: an embedded backtick is doubled, every other byte stays literal
+    /// (the same rule as `BackticksSQLite`). Absent from the `show_create_query_identifier_quoting_style` value map
+    /// for the same reason: `BackticksMySQL` is the `SHOW CREATE` style, which ClickHouse reads back.
+    BackticksMySQLRemote,
 };
 
 enum class IdentifierQuotingRule : uint8_t

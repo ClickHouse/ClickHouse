@@ -1,0 +1,40 @@
+--- a single host name
+single.host-rule.test -> single
+--- the port, the letter case and the trailing dot are ignored
+single.host-rule.test:8443 -> single
+SINGLE.Host-Rule.Test -> single
+single.host-rule.test. -> single
+Single.Host-Rule.Test.:80 -> single
+--- the whole host name is compared
+xsingle.host-rule.test -> any host
+single.host-rule.testx -> any host
+single.host-rule.test.other.test -> any host
+www.single.host-rule.test -> any host
+single.host-rule -> any host
+--- a list of host names
+first.host-rule.test -> list
+second.host-rule.test -> list
+SECOND.host-rule.test:8123 -> list
+[::1234] -> list
+[::1234]:8123 -> list
+[::1235] -> any host
+third.host-rule.test -> any host
+--- a regular expression
+a.wildcard.host-rule.test -> regexp
+A.B.WILDCARD.Host-Rule.Test.:8443 -> regexp
+wildcard.host-rule.test -> any host
+a.wildcard.host-rule.test.other.test -> any host
+--- the host name together with another condition
+post.host-rule.test -> post
+post.host-rule.test -> any host
+other.host-rule.test -> any host
+--- the host name the client connected to, and no host name at all
+default -> any host
+none -> any host
+--- a regular expression that accepts an empty string does not match a request without a host name
+other.host-rule.test -> some host name
+:8123 -> no host name
+default -> some host name
+none -> no host name
+--- other URLs are not affected
+single.host-rule.test /ping -> Ok.

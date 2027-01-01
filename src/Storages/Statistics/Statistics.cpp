@@ -1,9 +1,14 @@
 #include <Storages/Statistics/Statistics.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/Serializations/ISerialization.h>
+#include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -23,8 +28,12 @@
 #include <Storages/Statistics/StatisticsUniqV2.h>
 #include <Storages/StatisticsDescription.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/logger_useful.h>
+#include <Common/ServerOwnedMemory.h>
+
+#include <bit>
 
 #include "config.h" /// USE_DATASKETCHES
 
@@ -75,6 +84,90 @@ void StatisticsUtils::updateMax(Field & accumulator, const Field & value)
         accumulator = value;
     else if (!isNaNField(value) && accumulator < value)
         accumulator = value;
+}
+
+bool StatisticsUtils::hasNaNInOneBoundOnly(const Field & min, const Field & max)
+{
+    return isNaNField(min) != isNaNField(max);
+}
+
+namespace
+{
+
+enum BoundsMask : UInt8
+{
+    HasMin = 1,
+    HasMax = 2,
+};
+
+FormatSettings getBoundsFormatSettings()
+{
+    FormatSettings settings;
+    /// `IColumn::getExtremes` gives a `UInt64` for a `Bool` column, and the bounds of statistics read from a
+    /// part are compared with the ones built from the blocks of another part when they are merged.
+    settings.binary.read_bool_field_as_int = true;
+    return settings;
+}
+
+}
+
+void StatisticsUtils::serializeBounds(const Field & min, const Field & max, const IDataType & data_type, WriteBuffer & buf)
+{
+    UInt8 mask = 0;
+    if (!min.isNull())
+        mask |= BoundsMask::HasMin;
+    if (!max.isNull())
+        mask |= BoundsMask::HasMax;
+    writeBinaryLittleEndian(mask, buf);
+
+    const auto serialization = data_type.getDefaultSerialization();
+    const auto settings = getBoundsFormatSettings();
+    if (mask & BoundsMask::HasMin)
+        serialization->serializeBinary(min, buf, settings);
+    if (mask & BoundsMask::HasMax)
+        serialization->serializeBinary(max, buf, settings);
+}
+
+void StatisticsUtils::deserializeBounds(Field & min, Field & max, const IDataType & data_type, ReadBuffer & buf)
+{
+    UInt8 mask = 0;
+    readBinaryLittleEndian(mask, buf);
+    if (mask & ~(BoundsMask::HasMin | BoundsMask::HasMax))
+        throw Exception(
+            ErrorCodes::ILLEGAL_STATISTICS,
+            "Unknown flags {} of the bounds of statistics. The statistics file may be corrupted. "
+            "Please run `ALTER TABLE [db.]table MATERIALIZE STATISTICS ALL` to regenerate the statistics.",
+            static_cast<UInt32>(mask));
+
+    const auto serialization = data_type.getDefaultSerialization();
+    const auto settings = getBoundsFormatSettings();
+    min = Field();
+    max = Field();
+    if (mask & BoundsMask::HasMin)
+        serialization->deserializeBinary(min, buf, settings);
+    if (mask & BoundsMask::HasMax)
+        serialization->deserializeBinary(max, buf, settings);
+}
+
+UInt64 StatisticsUtils::getSerializedBoundsSize(const Field & min, const Field & max, const IDataType & data_type)
+{
+    const UInt64 value_size = data_type.getSizeOfValueInMemory();
+    return sizeof(UInt8) + (min.isNull() ? 0 : value_size) + (max.isNull() ? 0 : value_size);
+}
+
+bool StatisticsUtils::isBoundOfType(const Field & bound, const IDataType & data_type)
+{
+    if (bound.isNull())
+        return true;
+
+    /// The same as `Field::safeGet` used by the serialization: `Bool`, `UInt64` and `Int64` are interchangeable.
+    auto is_integer = [](Field::Types::Which which)
+    {
+        return which == Field::Types::Bool || which == Field::Types::UInt64 || which == Field::Types::Int64;
+    };
+    const auto expected = data_type.getDefault().getType();
+    const auto actual = bound.getType();
+    return actual == expected || (is_integer(actual) && is_integer(expected));
 }
 
 std::optional<Float64> StatisticsUtils::tryConvertToFloat64(const Field & value, const DataTypePtr & data_type)
@@ -245,11 +338,45 @@ ColumnStatistics::ColumnStatistics(const ColumnStatisticsDescription & stats_des
 {
 }
 
+namespace
+{
+
+/// Every row holds the default of its type. For Nullable, the values under the NULLs must be defaults too.
+bool isFullColumnOfTypeDefaults(const IColumn & column)
+{
+    if (column.isConst() || column.isSparse())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return nullable->hasOnlyTypeDefaults() && isFullColumnOfTypeDefaults(nullable->getNestedColumn());
+    if (typeid_cast<const ColumnString *>(&column) || column.isFixedAndContiguous())
+        return column.hasOnlyTypeDefaults();
+    return false;
+}
+
+}
+
 void ColumnStatistics::build(const ColumnPtr & column)
 {
     rows += column->size();
+
+    /// `basic` and `uniq_v2` read only the values of a sparse column, so for a non-empty column of type defaults a sparse
+    /// column without values gives the same statistics. Not for an empty one: sparse values always hold the default.
+    ColumnPtr type_defaults;
+    if (!column->empty() && (stats.contains(StatisticsType::Basic) || stats.contains(StatisticsType::UniqV2))
+        && isFullColumnOfTypeDefaults(*column))
+    {
+        auto sparse = ColumnSparse::create(column->cloneEmpty());
+        sparse->insertManyDefaults(column->size());
+        type_defaults = std::move(sparse);
+    }
+
     for (const auto & stat : stats)
-        stat.second->build(column);
+    {
+        if (type_defaults && (stat.first == StatisticsType::Basic || stat.first == StatisticsType::UniqV2))
+            stat.second->build(type_defaults);
+        else
+            stat.second->build(column);
+    }
 }
 
 void ColumnStatistics::merge(const ColumnStatisticsPtr & other)
@@ -582,10 +709,37 @@ Estimate ColumnStatistics::getEstimate() const
     return info;
 }
 
-void ColumnStatistics::serialize(WriteBuffer & buf) const
+namespace
 {
-    /// Layout (V4):
-    ///   UInt16  version (= V4)
+
+/// Drop the statistics that were read but cannot be used, see `IStatistics::isUnusable`.
+void dropUnusableStatistics(ColumnStatistics::StatsMap & stats, ColumnStatisticsDescription & stats_desc)
+{
+    for (auto it = stats.begin(); it != stats.end();)
+    {
+        if (it->second->isUnusable())
+        {
+            LOG_TRACE(
+                getLogger("ColumnStatistics"),
+                "Dropping {} statistics read from a file, they will be built again by a merge",
+                statisticsTypeToString(it->first));
+            stats_desc.types_to_desc.erase(it->first);
+            it = stats.erase(it);
+        }
+        else
+            ++it;
+    }
+}
+
+}
+
+void ColumnStatistics::serialize(WriteBuffer & buf, StatisticsFileVersion version) const
+{
+    if (version != StatisticsFileVersion::V4 && version != StatisticsFileVersion::V5)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write statistics file of version {}", static_cast<UInt16>(version));
+
+    /// Layout (V4 and V5, which differ only in the payload of `minmax` and `basic`):
+    ///   UInt16  version
     ///   UInt64  stat_types_mask
     ///   String  stored_type_name   — column type at write time; deserialization returns nullptr on mismatch
     ///   UInt64  rows
@@ -593,29 +747,29 @@ void ColumnStatistics::serialize(WriteBuffer & buf) const
     ///       UInt64  stat_size
     ///       <stat_size> bytes of per-statistics payload
     /// The per-stat size prefix lets a reader skip statistics types it doesn't recognize.
-    writeIntBinary(StatisticsFileVersion::V4, buf);
+    writeBinaryLittleEndian(static_cast<UInt16>(version), buf);
 
     UInt64 stat_types_mask = 0;
     for (const auto & [type, _] : stats)
         stat_types_mask |= 1ULL << static_cast<UInt8>(type);
 
-    writeIntBinary(stat_types_mask, buf);
+    writeBinaryLittleEndian(stat_types_mask, buf);
     writeStringBinary(stats_desc.data_type->getName(), buf);
 
     /// As the column row count is always useful, save it in any case
-    writeIntBinary(rows, buf);
+    writeBinaryLittleEndian(rows, buf);
 
     /// Write each statistics blob with a length prefix. Statistics that can compute their exact
     /// serialized size can stream directly to the destination; the others keep the temp-buffer
     /// fallback needed for the V4 prefix.
     for (const auto & [type, stat_ptr] : stats)
     {
-        if (std::optional<UInt64> serialized_size = stat_ptr->getSerializedSize())
+        if (std::optional<UInt64> serialized_size = stat_ptr->getSerializedSize(version))
         {
-            writeIntBinary(*serialized_size, buf);
+            writeBinaryLittleEndian(*serialized_size, buf);
 
             const auto count_before = buf.count();
-            stat_ptr->serialize(buf);
+            stat_ptr->serialize(buf, version);
             const auto written = static_cast<UInt64>(buf.count() - count_before);
             if (written != *serialized_size)
                 throw Exception(
@@ -628,10 +782,10 @@ void ColumnStatistics::serialize(WriteBuffer & buf) const
 
         String temp_data;
         WriteBufferFromString temp_buf(temp_data);
-        stat_ptr->serialize(temp_buf);
+        stat_ptr->serialize(temp_buf, version);
         temp_buf.finalize();
 
-        writeIntBinary(static_cast<UInt64>(temp_data.size()), buf);
+        writeBinaryLittleEndian(static_cast<UInt64>(temp_data.size()), buf);
         buf.write(temp_data.data(), temp_data.size());
     }
 }
@@ -656,11 +810,23 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::createBasicFromSummary(
 std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf, const DataTypePtr & data_type)
 {
     UInt16 version_raw{};
-    readIntBinary(version_raw, buf);
+    readBinaryLittleEndian(version_raw, buf);
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        /// Old s390x files contain native-order counters and aggregate states. The statistics are
+        /// optional, so ignore them like statistics for a stale column type until rematerialized.
+        const auto old_version = static_cast<StatisticsFileVersion>(std::byteswap(version_raw));
+        if (old_version >= StatisticsFileVersion::V1 && old_version <= StatisticsFileVersion::V5)
+        {
+            LOG_TRACE(getLogger("ColumnStatistics"), "Skipping legacy big-endian statistics until rematerialized");
+            return nullptr;
+        }
+    }
     auto version = static_cast<StatisticsFileVersion>(version_raw);
 
     if (version != StatisticsFileVersion::V1 && version != StatisticsFileVersion::V2
-        && version != StatisticsFileVersion::V3 && version != StatisticsFileVersion::V4)
+        && version != StatisticsFileVersion::V3 && version != StatisticsFileVersion::V4
+        && version != StatisticsFileVersion::V5)
         throw Exception(
             ErrorCodes::ILLEGAL_STATISTICS,
             "Tried to read statistics file with unsupported format version {}. "
@@ -668,13 +834,13 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
             version_raw);
 
     UInt64 stat_types_mask = 0;
-    readIntBinary(stat_types_mask, buf);
+    readBinaryLittleEndian(stat_types_mask, buf);
 
     const auto & factory = MergeTreeStatisticsFactory::instance();
     ColumnStatisticsDescription stats_desc;
     stats_desc.data_type = data_type;
 
-    /// V4 layout: stored_type_name, then per-stat size prefix. Return nullptr if the stored
+    /// V4 / V5 layout: stored_type_name, then per-stat size prefix. Return nullptr if the stored
     /// column type differs from the current type — statistics built on a different type are
     /// stale (e.g. a MODIFY COLUMN mutation is in progress) and must not be used.
     /// V3 is the same layout without `stored_type_name`, so it has no such guard, exactly like
@@ -683,9 +849,9 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
     /// V3 layout: same layout as V4 but without the `stored_type_name` field, and the only
     /// conflict is bit 4 of `stat_types_mask`, which meant the reverted `NullCount` in V3
     /// and means `Basic` in V4 — the deserializer skips it.
-    if (version == StatisticsFileVersion::V3 || version == StatisticsFileVersion::V4)
+    if (version == StatisticsFileVersion::V3 || version == StatisticsFileVersion::V4 || version == StatisticsFileVersion::V5)
     {
-        if (version == StatisticsFileVersion::V4)
+        if (version != StatisticsFileVersion::V3)
         {
             String stored_type_name;
             readStringBinary(stored_type_name, buf);
@@ -702,7 +868,7 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
         }
 
         UInt64 rows_value = 0;
-        readIntBinary(rows_value, buf);
+        readBinaryLittleEndian(rows_value, buf);
 
         auto result = std::make_shared<ColumnStatistics>(stats_desc);
         result->rows = rows_value;
@@ -713,7 +879,7 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
                 continue;
 
             UInt64 stat_size = 0;
-            readIntBinary(stat_size, buf);
+            readBinaryLittleEndian(stat_size, buf);
 
             auto type = static_cast<StatisticsType>(i);
 
@@ -753,6 +919,7 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
             }
         }
 
+        dropUnusableStatistics(result->stats, result->stats_desc);
         return result;
     }
 
@@ -766,11 +933,12 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
     stats_desc.types_to_desc = factory.get(stat_types, data_type);
 
     auto result = factory.get(stats_desc);
-    readIntBinary(result->rows, buf);
+    readBinaryLittleEndian(result->rows, buf);
 
     for (const auto & [_, desc] : result->stats)
         desc->deserialize(buf, version);
 
+    dropUnusableStatistics(result->stats, result->stats_desc);
     return result;
 }
 
@@ -799,13 +967,13 @@ String ColumnStatistics::getNameForLogs() const
     return ret;
 }
 
-ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns)
+ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns)
 {
     const auto & factory = MergeTreeStatisticsFactory::instance();
 
     for (const auto & column : columns)
     {
-        if (!column.statistics.empty())
+        if (!column.statistics.empty() && !exclude_columns.contains(column.name))
             emplace(column.name, factory.get(column));
     }
 }
@@ -919,7 +1087,12 @@ MergeTreeStatisticsFactory::MergeTreeStatisticsFactory()
 
 MergeTreeStatisticsFactory & MergeTreeStatisticsFactory::instance()
 {
-    static MergeTreeStatisticsFactory instance;
+    static MergeTreeStatisticsFactory instance = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return MergeTreeStatisticsFactory();
+    }();
     return instance;
 }
 
@@ -1112,7 +1285,11 @@ bool canStatisticsTrackMinMax(const DataTypePtr & data_type)
 
 bool canStatisticsTrackSum(const DataTypePtr & data_type)
 {
-    return WhichDataType(data_type).isIntegerOrDecimal();
+    /// `Nullable` is summed over the non-NULL values; `LowCardinality` is not supported.
+    /// The 512-bit types are left out: the state of their sum does not fit in `StatisticsBasicSumStateSize`,
+    /// and making it larger would grow the statistics of every other column.
+    WhichDataType which(removeNullable(data_type));
+    return which.isIntegerOrDecimal() && !which.isInt512() && !which.isUInt512() && !which.isDecimal512();
 }
 
 }

@@ -31,27 +31,22 @@ void MatchedRowsStats::collectProbeBlock(UInt64 probed_block_size, std::optional
         left_matched_available.store(false, std::memory_order_relaxed);
 }
 
-static size_t rowsAddressableBySelector(const ScatteredBlock::Selector & selector)
-{
-    if (selector.isContinuousRange())
-        return selector.getRange().second;
-
-    size_t rows = 0;
-    for (const size_t row : selector.getIndexes().getData())
-        rows = std::max(rows, row + 1);
-    return rows;
-}
-
 void MatchedRowsStats::prepareRightFlags(const HashJoin::StoredBlocksList & stored_blocks)
 {
     right_rows_flags = std::make_unique<MatchedRightFlags>();
     for (const auto & block : stored_blocks)
-        right_rows_flags->allocate(block.block_no, rowsAddressableBySelector(block.selector));
+        right_rows_flags->allocate(block.block_no, block.rows);
 }
 
 void MatchedRowsStats::collectNonJoined(UInt64 non_joined_rows)
 {
     non_joined_right_rows.fetch_add(non_joined_rows);
+}
+
+void MatchedRowsStats::finishNonJoinedStream(size_t num_streams)
+{
+    if (finished_non_joined_streams.fetch_add(1) + 1 == num_streams)
+        non_joined_finished.store(true);
 }
 
 void MatchedRowsStats::markRightMatched(UInt64 ref_word)
@@ -77,6 +72,11 @@ std::optional<UInt64> MatchedRowsStats::getMatchedRight(UInt64 right_rows_total)
                 return right_rows_flags->countMatched();
             return std::nullopt;
         case RightMatchedSource::NonJoinedComplement:
+            /// `getNonJoinedChunks` opens no stream for an empty right side
+            if (right_rows_total == 0)
+                return 0;
+            if (!non_joined_finished.load(std::memory_order_relaxed))
+                return std::nullopt;
             return right_rows_total - non_joined_right_rows.load(std::memory_order_relaxed);
         case RightMatchedSource::Unsupported:
             return std::nullopt;

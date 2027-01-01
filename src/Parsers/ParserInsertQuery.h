@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -36,7 +37,7 @@ public:
         , allow_settings_after_format_in_insert(allow_settings_after_format_in_insert_)
     {}
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 };
 
 /** Insert accepts an identifier and an asterisk with variants.

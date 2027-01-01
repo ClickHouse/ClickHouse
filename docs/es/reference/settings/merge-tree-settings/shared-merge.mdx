@@ -156,6 +156,17 @@ estampida. Solo disponible en ClickHouse Cloud
 Período máximo para volver a comprobar el liderazgo en la actualización de partes. Solo disponible en
 ClickHouse Cloud
 
+## shared_merge_tree_max_noop_updates_from_leader {#shared_merge_tree_max_noop_updates_from_leader}
+
+<SettingsInfoBlock type="UInt64" default_value="16" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "16"},{"label": "Nueva configuración: tras este número de actualizaciones consecutivas de metadata sin efecto, un seguidor lee la metadata desde Keeper en lugar de hacerlo desde el líder de actualización de partes"}]}]} />
+
+Número de actualizaciones consecutivas de metadata que no modificaron ni las partes virtuales ni
+las mutaciones, tras el cual un seguidor lee la metadata desde Keeper en lugar de hacerlo desde el
+líder de actualización de partes hasta que vuelva a producirse algún cambio. 0 deshabilita este cambio de comportamiento. Solo
+disponible en ClickHouse Cloud
+
 ## shared_merge_tree_max_outdated_parts_to_process_at_once {#shared_merge_tree_max_outdated_parts_to_process_at_once}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
@@ -317,6 +328,15 @@ Tiempo de espera que utilizará el hilo merge worker si necesita actualizar su e
 
 Tiempo entre ejecuciones del hilo de trabajo de merge
 
+## shared_merge_tree_metadata_cache_hint_receive_timeout_ms {#shared_merge_tree_metadata_cache_hint_receive_timeout_ms}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "Nuevo ajuste. El valor anterior es el tiempo de espera que `shared_merge_tree_interserver_http_timeout_ms` asignaba a estas solicitudes."}]}]} />
+
+Tiempo de espera para recibir de otra réplica una pista de la caché de metadata de una parte. Una vez transcurrido, se consulta a la siguiente réplica y,
+después, la metadata se lee desde Keeper. Solo disponible en ClickHouse Cloud
+
 ## shared_merge_tree_outdated_parts_group_size {#shared_merge_tree_outdated_parts_group_size}
 
 <SettingsInfoBlock type="UInt64" default_value="2" />
@@ -341,6 +361,14 @@ disponible en ClickHouse Cloud
 
 Cantidad de trabajos de recuperación de metadatos de partes que se programan simultáneamente. Solo disponible en
 ClickHouse Cloud
+
+## shared_merge_tree_parts_update_leader_tables_budget_factor {#shared_merge_tree_parts_update_leader_tables_budget_factor}
+
+<SettingsInfoBlock type="Float" default_value="2" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "2"},{"label": "Nueva configuración"}]}]} />
+
+Una réplica deja de adquirir nuevos bloqueos de líder de actualización de partes cuando ya posee `factor * attached SharedMergeTree tables * shared_merge_tree_max_parts_update_leaders_per_az / active replicas in its AZ`. Con 0 se deshabilita el límite. Solo disponible en ClickHouse Cloud.
 
 ## shared_merge_tree_postpone_next_merge_for_locally_merged_parts_ms {#shared_merge_tree_postpone_next_merge_for_locally_merged_parts_ms}
 
@@ -460,9 +488,9 @@ Si está habilitado, SharedMergeTree usa una de las sesiones de ZooKeeper agrupa
 
 ## shared_merge_tree_virtual_parts_discovery_batch {#shared_merge_tree_virtual_parts_discovery_batch}
 
-<SettingsInfoBlock type="UInt64" default_value="1" />
+<SettingsInfoBlock type="UInt64" default_value="16" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "1"},{"label": "Nueva configuración"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "16"},{"label": "Aumento del valor predeterminado"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "1"},{"label": "Nueva configuración"}]}]} />
 
 Cuántos descubrimientos de particiones se deben agrupar en un lote
 

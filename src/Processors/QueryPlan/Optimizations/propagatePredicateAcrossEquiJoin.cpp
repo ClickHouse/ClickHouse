@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Core/Settings.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionsComparison.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
@@ -196,6 +197,9 @@ bool atomSafelySubstitutable(const ActionsDAG::Node * node, const SubstitutionMa
             /// rejects a left argument that does not match the type the set was built with
             if (!it->second.type->equals(*child->result_type))
                 return false;
+            /// `IN` compares floats bitwise, while a sort-based join takes every NaN as one key
+            if (is_set_check && hasTypeThatCanContainFloat(child->result_type))
+                return false;
             ++substituted_keys;
         }
         else if (child->type != ActionsDAG::ActionType::COLUMN)
@@ -334,10 +338,7 @@ size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryP
     if (equi_pairs.empty())
         return 0;
 
-    /// join_use_nulls makes the JOIN-side type nullable, which would not match the target input
-    const bool changes_left  = join->typeChangingSides().contains(JoinTableSide::Left);
-    const bool changes_right = join->typeChangingSides().contains(JoinTableSide::Right);
-
+    /// Both the source and the target filters are below the join, so `join_use_nulls`, which changes only the join output, does not matter
     SubstitutionMap l_to_r;
     SubstitutionMap r_to_l;
     /// The substituted column must be in the child's header; for `ON l.k = r.k + 1` it is not
@@ -345,9 +346,9 @@ size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryP
     const auto & right_header = *parent_node->children[1]->step->getOutputHeader();
     for (const auto & [lhs, rhs] : equi_pairs)
     {
-        if (!changes_right && right_header.has(rhs.getColumn().name))
+        if (right_header.has(rhs.getColumn().name))
             l_to_r[lhs.getColumnName()] = rhs.getColumn();
-        if (!changes_left && left_header.has(lhs.getColumn().name))
+        if (left_header.has(lhs.getColumn().name))
             r_to_l[rhs.getColumnName()] = lhs.getColumn();
     }
 

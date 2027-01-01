@@ -29,12 +29,14 @@ doc_type: 'reference'
 * **فرض الحصص**: حدود لكل استعلام على الرموز ([`ai_function_max_input_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) واستدعاءات واجهة برمجة التطبيقات ([`ai_function_max_api_calls_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **إعادة المحاولة مع زيادة تدريجية في التأخير**: تتم إعادة محاولة الإخفاقات العابرة ([`ai_function_max_retries`](/ar/reference/settings/session-settings/ai-function#ai_function_max_retries)) باستخدام تأخير أُسّي متزايد ([`ai_function_retry_initial_delay_ms`](/ar/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **الطلبات المتزامنة**: تُرسَل الطلبات من مجمّع خيوط مشترك على مستوى الخادم، عدة طلبات في آنٍ واحد (ويُتحكَّم في ذلك عبر الإعداد [`ai_function_max_concurrent_requests_per_thread`](/ar/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
+* **إزالة المسافات البيضاء**: تطلب الدوال `aiClassify` و`aiExtract` و`aiFilter` مخرجات مهيكلة، وتزيل المسافات البيضاء البادئة واللاحقة من رد النموذج، بحيث يتحوّل ردٌّ مثل `\n\nbug` إلى `bug`.
+* **ذاكرة التخزين المؤقت للنتائج**: إذا سبق للخادم أن أرسل الطلب نفسه، فإنه يعيد استخدام الاستجابة التي تلقّاها له بدلًا من إرساله مرة أخرى (راجع [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache)).
 
-## الإعداد {#configuration}
+## الإعدادات {#configuration}
 
-تشير دوال الذكاء الاصطناعي إلى **مجموعة مُسمّاة** تخزّن بيانات اعتماد الموفّر وإعداداته. ويمكن إنشاء مجموعات مُسمّاة مختلفة واستخدامها مع دوال مختلفة أو مع استدعاءات مختلفة للدوال. على سبيل المثال، قد ترغب في تعريف مجموعة مُسمّاة مختلفة لاستخدامها مع دوال النص (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtract`, `aiTranslate`, `aiRedact`) مقابل دوال التضمين (`aiEmbed`, `aiSimilarity`)، إذ تتطلب نقاط نهاية مختلفة وتستخدم عادةً نماذج مختلفة.
+تتطلب دوال الذكاء الاصطناعي أذونات `AI FUNCTIONS` (راجع [التحكم في الوصول](#access-control))، وتشير إلى **مجموعة مُسمّاة** تخزّن بيانات اعتماد الموفّر وإعداداته. ويمكن إنشاء مجموعات مُسمّاة مختلفة واستخدامها مع دوال مختلفة أو مع استدعاءات مختلفة للدوال. على سبيل المثال، قد ترغب في تعريف مجموعة مُسمّاة مختلفة لاستخدامها مع دوال النص (`aiGenerate`, `aiClassify`, `aiFilter`, `aiExtract`, `aiTranslate`, `aiRedact`) مقابل دوال التضمين (`aiEmbed`, `aiSimilarity`)، إذ تتطلب نقاط نهاية مختلفة وتستخدم عادةً نماذج مختلفة.
 
-مثال على تعليمة لإنشاء مجموعة مُسمّاة تحتوي على بيانات اعتماد الموفّر، إحداهما مع نقطة نهاية للدردشة والأخرى مع نقطة نهاية للتضمين:
+مثال على عبارة لإنشاء مجموعة مُسمّاة تحتوي على بيانات اعتماد الموفّر، إحداهما مع نقطة نهاية للدردشة والأخرى مع نقطة نهاية للتضمين:
 
 ```sql
 CREATE NAMED COLLECTION ai_text_credentials AS
@@ -50,6 +52,41 @@ CREATE NAMED COLLECTION ai_embedding_credentials AS
     provider = 'openai',
     endpoint = 'https://api.openai.com/v1/embeddings',
     api_key = 'sk-...';
+```
+
+### التحكم في الوصول {#access-control}
+
+يتطلب استدعاء دالة الذكاء الاصطناعي امتيازين:
+
+* امتياز الدالة: إما الامتياز الخاص بكل دالة على حدة (per-function، مثل `aiGenerate`) أو المجموعة `AI FUNCTIONS`، راجع [`GRANT`](/ar/reference/statements/grant#ai-functions)؛
+* امتياز `NAMED COLLECTION` على بيانات الاعتماد المحددة.
+
+```sql
+GRANT AI FUNCTIONS ON *.* TO ai_user_role;
+GRANT aiGenerate, aiClassify ON *.* TO ai_analyst_role;
+GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
+```
+
+يؤدي ضبط الإعداد [`allow_ai_functions`](/ar/reference/settings/session-settings/allow#allow_ai_functions) (المفعّل افتراضيًا) على `0` إلى تعطيل دوال الذكاء الاصطناعي، ويمكن ذلك مثلًا في ملف تعريف الإعدادات أو باستخدام قيد. ومع `CONST`، لا يستطيع مستخدمو ملف التعريف تمكينها:
+
+```sql
+CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
+```
+
+لا تُنفَّذ دوال الذكاء الاصطناعي إلا في الاستعلامات التي يشغّلها المستخدم. فهي مرفوضة في عمليات التعديل (`ALTER TABLE ... UPDATE`، و`ALTER TABLE ... DELETE`)، وفي مفاتيح الجدول وTTL وفهارس تخطي البيانات والإسقاطات الخاصة به، إذ تُنفَّذ جميعها في الخلفية. كما ترفع عمليات تفريغ `Buffer` استثناءً عند تقييمها لدالة ذكاء اصطناعي. تُقيَّم أعمدة `DEFAULT` و`MATERIALIZED` أثناء عملية الإدراج؛ أما عند إضافة عمود من هذا النوع باستخدام `ALTER TABLE`، فتحسبه أجزاء البيانات الموجودة في الخلفية، حيث لا تُنفَّذ دوال الذكاء الاصطناعي.
+
+لملء عمود في الصفوف الموجودة، استخدم عملية [`UPDATE`](/ar/reference/statements/update) الخفيفة، التي يُنفّذها الاستعلام نفسه ولا تكتب سوى العمود المُحدَّث:
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+أما الجداول التي لا تستوفي [متطلبات التحديث خفيف الوزن](/ar/reference/statements/update#lightweight-update-requirements)، فاستخدم معها `INSERT ... SELECT`، على سبيل المثال بمعالجة تقسيم واحد في كل مرة:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### معلمات المجموعة المسماة {#named-collection-parameters}
@@ -114,7 +151,7 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
 
 ### إعدادات على مستوى الاستعلام {#query-level-settings}
 
-تَرِد جميع الإعدادات المتعلقة بالذكاء الاصطناعي في [الإعدادات](/ar/reference/settings/session-settings) تحت البادئة `ai_function_`.
+تَرِد جميع الإعدادات المتعلقة بالذكاء الاصطناعي في [الإعدادات](/ar/reference/settings/session-settings) تحت البادئة `ai_function_`، باستثناء إعدادات [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache).
 
 ### تكوين الخادم {#server-configuration}
 
@@ -158,6 +195,37 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
 
 لاحظ أنه في كلتا الحالتين يتلقى الموفّر بيانات الإدخال بصيغة مكشوفة بعد إنهاء TLS؛ إذ لا يحمي TLS البيانات إلا على مسار الشبكة بين الخادم والموفّر.
 
+### ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي {#ai-call-result-cache}
+
+يحتفظ الخادم بالاستجابات التي يتلقاها من مزودي خدمات الذكاء الاصطناعي في ذاكرة تخزين مؤقت مشتركة بين جميع الاستعلامات. فعندما ترسل دالة ذكاء اصطناعي طلبًا سبق أن أرسله الخادم، كقيمة متكررة في عمود ذي عدد عناصر منخفض، أو صفوف تكررت بفعل عملية ربط (join)، أو البيانات نفسها في استعلام لاحق، فإنها تعيد استخدام الاستجابة المخزّنة مؤقتًا بدلًا من إرسال الطلب مجددًا. ولا تستهلك الاستجابة المُعاد استخدامها أي رموز، ولا تُحتسب ضمن الحصص المخصصة لكل استعلام، ولا تنتظر ردّ المزوّد.
+
+يُحدَّد الطلب بالعناصر التالية: المستخدم، والدالة، والمزوّد، ونقطة النهاية، وإصدار واجهة برمجة التطبيقات ومفتاحها في المجموعة المسمّاة، والنموذج، والمعلمات الأخرى (مثل `max_tokens` أو `dimensions`)، والتعليمات المشتقة من الوسيطات الثابتة (مثل فئات `aiClassify`)، والإدخال. وأي طلب يختلف في أيٍّ من هذه العناصر يُرسَل إلى المزوّد. ولكل مستخدم استجاباته المخزّنة مؤقتًا الخاصة به، فلا يتلقى أي مستخدم استجابة مخزّنة مؤقتًا لطلب مستخدم آخر. وترسل `aiEmbed` و`aiSimilarity` الطلب نفسه للنص الواحد، ولذلك تتشاركان التضمين المخزّن مؤقتًا له.
+
+لا يُجاب عن الطلبات ذات قيمة `temperature` غير الصفرية من ذاكرة التخزين المؤقت ولا تُخزَّن فيها مطلقًا، لأن قيمة `temperature` غير الصفرية تطلب من النموذج عينة جديدة في كل مرة. وتستخدم `aiGenerate` (`0.7`) و`aiTranslate` (`0.3`) افتراضيًا قيمة `temperature` غير صفرية. ولتمكينهما من استخدام ذاكرة التخزين المؤقت، اضبط `temperature` على `0` في خريطة المعلمات.
+
+لا تفيد ذاكرة التخزين المؤقت في الحالات التالية:
+
+* عندما تكون جميع المدخلات مختلفة.
+* عندما يفشل طلب، أو يُتخطّى صف بسبب نفاد الحصة. إذ لا تُخزَّن حالات الفشل مؤقتًا: فالصفوف ذات الإدخال نفسه التي تشترك في الطلب الفاشل تحصل هي أيضًا على القيمة الافتراضية، وتُعيد الطلبات اللاحقة إرسال الإدخال.
+* عندما ترسل عدة خيوط تنفيذ الطلب نفسه في الوقت ذاته. فلا ينتظر خيط التنفيذ استجابة خيط آخر، ولذا قد يرسل كلٌّ منها طلبه الخاص.
+
+تُهيَّأ ذاكرة التخزين المؤقت عبر ثلاثة إعدادات:
+
+* [`use_ai_call_result_cache`](/ar/reference/settings/session-settings) يفعّل استخدام ذاكرة التخزين المؤقت أو يعطّله على مستوى الاستعلام، وهو مفعّل افتراضيًا.
+* [`ai_call_result_cache_size`](/ar/reference/settings/server-settings/settings) إعداد خادم يحدد الحجم الأقصى لذاكرة التخزين المؤقت بالبايت، وقيمته الافتراضية 64 MiB. وعند امتلاء ذاكرة التخزين المؤقت، تُحذف بعض الاستجابات لإفساح المجال. وتؤدي القيمة `0` إلى تعطيل ذاكرة التخزين المؤقت وحذف جميع استجاباتها. ويمكن تغيير هذا الإعداد أثناء التشغيل.
+* [`ai_call_result_cache_ttl`](/ar/reference/settings/server-settings/settings) إعداد خادم يحدد المدة بالثواني التي تظل خلالها الاستجابة المخزّنة مؤقتًا صالحة للاستخدام. وأي طلب تكون استجابته المخزّنة أقدم من ذلك يُعاد إرساله إلى المزوّد، وهو أمر مفيد عندما يُحتمل أن يحدّث المزوّد النموذج الذي يحمل الاسم نفسه. والقيمة `0`، وهي الافتراضية، تعني أن الاستجابات لا تنتهي صلاحيتها أبدًا. ويمكن تغيير هذا الإعداد أثناء التشغيل، ويسري على الاستجابات الموجودة فعلًا في ذاكرة التخزين المؤقت.
+
+تحذف العبارة [`SYSTEM CLEAR AI CALL RESULT CACHE`](/ar/reference/statements/system) جميع الاستجابات المخزّنة مؤقتًا.
+
+على سبيل المثال، يترجم هذا الاستعلام كل مراجعة مميزة مرة واحدة فقط، ولا يرسل أي استعلام لاحق يترجم المراجعات نفسها أي طلبات:
+
+```sql
+SELECT aiTranslate(review, 'French', map('credentials', 'ai_credentials', 'temperature', '0'))
+FROM reviews;
+```
+
+يُظهر `AICallResultCacheHits` و`AICallResultCacheMisses` (راجع [إمكانية المراقبة](#observability)) عدد الطلبات التي أعادت استخدام استجابة مخزّنة مؤقتًا وعدد الطلبات التي لم تُعِد استخدامها. ويُظهر `AICallResultCacheEvictions` عدد الاستجابات التي حُذفت إما بسبب امتلاء ذاكرة التخزين المؤقت أو لتجاوز عمرها مدة TTL. أما المقاييس الحالية `AICallResultCacheBytes` و`AICallResultCacheCells` في [`system.metrics`](/ar/reference/system-tables/metrics) فتُظهر حجم ذاكرة التخزين المؤقت.
+
 ### معدل النقل {#throughput}
 
 تختلف دوال الذكاء الاصطناعي عن معظم دوال ClickHouse التقليدية في أن معدل النقل الخاص بها يتوقف بالكامل تقريبًا على نقطة النهاية البعيدة التي ترسل إليها الطلبات، لا على موارد CPU أو IO المحلية. ولذلك تستفيد هذه الدوال استفادة كبيرة من رفع مستوى التزامن إلى ما يتجاوز القيمة المعتادة لـ `max_threads` المستخدمة في سائر أجزاء ClickHouse. ولهذا تُرسَل الطلبات من مجمّع خيوط مخصص على مستوى الخادم بأكمله. ويحدّد حجم هذا المجمّع (`ai_function_max_thread_pool_size`، وهو إعداد خادم) الحد الأقصى لعدد طلبات مزود خدمات الذكاء الاصطناعي التي يمكن أن تكون قيد الإرسال في آنٍ واحد على مستوى الخادم بأكمله، عبر جميع الاستعلامات.
@@ -187,41 +255,73 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
   في حالة العرض المُجسَّد، يجب تحديد الإعدادات في عبارة `INSERT` التي تغذّي الجدول المصدر للعرض، لا في عبارة `CREATE MATERIALIZED VIEW`؛ إذ تُقرأ الحصص من الاستعلام ذي المستوى الأعلى، ويُتجاهل أي عبارة `SETTINGS` في تعريف العرض.
 </Note>
 
-## الموفّرون المدعومون {#supported-providers}
+## المزوّدون المدعومون {#supported-providers}
 
-| الموفّر   | قيمة `provider` | وظائف الدردشة | ملاحظات                             |
-| --------- | --------------- | ------------- | ----------------------------------- |
-| OpenAI    | `'openai'`      | نعم           | الموفّر الافتراضي.                  |
-| Anthropic | `'anthropic'`   | نعم           | يستخدم نقطة النهاية `/v1/messages`. |
+| المزوّد               | قيمة `provider` | دوال الدردشة | ملاحظات                                                                                                                                                                                      |
+| --------------------- | --------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenAI                | `'openai'`      | نعم          | المزوّد الافتراضي.                                                                                                                                                                           |
+| Anthropic             | `'anthropic'`   | نعم          | يستخدم نقطة النهاية `/v1/messages`.                                                                                                                                                          |
+| HuggingFace TEI       | `'openai'`      | لا           | خادم تضمينات متوافق مع OpenAI للدالتين `aiEmbed` و`aiSimilarity`. لا يُبلّغ عن استخدام الرموز.                                                                                               |
+| OpenRouter            | `'openai'`      | نعم          | متوافق مع OpenAI. استخدم `https://openrouter.ai/api/v1/chat/completions` لدوال النص و`https://openrouter.ai/api/v1/embeddings` لدوال التضمين. تأتي أسماء النماذج بالصيغة `<vendor>/<model>`. |
+| vLLM، Ollama، LiteLLM | `'openai'`      | نعم          | خوادم متوافقة مع OpenAI.                                                                                                                                                                     |
 
-## Observability {#observability}
+## إمكانية المراقبة {#observability}
 
-يُتتبَّع نشاط AI function عبر [ProfileEvents](/ar/reference/system-tables/query_log) في ClickHouse:
+يُتتبَّع نشاط دوال الذكاء الاصطناعي عبر [ProfileEvents](/ar/reference/system-tables/query_log) في ClickHouse:
 
-| ProfileEvent      | Description                                                                                  |
-| ----------------- | -------------------------------------------------------------------------------------------- |
-| `AIAPICalls`      | عدد طلبات HTTP المُرسلة إلى موفّر الذكاء الاصطناعي.                                          |
-| `AIInputTokens`   | إجمالي رموز الإدخال المستهلَكة.                                                              |
-| `AIOutputTokens`  | إجمالي رموز الإخراج المستهلَكة.                                                              |
-| `AIRowsProcessed` | عدد الصفوف التي تلقّت نتيجة.                                                                 |
-| `AIRowsSkipped`   | عدد الصفوف التي جرى تخطيها (تم تجاوز الحصة، أو حدث خطأ مع `ai_function_throw_on_error = 0`). |
+| ProfileEvent                 | الوصف                                                                                                                                                                                                                   |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AIAPICalls`                 | عدد طلبات HTTP المُرسَلة إلى مزود خدمات الذكاء الاصطناعي.                                                                                                                                                               |
+| `AIInputTokens`              | إجمالي رموز الإدخال المستهلكة، بما في ذلك عمليات القراءة من ذاكرة التخزين المؤقت والكتابة فيها.                                                                                                                         |
+| `AIOutputTokens`             | إجمالي رموز الإخراج المستهلكة.                                                                                                                                                                                          |
+| `AICacheReadTokens`          | رموز الإدخال المقروءة من ذاكرة التخزين المؤقت للموجّهات لدى المزوّد.                                                                                                                                                    |
+| `AICacheWriteTokens`         | رموز الإدخال المكتوبة في ذاكرة التخزين المؤقت للموجّهات لدى المزوّد.                                                                                                                                                    |
+| `AIRequestMicroseconds`      | إجمالي الوقت المستغرق في استدعاءات مزود خدمات الذكاء الاصطناعي (تسلسل الطلب، والرحلة ذهابًا وإيابًا عبر HTTP، والتحليل النحوي للاستجابة)، بما في ذلك المحاولات الفاشلة، ودون احتساب التأخير بين محاولات إعادة المحاولة. |
+| `AIRetryBackoffMicroseconds` | إجمالي وقت الانتظار قبل إعادة محاولة استدعاءات مزود خدمات الذكاء الاصطناعي الفاشلة.                                                                                                                                     |
+| `AIRowsProcessed`            | عدد الصفوف التي تلقّت نتيجة.                                                                                                                                                                                            |
+| `AIRowsSkipped`              | عدد الصفوف المتجاهَلة (بسبب تجاوز الحصة، أو حدوث خطأ مع `ai_function_throw_on_error = 0`).                                                                                                                              |
+| `AICallResultCacheHits`      | عدد الطلبات التي خُدمت من [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache).                                                                                                              |
+| `AICallResultCacheMisses`    | عدد الطلبات التي لم يُعثر عليها في [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache).                                                                                                     |
+| `AICallResultCacheEvictions` | عدد الاستجابات المحذوفة من [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache) بسبب امتلائها أو لأنها أقدم من `ai_call_result_cache_ttl`.                                                   |
+
+تُجمَع الأزمنة عبر عمليات التنفيذ وخيوط التنفيذ، لذا قد تتجاوز زمن الساعة الفعلي للاستعلام.
+اقسم `AIRequestMicroseconds` على `AIAPICalls` للحصول على متوسط زمن الانتقال لكل طلب، بما في ذلك المحاولات الفاشلة.
+هذه العدادات محسوبة على مستوى الاستعلام، ولا توفّر معلومات عن زمن الانتقال لكل طلب على حدة.
+إذا استدعى استعلامٌ عدة دوال ذكاء اصطناعي، فتُجمَع قيمها معًا.
+
+`AICacheReadTokens` و`AICacheWriteTokens` هما مجموعتان جزئيتان من `AIInputTokens`، وليستا رموزًا إضافية. وهما تعكسان عمليات القراءة/الكتابة في ذاكرة التخزين المؤقت التي يُبلغ عنها المزوّد، لا [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache) في ClickHouse. أما المزوّد الذي لا يُبلغ عن استخدام ذاكرة التخزين المؤقت فتكون
+رموز ذاكرة التخزين المؤقت لديه صفرًا.
 
 استعلم عن هذه الأحداث:
 
 ```sql
+SYSTEM FLUSH LOGS;
+
 SELECT
+    query_duration_ms,
     ProfileEvents['AIAPICalls'] AS api_calls,
+    ProfileEvents['AIRequestMicroseconds'] / 1000 AS request_ms,
+    request_ms / nullIf(api_calls, 0) AS mean_request_ms,
+    ProfileEvents['AIRetryBackoffMicroseconds'] / 1000 AS retry_backoff_ms,
+    ProfileEvents['AIRowsProcessed'] AS rows_processed,
+    ProfileEvents['AIRowsSkipped'] AS rows_skipped,
     ProfileEvents['AIInputTokens'] AS input_tokens,
-    ProfileEvents['AIOutputTokens'] AS output_tokens
+    ProfileEvents['AIOutputTokens'] AS output_tokens,
+    ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
+    ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
+    ProfileEvents['AICallResultCacheHits'] AS result_cache_hits
 FROM system.query_log
 WHERE query_id = 'query_id'
-AND type = 'QueryFinish'
+AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
 ORDER BY event_time DESC;
 ```
 
+يكون الإعدادان `log_queries` و`log_profile_events` مفعّلين افتراضيًا، وذلك لتسجيل هذه الأحداث في `system.query_log`.
+كما تتوفر الإجماليات على مستوى الخادم بأكمله في `system.events`.
+
 {/*
-  يُستبدل المحتوى داخل الوسوم أدناه، وقت بناء إطار عمل التوثيق، بـ
-  توثيق مُولَّد من system.functions. يُرجى عدم تعديل الوسوم أو حذفها.
+  يُستبدل محتوى الوسوم أدناه أثناء إصدار إطار عمل التوثيق
+  بوثائق مولّدة من system.functions. يُرجى عدم تعديل الوسوم أو إزالتها.
   راجع: https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogenerated-documentation-from-source.md
   */}
 

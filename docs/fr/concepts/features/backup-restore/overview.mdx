@@ -92,30 +92,27 @@ commande de sauvegarde renvoie immédiatement, et le processus de sauvegarde s&#
 Si les commandes ne sont pas marquées `ASYNC`, le processus de sauvegarde est synchrone et
 la commande reste bloquée jusqu&#39;à ce que la sauvegarde soit terminée.
 
-## Sauvegardes concurrentes ou non concurrentes {#concurrent-vs-non-concurrent}
+## Sauvegardes concurrentes et non-concurrentes {#concurrent-vs-non-concurrent}
 
-Par défaut, ClickHouse autorise les sauvegardes et les restaurations
-concurrentes. Cela signifie que vous
-pouvez lancer simultanément plusieurs opérations de sauvegarde ou de restauration. Cependant,
-des paramètres au niveau du serveur permettent de désactiver ce comportement. Si vous définissez
-ces paramètres sur false, une seule opération de sauvegarde ou de restauration peut s’exécuter
-sur un cluster à la fois. Cela peut aider à éviter la contention des ressources ou d’éventuels
-conflits entre les opérations.
+Par défaut, une seule opération `BACKUP` et une seule opération `RESTORE` peuvent s’exécuter à la fois.
 
-Pour interdire les sauvegardes/restaurations concurrentes, vous pouvez utiliser respectivement les paramètres suivants :
+Si une deuxième opération `BACKUP` est lancée alors qu’une autre est déjà en cours, elle échoue avec l’erreur `CONCURRENT_ACCESS_NOT_SUPPORTED`.
+Il en va de même pour `RESTORE`.
+
+Pour les opérations `ON CLUSTER`, cette limite s’applique à tous les clusters qui utilisent le même chemin Keeper (`backups.zookeeper_path`, `/clickhouse/backups` par défaut).
+
+Pour autoriser les sauvegardes et restaurations concurrentes, définissez les deux paramètres du serveur suivants sur `true`, puis redémarrez le serveur :
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
 
-La valeur par défaut des deux est true ; par défaut, les sauvegardes/restaurations concurrentes sont donc
-autorisées. Lorsque ces paramètres sont définis sur false sur un cluster, une seule sauvegarde/restauration
-peut être exécutée sur un cluster à la fois.
+Le serveur ne lit ces paramètres qu’une seule fois : `SYSTEM RELOAD CONFIG` ne permet donc pas d’appliquer une modification.
 
 ## Sauvegardes compressées ou non compressées {#compressed-vs-uncompressed}
 
@@ -132,14 +129,18 @@ BACKUP TABLE test.table
 ## Utilisation des collections nommées {#using-named-collections}
 
 Les collections nommées vous permettent de stocker des paires clé-valeur (comme des identifiants S3, des endpoints et des paramètres) réutilisables dans les opérations de sauvegarde/restauration.
-Elles permettent de :
+Elles permettent de :
 
 * Masquer les identifiants aux utilisateurs sans accès administrateur
 * Simplifier les commandes en centralisant les configurations complexes
 * Assurer la cohérence entre les opérations
 * Éviter l’exposition des identifiants dans les journaux de requêtes
 
-Voir [« collections nommées »](/fr/concepts/features/configuration/server-config/named-collections) pour plus de détails.
+Voir [« collections nommées »](/fr/concepts/features/configuration/server-config/named-collections) pour plus de détails.
+
+Les collections nommées créées via DDL peuvent elles-mêmes être exportées dans une sauvegarde, puis restaurées à partir de
+celle-ci, via la table `system.named_collections` ; voir
+[« Sauvegarde et restauration des collections nommées »](/fr/concepts/features/backup-restore/named-collections).
 
 ## Sauvegarde des tables système, de journalisation ou de gestion des accès {#system-backups}
 
@@ -167,6 +168,13 @@ Cette fonctionnalité ne fonctionne que pour les configurations gérées au moye
 (désignées sous le nom de [&quot;contrôle d’accès et gestion des comptes pilotés par SQL&quot;](/fr/concepts/features/security/access-rights#enabling-access-control)).
 Les configurations d’accès définies dans les fichiers de configuration du serveur ClickHouse (par ex. `users.xml`)
 ne sont pas incluses dans les sauvegardes et ne peuvent pas être restaurées par cette méthode.
+
+<Note>
+  Dans les versions de ClickHouse antérieures à la 26.10, les politiques de lignes, les settings profiles et les quotas restaurés avec `RESTORE` apparaissent
+  dans `system.row_policies`, `system.settings_profiles` et `system.quotas`, mais ne sont pas appliqués immédiatement
+  aux requêtes. Exécutez [`SYSTEM RELOAD USERS`](/fr/reference/statements/system#reload-users) une fois la restauration terminée
+  pour les appliquer.
+</Note>
 
 ## Syntaxe générale {#syntax}
 

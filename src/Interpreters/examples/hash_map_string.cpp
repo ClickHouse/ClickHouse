@@ -116,7 +116,8 @@ struct FastHash64
 
         while (pos != end)
         {
-            v = *pos++;
+            v = *pos;
+            ++pos;
             h ^= mix(v);
             h *= m;
         }
@@ -336,8 +337,6 @@ int mainEntryExampleHashMapString(int argc, char ** argv)
     if (!m || m == 1)
     {
         Stopwatch watch;
-
-        //using Map = HashMap<Key, Value>;
 
         /// Saving the hash accelerates the resize by about 2 times, and the overall performance by 6-8%.
         using Map = HashMapWithSavedHash<Key, Value, DefaultHash<Key>, Grower>;
