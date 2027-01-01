@@ -15,6 +15,9 @@
     <!-- A chain of joins on the sorting key, planned two tables at a time: the joins between the groups. -->
     <query>SELECT count() FROM join_chain_t1 JOIN join_chain_t2 USING (id) JOIN join_chain_t3 USING (id) JOIN join_chain_t4 USING (id) SETTINGS query_plan_optimize_join_order_limit = 2</query>
 
+    <!-- Planning only: the search for the join order of 12 tables sorted by their one join key, where merge joins win. -->
+    <query>EXPLAIN SELECT count() FROM join_chain_t1 AS a1 JOIN join_chain_t2 AS a2 USING (id) JOIN join_chain_t3 AS a3 USING (id) JOIN join_chain_t4 AS a4 USING (id) JOIN join_chain_t1 AS b1 USING (id) JOIN join_chain_t2 AS b2 USING (id) JOIN join_chain_t3 AS b3 USING (id) JOIN join_chain_t4 AS b4 USING (id) JOIN join_chain_t1 AS c1 USING (id) JOIN join_chain_t2 AS c2 USING (id) JOIN join_chain_t3 AS c3 USING (id) JOIN join_chain_t4 AS c4 USING (id)</query>
+
     <drop_query>DROP TABLE IF EXISTS join_chain_t1</drop_query>
     <drop_query>DROP TABLE IF EXISTS join_chain_t2</drop_query>
     <drop_query>DROP TABLE IF EXISTS join_chain_t3</drop_query>
