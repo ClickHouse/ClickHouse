@@ -86,6 +86,73 @@ namespace
 }
 
 
+namespace
+{
+    /// A group is allocated on its first write. A read of an unallocated group sees a shared empty one and allocates
+    /// nothing, so the callers keep seeing the empty value the field used to hold inline. Kept in one place so that a
+    /// field added to a group later needs neither an empty constant of its own nor another null-checked branch.
+    template <typename Pointer>
+    const auto & getOrEmpty(const Pointer & extras)
+    {
+        static const typename Pointer::element_type empty;
+        return extras ? *extras : empty;
+    }
+
+    template <typename Pointer>
+    auto & getOrCreate(Pointer & extras)
+    {
+        using Extras = typename Pointer::element_type;
+        if (!extras)
+            extras = std::make_unique<Extras>();
+        return *extras;
+    }
+}
+
+const String & BackupFileInfo::referenceTarget() const
+{
+    return getOrEmpty(reference_extras).reference_target;
+}
+
+void BackupFileInfo::setReferenceTarget(String target)
+{
+    /// An empty target means the file is not a reference, which is what an unallocated group already says.
+    if (target.empty() && !reference_extras)
+        return;
+
+    getOrCreate(reference_extras).reference_target = std::move(target);
+}
+
+const Strings & BackupFileInfo::dataFileCopies() const
+{
+    return getOrEmpty(reference_extras).data_file_copies;
+}
+
+void BackupFileInfo::addDataFileCopy(String copy_file_name)
+{
+    getOrCreate(reference_extras).data_file_copies.push_back(std::move(copy_file_name));
+}
+
+void BackupFileInfo::clearDataFileCopies()
+{
+    if (reference_extras)
+        reference_extras->data_file_copies.clear();
+}
+
+const String & BackupFileInfo::objectKey() const
+{
+    return getOrEmpty(snapshot_extras).object_key;
+}
+
+void BackupFileInfo::setObjectKey(String key)
+{
+    /// An empty key means the backup stores this file's data itself, which is what an unallocated group already says.
+    if (key.empty() && !snapshot_extras)
+        return;
+
+    getOrCreate(snapshot_extras).object_key = std::move(key);
+}
+
+
 /// Note: this format doesn't allow to parse data back
 /// It is useful only for debugging purposes
 String BackupFileInfo::describe() const
@@ -93,15 +160,15 @@ String BackupFileInfo::describe() const
     String result;
     result += fmt::format("file_name: {};\n", file_name);
     result += fmt::format("size: {};\n", size);
-    result += fmt::format("object_key: {};\n", object_key);
+    result += fmt::format("object_key: {};\n", objectKey());
     result += fmt::format("checksum: {};\n", getHexUIntLowercase(checksum));
     result += fmt::format("base_size: {};\n", base_size);
     result += fmt::format("base_checksum: {};\n", getHexUIntLowercase(base_checksum));
     result += fmt::format("data_file_name: {};\n", data_file_name);
     result += fmt::format("data_file_index: {};\n", data_file_index);
     result += fmt::format("encrypted_by_disk: {};\n", encrypted_by_disk);
-    if (!reference_target.empty())
-        result += fmt::format("reference_target: {};\n", reference_target);
+    if (isReference())
+        result += fmt::format("reference_target: {};\n", referenceTarget());
     return result;
 }
 
@@ -126,8 +193,9 @@ BackupFileInfo buildFileInfoForBackupEntry(
     /// If it's a "reference" just set the target to a concrete file
     if (backup_entry->isReference())
     {
-        info.reference_target = backup_entry->getReferenceTarget();
-        removeLeadingSlash(info.reference_target);
+        String reference_target = backup_entry->getReferenceTarget();
+        removeLeadingSlash(reference_target);
+        info.setReferenceTarget(std::move(reference_target));
         return info;
     }
 
@@ -136,7 +204,7 @@ BackupFileInfo buildFileInfoForBackupEntry(
 
     if (backup_entry->isFromRemoteFile())
     {
-        info.object_key = backup_entry->getRemotePath();
+        info.setObjectKey(backup_entry->getRemotePath());
         return info;
     }
 

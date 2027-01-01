@@ -453,10 +453,7 @@ String XGBoostModel::sanitizePredictParams(const PredictParameters & params)
         config.set(key, value);
     }
 
-    /// `Poco::JSON::Object::stringify` requires a `std::ostream`
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    config.stringify(oss);
-    return oss.str();
+    return config.stringify();
 }
 }
 

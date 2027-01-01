@@ -2,6 +2,7 @@
 #include <utility>
 #include <Common/Exception.h>
 #include <Poco/Net/HTTPMessage.h>
+#include <Poco/String.h>
 
 namespace DB
 {
@@ -65,17 +66,29 @@ HTTPResponseHeaders parseHTTPResponseHeaders(const std::string & default_content
     return {{{Poco::Net::HTTPMessage::CONTENT_TYPE, default_content_type}}};
 }
 
+bool isHTTPFramingHeader(const String & name)
+{
+    return Poco::icompare(name, Poco::Net::HTTPMessage::CONTENT_LENGTH) == 0
+        || Poco::icompare(name, Poco::Net::HTTPMessage::TRANSFER_ENCODING) == 0;
+}
+
+void setConfiguredHTTPResponseHeader(Poco::Net::HTTPResponse & response, const String & name, const String & value)
+{
+    if (!isHTTPFramingHeader(name))
+        response.set(name, value);
+}
+
 void applyHTTPResponseHeaders(Poco::Net::HTTPResponse & response, const HTTPResponseHeaderSetup & setup)
 {
     if (setup)
         for (const auto & [header_name, header_value] : *setup)
-            response.set(header_name, header_value);
+            setConfiguredHTTPResponseHeader(response, header_name, header_value);
 }
 
 void applyHTTPResponseHeaders(Poco::Net::HTTPResponse & response, const HTTPResponseHeaders & setup)
 {
     for (const auto & [header_name, header_value] : setup)
-        response.set(header_name, header_value);
+        setConfiguredHTTPResponseHeader(response, header_name, header_value);
 }
 
 HTTPResponseHeaders parseHTTPResponseHeadersWithCommons(

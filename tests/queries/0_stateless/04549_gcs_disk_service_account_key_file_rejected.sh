@@ -5,7 +5,8 @@
 # Verify that a dynamic GCS disk created from user SQL cannot use `service_account_key_file` to make the
 # server read an arbitrary local file path supplied by the query: `getDiskConfigurationFromAST.cpp` must
 # reject it outright (this check does not depend on `USE_GOOGLE_CLOUD`, since it runs on the AST before the
-# disk is handed to the object storage factory). An inline `service_account_key` (not a path) must still be
+# disk is handed to the object storage factory). The rejection must also cover a backend whose type may
+# come from an `include` and could resolve to `gcs`. An inline `service_account_key` (not a path) must still be
 # allowed by this check.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,6 +39,18 @@ $CLICKHOUSE_CLIENT --use_native_gcs=1 -m -q "
     CREATE TABLE ${TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS disk = disk(name = '${DISK}_s3t', type = s3, object_storage_type = gcs,
         endpoint = 'https://storage.googleapis.com/${DB}_s3t/',
+        service_account_key_file = '/etc/passwd'); -- { serverError ACCESS_DENIED }
+"
+
+# `include` resolves named nodes from the server-side substitutions file only after these checks run, so a
+# disk with an `include` that is not provably non-GCS is treated as potentially GCS: the included configuration
+# could supply `type = gcs`, making the server open the `service_account_key_file` from the AST. It is
+# rejected on the AST (before the include is even resolved), so it is safe in every build type. The
+# complementary case -- the key file or credential fields coming from the included configuration itself --
+# is guarded post-resolution by `validateResolvedGCSDiskCredentials`, which needs a real include target.
+$CLICKHOUSE_CLIENT --dynamic_disk_allow_include=1 -m -q "
+    CREATE TABLE ${TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS disk = disk(name = '${DISK}_incl', include = '${DB}_gcs_disk',
         service_account_key_file = '/etc/passwd'); -- { serverError ACCESS_DENIED }
 "
 

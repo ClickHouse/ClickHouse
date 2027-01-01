@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeMutationStatus.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Access/ContextAccess.h>
 #include <Common/HiddenSecret.h>
 #include <Core/Settings.h>
@@ -114,7 +115,11 @@ ColumnsDescription StorageSystemMutations::getColumnsDescription()
         },
         { "latest_failed_part",           make_intrusive<DataTypeString>(), "The name of the most recent part that could not be mutated."},
         { "latest_fail_time",             make_intrusive<DataTypeDateTime>(), "The date and time of the most recent part mutation failure."},
-        { "latest_fail_reason",           make_intrusive<DataTypeString>(), "The exception message that caused the most recent part mutation failure."},
+        { "latest_fail_reason",           make_intrusive<DataTypeString>(),
+            "The exception message that caused the most recent part mutation failure. "
+            "Empty without the `SELECT` privilege on the table, or when a row policy or masking policy restricts the table for the user, "
+            "because the message can contain the table's values."
+        },
         { "latest_fail_error_code_name",  make_intrusive<DataTypeString>(), "The error code of the exception that caused the most recent part mutation failure."},
         { "affected_rows",                make_intrusive<DataTypeUInt64>(),
             "The number of rows of `MergeTree` and `ReplicatedMergeTree` tables affected by the command in the parts mutated so far: deleted by a `DELETE` command or updated by an `UPDATE` command. "
@@ -208,11 +213,20 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
         auto table = (*col_table)[i_storage].safeGet<String>();
 
         std::vector<MergeTreeMutationStatus> statuses;
+        bool can_read_exception = false;
         {
             const IStorage * storage = merge_tree_tables[database][table].get();
             /// NOLINT(storage-cast): `merge_tree_tables` is filled with already resolved storages.
             if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(storage))
+            {
                 statuses = merge_tree->getMutationsStatus();
+                /// The message of an exception can quote values of the table's rows.
+                /// Reads apply masking policies by the table's current name, so both names are checked.
+                can_read_exception = !statuses.empty() && access->isGranted(AccessType::SELECT, database, table)
+                    && !isReadRestrictedByRowPolicies(*merge_tree, StorageID(database, table), context)
+                    && !MergeTreeData::hasEnabledMaskingPolicies(StorageID(database, table), context)
+                    && !merge_tree->hasEnabledMaskingPolicies(context);
+            }
         }
 
         for (const MergeTreeMutationStatus & status : statuses)
@@ -248,45 +262,121 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
 
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(database);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(table);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.id);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(database);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(table);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.id);
+                ++res_index;
+            }
+            ++src_index;
             /// Parsing the command costs much more than everything else here, so it is done only when the column is queried.
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(show_secrets ? status.command : hideSecretsInCommand(context, status.command));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(UInt64(status.create_time));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(UInt64(status.finish_time));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(block_partition_ids);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(block_numbers);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_in_progress_names);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_to_do_names);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_to_do_names.size());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_postpone_reasons_map);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.is_done);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.is_killed);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.latest_failed_part);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(UInt64(status.latest_fail_time));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.latest_fail_reason);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.latest_fail_error_code_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.affected_rows);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(show_secrets ? status.command : hideSecretsInCommand(context, status.command));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(UInt64(status.create_time));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(UInt64(status.finish_time));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(block_partition_ids);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(block_numbers);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_in_progress_names);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_to_do_names);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_to_do_names.size());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_postpone_reasons_map);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.is_done);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.is_killed);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.latest_failed_part);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(UInt64(status.latest_fail_time));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(can_read_exception ? status.latest_fail_reason : String{});
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.latest_fail_error_code_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.affected_rows);
+                ++res_index;
+            }
+            ++src_index;
         }
     }
 }

@@ -124,9 +124,14 @@ public:
     void needGather();
 
     /// -- Filesystem cache stage --
-    void needFilesystemCache(FileCachePtr cache, FilesystemCacheSettings cache_settings, std::shared_ptr<FilesystemCacheLog> cache_log = nullptr);
+    void needFilesystemCache(
+        FileCachePtr cache,
+        String storage_hash,
+        FilesystemCacheSettings cache_settings,
+        std::shared_ptr<FilesystemCacheLog> cache_log = nullptr);
 
-    /// Overload with a custom cache key and origin, bypassing the default `FileCacheKey::fromPath` derivation.
+    /// Overload with a custom cache key and origin, bypassing the default
+    /// `FileCacheKey::fromObject(storage_hash, object.remote_path)` derivation.
     /// Used by `StorageObjectStorageSource` where the cache key is `SipHash(<storage hash> + path + etag)`.
     void needFilesystemCache(
         FileCachePtr cache,
@@ -173,6 +178,11 @@ public:
     /// otherwise the source request starts unbounded and is reopened when the caller sets the range.
     void setInitialReadUntilPosition(size_t position) { initial_read_until_position = position; }
 
+    /// For a caller that reads a range of the decrypted file. With a filesystem cache below, the decryption stage reads
+    /// the headers bounded to them (see `ReadBuffer::setReadBounds`) and lifts those bounds afterwards, so the caller's
+    /// own bounds, or none, apply to its reads.
+    void boundEncryptionHeaderRead() { bound_encryption_header_read = true; }
+
     /// Let the `ReaderExecutor` path reuse held source connections, bounded by this limit. When it is
     /// not set, the executor uses the stateless one-shot path.
     void needLongConnectionLimit(std::shared_ptr<LongConnectionLimit> limit);
@@ -208,6 +218,7 @@ private:
         FileCachePtr cache;
         std::shared_ptr<FilesystemCacheLog> cache_log;
         FilesystemCacheSettings cache_settings;
+        String storage_hash;
         std::optional<FileCacheKey> custom_cache_key;       /// Override per-object cache key
         std::optional<FileCacheOriginInfo> custom_origin;   /// Override origin
     };
@@ -250,6 +261,7 @@ private:
     std::optional<AsyncPrefetchStage> async_prefetch;
     VectorWithMemoryTracking<DecryptionStage> decryption_stages;
     std::optional<size_t> initial_read_until_position;
+    bool bound_encryption_header_read = false;
     /// Global encryption-header cache for the executor; null unless a random-object-key disk set it.
     std::shared_ptr<EncryptionHeaderCache> encryption_header_cache;
 
