@@ -787,7 +787,7 @@ A coarse index still skips the blocks without a token, but it also returns the o
 Therefore:
 - The index is used only as a hint: the [direct read](#direct-read) keeps the original predicate, which is evaluated on the rows of the matching blocks, and [trivial count queries](#count-queries-perf) are not answered from the index.
 - Every merge of a part with a coarse index builds the text indexes of the merged part from its rows instead of merging the index files of the source parts.
-- The parameter requires a posting list codec other than `none`. Set `posting_list_codec` in the index definition, because the default codec can be changed by the table setting `text_index_posting_list_codec`.
+- The index definition must set `posting_list_codec` to a codec other than `none`. The codec is not taken from the table setting `text_index_posting_list_codec`, because a later change of the setting would make the index invalid.
 - The parameter cannot be combined with `support_phrase_search = 1` or with `scoring`.
 
 Creating an index with `coarse_granularity` requires the MergeTree setting [`allow_experimental_text_index_coarse_granularity`](/reference/settings/merge-tree-settings/allow-experimental).

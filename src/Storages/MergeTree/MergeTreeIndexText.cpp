@@ -3490,11 +3490,9 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
 
     UInt64 coarse_granularity = extractFieldOption<UInt64>(options, ARGUMENT_COARSE_GRANULARITY).value_or(0);
 
-    /// The validator checks the codec of the definition, but the table setting of the codec may change later.
     if (coarse_granularity != 0 && !has_codec)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Text index argument '{}' requires a posting list codec other than 'none', set '{}' explicitly",
-            ARGUMENT_COARSE_GRANULARITY, ARGUMENT_POSTING_LIST_CODEC);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' requires a posting list codec other than 'none'",
+            ARGUMENT_COARSE_GRANULARITY);
 
     /// The setting is a preference to preserve compatibility, not a hard constraint.
     /// If the setting contradicts the index features on the current version, the index features take precedence.
@@ -3642,6 +3640,13 @@ void textIndexValidator(const IndexDescription & index, bool is_stored_definitio
         if (!isValidCoarseGranularity(*coarse_granularity))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be a power of two between {} and {}, but got {}",
                 ARGUMENT_COARSE_GRANULARITY, MIN_COARSE_GRANULARITY, MAX_COARSE_GRANULARITY, *coarse_granularity);
+
+        /// A later change of the table setting, e.g. to `none`, would make the stored index definition invalid.
+        if (!is_stored_definition && !posting_list_codec_argument)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Text index argument '{}' requires the '{}' argument in the index definition: "
+                "the codec cannot be taken from the MergeTree setting `text_index_posting_list_codec`",
+                ARGUMENT_COARSE_GRANULARITY, ARGUMENT_POSTING_LIST_CODEC);
 
         /// The default lazy apply mode of the posting lists needs the block index of the codecs with packed blocks.
         if (posting_list_codec->getType() == IPostingListCodec::Type::None)
