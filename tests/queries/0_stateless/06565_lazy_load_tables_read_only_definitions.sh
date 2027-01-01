@@ -180,6 +180,7 @@ cat > "${work_dir}/users.xml" <<'EOF'
                 <query>GRANT INSERT ON db.src</query>
                 <query>GRANT SHOW DICTIONARIES ON db.*</query>
                 <query>GRANT SELECT ON system.dictionaries</query>
+                <query>GRANT SELECT ON ts_db.*</query>
             </grants>
         </default>
     </users>
@@ -189,6 +190,8 @@ EOF
 # The name of the table is not in these queries.
 cp "${work_dir}/unknown_type" "${dst_sql}"
 USERS_CONFIG="${work_dir}/users.xml" reader "
+SELECT '-- system.tables reads only the definitions of the tables that the user may see';
+SELECT name, engine FROM system.tables WHERE database = 'db' ORDER BY name;
 SELECT '-- a user who may not see the table does not get its name and the reason of a failed load';
 INSERT INTO db.src VALUES (1);
 SELECT name FROM system.dictionaries WHERE database = 'db';
@@ -200,14 +203,14 @@ SELECT '-- a query from another server does not get them';
 INSERT INTO db.src VALUES (1)"
 print_what_is_shown
 
-echo '-- the log lines for the client do not name the tables that INSERT loads'
+echo '-- the log lines for the client do not name the tables that are loaded for the query'
 # The views of `db.src` need more rights, so this INSERT fails after all tables are loaded.
 cp "${work_dir}/dst" "${dst_sql}"
-${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --calculate_text_stack_trace=0 \
-    --query "SET send_logs_level = 'trace'; INSERT INTO db.src VALUES (1)" \
+${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --calculate_text_stack_trace=0 --ignore-error \
+    --query "SET send_logs_level = 'test'; SELECT count() FROM ts_db.ts; INSERT INTO db.src VALUES (1)" \
     -- --custom_local_disks_base_directory="${work_dir}/" --users_config="${work_dir}/users.xml" < /dev/null 2> "${work_dir}/stderr"
 grep -c 'executeQuery: (from .*INSERT INTO db\.src' "${work_dir}/stderr"
-grep -c 'load table db\.' "${work_dir}/stderr"
+grep -c 'load table db\.\|\.sql' "${work_dir}/stderr"
 
 cp "${work_dir}/broken" "${dst_sql}"
 reader \

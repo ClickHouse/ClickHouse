@@ -44,12 +44,21 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/PoolId.h>
+#include <Common/ThreadPool.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Common/AsyncLoader.h>
 #include <Interpreters/TransactionManager.h>
 
 namespace fs = std::filesystem;
+
+namespace CurrentMetrics
+{
+    extern const Metric DatabaseOnDiskThreads;
+    extern const Metric DatabaseOnDiskThreadsActive;
+    extern const Metric DatabaseOnDiskThreadsScheduled;
+}
 
 namespace DB
 {
@@ -1091,24 +1100,47 @@ void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStric
 
 void DatabaseOrdinary::loadTableByUUIDOnDemand(const UUID & uuid) const
 {
-    if (!readsDefinitionsOnDemand())
+    Strings not_loaded_tables;
+    {
+        std::lock_guard lock(mutex);
+        if (!on_demand_loading_mode)
+            return;
+        for (const auto & [table_name, _] : startup_table)
+            if (!tables.contains(table_name))
+                not_loaded_tables.push_back(table_name);
+    }
+    if (not_loaded_tables.empty())
         return;
 
     std::mutex found_table_mutex;
     std::optional<String> found_table;
-    iterateMetadataFiles([&](const String & file_name)
     {
-        const String table_name = unescapeForFileName(file_name.substr(0, file_name.size() - strlen(".sql")));
-        if (tryGetTableNoWait(table_name))
-            return;
-
-        auto create_query = getCreateQueryFromMetadata(table_name, /*throw_on_error=*/ false);
-        if (create_query && create_query->as<const ASTCreateQuery &>().uuid == uuid)
+        /// The log lines name tables that the user may not see.
+        CurrentThread::HideLogsFromClientScope hide_logs_from_client;
+        ThreadPool pool(CurrentMetrics::DatabaseOnDiskThreads, CurrentMetrics::DatabaseOnDiskThreadsActive, CurrentMetrics::DatabaseOnDiskThreadsScheduled);
+        ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::DATABASE_ON_DISK);
+        for (const auto & table_name : not_loaded_tables)
         {
-            std::lock_guard lock(found_table_mutex);
-            found_table = table_name;
+            runner.enqueueAndKeepTrack([&]
+            {
+                try
+                {
+                    auto create_query = getCreateQueryFromMetadata(table_name, /*throw_on_error=*/ true);
+                    if (create_query->as<const ASTCreateQuery &>().uuid == uuid)
+                    {
+                        std::lock_guard lock(found_table_mutex);
+                        found_table = table_name;
+                    }
+                }
+                catch (...)
+                {
+                    /// Most likely it is not the table that the query needs.
+                    tryLogCurrentException(log);
+                }
+            });
         }
-    });
+        runner.waitForAllToFinishAndRethrowFirstError();
+    }
 
     if (found_table)
         waitTableStarted(*found_table);

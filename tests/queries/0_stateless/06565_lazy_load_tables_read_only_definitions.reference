@@ -65,8 +65,11 @@ definitions read: 10
 definitions read: 10
 -- nothing to check: the UUID is generated, or the table exists already
 definitions read: 0
+-- system.tables reads only the definitions of the tables that the user may see
+src	TableProxy
+definitions read: 1
 -- a user who may not see the table does not get its name and the reason of a failed load
-definitions read: 11
+definitions read: 10
 (ASYNC_LOAD_WAIT_FAILED)
 (ASYNC_LOAD_WAIT_FAILED)
 (ASYNC_LOAD_WAIT_FAILED)
@@ -77,7 +80,8 @@ definitions read: 9
 (ASYNC_LOAD_WAIT_FAILED)
 name: no
 reason: no
--- the log lines for the client do not name the tables that INSERT loads
+-- the log lines for the client do not name the tables that are loaded for the query
+0
 1
 0
 -- a broken definition
