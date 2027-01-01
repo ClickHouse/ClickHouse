@@ -9,6 +9,7 @@ keywords: ['ClickHouse Cloud', 'データレジリエンス', '災害復旧']
 
 このページでは、ClickHouse Cloud の災害復旧に関する推奨事項と、障害発生時にお客様が復旧するためのガイダンスを説明します。
 現在、ClickHouse Cloud は自動フェイルオーバーおよび複数の地理的リージョン間での自動同期をサポートしていません。
+サービスのデータを 2 つ目のリージョンへ同期的に複製し、手動フェイルオーバーにも対応する [cross-region レプリケーション](/ja/products/cloud/features/infrastructure/cross-region-replication) は、AWS でプライベートプレビューとして提供されています。
 
 <Tip>
   お客様は、サービスの規模や構成に応じた具体的な RTO を把握するため、定期的にバックアップからの復元テストを実施する必要があります。

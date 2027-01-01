@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 # `INTO OUTFILE ... COMPRESSION 'gzip'/'deflate' LEVEL N` validates N against `getCompressionLevelRange`.
-# With libdeflate, gzip/zlib accept compression levels up to 12; the zlib-ng fallback build
-# (`ENABLE_LIBDEFLATE=0`) keeps the zlib max of 9. Either way the SQL `LEVEL` form must stay in line
-# with the writer (and with the `output_format_compression_level` / `http_zlib_compression_level` paths),
-# so detect the build's max level from `system.build_options` and check the boundary accordingly.
+# gzip/zlib accept compression levels up to 12. The SQL `LEVEL` form must stay in line with the writer
+# (and with the `output_format_compression_level` / `http_zlib_compression_level` paths).
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -12,8 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -o pipefail
 
-# libdeflate extends the gzip/zlib max compression level from 9 to 12.
-max_level=$(${CLICKHOUSE_LOCAL} -q "SELECT if(value = '1', 12, 9) FROM system.build_options WHERE name = 'USE_LIBDEFLATE'")
+max_level=12
 over_level=$((max_level + 1))
 
 query="SELECT number, toString(number % 100) FROM numbers(100000)"

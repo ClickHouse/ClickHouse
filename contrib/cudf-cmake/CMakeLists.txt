@@ -997,7 +997,7 @@ target_link_libraries (_cudf PRIVATE
     $<LINK_ONLY:ch_contrib::xxHash>
 )
 target_include_directories (_cudf SYSTEM PRIVATE
-    "${ClickHouse_SOURCE_DIR}/contrib/zlib-ng"
+    "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat"
     "${ClickHouse_SOURCE_DIR}/contrib/xxHash"
 )
 

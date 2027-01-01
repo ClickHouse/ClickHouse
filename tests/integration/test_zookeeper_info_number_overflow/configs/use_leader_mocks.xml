@@ -1,0 +1,25 @@
+<clickhouse>
+    <zookeeper>
+        <node index="1">
+            <host>keeper</host>
+            <port>9181</port>
+        </node>
+        <node index="2">
+            <host>keeper</host>
+            <port>9994</port>
+        </node>
+        <node index="3">
+            <host>keeper</host>
+            <port>9995</port>
+        </node>
+        <node index="4">
+            <host>keeper</host>
+            <port>9997</port>
+        </node>
+        <node index="5">
+            <host>keeper</host>
+            <port>9998</port>
+        </node>
+        <zookeeper_load_balancing>in_order</zookeeper_load_balancing>
+    </zookeeper>
+</clickhouse>

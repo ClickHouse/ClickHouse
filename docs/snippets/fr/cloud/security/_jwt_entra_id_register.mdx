@@ -1,0 +1,133 @@
+---
+title: Enregistrement JWT Entra ID
+---
+
+## Enregistrer ClickHouse dans Entra ID {#register-in-entra-id}
+
+<Steps>
+  <Step title="Créer l’inscription d’application" id="create-app-registration">
+    Dans le centre d’administration Microsoft Entra, ouvrez **App registrations** et sélectionnez **New registration** :
+
+    * **Name** : un nom d’affichage, par exemple `clickhouse-production`.
+    * **Supported account types** : locataire unique. Selon la version du portail, cette option s’intitule **Single tenant only** ou **Accounts in this organizational directory only**.
+    * **Redirect URI** : laissez ce champ vide. Les utilisateurs se connectent via le flux de code d’appareil (device code flow), qui n’utilise pas d’URI de redirection.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Formulaire d’inscription d’une application dans le centre d’administration Microsoft Entra, avec un type de compte à locataire unique et sans URI de redirection](/images/cloud/security/jwt/entra-register-application.webp)
+      </Frame>
+    </div>
+
+    Sélectionnez **Register**. Sur la page **Overview**, copiez les valeurs suivantes :
+
+    * **Application (client) ID**, désigné ci-après par `<client-id>`. Il correspond à la revendication `aud` des jetons.
+    * **Directory (tenant) ID**, désigné ci-après par `<tenant-id>`. Il fait partie de l’émetteur et de l’URL JWKS.
+  </Step>
+
+  <Step title="Demander des jetons d’accès v2.0" id="request-v2-tokens">
+    Par défaut, Entra ID émet des jetons d’accès v1.0, dont l’émetteur est `https://sts.windows.net/<tenant-id>/`. Configurez plutôt l’application pour qu’elle reçoive des jetons v2.0, dont l’émetteur est `https://login.microsoftonline.com/<tenant-id>/v2.0` et dont la revendication `aud` correspond toujours à l’ID client.
+
+    Dans l’inscription de votre application, ouvrez **Manifest**, définissez la version du jeton d’accès sur `2`, puis sélectionnez **Enregistrer**. Le nom de la propriété dépend du format de manifest affiché par l’éditeur :
+
+    * Format Microsoft Graph : `requestedAccessTokenVersion` dans la section `api`.
+    * Format Azure AD Graph : la propriété de premier niveau `accessTokenAcceptedVersion`, comme dans la capture d’écran ci-dessous.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Éditeur du manifest de l’application avec accessTokenAcceptedVersion défini sur 2](/images/cloud/security/jwt/entra-manifest-token-version.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Exposer une API" id="expose-an-api">
+    Ouvrez **Expose an API** :
+
+    1. À côté de **Application ID URI**, sélectionnez **Add**, acceptez la valeur par défaut `api://<client-id>`, puis enregistrez. Les clients utilisent cet URI pour demander des jetons pour ClickHouse. Il ne modifie pas la revendication `aud` des jetons v2.0, qui reste l&#39;ID client.
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Page Expose an API avec le panneau Application ID URI affichant la valeur api:// par défaut](/images/cloud/security/jwt/entra-application-id-uri.webp)
+         </Frame>
+       </div>
+
+    2. Sélectionnez **Add a scope** et remplissez le formulaire. Les utilisateurs demandent cette portée lors de leur connexion. Les applications qui s&#39;authentifient en leur propre nom ne l&#39;utilisent pas.
+
+       | Champ                          | Valeur                                                 |
+       | ------------------------------ | ------------------------------------------------------ |
+       | **Scope name**                 | `access_as_application`                                |
+       | **Who can consent?**           | **Admins only**                                        |
+       | **Admin consent display name** | Par exemple, `Access ClickHouse as the signed-in user` |
+       | **Admin consent description**  | Description de votre choix                             |
+       | **State**                      | **Enabled**                                            |
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Panneau Add a scope avec la portée access\_as\_application, le consentement réservé aux administrateurs et l'état défini sur Enabled](/images/cloud/security/jwt/entra-add-scope.webp)
+         </Frame>
+       </div>
+  </Step>
+
+  <Step title="Autoriser une application cliente à authentifier les utilisateurs" id="authorize-client-application">
+    Les utilisateurs obtiennent des jetons via une application cliente publique. En pré-autorisant cette application pour la portée `access_as_application`, vous évitez que les utilisateurs aient à donner leur consentement. Ce guide utilise Azure CLI, dont l&#39;ID client est `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, à la fois pour `az` et pour `clickhouse-client --login`.
+
+    Dans **Expose an API**, sous **Authorized client applications**, sélectionnez **Add a client application**. Saisissez `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, sélectionnez la portée `api://<client-id>/access_as_application`, puis sélectionnez **Add application**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Panneau Add a client application avec l'ID client d'Azure CLI et la portée access\_as\_application sélectionnée](/images/cloud/security/jwt/entra-authorize-client-application.webp)
+      </Frame>
+    </div>
+
+    <Note>
+      Pour utiliser votre propre application cliente au lieu d&#39;Azure CLI, enregistrez une application distincte, définissez **Allow public client flows** sur **Yes** sous **Authentication**, puis pré-autorisez son ID client ici. Transmettez ensuite cet ID client via `--oauth-client-id` lorsque vous [vous connectez avec clickhouse-client](#sign-in-with-clickhouse-client). Si votre locataire n&#39;autorise pas le consentement des utilisateurs, un administrateur doit également accorder son consentement pour les autorisations `openid`, `profile` et `offline_access` de cette application.
+    </Note>
+  </Step>
+
+  <Step title="Créer des rôles d’application" id="create-app-roles">
+    Chaque rôle d&#39;application correspond à un rôle ClickHouse. La **Value** du rôle d&#39;application correspond à ce qui figure dans la revendication `roles` du jeton, et elle doit être strictement identique au nom du rôle ClickHouse, casse comprise.
+
+    Ouvrez **App roles** et sélectionnez **Create app role** pour chaque rôle ClickHouse :
+
+    | Champ                                    | Valeur                                                                                                                                                                     |
+    | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | **Display name**                         | Un nom explicite, par exemple `ClickHouse analyst`                                                                                                                         |
+    | **Allowed member types**                 | **Both (Users/Groups + Applications)**. Choisissez **Users/Groups** si seuls des utilisateurs se connectent, ou **Applications** si seules des applications se connectent. |
+    | **Value**                                | Le nom du rôle ClickHouse, par exemple `ch_analyst`                                                                                                                        |
+    | **Description**                          | Une description au choix                                                                                                                                                   |
+    | **Do you want to enable this app role?** | Coché                                                                                                                                                                      |
+
+    L&#39;exemple suivant définit trois rôles d&#39;application dont les valeurs sont des noms de rôles ClickHouse :
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Page App roles affichant ClickHouse Admin, ClickHouse Analyst DB et ClickHouse Read Only avec les valeurs ch\_admin, ch\_analyst et ch\_readonly](/images/cloud/security/jwt/entra-app-roles.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Exiger une affectation" id="require-assignment">
+    Par défaut, tout utilisateur de votre locataire peut obtenir un jeton pour l’application. Pour réserver les jetons aux utilisateurs, groupes et applications que vous affectez à un rôle d’application, ouvrez **Enterprise applications**, sélectionnez l’application qui porte le même nom que votre inscription d’application, ouvrez **Properties**, définissez **Assignment required?** sur **Yes**, puis sélectionnez **Save**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Propriétés de l’application d’entreprise avec Assignment required défini sur Yes](/images/cloud/security/jwt/entra-assignment-required.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Affecter des utilisateurs et des groupes aux rôles de l’application" id="assign-users-and-groups">
+    Dans la même application d’entreprise, ouvrez **Users and groups** et sélectionnez **Add user/group**. Choisissez un utilisateur ou un groupe, puis un rôle d’application, et cliquez sur **Assign**. Répétez l’opération pour chaque utilisateur ou groupe.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Page Users and groups de l’application d’entreprise montrant un utilisateur assigné au rôle d’application ClickHouse Read Only](/images/cloud/security/jwt/entra-assign-users-and-groups.webp)
+      </Frame>
+    </div>
+
+    Un utilisateur auquel plusieurs rôles d’application sont assignés, directement ou par l’intermédiaire de groupes, les reçoit tous dans la revendication `roles`.
+
+    <Note>
+      L’affectation de groupes à des rôles d’application nécessite Microsoft Entra ID P1 ou P2. Les groupes imbriqués ne sont pas pris en charge : seuls les membres directs d’un groupe assigné reçoivent son rôle d’application.
+    </Note>
+  </Step>
+</Steps>

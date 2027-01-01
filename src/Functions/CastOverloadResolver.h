@@ -11,6 +11,7 @@ namespace DB
 {
 
 class DataTypeTuple;
+struct FormatSettings;
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 
@@ -33,14 +34,32 @@ enum class TupleElementsMatching : uint8_t
     ByNameCaseInsensitive,
 };
 
+/// Internal, for the input format readers: a cast without a context takes these from the format settings.
+struct InternalCastSettings
+{
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default;
+    /// Off by default: a cast without a context does not check that a number is an `Enum` element, as before.
+    bool check_conversion_from_numbers_to_enum = false;
+    /// The format settings to parse a `String` with, e.g. into a `JSON` column; a cast without a context still writes
+    /// values as text with the default format settings. Read when the cast is created.
+    const FormatSettings * format_settings = nullptr;
+};
+
 struct CastDiagnostic
 {
     std::string column_from;
     std::string column_to;
 };
 
-FunctionBasePtr createInternalCast(ColumnWithTypeAndName from, DataTypePtr to, CastType cast_type, std::optional<CastDiagnostic> diagnostic,
-    ContextPtr context, TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
+/// With nulls_from_source_only, a Nullable `to` holds only the NULLs of `from`: any other value converts as for the non-Nullable type.
+FunctionBasePtr createInternalCast(
+    ColumnWithTypeAndName from,
+    DataTypePtr to,
+    CastType cast_type,
+    std::optional<CastDiagnostic> diagnostic,
+    ContextPtr context,
+    const InternalCastSettings & internal_settings = {},
+    bool nulls_from_source_only = false);
 
 /// Whether CastType::accurateOrNull accepts this target. Failure is reported by wrapping the target in
 /// Nullable, so the target itself must be able to be inside Nullable; a nested type is also accepted

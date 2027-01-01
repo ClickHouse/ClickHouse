@@ -286,14 +286,17 @@ print(urllib.request.urlopen(request).status)
 
 
 def test_experimental_gate(started_cluster):
-    """`CREATE DATABASE` must refuse without the Unity opt-in setting."""
+    """`CREATE DATABASE` must refuse when the Unity catalog is turned off. It is enabled by default."""
     node = started_cluster.instances["node1"]
     db_name = unique_name("gated")
 
-    error = node.query_and_get_error(f"""
+    error = node.query_and_get_error(
+        f"""
 CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{UC_URL}')
 SETTINGS warehouse = '{CATALOG}', catalog_type = 'unity', {V2_SETTING} = 1, vended_credentials = false
-        """)
+        """,
+        settings={GATE_SETTING: "0"},
+    )
     assert GATE_SETTING in error
 
 
@@ -626,11 +629,11 @@ def test_expired_vended_credentials_are_refreshed_mid_scan(started_cluster, use_
             node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
 
         node.query("SYSTEM FLUSH LOGS query_log")
-        read_errors = node.query(
-            "SELECT ProfileEvents['ReadBufferFromS3RequestsErrors'] FROM system.query_log "
+        refreshes = node.query(
+            "SELECT ProfileEvents['S3RefreshableCredentialsRefreshes'] FROM system.query_log "
             f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
         )
-        assert int(read_errors) >= 1
+        assert int(refreshes) >= 1
         assert len(json.loads(proxy_control(node, "credential_operations"))) > requests_without_refresh
 
 
@@ -733,11 +736,11 @@ def test_vended_credentials_rotated_in_the_middle_of_a_query(started_cluster, us
             vend_credentials(node)
 
         node.query("SYSTEM FLUSH LOGS query_log")
-        read_errors = node.query(
-            "SELECT ProfileEvents['ReadBufferFromS3RequestsErrors'] FROM system.query_log "
+        refreshes = node.query(
+            "SELECT ProfileEvents['S3RefreshableCredentialsRefreshes'] FROM system.query_log "
             f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
         )
-        assert int(read_errors) >= 1
+        assert int(refreshes) >= 1
         assert "READ" in json.loads(proxy_control(node, "credential_operations"))
 
 

@@ -1,32 +1,25 @@
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#else
-#include <mysql/mysql.h>
-#endif
 #include <mysqlxx/Row.h>
 
 
 namespace mysqlxx
 {
 
-Value Row::operator[] (const char * name) const
+Value Row::operator[] (const std::string & name) const
 {
-    unsigned n = res->getNumFields();
-    MYSQL_FIELDS fields = res->getFields();
+    const auto & fields = res->getFields();
 
-    for (unsigned i = 0; i < n; ++i)
-        if (!strcmp(name, fields[i].name))
+    for (size_t i = 0; i < fields.size(); ++i)
+        if (fields[i].name == name)
             return operator[](i);
 
     throw Exception(std::string("Unknown column ") + name);
 }
 
-enum enum_field_types Row::getFieldType(size_t i)
+FieldType Row::getFieldType(size_t i) const
 {
     if (i >= res->getNumFields())
         throw Exception(std::string("Array Index Overflow"));
-    MYSQL_FIELDS fields = res->getFields();
-    return fields[i].type;
+    return res->getFields()[i].type;
 }
 
 }

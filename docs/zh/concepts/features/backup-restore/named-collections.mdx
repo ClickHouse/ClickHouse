@@ -1,5 +1,5 @@
 ---
-description: 'BACKUP 和 RESTORE 如何处理通过 SQL 创建的命名集合，以及控制这些操作的设置和特权。'
+description: 'BACKUP 和 RESTORE 如何处理通过 DDL 创建的命名集合，以及控制这些操作的设置和特权。'
 sidebarTitle: '命名集合'
 slug: /operations/backup/named-collections
 title: '备份和恢复命名集合'
@@ -7,7 +7,7 @@ keywords: ['backup', 'restore', 'named collections', 'backup_named_collections',
 doc_type: 'reference'
 ---
 
-通过 SQL 创建的[命名集合](/zh/concepts/features/configuration/server-config/named-collections)
+通过 DDL 创建的[命名集合](/zh/concepts/features/configuration/server-config/named-collections)
 可以通过 `system.named_collections` 表导出到备份，并从备份中恢复。
 导出的集合会包含其全部值 (包括机密值) ，因此集合的备份与恢复
 受专门的特权和设置控制，具体说明见本页。

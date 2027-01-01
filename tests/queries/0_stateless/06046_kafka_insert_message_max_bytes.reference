@@ -1,0 +1,11 @@
+--- the limit of 1000 bytes ---
+a value of 964 bytes: written, the topic has 1
+a value of 965 bytes: LIMIT_EXCEEDED, Message size too large, the topic has 1
+a value of 2000 bytes: LIMIT_EXCEEDED, Message size too large, the topic has 1
+a value of 954 bytes with a key of 10: written, the topic has 2
+a value of 955 bytes with a key of 10: LIMIT_EXCEEDED, Message size too large, the topic has 2
+a value of 959 bytes with a header of 1 and 2: written, the topic has 3
+a value of 960 bytes with a header of 1 and 2: LIMIT_EXCEEDED, Message size too large, the topic has 3
+--- the limit that is not set ---
+a value of 999964 bytes: written, the topic has 4
+a value of 999965 bytes: LIMIT_EXCEEDED, Message size too large, the topic has 4

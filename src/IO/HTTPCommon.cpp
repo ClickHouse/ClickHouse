@@ -8,18 +8,14 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Poco/Net/AcceptCertificateHandler.h>
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#    include <Poco/Net/InvalidCertificateHandler.h>
-#    include <Poco/Net/PrivateKeyPassphraseHandler.h>
-#    include <Poco/Net/RejectCertificateHandler.h>
-#    include <Poco/Net/SSLManager.h>
-#    include <Poco/Net/SecureStreamSocket.h>
-#endif
+#include <Poco/Net/AcceptCertificateHandler.h>
+#include <Poco/Net/Context.h>
+#include <Poco/Net/HTTPSClientSession.h>
+#include <Poco/Net/InvalidCertificateHandler.h>
+#include <Poco/Net/PrivateKeyPassphraseHandler.h>
+#include <Poco/Net/RejectCertificateHandler.h>
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SecureStreamSocket.h>
 
 
 #include <algorithm>
@@ -176,7 +172,7 @@ std::string scrubSecrets(std::string_view text, const Strings & secrets)
 
 Strings collectRequestCredentials(const std::string & uri, const Strings & request_secrets)
 {
-    Strings secrets = presignedURLCredentials(uri);
+    Strings secrets = urlCredentials(uri);
     secrets.insert(secrets.end(), request_secrets.begin(), request_secrets.end());
     std::ranges::sort(secrets);
     secrets.erase(std::ranges::unique(secrets).begin(), secrets.end());

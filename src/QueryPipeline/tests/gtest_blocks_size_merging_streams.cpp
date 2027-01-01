@@ -24,7 +24,7 @@ static Block getBlockWithSize(const std::vector<std::string> & columns, size_t r
             column->getElement(j) = start;
             start += stride;
         }
-        cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), columns[i]);
+        cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), columns[i]);
     }
     return Block(cols);
 }
@@ -85,7 +85,7 @@ TEST(MergingSortedTest, SimpleBlockSizeTest)
     auto transform = std::make_shared<MergingSortedTransform>(
         pipe.getSharedHeader(),
         pipe.numOutputPorts(),
-        sort_description,
+        bindSortDescription(sort_description, pipe.getHeader()),
         /*max_block_size_rows=*/ 8192,
         /*max_block_size_bytes=*/ 0,
         /*max_dynamic_subcolumns=*/ std::nullopt,
@@ -143,7 +143,7 @@ TEST(MergingSortedTest, MoreInterestingBlockSizes)
     auto transform = std::make_shared<MergingSortedTransform>(
         pipe.getSharedHeader(),
         pipe.numOutputPorts(),
-        sort_description,
+        bindSortDescription(sort_description, pipe.getHeader()),
         /*max_block_size_rows=*/ 8192,
         /*max_block_size_bytes=*/ 0,
         /*max_dynamic_subcolumns=*/ std::nullopt,

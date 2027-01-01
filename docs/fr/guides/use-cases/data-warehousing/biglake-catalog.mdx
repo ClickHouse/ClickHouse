@@ -1,21 +1,17 @@
 ---
 slug: /use-cases/data-lake/biglake-catalog
 sidebarTitle: 'BigLake Metastore'
-title: 'Catalogue d’exécution du lakehouse (BigLake Metastore)'
-description: 'Dans ce guide, nous vous expliquons les étapes à suivre pour interroger vos données dans Google Cloud Storage à l’aide de ClickHouse et du catalogue d’exécution du lakehouse (BigLake Metastore).'
-keywords: ['BigLake', 'GCS', 'lac de données', 'Iceberg', 'Google Cloud', 'catalogue d’exécution du lakehouse']
+title: 'Catalogue d’exécution Lakehouse (BigLake Metastore)'
+description: 'Dans ce guide, nous vous expliquons les étapes à suivre pour interroger vos données dans Google Cloud Storage à l’aide de ClickHouse et du catalogue d’exécution Lakehouse (BigLake Metastore).'
+keywords: ['BigLake', 'GCS', 'lac de données', 'Iceberg', 'Google Cloud', 'catalogue d’exécution Lakehouse']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
-ClickHouse prend en charge l’intégration avec plusieurs catalogues (Unity, Glue, Polaris, etc.). Ce guide vous explique comment interroger vos tables Iceberg dans [catalogue d’exécution du lakehouse aka BigLake Metastore](https://docs.cloud.google.com/biglake/docs/) via ClickHouse.
+ClickHouse prend en charge l’intégration avec plusieurs catalogues (Unity, Glue, Polaris, etc.). Ce guide vous explique comment interroger vos tables Iceberg dans [catalogue d’exécution Lakehouse aka BigLake Metastore](https://docs.cloud.google.com/biglake/docs/) via ClickHouse.
 
 <Note>
-  Cette fonctionnalité étant en bêta, vous devrez l’activer à l’aide de :
+  Ce catalogue est activé par défaut à partir de la version 26.12. Sur les versions antérieures, ou lorsque le paramètre `compatibility` est défini sur une version antérieure à 26.12, activez-le avec :
   `SET allow_database_iceberg = 1;`
 </Note>
 
@@ -34,8 +30,6 @@ Avant de créer une connexion entre ClickHouse et le Catalogue d’exécution La
 Une fois les identifiants OAuth configurés, créez une base de données dans ClickHouse qui utilise le moteur de base de données [DataLakeCatalog](/fr/reference/engines/database-engines/datalake) :
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE lakehouse_runtime_catalog
 ENGINE = DataLakeCatalog('https://biglake.googleapis.com/iceberg/v1/restcatalog')
 SETTINGS

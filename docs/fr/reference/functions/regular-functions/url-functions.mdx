@@ -1454,6 +1454,84 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+Introduit dans : v26.12.0
+
+Supprime les paramètres d’URL dont les valeurs ressemblent à des jetons aléatoires, tels que les ID de session, les signatures, les valeurs de hachage et les JWT, ou qui commencent par une clé d’accès ou un jeton d’un format bien connu.
+
+Une valeur ressemble à un jeton aléatoire lorsque les deux conditions suivantes sont remplies :
+
+* Il s’agit d’une valeur hexadécimale d’au moins 16 chiffres, ou d’une valeur base64 d’au moins 11 caractères sans remplissage. Une valeur composée uniquement de chiffres hexadécimaux est vérifiée en tant que valeur hexadécimale. La valeur base64 peut utiliser l’alphabet standard ou l’alphabet compatible avec les URL, avec au plus deux `=` de remplissage. Elle peut être découpée par `.` en parties d’au moins 11 caractères chacune, comme dans un JWT, et la dernière partie peut être vide.
+* Son histogramme de symboles est proche d’une distribution uniforme. Les lettres, les chiffres et les autres symboles apparaissent dans les proportions d’une chaîne aléatoire, et aucun symbole ne se répète beaucoup plus souvent que dans une telle chaîne.
+
+Une valeur est également supprimée, quel que soit son histogramme, lorsqu’elle commence par une clé d’accès ou un jeton de l’un des formats ci-dessous : le préfixe, suivi d’un nombre suffisant de caractères de l’alphabet du jeton. Ce qui suit le jeton n’a pas d’importance.
+
+| Fournisseur              | Préfixes                                              |
+| ------------------------ | ----------------------------------------------------- |
+| AWS (ID de clés d’accès) | `AKIA`, `ASIA`                                        |
+| OpenAI                   | `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`         |
+| Anthropic                | `sk-ant-`                                             |
+| GitHub                   | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` |
+| Cloudflare               | `cfk_`, `cfut_`, `cfat_`, `cfoat_`, `cfast_`          |
+| Google                   | `AIza`                                                |
+| GitLab                   | `glpat-`                                              |
+| Slack                    | `xoxb-`, `xoxp-`                                      |
+| Stripe                   | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`        |
+| Hugging Face             | `hf_`                                                 |
+| npm                      | `npm_`                                                |
+| PyPI                     | `pypi-AgEIcHlwaS5vcmc`                                |
+
+L’information d’authentification d’une requête signée est également supprimée : il s’agit d’une valeur qui se termine par `/aws4_request` ou `/goog4_request`, comme `X-Amz-Credential` et `X-Goog-Credential` dans les URL présignées. Elle se compose de l’ID de clé d’accès ou du compte de service, suivi de la portée de la signature.
+
+Les valeurs sont décodées (encodage-pourcent) avant la vérification ; ainsi, `%2B`, `%2F` et `%3D` sont considérés comme des symboles base64. Un `+` n’est pas interprété comme un espace.
+
+Un paramètre supprimé est retiré avec l’un des `&` adjacents. Les délimiteurs `?` et `#` sont conservés, comme avec `cutURLParameter`.
+
+Les paramètres sans `=` sont conservés.
+
+Les valeurs courtes mêlant lettres et chiffres, telles que `BlackFriday2024` ou `Mozilla%2F537`, peuvent sembler aléatoires et être supprimées.
+
+**Syntaxe**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**Arguments**
+
+* `url` — URL. [`String`](/fr/reference/data-types/string)
+
+**Valeur renvoyée**
+
+Renvoie l’URL sans les paramètres dont les valeurs semblent aléatoires. [`String`](/fr/reference/data-types/string)
+
+**Exemples**
+
+**Exemple d’utilisation**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
+**URL présignée**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404') AS url;
+```
+
+```response title=Response
+┌─url──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 Introduit dans : v1.1.0

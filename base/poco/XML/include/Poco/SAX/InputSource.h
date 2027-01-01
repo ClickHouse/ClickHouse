@@ -19,8 +19,13 @@
 
 
 #include "Poco/XML/XML.h"
-#include "Poco/XML/XMLStream.h"
 #include "Poco/XML/XMLString.h"
+
+
+namespace DB::XML
+{
+class IInput;
+}
 
 
 namespace Poco
@@ -32,26 +37,22 @@ namespace XML
     class XML_API InputSource
     /// This class allows a SAX application to encapsulate information about an input
     /// source in a single object, which may include a public identifier, a system
-    /// identifier, a byte stream (possibly with a specified encoding), and/or a character
-    /// stream.
+    /// identifier, and an input: the source of the bytes of the document
+    /// (see DB::XML::IInput in src/Common/XML/InputDecoder.h in the ClickHouse source tree).
     ///
     /// There are two places that the application can deliver an input source to the
     /// parser: as the argument to the Parser.parse method, or as the return value of the
     /// EntityResolver::resolveEntity() method.
     ///
     /// The SAX parser will use the InputSource object to determine how to read XML input.
-    /// If there is a character stream available, the parser will read that stream directly,
-    /// disregarding any text encoding declaration found in that stream. If there is no character
-    /// stream, but there is a byte stream, the parser will use that byte stream, using the
-    /// encoding specified in the InputSource or else (if no encoding is specified) autodetecting
-    /// the character encoding using an algorithm such as the one in the XML specification.
-    /// If neither a character stream nor a byte stream is available, the parser will attempt
-    /// to open a URI connection to the resource identified by the system identifier.
+    /// If there is an input, the parser will read the document from it, autodetecting
+    /// the character encoding by the byte order mark and the XML declaration.
+    /// If there is no input, the parser will attempt to open the file identified
+    /// by the system identifier.
     ///
     /// An InputSource object belongs to the application: the SAX parser shall never modify it in
-    /// any way (it may modify a copy if necessary). However, standard processing of both byte and
-    /// character streams is to close them on as part of end-of-parse cleanup, so applications should
-    /// not attempt to re-use such streams after they have been handed to a parser.
+    /// any way (it may modify a copy if necessary). The parser reads the input to its end,
+    /// so applications should not attempt to re-use an input after it has been handed to a parser.
     {
     public:
         InputSource();
@@ -65,12 +66,12 @@ namespace XML
         /// If the system identifier is a URL, it must be fully resolved (it may not
         /// be a relative URL).
 
-        InputSource(XMLByteInputStream & istr);
-        /// Creates a new input source with a byte stream.
+        InputSource(DB::XML::IInput & input);
+        /// Creates a new input source with an input, which must exist while the document is being parsed.
         ///
-        /// Application writers should use setSystemId() to provide a base for resolving
-        /// relative URIs, may use setPublicId to include a public identifier, and may use
-        /// setEncoding to specify the object's character encoding.
+        /// Application writers should use setSystemId() to tell where the document is from,
+        /// and may use setPublicId to include a public identifier: both are provided
+        /// as part of the location information.
 
         ~InputSource();
         /// Destroys the InputSource.
@@ -84,11 +85,10 @@ namespace XML
         void setSystemId(const XMLString & systemId);
         /// Set the system identifier for this input source.
         ///
-        /// The system identifier is optional if there is a byte stream or a character stream,
+        /// The system identifier is optional if there is an input,
         /// but it is still useful to provide one, since the application can use it to resolve
-        /// relative URIs and can include it in error messages and warnings (the parser will
-        /// attempt to open a connection to the URI only if there is no byte stream or character
-        /// stream specified).
+        /// relative URIs and it is included in error messages and warnings (the parser will
+        /// attempt to open the file only if there is no input specified).
         ///
         /// If the application knows the character encoding of the object pointed to by the system
         /// identifier, it can register the encoding using the setEncoding method.
@@ -101,19 +101,13 @@ namespace XML
         const XMLString & getSystemId() const;
         /// Get the system identifier for this input source.
 
-        void setByteStream(XMLByteInputStream & istr);
-        /// Set the byte stream for this input source.
-        /// The SAX parser will ignore this if there is also a character stream specified, but it
-        /// will use a byte stream in preference to opening a URI connection itself.
+        void setInput(DB::XML::IInput & input);
+        /// Set the input for this input source. It must exist while the document is being parsed.
+        /// The SAX parser will use the input in preference to opening the file
+        /// identified by the system identifier itself.
 
-        XMLByteInputStream * getByteStream() const;
-        /// Get the byte stream for this input source.
-
-        void setCharacterStream(XMLCharInputStream & istr);
-        /// Set the character stream for this input source.
-
-        XMLCharInputStream * getCharacterStream() const;
-        /// Get the character stream for this input source.
+        DB::XML::IInput * getInput() const;
+        /// Get the input for this input source.
 
         void setEncoding(const XMLString & encoding);
         /// Set the character encoding, if known.
@@ -121,14 +115,13 @@ namespace XML
         /// (see section 4.3.3 of the XML 1.0 recommendation).
 
         const XMLString & getEncoding() const;
-        /// Get the character encoding for a byte stream or URI.
+        /// Get the character encoding for an input or URI.
 
     private:
         XMLString _publicId;
         XMLString _systemId;
         XMLString _encoding;
-        XMLByteInputStream * _bistr;
-        XMLCharInputStream * _cistr;
+        DB::XML::IInput * _pInput;
     };
 
 
@@ -153,15 +146,9 @@ namespace XML
     }
 
 
-    inline XMLByteInputStream * InputSource::getByteStream() const
+    inline DB::XML::IInput * InputSource::getInput() const
     {
-        return _bistr;
-    }
-
-
-    inline XMLCharInputStream * InputSource::getCharacterStream() const
-    {
-        return _cistr;
+        return _pInput;
     }
 
 

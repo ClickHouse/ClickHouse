@@ -59,6 +59,23 @@ Valores possíveis:
 * `LZ4HC` — usa o codec LZ4HC com seu nível padrão, 9. A compressão é muitas vezes mais lenta que a do `LZ4`.
 * `ZSTD` — usa o codec ZSTD com o nível definido em [distributed&#95;plan&#95;exchange&#95;zstd&#95;compression&#95;level](/pt-BR/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level).
 
+## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="65536" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "Nova configuração: o streaming exchange de um plano de consulta distribuída envia em conjunto os pequenos pacotes de estados de agregação. Versões anteriores enviavam cada pacote imediatamente."}]}]} />
+
+O streaming exchange de um plano de consulta distribuída retém os pequenos pacotes dos buckets de estados de agregação e os envia em conjunto, de modo que uma única gravação no socket pode enviar vários pacotes. Um stream envia seus pacotes retidos quando eles atingem essa quantidade de bytes ou quando sua entrada termina; o pacote que atinge o limite é incluído. Um pacote que, sozinho, já tenha essa quantidade de bytes não é retido: o stream o envia separadamente, depois dos pacotes retidos.
+
+Somente um stream com uma coluna de estados de agregação retém pacotes, e apenas os pacotes dos blocos que têm um número de bucket. Uma agregação parcial produz esses blocos em sequência depois de ler toda a sua entrada, portanto um pacote retido não tem limite de tempo. Como o receptor recebe o pacote retido mais tarde, uma mesclagem que produz seu resultado bucket por bucket (consulte `distributed_aggregation_memory_efficient`) também produz suas primeiras linhas mais tarde. Um resultado final que contenha, ele próprio, uma coluna de estados (uma função de agregação com o combinador `-State`) é retido da mesma forma: quando ele chega bucket por bucket, um pacote retido aguarda os próximos buckets.
+
+Valores possíveis:
+
+* 0 - cada pacote é enviado imediatamente.
+* Inteiro positivo - o número de bytes de pacotes retidos a partir do qual um stream os envia.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />

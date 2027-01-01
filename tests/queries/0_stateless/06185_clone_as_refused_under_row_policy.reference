@@ -1,0 +1,14 @@
+--- the user reads a part of the rows
+2
+--- and does not get all of them in a clone of the table
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+0
+4
+--- a table without a row policy
+5	c
+--- a user whom no row policy restricts
+1	a
+2	b
+3	a
+4	b

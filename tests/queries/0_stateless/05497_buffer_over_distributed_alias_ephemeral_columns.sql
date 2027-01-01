@@ -27,3 +27,13 @@ INSERT INTO dst_v VALUES ('x');
 INSERT INTO buf_v VALUES ('y');
 SELECT count() FROM buf_v SETTINGS optimize_trivial_count_query = 0;
 SELECT _table FROM buf_v WHERE s = 'y';
+
+-- A `Merge` table chooses the column of a query that needs none by the sizes its other tables report.
+CREATE TABLE mt_m (s String) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE dst_m (a UInt8, s String) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE dist_m AS dst_m ENGINE = Distributed(test_shard_localhost, currentDatabase(), dst_m);
+CREATE TABLE buf_m AS dst_m ENGINE = Buffer(currentDatabase(), dist_m, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO mt_m VALUES ('x');
+INSERT INTO dst_m VALUES (1, 'y');
+INSERT INTO buf_m VALUES (2, 'z');
+SELECT count() FROM merge(currentDatabase(), '^(mt_m|buf_m)$') SETTINGS optimize_trivial_count_query = 0;

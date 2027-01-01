@@ -1,0 +1,12 @@
+An unknown framing format rejects the query before it runs:
+UNKNOWN_FORMAT
+UNKNOWN_FORMAT
+UNKNOWN_FORMAT
+UNKNOWN_FORMAT
+UNKNOWN_FORMAT
+UNKNOWN_FORMAT
+A known framing format still runs:
+[3]
+0
+0
+x
