@@ -231,5 +231,10 @@ SETTINGS use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_
 SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2, 3);
 SELECT count(), sum(val) FROM t_filt_stats WHERE cat IN (2, 3)
 SETTINGS use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0;
+SELECT count(), sum(val) FROM t_filt_stats WHERE id NOT IN (1);
+SELECT count(), sum(val) FROM t_filt_stats WHERE id NOT IN (1)
+SETTINGS use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0;
+SELECT countIf(explain LIKE '%_statistics_projection%')
+FROM (EXPLAIN SELECT count(), sum(val) FROM t_filt_stats WHERE id NOT IN (1));
 
 DROP TABLE t_filt_stats;

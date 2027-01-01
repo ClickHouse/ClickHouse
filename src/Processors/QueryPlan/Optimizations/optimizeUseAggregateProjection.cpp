@@ -863,7 +863,10 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             = getStatisticsAggregates(aggregating, reading, metadata, query_index, dag.filter_node, context);
         if (dag.filter_node && !candidates.statistics_aggregates.empty())
         {
-            candidates.statistics_filter_pruner = std::make_shared<StatisticsPartPruner>(metadata, *dag.filter_node, context);
+            /// `KeyCondition::isRelaxed` treats sets with more than one element as relaxed, so they
+            /// cannot prove that every row of a part matches; skip building their set index.
+            candidates.statistics_filter_pruner
+                = std::make_shared<StatisticsPartPruner>(metadata, *dag.filter_node, context, /* max_set_size_ */ 1);
             if (candidates.statistics_filter_pruner->isUseless())
                 candidates.statistics_aggregates.clear();
         }
@@ -1053,7 +1056,7 @@ static Block makeBlockFromStatistics(
             else if (auto estimates = part->tryGetEstimatesFromMemory(required_columns))
                 parts_estimates[part_index] = std::move(*estimates);
             else
-                return false;
+                return !load_from_disk;
         }
         catch (const Exception &)
         {
