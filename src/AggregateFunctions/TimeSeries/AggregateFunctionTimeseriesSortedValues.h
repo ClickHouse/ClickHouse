@@ -23,8 +23,6 @@ namespace ErrorCodes
 /// their result from the sorted values of the window (`timeSeriesQuantileToGrid`, `timeSeriesMadToGrid`).
 /// Merging two summaries is a merge of two sorted runs, and a merged summary can be taken out again by a pass over both
 /// sorted runs, so the `SlidingSum` keeps one running summary of the window and the result is read from it without sorting.
-/// A window with many times more values than a bucket is not compared value by value: both operations find the place of each value
-/// of the bucket with a binary search and move the values between two places as one block.
 template <typename ValueType>
 struct AggregateFunctionTimeseriesSortedValues
 {
