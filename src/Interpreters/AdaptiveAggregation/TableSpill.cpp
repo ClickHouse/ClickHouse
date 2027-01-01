@@ -417,7 +417,18 @@ size_t Aggregator::spillCompletedTables(AdaptiveAggregationProducer & adaptive) 
     /// These tables no longer take rows. Writing them leaves the active table and its phase alone.
     while (!adaptive.completed_tables.empty())
     {
-        writeTableGroups(*adaptive.completed_tables.back(), adaptive);
+        auto & table = *adaptive.completed_tables.back();
+
+        /// As for the active table (see `spillAdaptiveTable`), the records need the keys by values. The re-keyed
+        /// table is charged to its own tracker.
+        if (table.isSingleLowCardinalityDictionary())
+        {
+            std::optional<MemoryTrackerSwitcher> table_scope;
+            switchToOwnTracker(table, table_scope);
+            normalizeSingleLowCardinalityDictionary(table);
+        }
+
+        writeTableGroups(table, adaptive);
         adaptive.completed_tables.pop_back();
     }
     return std::exchange(adaptive.completed_table_bytes, 0);
@@ -428,6 +439,12 @@ void Aggregator::spillAdaptiveTable(
 {
     chassert(table.hasData());
     chassert(!aggregator_tracker || CurrentThread::getMemoryTracker()->getParent() == table.memory_tracker.get());
+
+    /// The keys of a table aggregated by dictionary indexes are meaningful only with the dictionary of their part,
+    /// while the records partition and merge groups by the hashes of their values. So the table is re-keyed by
+    /// values first, and the producer goes on with the value keys.
+    if (table.isSingleLowCardinalityDictionary())
+        normalizeSingleLowCardinalityDictionary(table);
 
     const bool was_frozen = adaptive.isFrozen();
     WrittenGroups written;

@@ -1292,6 +1292,9 @@ The server successfully detected this situation and will download merged part fr
     M(MainConfigLoads, "Number of times the main configuration was reloaded.", ValueType::Number) \
     \
     M(AggregationPreallocatedElementsInHashTables, "How many elements were preallocated in hash tables for aggregation.", ValueType::Number) \
+    M(AggregationSingleLowCardinalityDictionarySwitches, "How many times an aggregation input stream switched between single-part `LowCardinality` dictionaries.", ValueType::Number) \
+    M(AggregationDictionaryBackpressureWaits, "How many times an aggregation producer waited for dictionary-shard input to drain before consuming another chunk.", ValueType::Number) \
+    M(AggregationDictionaryBackpressureCancelledWaits, "How many dictionary aggregation backpressure waits were interrupted by cancellation or an aggregation error.", ValueType::Number) \
     M(AdaptiveAggregationLocalFreezes, "How many local hash tables the adaptive aggregation froze at the freeze threshold.", ValueType::Number) \
     M(AdaptiveAggregationThaws, "How many times the adaptive aggregation thawed the local tables because the staged stream proved repeat-dominated.", ValueType::Number) \
     M(AdaptiveAggregationProbeBypasses, "How many times a thread stopped probing its frozen local table in the adaptive aggregation because too few rows hit it.", ValueType::Number) \
