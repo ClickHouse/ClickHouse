@@ -954,9 +954,7 @@ TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
     EXPECT_EQ(counters.load_table_refs.load(), 1u);
 
     /// The vended-credentials refresh loads the table too. The response has no `config`, so it yields no credentials.
-    auto refresh_credentials = catalog->getCredentialsConfigurationCallback(DB::StorageID("db", "namespace.snapshots_table"), metadata);
-    ASSERT_TRUE(refresh_credentials.has_value());
-    EXPECT_EQ((*refresh_credentials)(), nullptr);
+    EXPECT_FALSE(catalog->fetchVendedCredentials("namespace", "snapshots_table"));
     EXPECT_EQ(counters.load_table_refs.load(), 2u);
     EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
 }

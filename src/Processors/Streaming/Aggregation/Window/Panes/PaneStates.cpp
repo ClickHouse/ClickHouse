@@ -29,7 +29,7 @@ std::optional<ClosedPane> PaneStates::tryCloseOldestPane(Int64 watermark)
     const auto oldest = panes.begin();
     if (oldest != panes.end() && isPaneClosed(grid, oldest->first, watermark))
     {
-        ClosedPane closed_pane{oldest->first, oldest->second->convertToChunks()};
+        ClosedPane closed_pane{oldest->first, oldest->second->convertToStatesChunks()};
         panes.erase(oldest);
         return closed_pane;
     }
@@ -43,7 +43,7 @@ VectorWithMemoryTracking<ClosedPane> PaneStates::closeAllPanes()
     closed_panes.reserve(panes.size());
 
     for (auto & [pane, table] : panes)
-        closed_panes.push_back(ClosedPane{pane, table->convertToChunks()});
+        closed_panes.push_back(ClosedPane{pane, table->convertToStatesChunks()});
 
     panes.clear();
     return closed_panes;
