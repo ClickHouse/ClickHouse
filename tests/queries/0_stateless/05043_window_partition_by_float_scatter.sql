@@ -40,6 +40,10 @@ SETTINGS max_threads = 8;
 SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT count() OVER (PARTITION BY nk) FROM t_window_scatter_float SETTINGS max_threads = 8)
 WHERE explain ILIKE '%ScatterByPartition%';
 
+-- The scatter does not unify the NaNs of BFloat16, so such a key keeps the single-stream sort.
+SELECT count() FROM (EXPLAIN PIPELINE SELECT count() OVER (PARTITION BY toBFloat16(k)) FROM t_window_scatter_float SETTINGS max_threads = 8)
+WHERE explain ILIKE '%ScatterByPartition%';
+
 -- Dynamic hashes by the physical layout of the value, which can differ between blocks for
 -- values that compare as equal, so it must not scatter. Here every value is a Float64
 -- inside Dynamic, and -0. and 0. still compare as equal.
