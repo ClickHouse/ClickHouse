@@ -1,0 +1,34 @@
+where	0
+where	1
+where	2
+prewhere	0
+prewhere	1
+prewhere	2
+having	0
+having	1
+having	2
+qualify	0	3
+qualify	1	3
+qualify	2	3
+limit	0
+limit	1
+limit with aggregate function	0
+limit with aggregate function	1
+offset	1
+offset	2
+limit by	0
+limit by	1
+limit by	2
+join on	0
+join on	1
+join on	2
+array join	0	5
+array join	0	6
+array join	1	5
+array join	1	6
+array join	2	5
+array join	2	6
+lambda	[101,101]
+outer alias	0
+outer alias	1
+lambda argument	[5,5]
