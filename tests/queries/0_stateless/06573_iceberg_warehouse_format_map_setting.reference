@@ -1,0 +1,2 @@
+CREATE ICEBERG WAREHOUSE wh SETTINGS base_location = {'a':'b', 'c':'d'}	1
+CREATE ICEBERG WAREHOUSE wh SETTINGS base_location = {}	1
