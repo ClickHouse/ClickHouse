@@ -138,6 +138,14 @@ unset ADMIN_PASSWORD
 
 cat > /etc/clickhouse-server/users.d/praktika.xml <<EOF
 <clickhouse>
+  <profiles>
+    <!-- readonly=2: SELECT + per-query settings (so the ClickHouse /play UI
+         works), but no writes. Used by the tailnet read user served through the
+         S3 proxy. -->
+    <tailnet_reader>
+      <readonly>2</readonly>
+    </tailnet_reader>
+  </profiles>
   <users>
     <default>
       <networks replace="replace">
@@ -155,6 +163,18 @@ cat > /etc/clickhouse-server/users.d/praktika.xml <<EOF
       <quota>default</quota>
       <access_management>0</access_management>
     </runner>
+
+    <!-- read-only user the S3 proxy injects for tailnet SELECT / /play. No
+         password; VPC-restricted (the proxy connects from inside the VPC). -->
+    <reader>
+      <no_password/>
+      <networks>
+        <ip>${VPC_CIDR}</ip>
+      </networks>
+      <profile>tailnet_reader</profile>
+      <quota>default</quota>
+      <access_management>0</access_management>
+    </reader>
 
     <admin>
       <password_sha256_hex>${ADMIN_PASSWORD_SHA256}</password_sha256_hex>
