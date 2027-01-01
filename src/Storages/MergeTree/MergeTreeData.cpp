@@ -7579,6 +7579,34 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands, co
     }
 }
 
+bool MergeTreeData::canAlterGranularitySettingForNewParts(const String & setting_name, const MergeTreeSettings & new_settings, ContextPtr local_context) const
+{
+    if (setting_name != "index_granularity" && setting_name != "index_granularity_bytes")
+        return false;
+
+    /// Replicated engines pin these in Keeper as immutable table-identity fields that every replica
+    /// must match, with no replicated path to change them; keep them readonly there.
+    if (supportsReplication())
+        return false;
+
+    /// A `Replicated` database applies the change to shared metadata on replicas that can hold different local parts
+    /// (e.g. after a non-replicated `ATTACH PARTITION ... FROM`), and retries a replay until it succeeds. The checks
+    /// below could pass on one replica and fail on another, stalling the database queue. Refuse uniformly instead.
+    /// Ordinary `ON CLUSTER` has no such transaction and needs none: each host's table is independent.
+    if (local_context->getZooKeeperMetadataTransaction())
+        return false;
+
+    /// New parts must be adaptive: a non-adaptive part takes its granule size from the live `index_granularity`.
+    /// Existing non-adaptive parts are checked from the parts themselves when the change is applied, not with
+    /// `has_non_adaptive_index_granularity_parts`, which stays set after such parts are gone.
+    if (!canUseAdaptiveGranularity())
+        return false;
+
+    /// Keep the table adaptive: with `index_granularity_bytes = 0` new parts get the non-adaptive mark
+    /// format. A RESET falls back to the configured default, which may be zero too.
+    return new_settings[MergeTreeSetting::index_granularity_bytes] != 0;
+}
+
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context, bool check_unfinished_mutation_reads) const
 {
     /// Check that needed transformations can be applied to the list of columns without considering type conversions.
@@ -9405,6 +9433,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkSettingsChange(
             old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
             new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            *alter_effective_settings,
             local_context,
             disk_setting_changed);
 
@@ -9762,7 +9791,12 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
     return false;
 }
 
-void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
+void MergeTreeData::checkSettingsChange(
+    SettingsChanges current_changes,
+    SettingsChanges new_changes,
+    const MergeTreeSettings & new_settings,
+    ContextPtr local_context,
+    bool disk_setting_changed) const
 {
     MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
@@ -9778,9 +9812,20 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = changed_setting.name;
         const auto & new_value = changed_setting.value;
         MergeTreeSettings::checkCanSet(setting_name, new_value);
-        const Field * current_value = current_changes.tryGet(setting_name);
 
-        if (check_readonly && (!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        /// A definition may state a setting more than once and the last occurrence is in effect, so a change is
+        /// compared with that one: the first could equal the new value while the effective one does not.
+        const Field * current_value = nullptr;
+        for (const auto & current_setting : current_changes)
+        {
+            if (current_setting.name == setting_name)
+                current_value = &current_setting.value;
+        }
+
+        if (check_readonly
+            && (!current_value || *current_value != new_value)
+            && isReadonlySetting(setting_name)
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -9817,7 +9862,8 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = current_setting.name;
         const Field * new_value = new_changes.tryGet(setting_name);
         /// Prevent unsetting readonly setting
-        if (check_readonly && isReadonlySetting(setting_name) && !new_value)
+        if (check_readonly && isReadonlySetting(setting_name) && !new_value
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -16644,6 +16690,12 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (src_data->hasLeaderElection())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
+
+    /// The copied parts would leave behind the delete bitmaps that other parts hold for them, and a destination needs
+    /// its keys deduplicated.
+    if (src_snapshot->hasUniqueKey() || my_snapshot->hasUniqueKey())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "REPLACE, ATTACH or MOVE PARTITION from or to a table with UNIQUE KEY is not supported");
 
     const auto & my_columns = my_snapshot->getColumns();
     const auto & src_columns = src_snapshot->getColumns();
