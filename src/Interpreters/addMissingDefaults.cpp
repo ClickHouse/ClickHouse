@@ -24,7 +24,7 @@ ActionsDAG addMissingDefaults(
     bool null_as_default,
     bool share_nested_offsets,
     bool nested_sizes_from_defaults,
-    const NameSet * nested_sizes_sources_in_header)
+    const UnorderedMapWithMemoryTracking<String, NameSet> & nested_sizes_sources_in_header)
 {
     ActionsDAG actions(header.getColumnsWithTypeAndName());
     auto & index = actions.getOutputs();
@@ -41,12 +41,13 @@ ActionsDAG addMissingDefaults(
         {
             const auto & elem = header.getByPosition(i);
 
-            if (nested_sizes_sources_in_header && !nested_sizes_sources_in_header->contains(elem.name))
-                continue;
-
             if (typeid_cast<const ColumnArray *>(&*elem.column))
             {
                 String offsets_name = Nested::extractTableName(elem.name);
+
+                const auto sources = nested_sizes_sources_in_header.find(offsets_name);
+                if (sources != nested_sizes_sources_in_header.end() && !sources->second.contains(elem.name))
+                    continue;
 
                 auto & group = nested_groups[offsets_name];
                 if (group.empty())

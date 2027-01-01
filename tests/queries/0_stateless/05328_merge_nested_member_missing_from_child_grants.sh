@@ -27,4 +27,15 @@ ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_05328 ON ${CLICKHOUSE_DATABASE}.
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT(\`n.x\`) ON ${CLICKHOUSE_DATABASE}.t TO ${user}"
 ${CLICKHOUSE_CLIENT} --user "${user}" --password password --query "SELECT k, n.b FROM m"
 
-${CLICKHOUSE_CLIENT} --query "DROP USER ${user}; DROP TABLE m, t"
+# The row policy reads a member of a `Nested` that the child stores as one column.
+${CLICKHOUSE_CLIENT} --flatten_nested 0 --query "
+CREATE TABLE tn (k UInt8, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO tn VALUES (2, [(1), (2)]);
+CREATE TABLE mn (k UInt8, \`n.b\` Array(Nullable(UInt8))) ENGINE = Merge(currentDatabase(), '^tn\$');
+REVOKE SELECT(n) ON ${CLICKHOUSE_DATABASE}.tn FROM ${user};
+CREATE ROW POLICY p_05328 ON ${CLICKHOUSE_DATABASE}.tn USING NOT has(n.a, 9) TO ALL;
+"
+${CLICKHOUSE_CLIENT} --user "${user}" --password password --query "SELECT k, n.b FROM mn"
+${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_05328 ON ${CLICKHOUSE_DATABASE}.tn"
+
+${CLICKHOUSE_CLIENT} --query "DROP USER ${user}; DROP TABLE m, t, mn, tn"

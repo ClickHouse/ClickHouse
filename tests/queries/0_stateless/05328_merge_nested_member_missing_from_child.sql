@@ -1,6 +1,6 @@
 -- A member of a `Nested` that a child of a `Merge` table lacks has the array sizes of the members that the child stores.
 
-DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_mn, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem, t_05328_nf, t_05328_mnf, t_05328_conv, t_05328_mconv, t_05328_mtup, t_05328_al, t_05328_mal, t_05328_eph, t_05328_meph;
+DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_mn, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem, t_05328_nf, t_05328_mnf, t_05328_mun, t_05328_conv, t_05328_mconv, t_05328_mtup, t_05328_al, t_05328_mal, t_05328_eph, t_05328_meph;
 
 CREATE TABLE t_05328_a (k UInt8, `n.a` Array(UInt8), `p.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_05328_a VALUES (1, [1, 2], [5]);
@@ -58,6 +58,11 @@ CREATE TABLE t_05328_mnf (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt
 SELECT 'the other member is a subcolumn of n';
 SELECT k, n.a, n.b FROM t_05328_mnf;
 
+CREATE TABLE t_05328_mun (k UInt8, n Nested(a UInt8, b Nullable(UInt8))) ENGINE = Merge(currentDatabase(), '^t_05328_mem$');
+
+SELECT 'both members are subcolumns of n in the Merge table';
+SELECT k, n.a, n.b FROM t_05328_mun;
+
 CREATE TABLE t_05328_conv (k UInt8, `n.a` String, `n.d` Array(UInt8) DEFAULT [7], `p.a` Array(UInt8), `p.c` Array(UInt64), `q.a` Array(UInt8)) ENGINE = Memory;
 INSERT INTO t_05328_conv (k, n.a, p.a, p.c, q.a) VALUES (7, '[1, 2]', [3], [4], [5, 6]);
 CREATE TABLE t_05328_mconv (k UInt8, `n.a` Array(Nullable(UInt8)), `n.b` Array(Nullable(UInt8)), `p.a` String, `p.b` Array(Nullable(UInt8)), `q.a` String, `q.b` Array(UInt8)) ENGINE = Merge(currentDatabase(), '^t_05328_conv$');
@@ -89,4 +94,4 @@ SELECT k, n.b FROM t_05328_meph;
 SELECT k, n.b.size0, n.b.null FROM t_05328_meph;
 SELECT k, x, y FROM t_05328_meph ARRAY JOIN n.a AS x, n.b AS y ORDER BY x;
 
-DROP TABLE t_05328_m, t_05328_mn, t_05328_mc, t_05328_mmem, t_05328_mnf, t_05328_mconv, t_05328_mtup, t_05328_mal, t_05328_meph, t_05328_nf, t_05328_conv, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem, t_05328_al, t_05328_eph;
+DROP TABLE t_05328_m, t_05328_mn, t_05328_mc, t_05328_mmem, t_05328_mnf, t_05328_mun, t_05328_mconv, t_05328_mtup, t_05328_mal, t_05328_meph, t_05328_nf, t_05328_conv, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem, t_05328_al, t_05328_eph;

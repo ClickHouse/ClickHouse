@@ -34,6 +34,8 @@ Memory
 5	[NULL,NULL]
 the other member is a subcolumn of n
 6	[1,2]	[NULL,NULL]
+both members are subcolumns of n in the Merge table
+5	[1,2]	[NULL,NULL]
 the other member is an array only in the Merge table, or only in the child
 7	[1,2]	[NULL,NULL]	[3]	[NULL]
 only a subcolumn of the converted member is read

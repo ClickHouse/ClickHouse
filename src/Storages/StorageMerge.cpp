@@ -2,6 +2,7 @@
 #include <cmath>
 #include <functional>
 #include <iterator>
+#include <ranges>
 #include <span>
 #include <base/scope_guard.h>
 #include <base/sort.h>
@@ -738,7 +739,7 @@ bool isSubcolumnOfDefaultValue(const NameAndTypePair & column)
 
 /// For each `Nested` with a requested member that the child lacks: one stored member to read for the sizes, or, if the child
 /// stores none without a default, the arrays of this `Nested` that the query reads outside its filters.
-Names getNestedSizesSourcesToRead(
+UnorderedMapWithMemoryTracking<String, NameSet> getNestedSizesSourcesToRead(
     const Names & column_names,
     const NameSet & column_names_to_read,
     const Block & header,
@@ -748,21 +749,24 @@ Names getNestedSizesSourcesToRead(
     const std::function<bool(const String &)> & is_granted)
 {
     NameSet nested_names;
-    UnorderedMapWithMemoryTracking<String, Names> requested_arrays;
+    UnorderedMapWithMemoryTracking<String, NameSet> requested_arrays;
     for (const auto & column_name : column_names)
     {
         auto column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
-        if (!column || !isArray(column->getTypeInStorage()))
+        if (!column)
             continue;
 
-        auto [nested_name, member_name] = Nested::splitName(column->getNameInStorage());
-        if (member_name.empty())
-            continue;
-
-        if (!getChildColumnToRead(column_name, readable_child_columns, merge_columns))
-            nested_names.insert(std::move(nested_name));
-        else if (isArray(column->type) && header.has(column_name))
-            requested_arrays[nested_name].push_back(column_name);
+        if (getChildColumnToRead(column_name, readable_child_columns, merge_columns))
+        {
+            if (isArray(column->type) && header.has(column_name))
+                requested_arrays[Nested::extractTableName(column_name)].insert(column_name);
+        }
+        else if (isArray(column->getTypeInStorage()))
+        {
+            auto [nested_name, member_name] = Nested::splitName(column->getNameInStorage());
+            if (!member_name.empty())
+                nested_names.insert(std::move(nested_name));
+        }
     }
 
     if (nested_names.empty())
@@ -783,10 +787,11 @@ Names getNestedSizesSourcesToRead(
         sources_by_nested[nested_name].emplace_back(source.name, assert_cast<const DataTypeArray &>(*type).getNestedType());
     }
 
-    Names result;
+    UnorderedMapWithMemoryTracking<String, NameSet> result;
     for (const auto & nested_name : nested_names)
     {
         auto & sources = sources_by_nested[nested_name];
+        auto & sources_to_read = result[nested_name];
 
         /// In a part that lacks it, a member without a default has the sizes of the stored members, one with a default has its own.
         auto has_default = [&](const auto & source) { return child_columns.hasDefault(source.name); };
@@ -794,7 +799,7 @@ Names getNestedSizesSourcesToRead(
             std::erase_if(sources, has_default);
         else if (auto requested = requested_arrays.find(nested_name); requested != requested_arrays.end())
         {
-            result.insert(result.end(), requested->second.begin(), requested->second.end());
+            sources_to_read = requested->second;
             continue;
         }
 
@@ -802,7 +807,7 @@ Names getNestedSizesSourcesToRead(
             continue;
 
         auto it = std::ranges::find_if(sources, [&](const auto & source) { return column_names_to_read.contains(source.name); });
-        result.push_back(it != sources.end() ? it->name : ExpressionActions::getSmallestColumn(sources).name);
+        sources_to_read.insert(it != sources.end() ? it->name : ExpressionActions::getSmallestColumn(sources).name);
     }
 
     return result;
@@ -1831,7 +1836,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             const auto * merge_tree
                 = loaded_merge_tree ? loaded_merge_tree.get() : dynamic_cast<const MergeTreeData *>(&nested_storage_snapshot->storage);
             const bool share_nested_offsets = !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-            std::optional<NameSet> nested_sizes_sources;
+            UnorderedMapWithMemoryTracking<String, NameSet> nested_sizes_sources;
 
             Names column_names_as_aliases;
             Names real_column_names = all_column_names;
@@ -2013,17 +2018,16 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                             child_table_columns.getColumnNamesForSelectAccessCheck({column_name}, context, table_id).front());
                     };
 
-                    nested_sizes_sources.emplace();
-                    for (auto & source : getNestedSizesSourcesToRead(
-                             all_column_names,
-                             resolved_column_names_set,
-                             *common_header,
-                             child_columns,
-                             child_table_columns,
-                             merge_columns,
-                             is_granted))
+                    nested_sizes_sources = getNestedSizesSourcesToRead(
+                        all_column_names,
+                        resolved_column_names_set,
+                        *common_header,
+                        child_columns,
+                        child_table_columns,
+                        merge_columns,
+                        is_granted);
+                    for (const auto & source : nested_sizes_sources | std::views::values | std::views::join)
                     {
-                        nested_sizes_sources->insert(source);
                         /// These filters drop the inputs that the query does not need.
                         if (modified_query_info.prewhere_info)
                             modified_query_info.prewhere_info->prewhere_actions.tryRestoreColumn(source);
@@ -2031,7 +2035,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                             modified_query_info.row_level_filter->actions.tryRestoreColumn(source);
                         /// A source that is not physical comes from the query, so what it is made of is already read.
                         if (child_table_columns.hasPhysical(source) && resolved_column_names_set.emplace(source).second)
-                            resolved_column_names.push_back(std::move(source));
+                            resolved_column_names.push_back(source);
                     }
                 }
 
@@ -3417,7 +3421,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
     ChildPlan & child,
     bool is_smallest_column_requested,
     bool share_nested_offsets,
-    const std::optional<NameSet> & nested_sizes_sources,
+    const UnorderedMapWithMemoryTracking<String, NameSet> & nested_sizes_sources,
     const Names & column_names_read,
     QueryProcessingStage::Enum processed_stage)
 {
@@ -3613,8 +3617,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
             }
         }
 
-        if (nested_sizes_sources)
-            std::erase_if(columns_to_drop, [&](const auto & column_name) { return nested_sizes_sources->contains(column_name); });
+        for (const auto & source : nested_sizes_sources | std::views::values | std::views::join)
+            columns_to_drop.erase(source);
 
         if (!extracted_subcolumns.empty())
         {
@@ -3744,7 +3748,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
             false,
             share_nested_offsets,
             /*nested_sizes_from_defaults=*/ false,
-            nested_sizes_sources ? &*nested_sizes_sources : nullptr);
+            nested_sizes_sources);
 
         if (has_subcolumns_of_missing_columns)
         {
