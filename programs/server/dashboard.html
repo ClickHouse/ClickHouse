@@ -1367,9 +1367,6 @@ function legendAsTooltipPlugin({ className, style = { background: "var(--legend-
         overEl.style.overflow = "visible";
 
         overEl.appendChild(legendEl);
-
-        overEl.addEventListener("mouseenter", () => {legendEl.style.display = null;});
-        overEl.addEventListener("mouseleave", () => {legendEl.style.display = "none";});
     }
 
     function nodeListToArray(nodeList) {
@@ -1378,6 +1375,16 @@ function legendAsTooltipPlugin({ className, style = { background: "var(--legend-
 
     function update(u) {
         let { left, top } = u.cursor;
+        /// The cursor is synchronized between the charts, so show the balloon on every chart that has it,
+        /// not only on the hovered one. A negative position means there is no cursor on this chart.
+        if (left < 0) {
+            legendEl.style.display = "none";
+            return;
+        }
+        legendEl.style.display = null;
+        /// The other charts get the cursor position by value, which can be outside of their range of values.
+        /// Keep the balloon inside the chart.
+        top = Math.min(Math.max(top, 0), u.over.clientHeight);
         /// This will make the balloon to the right of the cursor when the cursor is on the left side, and vise-versa,
         /// avoiding the borders of the chart.
         left -= legendEl.clientWidth * (left / u.width);
