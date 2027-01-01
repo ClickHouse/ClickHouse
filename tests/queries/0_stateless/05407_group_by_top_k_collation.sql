@@ -409,12 +409,12 @@ SETTINGS max_threads = 4, max_block_size = 1024, group_by_two_level_threshold = 
 
 SYSTEM FLUSH LOGS query_log;
 
--- Whether the heap pruned (on the shards for the remote queries; never for the key prefixes), the aggregation spilled,
--- and the heap trimmed in the tie and other-aggregate cases.
+-- Whether the heap skipped rows, or only evicted keys where no row is beyond the boundary (on the shards for the remote
+-- queries; never for the key prefixes), the aggregation spilled, and the heap trimmed in the tie and other-aggregate cases.
 SELECT 'engaged';
 SELECT
     i.log_comment,
-    sum(q.ProfileEvents['AggregationTopKRowsSkipped'] + q.ProfileEvents['AggregationTopKKeysEvicted']) > 0 AS pruned,
+    sum(q.ProfileEvents[if(i.log_comment IN ('05407_keys', '05407_states'), 'AggregationTopKKeysEvicted', 'AggregationTopKRowsSkipped')]) > 0 AS pruned,
     i.log_comment != '05407_spill' OR sum(q.ProfileEvents['ExternalAggregationWritePart']) > 0 AS spilled,
     NOT (startsWith(i.log_comment, '05407_ties') OR i.log_comment IN ('05407_keys', '05407_states'))
         OR sum(q.ProfileEvents['AggregationTopKKeysEvicted']) > 0 AS trimmed
