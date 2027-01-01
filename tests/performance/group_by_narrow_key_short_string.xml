@@ -17,8 +17,7 @@
          take the `keys128_packed_string` method, on the 100 million rows of `hits_100m_single`. It has far more
          groups than the queries above, so its two-level buckets are large enough for the cost of merging the tables
          of the threads into a bucket that was not reserved to show (see `Aggregator::mergeBucketImpl` and
-         https://github.com/ClickHouse/ClickHouse/issues/133908). `max_query_seconds` gives the query room on a
-         server without the reserve. -->
+         https://github.com/ClickHouse/ClickHouse/issues/133908). -->
 
     <create_query>CREATE TABLE narrow_key_short_string (k UInt32, s String, k2 UInt32, s2 String) ENGINE = Memory</create_query>
     <create_query>CREATE TABLE narrow_key_low_cardinality_string (k UInt32, s LowCardinality(String), w UInt32, t LowCardinality(String), v UInt32) ENGINE = MergeTree ORDER BY tuple()</create_query>
