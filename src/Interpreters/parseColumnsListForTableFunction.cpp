@@ -387,15 +387,21 @@ bool isOtherScope(const IAST & ast)
     return ast.as<ASTSubquery>() || ast.as<ASTSelectQuery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTTableExpression>();
 }
 
-/// Whether the head of an identifier of `ast` or an expression alias of `ast` is in `names`.
-bool bindsAny(const IAST & ast, const NameSetWithMemoryTracking & names)
+/// The analyzer looks up a lambda argument by the full name of an identifier, then by its first part.
+bool isLambdaArgument(const ASTIdentifier & identifier, const NameSetWithMemoryTracking & lambda_arguments)
+{
+    return lambda_arguments.contains(identifier.name()) || lambda_arguments.contains(identifier.name_parts.at(0));
+}
+
+/// Whether an identifier of `ast` would read one of `lambda_arguments`, or an expression alias of `ast` has the name of one.
+bool bindsAny(const IAST & ast, const NameSetWithMemoryTracking & lambda_arguments)
 {
     checkStackSize();
-    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && names.contains(identifier->name_parts.at(0)))
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && isLambdaArgument(*identifier, lambda_arguments))
         return true;
-    if (auto alias = ast.tryGetAlias(); !alias.empty() && names.contains(alias))
+    if (auto alias = ast.tryGetAlias(); !alias.empty() && lambda_arguments.contains(alias))
         return true;
-    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return bindsAny(*child, names); });
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return bindsAny(*child, lambda_arguments); });
 }
 
 bool hasAlias(const IAST & ast)
@@ -436,9 +442,8 @@ public:
     /// or a name in the value is an argument of an enclosing lambda.
     [[nodiscard]] bool declined() const { return is_declined; }
 
-    /// Returns whether `ast` changed. Identifiers whose head is in `lambda_arguments` are lambda arguments. A replaced
-    /// argument of a function keeps the name of the column, which functions such as `tuple` and `formatRow` read, unless
-    /// a hint column with a `DEFAULT` has that name: the `DEFAULT` is aliased by it.
+    /// Returns whether `ast` changed. A replaced argument of a function keeps the name of the column, which functions such
+    /// as `tuple` and `formatRow` read, unless a hint column with a `DEFAULT` has that name: the `DEFAULT` is aliased by it.
     bool rewrite(ASTPtr & ast, ExpandedASTBudget & budget, const NameSetWithMemoryTracking & lambda_arguments, bool is_argument = false)
     {
         checkStackSize();
@@ -447,7 +452,7 @@ public:
 
         if (const auto * identifier = ast->as<ASTIdentifier>())
         {
-            if (lambda_arguments.contains(identifier->name_parts.at(0)))
+            if (isLambdaArgument(*identifier, lambda_arguments))
                 return false;
             auto name = IdentifierSemantic::getColumnName(*identifier);
             const ASTPtr * value = name ? getValue(*name) : nullptr;

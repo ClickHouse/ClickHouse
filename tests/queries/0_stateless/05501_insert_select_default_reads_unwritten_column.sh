@@ -80,6 +80,12 @@ check ephemeral rows "id UInt32, e UInt32 EPHEMERAL id + 100, q UInt32 DEFAULT e
 check lambda_body array_rows "id UInt32, al UInt32 ALIAS id + 1, q Array(UInt32) DEFAULT arrayMap(x -> x + al, [id])" "" "*"
 check lambda_parameter array_rows "id UInt32, al UInt32 ALIAS id + 1, q Array(UInt32) DEFAULT arrayMap(al -> al + 1, [id])" "" "*"
 
+# The body reads the lambda parameter by its full name, not the unwritten column `a.b`.
+check dotted_lambda_parameter array_rows "id UInt32, \`a.b\` UInt32, q Array(UInt32) DEFAULT arrayMap(\`a.b\` -> a.b, [id])" \
+    "(id, q)" "id, q"
+check dotted_lambda_parameter_in_function array_rows "id UInt32, \`a.b\` UInt32, q Array(UInt32) DEFAULT arrayMap(\`a.b\` -> a.b + 1, [id])" \
+    "(id, q)" "id, q"
+
 # `formatRow` reads the names of its arguments: of the substituted column and of a lambda parameter.
 check argument_name rows "id UInt32, al UInt32 ALIAS id + 1, q String DEFAULT formatRowNoNewline('JSONEachRow', al)" "" "*"
 check lambda_parameter_name rows "id UInt32, al UInt32 ALIAS id + 1,
@@ -151,12 +157,16 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "INSERT INTO alias_in_value SELECT * FROM file('${FILE_DIR}/x_rows.jsonl', 'JSONEachRow')" 2>&1 \
     | grep -o -m1 'UNKNOWN_IDENTIFIER'
 
-# Nothing is substituted when a lambda parameter would capture a column that the value reads: `id` in the value of `al`.
+# Nothing is substituted when a lambda parameter would capture a column that the value reads: `id` or `a.b` in the value of `al`.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE lambda_capture (id UInt32, al UInt32 ALIAS id + 1, q Array(UInt32) DEFAULT arrayMap(id -> id + al, [7]))
+    ENGINE = MergeTree ORDER BY id;
+    CREATE TABLE dotted_lambda_capture (id UInt32, \`a.b\` UInt32, al UInt32 ALIAS a.b + 1, q Array(UInt32) DEFAULT arrayMap(\`a.b\` -> a.b + al, [7]))
     ENGINE = MergeTree ORDER BY id"
-$CLICKHOUSE_CLIENT -q "INSERT INTO lambda_capture SELECT * FROM file('${FILE_DIR}/array_rows.jsonl', 'JSONEachRow')" 2>&1 \
-    | grep -o -m1 'UNKNOWN_IDENTIFIER'
+for table in lambda_capture dotted_lambda_capture; do
+    $CLICKHOUSE_CLIENT -q "INSERT INTO ${table} SELECT * FROM file('${FILE_DIR}/array_rows.jsonl', 'JSONEachRow')" 2>&1 \
+        | grep -o -m1 'UNKNOWN_IDENTIFIER'
+done
 
 # With `enable_named_columns_in_function_tuple`, `tuple` names its elements after its arguments, so `q` is `id + 2`, as in a
 # direct insert.
