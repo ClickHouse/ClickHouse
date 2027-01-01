@@ -34,22 +34,21 @@ UInt64 computeWindowSize(UInt64 length, UInt64 offset)
 /// same value on every row and cannot distinguish groups.
 struct GroupingKeys
 {
-    Names names;
+    DataTypes types;
     VectorWithMemoryTracking<size_t> positions;
 };
 
-GroupingKeys filterNonConstKeys(const SharedHeader & header, const Names & column_names)
+GroupingKeys filterNonConstKeys(const SharedHeader & header, const ColumnNumbers & columns)
 {
     GroupingKeys out;
-    out.names.reserve(column_names.size());
-    out.positions.reserve(column_names.size());
-    for (const auto & name : column_names)
+    out.types.reserve(columns.size());
+    out.positions.reserve(columns.size());
+    for (const auto position : columns)
     {
-        auto position = header->getPositionByName(name);
-        const auto & column = header->getByPosition(position).column;
-        if (!(column && isColumnConst(*column)))
+        const auto & column = header->getByPosition(position);
+        if (!(column.column && isColumnConst(*column.column)))
         {
-            out.names.emplace_back(name);
+            out.types.emplace_back(column.type);
             out.positions.emplace_back(position);
         }
     }
@@ -106,16 +105,16 @@ void releaseHashTable(AggregatedDataVariants & data)
 }
 
 NegativeLimitByTransform::NegativeLimitByTransform(
-    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const Names & column_names)
+    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const ColumnNumbers & columns)
     : IAccumulatingTransform(header, header)
     , group_offset(group_offset_)
     , group_window_size(computeWindowSize(group_length_, group_offset_))
 {
-    auto grouping_keys = filterNonConstKeys(header, column_names);
+    auto grouping_keys = filterNonConstKeys(header, columns);
     key_positions = std::move(grouping_keys.positions);
 
-    data.keys_size = grouping_keys.names.size();
-    auto type = AggregatedDataVariants::chooseMethod(*header, grouping_keys.names, data.key_sizes);
+    data.keys_size = grouping_keys.types.size();
+    auto type = AggregatedDataVariants::chooseMethod(grouping_keys.types, data.key_sizes);
     data.init(type);
 
     ColumnsHashing::HashMethodContextSettings ctx_settings;

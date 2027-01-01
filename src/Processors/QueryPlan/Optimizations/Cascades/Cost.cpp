@@ -17,6 +17,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/BroadcastExchangeStep.h>
+#include <Processors/QueryPlan/CommonBufferExchangeStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/GatherExchangeStep.h>
@@ -188,7 +189,7 @@ static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & i
     if (!aggregating_step || aggregating_step->isGroupingSets() || aggregating_step->canUseRadixUniqExact())
         return {0, 0};
     /// The input has states and not the arguments, and the merge inserts the values of these states.
-    if (aggregating_step->getParams().only_merge)
+    if (aggregating_step->getDescription().only_merge)
         return {estimateDistinctValuesInStates(*aggregating_step->getInputHeaders().front(), inputStats(inputs, 0)), 0};
     auto [values, bytes] = estimateDistinctValuesOfStates(*aggregating_step, inputStats(inputs, 0));
     return {values, aggregating_step->getFinal() ? bytes : 0};
@@ -409,6 +410,25 @@ static Cost sortCost(const CostInputs & inputs, const SortingStep & sorting_step
     return cost;
 }
 
+/// The writer of the result of a common subplan sends the whole result to a `Persisted` exchange, split among the
+/// nodes of its input, and its parent reads the whole result back, split among the output nodes. The reader receives
+/// the whole result too, split among its tasks. The subplan below the writer is priced once, because the reader is a leaf.
+Cost TemporaryFilesCommonBufferStrategy::estimateOperatorCost(const CostInputs & inputs) const
+{
+    const Float64 bytes = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row;
+    const Float64 read_nodes = std::max(1.0, Float64(inputs.node_count));
+    Cost cost;
+    cost.network += bytes / read_nodes;
+    cost.sequential += inputs.config.exchange_fixed_overhead;
+    if (typeid_cast<const CommonBufferExchangeStep *>(inputs.step))
+    {
+        const Float64 write_nodes = inputs.first_input_properties ? Float64(inputs.first_input_properties->distribution.node_count) : 1.0;
+        cost.network += bytes / std::max(1.0, write_nodes);
+        cost.sequential += inputs.config.exchange_fixed_overhead;
+    }
+    return cost;
+}
+
 /// Steps with a physical strategy price themselves; the rest are matched here - exchanges by
 /// `dynamic_cast` (they form a hierarchy under `LogicalExchangeStep`), other steps by
 /// `typeid_cast` (exact types).
@@ -459,6 +479,9 @@ Cost estimateOperatorCost(const CostInputs & inputs, const IImplementationStrate
             return window_strategy->estimateOperatorCost(inputs);
         return windowCost(inputs);
     }
+
+    if (const auto * common_buffer_strategy = dynamic_cast<const ICommonBufferStrategy *>(strategy))
+        return common_buffer_strategy->estimateOperatorCost(inputs);
 
     if (dynamic_cast<const BroadcastExchangeStep *>(step))
         return broadcastExchangeCost(inputs);
@@ -605,7 +628,8 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
         if (distinct_step && distinct_step->isPreliminary() && !inputs.input_stats.empty() && inputs.input_stats[0])
         {
             const auto & distribution = expression->properties.distribution;
-            const NameSet distinct_columns(distinct_step->getColumnNames().begin(), distinct_step->getColumnNames().end());
+            const auto column_names = distinct_step->getColumnNames();
+            const NameSet distinct_columns(column_names.begin(), column_names.end());
             const bool split_by_distinct_columns = !distribution.columns.empty()
                 && std::ranges::all_of(distribution.columns, [&](const NameSet & equivalent_columns)
                     {
