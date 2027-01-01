@@ -218,7 +218,12 @@ function server_that_does_not_answer()
         CREATE VIEW as_reader_select DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM both;
         CREATE VIEW as_reader_prewhere DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM both PREWHERE x;
         CREATE VIEW as_reader_count DEFINER = reader SQL SECURITY DEFINER AS SELECT count() AS c FROM both;
+        CREATE TABLE merge_of_a_view (x UInt8) ENGINE = Merge('default', '^a_view\$');
+        CREATE VIEW as_reader_merge_of_a_view DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM merge_of_a_view;
+        CREATE VIEW as_reader_count_of_a_view DEFINER = reader SQL SECURITY DEFINER AS SELECT count() AS c FROM merge_of_a_view;
+        GRANT SELECT ON default.merge_of_a_view TO reader;
         GRANT SELECT ON default.plain, SELECT ON default.a_view, SELECT ON default.a_refused_view, SELECT ON hidden.t, SELECT ON refusing.t TO trusted;
+        CREATE VIEW as_reader_a_view DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM a_view;
         GRANT SELECT ON default.plain, SELECT, SHOW COLUMNS ON default.both TO reader;
         CREATE MATERIALIZED VIEW refreshable REFRESH EVERY 1 YEAR APPEND TO between.view DEFINER = definer SQL SECURITY DEFINER EMPTY AS SELECT x FROM plain;
         CREATE TABLE buffer (x UInt8) ENGINE = Buffer('between', 'view', 1, 1, 1, 1, 1, 1, 1);
@@ -303,6 +308,12 @@ function server_that_does_not_answer()
         SELECT 'plain', x FROM as_reader_select;
         SELECT 'plain', x FROM as_reader_prewhere;
         SELECT 'rows', c FROM as_reader_count;
+
+        SELECT 'The same user can see the columns of the view, but cannot read it';
+        GRANT SHOW COLUMNS ON default.a_view TO reader;
+        SELECT x FROM as_reader_a_view;
+        SELECT x FROM as_reader_merge_of_a_view;
+        SELECT c FROM as_reader_count_of_a_view;
 
         SELECT 'The users can see the names, but no columns';
         GRANT SHOW TABLES ON hidden.*, SHOW TABLES ON between.* TO definer, reader;

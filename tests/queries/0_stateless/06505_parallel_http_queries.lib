@@ -2,6 +2,10 @@
 
 # Runs many small queries, eight at a time, and prints their answers in the order of the calls.
 
+# An asynchronous insert waits in the queue for up to this time. The limit in CI is 5 seconds, and inserts of other tests bring the wait there.
+CLICKHOUSE_CLIENT+=" --async_insert_busy_timeout_max_ms 50"
+CLICKHOUSE_URL+="&async_insert_busy_timeout_max_ms=50"
+
 output_file="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.output"
 started=0
 

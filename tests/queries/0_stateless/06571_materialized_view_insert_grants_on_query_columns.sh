@@ -41,7 +41,7 @@ do
         GRANT INSERT(y) ON $target TO $definer;"
 done
 
-${CLICKHOUSE_CLIENT} -m -q "
+${CLICKHOUSE_CLIENT} -m --async_insert_busy_timeout_max_ms 50 -q "
     $queries
     DROP TABLE $hidden.dropped SYNC;
 

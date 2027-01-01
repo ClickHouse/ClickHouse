@@ -118,6 +118,7 @@ public:
 
     /// The lookup in an external database (e.g. `Remote`) can fail with the address of its server. So for a target
     /// of which the definer can see no column, it is not done: `getTargetTable` throws, `tryGetTargetTable` returns null.
+    /// The logs of this lookup are not sent to the client, because they have the address too.
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
     /// For a question that does not read the view: a target of which the definer can see no column, or whose external database

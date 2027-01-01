@@ -30,16 +30,16 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE MATERIALIZED VIEW mv_count TO result $as_definer AS SELECT 'count() of itself' AS name, x FROM buffer WHERE (SELECT count() FROM buffer) > 0 AND 1 $early_short_circuit;
     CREATE MATERIALIZED VIEW mv_nested TO result $as_definer AS SELECT 'Buffer over a Buffer' AS name, x FROM nested_buffer;
 
-    INSERT INTO buffer VALUES (1);
-    INSERT INTO nested_buffer VALUES (2);
+    INSERT INTO buffer SELECT 1;
+    INSERT INTO nested_buffer SELECT 2;
     SELECT name, x FROM result ORDER BY name;
 
     SELECT '-- A view that does read the Buffer';
     CREATE MATERIALIZED VIEW mv_plain TO result $as_definer AS SELECT 'plain' AS name, x FROM plain WHERE x IN (SELECT x FROM buffer);
-    INSERT INTO plain VALUES (1); -- { serverError ACCESS_DENIED }
+    INSERT INTO plain SELECT 1; -- { serverError ACCESS_DENIED }
     DROP TABLE mv_plain;
     CREATE MATERIALIZED VIEW mv_plain TO result $as_definer AS SELECT 'plain' AS name, x FROM plain WHERE (SELECT count() FROM buffer) > 0 AND 1 $early_short_circuit;
-    INSERT INTO plain VALUES (1); -- { serverError ACCESS_DENIED }
+    INSERT INTO plain SELECT 1; -- { serverError ACCESS_DENIED }
     SELECT count() FROM result WHERE name = 'plain';
 
     DROP TABLE mv_buffer, mv_join, mv_in, mv_count, mv_nested, mv_plain;

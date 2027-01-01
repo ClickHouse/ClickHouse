@@ -569,11 +569,11 @@ QueryProcessingStage::Enum StorageMaterializedView::getQueryProcessingStage(
     const StorageSnapshotPtr &,
     SelectQueryInfo & query_info) const
 {
-    /// A `Merge` asks also for a view that it does not read, so only the read reports a hidden target.
-    if (isTargetHidden(local_context))
+    /// A `Merge` asks also for a view that it does not read, so only the read reports a target that is hidden or cannot be looked up.
+    const auto target = tryGetVisibleTargetTable(local_context);
+    if (!target)
         return QueryProcessingStage::FetchColumns;
 
-    const auto target = getTargetTable();
     const auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
     return target->getQueryProcessingStage(
         getContextForTargetSources(*target, local_context),
@@ -1496,8 +1496,10 @@ static ContextPtr getQueryContextOr(ContextPtr context)
 StoragePtr StorageMaterializedView::getTargetTable() const
 {
     checkStackSize();
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs;
     if (isTargetInExternalDatabase())
     {
+        hide_logs.emplace();
         const auto context = getQueryContextOr(getContext());
         if (isTargetHiddenFromInsert(context))
             getContextForTarget(context)->checkAccess(AccessType::SELECT, getTargetTableId());
@@ -1508,8 +1510,13 @@ StoragePtr StorageMaterializedView::getTargetTable() const
 StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
-    if (isTargetInExternalDatabase() && isTargetHiddenFromInsert(getQueryContextOr(getContext())))
-        return nullptr;
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs;
+    if (isTargetInExternalDatabase())
+    {
+        hide_logs.emplace();
+        if (isTargetHiddenFromInsert(getQueryContextOr(getContext())))
+            return nullptr;
+    }
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
 }
 
@@ -1519,6 +1526,9 @@ StoragePtr StorageMaterializedView::tryGetVisibleTargetTable(ContextPtr local_co
     if (isTargetHidden(local_context ? local_context : getQueryContextOr(getContext())))
         return nullptr;
     const bool is_external = isTargetInExternalDatabase();
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs;
+    if (is_external)
+        hide_logs.emplace();
     try
     {
         return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
@@ -1614,6 +1624,7 @@ bool StorageMaterializedView::isTargetHiddenFromInsert(const ContextPtr & local_
 
     /// The query of the view can return columns with other names than the columns of the view.
     const auto target_id = getTargetTableId();
+    const CurrentThread::HideLogsFromClientScope hide_logs;
     try
     {
         const auto context = getContextForTarget(local_context);
@@ -1657,7 +1668,9 @@ void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) con
 void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const
 {
     /// The names behind the target are checked with the rights of the definer, so this user is checked first.
-    if (!has_inner_table && (isTargetHidden(local_context) || targetReadsFromOtherTables(local_context)))
+    /// The error of an external database can tell the address of its server.
+    if (!has_inner_table
+        && (isTargetHidden(local_context) || isTargetInExternalDatabase() || targetReadsFromOtherTables(local_context)))
         checkSourceNamesCanBeTold(local_context);
 
     if (isTargetAccessChecked(local_context))

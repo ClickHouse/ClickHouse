@@ -200,6 +200,13 @@ column	x
 plain	1
 plain	1
 rows	1
+The same user can see the columns of the view, but cannot read it
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON default.a_view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_a_view;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(x) ON default.a_view. (ACCESS_DENIED)
+(query: SELECT x FROM as_reader_merge_of_a_view;)
+reader: Not enough privileges. To execute this query, it's necessary to have the grant SELECT(x) ON default.a_view. (ACCESS_DENIED)
+(query: SELECT c FROM as_reader_count_of_a_view;)
 The users can see the names, but no columns
 definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON hidden.t. (ACCESS_DENIED)
 (query: SELECT x FROM view;)
