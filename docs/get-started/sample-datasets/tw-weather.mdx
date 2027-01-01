@@ -1,7 +1,6 @@
 ---
 description: '131 million rows of weather observation data for the last 128 yrs'
 sidebarTitle: 'Taiwan historical weather datasets'
-slug: /getting-started/example-datasets/tw-weather
 title: 'Taiwan historical weather datasets'
 doc_type: 'guide'
 keywords: ['example dataset', 'weather', 'taiwan', 'sample data', 'climate data']
@@ -202,13 +201,15 @@ WHERE (`table` = 'tw_weather_data') AND active
 
 ## Sample queries {#sample-queries}
 
+Try these queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To run them on the table you loaded, replace `datasets.tw_weather` with `tw_weather_data`.
+
 ### Q1: Retrieve the highest dew point temperature for each weather station in the specific year {#q1-retrieve-the-highest-dew-point-temperature-for-each-weather-station-in-the-specific-year}
 
 ```sql
 SELECT
     StationId,
     max(Td) AS max_td
-FROM tw_weather_data
+FROM datasets.tw_weather
 WHERE (year(MeasuredDate) = 2023) AND (Td IS NOT NULL)
 GROUP BY StationId
 ```
@@ -265,7 +266,7 @@ SELECT
     WDGust,
     Precp,
     PrecpHour
-FROM tw_weather_data
+FROM datasets.tw_weather
 WHERE (StationId = 'C0UB10') AND (MeasuredDate >= '2023-12-23') AND (MeasuredDate < '2023-12-24')
 ORDER BY MeasuredDate ASC
 LIMIT 10

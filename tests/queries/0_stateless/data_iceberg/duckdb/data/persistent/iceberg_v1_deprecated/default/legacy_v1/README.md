@@ -1,10 +1,10 @@
 # `legacy_v1` from the DuckDB Iceberg extension tests
 
-`metadata/v2.metadata.json`, the manifest it lists and the two data files are copied unchanged from
+The files in `metadata/` and `data/` are copied unchanged from
 `data/persistent/iceberg_v1_deprecated/default/legacy_v1` of the DuckDB Iceberg extension,
 https://github.com/duckdb/duckdb-iceberg/tree/b57f45c2c78965c71f699aa23ae73c292923668e/data/persistent/iceberg_v1_deprecated/default/legacy_v1
 
-Used by the test `05570_iceberg_v1_embedded_manifests`.
+Used by the tests `05570_iceberg_v1_embedded_manifests` and `06137_iceberg_invalid_partition_spec_metadata`.
 
 These files are distributed under the MIT License of duckdb-iceberg:
 
