@@ -7143,6 +7143,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         && !pending_mutations
         && !mutations_snapshot->hasMetadataMutations()
         && !isParallelReadingFromReplicas()
+        && !query_info.row_level_filter
+        && !getEffectiveRowPolicyFilter(data, context)
         && !anyInTypeTree(*top_k_filter_info->data_type, [](const IDataType & type) { return type.isNullable() || isFloat(type); }))
     {
         /// A skipped part has all its rows beyond the threshold, so the `__topKFilter` of the PREWHERE would have dropped them too.
