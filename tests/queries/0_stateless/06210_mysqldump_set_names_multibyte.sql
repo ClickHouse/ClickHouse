@@ -69,6 +69,16 @@ INSERT INTO `t1` VALUES ('$$, unhex('955C'), $$'),('a;b');
 INSERT INTO `t2` VALUES ('ok');
 $$)) SETTINGS input_format_mysql_dump_table_name = 't2';
 
+-- The same after `DELIMITER`, where the body of a stored program is read as one statement.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET NAMES sjis;
+DELIMITER //
+CREATE PROCEDURE `p`() BEGIN SET @a='$$, unhex('955C'), $$'; INSERT INTO `t` VALUES (3,'x'); END//
+INSERT INTO `t1` VALUES (1,'$$, unhex('955C'), $$')//
+INSERT INTO `t` VALUES (1,'$$, unhex('815C6E'), $$')//
+DELIMITER ;
+INSERT INTO `t` VALUES (2,'$$, unhex('955C'), $$');
+$$)) ORDER BY id SETTINGS input_format_mysql_dump_table_name = 't';
+
 -- Schema inference without CREATE TABLE.
 SELECT hex(c1), c2 FROM format(MySQLDump, concat($$/*!50503 SET NAMES sjis */;
 INSERT INTO `t` VALUES ('$$, unhex('955C'), $$',1),('x',2);$$)) ORDER BY c2;
