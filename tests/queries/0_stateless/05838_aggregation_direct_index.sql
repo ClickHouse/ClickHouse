@@ -1,6 +1,6 @@
 -- Blocks of two or more narrow-range integer GROUP BY keys are aggregated through a directly indexed array:
 -- each check compares the result with the same query under aggregation_direct_index_max_cells = 0.
--- A limit on the number of groups in the throw mode keeps the adaptive aggregator on the hash path.
+-- No limit on the number of groups: 05895_adaptive_aggregator_max_rows_throw_distinct_key_counter tests the throw mode.
 SET max_rows_to_group_by = 0;
 
 SELECT '1 UInt16 x UInt8, count', (SELECT sum(cityHash64(a, b, c)) FROM (SELECT toUInt16(intHash32(number) % 60) AS a, toUInt8(intHash32(number + 1) % 7) AS b, count() AS c FROM numbers_mt(300000) GROUP BY a, b SETTINGS max_block_size = 65536, max_threads = 4))
