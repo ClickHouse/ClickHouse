@@ -32,3 +32,6 @@ SYSTEM START RELOAD DICTIONARIES;
 -- START requeues the blocked reloads before it returns, so a requeued one would already show as LOADING or LOADED.
 SELECT status FROM system.dictionaries WHERE database = '${CLICKHOUSE_DATABASE}' AND name = 'dict';
 EOF
+
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.dict"
+$CLICKHOUSE_CLIENT --query "DROP TABLE ${CLICKHOUSE_DATABASE}.src"

@@ -44,3 +44,6 @@ for ((i = 0; i < 100; ++i)); do
 done
 
 $CLICKHOUSE_CLIENT --query "SELECT status FROM system.dictionaries WHERE database = '${CLICKHOUSE_DATABASE}' AND name = 'dict'"
+
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.dict"
+$CLICKHOUSE_CLIENT --query "DROP TABLE ${CLICKHOUSE_DATABASE}.src"

@@ -70,3 +70,6 @@ run_as_user "SYSTEM STOP RELOAD DICTIONARIES ON CLUSTER test_shard_localhost"
 check_loading
 run_as_user "SYSTEM START RELOAD DICTIONARIES ON CLUSTER test_shard_localhost"
 check_loading
+
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.dict"
+$CLICKHOUSE_CLIENT --query "DROP TABLE ${CLICKHOUSE_DATABASE}.src"

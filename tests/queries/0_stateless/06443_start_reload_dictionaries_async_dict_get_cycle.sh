@@ -89,3 +89,9 @@ create_dictionary e e literal
 rc=0
 out=$(timeout 60 $CLICKHOUSE_CLIENT --query "SELECT dictGet('${CLICKHOUSE_DATABASE}.e', 'val', toUInt64(1))" 2>&1) || rc=$?
 echo "first load returned: $([ "$rc" != 124 ] && echo 1 || echo 0), circular dependency: $(grep -c -m1 'Circular dependency detected' <<< "$out" || true)"
+
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.e"
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.d"
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.a"
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.b"
+$CLICKHOUSE_CLIENT --query "DROP TABLE ${CLICKHOUSE_DATABASE}.switch"

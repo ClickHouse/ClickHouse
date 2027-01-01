@@ -55,3 +55,6 @@ for _ in {1..300}; do
     sleep 0.1
 done
 echo "after START: $val"
+
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY ${CLICKHOUSE_DATABASE}.dict"
+$CLICKHOUSE_CLIENT --query "DROP TABLE ${CLICKHOUSE_DATABASE}.src"
