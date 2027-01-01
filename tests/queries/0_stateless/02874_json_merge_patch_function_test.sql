@@ -12,6 +12,9 @@ select jsonMergePatch('{"a":1, "b":2}', '{"b":null}');
 
 select jsonMergePatch('[1]'); -- { serverError BAD_ARGUMENTS }
 select jsonMergePatch('{"a": "1","b": 2,"c": [true,"qrdzkzjvnos": true,"yxqhipj": false,"oesax": "33o8_6AyUy"}]}', '{"c": "1"}'); -- { serverError BAD_ARGUMENTS }
+-- Embedded NUL bytes must not silently truncate the input.
+select jsonMergePatch(concat('{"a":1}', char(0), '{"b":2}'), '{}'); -- { serverError BAD_ARGUMENTS }
+select jsonMergePatch('{}', concat('{"a":1}', char(0), 'invalid suffix')); -- { serverError BAD_ARGUMENTS }
 
 drop table if exists t_json_merge;
 create table t_json_merge (id UInt64, s1 String, s2 String) engine = Memory;
