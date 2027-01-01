@@ -62,7 +62,7 @@ When you disable an extension, the confirmation dialog explains what stops worki
 | `timescaledb` | Databases that contain hypertables or other TimescaleDB objects fail to load once the library is removed. Drop those objects first. |
 
 <Note>
-To stop audit logging without uninstalling `pgaudit`, keep the extension enabled and set `pgaudit.log` to `none` instead (see [Edit extension settings](#edit-extension-settings)). Disabling the extension in the panel only removes the preloaded library: `CREATE EXTENSION pgaudit` installs event triggers in the database that keep calling the library, so remove the extension from each database with `DROP EXTENSION pgaudit;` before you disable it.
+To stop audit logging without uninstalling `pgaudit`, keep the extension enabled and change its settings instead (see [Edit extension settings](#edit-extension-settings)): set `pgaudit.log` to `none` to stop session auditing, and, if you configured object auditing, clear `pgaudit.role` to stop it too. `pgaudit.log` controls only session auditing, so object auditing continues while `pgaudit.role` names a valid role. Disabling the extension in the panel only removes the preloaded library: `CREATE EXTENSION pgaudit` installs event triggers in the database that keep calling the library, so remove the extension from each database with `DROP EXTENSION pgaudit;` before you disable it.
 </Note>
 
 If the service preloads a library that the console doesn't manage, the dialog lists it. Saving removes that library from `shared_preload_libraries`.
