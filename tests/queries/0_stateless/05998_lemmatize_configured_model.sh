@@ -30,13 +30,13 @@ cat > "$CONFIG" <<CONFIG
 </clickhouse>
 CONFIG
 
-QUERY="SELECT lemmatize('en', 'abiding'), lemmatize('en', 'wolves'), lemmatize('xx', 'hello') SETTINGS allow_experimental_nlp_functions = 1"
+QUERY="SELECT lemmatize('en', 'abiding'), lemmatize('en', 'wolves'), lemmatize('xx', 'hello') SETTINGS allow_nlp_functions = 1"
 
 echo "configured"
 $CLICKHOUSE_LOCAL --config-file "$CONFIG" --query "$QUERY"
 
 echo "built-in"
-$CLICKHOUSE_LOCAL --query "SELECT lemmatize('en', 'wolves') SETTINGS allow_experimental_nlp_functions = 1"
+$CLICKHOUSE_LOCAL --query "SELECT lemmatize('en', 'wolves') SETTINGS allow_nlp_functions = 1"
 $CLICKHOUSE_LOCAL --query "$QUERY" 2>&1 | grep -o -m1 'INVALID_CONFIG_PARAMETER'
 
 rm -f "$MODEL" "$CONFIG"

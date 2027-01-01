@@ -23,14 +23,18 @@ cleanup()
         DROP TABLE IF EXISTS ${db}.rmv_append SYNC;
         DROP TABLE IF EXISTS ${db}.rmv_read SYNC;
         DROP TABLE IF EXISTS ${db}.mv_definer SYNC;
+        DROP TABLE IF EXISTS ${db}.mv_definer_filter SYNC;
         DROP TABLE IF EXISTS ${db}.mv_none SYNC;
         DROP TABLE IF EXISTS ${db}.mv_invoker SYNC;
         DROP TABLE IF EXISTS ${db}.mv_refresh SYNC;
         DROP TABLE IF EXISTS ${db}.v_definer SYNC;
+        DROP TABLE IF EXISTS ${db}.v_definer_filter SYNC;
         DROP TABLE IF EXISTS ${db}.secret SYNC;
         DROP TABLE IF EXISTS ${db}.numbers SYNC;
         DROP TABLE IF EXISTS ${db}.src_definer SYNC;
         DROP TABLE IF EXISTS ${db}.dst_definer SYNC;
+        DROP TABLE IF EXISTS ${db}.src_definer_filter SYNC;
+        DROP TABLE IF EXISTS ${db}.dst_definer_filter SYNC;
         DROP TABLE IF EXISTS ${db}.src_none SYNC;
         DROP TABLE IF EXISTS ${db}.dst_none SYNC;
         DROP TABLE IF EXISTS ${db}.src_invoker SYNC;
@@ -60,6 +64,11 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE MATERIALIZED VIEW ${db}.mv_definer TO ${db}.dst_definer DEFINER = ${definer} SQL SECURITY DEFINER
         AS SELECT x FROM ${db}.src_definer;
 
+    CREATE TABLE ${db}.src_definer_filter (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE ${db}.dst_definer_filter (x UInt32) ENGINE = MergeTree ORDER BY x;
+    CREATE MATERIALIZED VIEW ${db}.mv_definer_filter TO ${db}.dst_definer_filter DEFINER = ${refresher} SQL SECURITY DEFINER
+        AS SELECT x FROM ${db}.src_definer_filter;
+
     CREATE TABLE ${db}.src_none (x UInt32) ENGINE = MergeTree ORDER BY x;
     CREATE TABLE ${db}.dst_none (x UInt32) ENGINE = MergeTree ORDER BY x;
     CREATE MATERIALIZED VIEW ${db}.mv_none TO ${db}.dst_none SQL SECURITY NONE AS SELECT x FROM ${db}.src_none;
@@ -70,6 +79,7 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE MATERIALIZED VIEW ${db}.mv_invoker TO ${db}.dst_invoker AS SELECT x FROM ${db}.src_invoker;
 
     CREATE VIEW ${db}.v_definer DEFINER = ${definer} SQL SECURITY DEFINER AS SELECT x FROM ${db}.numbers;
+    CREATE VIEW ${db}.v_definer_filter DEFINER = ${refresher} SQL SECURITY DEFINER AS SELECT x FROM ${db}.numbers;
 
     CREATE TABLE ${db}.src_refresh (x UInt32) ENGINE = MergeTree ORDER BY x;
     CREATE TABLE ${db}.dst_refresh (x UInt32) ENGINE = MergeTree ORDER BY x;
@@ -82,6 +92,9 @@ ${CLICKHOUSE_CLIENT} --query "
     GRANT SELECT ON ${db}.src_definer TO ${definer};
     GRANT INSERT ON ${db}.dst_definer TO ${definer};
     GRANT INSERT ON ${db}.src_definer TO ${inserter};
+    GRANT SELECT ON ${db}.src_definer_filter TO ${refresher};
+    GRANT INSERT ON ${db}.dst_definer_filter TO ${refresher};
+    GRANT INSERT ON ${db}.src_definer_filter TO ${inserter};
     GRANT INSERT ON ${db}.src_none TO ${inserter};
     GRANT SELECT, INSERT ON ${db}.src_invoker TO ${inserter};
     GRANT INSERT ON ${db}.dst_invoker TO ${inserter};
@@ -91,6 +104,8 @@ ${CLICKHOUSE_CLIENT} --query "
     GRANT INSERT ON ${db}.src_refresh TO ${refresher};
     GRANT SELECT ON ${db}.v_definer TO ${refresher};
     GRANT INSERT ON ${db}.dst_read TO ${refresher};
+    GRANT SELECT ON ${db}.numbers TO ${refresher};
+    GRANT SELECT ON ${db}.v_definer_filter TO ${reader};
 
     CREATE MATERIALIZED VIEW ${db}.rmv_append REFRESH EVERY 1 YEAR APPEND TO ${db}.src_refresh EMPTY
         DEFINER = ${refresher} SQL SECURITY DEFINER AS SELECT 2 AS x;
@@ -101,7 +116,7 @@ ${CLICKHOUSE_CLIENT} --query "
 filter="throwIf(x > 0, (SELECT toString(groupArray(s)) FROM ${db}.secret))"
 
 # The filter is not applied to the query of the view, so the row reaches its target.
-for kind in definer none
+for kind in definer none invoker
 do
     ${CLICKHOUSE_CLIENT} --user "${inserter}" --query "
         INSERT INTO ${db}.src_${kind} SETTINGS additional_result_filter = '${filter}' VALUES (1)" 2>&1 \
@@ -109,15 +124,20 @@ do
     ${CLICKHOUSE_CLIENT} --query "SELECT 'mv_${kind}', groupArray(x) FROM ${db}.dst_${kind}"
 done
 
-# Without SQL SECURITY, the filter is applied as the inserter, who is not allowed to read the table it names.
-out=$(${CLICKHOUSE_CLIENT} --user "${inserter}" --query "
-    INSERT INTO ${db}.src_invoker SETTINGS additional_result_filter = '${filter}' VALUES (1)" 2>&1)
-grep -q "ON ${db}.secret" <<< "${out}" && grep -o -m1 'ACCESS_DENIED' <<< "${out}" | sed 's/^/mv_invoker\t/'
+# The filter in the profile of the definer of a SQL SECURITY DEFINER materialized view applies to its query.
+${CLICKHOUSE_CLIENT} --user "${inserter}" --query "INSERT INTO ${db}.src_definer_filter VALUES (1), (2), (3)"
+${CLICKHOUSE_CLIENT} --query "SELECT 'mv_definer_filter', groupArray(x) FROM (SELECT x FROM ${db}.dst_definer_filter ORDER BY x)"
 
 # The filter still applies to the result of the query that reads a SQL SECURITY DEFINER view.
 ${CLICKHOUSE_CLIENT} --user "${reader}" --query "
     SELECT x + 10 AS y FROM ${db}.v_definer ORDER BY y SETTINGS additional_result_filter = 'y != 12'" \
     | paste -sd, | sed 's/^/v_definer\t[/; s/$/]/'
+
+# The filter in the profile of the definer is applied in the body of its SQL SECURITY DEFINER view, and the filter of the
+# reader to the result of the query that reads the view.
+${CLICKHOUSE_CLIENT} --user "${reader}" --query "
+    SELECT x + 10 AS y FROM ${db}.v_definer_filter ORDER BY y SETTINGS additional_result_filter = 'y != 13'" \
+    | paste -sd, | sed 's/^/v_definer_filter\t[/; s/$/]/'
 
 # The filter in the profile of the refresher is not applied in the query of a SQL SECURITY DEFINER materialized view on the
 # table that the refresh appends to.
