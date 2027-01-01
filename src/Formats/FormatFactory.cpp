@@ -1674,6 +1674,12 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
     return target.is_tty_friendly;
 }
 
+bool FormatFactory::checkIfOutputFormatIsText(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.is_tty_friendly && target.supports_utf8_bom;
+}
+
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
 {
     const auto & target = getCreators(name);
