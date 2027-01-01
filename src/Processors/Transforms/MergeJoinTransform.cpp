@@ -380,7 +380,6 @@ size_t alignedUniqueRun(const FullMergeJoinCursor & first, std::span<const FullM
     if (limit < 2)
         return limit;
 
-    /// Repeated keys often start at the current row, no other input has to be compared then.
     if (!differs_from_previous(1))
         return 1;
 
@@ -538,9 +537,8 @@ void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
         values.resize_fill(values.size() + num, value);
 }
 
-/// A cheap check whether a run of at least three matching unique keys starts at two equal keys that have one row each:
-/// the next two keys must be equal on both sides too and differ from each other. The last key column changes most often,
-/// it is compared first.
+/// A cheap check whether a run of at least three matching unique keys can start at two equal keys with one row each: the
+/// next two keys must match too and differ from each other. The last key column changes most often and is compared first.
 class UniqueRunProbe
 {
 public:
