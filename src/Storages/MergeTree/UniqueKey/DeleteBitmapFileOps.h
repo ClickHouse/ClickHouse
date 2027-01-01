@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <base/types.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@ class IDataPartStorage;
 class IMergeTreeDataPart;
 class PackedFilesReader;
 class PackedFilesWriter;
+class WriteBufferFromFileBase;
 
 /// Primitive file-I/O helpers for a part's delete bitmap pack
 namespace DeleteBitmapFileOps
@@ -56,8 +58,10 @@ namespace DeleteBitmapFileOps
     /// Add `bitmap` to `pack` as the member for `file`
     void addBitmap(PackedFilesWriter & pack, const BitmapFile & file, const DeleteBitmap & bitmap);
 
-    /// Write `pack` into `holder` as `PACKED_FILE_NAME` and return its checksum
-    MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFilesWriter & pack, bool sync);
+    /// Write `pack` into `holder` as `PACKED_FILE_NAME` and add its checksum. The returned file is only pre-finalized: the
+    /// caller finalizes it.
+    std::unique_ptr<WriteBufferFromFileBase> writePack(
+        IDataPartStorage & holder, const PackedFilesWriter & pack, MergeTreeDataPartChecksums & out_checksums);
 
     /// Null when the part's pack (`IMergeTreeDataPart::getDeleteBitmapsPackReader`) does not have it -- the one
     /// outcome a caller interprets rather than treats as a failure.

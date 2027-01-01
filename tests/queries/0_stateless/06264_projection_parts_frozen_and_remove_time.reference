@@ -1,0 +1,8 @@
+parts	0	1	1	2
+parts	1	0	0	1
+projection_parts	0	1	1	2
+projection_parts	1	0	0	1
+parts_columns	0	1	4
+parts_columns	1	0	2
+projection_parts_columns	0	1	4
+projection_parts_columns	1	0	2
