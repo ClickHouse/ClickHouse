@@ -71,7 +71,6 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
     /// Use cache to avoid reading the column with the same name twice.
     /// It may happen if there are empty array Nested in the part.
     std::unordered_map<String, ColumnPtr> columns_cache;
-    std::unordered_map<String, ISerialization::SubstreamsDeserializeStatesCache> deserialize_states_caches;
 
     /// If we don't have substream marks and we need to read multiple subcolumns from a single column in storage,
     /// we will read the whole column only once and then reuse to extract all subcolumns.
@@ -92,8 +91,7 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
         stream->seekToMarkAndColumn(mark, has_substream_marks ? columns_substreams.getFirstSubstreamPosition(*column_positions[pos]) : *column_positions[pos]);
 
         auto * cache_for_subcolumns = columns_for_offsets[pos] ? nullptr : &columns_cache_for_subcolumns;
-        auto & deserialize_states_cache = deserialize_states_caches[columns_to_read[pos].getNameInStorage()];
-        readPrefix(pos, mark, *stream, &deserialize_states_cache);
+        readPrefix(pos, mark, *stream, nullptr);
         readData(pos, *res_columns[pos], rows_to_read, mark, res_columns[pos]->size(), *stream, columns_cache, cache_for_subcolumns, nullptr);
     }
 
