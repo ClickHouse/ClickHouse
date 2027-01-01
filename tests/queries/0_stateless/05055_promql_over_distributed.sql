@@ -112,6 +112,8 @@ CREATE ROW POLICY p_05055_dist ON ts_dist USING metric_name = 'nothing_matches' 
 SELECT count() FROM prometheusQuery(ts_dist, 'm', 140); -- { serverError NOT_IMPLEMENTED }
 DROP ROW POLICY p_05055_dist ON ts_dist;
 SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS additional_table_filters = {'ts_dist': 'metric_name != \'m\''}; -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS enable_case_insensitive_syntax=1, additional_table_filters = {'TS_DIST': '0'}; -- { serverError NOT_IMPLEMENTED }
+SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS enable_case_insensitive_syntax=0, additional_table_filters = {'TS_DIST': '0'};
 -- A literal true restricts nothing, and neither does a filter on another table.
 SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS additional_table_filters = {'ts_dist': '1'};
 SELECT count() FROM prometheusQuery(ts_dist, 'm', 140) SETTINGS additional_table_filters = {'ts_other': 'metric_name != \'m\''};

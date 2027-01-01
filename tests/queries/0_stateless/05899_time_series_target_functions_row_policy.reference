@@ -30,6 +30,9 @@ external target: 1
 --- additional_table_filters
 restrictive: NOT_IMPLEMENTED
 restrictive, short name: NOT_IMPLEMENTED
+restrictive, case insensitive qualified: NOT_IMPLEMENTED
+restrictive, case insensitive short name: NOT_IMPLEMENTED
+case sensitive uppercase: 2
 literal true: 2
 another table: 2
 describe: OK

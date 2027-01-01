@@ -62,6 +62,9 @@ all
 echo '--- additional_table_filters'
 echo "restrictive: $(run --additional_table_filters "{'${db}.ts': '0'}" -q "SELECT count() FROM timeSeriesTags(${db}.ts)")"
 echo "restrictive, short name: $(run --additional_table_filters "{'ts': 'metric_name != \'hidden\''}" -q "SELECT count() FROM timeSeriesSamples(${db}.ts)")"
+echo "restrictive, case insensitive qualified: $(run --enable_case_insensitive_syntax=1 --additional_table_filters "{'${db^^}.TS': '0'}" -q "SELECT count() FROM timeSeriesTags(${db}.ts)")"
+echo "restrictive, case insensitive short name: $(run --enable_case_insensitive_syntax=1 --additional_table_filters "{'TS': '0'}" -q "SELECT count() FROM timeSeriesSamples(${db}.ts)")"
+echo "case sensitive uppercase: $(run --enable_case_insensitive_syntax=0 --additional_table_filters "{'${db^^}.TS': '0'}" -q "SELECT count() FROM timeSeriesTags(${db}.ts)")"
 echo "literal true: $(run --additional_table_filters "{'${db}.ts': '1'}" -q "SELECT count() FROM timeSeriesTags(${db}.ts)")"
 echo "another table: $(run --additional_table_filters "{'${db}.other': '0'}" -q "SELECT count() FROM timeSeriesTags(${db}.ts)")"
 echo "describe: $(run --additional_table_filters "{'${db}.ts': '0'}" -q "DESCRIBE TABLE timeSeriesTags(${db}.ts) FORMAT Null")"

@@ -41,6 +41,7 @@ b	2
 --- a row policy or a filter on the Distributed table would not be applied, so the query is refused ---
 4
 4
+4
 --- a table created AS prometheusQuery ---
 5555
 --- the TimeSeries table functions still need a real TimeSeries table ---

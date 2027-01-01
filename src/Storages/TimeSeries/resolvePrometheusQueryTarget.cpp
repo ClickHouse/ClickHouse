@@ -5,6 +5,7 @@
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/typeid_cast.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
@@ -27,6 +28,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
@@ -127,12 +129,18 @@ namespace
     /// Matched by the names the planner matches on: the short name in the current database, or the full name.
     bool hasRestrictiveAdditionalFilter(const StorageID & storage_id, const ContextPtr & context)
     {
+        const bool ignore_case = context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+        auto names_equal = [ignore_case](std::string_view a, std::string_view b)
+        {
+            return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
+        };
         for (const auto & filter_entry : context->getSettingsRef()[Setting::additional_table_filters].value)
         {
             const auto & name_and_filter = filter_entry.safeGet<Tuple>();
             const auto & filtered_table = name_and_filter.at(0).safeGet<String>();
-            bool matches = (filtered_table == storage_id.getTableName() && context->getCurrentDatabase() == storage_id.getDatabaseName())
-                || filtered_table == storage_id.getFullNameNotQuoted();
+            bool matches = (names_equal(filtered_table, storage_id.getTableName())
+                    && names_equal(context->getCurrentDatabase(), storage_id.getDatabaseName()))
+                || names_equal(filtered_table, storage_id.getFullNameNotQuoted());
             if (matches && isRestrictiveFilter(name_and_filter.at(1).safeGet<String>(), context))
                 return true;
         }
