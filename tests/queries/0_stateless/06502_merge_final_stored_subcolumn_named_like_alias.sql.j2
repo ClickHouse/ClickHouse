@@ -68,6 +68,15 @@ SELECT 'added_key: FINAL', id, s, d FROM added_key FINAL ORDER BY s;
 OPTIMIZE TABLE added_key FINAL;
 SELECT 'added_key: merged', id, s, tup FROM added_key ORDER BY s;
 
+-- The key is a path of the ALIAS column `j` and of the stored column `j.a`, and it means the stored column.
+CREATE TABLE path_key (s String, j JSON ALIAS '{}'::JSON, `j.a` JSON) ENGINE = ReplacingMergeTree ORDER BY j.a.b.:Int64
+SETTINGS {{ compact }}, allow_nullable_key = 1;
+INSERT INTO path_key (s, `j.a`) VALUES ('one', '{"b": 1}');
+INSERT INTO path_key (s, `j.a`) VALUES ('two', '{"b": 2}');
+SELECT 'path_key: FINAL', s FROM path_key FINAL ORDER BY s;
+OPTIMIZE TABLE path_key FINAL;
+SELECT 'path_key: merged', s FROM path_key ORDER BY s;
+
 -- A part whose only column became an ALIAS still gives the number of rows.
 CREATE TABLE only_alias (a UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS {{ compact }};
 INSERT INTO only_alias SELECT number FROM numbers(3);
@@ -128,4 +137,4 @@ DROP TABLE destination_{{ engine }};
 {% endfor -%}
 
 DROP TABLE version_uint64_compact, version_uint64_wide, version_string_compact, version_string_wide, sign_compact, sign_wide,
-    is_deleted_compact, is_deleted_wide, sorting_and_sampling_key, added_key, only_alias, size_alias, size_alias_ttl, version_default;
+    is_deleted_compact, is_deleted_wide, sorting_and_sampling_key, added_key, path_key, only_alias, size_alias, size_alias_ttl, version_default;

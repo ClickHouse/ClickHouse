@@ -2358,6 +2358,13 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 /// `getSubcolumn` over the alias expression, so the alias branch handles it.
                 bool is_subcolumn_of_alias = !resolved_pair && !is_alias && isSubcolumnOfAliasColumn(storage_columns, column);
 
+                /// A dynamic subcolumn of an `ALIAS` column resolves above, but a local child reads the stored subcolumn of
+                /// the same name instead, if there is one. A remote child resolves the name in the query that it sends.
+                if (resolved_pair && resolved_pair->isSubcolumn() && !storage->isRemote()
+                    && storage_columns.hasAlias(resolved_pair->getNameInStorage())
+                    && storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column))
+                    is_subcolumn_of_alias = true;
+
                 /// Skip columns that don't exist in this table. It may happen when we use merge over tables with different schemas.
                 if (!resolved_pair && !is_subcolumn_of_alias)
                     continue;

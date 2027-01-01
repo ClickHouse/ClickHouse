@@ -162,9 +162,16 @@ Names StorageSnapshot::getColumnNamesForSelectAccessCheckOfForwardedRead(const N
     const auto & columns = metadata->getColumns();
     Names names_to_check = column_names;
     for (const auto & name : column_names)
-        if (columns.hasAlias(name))
-            if (auto column = tryGetSampleColumn(name); column && column->isSubcolumn())
-                names_to_check.push_back(column->getNameInStorage());
+    {
+        auto column_to_read = tryGetSampleColumn(name);
+        if (!column_to_read || !column_to_read->isSubcolumn())
+            continue;
+
+        /// The column that the check of the name itself authorizes.
+        auto named_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name);
+        if (!named_column || named_column->getNameInStorage() != column_to_read->getNameInStorage())
+            names_to_check.push_back(column_to_read->getNameInStorage());
+    }
     return getColumnNamesForSelectAccessCheck(names_to_check, context, table_id);
 }
 
@@ -325,6 +332,11 @@ std::optional<ISerialization::SubstreamPath> tryGetPathOfSubcolumnOfColumn(
 {
     auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), subcolumn_name);
     if (!resolved || !resolved->isSubcolumn() || !resolved->type->equals(*expected_type))
+        return {};
+
+    /// A subcolumn of an `ALIAS` column can be hidden by a stored one of the same name, which the storage reads.
+    auto column_to_read = storage_snapshot->tryGetSampleColumn(subcolumn_name);
+    if (!column_to_read || column_to_read->getNameInStorage() != resolved->getNameInStorage())
         return {};
 
     auto info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());

@@ -53,6 +53,10 @@ added_key: FINAL	1	fifty	8
 added_key: FINAL	1	zero	7
 added_key: merged	1	fifty	(50)
 added_key: merged	1	zero	(0)
+path_key: FINAL	one
+path_key: FINAL	two
+path_key: merged	one
+path_key: merged	two
 only_alias	8	7
 only_alias	8	7
 only_alias	8	7
