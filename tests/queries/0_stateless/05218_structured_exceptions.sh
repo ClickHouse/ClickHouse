@@ -211,6 +211,16 @@ assert length_line == str(len(message) + 1).encode() + b' ' + tag, block
 for byte in (b'\r', b'\0', '\u2028'.encode(), '\u2029'.encode()):
     assert byte not in message, message
 assert special_message in check(message, 395)['formatted_message'], message
+# With HTTP compression, the compression buffer consumes the first rows while the response is not sent yet.
+# They can not be discarded, so the exception is not a standalone JSON body after them: it goes into the
+# exception block, also when the output format could write it (`http_write_exception_in_output_format`).
+for format_settings in ({}, {'default_format': 'JSON', 'http_write_exception_in_output_format': 1}):
+    header, body, status = http(query, dict(settings, **format_settings), compressed=True)
+    assert status == 18, (status, body)
+    if not format_settings:
+        assert b'content-type: text/tab-separated-values' in header.lower(), header
+    assert body.count(b'__exception__\r\n') == 2, body
+    check(exception_block_message(body), 395)
 _, body, status = http('SELECT 42')
 assert body.strip() == b'42' and status == 0, body
 print('HTTP late and buffered execution errors: OK')

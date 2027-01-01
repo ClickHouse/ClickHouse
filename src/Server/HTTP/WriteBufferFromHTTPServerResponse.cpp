@@ -282,16 +282,23 @@ bool WriteBufferFromHTTPServerResponse::cancelWithException(
         if (!data_sent)
             discarded_data = rejectBufferedDataSave();
 
-        bool is_response_sent = response.sent();
+        /// A structured exception is sent as a standalone JSON body only if no result bytes precede it.
+        /// The response may be unsent while a compression buffer has already consumed some result bytes, which can
+        /// not be discarded anymore. Appending the JSON object after them would produce neither a valid JSON body nor
+        /// a delimited error, so the exception is written into the exception block, as after the start of the transmission.
+        /// That requires the chunked transfer encoding, which lets the incomplete transfer tell the client about the error.
+        bool use_exception_block = response.sent()
+            || (structured_exception && data_sent && response.getChunkedTransferEncoding());
         // proper sending bad http code
-        if (!is_response_sent)
+        if (!use_exception_block)
         {
             drainRequestIfNeeded(request, response);
             // We try to send the exception message when the transmission has not been started yet
             // Set HTTP code and HTTP message. Add "X-ClickHouse-Exception-Code" header.
             // If it is not HEAD request send the message in the body.
             setExceptionCode(exception_code_);
-            if (structured_exception)
+            /// The body is a JSON object only if nothing was written before it.
+            if (structured_exception && !data_sent)
                 response.setContentType("application/json; charset=UTF-8");
 
             /// Without a usable compression buffer (e.g. it has been canceled by a compression
