@@ -818,6 +818,7 @@ TEST_F(FileCacheTest, LRUPolicy)
             bool lets_start_download = false;
             std::mutex mutex;
             std::condition_variable cv;
+            std::promise<void> holder_destroyed;
 
             std::thread other_1([&]
             {
@@ -845,6 +846,9 @@ TEST_F(FileCacheTest, LRUPolicy)
                 file_segment2->wait(file_segment2->range().left, TEST_WAIT_FOR_DOWNLOAD_TIMEOUT_MS);
                 ASSERT_EQ(file_segment2->state(), DB::FileSegment::State::EMPTY);
                 ASSERT_EQ(file_segment2->getOrSetDownloader(), DB::FileSegment::getCallerId());
+                /// The destructor of `holder` wakes this thread while it still holds the key lock,
+                /// and an eviction skips the file segments of a locked key.
+                holder_destroyed.get_future().wait();
                 download(file_segment2);
             });
 
@@ -854,9 +858,13 @@ TEST_F(FileCacheTest, LRUPolicy)
             }
 
             holder = nullptr;
+            holder_destroyed.set_value();
             other_1.join();
             ASSERT_TRUE(file_segment->state() == DB::FileSegment::State::DOWNLOADED);
         }
+
+        assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(2, 4), Range(5, 23), Range(24, 26), Range(27, 27), Range(28, 29) });
+        assertEqual(cache.dumpQueue(), { Range(2, 4), Range(24, 26), Range(27, 27), Range(28, 29), Range(5, 23) });
     }
 
     /// Current cache:    [___][        ][___][_][__]
