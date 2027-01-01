@@ -372,13 +372,12 @@ private:
 
 }
 
-ColumnNumbers calculateLimitByKeyColumnsPositions(const Block & header, const Names & column_names)
+ColumnNumbers calculateLimitByKeyColumnsPositions(const Block & header, const ColumnNumbers & columns)
 {
     ColumnNumbers positions;
-    positions.reserve(column_names.size());
-    for (const auto & name : column_names)
+    positions.reserve(columns.size());
+    for (const auto position : columns)
     {
-        const auto position = header.getPositionByName(name);
         const auto & column = header.getByPosition(position).column;
         if (!(column && isColumnConst(*column)))
             positions.push_back(position);
@@ -416,30 +415,24 @@ ChunkRowRange shrinkRunToLimitWindow(
 
 LimitByGroupFilter::LimitByGroupFilter(
     const Block & header,
-    const Names & column_names,
+    const ColumnNumbers & columns,
     UInt64 group_offset_,
     UInt64 group_limit_end_,
     const IProcessor & owner_,
     bool keep_fingerprints_)
-    : grouping_key_positions(calculateLimitByKeyColumnsPositions(header, column_names))
+    : grouping_key_positions(calculateLimitByKeyColumnsPositions(header, columns))
     , group_offset(group_offset_)
     , group_limit_end(group_limit_end_)
     , data(std::make_unique<AggregatedDataVariants>())
     , owner(owner_)
 {
     /// Constant columns do not help distinguish groups because they have the same value on every row.
-    Names key_names;
-    key_names.reserve(grouping_key_positions.size());
     key_types.reserve(grouping_key_positions.size());
     for (const auto position : grouping_key_positions)
-    {
-        const auto & column = header.getByPosition(position);
-        key_names.push_back(column.name);
-        key_types.push_back(column.type);
-    }
+        key_types.push_back(header.getByPosition(position).type);
 
-    data->keys_size = key_names.size();
-    const auto type = AggregatedDataVariants::chooseMethod(header, key_names, data->key_sizes);
+    data->keys_size = key_types.size();
+    const auto type = AggregatedDataVariants::chooseMethod(key_types, data->key_sizes);
     data->init(type);
     retains_fingerprints = keep_fingerprints_
         && !std::ranges::all_of(key_types, [](const DataTypePtr & key_type) { return hasReliableOrder(*key_type); });
@@ -486,7 +479,25 @@ void LimitByGroupFilter::addGroupFingerprint(size_t row, const ColumnRawPtrs & k
     /// The fingerprint is computed from the row as the table hashes it, with negative zeros replaced, like the
     /// fingerprints of later input rows; rebuilding the row from the serialized key could change the bytes of
     /// aggregate states.
+    /// The key already has its group index, so the fingerprint goes into the spare capacity, which does not throw.
+    chassert(group_fingerprints.size() < group_fingerprints.capacity());
     group_fingerprints.push_back(ColumnsHashing::hash128(row, key_columns.size(), key_columns));
+    reserveGroupFingerprint();
+}
+
+void LimitByGroupFilter::reserveGroupFingerprint()
+{
+    if (group_fingerprints.size() == group_fingerprints.capacity())
+        group_fingerprints.reserve(std::max<size_t>(group_fingerprints.capacity() * 2, 16));
+}
+
+void LimitByGroupFilter::completeAssignedGroups()
+{
+    /// `push_back` into `group_counts` threw for the key that got the last index.
+    if (unlikely(group_counts.size() < num_assigned_groups))
+        group_counts.resize(num_assigned_groups);
+    if (retains_fingerprints)
+        reserveGroupFingerprint();
 }
 
 size_t LimitByGroupFilter::getTotalByteCount() const
@@ -534,8 +545,9 @@ ColumnRawPtrs LimitByGroupFilter::getKeyColumns(const Columns & columns) const
 size_t LimitByGroupFilter::estimateGroupStateGrowth(size_t new_groups) const
 {
     size_t growth = estimateVectorGrowth(group_counts, new_groups);
+    /// `group_fingerprints` also keeps room for the group after them.
     if (retains_fingerprints)
-        growth += estimateVectorGrowth(group_fingerprints, new_groups);
+        growth += estimateVectorGrowth(group_fingerprints, new_groups + 1);
     return growth;
 }
 
@@ -634,16 +646,19 @@ bool LimitByGroupFilter::consumeImpl(
         const IProcessor & processor = owner;
 
         UInt64 current_run_start_row = 0;
+        /// If row 0 is in another group, it ends an empty run of group 0, which `processRun` leaves unchanged.
         size_t current_run_group_idx = 0;
 
         auto insert_group = [&](auto & emplace_result, size_t row) ALWAYS_INLINE
         {
-            /// Assign a stable index into `group_counts` to the grouping key just inserted.
-            const size_t group_idx = group_counts.size();
-            group_counts.push_back(0);
+            /// Assign a stable index into `group_counts` to the grouping key just inserted. The key gets it
+            /// before anything that can throw; see `num_assigned_groups`.
+            const size_t group_idx = num_assigned_groups;
+            ++num_assigned_groups;
+            emplace_result.setMapped(mappedFromGroupIndex(group_idx));
             if (retains_fingerprints)
                 addGroupFingerprint(row, grouping_key_columns);
-            emplace_result.setMapped(mappedFromGroupIndex(group_idx));
+            group_counts.push_back(0);
             return group_idx;
         };
 
@@ -657,12 +672,18 @@ bool LimitByGroupFilter::consumeImpl(
         /// the row loop needs for its hash lookup; a batch of rows is processed in microseconds, so checking once
         /// per batch loses nothing noticeable. The check sits in an outer loop rather than behind a mask test on
         /// the row index: on AArch64 clang-23 keeps even that test and its branch in the row loop, which costs 20%.
-        for (UInt64 batch_start_row = 0; batch_start_row < row_count; batch_start_row += cancellation_check_batch_rows)
+        for (UInt64 batch_start_row = 0, batch_end_row = 0; batch_start_row < row_count; batch_start_row = batch_end_row)
         {
             if (processor.isCancelled())
                 return false;
 
-            const UInt64 batch_end_row = std::min(batch_start_row + cancellation_check_batch_rows, row_count);
+            /// The mid-loop failpoint pauses before row 5. Row 5 starts a batch, so the row loop needs no test for it.
+            constexpr UInt64 mid_loop_pause_row = 5;
+            if (batch_start_row == mid_loop_pause_row)
+                FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
+
+            batch_end_row = std::min(
+                batch_start_row < mid_loop_pause_row ? mid_loop_pause_row : batch_start_row + cancellation_check_batch_rows, row_count);
             for (UInt64 row_idx = batch_start_row; row_idx < batch_end_row; ++row_idx)
             {
                 if constexpr (prefetch)
@@ -670,9 +691,6 @@ bool LimitByGroupFilter::consumeImpl(
                     if (row_idx == PrefetchingHelper::iterationsToMeasure())
                         prefetch_look_ahead = prefetching.calcPrefetchLookAhead();
                 }
-
-                if (row_idx == 5)
-                    FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
 
                 size_t row_group_idx = 0;
                 if constexpr (checked_insertion)
@@ -698,13 +716,7 @@ bool LimitByGroupFilter::consumeImpl(
                 else
                 {
                     auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
-                    /// A key is given its group index only after `push_back` succeeds. If it throws, the key stays in
-                    /// the hash table with a null mapped value, and since `ISimpleTransform::work` may pass later chunks
-                    /// to `LimitByTransform`, the key gets its group the next time it is seen.
-                    if (key_emplace_result.isInserted())
-                        key_emplace_result.setMapped(nullptr);
-
-                    if (!key_emplace_result.getMapped()) /// New grouping key
+                    if (key_emplace_result.isInserted()) /// New grouping key
                         row_group_idx = insert_group(key_emplace_result, row_idx);
                     else /// Existing grouping key
                     {
@@ -713,9 +725,7 @@ bool LimitByGroupFilter::consumeImpl(
                     }
                 }
 
-                if (row_idx == 0)
-                    current_run_group_idx = row_group_idx;
-                else if (row_group_idx != current_run_group_idx) /// Local run ended
+                if (row_group_idx != current_run_group_idx) /// Local run ended
                 {
                     /// A row inside a run finds the cell its run already loaded, so only a key change prefetches the rows ahead.
                     if constexpr (prefetch)
@@ -779,13 +789,18 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     if (row_count == 0)
         return chunk;
 
+    completeAssignedGroups();
+
     auto chunk_columns = chunk.detachColumns();
 
     /// Without non-constant grouping keys every row belongs to one logical group and is processed as one run.
     if (data->type == AggregatedDataVariants::Type::without_key)
     {
-        if (group_counts.empty())
+        if (num_assigned_groups == 0)
+        {
             group_counts.push_back(0);
+            num_assigned_groups = 1;
+        }
         processRun(0, row_count, 0);
     }
     else
@@ -867,6 +882,7 @@ std::unique_ptr<SeenGroupExtractor> LimitByGroupFilter::extractSeenGroups() &&
 {
     chassert(hasKeyColumns());
     chassert(getTotalRowCount() > 0);
+    completeAssignedGroups();
 
     if (retains_fingerprints)
     {

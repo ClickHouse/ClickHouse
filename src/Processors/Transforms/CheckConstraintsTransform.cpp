@@ -15,10 +15,16 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Core/Settings.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -36,6 +42,8 @@ ContextPtr makeStoredDefinitionContext(const ContextPtr & context)
         return context;
     auto copy = Context::createCopy(context);
     copy->setAllowCompoundTableIdentifierQualification(false);
+    if (copy->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        copy->setSetting("enable_case_insensitive_syntax", false);
     return copy;
 }
 
@@ -53,6 +61,9 @@ CheckConstraintsTransform::CheckConstraintsTransform(
     , context(makeStoredDefinitionContext(context_))
     , expressions(constraints_.getExpressions(context, header->getNamesAndTypesList()))
 {
+    input_positions.reserve(expressions.size());
+    for (const auto & expression : expressions)
+        input_positions.push_back(expression->getInputPositions(*header));
 }
 
 
@@ -85,11 +96,10 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
             for (const auto & expression : expressions)
                 VirtualColumnUtils::buildSetsForDAG(expression->getActionsDAG(), context);
 
-        Block block_to_calculate = getInputPort().getHeader().cloneWithColumns(chunk.getColumns());
         for (size_t i = 0; i < expressions.size(); ++i)
         {
             /// A cancellation could have landed while the previous constraint was being validated.
-            /// `ExpressionActions::execute` polls the cancellation flag only after its first action,
+            /// `ExpressionActions::executeOnColumns` polls the cancellation flag only after its first action,
             /// so without this guard the next constraint would still evaluate one whole action, and
             /// that action can be an arbitrarily long-running function.
             if (isCancelled())
@@ -99,9 +109,23 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
             }
 
             auto constraint_expr = expressions[i];
-            constraint_expr->execute(block_to_calculate, false, false, &getCancellationFlag());
+            auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
 
-            /// `execute` stops between actions when cancelled, so the result column of the
+            /// a constraint stored before arrayJoin was rejected in constraints still loads
+            if (constraint_expr->getActionsDAG().hasArrayJoin())
+                throw Exception(
+                    ErrorCodes::UNSUPPORTED_METHOD,
+                    "Constraint {} for table {} cannot be checked: `arrayJoin` changes the number of rows. Expression: ({}). "
+                    "Drop the constraint to be able to insert into the table",
+                    backQuote(constraint_ptr->name),
+                    table_id.getNameForLogs(),
+                    constraint_ptr->expr->formatForErrorMessage());
+
+            size_t num_rows = chunk.getNumRows();
+            Columns result_columns = constraint_expr->executeOnColumns(
+                chunk.getColumns(), getInputPort().getHeader(), input_positions[i], num_rows, /*dry_run=*/ false, &getCancellationFlag());
+
+            /// `executeOnColumns` stops between actions when cancelled, so the result column of the
             /// constraint is not necessarily there any more.
             if (isCancelled())
             {
@@ -109,35 +133,16 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                 return;
             }
 
-            auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
+            const auto & result_header = constraint_expr->getSampleBlock();
+            size_t result_position = result_header.getPositionByName(constraint_ptr->expr->getColumnName());
 
-            ColumnWithTypeAndName res_column = block_to_calculate.getByName(constraint_ptr->expr->getColumnName());
-
-            auto result_type = removeNullable(removeLowCardinality(res_column.type));
+            auto result_type = removeNullable(removeLowCardinality(result_header.getByPosition(result_position).type));
 
             if (!isUInt8(result_type))
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Constraint {} does not return a value of type UInt8",
                     backQuote(constraint_ptr->name));
 
-            auto result_column = res_column.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-
-            /// A constraint is checked row by row: the result is scanned for the first value that is not
-            /// 1, and the block's own columns are then read at that index to report the offending row. So
-            /// the result has to have exactly as many values as the block has rows. `arrayJoin` is the one
-            /// thing that breaks this, and it is rejected when a constraint is declared - but a constraint
-            /// stored before that check existed still loads, so the size is verified here rather than
-            /// trusted, and a read past the end of a block column is reported instead of performed.
-            if (result_column->size() != chunk.getNumRows())
-                throw Exception(
-                    ErrorCodes::UNSUPPORTED_METHOD,
-                    "Constraint {} for table {} returned {} values for a block of {} rows. Expression: ({}). "
-                    "An expression that changes the number of rows, such as `arrayJoin`, cannot be checked "
-                    "as a constraint; drop the constraint to be able to insert into the table",
-                    backQuote(constraint_ptr->name),
-                    table_id.getNameForLogs(),
-                    result_column->size(),
-                    chunk.getNumRows(),
-                    constraint_ptr->expr->formatForErrorMessage());
+            auto result_column = result_columns[result_position]->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
 
             if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(&*result_column))
             {

@@ -7,17 +7,13 @@
 #include <Functions/IFunction.h>
 #include <base/IPv4andIPv6.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <openssl/evp.h>
-#    include <openssl/ripemd.h>
-#    include <openssl/sha.h>
-#    include <openssl/md4.h>
-#    include <openssl/md5.h>
-#    include <Common/OpenSSLHelpers.h>
-#    include <Common/Crypto/OpenSSLInitializer.h>
-#endif
+#include <openssl/evp.h>
+#include <openssl/ripemd.h>
+#include <openssl/sha.h>
+#include <openssl/md4.h>
+#include <openssl/md5.h>
+#include <Common/OpenSSLHelpers.h>
+#include <Common/Crypto/OpenSSLInitializer.h>
 
 
 /// Instatiating only the functions that require FunctionStringHashFixedString in a separate file
@@ -36,7 +32,6 @@ namespace ErrorCodes
 }
 
 
-#if USE_SSL
 using EVP_MD_CTX_ptr = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
 
 /// Initializes a context with the right provider in the constructor.
@@ -170,7 +165,6 @@ struct Keccak256Impl
         return md;
     }
 };
-#endif
 
 template <typename Impl>
 class FunctionStringHashFixedString final : public IFunction
@@ -264,7 +258,6 @@ public:
     }
 };
 
-#if USE_SSL
 REGISTER_FUNCTION(HashFixedStrings)
 {
     using FunctionMD4 = FunctionStringHashFixedString<OpenSSLProvider<MD4Impl>>;
@@ -452,5 +445,4 @@ SELECT hex(keccak256('hello'))
 
     factory.registerFunction<FunctionKeccak256>(documentation_keccak256);
 }
-#endif
 }

@@ -13,6 +13,7 @@
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 
 #include <algorithm>
 
@@ -22,6 +23,7 @@ namespace ProfileEvents
 {
 extern const Event VortexReadRequests;
 extern const Event VortexReadBytes;
+extern const Event VortexFooterReadMicroseconds;
 }
 
 namespace DB
@@ -43,6 +45,11 @@ static constexpr auto VORTEX_MAGIC_BYTES = "VTXF";
 void VortexExpressionDeleter::operator()(FFI_VortexExpression * expression) const
 {
     vortex_ffi_expr_free(expression);
+}
+
+void VortexFooterDeleter::operator()(FFI_VortexFooter * footer) const
+{
+    vortex_ffi_footer_free(footer);
 }
 
 /// An exception escaping into Rust would unwind across the FFI boundary, so the callback catches
@@ -197,7 +204,8 @@ FFI_VortexReader * openVortexReader(
     VortexReadContext & read_context,
     std::shared_ptr<const ArrowIPC::ArrowSchema> & file_schema,
     size_t io_threads,
-    bool is_remote_fs)
+    bool is_remote_fs,
+    const FFI_VortexFooter * footer)
 {
     file = VortexFile::open(in, format_settings, is_stopped);
     if (is_stopped)
@@ -205,10 +213,15 @@ FFI_VortexReader * openVortexReader(
 
     read_context.file = file.get();
 
-    const FFI_VortexReaderOptions options = makeReaderOptions(*file, io_threads, is_remote_fs);
+    FFI_VortexReaderOptions options = makeReaderOptions(*file, io_threads, is_remote_fs);
+    options.footer = footer;
+
     char * error = nullptr;
+    Stopwatch open_watch;
     auto * reader
         = vortex_ffi_reader_open(runtime, &read_context, vortexFFIReadCallback, static_cast<uint64_t>(file->size()), &options, &error);
+    if (!footer)
+        ProfileEvents::increment(ProfileEvents::VortexFooterReadMicroseconds, open_watch.elapsedMicroseconds());
     if (!reader)
         throwVortexError(error, read_context.getException());
 

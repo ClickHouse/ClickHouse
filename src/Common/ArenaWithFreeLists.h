@@ -60,6 +60,9 @@ private:
 
     std::unordered_map<char *, std::unique_ptr<char, LargeBlockDeleter>> large_blocks;
 
+    /// Total size of `large_blocks` in bytes.
+    size_t large_blocks_bytes = 0;
+
 public:
     explicit ArenaWithFreeLists(
         const size_t initial_size = 4096, const size_t growth_factor = 2,
@@ -75,6 +78,7 @@ public:
             std::unique_ptr<char, LargeBlockDeleter> block(static_cast<char *>(Allocator<false>::alloc(size)), LargeBlockDeleter{size});
             char * res = block.get();
             large_blocks.emplace(res, std::move(block));
+            large_blocks_bytes += size;
             return res;
         }
 
@@ -105,6 +109,7 @@ public:
         if (size > max_fixed_block_size)
         {
             large_blocks.erase(ptr);
+            large_blocks_bytes -= size;
             return;
         }
 
@@ -126,8 +131,8 @@ public:
         ASAN_POISON_MEMORY_REGION(ptr, 1ULL << (list_idx + 1));
     }
 
-    /// Size of the allocated pool in bytes
-    [[nodiscard]] size_t allocatedBytes() const { return pool.allocatedBytes(); }
+    /// Size of the allocated memory in bytes: the pool and the large blocks
+    [[nodiscard]] size_t allocatedBytes() const { return pool.allocatedBytes() + large_blocks_bytes; }
 };
 
 class SynchronizedArenaWithFreeLists : private ArenaWithFreeLists
@@ -151,7 +156,7 @@ public:
         ArenaWithFreeLists::free(ptr, size);
     }
 
-    /// Size of the allocated pool in bytes
+    /// Size of the allocated memory in bytes: the pool and the large blocks
     size_t allocatedBytes() const
     {
         std::lock_guard lock{mutex};

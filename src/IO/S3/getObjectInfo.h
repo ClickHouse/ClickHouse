@@ -6,6 +6,7 @@
 #include <IO/S3Settings.h>
 #include <base/types.h>
 #include <IO/S3/Client.h>
+#include <optional>
 
 namespace DB::S3
 {
@@ -15,6 +16,8 @@ struct ObjectInfo
     size_t size = 0;
     /// Checks if Content-Length was present in the HEAD response and we can rely on its result
     bool is_size_known = true;
+    /// Server indicated it decoded the content before serving (GCS decompressive transcoding)
+    bool is_server_side_decompressed = false;
     time_t last_modification_time = 0;
     String etag;
     ObjectAttributes tags; // Set only if getObjectInfo() is called with `with_tags = true`
@@ -49,6 +52,11 @@ size_t getObjectSize(
     const String & bucket,
     const String & key,
     const String & version_id = {});
+
+/// Returns the generation authorized by `HEAD` for a conditional GCS rewrite, or null if the
+/// response lacks a usable generation or the size differs. A failed `HEAD` throws.
+std::optional<Int64> getGCSObjectGeneration(
+    const S3::Client & client, const String & bucket, const String & key, size_t expected_size);
 
 bool objectExists(
     const S3::Client & client,
