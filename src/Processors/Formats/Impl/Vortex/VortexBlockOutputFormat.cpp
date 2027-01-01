@@ -176,6 +176,7 @@ void VortexBlockOutputFormat::initWriter()
     UnorderedSetWithMemoryTracking<size_t> seen_columns;
     for (const auto & [name, preset] : format_settings.vortex.output_compression_by_column)
     {
+        header.checkColumnIsUnambiguous(name);
         const size_t index = header.getPositionByName(name);
         if (!seen_columns.insert(index).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column '{}' in output_format_vortex_compression_by_column", name);

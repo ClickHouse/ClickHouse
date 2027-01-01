@@ -186,5 +186,8 @@ a materialized view finds the columns by name
 0
 -- An index expression with the name of a column of the table
 3	s
+-- A dictionary finds its attributes by name, or all of them by position
+0	10
+1	11
 -- Formats that use the names
 "base"

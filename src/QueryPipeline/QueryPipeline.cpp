@@ -1060,6 +1060,10 @@ void QueryPipeline::convertStructureTo(const ColumnsWithTypeAndName & columns, c
         }
     }
 
+    if (match_columns_mode == ActionsDAG::MatchColumnsMode::Name)
+        for (const auto & column : columns)
+            source_header.checkColumnIsUnambiguous(column.name);
+
     auto converting = ActionsDAG::makeConvertingActions(
         source_header.getColumnsWithTypeAndName(),
         columns,

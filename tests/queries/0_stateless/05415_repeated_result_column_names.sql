@@ -176,8 +176,20 @@ INSERT INTO t SELECT 1, 2, 's'; -- { serverError AMBIGUOUS_COLUMN_NAME }
 SELECT a + b, `plus(a, b)` FROM t;
 DROP TABLE t;
 
+SELECT '-- A dictionary finds its attributes by name, or all of them by position';
+CREATE DICTIONARY d (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT number AS id, number + 10 AS v, toString(number) AS v FROM numbers(2)')) LAYOUT(FLAT()) LIFETIME(0);
+SELECT * FROM d; -- { serverError AMBIGUOUS_COLUMN_NAME }
+DROP DICTIONARY d;
+CREATE DICTIONARY d (id UInt64, v String) PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT number AS a, toString(number + 10) AS a FROM numbers(2)')) LAYOUT(FLAT()) LIFETIME(0);
+SELECT * FROM d ORDER BY id;
+DROP DICTIONARY d;
+
 SELECT '-- Formats that use the names';
 SELECT 1 AS x, 'a' AS x FORMAT Template SETTINGS format_template_row_format = '${x:CSV}'; -- { clientError AMBIGUOUS_COLUMN_NAME }
 SELECT 'm' AS name, 1. AS value, 'z' AS value FORMAT Prometheus; -- { clientError AMBIGUOUS_COLUMN_NAME }
 SELECT 'k' AS n, 5 AS n FORMAT JSONObjectEachRow SETTINGS format_json_object_each_row_column_for_object_name = 'n'; -- { clientError AMBIGUOUS_COLUMN_NAME }
+SELECT number AS x, toString(number) AS x, number AS y FROM numbers(3) FORMAT Chart SETTINGS chart_x = 'x', chart_y = 'y'; -- { clientError AMBIGUOUS_COLUMN_NAME }
+SELECT number AS k, number AS x, toString(number) AS x, number AS y FROM numbers(3) FORMAT Chart SETTINGS chart_x = 'k', chart_y = 'y, x'; -- { clientError AMBIGUOUS_COLUMN_NAME }
 SELECT *, 'redefined' AS c FROM (SELECT materialize('base') AS c) FORMAT Template SETTINGS format_template_row_format = '${c:CSV}';
