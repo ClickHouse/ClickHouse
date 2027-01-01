@@ -8,6 +8,7 @@ SET query_plan_execute_functions_after_sorting = 1;
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_columns;
+DROP TABLE IF EXISTS tab_sets;
 
 CREATE TABLE tab
 (
@@ -55,5 +56,23 @@ SELECT 'mutation';
 ALTER TABLE tab_columns DELETE WHERE hasToken(s, 'foo') AND `lower(s)` != 'bar' SETTINGS mutations_sync = 2;
 SELECT id FROM tab_columns;
 
+-- The lists of two indexes must not be mixed up.
+CREATE TABLE tab_sets
+(
+    id UInt64,
+    a String,
+    b String,
+    INDEX idx_a a TYPE text(tokenizer = splitByNonAlpha, preprocessor = if(a IN ('x'), 'hit', a)),
+    INDEX idx_b b TYPE text(tokenizer = splitByNonAlpha, postprocessor = if(b IN ('y'), 'hit', b))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab_sets VALUES (1, 'x', 'x'), (2, 'y', 'y'), (3, 'x', 'y');
+
+SELECT 'two indexes with different lists';
+SELECT id, hasToken(a, 'hit'), hasToken(b, 'hit') FROM tab_sets ORDER BY id;
+
+DROP TABLE tab_sets;
 DROP TABLE tab_columns;
 DROP TABLE tab;

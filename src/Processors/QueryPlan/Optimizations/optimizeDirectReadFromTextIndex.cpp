@@ -617,8 +617,8 @@ private:
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
-    /// `ActionsDAG::mergeNodes` matches nodes by name. With this suffix a node of a transform matches only a node of another
-    /// transform of the same haystack, and never a column or an alias named e.g. `lower(s)` or `1`.
+    /// `ActionsDAG::mergeNodes` matches nodes by name. With this suffix a node of a transform matches only an equal node of
+    /// another transform, and never a column or an alias named e.g. `lower(s)` or `1`.
     String transform_suffix = "__index_transform";
 
     VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
