@@ -1696,7 +1696,7 @@ void mutate(
 
     /// The lookup at the start of each attempt may have cached the metadata version preceding the mutation.
     /// Invalidate it so that the next read sees the committed snapshot even with `iceberg_metadata_staleness_ms`.
-    persistent_table_components.invalidateMetadataCache();
+    persistent_table_components.invalidateMetadataCache(*object_storage);
 
     if (max_retries == 0)
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Too many unsuccessed retries to create iceberg snapshot");
@@ -1905,7 +1905,7 @@ void alter(
     /// Invalidate the metadata files cache so that subsequent operations on this table see the
     /// schema we just wrote. See `PersistentTableComponents::invalidateMetadataCache` for the
     /// rationale.
-    persistent_table_components.invalidateMetadataCache();
+    persistent_table_components.invalidateMetadataCache(*object_storage);
 }
 
 #endif

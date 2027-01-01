@@ -908,7 +908,7 @@ ExpireSnapshotsResult expireSnapshots(
                 }
             }
         }
-        persistent_table_components.invalidateMetadataCache();
+        persistent_table_components.invalidateMetadataCache(*object_storage);
 
         size_t deleted_files = 0;
         ExpireSnapshotsResult result;

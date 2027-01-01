@@ -2147,8 +2147,17 @@ String getTableDirectoryKey(const IObjectStorage & object_storage, const String 
 {
     String directory = table_path;
     if (object_storage.getType() == ObjectStorageType::Local)
-        directory = fs::weakly_canonical(resolvePathRelativelyToBase(table_path, object_storage.getCommonKeyPrefix())).string();
+    {
+        /// `weakly_canonical` drops a trailing slash only if the directory exists, so always end with one.
+        directory = (fs::weakly_canonical(resolvePathRelativelyToBase(table_path, object_storage.getCommonKeyPrefix())) / "").string();
+    }
     return object_storage.getStorageInfoHash() + '\0' + directory + '\0';
+}
+
+void PersistentTableComponents::invalidateMetadataCache(const IObjectStorage & object_storage) const
+{
+    if (metadata_cache)
+        metadata_cache->removeLatestMetadataVersions(getTableDirectoryKey(object_storage, table_path));
 }
 
 static String getLatestMetadataSelection(

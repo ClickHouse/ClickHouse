@@ -1513,7 +1513,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         }
 
         /// Invalidate the cache so the next reader gets the latest version, which a concurrent catalog update may have changed.
-        persistent_table_components.invalidateMetadataCache();
+        persistent_table_components.invalidateMetadataCache(*object_storage);
     }
     catch (...)
     {
@@ -1523,7 +1523,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             removeDataFilesAndManifests();
         /// The catalog may have published the new snapshot: do not serve the metadata cached before the commit.
         if (commit_outcome_unknown)
-            persistent_table_components.invalidateMetadataCache();
+            persistent_table_components.invalidateMetadataCache(*object_storage);
         throw;
     }
     return true;

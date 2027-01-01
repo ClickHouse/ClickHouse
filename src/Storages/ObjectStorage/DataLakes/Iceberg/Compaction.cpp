@@ -1433,7 +1433,7 @@ void compactIcebergManifests(
                 table_id))
         {
             // Invalidate metadata cache so the next reader picks up the new state
-            persistent_table_components.invalidateMetadataCache();
+            persistent_table_components.invalidateMetadataCache(*object_storage_);
             LOG_INFO(log, "Successfully compacted manifest list");
             return;
         }
