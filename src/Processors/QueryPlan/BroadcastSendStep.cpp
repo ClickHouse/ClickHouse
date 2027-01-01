@@ -18,6 +18,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -70,6 +71,8 @@ std::unique_ptr<IQueryPlanStep> BroadcastSendStep::deserialize(Deserialization &
 
     size_t num_buckets = 0;
     readVarUInt(num_buckets, ctx.in);
+    if (num_buckets == 0)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "BroadcastSendStep must have at least one bucket");
 
     return std::make_unique<BroadcastSendStep>(ctx.input_headers.front(), exchange_id, num_buckets);
 }

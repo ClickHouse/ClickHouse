@@ -143,6 +143,9 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
         readStringBinary(type_name, ctx.in);
         hash_cast_types.push_back(type_name.empty() ? nullptr : DataTypeFactory::instance().get(type_name));
     }
+    if (!hash_cast_types.empty() && hash_cast_types.size() != key_names.size())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "ShuffleSendStep has {} hash cast types for {} keys", hash_cast_types.size(), key_names.size());
 
     /// The workers that run version 0 do not mix the hash, and all workers must send equal keys to the same bucket.
     bool mix_key_hash = false;

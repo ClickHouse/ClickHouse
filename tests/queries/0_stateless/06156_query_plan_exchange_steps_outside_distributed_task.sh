@@ -171,8 +171,14 @@ run("ReadFromMergeTree", read(0), st(make_distributed_plan=0, **NO_PR))
 run("make_distributed_plan bucketed ReadFromMergeTree", read(2),
     st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=0, **NO_PR))
 
-# A `ShuffleSend` step with zero buckets is refused while the plan is read.
+# Exchange steps with impossible counts are refused while the plan is read.
 run("ShuffleSend without buckets", node("ShuffleSend", sb("ex") + vu(0) + vu(0) + vu(0), children=[ONE]))
+run("BroadcastSend without buckets", node("BroadcastSend", sb("ex") + vu(0), children=[ONE]))
+run("ShuffleSend with a type and no key", node("ShuffleSend", sb("ex") + vu(0) + vu(1) + vu(1) + sb("UInt8"), children=[ONE]))
+run("ShuffleSend with two keys and one type",
+    node("ShuffleSend", sb("ex") + vec(["dummy", "dummy"]) + vu(1) + vu(1) + sb("UInt8"), children=[ONE]))
+run("BroadcastReceive without a source shard", node("BroadcastReceive", sb("ex") + vec([]), [("x", U8)]))
+run("BroadcastReceive with two source shards", node("BroadcastReceive", sb("ex") + vec(["0", "1"]), [("x", U8)]))
 PYEOF
 
 # The server has to be serving after each refusal.

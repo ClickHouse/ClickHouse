@@ -14,6 +14,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
 void BroadcastReceiveStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     const String bucket_id = settings.parameter_lookup->getParameter("bucket_id").safeGet<String>();
@@ -49,6 +54,10 @@ std::unique_ptr<IQueryPlanStep> BroadcastReceiveStep::deserialize(Deserializatio
         readStringBinary(shard_id, ctx.in);
         list_of_shard_ids.push_back(std::move(shard_id));
     }
+    if (list_of_shard_ids.size() != 1)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "BroadcastReceiveStep must have one source shard, got {}", list_of_shard_ids.size());
+
     return std::make_unique<BroadcastReceiveStep>(ctx.output_header, exchange_id, list_of_shard_ids);
 }
 
