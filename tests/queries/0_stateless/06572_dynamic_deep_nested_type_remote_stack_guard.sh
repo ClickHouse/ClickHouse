@@ -13,6 +13,9 @@ json_value() { echo "format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E2B080
 # $1 levels of Tuple(Dynamic) around an Int64.
 tuple_value() { echo "format(RowBinary, 'd Dynamic', unhex(concat(repeat('1F012B08', $1), '0A2A00000000000000')))"; }
 
+# $1 levels of Array(Dynamic), then $2 levels of Map(UInt8, ...) around a String.
+map_value() { echo "format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E2B0801', $1), repeat('2701', $2), '15', repeat('0107', $2), '0161')))"; }
+
 settings="SETTINGS async_socket_for_remote = 1, async_query_sending_for_remote = 1"
 
 check()
@@ -20,7 +23,9 @@ check()
     local label=$1 expect=$2 query=$3
     local out
     out=$($CLICKHOUSE_CLIENT -q "$query FORMAT Null $settings" 2>&1)
-    if [[ ( -z "$out" && "$expect" != throw ) || ( "$out" == *TOO_DEEP_RECURSION* && "$expect" != ok ) ]]; then
+    if [[ ( -z "$out" && "$expect" != throw )
+        || ( "$out" == *TOO_DEEP_RECURSION* && "$expect" != ok )
+        || ( "$out" == *TOO_DEEP_AST* && "$expect" == any ) ]]; then
         echo "$label: ok"
     else
         echo "$label: $out"
@@ -41,6 +46,16 @@ for depth in 10 95 130 160 180; do
     send "JSON $depth" "$expect" "$(json_value $depth $json)"
 done
 
+receive "Tuple 215" any "$(tuple_value 215)"
 send "Tuple 215" any "$(tuple_value 215)"
+
+# 149 is the most levels of Map that a release build accepts. A build that accepts fewer can refuse the type with
+# TOO_DEEP_AST.
+for depth in 70 90 110; do
+    receive "Map $depth" any "$(map_value $depth 149)"
+done
+for depth in 146 150 156; do
+    send "Map $depth" any "$(map_value $depth 149)"
+done
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM remote('127.0.0.2', system.one)"

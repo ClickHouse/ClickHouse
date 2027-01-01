@@ -338,6 +338,8 @@ void SerializationArray::serializeBinaryBulkStatePrefix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     settings.path.push_back(Substream::ArrayElements);
     const auto & column_array = assert_cast<const ColumnArray &>(column);
     nested->serializeBinaryBulkStatePrefix(column_array.getData(), settings, state);
@@ -360,6 +362,8 @@ void SerializationArray::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsDeserializeStatesCache * cache) const
 {
+    checkStackSize();
+
     settings.path.push_back(Substream::ArrayElements);
     nested->deserializeBinaryBulkStatePrefix(settings, state, cache);
     settings.path.pop_back();

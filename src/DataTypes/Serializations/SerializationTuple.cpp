@@ -831,6 +831,8 @@ void SerializationTuple::serializeBinaryBulkStatePrefix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     auto tuple_state = std::make_shared<SerializeBinaryBulkStateTuple>();
     tuple_state->states.resize(elems.size());
 
@@ -855,6 +857,8 @@ void SerializationTuple::deserializeBinaryBulkStatePrefix(
         DeserializeBinaryBulkStatePtr & state,
         SubstreamsDeserializeStatesCache * cache) const
 {
+    checkStackSize();
+
     auto tuple_state = std::make_shared<DeserializeBinaryBulkStateTuple>();
     tuple_state->states.resize(elems.size());
 

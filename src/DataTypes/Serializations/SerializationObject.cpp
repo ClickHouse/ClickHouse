@@ -344,6 +344,8 @@ void SerializationObject::serializeBinaryBulkStatePrefix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     const auto & column_object = assert_cast<const ColumnObject &>(column);
     const auto & typed_paths = column_object.getTypedPaths();
     const auto & dynamic_paths = column_object.getDynamicPaths();
@@ -564,6 +566,8 @@ void SerializationObject::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsDeserializeStatesCache * cache) const
 {
+    checkStackSize();
+
     auto structure_state = deserializeObjectStructureStatePrefix(settings, cache);
     if (!structure_state)
         return;
