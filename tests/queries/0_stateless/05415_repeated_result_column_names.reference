@@ -17,6 +17,20 @@ x	x	(y)	(y)_1
 1	2	(1)	(2)
 x	(x)	(x)_1
 1	(2)	(3)
+other names are kept next to a repeated alias
+x	x	number	number
+1	1	1	0
+1	1	2	1
+x	x	number	number
+1	2	0	0
+x	(x)	number	number
+1	(2)	1	0
+col2	col2	x	x
+46	2	1	2
+y	y	x	x
+1	1	2	3
+5
+5
 -- An alias and a column with its name
 number	number
 5	0

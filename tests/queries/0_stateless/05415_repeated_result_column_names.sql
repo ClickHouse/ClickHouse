@@ -12,6 +12,14 @@ SELECT untuple((1, 2)) AS x, untuple((3, 4)) AS x FORMAT TSVWithNames;
 SELECT 'names of nested aliases are still made unique';
 SELECT 1 AS x, 2 AS x, tuple(1 AS y), tuple(2 AS y) FORMAT TSVWithNames;
 SELECT 1 AS x, tuple(2 AS x), tuple(3 AS x) FORMAT TSVWithNames;
+SELECT 'other names are kept next to a repeated alias';
+SELECT 1 AS x, 1 AS x, number + 1 AS number, * FROM numbers(2) ORDER BY ALL FORMAT TSVWithNames;
+SELECT 1 AS x, 2 AS x, toString(number) AS number, * FROM numbers(1) FORMAT TSVWithNames;
+SELECT 1 AS x, tuple(2 AS x), number + 1 AS number, * FROM numbers(1) FORMAT TSVWithNames;
+SELECT 46 * col1 AS col2, col2, 1 AS x, 2 AS x FROM (SELECT 1 AS col1, 2 AS col2) FORMAT TSVWithNames SETTINGS prefer_column_name_to_alias = 1;
+SELECT 1 AS y, 1 AS y, * REPLACE (x + 1 AS x), * REPLACE (x + 2 AS x) FROM (SELECT 1 AS x) FORMAT TSVWithNames;
+SELECT number FROM (SELECT 1 AS x, 2 AS x, number + 5 AS number, * FROM numbers(1));
+SELECT number FROM (SELECT number + 5 AS number, * FROM numbers(1));
 
 SELECT '-- An alias and a column with its name';
 SELECT toString(number + 5) AS number, * FROM numbers(2) ORDER BY ALL FORMAT TSVWithNames;

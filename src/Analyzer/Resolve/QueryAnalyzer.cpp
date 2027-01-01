@@ -8938,12 +8938,20 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     if (!query_node_typed.getProjection().getNodes().empty())
         visitor.visit(query_node_typed.getProjectionNode());
 
-    /// The top level projection nodes that share an alias, to find out whether the result has different columns with one name.
-    /// They are cloned before resolution: resolution can replace a projection node with a folded constant that does not keep the alias.
+    /// The aliases of the top level projection nodes become the column names of the result.
+    /// They are collected before resolution: resolution can replace a projection node with a folded constant that does not keep the alias.
+    NameSet projection_alias_names;
+    /// Clones of the nodes that share an alias, to find out whether the result has different columns with one name.
     MapWithMemoryTracking<std::string, QueryTreeNodes> alias_name_to_projection_nodes;
     for (const auto & projection_node : query_node_typed.getProjection().getNodes())
-        if (projection_node->hasAlias() && scope.aliases.alias_name_to_other_definitions.contains(projection_node->getAlias()))
+    {
+        if (!projection_node->hasAlias())
+            continue;
+
+        projection_alias_names.insert(projection_node->getAlias());
+        if (scope.aliases.alias_name_to_other_definitions.contains(projection_node->getAlias()))
             alias_name_to_projection_nodes[projection_node->getAlias()].push_back(projection_node->clone());
+    }
 
     if (query_node_typed.getPrewhere())
         visitor.visit(query_node_typed.getPrewhere());
@@ -9302,6 +9310,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// Only in that case can two different projection expressions end up with the same column name,
     /// see the renaming of colliding projection columns below.
     bool has_unused_duplicated_aliases = false;
+    /// The same for an alias of a result column that is also defined inside of another expression.
+    bool has_unused_projection_aliases = false;
 
     for (const auto & [node_alias, other_definitions] : scope.aliases.alias_name_to_other_definitions)
     {
@@ -9326,7 +9336,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               */
             if (!scope.used_alias_names.contains(node_alias))
             {
-                has_unused_duplicated_aliases = true;
+                if (!projection_alias_names.contains(node_alias))
+                    has_unused_duplicated_aliases = true;
+                else if (auto it = alias_name_to_projection_nodes.find(node_alias);
+                         it != alias_name_to_projection_nodes.end() && other_definitions.size() >= it->second.size())
+                    has_unused_projection_aliases = true;
                 continue;
             }
 
@@ -9390,6 +9404,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     /// Result names that explicit aliases give to different columns.
     NameSet conflicting_aliases;
+    /// The definitions of a used alias are the same expression: they are compared above.
+    std::erase_if(alias_name_to_projection_nodes, [&](const auto & alias_and_nodes)
+    {
+        return alias_and_nodes.second.size() < 2 || scope.used_alias_names.contains(alias_and_nodes.first);
+    });
     for (auto & [alias, nodes] : alias_name_to_projection_nodes)
     {
         QueryTreeNodePtr different_node;
@@ -9493,10 +9512,10 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// and the column name of an expression is built using the aliases of its subexpressions,
     /// so different constant projection expressions can end up with the same column name.
     /// The query does not ask for such a name, so these columns are renamed by appending a numeric suffix.
-    /// The renaming applies only to a query that has repeated aliases, and only to collisions between
+    /// The renaming applies only to a query that has repeated nested aliases, and only to collisions between
     /// unequal expressions. A name that the query does ask for is kept: SELECT 1 AS x, 2 AS x.
     /// Other collisions (e.g. same-named columns of joined tables) keep the historical behavior.
-    if (has_unused_duplicated_aliases)
+    if (has_unused_duplicated_aliases || has_unused_projection_aliases)
     {
         const auto & projection_nodes = query_node_typed.getProjection().getNodes();
         if (projection_nodes.size() == projection_columns.size())
@@ -9510,6 +9529,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             {
                 auto [it, inserted] = name_to_first_position.emplace(projection_columns[i].name, i);
                 if (inserted || conflicting_aliases.contains(projection_columns[i].name))
+                    continue;
+
+                /// Here only a name that is built from nested aliases is changed, not an explicit alias or the name of a column.
+                if (!has_unused_duplicated_aliases
+                    && (projection_alias_names.contains(projection_columns[i].name)
+                        || projection_nodes[it->second]->getNodeType() == QueryTreeNodeType::COLUMN
+                        || projection_nodes[i]->getNodeType() == QueryTreeNodeType::COLUMN))
                     continue;
 
                 const auto & first_column = projection_columns[it->second];
