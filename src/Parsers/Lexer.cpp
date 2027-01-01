@@ -266,21 +266,29 @@ Token Lexer::nextTokenImpl()
             return quotedString<'`'>(pos, token_begin, end, TokenType::QuotedIdentifier, TokenType::ErrorBackQuoteIsNotClosed);
 
         case '(':
-            return Token(TokenType::OpeningRoundBracket, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::OpeningRoundBracket, token_begin, pos);
         case ')':
-            return Token(TokenType::ClosingRoundBracket, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::ClosingRoundBracket, token_begin, pos);
         case '[':
-            return Token(TokenType::OpeningSquareBracket, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::OpeningSquareBracket, token_begin, pos);
         case ']':
-            return Token(TokenType::ClosingSquareBracket, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::ClosingSquareBracket, token_begin, pos);
         case '{':
-            return Token(TokenType::OpeningCurlyBrace, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::OpeningCurlyBrace, token_begin, pos);
         case '}':
-            return Token(TokenType::ClosingCurlyBrace, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::ClosingCurlyBrace, token_begin, pos);
         case ',':
-            return Token(TokenType::Comma, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::Comma, token_begin, pos);
         case ';':
-            return Token(TokenType::Semicolon, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::Semicolon, token_begin, pos);
 
         case '.':   /// qualifier, tuple access operator or start of floating point number
         {
@@ -292,7 +300,10 @@ Token Lexer::nextTokenImpl()
                     || prev_significant_token_type == TokenType::BareWord
                     || prev_significant_token_type == TokenType::QuotedIdentifier
                     || prev_significant_token_type == TokenType::Number))
-                return Token(TokenType::Dot, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::Dot, token_begin, pos);
+            }
 
             bool start_of_block = true;
             ++pos;
@@ -323,12 +334,16 @@ Token Lexer::nextTokenImpl()
         }
 
         case '+':
-            return Token(TokenType::Plus, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::Plus, token_begin, pos);
         case '-':   /// minus (-), arrow (->) or start of comment (--)
         {
             ++pos;
             if (pos < end && *pos == '>')
-                return Token(TokenType::Arrow, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::Arrow, token_begin, pos);
+            }
 
             if (pos < end && *pos == '-')
             {
@@ -393,7 +408,8 @@ Token Lexer::nextTokenImpl()
             return Token(TokenType::Error, token_begin, pos);
         }
         case '%':
-            return Token(TokenType::Percent, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::Percent, token_begin, pos);
         case '=':   /// =, ==
         {
             ++pos;
@@ -405,12 +421,18 @@ Token Lexer::nextTokenImpl()
         {
             ++pos;
             if (pos < end && *pos == '=')
-                return Token(TokenType::NotEquals, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::NotEquals, token_begin, pos);
+            }
             if (pos < end && *pos == '~')
             {
                 ++pos;
                 if (pos < end && *pos == '*')
-                    return Token(TokenType::NotTildeAsterisk, token_begin, ++pos);
+                {
+                    ++pos;
+                    return Token(TokenType::NotTildeAsterisk, token_begin, pos);
+                }
                 return Token(TokenType::NotTilde, token_begin, pos);
             }
             return Token(TokenType::ErrorSingleExclamationMark, token_begin, pos);
@@ -419,7 +441,10 @@ Token Lexer::nextTokenImpl()
         {
             ++pos;
             if (pos < end && *pos == '*')
-                return Token(TokenType::TildeAsterisk, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::TildeAsterisk, token_begin, pos);
+            }
             return Token(TokenType::Tilde, token_begin, pos);
         }
         case '<':   /// <, <=, <>, <=>
@@ -431,50 +456,76 @@ Token Lexer::nextTokenImpl()
                 return Token(TokenType::Spaceship, token_begin, pos);
             }
             if (pos < end && *pos == '=')
-                return Token(TokenType::LessOrEquals, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::LessOrEquals, token_begin, pos);
+            }
             if (pos < end && *pos == '>')
-                return Token(TokenType::NotEquals, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::NotEquals, token_begin, pos);
+            }
             return Token(TokenType::Less, token_begin, pos);
         }
         case '>':   /// >, >=
         {
             ++pos;
             if (pos < end && *pos == '=')
-                return Token(TokenType::GreaterOrEquals, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::GreaterOrEquals, token_begin, pos);
+            }
             return Token(TokenType::Greater, token_begin, pos);
         }
         case '?':
-            return Token(TokenType::QuestionMark, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::QuestionMark, token_begin, pos);
         case '^':
-            return Token(TokenType::Caret, token_begin, ++pos);
+            ++pos;
+            return Token(TokenType::Caret, token_begin, pos);
         case ':':
         {
             ++pos;
             if (pos < end && *pos == ':')
-                return Token(TokenType::DoubleColon, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::DoubleColon, token_begin, pos);
+            }
             return Token(TokenType::Colon, token_begin, pos);
         }
         case '|':
         {
             ++pos;
             if (pos < end && *pos == '|')
-                return Token(TokenType::Concatenation, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::Concatenation, token_begin, pos);
+            }
             if (pos < end && *pos == '>')
-                return Token(TokenType::PipeOperator, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::PipeOperator, token_begin, pos);
+            }
             return Token(TokenType::PipeMark, token_begin, pos);
         }
         case '@':
         {
             ++pos;
             if (pos < end && *pos == '@')
-                return Token(TokenType::DoubleAt, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::DoubleAt, token_begin, pos);
+            }
             return Token(TokenType::At, token_begin, pos);
         }
         case '\\':
         {
             ++pos;
             if (pos < end && *pos == 'G')
-                return Token(TokenType::VerticalDelimiter, token_begin, ++pos);
+            {
+                ++pos;
+                return Token(TokenType::VerticalDelimiter, token_begin, pos);
+            }
             return Token(TokenType::Error, token_begin, pos);
         }
         case '\xE2':
@@ -531,7 +582,8 @@ Token Lexer::nextTokenImpl()
                 if (((pos + 1 < end && !isWordCharASCII(pos[1])) || pos + 1 == end))
                 {
                     /// Capture a standalone dollar sign
-                    return Token(TokenType::DollarSign, token_begin, ++pos);
+                    ++pos;
+                    return Token(TokenType::DollarSign, token_begin, pos);
                 }
             }
 

@@ -149,7 +149,7 @@ void MergeTreeReaderStream::init()
     else if (uncompressed_cache)
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
-            pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name),
+            data_part_storage->getDiskName() + ":" + pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name),
             [this, estimated_sum_mark_range_bytes, read_settings, data_file_name, view_file_name, set_initial_bounds]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
@@ -347,7 +347,8 @@ bool MergeTreeReaderStream::hasAtMostNDistinctMarks(size_t max_transitions) cons
     size_t num_distinct = 0;
     for (size_t pos = 0; pos < marks_count; pos = findNextDifferentMark(*marks, pos, marks_count))
     {
-        if (++num_distinct > max_transitions)
+        ++num_distinct;
+        if (num_distinct > max_transitions)
             return false;
     }
     return true;
@@ -586,7 +587,10 @@ void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
         if (ranges[i].file == ranges[last].file && ranges[i].begin <= ranges[last].end)
             ranges[last].end = std::max(ranges[last].end, ranges[i].end);
         else
-            ranges[++last] = ranges[i];
+        {
+            ++last;
+            ranges[last] = ranges[i];
+        }
     }
     ranges.resize(last + 1);
     merged = ranges.size();

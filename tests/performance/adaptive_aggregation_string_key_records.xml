@@ -1,0 +1,12 @@
+<test>
+    <!-- Short string keys leave a large share of each record to the hash and the length.
+         The second query also stores the number of rows that share a record. -->
+    <query>
+        SELECT concat('k', toString(number % 10000000)) AS k
+        FROM numbers_mt(100000000) GROUP BY k FORMAT Null
+    </query>
+    <query>
+        SELECT reinterpretAsString(toUInt32(number)) AS k, count()
+        FROM numbers_mt(50000000) GROUP BY k FORMAT Null
+    </query>
+</test>
