@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
+# Tags: no-replicated-database, no-darwin
 # no-replicated-database: the database engine is replaced, which drops the `lazy_load_tables` setting.
+# no-darwin: the tables `Twin` and `TWIN` need metadata files whose names differ only by case, which collide on the case-insensitive file system of macOS.
 
 # A case-insensitive table lookup must choose the only table the user may see. A deferred table of a
 # `lazy_load_tables` database whose name differs only by case and which the user may not load is skipped
