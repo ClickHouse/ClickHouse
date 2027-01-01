@@ -2800,6 +2800,8 @@ Table function `paimon` is an alias to `paimonS3` now.
 |MAP     |Map    |
 |ROW     |Tuple      |
 
+`Map` keys are non-nullable. [`NULL` keys in `ORC` files](/reference/engines/table-engines/integrations/paimon#data-types-supported) can become default values.
+
 ## Partition supported {#partition-supported}
 Data types supported in Paimon partition keys:
 * `CHAR`
