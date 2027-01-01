@@ -38,6 +38,7 @@ public:
 private:
     /// Data types read from input data.
     DataTypes read_data_types;
+    Serializations read_serializations;
     UInt64 read_columns{};
 };
 

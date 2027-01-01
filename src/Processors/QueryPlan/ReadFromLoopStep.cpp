@@ -29,6 +29,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -126,6 +127,8 @@ public:
             auto modified_context = Context::createCopy(context);
             /// The table is read by its bound identity: its generated name is read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
+            if (modified_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                modified_context->setSetting("enable_case_insensitive_syntax", false);
             inner_context = modified_context;
             const auto & storage_id = inner_storage->getStorageID();
             buildSelectQueryPlan(
@@ -244,10 +247,12 @@ private:
     std::unique_ptr<PullingPipelineExecutor> executor;
 };
 
-static ContextPtr disableParallelReplicas(ContextPtr context)
+static ContextPtr makeLoopContext(ContextPtr context)
 {
     auto modified_context = Context::createCopy(context);
     modified_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+    /// The caller's result filter applies to the result of the outer query, not to each pass over the table.
+    modified_context->setSetting("additional_result_filter", Field(""));
     return modified_context;
 }
 
@@ -266,7 +271,7 @@ ReadFromLoopStep::ReadFromLoopStep(
         column_names_,
         query_info_,
         storage_snapshot_,
-        disableParallelReplicas(context_))
+        makeLoopContext(context_))
         , column_names(column_names_)
         , processed_stage(processed_stage_)
         , inner_storage(std::move(inner_storage_))

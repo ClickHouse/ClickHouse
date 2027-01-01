@@ -35,6 +35,8 @@ public:
 
     [[nodiscard]] bool isVariadic() const override { return false; }
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName &) const override { return true; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }

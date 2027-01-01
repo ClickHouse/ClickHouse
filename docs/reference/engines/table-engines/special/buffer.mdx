@@ -3,7 +3,6 @@ description: 'Buffers the data to write in RAM, periodically flushing it to anot
   table. During the read operation, data is read from the buffer and the other table
   simultaneously.'
 sidebarTitle: 'Buffer'
-slug: /engines/table-engines/special/buffer
 title: 'Buffer table engine'
 doc_type: 'reference'
 ---
@@ -86,8 +85,9 @@ Note that the Buffer table does not support an index. In other words, data in th
 
 If the set of columns in the Buffer table does not match the set of columns in a subordinate table, a subset of columns that exist in both tables is inserted.
 
-If the types do not match for one of the columns in the Buffer table and a subordinate table, an error message is entered in the server log, and the buffer is cleared.
-The same happens if the subordinate table does not exist when the buffer is flushed.
+If a column has a different type in the subordinate table, a flush converts its values. If a value cannot be converted, the flush fails, and an error message is entered in the server log. All rows of the flush stay in the buffer, and the flush is retried. They are lost if the Buffer table is dropped or detached, or the server is stopped, before a flush succeeds.
+
+If the subordinate table does not exist when the buffer is flushed, an error message is entered in the server log, and the buffer is cleared.
 
 Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed. The flush runs with the settings of the profile named by the `buffer_profile` configuration parameter, except `readonly`, `allow_ddl` and `allow_introspection_functions`, which restrict access and are taken from the profile of the user.
 
