@@ -6,7 +6,7 @@
 # configuration, `overrides` winning. The endpoint vended with the table takes precedence over both, and the
 # `storage_endpoint` setting over all of them, and a table outside S3 keeps its location. The stub serves the catalog
 # and the object storage: every endpoint names its case and its source, which the stub records from the storage
-# requests and answers with 404.
+# requests and answers with 404. With `snapshot_loading_mode = 'refs'` a read requests the metadata file from the storage.
 
 # The failing table reads are logged by the server, keep them off the client's stderr.
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
@@ -125,7 +125,7 @@ for _ in {1..100}; do
 done
 
 for c in $CASES; do
-    settings="catalog_type = 'rest', warehouse = 'wh'"
+    settings="catalog_type = 'rest', warehouse = 'wh', snapshot_loading_mode = 'refs'"
     if [ "$c" = "setting" ]; then
         settings="${settings}, storage_endpoint = 'http://127.0.0.1:${HTTP_PORT}/storage/setting/setting'"
     fi

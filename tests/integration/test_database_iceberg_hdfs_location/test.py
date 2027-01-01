@@ -78,12 +78,13 @@ def hdfs_catalog(started_cluster):
         json.dumps(load_table["metadata"]),
     )
 
+    # With `snapshot_loading_mode = 'refs'` a query reads the metadata file from HDFS.
     node.query(f"""
         DROP DATABASE IF EXISTS hdfs_catalog;
         SET allow_database_iceberg = 1;
         CREATE DATABASE hdfs_catalog
         ENGINE = DataLakeCatalog('http://localhost:{CATALOG_PORT}/v1')
-        SETTINGS catalog_type = 'rest', warehouse = 'warehouse'
+        SETTINGS catalog_type = 'rest', warehouse = 'warehouse', snapshot_loading_mode = 'refs'
         """)
     yield
     node.query("DROP DATABASE IF EXISTS hdfs_catalog")

@@ -5,6 +5,7 @@
 # The tables of `DataLakeCatalog` and `S3` databases get S3 credentials as positional arguments. The short forms read an access
 # key id that is `NOSIGN`, `auto` or a format name as such, which loses the credentials and shows the secret as a format
 # or a compression method. The mock is the catalog and the object storage, and prints the access key id of each request.
+# With `snapshot_loading_mode = 'refs'` a read requests the metadata file from the object storage.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -88,7 +89,7 @@ function check()
         SET allow_database_iceberg = 1;
         CREATE DATABASE lake ENGINE = DataLakeCatalog('http://127.0.0.1:${PORT}/v1'$2)
         SETTINGS catalog_type = 'rest', warehouse = 'warehouse', storage_endpoint = 'http://127.0.0.1:${PORT}/bucket',
-            vended_credentials = 0$3;
+            vended_credentials = 0, snapshot_loading_mode = 'refs'$3;
         SHOW CREATE TABLE lake.\`ns.t\` FORMAT TSVRaw;
         SELECT * FROM lake.\`ns.t\`" 2>&1)
     grep -oE "^ENGINE = .*" <<< "$output" | sed "s/127.0.0.1:${PORT}/127.0.0.1:<port>/"

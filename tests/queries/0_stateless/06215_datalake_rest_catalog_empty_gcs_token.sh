@@ -15,7 +15,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
 
 # The catalog and the object storage in one server: a load of table `t` returns a `gs://` location with S3 credentials,
-# an `s3.endpoint` pointing back here and an empty GCS token. The storage refuses a bearer token.
+# an `s3.endpoint` pointing back here and an empty GCS token. The storage refuses a bearer token. With
+# `snapshot_loading_mode = 'refs'` the query reads the metadata file from the storage.
 python3 -c "
 import json
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -86,5 +87,5 @@ HTTP_PORT=$(cat "$PORT_FILE")
 
 ${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query "
     CREATE DATABASE ${DB} ENGINE = DataLakeCatalog('http://127.0.0.1:${HTTP_PORT}')
-    SETTINGS catalog_type = 'rest', warehouse = 'demo'"
+    SETTINGS catalog_type = 'rest', warehouse = 'demo', snapshot_loading_mode = 'refs'"
 ${CLICKHOUSE_CLIENT} --s3_max_single_read_retries=1 --query "SELECT count() FROM ${DB}.\`ns.t\`" 2>&1 | grep -o -m1 -E '^0$|S3_ERROR'
