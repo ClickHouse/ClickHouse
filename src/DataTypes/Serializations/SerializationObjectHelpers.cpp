@@ -109,6 +109,51 @@ std::vector<std::pair<std::string_view, ColumnPtr>> flattenPaths(const ColumnObj
     return all_paths;
 }
 
+void insertPathsIntoSharedData(
+    const std::vector<std::pair<std::string_view, const ColumnDynamic *>> & sorted_paths, size_t start, size_t end, IColumn & shared_data_column)
+{
+    const size_t num_rows = end - start;
+
+    /// Most paths can be absent in most rows, so the columns are scanned one by one instead of testing every path in every row.
+    /// row_offsets[i] is the position in `path_indexes` of the first path of row i.
+    PaddedPODArray<size_t> row_offsets(num_rows + 1, 0);
+    for (const auto & [_, column] : sorted_paths)
+    {
+        const auto & discriminators = column->getVariantColumn().getLocalDiscriminators();
+        for (size_t i = 0; i != num_rows; ++i)
+            row_offsets[i + 1] += discriminators[start + i] != ColumnVariant::NULL_DISCRIMINATOR;
+    }
+
+    for (size_t i = 0; i != num_rows; ++i)
+        row_offsets[i + 1] += row_offsets[i];
+
+    PaddedPODArray<UInt32> path_indexes(row_offsets[num_rows]);
+    PaddedPODArray<size_t> next_positions(row_offsets.begin(), row_offsets.end());
+    for (size_t path_index = 0; path_index != sorted_paths.size(); ++path_index)
+    {
+        const auto & discriminators = sorted_paths[path_index].second->getVariantColumn().getLocalDiscriminators();
+        for (size_t i = 0; i != num_rows; ++i)
+        {
+            if (discriminators[start + i] != ColumnVariant::NULL_DISCRIMINATOR)
+            {
+                path_indexes[next_positions[i]] = static_cast<UInt32>(path_index);
+                ++next_positions[i];
+            }
+        }
+    }
+
+    auto [shared_data_paths, shared_data_values, shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(shared_data_column);
+    for (size_t i = 0; i != num_rows; ++i)
+    {
+        for (size_t j = row_offsets[i]; j != row_offsets[i + 1]; ++j)
+        {
+            const auto & [path, column] = sorted_paths[path_indexes[j]];
+            ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, *column, start + i);
+        }
+        shared_data_offsets->push_back(shared_data_paths->size());
+    }
+}
+
 template <typename PathsContainer>
 void unflattenAndInsertPaths(const PathsContainer & flattened_paths, MutableColumns && flattened_columns, ColumnObject & object_column, size_t num_rows)
 {
@@ -123,19 +168,12 @@ void unflattenAndInsertPaths(const PathsContainer & flattened_paths, MutableColu
             paths_for_shared_data.emplace(flattened_paths[i], std::move(flattened_columns[i]));
     }
 
-    auto [shared_data_paths, shared_data_values] = object_column.getSharedDataPathsAndValues();
-    auto & shared_data_offsets = object_column.getSharedDataOffsets();
-    std::unordered_map<std::string_view, const ColumnDynamic *> dynamic_columns_ptrs;
-    dynamic_columns_ptrs.reserve(flattened_paths.size());
+    std::vector<std::pair<std::string_view, const ColumnDynamic *>> sorted_paths;
+    sorted_paths.reserve(paths_for_shared_data.size());
     for (const auto & [path, column] : paths_for_shared_data)
-        dynamic_columns_ptrs[path] = assert_cast<const ColumnDynamic *>(column.get());
+        sorted_paths.emplace_back(path, assert_cast<const ColumnDynamic *>(column.get()));
 
-    for (size_t i = 0; i != num_rows; ++i)
-    {
-        for (const auto & [path, column] : paths_for_shared_data)
-            ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, *dynamic_columns_ptrs[path], i);
-        shared_data_offsets.push_back(shared_data_paths->size());
-    }
+    insertPathsIntoSharedData(sorted_paths, 0, num_rows, object_column.getSharedDataColumn());
 }
 
 template void unflattenAndInsertPaths<std::vector<String>>(

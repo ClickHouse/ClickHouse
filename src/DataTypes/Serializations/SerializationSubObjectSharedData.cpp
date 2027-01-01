@@ -340,11 +340,10 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             settings.path.pop_back();
         }
 
-        auto [shared_data_paths, shared_data_values, shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(column);
         for (size_t chunk_idx = 0; chunk_idx != bucket_paths_data_chunks[0]->size(); ++chunk_idx)
         {
             /// Collect list of all paths that match prefix from all buckets in this chunk.
-            std::vector<std::pair<String, const ColumnDynamic *>> all_paths;
+            std::vector<std::pair<std::string_view, const ColumnDynamic *>> all_paths;
             for (const auto & paths_data_chunks : bucket_paths_data_chunks)
             {
                 const auto & paths_data = (*paths_data_chunks)[chunk_idx].paths_data;
@@ -352,7 +351,7 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
                 {
                     if (path.starts_with(paths_prefix))
                     {
-                        auto sub_path = path.substr(paths_prefix.size());
+                        auto sub_path = std::string_view(path).substr(paths_prefix.size());
                         all_paths.emplace_back(sub_path, assert_cast<const ColumnDynamic *>(path_column.get()));
                     }
                 }
@@ -361,13 +360,7 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             /// Paths in shared data column are stored in sorted order.
             std::sort(all_paths.begin(), all_paths.end());
             auto [chunk_offset, chunk_limit] = chunks_offset_and_limit[chunk_idx];
-            size_t chunk_end = chunk_offset + chunk_limit;
-            for (size_t i = chunk_offset; i != chunk_end; ++i)
-            {
-                for (const auto & [path, path_column] : all_paths)
-                    ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, *path_column, i);
-                shared_data_offsets->push_back(shared_data_paths->size());
-            }
+            insertPathsIntoSharedData(all_paths, chunk_offset, chunk_offset + chunk_limit, column);
         }
     }
     else
