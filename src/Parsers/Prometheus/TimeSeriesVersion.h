@@ -76,6 +76,8 @@ namespace DB
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
 ///  17 - The default `index_granularity` of an inner "tags" table (the setting `tags_index_granularity`) is 1024 instead of 8192,
 ///       and of an inner "samples" table (the setting `samples_index_granularity`) 720 instead of 256.
+///  18 - The `prometheus_remote_write_dynamic_routing_enabled` setting was introduced. Tables of earlier versions can't be
+///       targets of the Prometheus remote-write dynamic URL routing.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -159,11 +161,15 @@ namespace TimeSeriesVersion
     /// It also changes the default `index_granularity` of the inner "samples" table to 720.
     constexpr UInt64 MIN_WITH_SMALL_TAGS_GRANULES = 17;
 
+    /// The first version with the `prometheus_remote_write_dynamic_routing_enabled` setting (see the version history above).
+    /// A table of an earlier version must not have the setting: an older server wouldn't understand it.
+    constexpr UInt64 MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING = 18;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 17;
+    constexpr UInt64 LATEST = 18;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -174,6 +180,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_TIME_RANGES_TARGET <= LATEST);
     static_assert(MIN_WITH_UTC_PARTITION_KEY <= LATEST);
     static_assert(MIN_WITH_NATIVE_HISTOGRAMS <= LATEST);
+    static_assert(MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING <= LATEST);
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
     static_assert((MIN_WITH_TIME_RANGES_TARGET <= MIN_WITH_BUCKETED_TAGS) && (MIN_WITH_BUCKETED_TAGS <= LATEST));
