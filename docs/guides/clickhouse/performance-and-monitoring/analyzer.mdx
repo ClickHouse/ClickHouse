@@ -2,7 +2,6 @@
 description: 'Page detailing the ClickHouse query analyzer'
 keywords: ['analyzer']
 sidebarTitle: 'Analyzer'
-slug: /operations/analyzer
 title: 'Analyzer'
 doc_type: 'reference'
 ---
@@ -303,7 +302,7 @@ SETTINGS analyzer_compatibility_allow_cte_redefinition = 1;
 
 ### Ambiguous column identifiers {#ambiguous-column-identifiers}
 
-Error: `JOIN [JOIN TYPE] ambiguous identifier ... (AMBIGUOUS_IDENTIFIER)` Exception code: 207
+Error: `[JOIN TYPE] JOIN ... ambiguous identifier ... (AMBIGUOUS_IDENTIFIER)` Exception code: 207
 
 Cause: The query references a column name present in multiple tables within a JOIN without specifying the source table. The old analyzer often guessed the column based on internal logic, the analyzer requires explicit name. 
 

@@ -33,6 +33,7 @@ DROP ROW POLICY p_05339_file ON t_05339_file;
 DROP TABLE t_05339_file;
 
 -- After RENAME COLUMN the data file keeps the old name, so the filters are applied after the read.
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET allow_experimental_iceberg_compaction = 0;
 SET use_iceberg_metadata_files_cache = 0;

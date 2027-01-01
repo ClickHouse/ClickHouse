@@ -29,16 +29,22 @@ void StorageSystemDatabaseEngines::fillData(MutableColumns & res_columns, Contex
         const auto & documentation = creator.documentation;
 
         int i = 0;
-        res_columns[i++]->insert(engine);
-        res_columns[i++]->insert(documentation.description);
-        res_columns[i++]->insert(documentation.syntaxAsString());
-        res_columns[i++]->insert(documentation.examplesAsString());
-        res_columns[i++]->insert(documentation.introducedInAsString());
+        res_columns[i]->insert(engine);
+        ++i;
+        res_columns[i]->insert(documentation.description);
+        ++i;
+        res_columns[i]->insert(documentation.syntaxAsString());
+        ++i;
+        res_columns[i]->insert(documentation.examplesAsString());
+        ++i;
+        res_columns[i]->insert(documentation.introducedInAsString());
+        ++i;
 
         Array related;
         for (const auto & name : documentation.related)
             related.push_back(name);
-        res_columns[i++]->insert(related);
+        res_columns[i]->insert(related);
+        ++i;
     }
 }
 

@@ -152,9 +152,6 @@
 [submodule "contrib/xxHash"]
 	path = contrib/xxHash
 	url = https://github.com/Cyan4973/xxHash
-[submodule "contrib/crc32-s390x"]
-	path = contrib/crc32-s390x
-	url = https://github.com/linux-on-ibm-z/crc32-s390x
 [submodule "contrib/google-benchmark"]
 	path = contrib/google-benchmark
 	url = https://github.com/google/benchmark
@@ -200,9 +197,6 @@
 [submodule "contrib/aws-c-compression"]
 	path = contrib/aws-c-compression
 	url = https://github.com/awslabs/aws-c-compression
-[submodule "contrib/crc32-vpmsum"]
-	path = contrib/crc32-vpmsum
-	url = https://github.com/antonblanchard/crc32-vpmsum.git
 [submodule "contrib/liburing"]
 	path = contrib/liburing
 	url = https://github.com/axboe/liburing
@@ -264,9 +258,6 @@
 [submodule "contrib/nlohmann-json"]
 	path = contrib/nlohmann-json
 	url = https://github.com/ClickHouse/json
-[submodule "contrib/crc32c"]
-	path = contrib/crc32c
-	url = https://github.com/ClickHouse/crc32c
 [submodule "contrib/StringZilla"]
 	path = contrib/StringZilla
 	url = https://github.com/ClickHouse/StringZilla.git

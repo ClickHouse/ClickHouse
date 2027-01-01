@@ -1,0 +1,4 @@
+{"finite":"1.5","n":null,"i":null,"mi":null,"f32":null,"nullable":null,"arr":[null,"1.5"],"tup":[null,"2.5"],"m":{"k":null}}
+[null,null,null,"1.5"]
+{"finite":"1.5","n":"nan","i":"inf","mi":"-inf","arr":["nan","1.5"]}
+0	\N	[NULL,1.5]	2.5

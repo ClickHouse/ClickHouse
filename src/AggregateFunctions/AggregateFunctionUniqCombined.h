@@ -273,7 +273,8 @@ private:
                 if (use_last_value_cache)
                 {
                     last_value = Traits::value(column, row);
-                    hashes[num_hashes++] = Traits::hash(last_value);
+                    hashes[num_hashes] = Traits::hash(last_value);
+                    ++num_hashes;
 
                     for (size_t i = 1; i < chunk_size; ++i)
                     {
@@ -282,7 +283,8 @@ private:
                             continue;
 
                         last_value = value;
-                        hashes[num_hashes++] = Traits::hash(value);
+                        hashes[num_hashes] = Traits::hash(value);
+                        ++num_hashes;
                     }
 
                     /// Disable the cache for the rest of the batch when consecutive duplicates are rare.
@@ -307,7 +309,8 @@ private:
                     if ((flags && !flags[row + i]) || (null_map && null_map[row + i]))
                         continue;
 
-                    hashes[num_hashes++] = Traits::hash(Traits::value(column, row + i));
+                    hashes[num_hashes] = Traits::hash(Traits::value(column, row + i));
+                    ++num_hashes;
                 }
             }
 
