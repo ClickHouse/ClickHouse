@@ -1,6 +1,7 @@
-<test>
+<test iceberg="0">
     <!-- Reading a sub-object from `advanced` shared data builds its rows from the columns of all its paths.
-         In the sparse table each path has a value in one row only, in the dense table each row has all 100 paths. -->
+         In the sparse table each path has a value in one row only, in the dense table each row has all 100 paths.
+         Not on Iceberg tables: they have no JSON type. -->
     <settings>
         <max_threads>1</max_threads>
     </settings>
