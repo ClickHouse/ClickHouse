@@ -920,6 +920,10 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 response->AddHeader(Aws::String(transcoding_marker_header), Aws::String("true"));
             }
 
+            /// Let callers inspect response headers that the SDK does not expose in its result types.
+            if (const auto & handler = request.GetHeadersReceivedEventHandler())
+                handler(&request, response.get());
+
             /// Request is successful but for some special requests we can have actual error message in body
             if (status_code >= SUCCESS_RESPONSE_MIN && status_code <= SUCCESS_RESPONSE_MAX && checkRequestCanReturn2xxAndErrorInBody(request))
             {
