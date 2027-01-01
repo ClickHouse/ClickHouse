@@ -3593,9 +3593,9 @@ DB::StorageCredentialsProviderPtr createStorageCredentialsProvider(
     return std::make_shared<DB::StorageCredentialsProvider>(std::move(initial), std::make_shared<TestCredentialsSource>(std::move(fetch)));
 }
 
-DB::AWSKeys createKeys(const std::string & prefix)
+DB::StorageCredentials createKeys(const std::string & prefix)
 {
-    return {prefix + "_access_key", DB::SecretString(prefix + "_secret_key"), DB::SecretString(prefix + "_session_token")};
+    return {DB::AWSKeys{prefix + "_access_key", DB::SecretString(prefix + "_secret_key"), DB::SecretString(prefix + "_session_token")}};
 }
 
 /// An S3 server that answers `error_code` to every request, unless its `Authorization` header starts with `valid_authorization`.
@@ -3753,7 +3753,7 @@ TEST(IOTestAwsS3Client, LateRejectionDoesNotRefreshCredentialsAgain)
     EXPECT_TRUE(provider->refreshRejected(generation));
     EXPECT_TRUE(provider->refreshRejected(generation));
     EXPECT_EQ(fetches, 1);
-    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "refreshed_access_key");
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get().value).access_key_id, "refreshed_access_key");
 
     EXPECT_TRUE(provider->refreshRejected(provider->getGeneration()));
     EXPECT_EQ(fetches, 2);
@@ -3767,7 +3767,7 @@ TEST(IOTestAwsS3Client, CredentialsAreAvailableDuringRefresh)
     UInt64 generation_during_refresh = 0;
     provider = createStorageCredentialsProvider(createKeys("first"), [&]
     {
-        access_key_id_during_refresh = std::get<DB::AWSKeys>(provider->get()).access_key_id;
+        access_key_id_during_refresh = std::get<DB::AWSKeys>(provider->get().value).access_key_id;
         generation_during_refresh = provider->getGeneration();
         return createKeys("refreshed");
     });
@@ -3776,15 +3776,15 @@ TEST(IOTestAwsS3Client, CredentialsAreAvailableDuringRefresh)
     EXPECT_TRUE(provider->refreshRejected(generation));
     EXPECT_EQ(access_key_id_during_refresh, "first_access_key");
     EXPECT_EQ(generation_during_refresh, generation);
-    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "refreshed_access_key");
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get().value).access_key_id, "refreshed_access_key");
 }
 
 /// A client is built for one kind of credentials, so the source cannot change it.
 TEST(IOTestAwsS3Client, SourceCannotChangeTypeOfCredentials)
 {
-    auto provider = createStorageCredentialsProvider(createKeys("first"), [] { return DB::BearerToken{DB::SecretString("token")}; });
+    auto provider = createStorageCredentialsProvider(createKeys("first"), [] { return DB::StorageCredentials{DB::BearerToken{DB::SecretString("token")}}; });
     EXPECT_THROW((void)provider->refreshRejected(provider->getGeneration()), DB::Exception);
-    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "first_access_key");
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get().value).access_key_id, "first_access_key");
 }
 
 /// The token of GCS is in the `Authorization` header, and the requests are not signed.
@@ -3794,10 +3794,10 @@ TEST(IOTestAwsS3Client, RejectedGCSTokenIsRefreshed)
     RefreshableCredentialsTest test("AuthenticationRequired", HTTPStatus::HTTP_UNAUTHORIZED, "Bearer refreshed_token");
     auto create_client = [&]
     {
-        auto provider = createStorageCredentialsProvider(DB::BearerToken{DB::SecretString("first_token")}, [&]
+        auto provider = createStorageCredentialsProvider(DB::StorageCredentials{DB::BearerToken{DB::SecretString("first_token")}}, [&]
         {
             ++test.fetches;
-            return DB::BearerToken{DB::SecretString("refreshed_token")};
+            return DB::StorageCredentials{DB::BearerToken{DB::SecretString("refreshed_token")}};
         });
         return test.createClient({.no_sign_request = true, .credentials_provider = provider});
     };

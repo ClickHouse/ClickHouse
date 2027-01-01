@@ -3,12 +3,14 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Formats/NativeWriter.h>
 #include <Formats/formatBlock.h>
+#include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Interpreters/JoinParameters.h>
+#include <Interpreters/RowRefs.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/CurrentThread.h>
@@ -79,33 +81,37 @@ namespace
     public:
         AccumulatedChunkReader(TemporaryBlockStreamReaderHolder reader_,
                                std::mutex & mutex_,
-                               size_t result_block_size_ = 0,
+                               size_t min_chunk_rows_,
+                               size_t min_chunk_bytes_,
                                bool inject_read_failure_ = false)
             : reader(std::move(reader_))
             , mutex(mutex_)
-            , result_block_size(result_block_size_)
+            , min_chunk_rows(min_chunk_rows_)
+            , min_chunk_bytes(min_chunk_bytes_)
             , inject_read_failure(inject_read_failure_)
         {
             if (!reader)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Reader is nullptr");
         }
 
+        /// Each input chunk is split between all buckets, so a read merges the small parts back up to the join's input block size.
         Chunk read()
         {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex);
 
             if (eof)
                 return {};
 
             Chunks chunks;
             size_t rows_read = 0;
+            size_t bytes_read = 0;
             // One AccumulatedChunkReader is shared between concurrent DelayedJoinedBlocksWorkerTransform
             // threads. If reader->read() throws (e.g. a mid-read MEMORY_LIMIT_EXCEEDED cancels the
             // underlying ReadBuffer), mark the reader finished before propagating so a sibling worker
             // does not re-enter read() on the now-canceled buffer (which trips chassert(!isCanceled())).
             try
             {
-                do
+                while (true)
                 {
                     // Only the left (delayed) reader arms this, so the failure can only be injected
                     // into the reader that several workers share. Canceling the buffer before
@@ -117,15 +123,26 @@ namespace
                             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in delayed block read");
                         });
 
-                    Chunk chunk = readChunk(*reader);
-                    rows_read += chunk.getNumRows();
+                    Chunk chunk = pending.empty() ? readChunk(*reader) : std::exchange(pending, {});
                     if (chunk.empty())
                     {
                         eof = true;
-                        return concatenateChunks(std::move(chunks));
+                        break;
                     }
+                    /// `HashJoin` takes at most `RowRef::row_no`'s maximum rows per chunk.
+                    if (!chunks.empty() && rows_read + chunk.getNumRows() > std::numeric_limits<decltype(RowRef::row_no)>::max())
+                    {
+                        pending = std::move(chunk);
+                        break;
+                    }
+                    rows_read += chunk.getNumRows();
+                    bytes_read += chunk.bytes();
                     chunks.push_back(std::move(chunk));
-                } while (rows_read < result_block_size);
+
+                    if ((!min_chunk_rows && !min_chunk_bytes) || (min_chunk_rows && rows_read >= min_chunk_rows)
+                        || (min_chunk_bytes && bytes_read >= min_chunk_bytes))
+                        break;
+                }
             }
             catch (...)
             {
@@ -133,6 +150,7 @@ namespace
                 throw;
             }
 
+            lock.unlock();
             return concatenateChunks(std::move(chunks));
         }
 
@@ -140,9 +158,11 @@ namespace
         TemporaryBlockStreamReaderHolder reader;
         std::mutex & mutex;
 
-        const size_t result_block_size;
+        const size_t min_chunk_rows;
+        const size_t min_chunk_bytes;
         const bool inject_read_failure;
         bool eof = false;
+        Chunk pending;
     };
 
     std::vector<size_t> generateRandomPermutation(size_t from, size_t to)
@@ -224,10 +244,10 @@ public:
         return parts;
     }
 
-    AccumulatedChunkReader getRightTableReader()
+    AccumulatedChunkReader getRightTableReader(size_t min_chunk_rows, size_t min_chunk_bytes)
     {
         ensureState(State::JOINING_BLOCKS);
-        return AccumulatedChunkReader(right_file.getReadStream(), right_file_mutex);
+        return AccumulatedChunkReader(right_file.getReadStream(), right_file_mutex, min_chunk_rows, min_chunk_bytes);
     }
 
     TemporaryBlockStreamReaderHolder getRightTableReader(const RightPart & part)
@@ -236,10 +256,17 @@ public:
         return right_file.getReadStream(part.position, part.end);
     }
 
-    AccumulatedChunkReader getLeftTableReader()
+    /// `num_workers` threads share the reader. A read merges at most the share of one of them, or one would probe a small bucket alone.
+    AccumulatedChunkReader getLeftTableReader(size_t min_chunk_rows, size_t min_chunk_bytes, size_t num_workers)
     {
         ensureState(State::JOINING_BLOCKS);
-        return AccumulatedChunkReader(left_file.getReadStream(), left_file_mutex, 0, /*inject_read_failure_=*/true);
+        if (min_chunk_rows || min_chunk_bytes)
+        {
+            const size_t share = std::max<size_t>(1, left_file.finishWriting().uncompressed_size / num_workers);
+            min_chunk_bytes = min_chunk_bytes ? std::min(min_chunk_bytes, share) : share;
+        }
+        return AccumulatedChunkReader(
+            left_file.getReadStream(), left_file_mutex, min_chunk_rows, min_chunk_bytes, /*inject_read_failure_=*/true);
     }
 
     /// Spilled bytes for this bucket. Only called after the join
@@ -694,11 +721,14 @@ public:
         size_t current_bucket_,
         Buckets buckets_,
         InMemoryJoinPtr hash_join_,
-        const VectorWithMemoryTracking<size_t> & left_key_positions_)
+        const VectorWithMemoryTracking<size_t> & left_key_positions_,
+        size_t min_chunk_rows,
+        size_t min_chunk_bytes,
+        size_t num_workers)
         : current_bucket(current_bucket_)
         , buckets(std::move(buckets_))
         , hash_join(std::move(hash_join_))
-        , left_reader(buckets[current_bucket]->getLeftTableReader())
+        , left_reader(buckets[current_bucket]->getLeftTableReader(min_chunk_rows, min_chunk_bytes, num_workers))
         , left_key_positions(left_key_positions_)
     {
     }
@@ -1033,6 +1063,8 @@ ChunksStreamPtr GraceHashJoin::getDelayedChunks()
     bucket_started = false;
 
     const size_t bucket_idx = current_bucket->idx;
+    const size_t min_chunk_rows = parameters->settings.min_joined_block_size_rows;
+    const size_t min_chunk_bytes = parameters->settings.min_joined_block_size_bytes;
     size_t num_rows = 0; /// count rows that were written and rehashed
     if (auto load = std::exchange(bucket_load, nullptr))
     {
@@ -1040,7 +1072,13 @@ ChunksStreamPtr GraceHashJoin::getDelayedChunks()
     }
     else
     {
-        auto right_reader = current_bucket->getRightTableReader();
+        /// An ALL join stores every right chunk it is given. The ANY, SEMI and ANTI maps of a LEFT or INNER join
+        /// drop a chunk that adds no new key, and a merged read would keep the rows of the parts they drop.
+        /// Merging `LowCardinality` columns rebuilds the dictionary, which can cost more than the small chunks do.
+        const bool merge_right_reads = parameters->spec->strictness == JoinStrictness::All
+            && !hasLowCardinalityTypes(right_sample_block->getColumnsWithTypeAndName());
+        auto right_reader = current_bucket->getRightTableReader(
+            merge_right_reads ? min_chunk_rows : 0, merge_right_reads ? min_chunk_bytes : 0);
         for (Chunk chunk = right_reader.read(); !chunk.empty(); chunk = right_reader.read())
         {
             num_rows += chunk.getNumRows();
@@ -1053,7 +1091,8 @@ ChunksStreamPtr GraceHashJoin::getDelayedChunks()
     LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
         bucket_idx, hash_join->getTotalRowCount(), num_rows, ReadableSize(hash_join->getTotalByteCount()));
 
-    return std::make_unique<DelayedBlocks>(bucket_idx, buckets, hash_join, left_key_positions);
+    return std::make_unique<DelayedBlocks>(
+        bucket_idx, buckets, hash_join, left_key_positions, min_chunk_rows, min_chunk_bytes, max_threads);
 }
 
 GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t parallel_streams)

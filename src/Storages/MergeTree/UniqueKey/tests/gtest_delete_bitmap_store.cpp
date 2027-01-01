@@ -192,6 +192,23 @@ TEST(DeleteBitmapStoreTest, LoadPartRegistersStagedTargets)
     EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
 }
 
+TEST(DeleteBitmapStoreTest, ABitmapForItsOwnPartIsReadUnderEitherName)
+{
+    for (const String target : {DeleteBitmapFileOps::OWN_TARGET, "all_1_1_0"})
+    {
+        TableFixture tbl;
+        DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+        const auto part = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+        writeBitmap(*part, {0, target}, bitmapWithRow(1));
+        store.loadPart(*part);
+
+        EXPECT_TRUE(store.readLatestBitmap(part->info)->contains(1)) << target;
+        EXPECT_EQ(store.listBitmaps(part->info), (std::vector<DeleteBitmapFileOps::BitmapFile>{{0, "all_1_1_0"}})) << target;
+        EXPECT_FALSE(isPinned(store, *tbl.table, *part)) << target;
+    }
+}
+
 TEST(DeleteBitmapStoreTest, RemovingStagedBitmapsClearsBothDirections)
 {
     TableFixture tbl;

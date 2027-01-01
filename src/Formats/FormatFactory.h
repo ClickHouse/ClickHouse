@@ -441,6 +441,8 @@ public:
     [[nodiscard]] bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatWritesProgress(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
+    /// False for binary formats and for `RawBLOB`, which copies the bytes of the values verbatim.
+    [[nodiscard]] bool checkIfOutputFormatIsText(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
     /// Whether reading `name` will seek instead of consuming the input from the start. A
     /// random-access format reads its footer at the tail first, but only while it is allowed to

@@ -1616,7 +1616,7 @@ public:
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override
     {
-        const auto keys = std::get<AWSKeys>(provider->get());
+        const auto keys = std::get<AWSKeys>(provider->get().value);
         return Aws::Auth::AWSCredentials(
             Aws::String(keys.access_key_id),
             Aws::String(std::string_view(keys.secret_access_key)),
@@ -1629,19 +1629,25 @@ private:
 
 }
 
-AWSKeys toAWSKeys(const Aws::Auth::AWSCredentials & credentials)
+StorageCredentials toStorageCredentials(const Aws::Auth::AWSCredentials & credentials)
 {
-    return AWSKeys{
+    StorageCredentials result{AWSKeys{
         .access_key_id = String(credentials.GetAWSAccessKeyId()),
         .secret_access_key = SecretString(credentials.GetAWSSecretKey()),
-        .session_token = SecretString(credentials.GetSessionToken())};
+        .session_token = SecretString(credentials.GetSessionToken())}};
+
+    /// The SDK uses the maximum for credentials that do not expire.
+    const auto expiration = credentials.GetExpiration().UnderlyingTimestamp();
+    if (expiration != std::chrono::system_clock::time_point::max())
+        result.expires_at = expiration;
+    return result;
 }
 
 std::optional<StorageCredentials> AWSCredentialsSource::fetch()
 {
-    LOG_DEBUG(getLogger("AWSCredentialsSource"), "Refreshing AWS credentials after expired token");
+    LOG_DEBUG(getLogger("AWSCredentialsSource"), "Refreshing AWS credentials");
     provider->SetNeedRefresh();
-    return toAWSKeys(provider->GetAWSCredentials());
+    return toStorageCredentials(provider->GetAWSCredentials());
 }
 
 /// Actionable tail of the "server-managed credentials refused" messages. In ClickHouse Cloud the
