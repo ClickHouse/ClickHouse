@@ -1549,43 +1549,42 @@ DataTypePtr requestedSubcolumnPathType(
         return nullptr;
     /// The elements of an unnamed tuple are named by their positions (`t.1`).
     const Strings & names = tuple->getElementNames();
-    /// The longest field name that is a prefix of the name up to a dot: a field can have a dot in its name.
-    for (size_t end = subcolumn.size(); end != std::string_view::npos && end > 0; end = subcolumn.rfind('.', end - 1))
+    /// A field name that is a prefix of the name up to a dot (a field can have a dot in its name) and below which the
+    /// rest of the name resolves, the longest one first: a longer field that does not resolve the rest (a field
+    /// `u.NULL` of type `UInt8` for `u.NULL.s`) does not hide a shorter one that does. As `NestedColumnExtractHelper`
+    /// resolves the name, a field spelled exactly is taken before any that differs from the name only by case.
+    for (const bool folded : {false, true})
     {
-        const std::string_view part = subcolumn.substr(0, end);
-        std::optional<size_t> found;
-        for (size_t i = 0; i < names.size(); ++i)
+        if (folded && !case_insensitive)
+            break;
+        for (size_t end = subcolumn.size(); end != std::string_view::npos && end > 0; end = subcolumn.rfind('.', end - 1))
         {
-            if (names[i] == part)
-            {
-                found = i;
-                break;
-            }
-        }
-        if (!found && case_insensitive)
-        {
+            const std::string_view part = subcolumn.substr(0, end);
+            std::optional<size_t> found;
             for (size_t i = 0; i < names.size(); ++i)
             {
-                if (!boost::iequals(names[i], part))
+                if (folded ? !boost::iequals(names[i], part) : names[i] != part)
                     continue;
+                /// The names are distinct, so only folding can match several of them.
                 if (found)
                     return nullptr;
                 found = i;
             }
+            /// A field spelled exactly was tried in the first pass.
+            if (!found || (folded && names[*found] == part))
+                continue;
+            const std::string_view rest = end == subcolumn.size() ? std::string_view{} : subcolumn.substr(end + 1);
+            auto element = requestedSubcolumnPathType(tuple->getElement(*found), rest, subcolumn_type, case_insensitive);
+            if (!element)
+                continue;
+            if (tuple->hasExplicitNames())
+                return make_intrusive<DataTypeTuple>(DataTypes{element}, Strings{names[*found]});
+            /// The elements of an unnamed tuple are matched by position, so the ones before the selected element are
+            /// requested as a type that asks for no null map.
+            DataTypes elements(*found, make_intrusive<DataTypeUInt8>());
+            elements.push_back(element);
+            return make_intrusive<DataTypeTuple>(std::move(elements));
         }
-        if (!found)
-            continue;
-        const std::string_view rest = end == subcolumn.size() ? std::string_view{} : subcolumn.substr(end + 1);
-        auto element = requestedSubcolumnPathType(tuple->getElement(*found), rest, subcolumn_type, case_insensitive);
-        if (!element)
-            return nullptr;
-        if (tuple->hasExplicitNames())
-            return make_intrusive<DataTypeTuple>(DataTypes{element}, Strings{names[*found]});
-        /// The elements of an unnamed tuple are matched by position, so the ones before the selected element are
-        /// requested as a type that asks for no null map.
-        DataTypes elements(*found, make_intrusive<DataTypeUInt8>());
-        elements.push_back(element);
-        return make_intrusive<DataTypeTuple>(std::move(elements));
     }
     return nullptr;
 }
