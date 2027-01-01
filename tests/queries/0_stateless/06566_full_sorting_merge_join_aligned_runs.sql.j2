@@ -25,6 +25,9 @@ SELECT '{{ kind }}', {{ block_size }}, count(), sum(cityHash64(l.k, l.v, r.k, r.
 {% endfor -%}
 
 {% for name, left_key, right_key in [
+    ('UInt16', 'k::UInt16', 'k::UInt16'),
+    ('UInt32', 'k::UInt32', 'k::UInt32'),
+    ('UInt128', 'k::UInt128', 'k::UInt128'),
     ('FixedString', "leftPad(toString(k), 5, '0')::FixedString(5)", "leftPad(toString(k), 5, '0')::FixedString(5)"),
     ('Decimal', 'k::Decimal64(3)', 'k::Decimal64(3)'),
     ('Decimal of different scales', 'k::Decimal64(3)', 'k::Decimal64(5)'),
@@ -41,6 +44,7 @@ SETTINGS join_algorithm = '{{ algorithm }}';
 -- One of two key columns decides where a run ends: the second one, or the first one because the second one never changes.
 {% for name, k1, k2 in [
     ('two columns', 'intDiv(k, 3000)', 'k % 3000'),
+    ('two columns, the second one has one byte', 'intDiv(k, 200)::UInt16', '(k % 200)::UInt8'),
     ('two columns, the second one is the same everywhere', 'k', 'k * 0 + 7'),
 ] -%}
 {% for algorithm in ['hash', 'full_sorting_merge'] -%}
