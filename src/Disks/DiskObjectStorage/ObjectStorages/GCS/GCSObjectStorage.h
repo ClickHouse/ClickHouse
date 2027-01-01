@@ -44,6 +44,12 @@ public:
     std::string getDiskName() const override { return disk_name; }
     std::string getCommonKeyPrefix() const override { return key_prefix; }
     std::string getDescription() const override { return description; }
+    std::string getDataLocation() const override
+    {
+        const auto snapshot = getClientWithSettings();
+        const auto & endpoint_override = snapshot->settings.endpoint_override;
+        return endpoint_override.empty() ? description : endpoint_override;
+    }
     ObjectStorageType getType() const override { return ObjectStorageType::GCS; }
 
     bool exists(const StoredObject & object) const override;
@@ -98,6 +104,39 @@ public:
         const WriteSettings & write_settings,
         IObjectStorage & object_storage_to,
         std::optional<ObjectAttributes> object_to_attributes = {}) override;
+
+    /// Whether an object of a bucket addressed through `endpoint` (scheme, host and port, without a bucket), e.g. by the
+    /// S3-compatible API, can be copied server-side by this storage: its requests go to that endpoint, and it has no
+    /// custom headers, which would apply to an object outside of this storage too (e.g. `x-goog-encryption-*` would encrypt
+    /// a copy in a backup with the key of the disk). Only an early exit: `tryCopyObjectBetweenBuckets` checks it again
+    /// on the client it copies with.
+    bool canCopyBetweenBucketsAt(const String & endpoint) const;
+
+    /// The storage class that a regular upload to `bucket` gets, for `tryCopyObjectBetweenBuckets`. Null if it cannot be
+    /// told: the credentials of this storage may not read the metadata of the bucket (`storage.buckets.get`, which the
+    /// object-level roles do not include), or the bucket has Autoclass.
+    std::optional<String> tryGetDefaultStorageClass(
+        const String & endpoint, const String & bucket, const google::cloud::Options & request_options) const;
+
+    /// Copies a whole object between two buckets at `endpoint` on the server side, with the client and the credentials
+    /// of this storage, but neither its bucket nor its key prefix. For a bucket that is not behind an `IObjectStorage`,
+    /// e.g. a backup destination accessed through the S3-compatible API. `storage_class` must not be empty: a rewrite
+    /// would inherit the class of the source otherwise. `request_options` override the retry policy of this storage.
+    /// If `src_generation` is set, a change of the source object fails the copy.
+    /// Returns false if `canCopyBetweenBucketsAt` is false for `endpoint`, or the service refuses the copy to these
+    /// credentials.
+    bool tryCopyObjectBetweenBuckets(
+        const String & endpoint,
+        const String & src_bucket,
+        const String & src_key,
+        std::optional<Int64> src_generation,
+        const String & dest_bucket,
+        const String & dest_key,
+        size_t size,
+        const String & storage_class,
+        const std::optional<ObjectAttributes> & attributes,
+        const BlobStorageLogWriterPtr & blob_storage_log,
+        const google::cloud::Options & request_options) const;
 
     void shutdown() override { }
     void startup() override { }

@@ -93,7 +93,6 @@ namespace ErrorCodes
 
 struct PollResult
 {
-    size_t responses_count{0};
     bool has_requests{false};
     bool error{false};
 };
@@ -286,12 +285,10 @@ private:
         result.has_requests = socket_ready;
         if (fd_ready)
         {
+            /// The bytes only wake the handler up: a write to a full pipe is dropped, so they do not count the responses.
             UInt8 dummy = 0;
             readIntBinary(dummy, response_in);
-            result.responses_count = 1;
-            auto available = response_in.available();
-            response_in.ignore(available);
-            result.responses_count += available;
+            response_in.ignore(response_in.available());
         }
 
         if (rc < 0)
@@ -707,19 +704,22 @@ void KeeperTCPHandler::runImpl()
         {
             using namespace std::chrono_literals;
 
+            /// Do not wait while responses are left in the queue.
+            const Poco::Timespan poll_timeout = responses->empty() ? session_timeout : Poco::Timespan();
+
             PollResult result;
             if (pending_request)
                 result = poll_wrapper->pollResponses(Poco::Timespan(0, 1000));
             else if (!pipelined_requests)
-                result = poll_wrapper->poll(session_timeout, getReadBuffer());
+                result = poll_wrapper->poll(poll_timeout, getReadBuffer());
             else if (close_received)
                 /// The read loop stops at `Close`, so bytes that the client sent after it stay buffered and must not make the
                 /// poll return at once. The end of the stream still does, as on a legacy connection, until the close response
                 /// is sent.
-                result = poll_wrapper->pollPipelined(session_timeout, /* request_ready = */ false, /* tls_has_decrypted_bytes = */ false);
+                result = poll_wrapper->pollPipelined(poll_timeout, /* request_ready = */ false, /* tls_has_decrypted_bytes = */ false);
             else
                 result = poll_wrapper->pollPipelined(
-                    session_timeout, isNextRequestReady(), socket().secure() && socket().impl()->available() > 0);
+                    poll_timeout, isNextRequestReady(), socket().secure() && socket().impl()->available() > 0);
 
             if (keeper_dispatcher->isTCPConnectionDrainStarted() || keeper_dispatcher->isShuttingDown())
             {
@@ -780,12 +780,12 @@ void KeeperTCPHandler::runImpl()
                     ProfileEvents::increment(ProfileEvents::KeeperHandlerBufferedRequests, requests_read - 1);
             }
 
-            /// Process exact amount of responses from pipe
-            /// otherwise state of responses queue and signaling pipe
-            /// became inconsistent and race condition is possible.
+            /// A response pushed after this point signals the pipe or finds it full, so the next poll returns for it.
+            /// The batch is bounded, so requests and heartbeats are read while a long queue is being sent.
             ///
             /// The responses are written to the buffers one by one, but the socket is flushed once for all of them.
-            while (result.responses_count != 0)
+            size_t responses_count = std::min<size_t>(responses->size(), 10000);
+            while (responses_count != 0)
             {
                 RequestWithResponse request_with_response;
 
@@ -827,7 +827,7 @@ void KeeperTCPHandler::runImpl()
                     return;
                 }
 
-                result.responses_count--;
+                responses_count--;
             }
 
             flush_responses();

@@ -42,7 +42,7 @@ public:
     /// Called when either the specified roles or the roles granted to the specified roles are changed.
     scope_guard subscribeForChanges(const OnChangeHandler & handler) const;
 
-    /// Calls to the subscribed handlers, collected by `RoleCache` under its mutex and made after it is unlocked.
+    /// Calls to the subscribed handlers, collected by `RoleCache` and made after its mutex is unlocked.
     using Notifications = VectorWithMemoryTracking<std::function<void()>>;
 
 private:

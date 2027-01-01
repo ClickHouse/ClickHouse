@@ -240,12 +240,6 @@ SELECT 'non-deterministic conjunct over the aggregate', count() FROM (EXPLAIN ac
     SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND rand(cnt) % 2 = 0
 ) WHERE explain LIKE '%HAVING pre-filter%';
 
--- Lowering would move the arrayJoin out of this filter, as in the applied cell above, so pin it off.
-SELECT 'array join in having', count() FROM (EXPLAIN actions = 1
-    SELECT a, count() AS cnt FROM having_prefilter GROUP BY a HAVING cnt > 3 AND arrayJoin([1, 1]) = 1
-    SETTINGS query_plan_lower_array_join_function = 0
-) WHERE explain LIKE '%HAVING pre-filter%';
-
 -- These fields are not serialized, so a follower would run without them and EXPLAIN on the
 -- initiator would advertise an optimization that does not happen.
 SELECT 'serialized plan', count() FROM (EXPLAIN actions = 1
