@@ -36,4 +36,7 @@ SELECT quantilesDDMerge(0.01, 0.5)(d) FROM (SELECT unhex('0200000000000000400000
 -- Degenerate gamma (1e308) makes min_possible > max_possible, so no value is mappable, any bin is rejected
 SELECT quantilesDDMerge(0.01, 0.5)(d) FROM (SELECT unhex('02A0C8EB85F3CCE17F000000000000000001040100000000000000F03F030C000002040000000000000000')::AggregateFunction(quantilesDD(0.01, 0.5), Float64) AS d); -- { serverError INCORRECT_DATA }
 
+-- The same gamma without bins, only a zero count: must not be stored either, it would break a later merge
+INSERT INTO t_ddsketch_bad SELECT unhex('02A0C8EB85F3CCE17F0000000000000000010C000002030C00000204000000000000F03F')::AggregateFunction(quantilesDD(0.01, 0.5), Float64); -- { serverError INCORRECT_DATA }
+
 DROP TABLE t_ddsketch_bad;
