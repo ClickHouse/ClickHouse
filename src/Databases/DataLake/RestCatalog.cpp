@@ -17,7 +17,6 @@
 #include <Databases/DataLake/RestCatalog.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <base/find_symbols.h>
 #include <Core/Settings.h>
 #include <Common/escapeForFileName.h>
@@ -1652,7 +1651,7 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
             const int idx = static_cast<int>(current_namespace_array->size()) - 1;
             const auto current_namespace = current_namespace_array->get(idx).extract<String>();
             /// An empty name at the root would denote the root itself.
-            if (base_namespace.empty() && current_namespace.empty())
+            if (base_namespace.empty() && idx == 0 && current_namespace.empty())
                 throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Iceberg REST catalog listed a top-level namespace with an empty name");
 
             /// Some catalogs have flat (single-level) namespaces and do not support multi-level ones:
@@ -1685,9 +1684,19 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
                         base_namespace);
                 }
             }
-            const auto full_namespace = base_namespace.empty()
-                ? current_namespace
-                : base_namespace + "." + current_namespace;
+            /// A root entry may have several levels: keep all of them, including empty ones.
+            String full_namespace = base_namespace;
+            if (base_namespace.empty())
+            {
+                for (int level = 0; level <= idx; ++level)
+                {
+                    if (level > 0)
+                        full_namespace += ".";
+                    full_namespace += current_namespace_array->get(level).extract<String>();
+                }
+            }
+            else
+                full_namespace += "." + current_namespace;
 
             namespaces.push_back(full_namespace);
         }
@@ -1823,6 +1832,21 @@ DB::Names RestCatalog::parseTables(DB::ReadBuffer & buf, const std::string & bas
             std::string table_name;
             Poco::URI::encode(table_name_raw, "/?#", table_name);
 
+            if (const auto table_namespace_array = current_table_json->getArray("namespace"))
+            {
+                std::vector<String> table_namespace_levels;
+                for (size_t level = 0; level < table_namespace_array->size(); ++level)
+                    table_namespace_levels.push_back(table_namespace_array->get(static_cast<int>(level)).extract<String>());
+                const auto table_namespace = fmt::format("{}", fmt::join(table_namespace_levels, "."));
+                if (table_namespace_levels != splitNamespaceLevels(base_namespace))
+                    throw DB::Exception(
+                        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                        "Iceberg REST catalog listed the table `{}` of the namespace `{}` among the tables of `{}`",
+                        table_name_raw,
+                        table_namespace,
+                        base_namespace);
+            }
+
             tables.push_back(base_namespace + "." + table_name);
             if (limit && tables.size() >= limit)
                 break;
@@ -1880,6 +1904,23 @@ void RestCatalog::getTableMetadata(
     if (!getTableMetadataImpl(namespace_name, table_name, result))
         throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "No response from iceberg catalog");
 }
+
+/// Keeps the catalog alive while a storage uses the credentials.
+class RestCatalog::VendedCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    VendedCredentialsSource(std::shared_ptr<const RestCatalog> catalog_, String namespace_name_, String table_name_)
+        : catalog(std::move(catalog_)), namespace_name(std::move(namespace_name_)), table_name(std::move(table_name_))
+    {
+    }
+
+    std::optional<DB::StorageCredentials> fetch() override { return catalog->fetchVendedCredentials(namespace_name, table_name); }
+
+private:
+    const std::shared_ptr<const RestCatalog> catalog;
+    const String namespace_name;
+    const String table_name;
+};
 
 bool RestCatalog::getTableMetadataImpl(
     const std::string & namespace_name,
@@ -1960,7 +2001,10 @@ bool RestCatalog::getTableMetadataImpl(
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse config result");
         auto [parsed_credentials, parsed_endpoint] = getCredentialsAndEndpoint(config_object, location);
         if (parsed_credentials)
-            result.setStorageCredentials(parsed_credentials);
+            result.setStorageCredentials(
+                std::move(*parsed_credentials),
+                std::make_shared<VendedCredentialsSource>(
+                    std::static_pointer_cast<const RestCatalog>(shared_from_this()), namespace_name, table_name));
         if (!parsed_endpoint.empty())
             result.setEndpoint(parsed_endpoint);
     }
@@ -1988,7 +2032,8 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
 
     DB::HTTPHeaderEntries headers = getAuthHeaders(catalog_state, /* update_token = */ true);
     headers.emplace_back("Content-Type", "application/json");
-    headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+    if (vended_credentials)
+        headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
 
     const auto & context = getContext();
     context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers);
@@ -2658,7 +2703,7 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
     }
 }
 
-std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const
+std::pair<std::optional<DB::StorageCredentials>, String> RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const
 {
     auto storage_type = parseStorageTypeFromLocation(location);
     switch (storage_type)
@@ -2677,7 +2722,7 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
             if (!gcs_token.empty())
             {
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
-                return {std::make_shared<GCSCredentials>(gcs_token), ""};
+                return {DB::BearerToken{DB::SecretString(gcs_token)}, ""};
             }
 
             std::string access_key_id;
@@ -2694,7 +2739,12 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
                 storage_endpoint = object->get(storage_endpoint_str).extract<String>();
 
             LOG_DEBUG(log, "get tokens for location {}", location);
-            return {std::make_shared<S3Credentials>(access_key_id, secret_access_key, session_token), storage_endpoint};
+            return {
+                DB::AWSKeys{
+                    .access_key_id = access_key_id,
+                    .secret_access_key = DB::SecretString(secret_access_key),
+                    .session_token = DB::SecretString(session_token)},
+                storage_endpoint};
         }
         case StorageType::Azure:
         {
@@ -2717,73 +2767,66 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
 
             if (!sas_token.empty())
             {
-                return {std::make_shared<AzureCredentials>(sas_token), ""};
+                return {DB::AzureSASToken{DB::SecretString(sas_token)}, ""};
             }
             break;
         }
         default:
             break;
     }
-    return {nullptr, ""};
+    return {std::nullopt, ""};
 }
 
-ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
+std::optional<DB::StorageCredentials> RestCatalog::fetchVendedCredentials(const String & namespace_name, const String & table_name) const
 {
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), storage_id] () -> std::shared_ptr<IStorageCredentials>
+    LOG_DEBUG(log, "Update credentials in the catalog");
+
+    DB::HTTPHeaderEntries headers;
+    headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+
+    const auto state_snapshot = state.get();
+    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
+    auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+
+    if (buf->eof())
     {
-        LOG_DEBUG(log, "Update credentials in the catalog");
+        LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
+        return std::nullopt;
+    }
 
-        DB::HTTPHeaderEntries headers;
-        headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+    String json_str;
+    readJSONObjectPossiblyInvalid(json_str, *buf);
 
-        const auto state_snapshot = state.get();
-        const auto & table = storage_id.getTableName();
-        auto [namespace_name, table_name] = DataLake::parseTableName(table);
-        const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
-        auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+    Poco::JSON::Parser parser;
+    Poco::Dynamic::Var json = parser.parse(json_str);
+    const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-        if (buf->eof())
-        {
-            LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
-            return nullptr;
-        }
+    if (!object->has("config"))
+    {
+        LOG_DEBUG(log, "No 'config' in response for table {} – catalog does not support credential vending", table_name);
+        return std::nullopt;
+    }
 
-        String json_str;
-        readJSONObjectPossiblyInvalid(json_str, *buf);
+    auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
+    if (!config_object)
+    {
+        LOG_DEBUG(log, "Empty 'config' in response for table {}", table_name);
+        return std::nullopt;
+    }
 
-        Poco::JSON::Parser parser;
-        Poco::Dynamic::Var json = parser.parse(json_str);
-        const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
+    std::string location;
+    if (object->has("metadata-location"))
+    {
+        location = object->get("metadata-location").extract<String>();
+        LOG_DEBUG(log, "Location for table {}: {}", table_name, location);
+    }
+    else
+    {
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Cannot read table {}, because no 'metadata-location' in response", table_name);
+    }
 
-        if (!object->has("config"))
-        {
-            LOG_DEBUG(log, "No 'config' in response for table {} – catalog does not support credential vending", table_name);
-            return nullptr;
-        }
-
-        auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
-        if (!config_object)
-        {
-            LOG_DEBUG(log, "Empty 'config' in response for table {}", table_name);
-            return nullptr;
-        }
-
-        std::string location;
-        if (object->has("metadata-location"))
-        {
-            location = object->get("metadata-location").extract<String>();
-            LOG_DEBUG(log, "Location for table {}: {}", table_name, location);
-        }
-        else
-        {
-            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Cannot read table {}, because no 'metadata-location' in response", table_name);
-        }
-
-        auto [new_credentials, _] = getCredentialsAndEndpoint(config_object, location);
-        return new_credentials;
-    };
+    auto [new_credentials, _] = getCredentialsAndEndpoint(config_object, location);
+    return new_credentials;
 }
 
 }

@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
-
 -- The ciphertext of an empty plaintext in GCM mode is only the tag, it must still be verified.
 WITH
     '0123456789abcdef' AS key,

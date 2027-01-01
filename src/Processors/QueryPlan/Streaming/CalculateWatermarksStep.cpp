@@ -45,9 +45,9 @@ SharedHeader buildOutputHeader(const Block & input_header, const String & time_a
 
 }
 
-CalculateWatermarksStep::CalculateWatermarksStep(SharedHeader input_header_, WatermarkSettingsPtr watermark_settings_, Field initial_watermark_, ContextPtr context_)
-    : ITransformingStep(input_header_, buildOutputHeader(*input_header_, watermark_settings_->time_attribute_column), getTraits())
-    , watermark_settings(std::move(watermark_settings_))
+CalculateWatermarksStep::CalculateWatermarksStep(SharedHeader input_header_, TimeSettingsPtr time_settings_, Field initial_watermark_, ContextPtr context_)
+    : ITransformingStep(input_header_, buildOutputHeader(*input_header_, time_settings_->event_time_column), getTraits())
+    , time_settings(std::move(time_settings_))
     , initial_watermark(std::move(initial_watermark_))
     , context(std::move(context_))
 {
@@ -57,19 +57,19 @@ void CalculateWatermarksStep::transformPipeline(QueryPipelineBuilder & pipeline,
 {
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        auto watermark_expression = buildWatermarkActionsDAG(watermark_settings->expression, *input_headers.front(), context);
+        auto watermark_expression = buildWatermarkActionsDAG(time_settings->watermark_expression, *input_headers.front(), context);
         return std::make_shared<CalculateWatermarksTransform>(header, getOutputHeader(), std::move(watermark_expression), initial_watermark, context);
     });
 }
 
 void CalculateWatermarksStep::updateOutputHeader()
 {
-    output_header = buildOutputHeader(*input_headers.front(), watermark_settings->time_attribute_column);
+    output_header = buildOutputHeader(*input_headers.front(), time_settings->event_time_column);
 }
 
 QueryPlanStepPtr CalculateWatermarksStep::clone() const
 {
-    return std::make_unique<CalculateWatermarksStep>(input_headers.front(), watermark_settings, initial_watermark, context);
+    return std::make_unique<CalculateWatermarksStep>(input_headers.front(), time_settings, initial_watermark, context);
 }
 
 }

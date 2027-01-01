@@ -4,8 +4,7 @@
 /// A mechanism is a pure challenge-response state machine: the connection
 /// layer moves the byte blobs over the wire, the mechanism computes them.
 ///
-/// Implemented: PLAIN (RFC 4616), SCRAM-SHA-256/512 (RFC 5802/7677, requires
-/// a build with SSL for the OpenSSL crypto), OAUTHBEARER (RFC 7628, token
+/// Implemented: PLAIN (RFC 4616), SCRAM-SHA-256/512 (RFC 5802/7677), OAUTHBEARER (RFC 7628, token
 /// supplied by a caller-provided provider — the AWS MSK IAM pattern) and
 /// GSSAPI/Kerberos (RFC 4752, requires a build with krb5; the ticket comes
 /// from the default credential cache, filled by ClickHouse's `kerberosInit`).
@@ -40,7 +39,7 @@ public:
 /// connected broker's host name (GSSAPI authenticates against the service
 /// principal `<service>/<broker_host>`; the other mechanisms ignore it).
 /// Throws Exception(ErrorKind::NotSupported) for mechanisms the build lacks
-/// (SCRAM without SSL support, GSSAPI without krb5 support).
+/// (GSSAPI without krb5 support).
 std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, const String & broker_host);
 
 /// Fail-close configuration check without constructing a mechanism (and

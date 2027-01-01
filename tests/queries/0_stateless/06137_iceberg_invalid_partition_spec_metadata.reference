@@ -1,0 +1,29 @@
+--- no partition field has a field id
+1	alpha	10
+2	beta	20
+3	alpha	\N
+--- no field of a spec of partition-specs has a field id
+1	alpha	10
+2	beta	20
+3	alpha	\N
+--- only some fields of partition-spec have a field id
+ICEBERG_SPECIFICATION_VIOLATION invalid field 'partition-spec' no 'field-id'
+ICEBERG_SPECIFICATION_VIOLATION invalid field 'partition-spec' no 'field-id'
+--- only some fields of a spec of partition-specs have a field id
+ICEBERG_SPECIFICATION_VIOLATION invalid field 'partition-specs[0].fields' no 'field-id'
+ICEBERG_SPECIFICATION_VIOLATION invalid field 'partition-specs[0].fields' no 'field-id'
+--- only some fields of a spec of partition-specs that is not the first or default one have a field id
+ICEBERG_SPECIFICATION_VIOLATION invalid field 'partition-specs[1].fields' no 'field-id'
+--- manifest without partition-spec-id with a partition spec of the table
+1	alpha	10
+2	beta	20
+3	alpha	\N
+--- manifest without partition-spec-id with a partition spec of the table that is not the first or default one
+1	alpha	10
+2	beta	20
+3	alpha	\N
+--- manifest without partition-spec-id with a partition spec that the table does not have
+ICEBERG_SPECIFICATION_VIOLATION no 'partition-spec-id'
+3
+--- manifest without partition-spec-id with none of the two partition specs of the table
+ICEBERG_SPECIFICATION_VIOLATION no 'partition-spec-id'

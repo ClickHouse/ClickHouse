@@ -75,6 +75,7 @@
     "reference/settings/merge-tree-settings/replicated-deduplication-window",
     "reference/settings/merge-tree-settings/replicated-fetches",
     "reference/settings/merge-tree-settings/replicated-max",
+    "reference/settings/merge-tree-settings/serialization-spill",
     "reference/settings/merge-tree-settings/shared-merge",
     "reference/settings/merge-tree-settings/sleep-before",
     "reference/settings/merge-tree-settings/table",
