@@ -25,6 +25,7 @@
 #include <Common/escapeForFileName.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
@@ -1267,11 +1268,16 @@ void IMergeTreeReader::serveRowsFromColumnsCacheEntry(
         /// Downstream behavior depends on all of these: some aggregate functions (for example
         /// `groupConcat`) have a sparse fast path that processes non-defaults first and all
         /// defaults at the end, while the full path preserves the natural row order.
-        ///
-        /// Rows that are the whole entry are the cached column itself, shared with the cache;
-        /// other rows are a copy, which the read may go on to modify.
-        if (offset == 0 && rows == cached_column.size())
+        if (whole_entry_to_empty_column)
             shared_columns[pos] = entry.column;
+        else if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&cached_column))
+        {
+            /// `ColumnsCache::mergeEntries` can build a private dictionary. A slice shares it with
+            /// the immutable entry. Mark it shared so `IColumn::mutate` does not copy the entire
+            /// dictionary for every small block, even just to shrink the indexes in `MergeTreeReadTask`.
+            shared_columns[pos] = ColumnLowCardinality::create(
+                low_cardinality->getDictionaryPtr(), low_cardinality->getIndexes().cut(offset, rows), /*is_shared=*/ true);
+        }
         else
             res_columns[pos] = IColumn::mutate(cached_column.cut(offset, rows));
         return;
