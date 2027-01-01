@@ -881,7 +881,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
 
     /// A Decimal256 block, to reproduce STID 2404-35eb: an `Int64`-declared `uniq` collector
     /// (`AggregateFunctionUniq<long>`, column type `ColumnVector<long>`) fed a `ColumnDecimal<Decimal256>`.
-    auto decimal256_type = make_intrusive<DataTypeDecimal256>(20, 0);
+    auto decimal256_type = createDecimalMaxPrecision<Decimal256>(0);
     auto decimal256_block = [&](const String & column_name)
     {
         MutableColumnPtr col = decimal256_type->createColumn();
