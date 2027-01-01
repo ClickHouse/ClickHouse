@@ -279,6 +279,8 @@ public:
     /// into this one (set sources, materialized CTEs, correlated subqueries), so they stay alive and
     /// follow this plan's distributed-plan decision.
     void takeContextsFrom(const QueryPlan & kept_aside_plan);
+    /// Shares all the resources of a plan that is kept aside, including its table locks.
+    void takeResourcesFrom(const QueryPlan & kept_aside_plan) { resources.append(kept_aside_plan.resources); }
     void addStorageHolder(StoragePtr storage) { resources.storage_holders.emplace_back(std::move(storage)); }
 
     void addResources(QueryPlanResourceHolder resources_) { resources = std::move(resources_); }
