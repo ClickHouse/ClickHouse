@@ -411,6 +411,13 @@ opt-level = 2
 [profile.release.package.memchr]
 opt-level = 2")
     message(STATUS "Rust release profile: opt-level = 1 (opt-level = 2 for DWARF parser), to limit LLVM memory usage under sanitizers")
+    if (SANITIZE STREQUAL "memory")
+        # With all source dialects, `polyglot-sql` accounts for a large part of the additional code from
+        # MemorySanitizer origin tracking. Optimize this crate for size to keep PC-relative relocations in range.
+        string(APPEND RUST_RELEASE_PROFILE_EXTRA "
+[profile.release.package.polyglot-sql]
+opt-level = \"z\"")
+    endif()
 elseif (ENABLE_CFI)
     # CFI links the crates as bitcode, where every codegen unit repeats the inline functions it uses.
     # vortex-array keeps 4 units so that it is not the longest ThinLTO backend job of the link.
