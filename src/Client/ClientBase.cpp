@@ -3000,9 +3000,17 @@ void ClientBase::resetOutput()
     if (pager_cmd)
     {
         pager_cmd->in.close();
-        /// The process will terminated in destructor anyway (due to terminate_in_destructor_strategy.terminate_in_destructor=true)
-        if (!cancelled)
-            pager_cmd->wait();
+        try
+        {
+            /// The process will terminated in destructor anyway (due to terminate_in_destructor_strategy.terminate_in_destructor=true)
+            if (!cancelled)
+                pager_cmd->wait();
+        }
+        catch (...)
+        {
+            /// The process of a failed pager is already reaped and cannot be waited for again, so finish the cleanup.
+            handle_exception();
+        }
 
 #if !defined(OS_WINDOWS)
         /// Neither signal exists on Windows, so neither was ignored on the way in.
@@ -8540,7 +8548,7 @@ void ClientBase::runInteractive()
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;
-            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream, /*has_time_limit=*/ true);
             if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }
@@ -8824,7 +8832,7 @@ void ClientBase::runInteractive()
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;
-            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream, /*has_time_limit=*/ false);
             if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }

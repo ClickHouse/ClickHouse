@@ -23,6 +23,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 
 namespace DB
@@ -1408,6 +1409,8 @@ namespace
 
     std::unique_ptr<ICapnProtoSerializer> createSerializer(const DataTypePtr & type, const String & name, const CapnProto::Type & capnp_type, const FormatSettings::CapnProto & settings)
     {
+        checkStackSize();
+
         auto [field_name, nested_name] = splitFieldName(name);
         if (!nested_name.empty() && !capnp_type.isList())
         {
