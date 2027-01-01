@@ -226,7 +226,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     {
         const auto & row_level_filter = reading_from_table->getRowLevelFilter();
         const auto required_columns = row_level_filter->actions.getRequiredColumnsNames();
-        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
+        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot, context, snapshot->metadata->getColumns(), required_columns))
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table {} cannot apply the row policy filter of the serialized query plan", storage->getStorageID().getNameForLogs());
 
