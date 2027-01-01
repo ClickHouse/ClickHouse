@@ -253,6 +253,9 @@ check_join("Right ANTI", kind=RIGHT, strictness=ANTI, optimized=True, refused=Fa
 check_join("Inner SEMI", kind=INNER, strictness=SEMI, optimized=True)
 check_join("Inner ANTI", kind=INNER, strictness=ANTI, optimized=True)
 check_join("Full SEMI", kind=FULL, strictness=SEMI, optimized=True)
+check_join("Cross SEMI not optimized", kind=CROSS, strictness=SEMI)
+check_join("Cross ANTI not optimized", kind=CROSS, strictness=ANTI)
+check_join("Comma SEMI not optimized", kind=COMMA, strictness=SEMI)
 # `INTERSECT DISTINCT` is an `INNER ANY` join, and `EXCEPT DISTINCT` a `LEFT ANTI` or a `RIGHT ANTI` one.
 SET_KEY = dict(exprs=[expr(FUNCTION, "isNotDistinctFrom(a, b)", U8, 0, 1)], version=2, keys=[2], optimized=True)
 check_join("Inner ANY INTERSECT DISTINCT", outputs=[0], kind=INNER, strictness=ANY, set_operation=INTERSECT_DISTINCT, refused=False, **SET_KEY)

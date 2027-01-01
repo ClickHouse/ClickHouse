@@ -90,6 +90,12 @@ Join Inner ANTI INCORRECT_DATA
 Join Inner ANTI secondary INCORRECT_DATA
 Join Full SEMI INCORRECT_DATA
 Join Full SEMI secondary INCORRECT_DATA
+Join Cross SEMI not optimized INCORRECT_DATA
+Join Cross SEMI not optimized secondary INCORRECT_DATA
+Join Cross ANTI not optimized INCORRECT_DATA
+Join Cross ANTI not optimized secondary INCORRECT_DATA
+Join Comma SEMI not optimized INCORRECT_DATA
+Join Comma SEMI not optimized secondary INCORRECT_DATA
 Join Inner ANY INTERSECT DISTINCT executed 0
 Join Left ANTI EXCEPT DISTINCT executed 0
 Join Right ANTI EXCEPT DISTINCT executed 0

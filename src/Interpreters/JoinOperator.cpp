@@ -482,10 +482,10 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
 
     auto kind = deserializeJoinKind(in);
     auto strictness = deserializeJoinStrictness(in);
-    /// `ASOF` needs a join condition, a join with a condition has a strictness, and an `INNER` or a `FULL` join is not `SEMI` or `ANTI`.
+    /// `ASOF` needs a join condition, a join with a condition has a strictness, and only a `LEFT` or a `RIGHT` join is `SEMI` or `ANTI`.
     const bool has_condition = !isCrossOrComma(kind) && !isPaste(kind);
     if (strictness == (has_condition ? JoinStrictness::Unspecified : JoinStrictness::Asof)
-        || ((isInner(kind) || isFull(kind)) && (strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)))
+        || (!isLeftOrRight(kind) && (strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} join with {} strictness", toString(kind), toString(strictness));
     auto locality = deserializeJoinLocality(in);
 
