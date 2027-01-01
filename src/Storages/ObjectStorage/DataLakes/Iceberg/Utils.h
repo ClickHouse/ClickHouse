@@ -293,7 +293,12 @@ bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metada
 
 /// If `sort_description` is set, it receives the order over the key columns `sortBlockByKeyDescription` appends, NULLs placed per `null-order`.
 KeyDescription getSortingKeyDescriptionFromMetadata(
-    Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description = nullptr);
+    const Poco::JSON::Object::Ptr & metadata_object,
+    const IcebergSchemaProcessor & schema_processor,
+    Int32 schema_id,
+    const NamesAndTypesList & ch_schema,
+    ContextPtr local_context,
+    SortDescription * sort_description = nullptr);
 /// Sorts the block by the key `sort_description`, appending computed key columns under names no block column has; `result_sort_description` is pointed at the sort columns.
 void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context);
 

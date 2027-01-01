@@ -2923,8 +2923,15 @@ KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, const Ta
     if (!metadata_object->has(f_sort_orders) && metadata_object->getValue<Int32>(f_format_version) == 1)
         return {};
 
-    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
-    auto result = getSortingKeyDescriptionFromMetadata(metadata_object, *persistent_components.schema_processor->getClickHouseTableSchemaById(current_schema_id), local_context);
+    /// time travel reads the snapshot's schema. a later rename may have given the sort key's name to another field.
+    const auto & schema_processor = persistent_components.schema_processor;
+    const auto schema_id = actual_table_state_snapshot.schema_id;
+    auto result = getSortingKeyDescriptionFromMetadata(
+        metadata_object,
+        *schema_processor,
+        schema_id,
+        *schema_processor->getClickHouseTableSchemaById(schema_id),
+        local_context);
     auto sort_order_id = metadata_object->getValue<Int64>(f_default_sort_order_id);
     result.sort_order_id = sort_order_id;
     return result;

@@ -5,6 +5,7 @@
 #include <set>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <config.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -2826,20 +2827,17 @@ bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metada
     return true;
 }
 
-KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
+KeyDescription getSortingKeyDescriptionFromMetadata(
+    const Poco::JSON::Object::Ptr & metadata_object,
+    const IcebergSchemaProcessor & schema_processor,
+    Int32 schema_id,
+    const NamesAndTypesList & ch_schema,
+    ContextPtr local_context,
+    SortDescription * sort_description)
 {
     auto fields = getDefaultSortOrderFields(metadata_object);
     if (!fields || fields->size() == 0)
         return KeyDescription{};
-
-    std::unordered_map<Int64, String> source_id_to_column_name;
-    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
-
-    auto mapper = createColumnMapper(schema)->getStorageColumnEncoding();
-    for (const auto & [col_name, source_id] : mapper)
-    {
-        source_id_to_column_name[source_id] = col_name;
-    }
 
     String order_by_str;
     std::vector<int> nulls_directions;
@@ -2847,12 +2845,16 @@ KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr meta
     for (UInt32 field_index = 0; field_index < fields->size(); ++field_index)
     {
         auto field = fields->getObject(field_index);
-        auto source_id = field->getValue<Int64>(f_source_id);
-        auto column = source_id_to_column_name.find(source_id);
-        /// No such column in the current schema: drop the sort order, as for an unknown transform.
-        if (column == source_id_to_column_name.end())
+        const auto source_id = field->getValue<Int64>(f_source_id);
+        if (!std::in_range<Int32>(source_id))
             return KeyDescription{};
-        const auto & column_name = column->second;
+
+        /// a field may be missing from this snapshot or share its name with a different field,
+        /// e.g. a column named `u.x` and the element `x` of a tuple `u`. neither case gives a usable sort key.
+        const auto column = schema_processor.tryGetFieldCharacteristics(schema_id, static_cast<Int32>(source_id));
+        if (!column || !schema_processor.flatNameIdentifiesOneColumn(schema_id, column->name))
+            return KeyDescription{};
+        const auto & column_name = column->name;
         int direction = field->getValue<String>(f_direction) == "asc" ? 1 : -1;
         nulls_directions.push_back(field->optValue<String>(f_null_order, "") == "nulls-first" ? -direction : direction);
         auto iceberg_transform_name = field->getValue<String>(f_transform);
