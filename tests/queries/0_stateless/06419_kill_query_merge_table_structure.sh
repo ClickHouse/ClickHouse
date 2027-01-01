@@ -27,10 +27,11 @@ BLIND_USER="merge_structure_blind_${CLICKHOUSE_DATABASE}"
 DEEP="Int32"
 for _ in $(seq 1 8); do DEEP="Array(Map(String, Tuple(a ${DEEP}, b ${DEEP})))"; done
 # A type whose substream tree is one long path yields a single stream callback, so it is the shape
-# that catches accounting charged per callback rather than per unit of work. Depth 100 polls 17
-# times and its 100 subcolumns cost one prefix walk each.
+# that catches accounting charged per callback rather than per unit of work. Depth 70 polls 9
+# times and its 70 subcolumns cost one prefix walk each. Debug and sanitizer builds refuse to create
+# a column of this shape deeper than 74.
 UNARY="Int32"
-for _ in $(seq 1 100); do UNARY="Tuple(a ${UNARY})"; done
+for _ in $(seq 1 70); do UNARY="Tuple(a ${UNARY})"; done
 # Depth 6 still polls 33 times, and its part holds 317 streams, so the part-loading arm can reach
 # the checkpoint while staying cheap enough to write a real part.
 SHALLOWER="Int32"
@@ -108,7 +109,7 @@ if ! timeout 30 $CLICKHOUSE_CLIENT --query "
     echo "FAIL: structure inference never polled inside the enumeration in the kill arm"
 fi
 
-# A cancelled walk must stop at its next poll, and 16 further polls remain, so it must never pause
+# A cancelled walk must stop at its next poll, and 8 further polls remain, so it must never pause
 # again. A walk that ignores the cancellation pauses again within tens of milliseconds of the resume,
 # so 3 seconds is a wide margin. Only status 124 means the wait timed out, the expected outcome.
 # Status 0 means the walk kept going, and any other status means the wait itself failed.
