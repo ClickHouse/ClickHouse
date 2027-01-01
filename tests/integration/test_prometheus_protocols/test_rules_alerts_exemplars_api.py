@@ -1,5 +1,7 @@
 """Tests for the Prometheus /api/v1/rules, /api/v1/alerts and /api/v1/query_exemplars endpoints."""
 
+import http.client
+import json
 import time
 
 import pytest
@@ -175,6 +177,26 @@ def test_query_exemplars_without_selector(query):
     )
     assert response.status_code == 204, response.text
     assert response.content == b""
+
+
+@pytest.mark.parametrize("accept_encoding", [None, "gzip"])
+def test_query_exemplars_no_content_connection_reuse(accept_encoding):
+    connection = http.client.HTTPConnection(node.ip_address, PROMETHEUS_PORT, timeout=10)
+    headers = {"Accept-Encoding": accept_encoding} if accept_encoding else {}
+    try:
+        connection.request(
+            "GET", "/api/v1/query_exemplars?query=vector(1)", headers=headers
+        )
+        response = connection.getresponse()
+        assert response.status == 204, response.read()
+        assert response.read() == b""
+
+        connection.request("GET", "/api/v1/rules")
+        response = connection.getresponse()
+        assert response.status == 200, response.read()
+        assert json.loads(response.read()) == EXPECTED["rules"]
+    finally:
+        connection.close()
 
 
 def test_query_exemplars_post():
