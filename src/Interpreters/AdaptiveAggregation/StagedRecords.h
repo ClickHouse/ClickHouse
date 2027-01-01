@@ -399,9 +399,10 @@ inline char * ALWAYS_INLINE writeStagedString(char * to, std::string_view value)
 }
 
 /// Reads the staged `String` at `from` and moves `from` past it.
-inline std::string_view ALWAYS_INLINE readStagedString(const char *& from)
+inline std::string_view ALWAYS_INLINE readStagedString(const char *& from, const char * end = nullptr)
 {
-    const size_t size = readStagedUInt(from);
+    const size_t size = readStagedUInt(from, end);
+    checkStagedBytes(from, end, size);
     const std::string_view value(from, size);
     from += size;
     return value;
@@ -621,9 +622,9 @@ struct StagedByteKeyRecord
         return {pos, size};
     }
 
-    static size_t bytes(const char * record)
+    static size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr)
     {
-        const auto [pos, size] = key(record);
+        const auto [pos, size] = key(record, end);
         return static_cast<size_t>(pos + size - record);
     }
 
@@ -853,9 +854,9 @@ struct StagedKeysAndPackedStringRecord
 
     std::pair<const char *, size_t> key(const char * record, const char * end = nullptr) const { return key_layout.key(record, end); }
 
-    size_t bytes(const char * record) const
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
     {
-        const auto [pos, size] = key(record);
+        const auto [pos, size] = key(record, end);
         return static_cast<size_t>(pos + size - record);
     }
 
@@ -951,15 +952,19 @@ struct StagedRecordSlots
 
     explicit StagedRecordSlots(const AdaptiveArgumentLayout & layout)
         : divergence_offset(layout.divergence_offset)
+        , masks(layout.fixed_slot_bytes_of_mask.size())
         , fixed_bytes_of_mask(layout.fixed_slot_bytes_of_mask.data())
         , variable_values_of_mask(layout.variable_slot_values_of_mask.data())
     {
     }
 
     /// The divergence byte of the record, 0 when it carries no slot fields.
-    [[nodiscard]] StagedSlotMask ALWAYS_INLINE mask(const char * record) const
+    [[nodiscard]] StagedSlotMask ALWAYS_INLINE mask(const char * record, const char * block_end = nullptr) const
     {
-        return divergence_offset ? static_cast<StagedSlotMask>(record[*divergence_offset]) : 0;
+        const StagedSlotMask record_mask = divergence_offset ? static_cast<StagedSlotMask>(record[*divergence_offset]) : 0;
+        if (block_end && record_mask >= masks) [[unlikely]]
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid divergence byte in an adaptive aggregation spill block");
+        return record_mask;
     }
 
     void ALWAYS_INLINE writeMask(char * record, StagedSlotMask record_mask) const
@@ -995,17 +1000,20 @@ struct StagedRecordSlots
     /// variable-size ones, which `StagedVariableArgumentsWriter` writes after the record's own, and then the
     /// fixed-size ones. The caller guarantees that the variable-size slot fields are `String`s, as in a
     /// format without a stored record size.
-    [[nodiscard]] const char * ALWAYS_INLINE end(const char * record, const char * end) const
+    [[nodiscard]] const char * ALWAYS_INLINE end(const char * record, const char * end, const char * block_end = nullptr) const
     {
-        const StagedSlotMask record_mask = mask(record);
+        const StagedSlotMask record_mask = mask(record, block_end);
         if (!record_mask)
             return end;
         for (size_t i = 0; i < variable_values_of_mask[record_mask]; ++i)
-            readStagedString(end);
+            readStagedString(end, block_end);
+        checkStagedBytes(end, block_end, fixed_bytes_of_mask[record_mask]);
         return end + fixed_bytes_of_mask[record_mask];
     }
 
     const std::optional<size_t> divergence_offset;
+    /// The number of entries of each table.
+    const size_t masks;
     /// The tables of the layout (see `AdaptiveArgumentLayout::fixed_slot_bytes_of_mask`), which outlives
     /// the format.
     const size_t * const fixed_bytes_of_mask;
@@ -1020,7 +1028,7 @@ struct NoStagedRecordSlots
 
     explicit NoStagedRecordSlots(const AdaptiveArgumentLayout & layout) { chassert(!layout.divergence_offset); }
 
-    [[nodiscard]] static constexpr StagedSlotMask mask(const char *) { return 0; }
+    [[nodiscard]] static constexpr StagedSlotMask mask(const char *, const char * = nullptr) { return 0; }
     static void writeMask(char *, StagedSlotMask) { }
     [[nodiscard]] static constexpr size_t fixedFieldBytes(StagedSlotMask) { return 0; }
     [[nodiscard]] static char * fixedFields(char * record, size_t record_bytes, StagedSlotMask) { return record + record_bytes; }
@@ -1029,8 +1037,19 @@ struct NoStagedRecordSlots
         return record + record_bytes;
     }
     [[nodiscard]] static constexpr size_t fixedFieldsOffset(StagedSlotMask, size_t) { return 0; }
-    [[nodiscard]] static const char * end(const char *, const char * end) { return end; }
+    [[nodiscard]] static const char * end(const char *, const char * end, const char * = nullptr) { return end; }
 };
+
+template <typename Format>
+size_t ALWAYS_INLINE readStagedRecordSize(const Format & format, const char * record, size_t size_offset, const char * end)
+{
+    const auto [key, bytes] = format.key(record, end);
+    const size_t size = unalignedLoad<UInt32>(record + size_offset);
+    checkStagedBytes(record, end, size);
+    if (end && size < static_cast<size_t>(key + bytes - record) + format.slots.fixedFieldBytes(format.slots.mask(record, end))) [[unlikely]]
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid record size in an adaptive aggregation spill block");
+    return size;
+}
 
 /// Where the staging reads an aggregate argument of a batch of misses: `rows[i]` is the row of `column` that
 /// record `i` reads.
@@ -1187,11 +1206,13 @@ public:
     {
         const auto [key_pos, key_size] = format.key(record);
         const char * value = key_pos + key_size;
+        /// The check of a block does not see the length of a `String` in a record that stores its size.
+        const char * const record_end = Format::stores_record_size ? record + format.bytes(record) : nullptr;
         const auto read_column = [&](size_t j) ALWAYS_INLINE
         {
             if (auto * string = string_columns[j])
             {
-                const std::string_view staged = readStagedString(value);
+                const std::string_view staged = readStagedString(value, record_end);
                 string->insertData(staged.data(), staged.size());
             }
             else
@@ -1237,7 +1258,7 @@ private:
 /// that has none, needs no stored size: the reader skips the strings to find its end, as in
 /// `StagedByteKeyStringArgumentRecord`. Another record stores its size, as in
 /// `StagedByteKeyGeneralArgumentRecord`.
-template <typename Table, bool stores_record_size, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
+template <typename Table, bool stores_record_size_, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
 struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
     using Key = typename Table::Key;
@@ -1246,6 +1267,7 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool stores_record_size = stores_record_size_;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
 
@@ -1274,19 +1296,19 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
 
     void writeKey(char * to, Keys keys, std::string_view str) const { key_layout.writeKey(to, keys, str); }
 
-    std::pair<const char *, size_t> key(const char * record) const { return key_layout.key(record); }
+    std::pair<const char *, size_t> key(const char * record, const char * end = nullptr) const { return key_layout.key(record, end); }
 
-    size_t bytes(const char * record) const
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
     {
         if constexpr (stores_record_size)
-            return unalignedLoad<UInt32>(record + record_size_offset);
+            return readStagedRecordSize(*this, record, record_size_offset, end);
         else
         {
-            const auto [pos, size] = key(record);
+            const auto [pos, size] = key(record, end);
             const char * value = pos + size;
             for (size_t i = 0; i < strings; ++i)
-                readStagedString(value);
-            return static_cast<size_t>(slots.end(record, value) - record);
+                readStagedString(value, end);
+            return static_cast<size_t>(slots.end(record, value, end) - record);
         }
     }
 
@@ -1342,7 +1364,11 @@ struct StagedFixedKeyRecord
         return {record + key_offset, fixed_key.bytes};
     }
 
-    size_t bytes(const char *) const { return stride; }
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
+    {
+        checkStagedBytes(record, end, stride);
+        return stride;
+    }
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
@@ -1371,6 +1397,7 @@ struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = false;
+    static constexpr bool stores_record_size = false;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = true;
 
@@ -1391,7 +1418,11 @@ struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity
 
     std::pair<const char *, size_t> key(const char * record) const { return {record + key_offset, fixed_key.bytes}; }
 
-    size_t bytes(const char * record) const { return static_cast<size_t>(slots.end(record, record + stride) - record); }
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
+    {
+        checkStagedBytes(record, end, stride);
+        return static_cast<size_t>(slots.end(record, record + stride, end) - record);
+    }
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
@@ -1412,6 +1443,7 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool stores_record_size = false;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = true;
 
@@ -1432,12 +1464,13 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
 
     std::pair<const char *, size_t> key(const char * record) const { return {record + key_offset, fixed_key.bytes}; }
 
-    size_t bytes(const char * record) const
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
     {
+        checkStagedBytes(record, end, key_offset + fixed_key.bytes);
         const char * value = record + key_offset + fixed_key.bytes;
         for (size_t i = 0; i < strings; ++i)
-            readStagedString(value);
-        return static_cast<size_t>(slots.end(record, value) - record);
+            readStagedString(value, end);
+        return static_cast<size_t>(slots.end(record, value, end) - record);
     }
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
@@ -1458,6 +1491,7 @@ struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplici
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool stores_record_size = true;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = true;
 
@@ -1480,9 +1514,16 @@ struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplici
         return record + key_offset;
     }
 
-    std::pair<const char *, size_t> key(const char * record) const { return {record + key_offset, fixed_key.bytes}; }
+    std::pair<const char *, size_t> ALWAYS_INLINE key(const char * record, const char * end = nullptr) const
+    {
+        checkStagedBytes(record, end, key_offset + fixed_key.bytes);
+        return {record + key_offset, fixed_key.bytes};
+    }
 
-    size_t bytes(const char * record) const { return unalignedLoad<UInt32>(record + size_offset); }
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
+    {
+        return readStagedRecordSize(*this, record, size_offset, end);
+    }
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
@@ -1500,6 +1541,7 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool stores_record_size = false;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
 
@@ -1525,20 +1567,22 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
         return writeStagedUInt(record + size_offset, key_size);
     }
 
-    std::pair<const char *, size_t> key(const char * record) const
+    std::pair<const char *, size_t> ALWAYS_INLINE key(const char * record, const char * end = nullptr) const
     {
+        checkStagedBytes(record, end, size_offset);
         const char * pos = record + size_offset;
-        const size_t size = readStagedUInt(pos);
+        const size_t size = readStagedUInt(pos, end);
+        checkStagedBytes(pos, end, size);
         return {pos, size};
     }
 
-    size_t bytes(const char * record) const
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
     {
-        const auto [pos, size] = key(record);
+        const auto [pos, size] = key(record, end);
         const char * value = pos + size;
         for (size_t i = 0; i < strings; ++i)
-            readStagedString(value);
-        return static_cast<size_t>(slots.end(record, value) - record);
+            readStagedString(value, end);
+        return static_cast<size_t>(slots.end(record, value, end) - record);
     }
 
     UInt64 routingHash(const char * record, size_t bucket) const
@@ -1570,6 +1614,7 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool stores_record_size = true;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
 
@@ -1596,14 +1641,19 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
         return writeStagedUInt(record + size_offset, key_size);
     }
 
-    std::pair<const char *, size_t> key(const char * record) const
+    std::pair<const char *, size_t> ALWAYS_INLINE key(const char * record, const char * end = nullptr) const
     {
+        checkStagedBytes(record, end, size_offset);
         const char * pos = record + size_offset;
-        const size_t size = readStagedUInt(pos);
+        const size_t size = readStagedUInt(pos, end);
+        checkStagedBytes(pos, end, size);
         return {pos, size};
     }
 
-    size_t bytes(const char * record) const { return unalignedLoad<UInt32>(record + record_size_offset); }
+    size_t ALWAYS_INLINE bytes(const char * record, const char * end = nullptr) const
+    {
+        return readStagedRecordSize(*this, record, record_size_offset, end);
+    }
 
     UInt64 routingHash(const char * record, size_t bucket) const
     {
@@ -1716,6 +1766,15 @@ ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
             return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::every_record>(*layout, packed_key_bytes, has_nullable_keys, f);
         return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::none>(*layout, packed_key_bytes, has_nullable_keys, f);
     }
+}
+
+/// Checks a block read back from a spill, whose records the readers can then trust.
+template <typename Format>
+void checkStagedRecords(const Format & format, std::string_view block)
+{
+    const char * const end = block.data() + block.size();
+    for (const char * record = block.data(); record != end;)
+        record += format.bytes(record, end);
 }
 
 }
