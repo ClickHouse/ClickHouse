@@ -30,6 +30,15 @@ SELECT sequenceNextNode('forward', 'head')(t, page, page = 'A', page = 'A')
 FROM remote('127.0.0.{1,2}', view(
     SELECT * FROM values('t UInt64, page String', (1700807049215, 'A'), (1700807049217, 'B'))
     WHERE (t = 1700807049215) = (shardNum() = 1)));
+-- The second shard sends a pruned state: the nodes that the full order needs differ from those of the low 32-bit order.
+SELECT sequenceNextNode('forward', 'head')(t, page, page = 'A', page = 'A')
+FROM remote('127.0.0.{1,2}', view(
+    SELECT * FROM values('t UInt64, page String', (0, 'A'), (2, 'B'), (4294967297, 'C')) WHERE shardNum() = 2))
+SETTINGS prefer_localhost_replica = 0;
+SELECT sequenceNextNode('backward', 'tail')(t, page, page = 'C', page = 'C')
+FROM remote('127.0.0.{1,2}', view(
+    SELECT * FROM values('t UInt64, page String', (2, 'A'), (4294967296, 'B'), (4294967297, 'C')) WHERE shardNum() = 2))
+SETTINGS prefer_localhost_replica = 0;
 
 -- The version 0 state of the rows below is the one older servers write: D(0) and A(1), ordered by the low 32 bits.
 SELECT hex(CAST(sequenceNextNodeState('forward', 'head')(t, page, page = 'D', page = 'D')
@@ -57,6 +66,25 @@ SELECT sequenceNextNodeMerge('forward', 'head')(s) FROM
     UNION ALL
     SELECT CAST(unhex('0102014202000000000000000000000000014303000000000000000000000000')
         AS AggregateFunction(sequenceNextNode('forward', 'head'), UInt64, String, UInt8, UInt8))
+)
+SETTINGS prefer_localhost_replica = 0;
+
+-- A merge with version 0 data is still ordered by the low 32 bits after it is sent over the wire and merged again.
+SELECT sequenceNextNodeMerge('forward', 'head')(s) FROM
+(
+    SELECT s FROM remote('127.0.0.2', view(
+        SELECT sequenceNextNodeMergeState('forward', 'head')(s) AS s FROM
+        (
+            SELECT CAST(unhex('0101014206000000000000000000000000')
+                AS AggregateFunction(sequenceNextNode('forward', 'head'), UInt64, String, UInt8, UInt8)) AS s
+            UNION ALL
+            SELECT CAST(sequenceNextNodeState('forward', 'head')(t, page, page = 'D', page = 'D')
+                AS AggregateFunction(sequenceNextNode('forward', 'head'), UInt64, String, UInt8, UInt8))
+            FROM values('t UInt64, page String', (4294967301, 'C'))
+        )))
+    UNION ALL
+    SELECT sequenceNextNodeState('forward', 'head')(t, page, page = 'D', page = 'D')
+    FROM values('t UInt64, page String', (4294967300, 'D'))
 )
 SETTINGS prefer_localhost_replica = 0;
 
