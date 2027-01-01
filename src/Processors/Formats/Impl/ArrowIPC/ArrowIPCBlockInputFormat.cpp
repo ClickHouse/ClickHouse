@@ -1502,7 +1502,8 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
 /// `subcolumn_type` is `Nullable` (`t.NULL Nullable(String)`, `t.1.NULL`, `t.keys.NULL`, `t.values.NULL`), and the
 /// structs above it do not keep theirs. Null if the name does not go through the fields of the type (a key lookup of a
 /// map, the null map of a field), so that the null maps of all the structs are dropped then.
-DataTypePtr requestedSubcolumnPathType(
+/// `case_insensitive` allows the parts of the name to differ from the fields only by case (see `requestedSubcolumnPathType`).
+DataTypePtr requestedSubcolumnPathTypeImpl(
     const DataTypePtr & type, std::string_view subcolumn, const DataTypePtr & subcolumn_type, bool case_insensitive)
 {
     if (!subcolumn_type)
@@ -1510,13 +1511,13 @@ DataTypePtr requestedSubcolumnPathType(
     if (subcolumn.empty())
         return subcolumn_type;
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-        return requestedSubcolumnPathType(nullable->getNestedType(), subcolumn, subcolumn_type, case_insensitive);
+        return requestedSubcolumnPathTypeImpl(nullable->getNestedType(), subcolumn, subcolumn_type, case_insensitive);
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
     {
         const auto * array_subcolumn_type = typeid_cast<const DataTypeArray *>(subcolumn_type.get());
         if (!array_subcolumn_type)
             return nullptr;
-        auto element = requestedSubcolumnPathType(array->getNestedType(), subcolumn, array_subcolumn_type->getNestedType(), case_insensitive);
+        auto element = requestedSubcolumnPathTypeImpl(array->getNestedType(), subcolumn, array_subcolumn_type->getNestedType(), case_insensitive);
         if (!element)
             return nullptr;
         return make_intrusive<DataTypeArray>(element);
@@ -1535,7 +1536,7 @@ DataTypePtr requestedSubcolumnPathType(
         if (!array_subcolumn_type)
             return nullptr;
         const std::string_view rest = dot == std::string_view::npos ? std::string_view{} : subcolumn.substr(dot + 1);
-        auto element = requestedSubcolumnPathType(
+        auto element = requestedSubcolumnPathTypeImpl(
             keys ? map->getKeyType() : map->getValueType(), rest, array_subcolumn_type->getNestedType(), case_insensitive);
         if (!element)
             return nullptr;
@@ -1579,7 +1580,7 @@ DataTypePtr requestedSubcolumnPathType(
             if (found && (!folded || !boost::iequals(names[*found], names[i])))
                 continue;
             const std::string_view rest = names[i].size() == subcolumn.size() ? std::string_view{} : subcolumn.substr(names[i].size() + 1);
-            auto candidate = requestedSubcolumnPathType(tuple->getElement(i), rest, subcolumn_type, case_insensitive);
+            auto candidate = requestedSubcolumnPathTypeImpl(tuple->getElement(i), rest, subcolumn_type, case_insensitive);
             if (!candidate)
                 continue;
             /// The names are distinct, so only folding can match several of them.
@@ -1599,6 +1600,19 @@ DataTypePtr requestedSubcolumnPathType(
         return make_intrusive<DataTypeTuple>(std::move(elements));
     }
     return nullptr;
+}
+
+/// As `NestedColumnExtractHelper` resolves the name, the complete name spelled exactly as a declared subcolumn is
+/// taken before any that differs from it only by case, at whatever part: the field `a.NULL` for `a.NULL`, not the
+/// field `Null` of an earlier struct field `a`. So a path spelled exactly all along is looked for first.
+DataTypePtr requestedSubcolumnPathType(
+    const DataTypePtr & type, std::string_view subcolumn, const DataTypePtr & subcolumn_type, bool case_insensitive)
+{
+    if (auto exact = requestedSubcolumnPathTypeImpl(type, subcolumn, subcolumn_type, /*case_insensitive=*/false))
+        return exact;
+    if (!case_insensitive)
+        return nullptr;
+    return requestedSubcolumnPathTypeImpl(type, subcolumn, subcolumn_type, /*case_insensitive=*/true);
 }
 
 /// Whether `subcolumn` names a subcolumn the type declares (an element of a tuple, `keys` of a map), which

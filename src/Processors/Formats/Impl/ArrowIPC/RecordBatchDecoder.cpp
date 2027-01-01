@@ -3739,12 +3739,9 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
         UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
         bool indexed = false;
 
-        /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-        std::optional<String> find(const String & prefix, std::string_view name)
+        /// The fields below `prefix` that differ from `prefix` + `name` only by case, or are spelled as it.
+        VectorWithMemoryTracking<String> foldedMatches(const String & prefix, std::string_view name)
         {
-            String exact = prefix + String(name);
-            if (fields.contains(exact))
-                return exact;
             if (!indexed)
             {
                 fields_by_lowercase_name.reserve(fields.size());
@@ -3752,19 +3749,26 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
                     fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
                 indexed = true;
             }
-            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
+            VectorWithMemoryTracking<String> matches;
+            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(prefix + String(name)));
             if (it == fields_by_lowercase_name.end())
-                return {};
-            std::optional<String> match;
+                return matches;
             for (const String & field : it->second)
-            {
-                if (!field.starts_with(prefix))
-                    continue;
-                if (match)
-                    return {};
-                match = field;
-            }
-            return match;
+                if (field.starts_with(prefix))
+                    matches.push_back(field);
+            return matches;
+        }
+
+        /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
+        std::optional<String> find(const String & prefix, std::string_view name)
+        {
+            String exact = prefix + String(name);
+            if (fields.contains(exact))
+                return exact;
+            auto matches = foldedMatches(prefix, name);
+            if (matches.size() != 1)
+                return {};
+            return std::move(matches.front());
         }
     };
 
@@ -3884,6 +3888,31 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             {
                 if (auto path = nested_fields.find(prefix, rest.substr(0, end)))
                     return *path + String(rest.substr(end));
+                if (end == rest.size())
+                    continue;
+                /// Several fields differ from the prefix only by case (`aa` and `AA` for `aA.size`): the name differs
+                /// only by case from a declared subcolumn of one of them at most (`aa.size`, as `AA` is a number),
+                /// and extraction takes that one.
+                std::optional<String> resolved;
+                bool ambiguous = false;
+                for (String & candidate : nested_fields.foldedMatches(prefix, rest.substr(0, end)))
+                {
+                    const auto field_it = nested_fields.field_by_path.find(candidate);
+                    bool dynamic = false;
+                    if (field_it == nested_fields.field_by_path.end()
+                        || !namesDerivedSubcolumn(
+                            *field_it->second.field, rest.substr(end + 1), field_it->second.list_depth, nullable_tuples, dynamic)
+                        || dynamic)
+                        continue;
+                    if (resolved)
+                    {
+                        ambiguous = true;
+                        break;
+                    }
+                    resolved = std::move(candidate);
+                }
+                if (resolved && !ambiguous)
+                    return *resolved + String(rest.substr(end));
             }
             if (!first_root_path)
                 first_root_path = prefix + String(rest);
