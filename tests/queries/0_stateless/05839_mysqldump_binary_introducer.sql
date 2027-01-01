@@ -494,6 +494,65 @@ INSERT INTO t VALUES (3,'A\ZB');
 SET sql_mode='';
 INSERT INTO t VALUES (4,'A\ZB');$$) ORDER BY id;
 
+-- A statement can also start in a versioned comment, so the `INSERT` after the comment is not a row of the dump.
+SELECT s FROM format(MySQLDump, 's String', $$/*!50003 CREATE PROCEDURE p() */ INSERT INTO t VALUES ('routine');
+/*!50003 EXPLAIN */
+INSERT INTO t VALUES ('plan');
+INSERT INTO t VALUES ('actual');$$);
+
+-- The `CREATE TABLE` of the table to read can run a stored function too, and MySQL evaluates the schedule of an event.
+SELECT hex(s) FROM format(MySQLDump, 's String', $$SET @mode='';
+CREATE TABLE t TABLE v;
+SET sql_mode=@mode;
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT hex(s) FROM format(MySQLDump, 's String', $$SET @mode='';
+CREATE TABLE t AS VALUES ROW(f());
+SET sql_mode=@mode;
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT hex(s) FROM format(MySQLDump, 's String', $$SET @mode='';
+CREATE EVENT e ON SCHEDULE EVERY IF((@mode:='NO_BACKSLASH_ESCAPES')='x', 1, 2) DAY DO SELECT 1;
+SET sql_mode=@mode;
+INSERT INTO t VALUES ('A\ZB');$$);
+
+-- The user and the host of a `DEFINER` can be named as a keyword.
+SELECT id, hex(s) FROM format(MySQLDump, 'id UInt8, s String', $$DELIMITER //
+SET sql_mode='NO_BACKSLASH_ESCAPES'//
+CREATE DEFINER=`view`@`localhost` PROCEDURE p1() BEGIN SELECT 1; SET sql_mode=''; END//
+INSERT INTO t VALUES (1,'A\ZB')//
+SET sql_mode=''//
+CREATE DEFINER=root@a.view PROCEDURE p2() BEGIN SELECT 1; SET sql_mode='NO_BACKSLASH_ESCAPES'; END//
+INSERT INTO t VALUES (2,'A\ZB')//$$) ORDER BY id;
+
+-- The `mysql` client reads a delimiter in quotes or with a backslash, and keeps its first 15 characters.
+SELECT id, hex(s) FROM format(MySQLDump, 'id UInt8, s String', $$DELIMITER '//'
+SET sql_mode='NO_BACKSLASH_ESCAPES'//
+INSERT INTO t VALUES (1,'A\ZB')//
+DELIMITER "a b" c
+SET sql_mode=''a b
+INSERT INTO t VALUES (2,'A\ZB')a b
+DELIMITER \|\|
+SET sql_mode='NO_BACKSLASH_ESCAPES'||
+INSERT INTO t VALUES (3,'A\ZB')||
+DELIMITER 1234567890123456789
+SET sql_mode='' 123456789012345
+INSERT INTO t VALUES (4,'A\ZB') 123456789012345$$) ORDER BY id;
+
+-- A command of the `mysql` client ends at the end of its line, and `\g` ends a statement.
+SELECT id, hex(s) FROM format(MySQLDump, 'id UInt8, s String', $$USE db
+SET sql_mode='NO_BACKSLASH_ESCAPES'\g
+INSERT INTO t VALUES (1,'A\ZB');
+\C utf8mb4
+SET NAMES utf8mb4, sql_mode='';
+INSERT INTO t VALUES (2,'A\ZB');
+warnings
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO t VALUES (3,'A\ZB');
+SET sql_mode='';
+resetconnection
+INSERT INTO t VALUES (4,'A\ZB');$$) ORDER BY id;
+
 -- A `CREATE` of something else than a table does not end the search for the first table.
 SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$/* comment */ CREATE VIEW v AS SELECT 1;
 CREATE DATABASE d;
@@ -504,6 +563,10 @@ $$);
 SELECT hex(c1) FROM format(MySQLDump, $$SET sql_mode='NO_BACKSLASH_ESCAPES';
 SET @p='C:\';
 INSERT INTO t VALUES ('A\ZB');$$);
+
+-- The text of the `CREATE TABLE` keeps its escapes for the parser.
+SELECT toTypeName(e) FROM format(MySQLDump, $$CREATE TABLE `t` (`e` enum('c\'d','e\\f') COMMENT 'it\'s; select');
+INSERT INTO `t` VALUES ('e\\f');$$);
 
 SELECT c1, hex(c2) FROM format(MySQLDump, $$INSERT INTO `t` VALUES (1,'A\ZB');
 SET sql_mode='NO_BACKSLASH_ESCAPES';

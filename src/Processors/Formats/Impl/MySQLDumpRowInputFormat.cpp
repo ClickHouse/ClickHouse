@@ -167,6 +167,17 @@ static void copyQuotedString(ReadBuffer & in, String * text, bool backslash_esca
     }
 }
 
+enum class StatementKind : uint8_t
+{
+    Statement,
+    /// The code of `/*! ... */`.
+    VersionedComment,
+    /// A stored program between custom delimiters, where a `;` is a part of its body.
+    Program,
+    /// A command of the `mysql` client, e.g. `USE db`, which needs no `;` at the end of its line.
+    ClientCommand,
+};
+
 enum class StatementEnd : uint8_t
 {
     Semicolon,
@@ -176,13 +187,12 @@ enum class StatementEnd : uint8_t
     Other,
 };
 
-/// Copy the code of a statement up to its `;`, or of a versioned comment up to its `*/`, without them. As in MySQL, a quoted string
-/// or a comment can contain them, and a versioned comment is code in a statement but a comment in a versioned comment.
-/// `names_variable` is set if the code has a `@` outside quoted strings and comments.
-/// If `delimiter` is not empty, it ends the statement too, and in a stored program instead of `;`.
+/// Copy the code of a statement up to its `;` or `\g`, or of a versioned comment up to its `*/`, without them. As in MySQL, a quoted
+/// string or a comment can contain them, and a versioned comment is code in a statement but a comment in a versioned comment.
+/// `names_variable` is set if the code has a `@` outside quoted strings and comments. If `delimiter` is not empty, it ends the
+/// statement too.
 static StatementEnd copyStatement(
-    ReadBuffer & in, String * text, bool until_end_of_comment, bool backslash_escapes, bool * names_variable = nullptr,
-    std::string_view delimiter = {}, bool is_program = false)
+    ReadBuffer & in, String * text, StatementKind kind, bool backslash_escapes, bool * names_variable = nullptr, std::string_view delimiter = {})
 {
     auto append = [&](char c)
     {
@@ -192,8 +202,8 @@ static StatementEnd copyStatement(
 
     while (!in.eof())
     {
-        char * pos = delimiter.empty()
-            ? find_first_symbols<';', '*', '\'', '"', '`', '/', '#', '-', '@'>(in.position(), in.buffer().end()) : in.position();
+        char * pos = delimiter.empty() && kind != StatementKind::ClientCommand
+            ? find_first_symbols<';', '*', '\'', '"', '`', '/', '#', '-', '@', '\\'>(in.position(), in.buffer().end()) : in.position();
         if (text)
             text->append(in.position(), pos);
         in.position() = pos;
@@ -202,9 +212,13 @@ static StatementEnd copyStatement(
 
         const char c = *in.position();
         ++in.position();
-        if (c == ';' && !until_end_of_comment && !is_program)
+        if (c == ';' && kind != StatementKind::VersionedComment && kind != StatementKind::Program)
             return StatementEnd::Semicolon;
-        if (c == '*' && until_end_of_comment && checkChar('/', in))
+        if (c == '*' && kind == StatementKind::VersionedComment && checkChar('/', in))
+            return StatementEnd::Other;
+        if (c == '\n' && kind == StatementKind::ClientCommand)
+            return StatementEnd::Other;
+        if (c == '\\' && kind != StatementKind::VersionedComment && (checkChar('g', in) || checkChar('G', in)))
             return StatementEnd::Other;
 
         append(c);
@@ -230,8 +244,13 @@ static StatementEnd copyStatement(
         else if (c == '/' && checkChar('*', in))
         {
             append('*');
-            if (!until_end_of_comment && checkChar('!', in))
+            if (kind != StatementKind::VersionedComment && checkChar('!', in))
+            {
                 append('!');
+                copyStatement(in, text, StatementKind::VersionedComment, backslash_escapes, names_variable);
+                append('*');
+                append('/');
+            }
             else
                 copyComment(in, text);
         }
@@ -247,49 +266,6 @@ static StatementEnd copyStatement(
     return StatementEnd::Other;
 }
 
-/// Read all data until ';' into a string.
-/// Skip all quoted strings because they can contain symbol ';'.
-static String readUntilEndOfQuery(ReadBuffer & in)
-{
-    String result;
-
-    while (!in.eof())
-    {
-        auto * pos = find_first_symbols<'\'', '"', '`', ';'>(in.position(), in.buffer().end());
-        result.append(in.position(), pos - in.position());
-        in.position() = pos;
-        if (pos == in.buffer().end())
-            continue;
-
-        result.push_back(*in.position());
-
-        if (*in.position() == ';')
-        {
-            ++in.position();
-            break;
-        }
-
-        if (*in.position() == '\'')
-        {
-            readQuotedStringInto<false>(result, in);
-            result.push_back('\'');
-        }
-        else if (*in.position() == '"')
-        {
-            readDoubleQuotedStringInto<false>(result, in);
-            result.push_back('"');
-        }
-        else
-        {
-            readBackQuotedStringInto<false>(result, in);
-            result.push_back('`');
-        }
-    }
-
-    skipWhitespaceIfAny(in);
-    return result;
-}
-
 namespace
 {
 
@@ -299,6 +275,8 @@ struct SetToken
     enum Kind : uint8_t
     {
         Word,
+        /// In backticks.
+        Identifier,
         Quoted,
         Symbol,
     };
@@ -348,12 +326,12 @@ std::pair<size_t, bool> readCommentVersion(std::string_view text)
     return {length, version <= mysql_version};
 }
 
-/// Splits the code of a statement into tokens as MySQL reads it: comments are skipped, and outside a versioned comment
-/// the code of a versioned comment is read. `backslash_escapes` is empty if the reader does not know the `sql_mode`.
-SetStatement tokenizeSetStatement(std::string_view text, bool inside_versioned_comment, std::optional<bool> backslash_escapes)
+/// Splits a statement into tokens as MySQL reads it: comments are skipped, and the code of a versioned comment is read.
+/// `backslash_escapes` is empty if the reader does not know the `sql_mode`.
+SetStatement tokenizeSetStatement(std::string_view text, std::optional<bool> backslash_escapes)
 {
     SetStatement statement;
-    bool in_versioned_comment = inside_versioned_comment;
+    bool in_versioned_comment = false;
     auto skip_after = [&](size_t & pos, std::string_view end)
     {
         const size_t found = text.find(end, pos);
@@ -375,7 +353,7 @@ SetStatement tokenizeSetStatement(std::string_view text, bool inside_versioned_c
             statement.certain = statement.certain && runs;
             in_versioned_comment = true;
         }
-        else if (rest.starts_with("*/") && in_versioned_comment && !inside_versioned_comment)
+        else if (rest.starts_with("*/") && in_versioned_comment)
         {
             pos += 2;
             in_versioned_comment = false;
@@ -415,7 +393,7 @@ SetStatement tokenizeSetStatement(std::string_view text, bool inside_versioned_c
             }
             statement.certain = statement.certain && closed;
             pos = closed ? i + 1 : text.size();
-            statement.tokens.push_back({c == '`' ? SetToken::Word : SetToken::Quoted, std::move(value)});
+            statement.tokens.push_back({c == '`' ? SetToken::Identifier : SetToken::Quoted, std::move(value)});
         }
         else if (isSetWordChar(c))
         {
@@ -432,7 +410,7 @@ SetStatement tokenizeSetStatement(std::string_view text, bool inside_versioned_c
             pos += is_assignment ? 2 : 1;
         }
     }
-    statement.certain = statement.certain && (!in_versioned_comment || inside_versioned_comment);
+    statement.certain = statement.certain && !in_versioned_comment;
     return statement;
 }
 
@@ -497,9 +475,9 @@ std::optional<MySQLDumpSessionState> evaluateSetValue(std::span<const SetToken> 
                 return word_is_string ? std::optional(unknown) : std::nullopt;
             if (text == "null" || text == "true" || text == "false")
                 return unknown;
-            if (!word_is_string)
-                return {};
         }
+        if (value[0].kind != SetToken::Quoted && !word_is_string)
+            return {};
         return MySQLDumpSessionState{getCharsetByName(text), getBackslashEscapesBySQLMode(text)};
     }
 
@@ -726,22 +704,20 @@ void applySetStatement(const SetStatement & statement, MySQLDumpSession & sessio
     }
 }
 
-/// Whether the text defines a stored program, e.g. a trigger, which can have a `;` in its body.
-bool isProgramDefinition(const SetTokens & tokens, bool starts_statement)
+/// Whether the statement defines a stored program, e.g. a trigger, which can have a `;` in its body.
+bool isProgramDefinition(const SetTokens & tokens)
 {
-    if (tokens.empty())
-        return false;
-    /// The text can be only the body, after `/*!50003 CREATE TRIGGER ... */`.
-    if (!starts_statement)
-        return !tokens[0].isWord("table") && !tokens[0].isWord("view");
-    if (!tokens[0].isWord("create") && !tokens[0].isWord("alter"))
+    if (tokens.empty() || (!tokens[0].isWord("create") && !tokens[0].isWord("alter")))
         return false;
 
-    for (const auto & token : tokens)
+    for (size_t i = 1; i < tokens.size(); ++i)
     {
-        if (token.isWord("table") || token.isWord("view"))
+        /// The names in `DEFINER = view@localhost` are no keywords.
+        if (tokens[i - 1].isSymbol('=') || tokens[i - 1].isSymbol('@') || tokens[i - 1].isSymbol('.'))
+            continue;
+        if (tokens[i].isWord("table") || tokens[i].isWord("view"))
             return false;
-        if (token.isWord("procedure") || token.isWord("function") || token.isWord("trigger") || token.isWord("event"))
+        if (tokens[i].isWord("procedure") || tokens[i].isWord("function") || tokens[i].isWord("trigger") || tokens[i].isWord("event"))
             return true;
     }
     return false;
@@ -797,75 +773,56 @@ bool isCreateTableFromQuery(const SetTokens & tokens)
     return false;
 }
 
-/// Apply a statement, or a part of it if `starts_statement` is false.
-void applyStatement(const SetStatement & statement, bool starts_statement, MySQLDumpSession & session)
+void applyStatement(const SetStatement & statement, MySQLDumpSession & session)
 {
     const SetTokens & tokens = statement.tokens;
     if (tokens.empty())
         return;
 
+    /// A command of the `mysql` client in the statement, e.g. `\C sjis`.
+    if (std::ranges::any_of(tokens, [](const SetToken & token) { return token.isSymbol('\\'); }))
+    {
+        forgetSession(session);
+        return;
+    }
+
     const SetToken & first = tokens[0];
-    const bool is_definition = !starts_statement || first.isWord("create") || first.isWord("alter") || first.isWord("drop");
+    const bool is_definition = first.isWord("create") || first.isWord("alter") || first.isWord("drop");
+    bool in_event_schedule = false;
     for (size_t i = 0; is_definition && i < tokens.size(); ++i)
     {
+        if (tokens[i].isWord("event") || tokens[i].isWord("do"))
+            in_event_schedule = tokens[i].isWord("event");
         /// Not the `@` of `DEFINER = user@host`.
         if (tokens[i].isSymbol('@') && (i < 3 || !tokens[i - 3].isWord("definer")))
+        {
             session.has_program_with_variables = true;
+            /// MySQL evaluates the schedule of an event when it creates the event.
+            if (in_event_schedule)
+                session.variables.clear();
+        }
     }
 
     /// MySQL restores `sql_mode` and `character_set_client` at the end of a stored program, so of the other statements only a prepared
     /// one can change them. Any query can assign user variables, also by a stored program that it runs.
-    if (first.isWord("set") && starts_statement)
+    if (first.isWord("set"))
         applySetStatement(statement, session);
-    else if (first.isWord("set"))
-        forgetNamedSettings(tokens, session);
     else if (first.isWord("execute"))
         forgetSession(session);
     else if (is_definition ? isCreateTableFromQuery(tokens)
-                           : !first.isWord("lock") && !first.isWord("unlock") && !first.isWord("use") && !first.isWord("commit"))
+                           : !first.isWord("lock") && !first.isWord("unlock") && !first.isWord("commit"))
         session.variables.clear();
 }
 
+bool isClientCommand(std::string_view word)
+{
+    static constexpr std::string_view commands[] = {
+        "charset", "clear", "connect", "edit", "ego", "exit", "go", "help", "nopager", "notee", "nowarning", "pager", "print", "prompt",
+        "query_attributes", "quit", "rehash", "resetconnection", "source", "ssl_session_data_print", "status", "system", "tee", "use",
+        "warnings"};
+    return std::ranges::find(commands, word) != std::end(commands);
 }
 
-/// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and apply it.
-/// `starts_statement` is false if its statement starts before it. Returns whether the text after it starts a statement.
-static bool readVersionedComment(ReadBuffer & in, bool starts_statement, MySQLDumpSession & session)
-{
-    String code;
-    while (code.size() < 6 && !in.eof() && isNumericASCII(*in.position()))
-    {
-        code.push_back(*in.position());
-        ++in.position();
-    }
-    if (code.size() == 6 && !in.eof() && isWhitespaceASCII(*in.position()))
-    {
-        code.push_back(*in.position());
-        ++in.position();
-    }
-    const auto [version_length, runs] = readCommentVersion(code);
-    code.erase(0, version_length);
-
-    const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
-    copyStatement(in, &code, /*until_end_of_comment=*/ true, backslash_escapes != false);
-
-    SetStatement statement = tokenizeSetStatement(code, /*inside_versioned_comment=*/ true, backslash_escapes);
-    if (statement.tokens.empty())
-        return starts_statement;
-
-    skipWhitespaceIfAny(in);
-    const bool ends_statement = in.eof() || checkChar(';', in);
-    if (statement.tokens[0].isWord("set") && !ends_statement)
-    {
-        /// The statement goes on after the comment, e.g. `/*!40101 SET */ sql_mode = ''`, so the reader cannot tell what it does.
-        forgetSession(session);
-    }
-    else
-    {
-        statement.certain = statement.certain && runs;
-        applyStatement(statement, starts_statement, session);
-    }
-    return ends_statement || (starts_statement && !runs);
 }
 
 /// Read a `DELIMITER` command of the `mysql` client after its first word.
@@ -874,36 +831,74 @@ static void readDelimiter(ReadBuffer & in, MySQLDumpSession & session)
     String line;
     copyUntilEndOfLine(in, &line);
     boost::trim(line);
-    line.resize(std::min(line.size(), line.find_first_of(" \t")));
-    session.delimiter = line == ";" ? "" : line;
+
+    size_t pos = 0;
+    char end = ' ';
+    if (line.starts_with('\'') || line.starts_with('"') || line.starts_with('`'))
+    {
+        end = line[0];
+        pos = 1;
+    }
+
+    String delimiter;
+    for (; pos < line.size() && line[pos] != end; ++pos)
+    {
+        if (end == ' ' && line[pos] == '\\' && pos + 1 < line.size())
+            ++pos;
+        delimiter.push_back(line[pos]);
+    }
+
+    /// The client rejects such a delimiter, and it keeps only the first characters of a long one.
+    if (delimiter.empty() || delimiter.contains('\\'))
+        return;
+    static constexpr size_t max_delimiter_size = 15;
+    delimiter.resize(std::min(delimiter.size(), max_delimiter_size));
+    session.delimiter = delimiter == ";" ? "" : delimiter;
 }
 
 /// Read the rest of a statement after its first characters `text`, and apply it. Returns its text.
-static String readStatement(ReadBuffer & in, String text, bool starts_statement, MySQLDumpSession & session)
+static String readStatement(ReadBuffer & in, String text, MySQLDumpSession & session)
 {
     const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
-    auto copy = [&](bool is_program)
-    {
-        return copyStatement(
-            in, &text, /*until_end_of_comment=*/ false, backslash_escapes != false, nullptr, session.delimiter, is_program);
-    };
-    auto tokenize = [&] { return tokenizeSetStatement(text, /*inside_versioned_comment=*/ false, backslash_escapes); };
-
-    StatementEnd end = copy(/*is_program=*/ false);
-    SetStatement statement = tokenize();
-    if (end == StatementEnd::Semicolon && !session.delimiter.empty() && isProgramDefinition(statement.tokens, starts_statement))
+    StatementEnd end = copyStatement(in, &text, StatementKind::Statement, backslash_escapes != false, nullptr, session.delimiter);
+    SetStatement statement = tokenizeSetStatement(text, backslash_escapes);
+    if (end == StatementEnd::Semicolon && !session.delimiter.empty() && isProgramDefinition(statement.tokens))
     {
         text.push_back(';');
-        end = copy(/*is_program=*/ true);
-        statement = tokenize();
+        end = copyStatement(in, &text, StatementKind::Program, backslash_escapes != false, nullptr, session.delimiter);
+        statement = tokenizeSetStatement(text, backslash_escapes);
         if (!isOneProgram(statement.tokens))
             forgetSession(session);
     }
 
-    applyStatement(statement, starts_statement, session);
+    applyStatement(statement, session);
     if (end == StatementEnd::DelimiterCommand)
         readDelimiter(in, session);
     return text;
+}
+
+/// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and the rest of its statement, and apply it.
+static void readVersionedComment(ReadBuffer & in, MySQLDumpSession & session)
+{
+    const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
+    String text = "/*!";
+    copyStatement(in, &text, StatementKind::VersionedComment, backslash_escapes != false);
+    text += "*/";
+
+    const SetStatement statement = tokenizeSetStatement(text, backslash_escapes);
+    const bool runs = readCommentVersion(std::string_view(text).substr(3)).second;
+    /// `/*!999999\- enable the sandbox mode */` of a MariaDB dump is a command of its client only.
+    if (statement.tokens.empty() || (!runs && statement.tokens[0].isSymbol('\\')))
+        return;
+
+    skipWhitespaceIfAny(in);
+    if (in.eof() || checkChar(';', in) || !runs)
+        applyStatement(statement, session);
+    else if (statement.tokens[0].isWord("set"))
+        /// The statement goes on after the comment, e.g. `/*!40101 SET */ sql_mode = ''`, so the reader cannot tell what it does.
+        forgetSession(session);
+    else
+        readStatement(in, text + "\n", session);
 }
 
 static String readWord(ReadBuffer & in)
@@ -920,7 +915,12 @@ static String readWord(ReadBuffer & in)
 static bool skipUntilRowStartedWithOneOfKeywords(
     const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String & keyword_out, MySQLDumpSession & session)
 {
-    bool starts_statement = true;
+    auto skip_client_command = [&]
+    {
+        String text;
+        copyStatement(in, &text, StatementKind::ClientCommand, session.state.backslash_escapes != false, nullptr, session.delimiter);
+    };
+
     while (true)
     {
         skipWhitespaceIfAny(in);
@@ -932,19 +932,26 @@ static bool skipUntilRowStartedWithOneOfKeywords(
         if (checkChar('/', in))
         {
             if (!checkChar('*', in))
-                readStatement(in, "/", starts_statement, session);
+                readStatement(in, "/", session);
             else if (checkChar('!', in))
-                starts_statement = readVersionedComment(in, starts_statement, session);
+                readVersionedComment(in, session);
             else
                 copyComment(in, nullptr);
         }
         else if (checkString("--", in) || checkChar('#', in))
             skipToNextLineOrEOF(in);
-        else if (checkString("\\d", in))
-            readDelimiter(in, session);
-        else if (checkChar(';', in))
-            starts_statement = true;
-        else
+        else if (checkChar('\\', in))
+        {
+            if (checkChar('d', in))
+                readDelimiter(in, session);
+            else
+            {
+                /// The short name of a client command, e.g. `\C sjis`.
+                skip_client_command();
+                forgetSession(session);
+            }
+        }
+        else if (!checkChar(';', in))
         {
             const String keyword = boost::to_lower_copy(readWord(in));
             if ((in.eof() || isWhitespaceASCII(*in.position())) && keywords.contains(keyword))
@@ -957,9 +964,14 @@ static bool skipUntilRowStartedWithOneOfKeywords(
 
             if (keyword == "delimiter")
                 readDelimiter(in, session);
+            else if (isClientCommand(keyword))
+            {
+                skip_client_command();
+                if (keyword != "use")
+                    forgetSession(session);
+            }
             else
-                readStatement(in, keyword, starts_statement, session);
-            starts_statement = true;
+                readStatement(in, keyword, session);
         }
     }
 }
@@ -1161,7 +1173,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(
             const String word = readWord(in);
             if (!boost::iequals(word, "table"))
             {
-                readStatement(in, "create " + word, /*starts_statement=*/ true, session);
+                readStatement(in, "create " + word, session);
                 continue;
             }
             type = MySQLQueryType::CREATE;
@@ -1178,13 +1190,13 @@ static MySQLQueryType skipToInsertOrCreateQuery(
         /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one.
         if (type == MySQLQueryType::CREATE || !session.delimiter.empty())
         {
-            readStatement(in, type == MySQLQueryType::CREATE ? "create table " : "insert ", /*starts_statement=*/ true, session);
+            readStatement(in, type == MySQLQueryType::CREATE ? "create table " : "insert ", session);
             continue;
         }
 
         /// An `INSERT` can be large, so it is not copied.
         bool names_variable = false;
-        copyStatement(in, nullptr, /*until_end_of_comment=*/ false, session.state.backslash_escapes != false, &names_variable);
+        copyStatement(in, nullptr, StatementKind::Statement, session.state.backslash_escapes != false, &names_variable);
         if (names_variable)
             session.variables.clear();
     }
@@ -1210,11 +1222,7 @@ static bool tryToExtractStructureFromCreateQuery(
     /// and then extract columns names and types from MySQLParser::ASTCreateDefines
 
     /// Now position is located in CREATE query after table name and we need to write the beginning of CREATE query.
-    String create_query_str = "CREATE TABLE _dummy ";
-    if (session.delimiter.empty())
-        create_query_str += readUntilEndOfQuery(in);
-    else
-        create_query_str = readStatement(in, create_query_str, /*starts_statement=*/ true, session);
+    const String create_query_str = readStatement(in, "CREATE TABLE _dummy ", session);
     MySQLParser::ParserCreateQuery parser;
     String error;
     const char * start = create_query_str.data();
@@ -1222,12 +1230,7 @@ static bool tryToExtractStructureFromCreateQuery(
     ASTPtr query = tryParseQuery(parser, start, end, error, false, "MySQL create query", false,
         DBMS_DEFAULT_MAX_QUERY_SIZE, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
     if (!query)
-    {
-        /// `CREATE TABLE ... SELECT` can assign any user variable.
-        if (Poco::toLower(create_query_str).contains("select"))
-            session.variables.clear();
         return false;
-    }
 
     const auto * create_query = assert_cast<MySQLParser::ASTCreateQuery *>(query.get());
     if (!create_query)
