@@ -33,6 +33,9 @@ lightweight delete
 projection
 6302080943684763368	5
 6302080943684763368	5
+projection with _part_offset
+1721324033645788942	15
+1721324033645788942	15
 pending mutation
 1
 0	100
@@ -53,11 +56,15 @@ limit_5000	more
 missing_column	same
 no_sorting_columns	more
 one_thread	same
+part_offset	same
 pending_mutation	same
 projection	more
 stored_columns	more
 read rows
-1	1
+limit_10	1	1
+part_offset	1	1
 projection used
+part_offset:1	1
+part_offset:8	1
 projection:1	1
 projection:8	1

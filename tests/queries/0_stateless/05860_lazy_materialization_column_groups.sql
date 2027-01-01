@@ -19,6 +19,7 @@ DROP TABLE IF EXISTS t_lazy_column_groups_default;
 DROP TABLE IF EXISTS t_lazy_column_groups_compact;
 DROP TABLE IF EXISTS t_lazy_column_groups_delete;
 DROP TABLE IF EXISTS t_lazy_column_groups_projection;
+DROP TABLE IF EXISTS t_lazy_column_groups_part_offset;
 DROP TABLE IF EXISTS t_lazy_column_groups_pending;
 DROP TABLE IF EXISTS t_lazy_column_groups_finished;
 
@@ -203,6 +204,31 @@ SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, optimize_use_projections = 1, optimize_read_in_order = 0, optimize_move_to_prewhere = 0,
     log_comment = 'projection:8';
 
+-- The main read is served by a projection that stores _part_offset, and the lazy read reads the parent parts. Nothing has
+-- counted their rows yet, so the lazy read counts them: no split, else each reader would count them.
+CREATE TABLE t_lazy_column_groups_part_offset
+(
+    id UInt64, k UInt64, payload String,
+    c1 UInt8, c2 UInt8, c3 UInt8, c4 UInt8, c5 UInt8, c6 UInt8, c7 UInt8, c8 UInt8, c9 UInt8,
+    c10 UInt8, c11 UInt8, c12 UInt8, c13 UInt8, c14 UInt8, c15 UInt8, c16 UInt8, c17 UInt8, c18 UInt8,
+    PROJECTION p (SELECT id, k, _part_offset ORDER BY id)
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_lazy_column_groups_part_offset;
+INSERT INTO t_lazy_column_groups_part_offset (id, k, payload) SELECT number % 400, number, toString(number) FROM numbers(4000);
+INSERT INTO t_lazy_column_groups_part_offset (id, k, payload) SELECT number % 400, number, toString(number) FROM numbers(4000, 4000);
+
+SELECT 'projection with _part_offset';
+SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
+FROM (SELECT l.* FROM t_lazy_column_groups_part_offset AS l JOIN numbers(8000) AS r ON l.k = r.number WHERE l.id = 200 ORDER BY l.k LIMIT 15)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, optimize_use_projections = 1, use_top_k_dynamic_filtering = 0,
+    merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = 'part_offset:1';
+SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
+FROM (SELECT l.* FROM t_lazy_column_groups_part_offset AS l JOIN numbers(8000) AS r ON l.k = r.number WHERE l.id = 200 ORDER BY l.k LIMIT 15)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, optimize_use_projections = 1, use_top_k_dynamic_filtering = 0,
+    merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = 'part_offset:8';
+
 -- A pending DROP COLUMN leaves the data in the parts, and the reader computes the default of the column added back:
 -- no split while a mutation is pending. big is the largest column, so m and m.keys would be read in different groups.
 -- The default of m is deterministic, so m is read lazily.
@@ -268,17 +294,18 @@ FROM
 )
 ORDER BY query;
 
--- The readers of the other column groups do not count the rows they read.
+-- The readers of the lazy read count rows only after a main read from a projection with _part_offset.
 SELECT 'read rows';
-SELECT
-    anyIf(read_rows, log_comment = 'limit_10:8') = anyIf(read_rows, log_comment = 'limit_10:1'),
-    anyIf(read_rows, log_comment = 'limit_10:1') > 0
+SELECT splitByChar(':', log_comment)[1] AS query, uniqExact(read_rows), min(read_rows) > 0
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment IN ('limit_10:1', 'limit_10:8');
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
+    AND (log_comment LIKE 'limit_10:_' OR log_comment LIKE 'part_offset:_')
+GROUP BY query
+ORDER BY query;
 
 SELECT 'projection used';
 SELECT log_comment, notEmpty(projections) FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'projection:_'
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND (log_comment LIKE 'projection:_' OR log_comment LIKE 'part_offset:_')
 ORDER BY log_comment;
 
 DROP TABLE t_lazy_column_groups;
@@ -287,5 +314,6 @@ DROP TABLE t_lazy_column_groups_default;
 DROP TABLE t_lazy_column_groups_compact;
 DROP TABLE t_lazy_column_groups_delete;
 DROP TABLE t_lazy_column_groups_projection;
+DROP TABLE t_lazy_column_groups_part_offset;
 DROP TABLE t_lazy_column_groups_pending;
 DROP TABLE t_lazy_column_groups_finished;
