@@ -54,6 +54,7 @@
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <base/defines.h>
+#include <fmt/format.h>
 
 namespace DB::ErrorCodes
 {
@@ -618,8 +619,10 @@ private:
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
     /// `ActionsDAG::mergeNodes` matches nodes by name. With this suffix a node of a transform matches only an equal node of
-    /// another transform, and never a column or an alias named e.g. `lower(s)` or `1`.
+    /// another transform of the same haystack, and never a column or an alias named e.g. `lower(s)` or `1`.
     String transform_suffix = "__index_transform";
+    /// Numbers of the haystacks, because different haystacks may have the same name.
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> haystack_numbers;
 
     VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
     {
@@ -725,8 +728,9 @@ private:
         for (const auto * input : transform.getInputs())
             inputs_map.emplace(input, haystack);
 
+        const size_t haystack_number = haystack_numbers.try_emplace(haystack->getWithoutAlias(), haystack_numbers.size()).first->second;
         for (const auto & node : transform.getNodes())
-            const_cast<ActionsDAG::Node &>(node).result_name += transform_suffix;
+            const_cast<ActionsDAG::Node &>(node).result_name += fmt::format("_{}{}", haystack_number, transform_suffix);
 
         ActionsDAG::NodeRawConstPtrs merged_outputs;
         actions_dag.mergeNodes(std::move(transform), &merged_outputs, &inputs_map);

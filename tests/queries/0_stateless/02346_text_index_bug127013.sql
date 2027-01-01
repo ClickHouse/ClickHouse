@@ -9,6 +9,8 @@ SET query_plan_execute_functions_after_sorting = 1;
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_columns;
 DROP TABLE IF EXISTS tab_sets;
+DROP VIEW IF EXISTS view_names;
+DROP TABLE IF EXISTS tab_names;
 
 CREATE TABLE tab
 (
@@ -29,7 +31,7 @@ INSERT INTO tab VALUES (1, 'FOO bar', 'FOO bar', ['FOO bar'], 'zzz', ['zzz']), (
 
 SELECT 'aliases';
 SELECT id, hasToken(s, 'foo'), other AS `lower(s)` FROM tab ORDER BY s;
-SELECT id, hasToken(s, 'foo'), other AS `lower(s)__index_transform` FROM tab ORDER BY s;
+SELECT id, hasToken(s, 'foo'), other AS `lower(s)_0__index_transform` FROM tab ORDER BY s;
 SELECT id, hasToken(p, 'foo'), other_arr AS `tokens(p, 'splitByNonAlpha')` FROM tab ORDER BY p;
 SELECT id, hasPhrase(arr, 'foo bar'), other_arr AS `['foo', 'bar']` FROM tab ORDER BY id;
 
@@ -73,6 +75,31 @@ INSERT INTO tab_sets VALUES (1, 'x', 'x'), (2, 'y', 'y'), (3, 'x', 'y');
 SELECT 'two indexes with different lists';
 SELECT id, hasToken(a, 'hit'), hasToken(b, 'hit') FROM tab_sets ORDER BY id;
 
+-- `PREWHERE` and `WHERE` are rewritten separately, and the second one is then merged into the first one by name.
+SELECT id FROM tab_sets PREWHERE hasToken(a, 'hit') WHERE hasToken(b, 'hit')
+SETTINGS optimize_prewhere_after_pushdown = 1, query_plan_direct_read_from_text_index = 0;
+
+-- A view and the query over it number their tables independently, so both columns are named `__table2.a` in the plan.
+CREATE TABLE tab_names
+(
+    id UInt64,
+    a String,
+    b String,
+    INDEX idx_a a TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(a)),
+    INDEX idx_b b TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(b))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO tab_names VALUES (1, 'foo', 'bar'), (2, 'foo bar', 'zzz'), (3, 'zzz', 'bar');
+
+CREATE VIEW view_names AS SELECT tab_names.id AS id, tab_names.b AS a, hasToken(tab_names.a, 'foo') AS h FROM tab_names;
+
+SELECT 'two columns with the same name';
+SELECT * FROM (SELECT id, h, hasToken(a, 'bar') FROM view_names) ORDER BY id;
+
+DROP VIEW view_names;
+DROP TABLE tab_names;
 DROP TABLE tab_sets;
 DROP TABLE tab_columns;
 DROP TABLE tab;
