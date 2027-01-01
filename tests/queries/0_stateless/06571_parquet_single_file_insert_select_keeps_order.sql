@@ -33,10 +33,10 @@ INSERT INTO t_file SELECT id FROM file(currentDatabase() || '_06571.parquet', Pa
 INSERT INTO t_s3 SELECT id FROM s3(s3_conn, filename = currentDatabase() || '_06571.parquet', format = Parquet) SETTINGS log_comment = '06571_s3';
 INSERT INTO t_file_filter SELECT id FROM file(currentDatabase() || '_06571.parquet', Parquet) WHERE id < 1000000;
 
--- The rows of the second half of the file in the parts written first. With a filter, the largest row groups may come first, so they are not counted.
-SELECT 'file', countIf(id >= 32000) FROM (SELECT id FROM t_file ORDER BY _block_number LIMIT 16000);
-SELECT 's3', countIf(id >= 32000) FROM (SELECT id FROM t_s3 ORDER BY _block_number LIMIT 16000);
-SELECT 'file, filter', countIf(id BETWEEN 32000 AND 59999) > 0 FROM (SELECT id FROM t_file_filter ORDER BY _block_number LIMIT 16000);
+-- The rows of the last quarter of the file in the parts written first. With a filter, the largest row groups may come first, so they are not counted.
+SELECT 'file', countIf(id >= 48000) FROM (SELECT id FROM t_file ORDER BY _block_number LIMIT 16000);
+SELECT 's3', countIf(id >= 48000) FROM (SELECT id FROM t_s3 ORDER BY _block_number LIMIT 16000);
+SELECT 'file, filter', countIf(id BETWEEN 48000 AND 59999) > 0 FROM (SELECT id FROM t_file_filter ORDER BY _block_number LIMIT 16000);
 
 -- The reads without a filter were split.
 SET max_block_size = DEFAULT;

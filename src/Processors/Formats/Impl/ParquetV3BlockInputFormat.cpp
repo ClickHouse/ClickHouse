@@ -1110,7 +1110,7 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
         if (metadata.row_groups[i].num_rows > 0)
             row_groups.push_back(i);
 
-    const size_t buckets_per_reader = has_filter ? 4 : 8;
+    static constexpr size_t buckets_per_reader = 4;
     const size_t num_buckets = std::min(num_readers * buckets_per_reader, row_groups.size());
     if (num_buckets < 2)
         return {};
