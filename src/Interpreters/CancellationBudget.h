@@ -59,8 +59,7 @@ inline void charge(CancellationBudget * cancellation, size_t units)
 
 /// Observes the running query's elapsed-time limit and killed flag, and throws when either is reached.
 /// Empty when there is no query to observe. Out of line so that including this header does not pull in
-/// `ProcessList`. Without `throw_in_break_mode`, the caller finishes its work when the deadline passes under
-/// `timeout_overflow_mode = 'break'`, and the pipeline stops after the block.
+/// `ProcessList`. Without `throw_in_break_mode`, a deadline passed under `timeout_overflow_mode = 'break'` is ignored.
 std::function<void()> makeCancellationCheck(std::string function_name, bool throw_in_break_mode = true);
 
 /// The same check, made once for the query of `context`: throws also under `timeout_overflow_mode = 'break'`, for work

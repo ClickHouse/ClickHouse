@@ -213,7 +213,6 @@ struct MatchImpl
         return row_matcher_cost < bitstream_cost;
     }
 
-    /// The number of instructions of the pattern, 0 if it does not need RE2.
     static size_t getProgramSize(const OptimizedRegularExpression & regexp)
     {
         const auto & re2 = regexp.getRE2();
@@ -723,8 +722,7 @@ struct MatchImpl
     /// Match a single haystack against a single needle pattern.
     /// Shared by `vectorVector`, `vectorFixedVector` and `constantVector` (the cases where the needle is non-constant)
     /// so that their per-row logic stays in sync. `required_substr` is reused scratch storage owned by the caller.
-    /// `scanned` receives the cost of the row: the bytes read by the substring search, the program size of the pattern,
-    /// which the row may have compiled, and `getCostPerByte` for each byte of a search by RE2.
+    /// `scanned` receives the cost of the row in the units of `CancellationBudget`.
     static UInt8 matchOneRow(
         const char * haystack_data,
         size_t haystack_length,
