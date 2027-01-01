@@ -122,7 +122,8 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_monotonic_functions WHERE ceil(f) >= 3 AND f >= 5 SETTINGS optimize_comparisons_of_monotonic_functions = 0) WHERE explain LIKE 'WHERE%';
 
 SELECT '-- an index on `floor(f)` is used through the hint';
-SELECT count() FROM t_monotonic_functions WHERE floor(f) = 3 AND f = 3.5 SETTINGS force_data_skipping_indices = 'floor_f';
+-- A serialized query plan loses the argument of `indexHint`: https://github.com/ClickHouse/ClickHouse/issues/139473
+SELECT count() FROM t_monotonic_functions WHERE floor(f) = 3 AND f = 3.5 SETTINGS force_data_skipping_indices = 'floor_f', parallel_replicas_plan_based = 0;
 SELECT count() FROM t_monotonic_functions WHERE floor(f) = 3 AND f = 3.5 SETTINGS force_data_skipping_indices = 'floor_f', optimize_comparisons_of_monotonic_functions = 0;
 
 SELECT '-- the rows are the same with and without the optimization, also for NaN, inf, -0 and NULL';

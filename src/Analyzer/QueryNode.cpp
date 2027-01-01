@@ -6,9 +6,11 @@
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 #include <Core/NamesAndTypes.h>
+#include <Core/Settings.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -39,6 +41,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -149,11 +156,18 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
         /// An `INTERPOLATE` item names its target by the name the column has in this query,
         /// not by the name given to it from outside, e.g. by the column aliases of a CTE `t(a, b)`.
         std::unordered_set<String> used_projection_columns;
+        /// The targets are lower-cased with `enable_case_insensitive_syntax`, a projection column of `*` keeps its real name.
+        const bool ignore_case = getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+        auto add_used_projection_column = [&](const String & name)
+        {
+            used_projection_columns.insert(ignore_case ? toLowerCopyASCII(name) : name);
+        };
         if (!projection_column_names_before_override.empty())
-            used_projection_columns.insert(projection_column_names_before_override.begin(), projection_column_names_before_override.end());
+            for (const auto & name : projection_column_names_before_override)
+                add_used_projection_column(name);
         else
             for (const auto & projection : projection_columns)
-                used_projection_columns.insert(projection.name);
+                add_used_projection_column(projection.name);
 
         auto & interpolate_node = getInterpolate();
         auto & interpolate_list_nodes = interpolate_node->as<ListNode &>().getNodes();

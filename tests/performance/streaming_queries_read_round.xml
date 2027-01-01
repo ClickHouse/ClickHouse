@@ -26,7 +26,7 @@
     </fill_query>
 
     <query>SELECT * FROM t_streaming_read_round STREAM BOUNDED FORMAT Null</query>
-    <query>SELECT * FROM t_streaming_read_round STREAM BOUNDED WATERMARK FOR event_time AS event_time - INTERVAL 10 SECOND FORMAT Null</query>
+    <query>SELECT * FROM t_streaming_read_round STREAM WATERMARK FOR event_time AS event_time - INTERVAL 10 SECOND LIMIT 100000000 FORMAT Null</query>
     <query>SELECT sum(value) FROM t_streaming_read_round STREAM BOUNDED</query>
 
     <drop_query>DROP TABLE IF EXISTS t_streaming_read_round</drop_query>
