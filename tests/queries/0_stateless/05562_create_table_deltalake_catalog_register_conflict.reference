@@ -1,3 +1,4 @@
 catalog entry at another location: DATALAKE_DATABASE_ERROR
 catalog probe refused: DATALAKE_DATABASE_ERROR
+catalog entry at the same location: OK
 rows after a failed registration: 0

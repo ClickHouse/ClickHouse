@@ -1,0 +1,53 @@
+1	0
+2	2
+3	4
+QUERY id: 0
+  PROJECTION
+    LIST id: 1, nodes: 1
+      MATCHER id: 2, matcher_type: ASTERISK
+        LIST id: 3, nodes: 1
+          REPLACE COLUMN TRANSFORMER id: 4
+            REPLACEMENTS 2
+              REPLACEMENT NAME a EXPRESSION
+                FUNCTION id: 5, function_name: plus, function_type: ordinary
+                  ARGUMENTS
+                    LIST id: 6, nodes: 2
+                      IDENTIFIER id: 7, identifier: a
+                      CONSTANT id: 8, constant_value: UInt64_1, constant_value_type: UInt8
+              REPLACEMENT NAME b EXPRESSION
+                FUNCTION id: 9, function_name: multiply, function_type: ordinary
+                  ARGUMENTS
+                    LIST id: 10, nodes: 2
+                      IDENTIFIER id: 11, identifier: a
+                      CONSTANT id: 12, constant_value: UInt64_2, constant_value_type: UInt8
+  JOIN TREE
+    QUERY id: 13, is_subquery: 1
+      PROJECTION
+        LIST id: 14, nodes: 2
+          IDENTIFIER id: 15, alias: a, identifier: number
+          IDENTIFIER id: 16, alias: b, identifier: number
+      JOIN TREE
+        TABLE_FUNCTION id: 17, table_function_name: numbers
+          ARGUMENTS
+            LIST id: 18, nodes: 1
+              CONSTANT id: 19, constant_value: UInt64_3, constant_value_type: UInt8
+QUERY id: 0
+  PROJECTION
+    LIST id: 1, nodes: 1
+      MATCHER id: 2, matcher_type: ASTERISK
+        LIST id: 3, nodes: 1
+          REPLACE COLUMN TRANSFORMER id: 4
+            REPLACEMENTS 1
+              REPLACEMENT NAME a EXPRESSION
+                FUNCTION id: 5, function_name: plus, function_type: ordinary
+                  ARGUMENTS
+                    LIST id: 6, nodes: 2
+                      IDENTIFIER id: 7, identifier: a
+                      CONSTANT id: 8, constant_value: UInt64_1, constant_value_type: UInt8
+  JOIN TREE
+    QUERY id: 9, is_subquery: 1
+      PROJECTION
+        LIST id: 10, nodes: 1
+          CONSTANT id: 11, alias: a, constant_value: UInt64_1, constant_value_type: UInt8
+      JOIN TREE
+        IDENTIFIER id: 12, identifier: system.one

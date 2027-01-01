@@ -426,6 +426,20 @@
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
     <script>
 
+    /// The Web UI (`play.html`) saves the login of an empty `user` field in the browser's password
+    /// manager under this placeholder name, and the browser offers a saved login to every page of the
+    /// server. So the `user` field reads as empty here as well while it holds the placeholder: `value`
+    /// is redefined on the element, as in `play.html`.
+    const IMPLICIT_USER_LOGIN = '(default)';
+    {
+        const user_elem = document.getElementById('user');
+        const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(user_elem), 'value');
+        Object.defineProperty(user_elem, 'value', {
+            get() { const user = text.get.call(this); return user === IMPLICIT_USER_LOGIN ? '' : user; },
+            set(user) { text.set.call(this, user); },
+        });
+    }
+
     const $search = document.getElementById('search');
     const $results = document.getElementById('results');
     const $doc = document.getElementById('doc');
@@ -679,9 +693,9 @@
     /// `CommunityMaintainedBadge` -> `Community Maintained`).
     function cloudOnlyBadgeLabel(attributes) {
         const match = /(?:^|\s)supported\s*=\s*\{?\s*\[([^\]]*)\]/.exec(attributes || '');
-        const supported = match
-            ? Array.from(match[1].matchAll(/"([^"]*)"/g), (item) => item[1])
-            : ['cloud', 'private', 'BYOC'];
+        const supported = Array.from((match?.[1] || '').matchAll(/(["'])(.*?)\1/g), (item) => item[2]);
+        if (!supported.length)
+            supported.push('cloud', 'private', 'BYOC');
         const platforms = supported.map((platform) => ({
             cloud: 'ClickHouse Cloud',
             private: 'ClickHouse Private',

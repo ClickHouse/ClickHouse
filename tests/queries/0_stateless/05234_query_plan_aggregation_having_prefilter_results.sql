@@ -248,7 +248,7 @@ SELECT log_comment,
        ProfileEvents['AggregationHavingPrefilterGroupsSkipped'] AS groups_skipped,
        ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] > 0 AS statistics_collected
 FROM system.query_log
-WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE
+WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
   AND current_database = currentDatabase() AND startsWith(log_comment, '05234ap_')
 ORDER BY log_comment;
 
@@ -264,7 +264,7 @@ FROM
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_on') AS on_bytes,
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_off') AS off_bytes
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE
+    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
       AND current_database = currentDatabase() AND log_comment IN ('05234ap_on', '05234ap_off')
 );
 
@@ -279,7 +279,7 @@ FROM
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_none_on') AS on_bytes,
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_none_off') AS off_bytes
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE
+    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
       AND current_database = currentDatabase() AND log_comment IN ('05234ap_none_on', '05234ap_none_off')
 );
 
@@ -291,7 +291,7 @@ FROM
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_lcrep_on') AS on_bytes,
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_lcrep_off') AS off_bytes
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE
+    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
       AND current_database = currentDatabase() AND log_comment IN ('05234ap_lcrep_on', '05234ap_lcrep_off')
 );
 
@@ -303,7 +303,7 @@ FROM
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_lc_on') AS on_bytes,
         anyIf(ProfileEvents['RuntimeDataflowStatisticsOutputBytes'], log_comment = '05234ap_lc_off') AS off_bytes
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 15 MINUTE
+    WHERE type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
       AND current_database = currentDatabase() AND log_comment IN ('05234ap_lc_on', '05234ap_lc_off')
 );
 

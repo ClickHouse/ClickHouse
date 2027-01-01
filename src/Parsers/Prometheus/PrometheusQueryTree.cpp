@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Core/DecimalFunctions.h>
 #include <IO/WriteHelpers.h>
@@ -11,6 +12,7 @@
 #include <fmt/ranges.h>
 
 #include <cmath>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -144,8 +146,10 @@ namespace
     }
 
     template <typename NodeType>
-    NodeType * cloneNodeImpl(const NodeType * node, std::vector<std::unique_ptr<Node>> & node_list)
+    NodeType * cloneNodeImpl(const NodeType * node, VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list)
     {
+        checkStackSize();
+
         auto new_node = std::make_unique<NodeType>(*node);
         for (const auto * & child : new_node->children)
         {
@@ -159,52 +163,52 @@ namespace
     }
 }
 
-Node * PrometheusQueryTree::Scalar::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Scalar::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::StringLiteral::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::StringLiteral::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::InstantSelector::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::InstantSelector::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::RangeSelector::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::RangeSelector::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Subquery::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Subquery::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Offset::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Offset::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::Function::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::Function::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::UnaryOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::UnaryOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::BinaryOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::BinaryOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::AggregationOperator::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
+Node * PrometheusQueryTree::AggregationOperator::clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const
 {
     return cloneNodeImpl(this, node_list_);
 }
@@ -214,7 +218,7 @@ PrometheusQueryTree & PrometheusQueryTree::operator=(const PrometheusQueryTree &
     if (this != &src)
     {
         const Node * new_root = nullptr;
-        std::vector<std::unique_ptr<Node>> new_node_list;
+        VectorWithMemoryTracking<std::unique_ptr<Node>> new_node_list;
         new_node_list.reserve(src.node_list.size());
 
         if (src.root)
@@ -225,7 +229,7 @@ PrometheusQueryTree & PrometheusQueryTree::operator=(const PrometheusQueryTree &
     return *this;
 }
 
-PrometheusQueryTree::PrometheusQueryTree(std::vector<std::unique_ptr<Node>> node_list_, const Node * root_, UInt32 time_scale_)
+PrometheusQueryTree::PrometheusQueryTree(VectorWithMemoryTracking<std::unique_ptr<Node>> node_list_, const Node * root_, UInt32 time_scale_)
     : node_list(std::move(node_list_))
     , root(root_)
     , time_scale(time_scale_)
@@ -259,6 +263,11 @@ namespace
     constexpr const size_t NUM_SPACES_PER_INDENT = 4;
 
     String makeIndent(size_t indent) { return String(indent * NUM_SPACES_PER_INDENT, ' '); }
+
+    String childToString(const PrometheusQueryTree::Node * child, const PrometheusQueryTree & tree, const PrometheusQueryTree::Node::ChildToString * child_to_string)
+    {
+        return child_to_string ? (*child_to_string)(child) : child->toString(tree);
+    }
 }
 
 String PrometheusQueryTree::dumpTree() const
@@ -432,7 +441,7 @@ String PrometheusQueryTree::AggregationOperator::getTypeAndName() const
 }
 
 
-String PrometheusQueryTree::Scalar::toString(const PrometheusQueryTree &) const
+String PrometheusQueryTree::Scalar::toStringImpl(const PrometheusQueryTree &, const ChildToString *) const
 {
     if (std::isfinite(scalar))
     {
@@ -460,12 +469,12 @@ String PrometheusQueryTree::Scalar::toString(const PrometheusQueryTree &) const
     }
 }
 
-String PrometheusQueryTree::StringLiteral::toString(const PrometheusQueryTree &) const
+String PrometheusQueryTree::StringLiteral::toStringImpl(const PrometheusQueryTree &, const ChildToString *) const
 {
     return PrometheusQueryParsingUtil::quoteStringLiteral(string);
 }
 
-String PrometheusQueryTree::InstantSelector::toString(const PrometheusQueryTree &) const
+String PrometheusQueryTree::InstantSelector::toStringImpl(const PrometheusQueryTree &, const ChildToString *) const
 {
     size_t metric_name_matcher_count = 0;
     size_t metric_name_pos = static_cast<size_t>(-1);
@@ -535,23 +544,25 @@ String PrometheusQueryTree::InstantSelector::toString(const PrometheusQueryTree 
     return str;
 }
 
-String PrometheusQueryTree::RangeSelector::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::RangeSelector::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
-    String str = getInstantSelector()->toString(tree);
+    String str = childToString(getInstantSelector(), tree, child_to_string);
     str += "[";
     str += formatDuration(range, tree.time_scale);
     str += "]";
     return str;
 }
 
-String PrometheusQueryTree::Subquery::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::Subquery::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
+    checkStackSize();
+
     bool need_parentheses = (getPrecedence() <= getExpression()->getPrecedence());
 
     String str;
     if (need_parentheses)
         str += "(";
-    str += getExpression()->toString(tree);
+    str += childToString(getExpression(), tree, child_to_string);
     if (need_parentheses)
         str += ")";
 
@@ -565,9 +576,11 @@ String PrometheusQueryTree::Subquery::toString(const PrometheusQueryTree & tree)
     return str;
 }
 
-String PrometheusQueryTree::Offset::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::Offset::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
-    String str = getExpression()->toString(tree);
+    checkStackSize();
+
+    String str = childToString(getExpression(), tree, child_to_string);
     switch (at_modifier)
     {
         case AtModifier::None:
@@ -592,8 +605,10 @@ String PrometheusQueryTree::Offset::toString(const PrometheusQueryTree & tree) c
     return str;
 }
 
-String PrometheusQueryTree::Function::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::Function::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
+    checkStackSize();
+
     String str = function_name;
     str += "(";
     bool need_comma = false;
@@ -601,27 +616,31 @@ String PrometheusQueryTree::Function::toString(const PrometheusQueryTree & tree)
     {
         if (need_comma)
             str += ", ";
-        str += arg->toString(tree);
+        str += childToString(arg, tree, child_to_string);
         need_comma = true;
     }
     str += ")";
     return str;
 }
 
-String PrometheusQueryTree::UnaryOperator::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::UnaryOperator::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
+    checkStackSize();
+
     bool need_parentheses = (getPrecedence() < getArgument()->getPrecedence());
     String str = operator_name;
     if (need_parentheses)
         str += "(";
-    str += getArgument()->toString(tree);
+    str += childToString(getArgument(), tree, child_to_string);
     if (need_parentheses)
         str += ")";
     return str;
 }
 
-String PrometheusQueryTree::BinaryOperator::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::BinaryOperator::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
+    checkStackSize();
+
     auto precedence = getPrecedence();
     auto left_arg_precedence = getLeftArgument()->getPrecedence();
     auto right_arg_precedence = getRightArgument()->getPrecedence();
@@ -631,7 +650,7 @@ String PrometheusQueryTree::BinaryOperator::toString(const PrometheusQueryTree &
     String str;
     if (need_left_parentheses)
         str += "(";
-    str += getLeftArgument()->toString(tree);
+    str += childToString(getLeftArgument(), tree, child_to_string);
     if (need_left_parentheses)
         str += ")";
 
@@ -667,25 +686,21 @@ String PrometheusQueryTree::BinaryOperator::toString(const PrometheusQueryTree &
 
     if (group_left || group_right)
     {
-        if (!extra_labels.empty())
+        str += "(";
+        bool need_comma = false;
+        for (const auto & label : extra_labels)
         {
-            str += "(";
-            bool need_comma = false;
-            for (const auto & label : extra_labels)
-            {
-                if (need_comma)
-                    str += ", ";
-                str += formatLabelName(label);
-                need_comma = true;
-            }
-            str += ")";
+            if (need_comma)
+                str += ", ";
+            str += formatLabelName(label);
+            need_comma = true;
         }
-        str += " ";
+        str += ") ";
     }
 
     if (need_right_parentheses)
         str += "(";
-    str += getRightArgument()->toString(tree);
+    str += childToString(getRightArgument(), tree, child_to_string);
     if (need_right_parentheses)
         str += ")";
 
@@ -718,7 +733,8 @@ int PrometheusQueryTree::BinaryOperator::getPrecedence() const
         return 3;
     if ((operator_name == "+") || (operator_name == "-"))
         return 4;
-    if ((operator_name == "==") || (operator_name == "!=") || (operator_name == "<") || (operator_name == ">") || (operator_name == "<=") || (operator_name == ">="))
+    if ((operator_name == "==") || (operator_name == "!=") || (operator_name == "<") || (operator_name == ">") || (operator_name == "<=") || (operator_name == ">=")
+        || (operator_name == ">/") || (operator_name == "</"))
         return 5;
     if ((operator_name == "and") || (operator_name == "unless"))
         return 6;
@@ -732,8 +748,10 @@ bool PrometheusQueryTree::BinaryOperator::isRightAssociative() const
     return (operator_name == "^"); /// 2 ^ 3 ^ 2 is equivalent to 2 ^ (3 ^ 2)
 }
 
-String PrometheusQueryTree::AggregationOperator::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::AggregationOperator::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
+    checkStackSize();
+
     String str = operator_name;
 
     if (by)
@@ -760,7 +778,7 @@ String PrometheusQueryTree::AggregationOperator::toString(const PrometheusQueryT
     {
         if (need_comma)
             str += ", ";
-        str += arg->toString(tree);
+        str += childToString(arg, tree, child_to_string);
         need_comma = true;
     }
     str += ")";

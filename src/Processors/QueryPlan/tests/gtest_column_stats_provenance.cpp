@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -48,7 +48,7 @@ ColumnStatsProvenance provenance(ColumnStatsOrigin origin, UInt16 transformation
 
 SharedHeader makeHeader(const String & column_name = "k")
 {
-    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto type = DB::make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, column_name)}));
 }
 
@@ -76,7 +76,7 @@ RelationStats inputRelationStats(bool rows_exact = true)
 ActionsDAG makeFilterDAG(const SharedHeader & header)
 {
     ActionsDAG dag(header->getColumnsWithTypeAndName());
-    const auto filter_type = std::make_shared<DataTypeUInt8>();
+    const auto filter_type = DB::make_intrusive<DataTypeUInt8>();
     const auto & predicate
         = dag.addColumn(filter_type->createColumnConstWithDefaultValue(1), filter_type, "__filter");
     dag.addOrReplaceInOutputs(predicate);
@@ -91,19 +91,15 @@ SortDescription sortByKey()
 }
 
 std::unique_ptr<AggregatingStep>
-makeAggregatingStep(const SharedHeader & header, Aggregator::Params params, GroupingSetsParamsList grouping_sets_params = {})
+makeAggregatingStep(AggregationDescription description, AggregationSettings settings)
 {
     return std::make_unique<AggregatingStep>(
-        header,
-        std::move(params),
-        std::move(grouping_sets_params),
-        /*final_=*/true,
-        /*max_block_size_=*/65536,
+        std::move(description),
+        std::move(settings),
         /*aggregation_in_order_max_block_bytes_=*/0,
         /*merge_threads_=*/1,
         /*temporary_data_merge_threads_=*/1,
         /*storage_has_evenly_distributed_read_=*/false,
-        /*group_by_use_nulls_=*/false,
         /*sort_description_for_merging_=*/SortDescription{},
         /*group_by_sort_description_=*/SortDescription{},
         /*should_produce_results_in_order_of_bucket_number_=*/false,
@@ -116,22 +112,23 @@ std::unique_ptr<AggregatingStep> makeAggregationStep(
     bool grouping_sets,
     bool overflow_row)
 {
-    Aggregator::Params params(
-        Names{"k"},
-        AggregateDescriptions{},
-        overflow_row,
-        /*max_threads_=*/1,
-        /*max_block_size_=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5f,
-        /*serialize_string_with_zero_byte_=*/false,
-        /*enable_packed_string_keys_=*/true,
-        /*enable_fixed_and_packed_string_keys_=*/true);
-
     GroupingSetsParamsList grouping_sets_params;
     if (grouping_sets)
         grouping_sets_params.emplace_back(Names{"k"}, Names{});
 
-    return makeAggregatingStep(header, std::move(params), std::move(grouping_sets_params));
+    return makeAggregatingStep(
+        AggregationDescription(
+            header,
+            Names{"k"},
+            AggregateDescriptions{},
+            grouping_sets_params,
+            {.final = true, .only_merge = true, .overflow_row = overflow_row},
+            {}),
+        AggregationSettings{
+            .max_block_size = 65536,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+            .max_threads = 1,
+        });
 }
 
 std::unique_ptr<AggregatingStep> makeAggregationStepWithGroupLimit(
@@ -139,60 +136,26 @@ std::unique_ptr<AggregatingStep> makeAggregationStepWithGroupLimit(
     size_t max_rows_to_group_by,
     OverflowMode overflow_mode)
 {
-    Aggregator::Params params(
-        Names{"k"},
-        AggregateDescriptions{},
-        /*overflow_row_=*/false,
-        max_rows_to_group_by,
-        overflow_mode,
-        /*group_by_two_level_threshold_=*/0,
-        /*group_by_two_level_threshold_bytes_=*/0,
-        /*max_bytes_before_external_group_by_=*/0,
-        /*min_bytes_before_external_group_by_=*/0,
-        /*empty_result_for_aggregation_by_empty_set_=*/false,
-        /*tmp_data_scope_=*/{},
-        /*max_threads_=*/1,
-        /*min_free_disk_space_=*/0,
-        /*compile_aggregate_expressions_=*/false,
-        /*min_count_to_compile_aggregate_expression_=*/0,
-        /*max_block_size_=*/65536,
-        /*enable_prefetch_=*/false,
-        /*only_merge_=*/false,
-        /*optimize_group_by_constant_keys_=*/false,
-        /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5f,
-        StatsCollectingParams{},
-        /*enable_producing_buckets_out_of_order_in_aggregation_=*/true,
-        /*serialize_string_with_zero_byte_=*/false,
-        /*enable_parallel_single_level_merge_=*/false,
-        /*enable_parallel_single_level_merge_by_index_=*/true,
-        /*enable_packed_string_keys_=*/true,
-        /*enable_fixed_and_packed_string_keys_=*/true,
-        /*enable_adaptive_aggregator_=*/false,
-        /*adaptive_aggregator_freeze_threshold_=*/0,
-        /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
-        /*adaptive_aggregator_disable_thaw_=*/false,
-        /*use_aggregation_memory_tracker_=*/true);
-
-    return makeAggregatingStep(header, std::move(params));
+    return makeAggregatingStep(
+        AggregationDescription(header, Names{"k"}, AggregateDescriptions{}, /*grouping_sets_=*/{}, {.final = true}, {}),
+        AggregationSettings{
+            .max_block_size = 65536,
+            .max_rows_to_group_by = max_rows_to_group_by,
+            .group_by_overflow_mode = overflow_mode,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+            .max_threads = 1,
+        });
 }
 
-/// The step that merges the partial states of `aggregating_step`, built from its params and grouping sets like
-/// `makeMergeOfPartialStates` in `makeDistributed.cpp` builds it.
+/// The step that merges the partial states of `aggregating_step`.
 std::unique_ptr<MergingAggregatedStep> makeMergeOfPartialStates(const AggregatingStep & aggregating_step)
 {
-    Aggregator::Params params = aggregating_step.getParams();
-    params.only_merge = true;
-    return std::make_unique<MergingAggregatedStep>(
+    return MergingAggregatedStep::makeForPartialStates(
+        aggregating_step,
         aggregating_step.getOutputHeader(),
-        std::move(params),
-        aggregating_step.getGroupingSetsParamsList(),
-        /*final_=*/true,
-        /*memory_efficient_aggregation_=*/false,
-        /*memory_efficient_merge_threads_=*/1,
-        /*should_produce_results_in_order_of_bucket_number_=*/false,
-        /*max_block_size_=*/65536,
-        /*memory_bound_merging_max_block_bytes_=*/0,
-        /*memory_bound_merging_of_aggregation_results_enabled_=*/false);
+        /*memory_efficient_aggregation=*/false,
+        /*should_produce_results_in_order_of_bucket_number=*/false,
+        /*memory_bound_merging_of_aggregation_results_enabled=*/false);
 }
 
 JoinExpressionActions makeJoinExpressionActions(const Block & left_header, const Block & right_header)
@@ -428,7 +391,7 @@ TEST(ColumnStatsProvenance, ExpressionLineageRecordsValueChangingFunctionsAndCle
     auto to_nullable = FunctionFactory::instance().get("toNullable", getContext().context);
     const auto & preserved = dag.addFunction(materialize, {&input}, "preserved");
     const auto & nullable = dag.addFunction(to_nullable, {&input}, "nullable");
-    const auto & casted = dag.addCast(input, std::make_shared<DataTypeUInt32>(), "casted", getContext().context);
+    const auto & casted = dag.addCast(input, DB::make_intrusive<DataTypeUInt32>(), "casted", getContext().context);
     const auto & collapsed = dag.addFunction(round, {&input}, "collapsed");
     const auto & chained = dag.addFunction(materialize, {&collapsed}, "chained");
     dag.addOrReplaceInOutputs(preserved);
@@ -531,8 +494,8 @@ namespace
 /// A header with the column `passthrough` and the array column `arr`.
 SharedHeader makeArrayJoinHeader(const String & passthrough)
 {
-    const auto element_type = std::make_shared<DataTypeUInt64>();
-    const auto array_type = std::make_shared<DataTypeArray>(element_type);
+    const auto element_type = DB::make_intrusive<DataTypeUInt64>();
+    const auto array_type = DB::make_intrusive<DataTypeArray>(element_type);
     return std::make_shared<const Block>(Block(
         {ColumnWithTypeAndName(element_type->createColumn(), element_type, passthrough),
          ColumnWithTypeAndName(array_type->createColumn(), array_type, "arr")}));
@@ -618,9 +581,10 @@ TEST(ColumnStatsProvenance, ArrayJoinOfExactlyEmptyInputIsExactlyEmpty)
 
 TEST(ColumnStatsProvenance, FilterAboveArrayJoinIsNotPushedBelowIt)
 {
-    /// A filter above an array join leaves its row count unknown unless the input is empty. Pushed below, the filter
-    /// would make the estimate of the sub-join unknown (see `JoinEstimateUnderPlanTimeFilterIsUnknown`), so an empty
-    /// sub-join shows that the filter stays above.
+    /// A filter above an array join leaves its row count unknown unless the input is empty. If the filter were passed
+    /// below the array join, it would make the estimate of the sub-join unknown: the array join is not an expression
+    /// step, so the filter would not be a condition of the join (see `JoinEstimateUnderOtherPlanTimeFilterIsUnknown`).
+    /// An empty sub-join keeps its estimate of 0 rows, which shows that the filter stays above.
     for (const UInt64 join_rows : {UInt64{0}, UInt64{100}})
     {
         SCOPED_TRACE(join_rows);
@@ -1090,26 +1054,115 @@ TEST(ColumnStatsProvenance, JoinEstimatesArePropagated)
     EXPECT_TRUE(propagated_stats.composite);
 }
 
-TEST(ColumnStatsProvenance, JoinEstimateUnderPlanTimeFilterIsUnknown)
+TEST(ColumnStatsProvenance, JoinEstimateUnderJoinConditionFilterIsKept)
 {
     QueryPlan::Node join_node;
     join_node.step = makeOptimizedJoinStep(JoinKind::Inner, JoinStrictness::All, "l");
 
     const auto header = makeHeader("l");
-    QueryPlan::Node filter_node;
-    filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
-    filter_node.children = {&join_node};
+    QueryPlan::Node expression_node;
+    expression_node.step = std::make_unique<ExpressionStep>(header, ActionsDAG(header->getColumnsWithTypeAndName()));
+    expression_node.children = {&join_node};
+    QueryPlan::Node lower_filter_node;
+    lower_filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+    lower_filter_node.children = {&join_node};
 
-    const auto stats = estimateReadRowsCount(filter_node);
-    /// The sub-join's estimate does not account for the filter above it, so the row count is unknown.
-    EXPECT_FALSE(stats.estimated_rows.has_value());
-    EXPECT_TRUE(stats.imprecise_estimate);
-    EXPECT_FALSE(stats.rows_exact);
-    EXPECT_TRUE(stats.composite);
-    ASSERT_TRUE(stats.column_stats.contains("l"));
-    EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(Unmodeled));
-    EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(RowSubset));
-    EXPECT_TRUE(stats.column_stats.at("l").range_provenance.has(RowSubset));
+    /// A filter directly above an inner join, above expressions over it, or above another such filter is one more
+    /// condition of the join. The join graph counts a condition it cannot estimate as keeping every row, so the join's
+    /// own estimate is kept, marked imprecise.
+    for (const auto & [filtered, trace] :
+         {std::pair{&join_node, "above the join"}, std::pair{&expression_node, "above an expression over the join"},
+          std::pair{&lower_filter_node, "above a filter over the join"}})
+    {
+        SCOPED_TRACE(trace);
+        QueryPlan::Node filter_node;
+        filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+        filter_node.children = {filtered};
+
+        const auto stats = estimateReadRowsCount(filter_node);
+        EXPECT_EQ(stats.estimated_rows, 100);
+        EXPECT_TRUE(stats.imprecise_estimate);
+        EXPECT_FALSE(stats.rows_exact);
+        EXPECT_TRUE(stats.composite);
+        ASSERT_TRUE(stats.column_stats.contains("l"));
+        EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(Unmodeled));
+        EXPECT_TRUE(stats.column_stats.at("l").ndv_provenance.has(RowSubset));
+        EXPECT_TRUE(stats.column_stats.at("l").range_provenance.has(RowSubset));
+
+        /// Runtime-filter transport takes the estimate as a hard row cap, so under such a filter it gets none.
+        const auto transport_stats = estimateReadRowsCount(filter_node, {.for_runtime_filter_transport = true});
+        EXPECT_FALSE(transport_stats.estimated_rows.has_value());
+        EXPECT_TRUE(transport_stats.imprecise_estimate);
+    }
+
+    /// Without a filter, the transport gets the sub-join's estimate.
+    EXPECT_EQ(estimateReadRowsCount(join_node, {.for_runtime_filter_transport = true}).estimated_rows, 100);
+
+    /// An estimate that is already imprecise is not kept under a filter: without column statistics an equi-join is
+    /// estimated at its larger input, which can be far below the size of a many-to-many join.
+    QueryPlan::Node imprecise_join_node;
+    auto imprecise_join_step = makeLogicalJoinStep(JoinKind::Inner, JoinStrictness::All);
+    imprecise_join_step->setOptimized(100, {{"l", measuredColumnStats()}}, /*imprecise_estimate_=*/true);
+    imprecise_join_node.step = std::move(imprecise_join_step);
+    QueryPlan::Node filter_over_imprecise_node;
+    filter_over_imprecise_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+    filter_over_imprecise_node.children = {&imprecise_join_node};
+    EXPECT_FALSE(estimateReadRowsCount(filter_over_imprecise_node).estimated_rows.has_value());
+    EXPECT_EQ(estimateReadRowsCount(imprecise_join_node).estimated_rows, 100);
+}
+
+TEST(ColumnStatsProvenance, JoinEstimateUnderOtherPlanTimeFilterIsUnknown)
+{
+    const auto header = makeHeader("l");
+    auto estimate_under_filter = [&](QueryPlan::Node & filtered)
+    {
+        QueryPlan::Node filter_node;
+        filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+        filter_node.children = {&filtered};
+        return estimateReadRowsCount(filter_node);
+    };
+
+    /// A filter above an outer, cross, semi or set-operation join is not taken as a condition of that join, so the row
+    /// count is unknown.
+    for (const auto & [kind, strictness, set_operation] :
+         {std::tuple{JoinKind::Left, JoinStrictness::All, JoinSetOperation::None},
+          std::tuple{JoinKind::Cross, JoinStrictness::All, JoinSetOperation::None},
+          std::tuple{JoinKind::Left, JoinStrictness::Semi, JoinSetOperation::None},
+          std::tuple{JoinKind::Inner, JoinStrictness::All, JoinSetOperation::IntersectDistinct}})
+    {
+        SCOPED_TRACE(fmt::format("{} {} {}", toString(kind), toString(strictness), toString(set_operation)));
+        QueryPlan::Node join_node;
+        auto join_step = makeOptimizedJoinStep(kind, strictness, "l");
+        join_step->getJoinOperator().set_operation = set_operation;
+        join_node.step = std::move(join_step);
+
+        const auto stats = estimate_under_filter(join_node);
+        EXPECT_FALSE(stats.estimated_rows.has_value());
+        EXPECT_TRUE(stats.imprecise_estimate);
+        EXPECT_FALSE(stats.rows_exact);
+    }
+
+    /// Neither is a filter that a step other than an expression separates from an inner join, e.g. a sort.
+    QueryPlan::Node join_node;
+    join_node.step = makeOptimizedJoinStep(JoinKind::Inner, JoinStrictness::All, "l");
+    SortDescription sort_by_l;
+    sort_by_l.emplace_back("l");
+    QueryPlan::Node sorting_node;
+    sorting_node.step = std::make_unique<SortingStep>(header, sort_by_l, 0, SortingStep::Settings(8192));
+    sorting_node.children = {&join_node};
+    EXPECT_FALSE(estimate_under_filter(sorting_node).estimated_rows.has_value());
+
+    /// A second filter directly above the join does not change that: the join is filtered by both, as by a `HAVING`
+    /// above an aggregation and by the `WHERE` below it.
+    QueryPlan::Node lower_filter_node;
+    lower_filter_node.step = std::make_unique<FilterStep>(header, makeFilterDAG(header), "__filter", true);
+    lower_filter_node.children = {&join_node};
+    QueryPlan::Node sorting_over_filter_node;
+    sorting_over_filter_node.step = std::make_unique<SortingStep>(header, sort_by_l, 0, SortingStep::Settings(8192));
+    sorting_over_filter_node.children = {&lower_filter_node};
+    EXPECT_FALSE(estimate_under_filter(sorting_over_filter_node).estimated_rows.has_value());
+    /// Without the filter above the sort, the filter directly above the join is a condition of it.
+    EXPECT_EQ(estimateReadRowsCount(sorting_over_filter_node).estimated_rows, 100);
 }
 
 TEST(ColumnStatsProvenance, JoinEstimatesOfEveryKindAreUnmodeled)

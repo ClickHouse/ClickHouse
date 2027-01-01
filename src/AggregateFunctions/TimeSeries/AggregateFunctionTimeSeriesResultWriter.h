@@ -28,13 +28,13 @@ public:
     /// Array(Nullable(ResultType)) for a numeric result.
     static DataTypePtr createResultType()
     {
-        return createResultType(std::make_shared<DataTypeNumber<ResultType>>());
+        return createResultType(make_intrusive<DataTypeNumber<ResultType>>());
     }
 
     /// Array(Nullable(element_type)) for a result keeping the data type of an argument (e.g. DateTime64 with its scale).
     static DataTypePtr createResultType(const DataTypePtr & element_type)
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(element_type));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(element_type));
     }
 
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)
@@ -80,19 +80,27 @@ private:
 };
 
 
-/// The results are pairs of numbers, stored as Array(Tuple(Nullable(T1), Nullable(T2))) with both elements NULL where
+/// The results are pairs, stored as Array(Tuple(Nullable(T1), Nullable(T2))) with both elements NULL where
 /// there is no result.
 template <typename T1, typename T2>
 class AggregateFunctionTimeSeriesResultWriter<std::pair<T1, T2>>
 {
 public:
-    /// Array(Tuple(<name1> Nullable(T1), <name2> Nullable(T2)))
+    /// Array(Tuple(<name1> Nullable(T1), <name2> Nullable(T2))) for a pair of numbers.
     static DataTypePtr createResultType(const Strings & tuple_element_names)
     {
+        return createResultType(make_intrusive<DataTypeNumber<T1>>(), make_intrusive<DataTypeNumber<T2>>(), tuple_element_names);
+    }
+
+    /// Array(Tuple(<name1> Nullable(first_element_type), <name2> Nullable(second_element_type))) for a pair with
+    /// an element keeping the data type of an argument (e.g. DateTime64 with its scale).
+    static DataTypePtr createResultType(
+        const DataTypePtr & first_element_type, const DataTypePtr & second_element_type, const Strings & tuple_element_names)
+    {
         DataTypes element_types{
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<T1>>()),
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNumber<T2>>())};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), tuple_element_names));
+            make_intrusive<DataTypeNullable>(first_element_type),
+            make_intrusive<DataTypeNullable>(second_element_type)};
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(element_types), tuple_element_names));
     }
 
     AggregateFunctionTimeSeriesResultWriter(IColumn & column, size_t grid_size_)
@@ -143,9 +151,9 @@ private:
     }
 
     template <typename T>
-    static typename ColumnVector<T>::Container & getData(IColumn & column, size_t index)
+    static typename ColumnVectorOrDecimal<T>::Container & getData(IColumn & column, size_t index)
     {
-        return typeid_cast<ColumnVector<T> &>(getElementColumn(column, index).getNestedColumn()).getData();
+        return typeid_cast<ColumnVectorOrDecimal<T> &>(getElementColumn(column, index).getNestedColumn()).getData();
     }
 
     static NullMap & getNullMap(IColumn & column, size_t index)
@@ -155,9 +163,9 @@ private:
 
     const size_t grid_size;
     ColumnArray::Offsets & offsets;
-    typename ColumnVector<T1>::Container & first_data;
+    typename ColumnVectorOrDecimal<T1>::Container & first_data;
     NullMap & first_null_map;
-    typename ColumnVector<T2>::Container & second_data;
+    typename ColumnVectorOrDecimal<T2>::Container & second_data;
     NullMap & second_null_map;
     size_t row_begin = 0;
 };

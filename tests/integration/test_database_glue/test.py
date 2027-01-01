@@ -355,6 +355,43 @@ def test_show_tables_hides_unreadable_tables(started_cluster):
     assert sorted(show_tables) == sorted(names_only)
 
 
+def test_unreadable_tables_are_described_but_not_read(started_cluster):
+    """
+    A table that is in the Glue catalog but that ClickHouse cannot read, addressed by its name:
+    `SHOW CREATE TABLE` describes it with the columns of the catalog, and a read tells why it is unreadable.
+    """
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_unreadable_{uuid.uuid4().hex[:8]}"
+    namespace = f"{test_ref}_ns"
+    load_catalog_impl(started_cluster).create_namespace(namespace)
+
+    # Glue also returns the previous name of a renamed column, marked as not current.
+    columns = [
+        {"Name": "id", "Type": "bigint"},
+        {"Name": "v", "Type": "string", "Parameters": {"iceberg.field.optional": "true"}},
+        {"Name": "ts", "Type": "timestamp_nano"},
+        {"Name": "old", "Type": "int", "Parameters": {"iceberg.field.current": "false"}},
+    ]
+    # A Delta Lake table, a table without a type, and an Iceberg table whose location has no metadata files.
+    tables = {
+        f"{test_ref}_delta": ("delta", "unsupported table_type 'delta'"),
+        f"{test_ref}_untyped": (None, "no table_type"),
+        f"{test_ref}_dangling": ("ICEBERG", "Could not determine metadata_location"),
+    }
+    for table, (table_type, _) in tables.items():
+        create_glue_table_directly(started_cluster, namespace, table, table_type=table_type, columns=columns)
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+
+    for table, (_, reason) in tables.items():
+        name = f"{CATALOG_NAME}.`{namespace}.{table}`"
+        create = node.query(f"SHOW CREATE TABLE {name}")
+        assert "`id` Int64" in create and "`v` Nullable(String)" in create and "`ts` DateTime64(9)" in create, create
+        assert "`old`" not in create and "ENGINE = Other" in create, create
+        assert reason in node.query_and_get_error(f"SELECT * FROM {name}")
+
+
 def drop_clickhouse_glue_table(
     node, database_name, table_name
 ):
@@ -838,6 +875,45 @@ def test_insert(started_cluster):
     node.query(f"INSERT INTO {CATALOG_NAME}.`{root_namespace}.{table_name}` VALUES (NULL, 'AAPL', 193.24, 193.31, tuple('bot'), NULL);", settings={"allow_insert_into_iceberg": 1, 'write_full_path_in_iceberg_metadata': 1})
     catalog.load_table(f"{root_namespace}.{table_name}")
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`") == "\\N\tAAPL\t193.24\t193.31\t('bot')\t{}\n"
+
+
+def test_insert_snapshot_interval(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "max_insert_threads": 1,
+        "max_threads": 1,
+        "max_block_size": 100,
+        "min_insert_block_size_rows": 100,
+        "min_insert_block_size_bytes": 0,
+    }
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_glue_table(started_cluster, node, root_namespace, table_name, "(x Int64)")
+
+    node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
+    node.query(
+        f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
+    )
+
+    catalog = load_catalog_impl(started_cluster)
+    table = catalog.load_table(f"{root_namespace}.{table_name}")
+    snapshots = table.metadata.snapshots
+    assert len(snapshots) == 11
+    for parent, child in zip(snapshots, snapshots[1:]):
+        assert child.parent_snapshot_id == parent.snapshot_id
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
+    assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
+    assert len(table.scan().to_arrow()) == 2000
+
+    assert node.query(f"SELECT count(), sum(x) FROM {table_ref}") == f"2000\t{sum(range(2000))}\n"
 
 
 def test_create(started_cluster):
@@ -1539,6 +1615,131 @@ def test_writes_rebuild_after_glue_version_id_conflict(started_cluster):
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
 
 
+@pytest.mark.parametrize(
+    "operation,action", [("GetTable", "get_table"), ("UpdateTable", "update_table")]
+)
+def test_insert_cleans_files_after_glue_rejection(started_cluster, operation, action):
+    node = started_cluster.instances["node1"]
+    proxy = started_cluster.get_container_id("sts.us-east-1.amazonaws.com")
+    suffix = uuid.uuid4().hex
+    db_name = f"glue_rejection_{suffix}"
+    namespace = f"rejection_{suffix}"
+    table_name = f"t_{suffix}"
+    table_ref = f"{db_name}.`{namespace}.{table_name}`"
+    failpoint = "iceberg_writes_pause_before_commit"
+    settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "iceberg_write_table_statistics_ndv": 1,
+        "max_insert_threads": 1,
+    }
+
+    def files():
+        return {
+            obj.object_name
+            for obj in started_cluster.minio_client.list_objects(
+                "warehouse-glue", prefix=f"{table_name}/", recursive=True
+            )
+        }
+
+    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
+    insert = None
+    try:
+        create_clickhouse_glue_table(
+            started_cluster, node, namespace, table_name, "(x Int64)", catalog_name=db_name
+        )
+        node.query(f"INSERT INTO {table_ref} VALUES (1)", settings=settings)
+        baseline = files()
+        assert sum(path.endswith(".stats") for path in baseline) == 1
+
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+        insert = node.get_query_request(
+            f"INSERT INTO {table_ref} VALUES (2)", settings=settings, timeout=120
+        )
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        assert any(path.endswith(".stats") for path in files() - baseline)
+        started_cluster.exec_in_container(
+            proxy,
+            ["curl", "--fail", "-s", "-X", "POST", f"http://localhost:8081/reject_{action}/{namespace}"],
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        _, error = insert.get_answer_and_error()
+        insert = None
+        assert "ICEBERG_COMMIT_REJECTED" in error, error
+        assert f"Injected {operation} rejection" in error, error
+        injected = started_cluster.exec_in_container(
+            proxy, ["curl", "--fail", "-s", f"http://localhost:8081/injected/{namespace}"]
+        )
+        assert int(injected) == 1
+        assert files() == baseline
+        assert node.query(f"SELECT x FROM {table_ref}") == "1\n"
+    finally:
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        if insert is not None:
+            insert.get_answer_and_error()
+        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+
+
+@pytest.mark.parametrize("operation", ["mutation", "compaction"])
+def test_preserves_files_after_truncated_glue_response(started_cluster, operation):
+    node = started_cluster.instances["node1"]
+    proxy = started_cluster.get_container_id("sts.us-east-1.amazonaws.com")
+    suffix = uuid.uuid4().hex
+    db_name = f"glue_truncated_{suffix}"
+    namespace = f"truncated_{suffix}"
+    table_name = f"t_{suffix}"
+    table_ref = f"{db_name}.`{namespace}.{table_name}`"
+    settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "iceberg_write_table_statistics_ndv": 1,
+    }
+    catalog = load_catalog_impl(started_cluster)
+
+    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
+    try:
+        create_clickhouse_glue_table(
+            started_cluster, node, namespace, table_name, "(x Int64)", catalog_name=db_name
+        )
+        node.query(f"INSERT INTO {table_ref} VALUES (1)", settings=settings)
+        node.query(f"INSERT INTO {table_ref} VALUES (2)", settings=settings)
+        baseline = catalog.load_table((namespace, table_name)).metadata.current_snapshot_id
+
+        started_cluster.exec_in_container(
+            proxy,
+            ["curl", "--fail", "-s", "-X", "POST", f"http://localhost:8081/truncate_update_table/{namespace}"],
+        )
+        queries = {
+            "mutation": f"ALTER TABLE {table_ref} DELETE WHERE x = 2",
+            "compaction": (
+                f"OPTIMIZE TABLE {table_ref} MANIFEST SETTINGS "
+                "allow_experimental_iceberg_compaction = 1, iceberg_manifest_min_count_to_compact = 1"
+            ),
+        }
+        _, error = node.get_query_request(queries[operation], settings=settings, timeout=120).get_answer_and_error()
+        assert "ICEBERG_COMMIT_STATE_UNKNOWN" in error, error
+        injected = started_cluster.exec_in_container(
+            proxy, ["curl", "--fail", "-s", f"http://localhost:8081/injected/{namespace}"]
+        )
+        assert int(injected) == 1
+
+        # The commit landed despite the exception while reading its response body.
+        table = catalog.load_table((namespace, table_name))
+        assert table.metadata.current_snapshot_id != baseline
+        snapshot = table.current_snapshot()
+        referenced = {table.metadata_location, snapshot.manifest_list}
+        referenced.update(manifest.manifest_path for manifest in snapshot.manifests(table.io))
+        for task in table.scan().plan_files():
+            referenced.add(task.file.file_path)
+            referenced.update(file.file_path for file in task.delete_files)
+        assert all(table.io.new_input(path).exists() for path in referenced), referenced
+        expected = [1, 2] if operation == "compaction" else [1]
+        assert node.query(f"SELECT x FROM {table_ref} ORDER BY x") == "".join(f"{x}\n" for x in expected)
+        assert sorted(table.scan().to_arrow()["x"].to_pylist()) == expected
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+
+
 def test_alternating_commits_with_pyiceberg(started_cluster):
     # Iceberg Java and pyiceberg parse the table version only from `<N>-<uuid>.metadata.json`. When ClickHouse named
     # its files `v<N>.metadata.json`, pyiceberg restarted the version at 0 and a later ClickHouse commit wanted a name
@@ -1857,6 +2058,12 @@ def test_table_without_metadata_location(started_cluster):
     create_table_result = node.query(f"SHOW CREATE TABLE {db_name}.`{root_namespace}.{table_name}`")
     assert "Iceberg" in create_table_result, f"Expected Iceberg engine in: {create_table_result}"
 
+    # A database without storage credentials in its engine arguments: the catalog finds the metadata file
+    # with its own credentials.
+    create_clickhouse_glue_database(started_cluster, node, db_name, with_credentials=False)
+    result = node.query(f"SELECT id, value FROM {db_name}.`{root_namespace}.{table_name}` ORDER BY id")
+    assert result == "row1\t1.5\nrow2\t2.5\nrow3\t3.5\n", f"Unexpected result: {result}"
+
     node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
 
 
@@ -1985,7 +2192,7 @@ def test_sts_smoke(started_cluster):
     try:
         result = node.query(
             f"SELECT sum(value) FROM {db_name_fail}.`{root_namespace}.{table_name}` "
-            f"SETTINGS s3_max_single_read_retries = 1, s3_retry_attempts = 1, s3_request_timeout_ms = 1000"
+            f"SETTINGS s3_max_single_read_retries = 1, s3_request_timeout_ms = 1000"
         )
         assert False, f"Expected query to fail with wrong session name but got result: {result}"
     except Exception as e:
@@ -2210,7 +2417,7 @@ def test_sts_external_id(started_cluster):
     try:
         result = node.query(
             f"SELECT sum(value) FROM {db_name_fail}.`{root_namespace}.{table_name}` "
-            f"SETTINGS s3_max_single_read_retries = 1, s3_retry_attempts = 1, s3_request_timeout_ms = 1000"
+            f"SETTINGS s3_max_single_read_retries = 1, s3_request_timeout_ms = 1000"
         )
         assert False, f"Expected query to fail with wrong external id but got result: {result}"
     except Exception as e:
@@ -2488,7 +2695,8 @@ def test_listing_propagates_non_not_found_error(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         # `name = 'ns.table'` is pushed down, so the failing call is the single-namespace listing -- the
@@ -2548,7 +2756,8 @@ def test_exists_table_answers_only_from_not_found(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         error = node.query_and_get_error(

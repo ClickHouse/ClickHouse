@@ -130,7 +130,6 @@ void ASTOptimizeQuery::readJSON(const Poco::JSON::Object & json)
             if (!entry || !(entry->as<ASTIdentifier>() || entry->as<ASTAsterisk>() || entry->as<ASTColumnsRegexpMatcher>() || entry->as<ASTColumnsListMatcher>()))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Each entry of 'deduplicate_by_columns' must be an identifier, an asterisk, or a COLUMNS matcher during AST JSON deserialization");
         }
-        /// This is member-only in `ParserOptimizeQuery`.
     }
     /// `parts_list` is produced by the parser only for `OPTIMIZE ... DRY RUN PARTS '...'`:
     /// a non-empty `ASTExpressionList` of string literals. `formatImpl` prints it only inside
@@ -155,12 +154,14 @@ void ASTOptimizeQuery::readJSON(const Poco::JSON::Object & json)
     else if (dry_run)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "OPTIMIZE ... DRY RUN requires a non-empty 'parts_list' during AST JSON deserialization");
 
-    /// Match `ParserOptimizeQuery`: partition and parts list are children first, followed by the
-    /// database/table identifiers; `deduplicate_by_columns` remains member-only.
+    /// Match `ParserOptimizeQuery`: the partition, the parts list and the columns of `DEDUPLICATE BY`
+    /// are children first, followed by the database/table identifiers.
     if (partition)
         children.push_back(partition);
     if (parts_list)
         children.push_back(parts_list);
+    if (deduplicate_by_columns)
+        children.push_back(deduplicate_by_columns);
     if (database)
         children.push_back(database);
     children.push_back(table);

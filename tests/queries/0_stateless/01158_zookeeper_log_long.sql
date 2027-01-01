@@ -27,7 +27,7 @@ from system.zookeeper_log where event_date >= yesterday() AND event_time >= now(
 order by xid, type, request_idx;
 
 select 'parts';
-with now() - interval 1 hour as cutoff_time,
+with now() - interval 10 minute as cutoff_time,
 query_ids as
 (
     select query_id from system.query_log where event_date >= yesterday() AND event_time >= now() - 600 AND current_database=currentDatabase() and event_time>=cutoff_time
@@ -44,7 +44,7 @@ order by xid, type, request_idx;
 
 select 'blocks';
 
-with now() - interval 1 hour as cutoff_time,
+with now() - interval 10 minute as cutoff_time,
 query_ids as
 (
     select query_id from system.query_log where event_date >= yesterday() AND event_time >= now() - 600 AND current_database=currentDatabase() and event_time>=cutoff_time

@@ -314,6 +314,22 @@ public:
         is_shuffle = is_shuffle_value;
     }
 
+    /** Returns true if the unused projection columns of the subqueries of this query are not removed yet.
+      * `RemoveUnusedProjectionColumnsPass` leaves such a query as it is, because the hash of its tree is a part of
+      * the names of columns, and the columns are removed from a copy of the query when the query is planned:
+      * see `RemoveUnusedProjectionColumnsPass::removeDeferred`.
+      * It is not a part of the query: the hash and the comparison of trees do not look at it.
+      */
+    [[nodiscard]] bool isRemovalOfUnusedColumnsDeferred() const
+    {
+        return is_removal_of_unused_columns_deferred;
+    }
+
+    void setIsRemovalOfUnusedColumnsDeferred(bool value)
+    {
+        is_removal_of_unused_columns_deferred = value;
+    }
+
     /// Returns true if query node WITH section is not empty, false otherwise
     [[nodiscard]] bool hasWith() const
     {
@@ -726,6 +742,13 @@ public:
     /// Resolve query node projection columns
     void resolveProjectionColumns(NamesAndTypes projection_columns_value);
 
+    /// Add a projection column to a resolved query node
+    void addProjectionColumn(QueryTreeNodePtr node, NameAndTypePair column)
+    {
+        getProjection().getNodes().push_back(std::move(node));
+        projection_columns.push_back(std::move(column));
+    }
+
     /// Clear query node projection columns
     void clearProjectionColumns()
     {
@@ -755,18 +778,13 @@ public:
         return children[correlated_columns_list_index]->as<ListNode &>();
     }
 
-    [[nodiscard]] ColumnNodePtrWithHashSet getCorrelatedColumnsSet() const;
+    [[nodiscard]] ColumnNodePtrWithLocalHashSet getCorrelatedColumnsSet() const;
 
     void addCorrelatedColumn(const QueryTreeNodePtr & correlated_column);
 
     /// Returns result type of projection expression if query is correlated
     /// or throws an exception otherwise.
     [[nodiscard]] DataTypePtr getResultType() const override;
-
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::QUERY;
-    }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
@@ -805,6 +823,7 @@ private:
     bool is_limit_by_all = false;
     bool is_shuffle = false;
     bool is_limit_after_all = false;
+    bool is_removal_of_unused_columns_deferred = false;
 
     std::string cte_name;
     NamesAndTypes projection_columns;

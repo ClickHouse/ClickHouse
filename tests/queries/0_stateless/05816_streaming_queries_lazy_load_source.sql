@@ -4,6 +4,7 @@
 -- A `STREAM` query and an incremental refresh work on a `MergeTree` table that has not been loaded yet.
 
 SET enable_streaming_queries = 1;
+SET force_primary_key_reverse_order = 0;
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
@@ -18,7 +19,9 @@ SETTINGS
     part_minmax_index_columns = 'with_block_number_offset';
 CREATE TABLE tgt (k UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t_log (k UInt64) ENGINE = Log;
+CREATE TABLE src_ts (k UInt64, ts DateTime) ENGINE = MergeTree ORDER BY k;
 INSERT INTO src VALUES (1), (2), (3);
+INSERT INTO src_ts VALUES (1, '2020-01-01 00:00:10'), (2, '2020-01-01 00:00:20'), (3, '2020-01-01 00:00:30');
 INSERT INTO t_log VALUES (1);
 
 DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
@@ -28,6 +31,8 @@ USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT 'cold engine', engine FROM system.tables WHERE database = currentDatabase() AND name = 'src';
 SELECT 'stream', count(), sum(k) FROM src STREAM BOUNDED;
 SELECT count() FROM t_log STREAM BOUNDED; -- { serverError ILLEGAL_STREAM }
+SELECT 'cold watermark', k, timeAttribute() FROM src_ts STREAM WATERMARK FOR ts AS ts LIMIT 3;
+SELECT 'loaded watermark', k, timeAttribute() FROM src_ts STREAM WATERMARK FOR ts AS ts LIMIT 3;
 
 CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO tgt EMPTY AS SELECT k FROM src;
 

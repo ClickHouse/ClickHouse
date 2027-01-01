@@ -20,13 +20,13 @@ ColumnsDescription StorageSystemDroppedTables::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"index", std::make_shared<DataTypeUInt32>(), "Index in marked_dropped_tables queue."},
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
-        {"uuid", std::make_shared<DataTypeUUID>(), "Table UUID."},
-        {"engine", std::make_shared<DataTypeString>(), "Table engine name."},
-        {"metadata_dropped_path", std::make_shared<DataTypeString>(), "Path of table's metadata file in metadata_dropped directory."},
-        {"table_dropped_time", std::make_shared<DataTypeDateTime>(), "The time when the next attempt to remove table's data is scheduled on. Usually it's the table when the table was dropped plus `database_atomic_delay_before_drop_table_sec`."},
+        {"index", make_intrusive<DataTypeUInt32>(), "Index in marked_dropped_tables queue."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
+        {"uuid", make_intrusive<DataTypeUUID>(), "Table UUID."},
+        {"engine", make_intrusive<DataTypeString>(), "Table engine name."},
+        {"metadata_dropped_path", make_intrusive<DataTypeString>(), "Path of table's metadata file in metadata_dropped directory."},
+        {"table_dropped_time", make_intrusive<DataTypeDateTime>(), "The time when the next attempt to remove table's data is scheduled on. Usually it's the table when the table was dropped plus `database_atomic_delay_before_drop_table_sec`."},
     };
 }
 
@@ -37,13 +37,20 @@ void StorageSystemDroppedTables::fillData(MutableColumns & res_columns, ContextP
 
     size_t index = 0;
 
-    auto & column_index = assert_cast<ColumnUInt32 &>(*res_columns[index++]);
-    auto & column_database = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_table = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_uuid = assert_cast<ColumnUUID &>(*res_columns[index++]).getData();
-    auto & column_engine = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_metadata_dropped_path = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_table_dropped_time = assert_cast<ColumnUInt32 &>(*res_columns[index++]);
+    auto & column_index = assert_cast<ColumnUInt32 &>(*res_columns[index]);
+    ++index;
+    auto & column_database = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_table = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_uuid = assert_cast<ColumnUUID &>(*res_columns[index]).getData();
+    ++index;
+    auto & column_engine = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_metadata_dropped_path = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_table_dropped_time = assert_cast<ColumnUInt32 &>(*res_columns[index]);
+    ++index;
 
     auto add_row = [&](UInt32 idx, const DatabaseCatalog::TableMarkedAsDropped & table_mark_dropped)
     {
@@ -61,7 +68,10 @@ void StorageSystemDroppedTables::fillData(MutableColumns & res_columns, ContextP
 
     UInt32 idx = 0;
     for (const auto & table_mark_dropped : tables_mark_dropped)
-        add_row(idx++, table_mark_dropped);
+    {
+        add_row(idx, table_mark_dropped);
+        ++idx;
+    }
 }
 
 }

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Parsers/IAST.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -20,8 +22,8 @@ public:
     /** Get the text that identifies this element. */
     String getID(char) const override { return "Stat"; }
 
-    std::vector<String> getColumnNames() const;
-    std::vector<String> getTypeNames() const;
+    Strings getColumnNames() const;
+    Strings getTypeNames() const;
 
     ASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;

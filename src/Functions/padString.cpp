@@ -2,7 +2,9 @@
 #include <Columns/ColumnFixedString.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/memcpySmall.h>
 #include <Columns/ColumnString.h>
+#include <Core/AccurateComparison.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
@@ -10,6 +12,7 @@
 #include <Functions/GatherUtils/Algorithms.h>
 #include <Functions/GatherUtils/Sinks.h>
 #include <Functions/GatherUtils/Sources.h>
+#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -26,6 +29,39 @@ namespace
 {
     /// The maximum new padded length.
     constexpr ssize_t MAX_NEW_LENGTH = 1'000'000;
+
+    template <typename T>
+    ssize_t checkPaddedLength(const T & length)
+    {
+        if constexpr (is_signed_v<T>)
+        {
+            if (length < 0)
+                throw Exception(ErrorCodes::INDEX_OF_POSITIONAL_ARGUMENT_IS_OUT_OF_RANGE,
+                    "New padded length ({}) is negative", DB::toString(length));
+        }
+        if (accurate::greaterOp(length, MAX_NEW_LENGTH))
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE,
+                "New padded length ({}) is too big, maximum is: {}", DB::toString(length), MAX_NEW_LENGTH);
+
+        return static_cast<ssize_t>(length);
+    }
+
+    ssize_t getPaddedLength(const IColumn & column, size_t row)
+    {
+        WhichDataType which(column.getDataType());
+        if (which.isNativeUInt())
+            return checkPaddedLength(column.getUInt(row));
+        if (which.isNativeInt())
+            return checkPaddedLength(column.getInt(row));
+
+        return Field::dispatch([]<typename T>(const T & length) -> ssize_t
+        {
+            if constexpr (is_integer<T>)
+                return checkPaddedLength(length);
+            else
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected an integer column for the new padded length");
+        }, column[row]);
+    }
 
     /// Appends padding characters to a sink based on a pad string.
     /// Depending on how many padding characters are required to add
@@ -88,25 +124,39 @@ namespace
                 return count;
         }
 
-        void appendTo(StringSink & res_sink, size_t num_chars) const
+        ALWAYS_INLINE void appendTo(StringSink & res_sink, size_t num_chars) const
         {
             if (num_chars == 0)
                 return;
 
-            const size_t step = numCharsInPadString();
-            while (true)
+            if (num_chars <= numCharsInPadString())
             {
-                if (num_chars <= step)
-                {
-                    writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(num_chars)}, res_sink);
-                    break;
-                }
-                writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(step)}, res_sink);
-                num_chars -= step;
+                writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(num_chars)}, res_sink);
+                return;
             }
+
+            res_sink.current_offset = appendRepeatedTo(res_sink.elements, res_sink.current_offset, num_chars);
         }
 
     private:
+        [[nodiscard]] NO_INLINE ColumnString::Offset appendRepeatedTo(ColumnString::Chars & chars, ColumnString::Offset offset, size_t num_chars) const
+        {
+            const size_t step = numCharsInPadString();
+            const size_t step_bytes = numCharsToNumBytes(step);
+            while (num_chars > step)
+            {
+                chars.resize(offset + step_bytes);
+                memcpySmallAllowReadWriteOverflow15(&chars[offset], pad_string.data(), step_bytes);
+                offset += step_bytes;
+                num_chars -= step;
+            }
+
+            const size_t tail_bytes = numCharsToNumBytes(num_chars);
+            chars.resize(offset + tail_bytes);
+            memcpySmallAllowReadWriteOverflow15(&chars[offset], pad_string.data(), tail_bytes);
+            return offset + tail_bytes;
+        }
+
         /// Padded copy of the pad string (pun intended).
         PaddedPODArray<UInt8> pad_string;
 
@@ -172,7 +222,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
 
         [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -214,7 +264,7 @@ namespace
 
     private:
         template <typename SourceStrings>
-        void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
+        ALWAYS_INLINE void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
         {
             const auto & chars = strings.getElements();
             bool is_actually_utf8 = is_utf8
@@ -274,17 +324,7 @@ namespace
                 {
                     /// If `is_const_new_length` is true we can get and check the new length only once.
                     auto new_length_slice = lengths.getWhole();
-                    new_length = new_length_slice.elements->getInt(new_length_slice.position);
-                    if (new_length > MAX_NEW_LENGTH)
-                    {
-                        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "New padded length ({}) is too big, maximum is: {}",
-                            std::to_string(new_length), std::to_string(MAX_NEW_LENGTH));
-                    }
-                    if (new_length < 0)
-                    {
-                        throw Exception(
-                            ErrorCodes::INDEX_OF_POSITIONAL_ARGUMENT_IS_OUT_OF_RANGE, "New padded length ({}) is negative", std::to_string(new_length));
-                    }
+                    new_length = getPaddedLength(*new_length_slice.elements, new_length_slice.position);
                     if (is_const_new_length)
                     {
                         size_t rows_count = res_sink.offsets.size();

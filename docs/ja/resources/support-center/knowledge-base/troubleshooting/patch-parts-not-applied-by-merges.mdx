@@ -1,0 +1,191 @@
+---
+title: 'マージが実行されているのに論理更新のパッチパーツが数日間残り続ける理由'
+sidebarTitle: 'マージで適用されないパッチパーツ'
+slug: /resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges
+description: '論理更新 UPDATE のパッチパートは、そのパーティション内のすべてのデータパーツが書き換えられて初めて削除されます。パッチを保持しているパーツを特定し、パッチを適用する方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Managing Data', 'Performance and Optimizations']
+keywords: ['lightweight update', 'patch parts', 'APPLY PATCHES', 'merges', 'data_version', 'min_age_to_force_merge_seconds']
+---
+
+[論理更新 `UPDATE`](/ja/reference/statements/update) によって作成されたパッチパートは、そのパーティション内で更新より古いすべてのデータパーツがマージまたはミューテーションによって書き換えられて初めて削除されます。同じパーティション内であっても、他のパーツのマージは対象外です。バックグラウンドマージの対象として選択されなくなったパーツ (典型的には大きな古いパーツ 1 つ) がパーティションに含まれている場合、そのパーツを書き換えるまでパッチパーツは残り続けます。書き換えには、たとえば [`ALTER TABLE ... APPLY PATCHES`](/ja/reference/statements/alter/apply-patches) を使用します。
+
+## 例 {#example}
+
+以下のテーブルでは `max_bytes_to_merge_at_max_space_in_pool` を小さく設定しているため、最初のパーツは大きすぎて再びマージされることはありません。実際のテーブルでは、デフォルトの上限近くまで大きくなったパーツや、同じパーティション内の他のパーツよりもはるかに大きいパーツがこれと同じ役割を果たします。
+
+```sql
+CREATE TABLE events
+(
+    event_date Date,
+    id UInt64,
+    payload String,
+    status String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY id
+SETTINGS
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1,
+    max_bytes_to_merge_at_max_space_in_pool = 1000000;
+
+INSERT INTO events
+SELECT
+    toDate('2026-01-01') + number % 30,
+    number,
+    hex(sipHash128(number)),
+    'new'
+FROM numbers(200000);
+
+UPDATE events SET status = 'done' WHERE id = 7;
+```
+
+この更新により、`patch-<hash>-<original partition id>` という名前の専用パーティション内にパッチパートが作成されます。
+
+```sql
+SELECT
+    partition_id,
+    name,
+    rows,
+    data_version
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'events' AND active
+ORDER BY name;
+```
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+同じパーティションにさらに行を挿入し、マージを実行させます：
+
+```sql
+INSERT INTO events VALUES ('2026-01-30', 1000001, 'a', 'new');
+INSERT INTO events VALUES ('2026-01-31', 1000002, 'b', 'new');
+
+OPTIMIZE TABLE events;
+```
+
+`system.parts` に対して、もう一度クエリを実行します。
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ 202601                                        │ 202601_4_5_1                                          │      2 │            4 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+パーティション `202601` でマージが実行されましたが、マージされたのは新しい 2 つのパーツでした。大きなパーツ `202601_1_1_0` は書き換えられていないため、パッチパートはまだ残っています。それでも、`SELECT` が読み取り時にパッチを適用するため、その間もクエリは正しい結果を返します。`SELECT status FROM events WHERE id = 7` は `done` を返します。
+
+## 発生する理由 {#why-this-happens}
+
+* パッチがデータパーツに書き込まれるのは、そのパーツ自体が書き換えられたときだけです。具体的には、そのパーツを含むマージ ([`apply_patches_on_merge`](/ja/reference/settings/merge-tree-settings/other#apply_patches_on_merge) 設定、デフォルトで有効) か、ミューテーションによって書き換えられた場合です。
+* バックグラウンドタスクがパッチパートを削除するのは、パーティション内の有効なデータパーツのうち、`data_version` がパッチの `data_version` より小さいものが1つもなくなったときです。更新後に挿入されたパーツは十分に新しいため問題ありません。それより古いパーツはすべて書き換える必要があり、これには更新によって変更された行が1つもないパーツも含まれます。
+* バックグラウンドマージは1つのパーティション内でのみ行われます。また、大きなパーツは小さなパーツよりもマージの頻度が低く、マージ結果が [`max_bytes_to_merge_at_max_space_in_pool`](/ja/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool) を超える場合、そのパーツはマージ対象に選択されません。そのため、隣接する小さなパーツのマージが続いている間も、大きく古いパーツは長期間手つかずのまま残ることがあります。
+
+したがって、テーブルでマージが一定のペースで行われていても、それはパッチが適用されていることを示すものではありません。
+
+## 未適用のパッチパーツがもたらすコスト {#what-pending-patch-parts-cost}
+
+* `SELECT` クエリでは、読み取り時にパッチを適用する必要があります。テーブルにパッチパーツが存在する間はプロジェクションが使用されず、未適用のパッチを持つパーツではスキッピングインデックスも使用されません ([パフォーマンスに関する考慮事項](/ja/reference/statements/update#performance-considerations)を参照) 。
+* パッチパーツを持つテーブルでは遅延マテリアライゼーション ([`query_plan_optimize_lazy_materialization`](/ja/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_materialization)) が使用されません。そのため、列数の多いテーブルに対する `SELECT ... ORDER BY ... LIMIT` クエリのコストが大幅に増加する可能性があります。
+* テーブルのすべてのパッチパーツの非圧縮サイズの合計が [`max_uncompressed_bytes_in_patches`](/ja/reference/settings/merge-tree-settings/max#max_uncompressed_bytes_in_patches) (デフォルトは 30 GiB) に達すると、以降の論理更新は `TOO_LARGE_LIGHTWEIGHT_UPDATES` エラーで拒否されます。
+
+## パッチを保持するパーツを特定する {#find-the-parts-that-hold-patches}
+
+テーブルごとにパッチパーツの数を集計します：
+
+```sql
+SELECT
+    database,
+    `table`,
+    count() AS patch_parts,
+    sum(rows) AS rows_in_patches,
+    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed
+FROM system.parts
+WHERE active AND startsWith(partition_id, 'patch-')
+GROUP BY
+    database,
+    `table`
+ORDER BY sum(data_uncompressed_bytes) DESC;
+```
+
+```text
+   ┌─database─┬─table──┬─patch_parts─┬─rows_in_patches─┬─uncompressed─┐
+1. │ default  │ events │           1 │               1 │ 91.00 B      │
+   └──────────┴────────┴─────────────┴─────────────────┴──────────────┘
+```
+
+次に、1 つのテーブルについて、同じパーティション内の最新のパッチよりも古いデータパーツを一覧表示します。パッチパーツを保持し続けているのは、これらのパーツです。
+
+```sql
+WITH patches AS
+    (
+        SELECT
+            replaceRegexpOne(partition_id, '^patch-[0-9a-f]{32}-', '') AS base_partition_id,
+            max(data_version) AS newest_patch_version
+        FROM system.parts
+        WHERE database = currentDatabase() AND `table` = 'events' AND active AND startsWith(partition_id, 'patch-')
+        GROUP BY base_partition_id
+    )
+SELECT
+    partition_id,
+    name,
+    data_version,
+    newest_patch_version,
+    rows,
+    formatReadableSize(bytes_on_disk) AS size
+FROM system.parts AS parts
+INNER JOIN patches ON parts.partition_id = patches.base_partition_id
+WHERE database = currentDatabase() AND `table` = 'events' AND active AND data_version < newest_patch_version
+ORDER BY bytes_on_disk DESC;
+```
+
+```text
+   ┌─partition_id─┬─name─────────┬─data_version─┬─newest_patch_version─┬───rows─┬─size─────┐
+1. │ 202601       │ 202601_1_1_0 │            1 │                    2 │ 200000 │ 6.91 MiB │
+   └──────────────┴──────────────┴──────────────┴──────────────────────┴────────┴──────────┘
+```
+
+## パッチを適用する {#apply-the-patches}
+
+溜まったパッチを今すぐ適用するには、テーブル全体または特定のパーティションに対して `APPLY PATCHES` を実行します。これは影響を受けるカラムのみを書き換えるミューテーションです。バックグラウンドで実行され、進行状況は [`system.mutations`](/ja/reference/system-tables/mutations) で確認できます。次の例では、`mutations_sync` を使用して完了を待機します。
+
+```sql
+ALTER TABLE events APPLY PATCHES IN PARTITION 202601 SETTINGS mutations_sync = 2;
+```
+
+先ほどの例で実行した `system.parts` に対するクエリは、次の結果を返すようになります：
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0_6                                        │ 200000 │            6 │
+2. │ 202601                                        │ 202601_4_5_1_6                                        │      2 │            6 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+両方のデータパーツの `data_version` が、パッチのバージョンを上回るようになりました。適用済みのパッチパートは、バックグラウンドのクリーンアップによって削除されるまでの短い間、引き続き有効として表示されます。バックログは、パッチパーツの数ではなく、上記のクエリのようにデータパーツの `data_version` で判断してください。
+
+`OPTIMIZE TABLE events PARTITION 202601 FINAL` でもパッチは適用されますが、この場合はパーティション内のすべてのパーツのすべてのカラムが書き換えられます。
+
+ステートメントを手動で実行せずにパッチの経過時間に上限を設けるには、古いパーツのマージを強制します。
+
+* [`min_age_to_force_merge_seconds`](/ja/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_seconds) は、範囲内のすべてのパーツが指定した経過時間より古くなった時点でパーツをマージします。[`min_age_to_force_merge_on_partition_only`](/ja/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_on_partition_only) を併用するとパーティション全体に対してのみ適用されるため、挿入が続いているパーティションはこの方法ではマージされません。
+* ClickHouse 26.2 以降、これらの強制マージはデフォルトで `max_bytes_to_merge_at_max_space_in_pool` を考慮するため ([`enable_max_bytes_limit_for_min_age_to_force_merge`](/ja/reference/settings/merge-tree-settings/enable#enable_max_bytes_limit_for_min_age_to_force_merge) 設定) 、すでにサイズ上限に達しているパーツは書き換えられません。
+* ClickHouse 26.9 以降で利用可能な [`min_partition_age_to_force_merge_seconds`](/ja/reference/settings/merge-tree-settings/min#min_partition_age_to_force_merge_seconds) は、挿入が行われなくなったパーティションでマージを強制します。
+* 単一のデータパーツのみで構成されるパーティションは、`min_age_to_force_merge_seconds` ではマージされません。その場合は `APPLY PATCHES` を使用してください。
+
+強制マージが行われるたびに対象のパーツは丸ごと書き換えられるため、大きなテーブルでこれらの設定を有効化する前に、対象となるパーツのサイズを確認してください。
+
+## 関連ページ {#related-pages}
+
+* [論理更新 `UPDATE`](/ja/reference/statements/update)
+* [`ALTER TABLE ... APPLY PATCHES`](/ja/reference/statements/alter/apply-patches)
+* [パーツのマージ](/ja/concepts/core-concepts/merges)

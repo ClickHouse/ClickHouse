@@ -7,9 +7,13 @@
 #include <base/scope_guard.h>
 #include <Common/Stopwatch.h>
 #include <Core/Joins.h>
+#include <Core/Settings.h>
+#include <Interpreters/ActionsDAGTraversal.h>
+#include <Interpreters/Context.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -28,8 +32,10 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
@@ -71,6 +77,16 @@ extern const Event AutoParallelReplicasBytesPerReplica;
 namespace DB
 {
 
+namespace FailPoints
+{
+extern const char auto_parallel_replicas_pause_before_building_replicas_plan[];
+}
+
+namespace Setting
+{
+extern const SettingsBool enable_shared_storage_snapshot_in_query;
+}
+
 namespace
 {
 
@@ -91,6 +107,26 @@ bool planReadsFromOtherReplicas(QueryPlan::Node & root)
     Stack stack;
     traverseQueryPlan(stack, root, [&](const auto & frame_node) { found |= isReadFromOtherReplicas(*frame_node.step); });
     return found;
+}
+
+/// Gives the statistics the decision stood on to the coordinators of the replicas plan. The query sent to each replica
+/// carries them, so that the replica decides alike when the query comes to it, see `ParallelReplicasDataflowStatistics`.
+void passStatisticsToCoordinators(QueryPlan::Node & root, const ParallelReplicasDataflowStatistics & statistics)
+{
+    Stack stack;
+    traverseQueryPlan(
+        stack,
+        root,
+        [&](const auto & frame_node)
+        {
+            ParallelReplicasReadingCoordinatorPtr coordinator;
+            if (const auto * query_based = typeid_cast<const ReadFromParallelRemoteReplicasStep *>(frame_node.step.get()))
+                coordinator = query_based->getCoordinator();
+            else if (const auto * plan_based = typeid_cast<const ReadFromParallelReplicasStep *>(frame_node.step.get()))
+                coordinator = plan_based->getCoordinator();
+            if (coordinator)
+                coordinator->setDataflowStatistics(statistics);
+        });
 }
 
 /// Steps that can sit between the `Union` and the node the two plans have in common without changing
@@ -411,7 +447,7 @@ void collectLazyReads(const QueryPlan::Node & branch_root, CoordinatedReads & re
 size_t canonicalChild(const QueryPlan::Node & node, size_t index)
 {
     if (const auto * join_step = typeid_cast<const JoinStep *>(node.step.get());
-        join_step && node.children.size() == 2 && isRight(join_step->getJoin()->getTableJoin().kind()))
+        join_step && node.children.size() == 2 && isRight(join_step->getJoin()->getJoinSpec().kind))
     {
         /// Only ever the two children of this join: the caller walks indices of one plan and declines
         /// before that when the two plans' child counts differ, so a node with two children is asked
@@ -505,8 +541,8 @@ bool collectCoordinatedReads(const QueryPlan::Node & replicas_node_in, const Que
     /// This node is on the way to the read, so it is one of the steps the statistics have to survive.
     if (typeid_cast<const JoinLazyColumnsStep *>(single_node.step.get()))
     {
-        /// Which side is which is not a decision here: this is not a SQL join, the step has neither a kind
-        /// nor `swap_streams`, and its inputs are positional - input 0 is the main branch, input 1 the lazy
+        /// Which side is which is not a decision here: this is not a SQL join, the step has no kind,
+        /// and its inputs are positional - input 0 is the main branch, input 1 the lazy
         /// one. `updatePipeline` hands the two pipelines to `LazyMaterializingTransform` in exactly that
         /// order, so the order is what makes the step work at all, not a convention this function relies
         /// on. Both places that build it (`optimizeLazyMaterialization2` and `optimizeLazyFinal`) unite the
@@ -656,6 +692,64 @@ FindSingleNodeReadByOccurrence makeSingleNodeReadFinder(QueryPlan::Node & single
     };
 }
 
+using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree *, UnorderedSetWithMemoryTracking<UInt128>>;
+
+/// For every read under `root`, the hashes of the conditions its plan filters it by: the row policy, `PREWHERE` and
+/// the filters above the read, as index analysis collects them (see `optimizePrimaryKeyConditionAndLimit`). A
+/// condition reads columns of the table, so the two plans hash it alike. A join runtime filter is left out: it is known
+/// only when the query runs, so it selects no ranges, and only the join order of one plan may have it. If index
+/// analysis starts to take conditions from somewhere other than `collectFiltersAndLimitOfSource`, collect them here too.
+ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
+{
+    ConditionsOfReads conditions_of_reads;
+    Stack stack;
+    traverseQueryPlan(
+        stack,
+        root,
+        [&](auto & frame_node)
+        {
+            const auto * read = typeid_cast<const ReadFromMergeTree *>(frame_node.step.get());
+            if (!read)
+                return;
+            auto & conditions = conditions_of_reads[read];
+
+            /// Only the steps index analysis took the conditions from: the walk goes up from the read through filters,
+            /// expressions and `ARRAY JOIN`, and stops at any other step, such as a join or an aggregation.
+            const auto collected = collectFiltersAndLimitOfSource(stack);
+            ActionsDAG::NodeRawConstPtrs filter_nodes;
+            for (const auto & filter : collected.filters)
+                filter_nodes.push_back(&filter.dag.findInOutputs(filter.column_name));
+            /// One filter over the columns of the table, as the read builds it for index analysis (see
+            /// `SourceStepWithFilter::applyFilters`), split into conjuncts below: the plans can name the columns
+            /// differently, and split the same conditions differently between the row policy, `PREWHERE` and the filters.
+            const auto filter
+                = ActionsDAG::buildFilterActionsDAG(filter_nodes, read->getQueryInfo().buildNodeNameToInputNodeColumn());
+            if (!filter)
+                return;
+
+            const auto is_runtime_filter_id = [](const auto * node) { return node->is_runtime_filter_id; };
+            for (const auto * output : filter->getOutputs())
+            {
+                for (const auto * condition : ActionsDAG::extractConjunctionAtoms(output))
+                {
+                    if (anyReachableNode({condition}, is_runtime_filter_id))
+                        continue;
+                    SipHash hash;
+                    /// With the values of large constants: each analysis folds a constant on its own, so the columns
+                    /// holding them differ even when the values are equal. This runs only once the plan was chosen.
+                    condition->updateHash(
+                        hash,
+                        /*build_independent=*/true,
+                        /*input_header=*/nullptr,
+                        /*with_variable_size_constant_values=*/true,
+                        /*for_autopr_plan_matching=*/true);
+                    conditions.insert(hash.get128());
+                }
+            }
+        });
+    return conditions_of_reads;
+}
+
 /// Hand every read in the parallel replicas plan the analysis the single-node plan already produced for
 /// the same read. Without this only the matched read gets an analysis and the rest scan everything - on
 /// TPC-H q03, 1045 marks against 614.
@@ -765,6 +859,88 @@ bool transplantAnalysisToAllReads(
         }
     }
 
+    /// The transplanted analysis names parts of the single-node read's snapshot, but the candidate keeps
+    /// its own snapshot, and the reader takes alter conversions, patch parts and on-the-fly mutations from
+    /// it. Two snapshots taken at different moments would pair one moment's ranges with another's
+    /// mutations, which reads rows neither moment has. Require both to be the very same capture, for every
+    /// read before any is handed an analysis. `metadata` is not compared: a read may legitimately clone it
+    /// to add virtual columns, while `data` - the parts and the mutations snapshot - was built against the
+    /// metadata it was captured with.
+    for (const auto & [replicas_read, single_node_read] : paired_by_replicas_read)
+    {
+        /// A read of projection parts selects that projection's parts and columns, and its snapshot is
+        /// its own: the projection optimizers and `mergeTreeProjection` build it with a `cloneEmpty`
+        /// mutations snapshot, so it never equals the snapshot its counterpart has. Decline it before
+        /// the snapshots are compared. The pairing cannot tell it from a base read: it keeps the table
+        /// and the table expression name of the read it replaced, and the hash of the matched node sets
+        /// them apart only inside its subtree, not, for example, on the other side of a `JOIN`.
+        if (single_node_read->readsProjectionParts() || replicas_read->readsProjectionParts())
+        {
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "Read of {} reads projection parts, which have a storage snapshot of their own; not transplanting "
+                "index analysis. Skipping optimization",
+                single_node_read->getStorageID().getNameForLogs());
+            return false;
+        }
+
+        const bool same_snapshot = single_node_read->getStorageSnapshot()->data == replicas_read->getStorageSnapshot()->data
+            && single_node_read->getMutationsSnapshot() == replicas_read->getMutationsSnapshot();
+        if (!same_snapshot)
+        {
+            /// A read takes its snapshot from the query-wide cache when its own context enables it, and a
+            /// `SETTINGS` clause of a subquery may disable it for some reads only. Two reads that both took
+            /// it from the cache have the same snapshot; projection reads, which have their own, are
+            /// declined above.
+            [[maybe_unused]] const auto shares_cached_snapshot = [](const ReadFromMergeTree & read)
+            {
+                const auto & context = read.getContext();
+                return context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query] && context->hasQueryContext()
+                    && context->getQueryMetadataCache();
+            };
+            chassert(!shares_cached_snapshot(*single_node_read) || !shares_cached_snapshot(*replicas_read));
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "Read of {} in the replicas plan has another storage snapshot than its counterpart in the "
+                "single-node plan; not transplanting index analysis. Skipping optimization",
+                replicas_read->getStorageID().getNameForLogs());
+            return false;
+        }
+    }
+
+    /// The transplanted analysis was made for the single-node read, and the candidate reads by it under its own
+    /// conditions. The plans come from two analyses of the query, which may fold an expression to different constants
+    /// (`generateRandomStructure`, a SQL function replaced in between), and they were matched only on the subtree the
+    /// replicas execute. So the candidate has to apply the same conditions as the single-node read, and take the same
+    /// other inputs of the analysis (`differenceInAnalysisInputs`): the analysis holds more than the ranges, such as
+    /// the granules a top-K read without a filter can take its rows from. The conditions are compared as the plans have
+    /// them now, not as they were analyzed: direct read from a text index has rewritten them in both since.
+    const auto single_node_conditions = collectConditionsOfReads(single_node_root);
+    const auto replicas_conditions = collectConditionsOfReads(replicas_root);
+    for (const auto & [replicas_read, single_node_read] : paired_by_replicas_read)
+    {
+        if (replicas_conditions.at(replicas_read) != single_node_conditions.at(single_node_read))
+        {
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "Read of {} in the replicas plan does not apply the same conditions as its counterpart in the single-node "
+                "plan; not transplanting index analysis. Skipping optimization",
+                replicas_read->getStorageID().getNameForLogs());
+            return false;
+        }
+
+        if (const auto * difference = replicas_read->differenceInAnalysisInputs(*single_node_read))
+        {
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "Read of {} in the replicas plan differs from its counterpart in the single-node plan in {}; "
+                "not transplanting index analysis. Skipping optimization",
+                replicas_read->getStorageID().getNameForLogs(),
+                difference);
+            return false;
+        }
+    }
+
     for (auto * replicas_read : replicas_reads)
     {
         auto * single_node_read = paired_by_replicas_read.at(replicas_read);
@@ -774,27 +950,18 @@ bool transplantAnalysisToAllReads(
         /// replicas plan.
         auto analyzed = single_node_read->getOrCreateAnalyzedResult();
 
-        /// A read that a projection answered selects that projection's parts and columns. The
-        /// candidate is built with `optimize_projection` off, so its reads are of the base table and
-        /// none of that applies to them. The pairing cannot tell the two apart: a projection read
-        /// keeps the table and the table expression name of the base read it replaced. What keeps them
-        /// apart today is the hash of the node the decision is matched on, taken bottom-up over its
-        /// subtree: a read contributes only its name, its table and its `PREWHERE`, but the steps above
-        /// a projection read serialize differently and the hash disagrees, so the optimization stops
-        /// long before here. Decline rather than rest on that, for a read outside that subtree would
-        /// reach this point.
-        if (analyzed && analyzed->readFromProjection())
-        {
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "Read of {} in the single-node plan is answered from a projection, which the plan for parallel "
-                "replicas does not use; not transplanting index analysis. Skipping optimization",
-                single_node_read->getStorageID().getNameForLogs());
-            return false;
-        }
-
         if (analyzed)
         {
+            /// The analysis also names the columns to read, and those are each read's own: lazy materialization can take
+            /// columns out of the read of one plan only, and a column only one plan reads above the read is not among
+            /// the conditions. Do not change the analysis in place, the single-node plan is still the one to run if the
+            /// adoption is declined later.
+            const auto & column_names = replicas_read->getAllColumnNames();
+            if (!column_names.empty() && column_names != analyzed->column_names_to_read)
+            {
+                analyzed = std::make_shared<ReadFromMergeTree::AnalysisResult>(*analyzed);
+                analyzed->column_names_to_read = column_names;
+            }
             replicas_read->setAnalyzedResult(analyzed);
             /// Hand over the conditions as well, not only the ranges they produced. The replicas plan is
             /// built with `query_plan_optimize_primary_key` off, so `applyFilters` never runs on its reads
@@ -1073,7 +1240,7 @@ void considerEnablingParallelReplicas(
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "Not building the parallel replicas plan because the largest read in the plan gives at most {} bytes per replica, "
-                "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                 max_bytes_to_read / num_replicas,
                 min_bytes_per_replica);
             return;
@@ -1085,11 +1252,16 @@ void considerEnablingParallelReplicas(
     /// matched them left the latter's key under the single-replica plan's root, so no replicas plan has to be
     /// built to find it again. Mode 2 recollects, so it always matches against a fresh replicas plan, and with
     /// `automatic_parallel_replicas_remember_boundary` off every query does.
-    const auto nopr_node_hashes = calculateHashTableCacheKeys(root);
+    ///
+    /// The statistics and the remembered boundary are for the next execution, which folds `now() - INTERVAL 1 DAY` to
+    /// another value, so their keys take such a constant as the expression it was folded from. The remembered boundary
+    /// can only decline: a plan that goes parallel is matched again below, on the values.
+    const auto statistics_keys = calculateHashTableCacheKeys(
+        root, /*for_autopr_plan_matching=*/false, optimization_settings.query_folded_constants.get());
     auto & stats_cache = getRuntimeDataflowStatisticsCache();
     /// Where the replicas' half ends also depends on settings that leave the single-replica plan as it is, so the
     /// key carries them beside the root's hash.
-    const auto root_key = sipHash64Of(nopr_node_hashes.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
+    const auto root_key = sipHash64Of(statistics_keys.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
     QueryPlan::Node * single_replica_plan_boundary = nullptr;
     size_t single_replica_plan_boundary_hash = 0;
     ReadFromMergeTree * remembered_coordinated_read = nullptr;
@@ -1105,10 +1277,10 @@ void considerEnablingParallelReplicas(
         if (const auto remembered = stats_cache.getBoundary(root_key))
         {
             std::tie(single_replica_plan_boundary, single_replica_plan_boundary_hash)
-                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, nopr_node_hashes);
+                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, statistics_keys);
             if (single_replica_plan_boundary)
                 remembered_coordinated_read
-                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, nopr_node_hashes);
+                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, statistics_keys);
         }
     }
 
@@ -1175,6 +1347,8 @@ void considerEnablingParallelReplicas(
     /// `selectRangesToRead` below reuses those `indexes` (it builds them only `if (!indexes)`), so it
     /// adds no set that collecting later would catch.
     auto built_sets = collectBuiltSets(query_plan);
+    /// The reads of this plan already hold their storage snapshots; the plan built below takes its own.
+    FailPointInjection::pauseFailPoint(FailPoints::auto_parallel_replicas_pause_before_building_replicas_plan);
     Stopwatch plan_build_watch;
     auto build_result = optimization_settings.query_plan_with_parallel_replicas_builder(
         built_sets, makeSingleNodeReadFinder(root), getLogger("AutoParallelReplicas"));
@@ -1221,9 +1395,19 @@ void considerEnablingParallelReplicas(
     }
     LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
 
-    const auto pr_node_hashes = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode());
-    std::tie(single_replica_plan_boundary, single_replica_plan_boundary_hash)
-        = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_node_hashes);
+    /// The replicas plan takes over this plan's index analysis, so the two are to match only where they compute the same
+    /// values. The statistics keys above leave out a large constant, which can differ between the plans, and they hash a
+    /// folded `now()` as its expression, which does not tell its values apart. So the plans are matched on keys that hash
+    /// a constant by its value, and identify a large one by the column holding it: the plans share that column for the
+    /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
+    /// analysis of the replicas plan folds `now()` to what the analysis of this plan did (see `QueryFoldedConstantsCache`),
+    /// so the two agree on it. The statistics keys stay what the statistics and the boundary are stored under: the
+    /// boundary remembered from them can only decline.
+    const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
+    const auto pr_node_hashes
+        = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
+    single_replica_plan_boundary
+        = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_matching_hashes).first;
     if (!single_replica_plan_boundary)
     {
         /// `findCorrespondingNodeInSingleNodePlan` has logged why. Both plans in full, each step tagged with
@@ -1234,10 +1418,11 @@ void considerEnablingParallelReplicas(
             "No usable match for hash {}. Plan with parallel replicas:\n{}\nSingle-node plan:\n{}",
             pr_node_hashes.at(replicas_plan_boundary),
             explainWithHashes(*plan_with_parallel_replicas, pr_node_hashes),
-            explainWithHashes(query_plan, nopr_node_hashes));
+            explainWithHashes(query_plan, nopr_matching_hashes));
         end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
         return;
     }
+    single_replica_plan_boundary_hash = statistics_keys.at(single_replica_plan_boundary);
 
     /// Now we need to identify the reading step that should be instrumented for statistics collection.
     /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its
@@ -1274,7 +1459,7 @@ void considerEnablingParallelReplicas(
         stats_cache.setBoundary(
             root_key,
             {.boundary_hash = single_replica_plan_boundary_hash,
-             .coordinated_read_hash = nopr_node_hashes.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
+             .coordinated_read_hash = statistics_keys.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
 
     /// The replicas plan exists now, so the decision cannot ask for it again.
     [[maybe_unused]] const bool needs_replicas_plan = decideAtBoundary(
@@ -1402,18 +1587,16 @@ static bool decideAtBoundary(
         if (apply_plan_with_parallel_replicas)
         {
             const auto max_threads = optimization_settings.max_threads;
-            // This value is an upper bound on the number of threads that can be used for reading (we simply don't have enough data to utilize more threads).
-            // Since the Auto PR optimization is currently estimates only reading, it is better to use this value to avoid overestimating the benefits of PRs.
-            /// Ignoring the cap makes both sides of the comparison divide by the real thread counts.
-            /// Otherwise a read too small to occupy `max_threads` clamps both sides to the same value,
-            /// the comparison collapses to `0 > output_bytes / replicas`, and the query is decided here
-            /// rather than by the cost model - which is the point of the cap outside of testing.
-            const auto effective_max_reading_threads
-                = (optimization_settings.automatic_parallel_replicas_ignore_thresholds
-                   || !optimization_settings.min_bytes_per_task_for_reading)
-                ? SIZE_MAX
-                : stats->input_bytes / optimization_settings.min_bytes_per_task_for_reading + 1;
             const auto num_replicas = optimization_settings.max_parallel_replicas;
+            /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
+            /// least one task per stream: a stream reads at least a task at a time, and a replica asks the
+            /// coordinator for a task per stream at once. There can be more streams than threads
+            /// (`max_streams_to_max_threads_ratio`). This is only a sanity check of that premise; which reads are too
+            /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
+            const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
+            const size_t tasks = source_reading_step->getTasksForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas);
+            const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
+                || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
             /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
@@ -1426,11 +1609,11 @@ static bool decideAtBoundary(
             const bool output_is_replicated = typeid_cast<const LimitStep *>(boundary_step)
                 || typeid_cast<const NegativeLimitStep *>(boundary_step)
                 || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
-                || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
+                || (boundary_aggregating_step && boundary_aggregating_step->getDescription().top_k.has_value());
             const size_t output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
-            const auto local_plan_cost_estimation = stats->input_bytes / std::min<size_t>(max_threads, effective_max_reading_threads);
+            const auto local_plan_cost_estimation = stats->input_bytes / max_threads;
             const auto replicas_plan_cost_estimation
-                = (stats->input_bytes / std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads)) + stats->output_bytes / output_replicas_divisor;
+                = stats->input_bytes / (max_threads * num_replicas) + stats->output_bytes / output_replicas_divisor;
             /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
             /// other read of the subtree runs on each replica in full, so the cluster does
             /// `num_replicas` times that work for no change in wall-clock time - the comparison above
@@ -1442,7 +1625,7 @@ static bool decideAtBoundary(
             const auto total_read_bytes = stats->input_bytes + stats->duplicated_bytes;
             const double duplicated_read_ratio
                 = total_read_bytes ? static_cast<double>(stats->duplicated_bytes) / static_cast<double>(total_read_bytes) : 0.0;
-            const bool replicas_plan_is_cheaper = local_plan_cost_estimation > replicas_plan_cost_estimation;
+            const bool replicas_plan_is_cheaper = enough_tasks && local_plan_cost_estimation > replicas_plan_cost_estimation;
             const bool rejected_by_duplicated_reads = replicas_plan_is_cheaper
                 && duplicated_read_ratio > static_cast<double>(optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
             const bool rejected_by_threshold = replicas_plan_is_cheaper
@@ -1466,11 +1649,18 @@ static bool decideAtBoundary(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
+                "The read has {} tasks for {} streams on each of {} replicas{}",
+                tasks,
+                streams,
+                num_replicas,
+                enough_tasks ? "" : ", fewer than one per stream: not distributing it");
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
                 "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
                 stats->input_bytes,
-                std::min<size_t>(max_threads, effective_max_reading_threads),
+                max_threads,
                 stats->input_bytes,
-                std::min<size_t>(max_threads * num_replicas, effective_max_reading_threads),
+                max_threads * num_replicas,
                 stats->output_bytes,
                 output_replicas_divisor,
                 local_plan_cost_estimation,
@@ -1500,7 +1690,7 @@ static bool decideAtBoundary(
                     LOG_TRACE(
                         getLogger("AutoParallelReplicas"),
                         "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
-                        "less than automatic_parallel_replicas_min_bytes_per_replica {}",
+                        "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
                         stats->input_bytes,
                         stats->input_bytes / num_replicas,
                         optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);
@@ -1565,6 +1755,8 @@ static bool decideAtBoundary(
                         "Skipping optimization");
                     return false;
                 }
+                passStatisticsToCoordinators(
+                    *replicas->plan->getRootNode(), {.key = single_replica_plan_boundary_hash, .statistics = *stats});
                 LOG_TRACE(
                     getLogger("AutoParallelReplicas"),
                     "Replacing the plan with the parallel replicas one for hash {}",
@@ -1616,8 +1808,11 @@ static bool decideAtBoundary(
         if (!replicas)
             return true;
 
-        auto statistics_block
-            = std::make_shared<RuntimeDataflowStatisticsBlock>(single_replica_plan_boundary_hash, rows_to_read, undecided_query_key);
+        auto statistics_block = std::make_shared<RuntimeDataflowStatisticsBlock>(
+            single_replica_plan_boundary_hash,
+            rows_to_read,
+            optimization_settings.automatic_parallel_replicas_max_counted_ranges,
+            undecided_query_key);
         auto updater = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block);
 
         /// A replica whose partial aggregation uses memory-bound merging sorts its output by the group
@@ -1626,12 +1821,11 @@ static bool decideAtBoundary(
         /// sort it.
         ///
         /// The decision is read off the step that will actually run on the replicas rather than
-        /// reconstructed from the settings, because the two parallel-replicas implementations turn bucket
-        /// order on under different conditions: the query-based one via the `Planner` (`WithMergeableState`
-        /// plus either `distributed_aggregation_memory_efficient` or
-        /// `enable_memory_bound_merging_of_aggregation_results`), the plan-based one in
-        /// `applyParallelReplicas` (`distributed_aggregation_memory_efficient` alone). Only the replica's
-        /// own step knows which of the two built it.
+        /// reconstructed from the settings: the two parallel-replicas implementations turn bucket order on
+        /// in different places, the query-based one in the `Planner` (`WithMergeableState` plus either
+        /// `distributed_aggregation_memory_efficient` or `enable_memory_bound_merging_of_aggregation_results`)
+        /// and the plan-based one in `applyParallelReplicas`, with the same settings, and only the step knows
+        /// the result.
         const auto * replicas_aggregating = typeid_cast<const AggregatingStep *>(replicas_plan_boundary->step.get());
         const auto * local_aggregating
             = typeid_cast<const AggregatingStep *>(single_replica_plan_boundary->step.get());
@@ -1648,7 +1842,9 @@ static bool decideAtBoundary(
         if (reads->lazy_to_instrument)
             reads->lazy_to_instrument->setRuntimeDataflowStatisticsCacheUpdater(updater);
 
-        auto duplicated_reads_updater = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block, /*duplicated=*/ true);
+        /// An updater for each read: the blocks are counted once by the updater, and two reads of a table load them twice.
+        /// The two halves of a lazily materialized read are one read, found by the rows they share, like the coordinated one.
+        UnorderedMapWithMemoryTracking<const LazyMaterializingRows *, RuntimeDataflowStatisticsCacheUpdaterPtr> lazy_read_updaters;
         for (auto * read_step : collectReadSteps(*single_replica_plan_boundary))
         {
             /// The coordinated read and its own lazy half are set up above, and their bytes are `input_bytes`.
@@ -1657,7 +1853,19 @@ static bool decideAtBoundary(
                 continue;
             if (!read_step->supportsDataflowStatisticsCollection())
                 continue;
-            read_step->setRuntimeDataflowStatisticsCacheUpdater(duplicated_reads_updater);
+            const LazyMaterializingRows * lazy_rows = nullptr;
+            if (const auto * read = typeid_cast<const ReadFromMergeTree *>(read_step))
+                lazy_rows = read->getLazyReadRows().get();
+            else if (const auto * lazy_read = typeid_cast<const LazilyReadFromMergeTree *>(read_step))
+                lazy_rows = lazy_read->getLazyMaterializingRows().get();
+            RuntimeDataflowStatisticsCacheUpdaterPtr updater_of_read = lazy_rows ? lazy_read_updaters[lazy_rows] : nullptr;
+            if (!updater_of_read)
+            {
+                updater_of_read = std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(statistics_block, /*duplicated=*/ true);
+                if (lazy_rows)
+                    lazy_read_updaters[lazy_rows] = updater_of_read;
+            }
+            read_step->setRuntimeDataflowStatisticsCacheUpdater(updater_of_read);
         }
     }
     return false;

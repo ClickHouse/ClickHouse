@@ -28,8 +28,8 @@ namespace DB
 /// All header elements precede `<contents>`, so `on_header` is fired once `<contents>` opens - before any
 /// `<file>` is seen. Each `<file>` fires `on_file` as soon as it closes, so files are processed one at a time
 /// instead of being retained in a DOM tree. Callbacks may throw; the exception is captured into `saved_exception`
-/// and must be rethrown by the caller after parsing finishes, because exceptions must not propagate through the
-/// underlying expat callbacks.
+/// and must be rethrown by the caller after parsing finishes, so the handler does not depend on what the XML
+/// parser does with an exception thrown from its callbacks.
 class BackupMetadataHandler : public Poco::XML::DefaultHandler
 {
 public:

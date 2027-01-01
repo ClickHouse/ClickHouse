@@ -1,0 +1,124 @@
+---
+title: '如何重命名属于 sorting key 或主键的列'
+sidebarTitle: '使用 ALIAS 列重命名键列'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column
+description: 'ORDER BY、PRIMARY KEY 或 PARTITION BY 中使用的列无法重命名。添加一个 ALIAS 列，即可在不重写数据的情况下以新名称查询该列，同时仍可利用主索引。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Data Modelling', 'Errors and Exceptions']
+keywords: ['RENAME COLUMN', 'ALIAS', 'ORDER BY', 'PRIMARY KEY', 'ALTER_OF_COLUMN_IS_FORBIDDEN', 'sorting key']
+---
+
+`MergeTree` 表中，在 `ORDER BY`、`PRIMARY KEY` 或 `PARTITION BY` 表达式里使用的列无法重命名。如果只是需要以其他名称查询该列，可以添加一个引用它的 [`ALIAS`](/zh/reference/statements/create/table#alias) 列。这仅涉及元数据变更：不会重写任何数据，也不会重新创建表；基于别名的过滤与基于原始列的过滤一样，都能利用主索引。
+
+## 限制 {#the-restriction}
+
+```sql
+CREATE TABLE app_logs
+(
+    svc String,
+    ts DateTime('UTC'),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (svc, ts);
+
+INSERT INTO app_logs
+SELECT
+    ['auth', 'billing', 'checkout', 'search'][number % 4 + 1],
+    toDateTime('2026-01-01 00:00:00', 'UTC') + number,
+    concat('message ', toString(number))
+FROM numbers(100000);
+
+ALTER TABLE app_logs RENAME COLUMN svc TO service_name;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER RENAME key svc column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+[`RENAME COLUMN`](/zh/reference/statements/alter/column#rename-column) 的参考文档中已注明这一限制。
+
+## 添加 ALIAS 列 {#add-an-alias-column}
+
+```sql
+ALTER TABLE app_logs ADD COLUMN service_name String ALIAS svc;
+```
+
+新名称可以在查询中的任意位置使用：
+
+```sql
+SELECT service_name, count() AS rows, max(ts) AS last_ts
+FROM app_logs
+WHERE service_name = 'search'
+GROUP BY service_name;
+```
+
+```text
+   ┌─service_name─┬──rows─┬─────────────last_ts─┐
+1. │ search       │ 25000 │ 2026-01-02 03:46:39 │
+   └──────────────┴───────┴─────────────────────┘
+```
+
+## 基于别名的过滤条件会使用主索引 {#filters-on-the-alias-use-the-primary-index}
+
+ClickHouse 在生成查询执行计划之前，会先将别名列替换为其对应的表达式。从 `EXPLAIN indexes = 1` 的输出可以看到，`service_name` 上的条件被应用到了键列 `svc` 上：
+
+```sql
+EXPLAIN indexes = 1
+SELECT ts, message
+FROM app_logs
+WHERE service_name = 'search';
+```
+
+```text
+Output: ts, message
+
+ReadFromMergeTree (default.app_logs)
+   Read type: Default
+   Parts: 1 | Granules: 3
+   Output: ts, message
+   Prewhere filter
+   Prewhere filter column:  svc = 'search'
+   Indexes:
+     PrimaryKey
+       Keys:
+         svc
+       Condition: (svc in ['search', 'search'])
+       Parts: 1/1
+       Granules: 3/12
+       Search Algorithm: binary search
+     Ranges: 1
+```
+
+该执行计划与带 `WHERE svc = 'search'` 的同一查询的执行计划完全相同：12 个粒度中只读取了 3 个。当别名指向分区键列时，分区裁剪同样生效；`ORDER BY service_name, ts` 也是如此，此时会按 sorting key 的顺序读取数据。
+
+## 别名不会改变的内容 {#what-the-alias-does-not-change}
+
+实际存储的列仍保留原有名称。在表定义中，`svc` 依然是键列，新名称只是基于该列的一个表达式：
+
+```sql
+SELECT name, type, default_kind, default_expression, is_in_sorting_key
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'app_logs';
+```
+
+```text
+   ┌─name─────────┬─type────────────┬─default_kind─┬─default_expression─┬─is_in_sorting_key─┐
+1. │ svc          │ String          │              │                    │                 1 │
+2. │ ts           │ DateTime('UTC') │              │                    │                 1 │
+3. │ message      │ String          │              │                    │                 0 │
+4. │ service_name │ String          │ ALIAS        │ svc                │                 0 │
+   └──────────────┴─────────────────┴──────────────┴────────────────────┴───────────────────┘
+```
+
+这会带来以下几点影响：
+
+* 两个名称都可以在查询中使用，因此使用 `svc` 的现有查询不受影响。
+* `SELECT *` 不会返回别名列。请在查询中显式指定该列，或启用设置 [`asterisk_include_alias_columns`](/zh/reference/settings/session-settings/asterisk-include#asterisk_include_alias_columns)，使 `SELECT *` 同时返回 `svc` 和 `service_name`。
+* 无法向别名列插入数据。执行 `INSERT INTO app_logs (service_name, ts, message) ...` 会失败，并报错 `No such column service_name in table default.app_logs` (`NO_SUCH_COLUMN_IN_TABLE`) 。写入方应继续使用 `svc`。
+* 可以随时通过 `ALTER TABLE app_logs DROP COLUMN service_name` 删除该别名，此操作同样不会改动数据。
+
+## 如果已存储的列必须使用新名称 {#if-the-stored-column-must-have-the-new-name}
+
+要重命名已存储的键列，必须新建一张表。先使用所需的列名创建新表，再通过 `INSERT INTO ... SELECT` 复制数据，最后使用 [`EXCHANGE TABLES`](/zh/reference/statements/exchange) 交换这两张表。请在开始复制前停止对该表的写入操作，并在交换完成后再恢复写入：在此期间插入旧表的行不会出现在新表中。

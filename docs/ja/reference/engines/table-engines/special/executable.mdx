@@ -10,14 +10,16 @@ doc_type: 'reference'
 
 `Executable` および `ExecutablePool` テーブルエンジンでは、ユーザーが定義したスクリプト (**stdout** に行を書き出す) によって行が生成されるテーブルを定義できます。実行可能スクリプトは `user_scripts` ディレクトリに保存され、任意のデータソースからデータを読み取ることができます。
 
+<Note>
+  パッケージに含まれる `config.xml` ではサーバー設定 [`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) が有効になっているため、スクリプトはサーバーの分離されたファイルシステム内で実行されます。スクリプト自体は `user_scripts_path` から起動できますが、スクリプトが使用するインタープリター、必要なライブラリ、読み取るファイルは、`filesystem_isolation_paths` で参照可能にしておく必要があります。`FROM scratch` で構築されたデフォルトの Docker イメージには、シェルもインタープリターも含まれていません。詳しくは [ファイルシステム分離環境での実行可能 UDF](/ja/reference/functions/regular-functions/udf#filesystem-isolation) を参照してください。
+</Note>
+
 * `Executable` テーブル: スクリプトはクエリごとに実行されます
 * `ExecutablePool` テーブル: 永続的なプロセスのプールを維持し、読み取り時にそのプールからプロセスを取得します
 
 必要に応じて、1 つ以上の入力クエリを含めることもできます。これらの結果は、スクリプトが読み取れるよう **stdin** にストリーミングされます。
 
-<div id="creating-an-executable-table">
-  ## `Executable` テーブルの作成
-</div>
+## `Executable` テーブルの作成 {#creating-an-executable-table}
 
 `Executable` テーブルエンジンには、スクリプト名と入力データのフォーマットという2つのパラメータが必要です。必要に応じて、1つ以上の入力クエリを渡すこともできます。
 
@@ -99,9 +101,7 @@ SELECT * FROM my_executable_table
 └───┴────────────┘
 ```
 
-<div id="passing-query-results-to-a-script">
-  ## クエリ結果をスクリプトに渡す
-</div>
+## クエリ結果をスクリプトに渡す {#passing-query-results-to-a-script}
 
 Hacker News のユーザーはコメントを投稿します。Python には自然言語処理ツールキット (`nltk`) があり、コメントがポジティブ・ネガティブ・ニュートラルのいずれかを判定する `SentimentIntensityAnalyzer` が含まれています。さらに、-1 (非常にネガティブなコメント) から 1 (非常にポジティブなコメント) までの値を割り当てることもできます。`nltk` を使って Hacker News のコメントのセンチメントを計算する `Executable` テーブルを作成してみましょう。
 
@@ -200,9 +200,7 @@ FROM sentiment
 └──────────┴───────────┘
 ```
 
-<div id="creating-an-executablepool-table">
-  ## `ExecutablePool` テーブルの作成
-</div>
+## `ExecutablePool` テーブルの作成 {#creating-an-executablepool-table}
 
 `ExecutablePool` の構文は `Executable` と似ていますが、`ExecutablePool` テーブルに固有の設定がいくつかあります。
 

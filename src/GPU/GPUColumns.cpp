@@ -96,7 +96,8 @@ void fillVariable(IColumn & column, size_t rows, std::string_view offsets, std::
         throw Exception(ErrorCodes::LOGICAL_ERROR, "{} bytes of offsets for {} strings", offsets.size(), rows);
 
     const auto * from = reinterpret_cast<const UInt64 *>(offsets.data());
-    if (from[0] != 0 || from[rows] != chars.size())
+    /// The bytes may go on after the last string.
+    if (from[0] != 0 || from[rows] > chars.size())
         throw Exception(
             ErrorCodes::LOGICAL_ERROR, "Strings from the device run from {} to {} over {} bytes", from[0], from[rows], chars.size());
 
@@ -106,8 +107,8 @@ void fillVariable(IColumn & column, size_t rows, std::string_view offsets, std::
                 ErrorCodes::LOGICAL_ERROR, "String {} from the device ends at {}, before it starts at {}", row, from[row + 1], from[row]);
 
     auto & column_chars = strings->getChars();
-    column_chars.resize(chars.size());
-    memcpy(column_chars.data(), chars.data(), chars.size());
+    column_chars.resize(from[rows]);
+    memcpy(column_chars.data(), chars.data(), from[rows]);
 
     auto & column_offsets = strings->getOffsets();
     column_offsets.resize(rows);
