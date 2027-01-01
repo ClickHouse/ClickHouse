@@ -637,6 +637,9 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
     }
 
     validateSchemaEvolution(*metadata, *new_schema, /*is_stored=*/ false);
+    const auto current_schema = getCurrentElement(*metadata, f_schemas, f_schema_id, f_current_schema_id);
+    if (const auto violation = IcebergSchemaProcessor::findDuplicateFullName(*new_schema, current_schema.get()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid 'schema': {}", *violation);
 
     /// Add schema with next free id.
     const Int64 new_schema_id = max_schema_id + 1;

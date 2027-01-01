@@ -2058,6 +2058,12 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     return {new_metadata_file_content, stringifyJSON(new_metadata_file_content, 4)};
 }
 
+void checkFieldNamesOfNewTable(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (const auto violation = IcebergSchemaProcessor::findDuplicateFullName(*getCurrentSchema(metadata)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create the Iceberg table, its schema would be invalid: {}", *violation);
+}
+
 CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr metadata_object, const ContextPtr & context)
 {
     const auto & compression_method_str = context->getSettingsRef()[Setting::iceberg_metadata_compression_method].value;

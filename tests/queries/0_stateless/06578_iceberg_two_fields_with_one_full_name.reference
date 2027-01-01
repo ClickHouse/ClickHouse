@@ -1,0 +1,32 @@
+-- CREATE is refused
+BAD_ARGUMENTS: several fields have the full name 's.c'
+BAD_ARGUMENTS: several fields have the full name 's.c'
+BAD_ARGUMENTS: several fields have the full name 's.a.b'
+BAD_ARGUMENTS: several fields have the full name 'a.element'
+BAD_ARGUMENTS: several fields have the full name 'm.key'
+-- CREATE is accepted: the full names are different
+[(1)]	2
+[1]	[2]
+(1)	2
+-- ADD COLUMN is refused, the table does not change
+BAD_ARGUMENTS: several fields have the full name 's.c'
+id	s
+Int32	Tuple(c Nullable(Int32))
+1	(10)
+id	s	s.d
+1	(10)	\N
+-- RENAME COLUMN is refused, the table does not change
+BAD_ARGUMENTS: several fields have the full name 's.c'
+s.c	r
+1	(10)
+-- a refused CREATE writes nothing
+-- a table that already has such a schema
+id	s	s.c
+1	(10)	20
+id	s	s.c	y
+1	(10)	20	\N
+id	s	y
+1	(10)	\N
+BAD_ARGUMENTS: several fields have the full name 's.c'
+id	s	y
+1	(10)	\N

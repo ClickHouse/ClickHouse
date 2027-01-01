@@ -1806,6 +1806,7 @@ void alter(
                 ErrorCodes::BAD_ARGUMENTS, "Data type have to be specified for column {} to add", backQuote(command.column_name));
 
         const auto previous_schema_id = metadata->getValue<Int32>(Iceberg::f_current_schema_id);
+        const auto previous_schema = getCurrentSchema(metadata);
 
         auto metadata_json_generator = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
 
@@ -1846,6 +1847,8 @@ void alter(
             auto violation = IcebergSchemaProcessor::findSchemaViolation(*new_schema, /*is_table_schema=*/ true);
             if (!violation)
                 violation = findFieldWithoutSourceColumn(metadata, new_schema);
+            if (!violation)
+                violation = IcebergSchemaProcessor::findDuplicateFullName(*new_schema, previous_schema.get());
             if (violation)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot alter the Iceberg table, its new schema would be invalid: {}", *violation);
         }
