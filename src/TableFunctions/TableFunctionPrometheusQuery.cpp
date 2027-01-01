@@ -247,7 +247,7 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
         if (lookback_delta <= 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' requires the argument 'lookback_delta' to be positive, got {}",
                             name, lookback_delta_arg->formatForErrorMessage());
-        evaluation_settings.instant_selector_window = lookback_delta;
+        evaluation_settings.lookback_delta = lookback_delta;
     }
 
     config.promql_query = std::make_shared<PrometheusQueryTree>(std::move(promql_query));
@@ -329,6 +329,8 @@ prometheusQuery([database = ..., ]table = ..., query = ..., ...)
 Either `time` or all three of `start_time`, `end_time` and `step` must be specified.
 With `time` the function evaluates the query at one evaluation time, like the endpoint `/api/v1/query` of the Prometheus HTTP API.
 With `start_time`, `end_time` and `step` it evaluates the query over a range of evaluation times, like the endpoint `/api/v1/query_range`.
+The setting [promql_max_points_per_series](/reference/settings/session-settings/promql#promql_max_points_per_series) limits the resolution of such a query:
+the query is rejected if `(end_time - start_time) / step` is greater than the value of the setting.
 
 The positional arguments are `table, query` or `database, table, query`. The other arguments are given by name only (`name = value`)
 after the positional ones, in any order, e.g. `prometheusQuery(mytable, 'up', time = now() - INTERVAL 1 HOUR, lookback_delta = INTERVAL 1 MINUTE)`.
