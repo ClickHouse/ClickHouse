@@ -137,7 +137,7 @@ public:
                 gamma);
         }
         updateBounds();
-        /// An empty range makes every later merge fail: `changeMapping` clamps to it and `key` throws outside it
+        /// `changeMapping` clamps to this range, so it must not be empty
         if (min_possible > max_possible)
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid gamma value after deserialization: {}, no value can be mapped", gamma);
