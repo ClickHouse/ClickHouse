@@ -115,6 +115,11 @@ SERVER_CONFIG = """<clickhouse>
          and the profilers create one per thread. -->
     <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
     <global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>
+    <!-- The flush of `trace_log` looks up every frame in the debug info. Under emulation it falls behind,
+         and `SYSTEM FLUSH LOGS` times out. -->
+    <trace_log>
+        <symbolize>false</symbolize>
+    </trace_log>
     <!-- The default is the host name, whose address is not in the network namespace of the instance. -->
     <interserver_http_host>localhost</interserver_http_host>
 </clickhouse>
@@ -370,6 +375,8 @@ def run_instance(index, shard, total_shards, tests):
     )
     subprocess.run(["mount", "--bind", str(hosts), "/etc/hosts"], check=True)
     os.environ["PATH"] = f"{bin_dir}:{repo_path}/tests:{os.environ['PATH']}"
+    # The native limit of a `curl` request in the tests is 120 seconds. Here only the limit of the test counts.
+    os.environ["CLICKHOUSE_CURL_TIMEOUT"] = str(TEST_TIMEOUT_S)
     # QEMU dumps the whole address space of a server that died from a signal: about 80 GB.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     install_config()

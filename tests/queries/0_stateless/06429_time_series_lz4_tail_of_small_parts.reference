@@ -15,7 +15,7 @@ histograms.sum	['ZSTD']
 histograms.timestamp	['Delta, T64, ZSTD']
 samples.timestamp	['Delta, T64, LZ4']
 samples.value	['ALP, LZ4']
--- Version 15
+-- Version 17
 samples:
 bucket	['Delta, T64, ZSTD']
 histograms.count_int	['T64, ZSTD']

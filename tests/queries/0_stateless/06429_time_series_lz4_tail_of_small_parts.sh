@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# From version 16 the generated codecs of the timestamps and values end in `Default`, so small parts of the samples tables
+# From version 18 the generated codecs of the timestamps and values end in `Default`, so small parts of the samples tables
 # are written with `LZ4`. The earlier versions end them in `ZSTD`, and so do the codecs of the histograms in all versions.
 
 samples_engine="AggregatingMergeTree SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
@@ -42,7 +42,7 @@ function insert_and_show_codecs() # table
     done
 }
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec, ts_type_specific_default_codec"
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ts, ts_17, ts_declared, ts_declared_copy, ts_default_codec, ts_type_specific_default_codec"
 
 echo '-- The latest version'
 $CLICKHOUSE_CLIENT -q "
@@ -52,13 +52,13 @@ $CLICKHOUSE_CLIENT -q "
         RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''"
 insert_and_show_codecs ts
 
-echo '-- Version 15'
+echo '-- Version 17'
 $CLICKHOUSE_CLIENT -q "
     SET allow_experimental_time_series_table = 1;
-    CREATE TABLE ts_15 ENGINE = TimeSeries SETTINGS version = 15, $recent_ttl
+    CREATE TABLE ts_17 ENGINE = TimeSeries SETTINGS version = 17, $recent_ttl
         SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''
         RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = ''"
-insert_and_show_codecs ts_15
+insert_and_show_codecs ts_17
 
 echo '-- Declared codecs are kept'
 $CLICKHOUSE_CLIENT -q "
@@ -92,4 +92,4 @@ $CLICKHOUSE_CLIENT -q "
         RECENT SAMPLES INNER ENGINE = $samples_engine, default_compression_codec = 'FirstApplicable(ALP, ZSTD(3))'"
 insert_and_show_codecs ts_type_specific_default_codec
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE ts, ts_15, ts_declared, ts_declared_copy, ts_default_codec, ts_type_specific_default_codec"
+$CLICKHOUSE_CLIENT -q "DROP TABLE ts, ts_17, ts_declared, ts_declared_copy, ts_default_codec, ts_type_specific_default_codec"

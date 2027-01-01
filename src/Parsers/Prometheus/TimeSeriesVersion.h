@@ -74,7 +74,9 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
-///       The generated codecs of the timestamps and values of the "samples" and "recent samples" tables end in `Default`, not `ZSTD`.
+///  17 - The default `index_granularity` of an inner "tags" table (the setting `tags_index_granularity`) is 1024 instead of 8192,
+///       and of an inner "samples" table (the setting `samples_index_granularity`) 720 instead of 256.
+///  18 - The generated codecs of the timestamps and values of the "samples" and "recent samples" tables end in `Default`, not `ZSTD`.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -154,14 +156,18 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
+    /// The first version whose inner "tags" table is generated with `index_granularity = 1024` by default (see the version history above).
+    /// It also changes the default `index_granularity` of the inner "samples" table to 720.
+    constexpr UInt64 MIN_WITH_SMALL_TAGS_GRANULES = 17;
+
     /// The first version whose generated codecs of timestamps and values end in `Default` (see the version history above).
-    constexpr UInt64 MIN_WITH_DEFAULT_CODEC_OF_SAMPLES = 16;
+    constexpr UInt64 MIN_WITH_DEFAULT_CODEC_OF_SAMPLES = 18;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 16;
+    constexpr UInt64 LATEST = 18;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -180,6 +186,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_PLAIN_DEFAULT_ID <= LATEST);
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
     static_assert(MIN_WITH_END_INCLUSIVE_BUCKETS <= MIN_WITH_SAMPLES_DOWNSAMPLING);
+    static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_SMALL_TAGS_GRANULES) && (MIN_WITH_SMALL_TAGS_GRANULES <= LATEST));
     static_assert(MIN_WITH_DEFAULT_CODEC_OF_SAMPLES <= LATEST);
 
     static_assert(MIN_SUPPORTED <= LATEST);
