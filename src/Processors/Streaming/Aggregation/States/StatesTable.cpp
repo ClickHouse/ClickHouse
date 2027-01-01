@@ -12,6 +12,7 @@
 #include <IO/ReadBufferFromString.h>
 
 #include <Common/ColumnsHashing.h>
+#include <Common/HashTable/HashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
@@ -111,11 +112,9 @@ void findOrCreateStatesWithoutKey(const StreamingAggregationParams & params, Are
     std::ranges::fill(row_states, states_without_key);
 }
 
-void findOrCreateStatesByKey(const StreamingAggregationParams & params, const Columns & columns, const VectorWithMemoryTracking<size_t> & key_positions, Arena & arena, StatesMap & per_key_groups, RowStates & row_states)
+void findOrCreateStatesByKey(const StreamingAggregationParams & params, const ColumnRawPtrs & key_columns, Arena & arena, StatesMap & per_key_groups, RowStates & row_states)
 {
-    const auto [key_columns, raw_key_columns] = materializeColumns(columns, key_positions, materializeKeyColumn);
-
-    KeyHasher key_hasher(raw_key_columns, {}, KeyHasher::createContext({}));
+    KeyHasher key_hasher(key_columns, {}, KeyHasher::createContext({}));
     for (size_t row = 0; row < row_states.size(); ++row)
     {
         auto result = key_hasher.emplaceKey(per_key_groups, row, arena);
@@ -146,6 +145,37 @@ void mergeRowsIntoStates(const StreamingAggregationParams & params, const Column
         const auto source_states = getStatesColumn(params, columns, i).getData();
         params.aggregates[i].function->mergeBatch(0, row_states.size(), row_states.data(), params.states_layout.state_offsets[i], source_states.data(), &arena);
     }
+}
+
+Chunk finalizeStatesWithoutKey(const StreamingAggregationParams & params, AggregateDataPtr states_without_key, Arena & arena)
+{
+    auto result_columns = params.finalized_header.cloneEmptyColumns();
+
+    for (size_t i = 0; i < params.aggregates.size(); ++i)
+        params.aggregates[i].function->insertMergeResultInto(states_without_key + params.states_layout.state_offsets[i], *result_columns[i], &arena);
+
+    return Chunk(std::move(result_columns), 1);
+}
+
+Chunk finalizeUpdatedStatesByKey(const StreamingAggregationParams & params, const ColumnRawPtrs & key_columns, const RowStates & row_states, Arena & arena)
+{
+    auto result_columns = params.finalized_header.cloneEmptyColumns();
+    HashSet<UInt64> seen_states;
+
+    for (size_t row = 0; row < row_states.size(); ++row)
+    {
+        const bool is_first_row_of_key = seen_states.insert(reinterpret_cast<UInt64>(row_states[row])).second;
+        if (!is_first_row_of_key)
+            continue;
+
+        for (size_t i = 0; i < params.keys.size(); ++i)
+            result_columns[i]->insertFrom(*key_columns[i], row);
+
+        for (size_t i = 0; i < params.aggregates.size(); ++i)
+            params.aggregates[i].function->insertMergeResultInto(row_states[row] + params.states_layout.state_offsets[i], *result_columns[params.keys.size() + i], &arena);
+    }
+
+    return Chunk(std::move(result_columns), seen_states.size());
 }
 
 MutableColumns makeStatesColumns(const StreamingAggregationParams & params, const ArenaPtr & arena, size_t rows)
@@ -236,13 +266,14 @@ void StatesTable::addRows(const Columns & columns, size_t rows)
     if (rows == 0)
         return;
 
+    const auto [key_columns, raw_key_columns] = materializeColumns(columns, params.key_positions, materializeKeyColumn);
     row_states_buffer.resize(rows);
     const size_t keys_before = per_key_groups.size();
 
     if (params.keys.empty())
         findOrCreateStatesWithoutKey(params, *arena, states_without_key, row_states_buffer);
     else
-        findOrCreateStatesByKey(params, columns, params.key_positions, *arena, per_key_groups, row_states_buffer);
+        findOrCreateStatesByKey(params, raw_key_columns, *arena, per_key_groups, row_states_buffer);
 
     keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
     addRowsToStates(params, columns, row_states_buffer, *arena);
@@ -255,19 +286,45 @@ void StatesTable::addStates(const Columns & columns, size_t rows)
     if (rows == 0)
         return;
 
+    const auto [key_columns, raw_key_columns] = materializeColumns(columns, params.states_key_positions, materializeKeyColumn);
     row_states_buffer.resize(rows);
     const size_t keys_before = per_key_groups.size();
 
     if (params.keys.empty())
         findOrCreateStatesWithoutKey(params, *arena, states_without_key, row_states_buffer);
     else
-        findOrCreateStatesByKey(params, columns, params.states_key_positions, *arena, per_key_groups, row_states_buffer);
+        findOrCreateStatesByKey(params, raw_key_columns, *arena, per_key_groups, row_states_buffer);
 
     keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
     mergeRowsIntoStates(params, columns, row_states_buffer, *arena);
 }
 
-Chunks StatesTable::convertToChunks()
+Chunk StatesTable::updateStatesAndFinalize(const Columns & columns, size_t rows)
+{
+    chassert(arena);
+
+    if (rows == 0)
+        return Chunk(params.finalized_header.cloneEmptyColumns(), 0);
+
+    const auto [key_columns, raw_key_columns] = materializeColumns(columns, params.key_positions, materializeKeyColumn);
+    row_states_buffer.resize(rows);
+    const size_t keys_before = per_key_groups.size();
+
+    if (params.keys.empty())
+        findOrCreateStatesWithoutKey(params, *arena, states_without_key, row_states_buffer);
+    else
+        findOrCreateStatesByKey(params, raw_key_columns, *arena, per_key_groups, row_states_buffer);
+
+    keys_counter->incrementAndCheck(per_key_groups.size() - keys_before);
+    addRowsToStates(params, columns, row_states_buffer, *arena);
+
+    if (params.keys.empty())
+        return finalizeStatesWithoutKey(params, states_without_key, *arena);
+    else
+        return finalizeUpdatedStatesByKey(params, raw_key_columns, row_states_buffer, *arena);
+}
+
+Chunks StatesTable::convertToStatesChunks()
 {
     chassert(arena);
     keys_counter->decrement(per_key_groups.size());

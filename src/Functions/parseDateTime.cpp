@@ -1047,7 +1047,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static ALWAYS_INLINE PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber2(Pos cur, Pos end, const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "readNumber2 requires size >= 2", fragment))
@@ -1075,7 +1075,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static ALWAYS_INLINE PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber3(Pos cur, Pos end, const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "readNumber3 requires size >= 3", fragment))
@@ -1090,7 +1090,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static ALWAYS_INLINE PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber4(Pos cur, Pos end, const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 4, "readNumber4 requires size >= 4", fragment))
@@ -1109,7 +1109,7 @@ namespace
             [[nodiscard]]
             static VoidOrError checkSpace(Pos cur, Pos end, size_t len, std::string_view msg, const String & fragment)
             {
-                if (cur > end || cur + len > end) [[unlikely]]
+                if (cur > end || static_cast<size_t>(end - cur) < len) [[unlikely]]
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because {}",
@@ -1208,7 +1208,7 @@ namespace
                 cur += 3;
 
                 size_t expected_remaining_size = date_name->rest.size();
-                if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
+                if (cur > end || static_cast<size_t>(end - cur) < expected_remaining_size) [[unlikely]]
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because mysqlMonthOfYearTextLong requires the second part size >= {}",
@@ -1409,7 +1409,7 @@ namespace
                 cur += 3;
 
                 size_t expected_remaining_size = date_name->rest.size();
-                if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
+                if (cur > end || static_cast<size_t>(end - cur) < expected_remaining_size) [[unlikely]]
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because mysqlDayOfWeekTextLong requires the second part size >= {}",
@@ -1693,7 +1693,7 @@ namespace
                     // If more than two digits are provided, then simply read in full year
                     // normally without conversion
                     size_t count = 0;
-                    while (cur < end && cur < start + max_digits_to_read && *cur >= '0' && *cur <= '9')
+                    while (cur < end && static_cast<size_t>(cur - start) < max_digits_to_read && *cur >= '0' && *cur <= '9')
                     {
                         number = number * 10 + (*cur - '0'); /// (*)
                         ++cur;
@@ -1708,7 +1708,7 @@ namespace
                     }
                     else
                     {
-                        while (cur < end && cur < start + max_digits_to_read && *cur >= '0' && *cur <= '9')
+                        while (cur < end && static_cast<size_t>(cur - start) < max_digits_to_read && *cur >= '0' && *cur <= '9')
                         {
                             number = number * 10 + (*cur - '0'); /// (*)
                             ++cur;
@@ -1717,7 +1717,7 @@ namespace
                 }
                 else
                 {
-                    while (cur < end && cur < start + max_digits_to_read && *cur >= '0' && *cur <= '9')
+                    while (cur < end && static_cast<size_t>(cur - start) < max_digits_to_read && *cur >= '0' && *cur <= '9')
                     {
                         number = number * 10 + (*cur - '0');
                         ++cur;
@@ -1824,7 +1824,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(parsed_value.setDayOfWeek(date_name->value))
 
                 size_t expected_remaining_size = date_name->rest.size();
-                if (cur + expected_remaining_size <= end && equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
+                if (static_cast<size_t>(end - cur) >= expected_remaining_size && equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
                     cur += expected_remaining_size;
                 return cur;
             }
@@ -1873,7 +1873,7 @@ namespace
                 RETURN_ERROR_IF_FAILED(parsed_value.setMonth(date_name->value))
 
                 size_t expected_remaining_size = date_name->rest.size();
-                if (cur + expected_remaining_size <= end && equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
+                if (static_cast<size_t>(end - cur) >= expected_remaining_size && equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
                     cur += expected_remaining_size;
                 return cur;
             }
@@ -2024,7 +2024,7 @@ namespace
                         "Unable to parse fragment {} from {} because the hour of datetime not in range [0, 23]: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        std::string_view(cur, 1))
+                        hour)
                 Int32 minute = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumberWithVariableLength(cur, end, false, false, false, repetitions, std::max(repetitions, 2uz), fragment, minute)))
                 if (minute < 0 || minute > 59)
@@ -2033,7 +2033,7 @@ namespace
                         "Unable to parse fragment {} from {} because the minute of datetime not in range [0, 59]: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        std::string_view(cur, 1))
+                        minute)
                 parsed_value.has_time_zone_offset = true;
                 parsed_value.time_zone_offset = sign * (hour * 3600 + minute * 60);
                 return cur;
