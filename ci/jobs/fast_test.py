@@ -47,8 +47,6 @@ def clone_submodules():
         "contrib/llvm-project",
         "contrib/lz4",
         "contrib/zstd",
-        # The Kafka protocol client (src/Storages/Kafka/Clients) links it unconditionally.
-        "contrib/crc32c",
         "contrib/zxc",
         "contrib/gdeflate",
         "contrib/re2",
@@ -77,13 +75,12 @@ def clone_submodules():
         # builds with it as every other build does.
         "contrib/openssl",
         # Parquet: the native reader and writer need the Thrift-generated structures from Arrow's
-        # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy (with crc32c,
-        # which it requires) is the default compression of Parquet files written by other tools.
+        # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy is the default
+        # compression of Parquet files written by other tools.
         "contrib/arrow",
         "contrib/thrift",
         "contrib/flatbuffers",
         "contrib/snappy",
-        "contrib/crc32c",
     ]
 
     res = Shell.check("git submodule sync", verbose=True, strict=True)

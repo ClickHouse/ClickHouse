@@ -29,7 +29,6 @@ inline bool isSettledCSN(CSN csn)
     return Tx::isCommittedCSN(csn) || csn == Tx::NonTransactionalCSN;
 }
 
-class IDataPartStorage;
 class IMergeTreeDataPart;
 class DataPartsAnyLock;
 class MergeTreeData;
@@ -51,12 +50,12 @@ public:
     /// The newest committed bitmap
     ConstDeleteBitmapPtr readLatestBitmap(const MergeTreePartInfo & part) const;
 
-    /// The files in `part`'s own directory, sorted by version. `system.parts` introspection, NOT a resolution
+    /// The bitmaps in `part`'s own pack, sorted by version. `system.parts` introspection, NOT a resolution
     std::vector<DeleteBitmapFileOps::BitmapFile> listBitmaps(const MergeTreePartInfo & part) const;
 
-    /// Index the bitmap files `part` holds. Announcing the same directory twice adds nothing the
+    /// Index the bitmaps `part`'s pack holds. Announcing the same part twice adds nothing the
     /// second time.
-    void loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage);
+    void loadPart(const IMergeTreeDataPart & part);
 
     /// Forget the index entries and the cached bitmaps of parts that are no longer in
     /// {Active, Outdated}.
@@ -124,16 +123,16 @@ public:
     void registerLinks(const MergeTreePartInfo & holder, const std::vector<BitmapLink> & links);
 
 private:
-    /// A bitmap file sits in the part that WROTE it, for good -- nothing moves it afterwards -- so
+    /// A bitmap sits in the pack of the part that WROTE it, for good -- nothing moves it afterwards -- so
     /// the index links the two ends and a read follows the link to the bytes.
     ///
-    ///     entries               PartEntry of all_1_1_0 (the target)     the files those rows name
+    ///     entries               PartEntry of all_1_1_0 (the target)     the bitmaps those rows name
     ///     +-----------+         +-----------------------------+
     ///     | all_1_1_0 |-------->| mutex   this part's lock    |
     ///     +-----------+         | outward  = []               |
     ///     | all_5_5_0 |         | inward   = [all_9_9_0]      |--+
     ///     +-----------+         +-----------------------------+  |      all_9_9_0/
-    ///     | all_9_9_0 |--+                                       +->      delete_bitmap_for_all_1_1_0.rbm
+    ///     | all_9_9_0 |--+                                       +->      delete_bitmaps.packed: 0_all_1_1_0
     ///     +-----------+  |      PartEntry of all_9_9_0 (the holder) |
     ///                    |      +-----------------------------+     |
     ///                    +----->| outward  = [all_1_1_0]      |-----+
@@ -207,8 +206,8 @@ private:
 
     /// Give each link with no csn yet the one its holder committed at, and move it into place.
     /// Runs before every ordered search: a link left at the top is one a reader above its
-    /// version misses. Skips a holder that is not Active or Outdated.
-    void resolveUnknownVersions(PartEntry & entry) const;
+    /// version misses. Skips a holder that is not Active or Outdated, and may leave one that committed above `snapshot_csn`.
+    void resolveUnknownVersions(PartEntry & entry, CSN snapshot_csn) const;
 
     static void addInwardLink(PartEntry & entry, const HeldBy & link);
 
@@ -246,8 +245,8 @@ private:
     };
 
     /// The version a part's own writes have -- its `creation_csn` -- or nothing while that csn is
-    /// not yet a committed one.
-    static std::optional<Version> resolveOwnVersion(const DataPartPtr & holder);
+    /// not yet a committed one. A commit above `snapshot_csn` may also give nothing.
+    static std::optional<Version> resolveOwnVersion(const DataPartPtr & holder, CSN snapshot_csn);
 
     /// The csn of every version <= `snapshot_csn`, oldest first. A version is a delta, so the read
     /// owes the union of all of them and not just the newest.

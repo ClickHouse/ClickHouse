@@ -1,9 +1,10 @@
-<!-- Small inserts into a `UNIQUE KEY` table that commit at the same time in one partition: one `INSERT` writes 32 blocks of
-     10 rows with 32 insert threads, and each block is a part with a commit of its own, so the commits of the threads wait
-     for each other. The blocks have all different keys, the keys of one other block, or the same 10 keys. Each run writes
-     a partition of its own (the partition value is read once per query), so no run sees the parts of an earlier one and
-     every run does the same work. Merges are off: a merge takes its turn among the commits of the partition, and the time
-     would depend on when it starts. Iceberg is off (`iceberg="0"`): `UNIQUE KEY` is a `MergeTree` feature. -->
+<!-- Inserts into a `UNIQUE KEY` table that commit at the same time in one partition: one `INSERT` writes 32 blocks of
+     10, 1 000 or 10 000 rows with 32 insert threads, and each block is a part with a commit of its own, so the commits of
+     the threads wait for each other. The blocks have all different keys (32 `distinct_blocks`), the keys of one other
+     block (16), or all the same keys (1). Each run writes a partition of its own (the partition value is read once per
+     query), so no run sees the parts of an earlier one and every run does the same work. Merges are off: a merge takes its
+     turn among the commits of the partition, and the time would depend on when it starts. Iceberg is off (`iceberg="0"`):
+     `UNIQUE KEY` is a `MergeTree` feature. -->
 <test iceberg="0">
     <settings>
         <enable_unique_key>1</enable_unique_key>
@@ -12,11 +13,19 @@
 
     <substitutions>
         <substitution>
-            <name>key</name>
+            <name>rows</name>
             <values>
-                <value>number</value>
-                <value>number % 160</value>
-                <value>number % 10</value>
+                <value>10</value>
+                <value>1000</value>
+                <value>10000</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>distinct_blocks</name>
+            <values>
+                <value>32</value>
+                <value>16</value>
+                <value>1</value>
             </values>
         </substitution>
     </substitutions>
@@ -25,7 +34,7 @@
 
     <!-- One block per insert thread. With less free memory than 4 GiB per insert thread and 1 GiB per thread, the server
          would lower the number of threads; the two zero settings keep it at 32 on every host. -->
-    <query>INSERT INTO unique_key_concurrent_inserts SELECT (SELECT rand()), {key}, number FROM numbers_mt(320) SETTINGS max_threads = 32, max_insert_threads = 32, max_threads_min_free_memory_per_thread = 0, max_insert_threads_min_free_memory_per_thread = 0, max_block_size = 10, min_insert_block_size_rows = 10</query>
+    <query>INSERT INTO unique_key_concurrent_inserts SELECT (SELECT rand()), number % ({distinct_blocks} * {rows}), number FROM numbers_mt(32 * {rows}) SETTINGS max_threads = 32, max_insert_threads = 32, max_threads_min_free_memory_per_thread = 0, max_insert_threads_min_free_memory_per_thread = 0, max_block_size = {rows}, min_insert_block_size_rows = {rows}</query>
 
     <drop_query>DROP TABLE IF EXISTS unique_key_concurrent_inserts</drop_query>
 </test>
