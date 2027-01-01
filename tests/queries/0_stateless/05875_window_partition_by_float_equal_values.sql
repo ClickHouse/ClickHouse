@@ -50,7 +50,10 @@ SELECT DISTINCT c FROM (SELECT count() OVER (PARTITION BY k) AS c FROM t_window_
 SETTINGS max_threads = 8, allow_window_partitions_independently = 1, force_window_partitions_independently = 1;
 
 -- A window read by layers of the primary key keeps a partition in one layer.
-CREATE TABLE t_window_float_layers (a UInt8, k Float64, v UInt64) ENGINE = MergeTree() ORDER BY (a, k);
+SET force_primary_key_reverse_order = 0;
+
+CREATE TABLE t_window_float_layers (a UInt8, k Float64, v UInt64) ENGINE = MergeTree() ORDER BY (a, k)
+SETTINGS index_granularity = 100;
 
 SYSTEM STOP MERGES t_window_float_layers;
 
@@ -59,8 +62,14 @@ INSERT INTO t_window_float_layers SELECT number % 4, [0., -0., nan, reinterpretA
 INSERT INTO t_window_float_layers SELECT number % 4, [0., -0., nan, reinterpretAsFloat64(toUInt64(18444492273895866369))][intDiv(number, 4) % 4 + 1], number FROM numbers(20000);
 INSERT INTO t_window_float_layers SELECT number % 4, [0., -0., nan, reinterpretAsFloat64(toUInt64(18444492273895866369))][intDiv(number, 4) % 4 + 1], number FROM numbers(20000);
 
-SELECT (SELECT groupArraySorted(64)(c) FROM (SELECT count() OVER (PARTITION BY a, k) AS c FROM t_window_float_layers) SETTINGS max_threads = 8)
-     = (SELECT groupArraySorted(64)(c) FROM (SELECT count() OVER (PARTITION BY a, k) AS c FROM t_window_float_layers) SETTINGS max_threads = 1);
+SET optimize_read_in_order = 1, query_plan_reuse_storage_ordering_for_window_functions = 1;
+SET allow_window_partitions_independently = 0, enable_parallel_replicas = 0;
+
+SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT count() OVER (PARTITION BY a, k) FROM t_window_float_layers SETTINGS max_threads = 8)
+WHERE explain ILIKE '%FilterSortedStreamByRange%';
+
+SELECT a, count(), groupUniqArray(c) FROM (SELECT a, count() OVER (PARTITION BY a, k) AS c FROM t_window_float_layers) GROUP BY a ORDER BY a
+SETTINGS max_threads = 8;
 
 DROP TABLE t_window_float_nan;
 DROP TABLE t_window_float_partitioned;
