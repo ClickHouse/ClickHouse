@@ -159,7 +159,7 @@ public:
     static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName smoothing_factor_name{Traits::name, "smoothing_factor"};
     static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName trend_factor_name{Traits::name, "trend_factor"};
 
-    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
+    Aggregator createAggregator() const
     {
         return Aggregator{};
     }

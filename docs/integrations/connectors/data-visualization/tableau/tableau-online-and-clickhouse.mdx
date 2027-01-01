@@ -1,8 +1,8 @@
 ---
-sidebarTitle: 'Tableau Online'
-keywords: ['clickhouse', 'tableau', 'online', 'mysql', 'connect', 'integrate', 'ui']
-description: 'Tableau Online streamlines the power of data to make people faster and more confident decision makers from anywhere.'
-title: 'Tableau Online'
+sidebarTitle: 'Tableau Cloud'
+keywords: ['clickhouse', 'tableau', 'cloud', 'online', 'mysql', 'connect', 'integrate', 'ui']
+description: 'Connect Tableau Cloud (formerly Tableau Online) to ClickHouse with the ClickHouse connector or through the MySQL interface.'
+title: 'Tableau Cloud'
 doc_type: 'guide'
 integration:
   - support_level: 'core'
@@ -12,17 +12,40 @@ integration:
 import MySQLCloudSetup from '/snippets/_clickhouse_mysql_cloud_setup.mdx';
 import MySQLOnPremiseSetup from '/snippets/_clickhouse_mysql_on_premise_setup.mdx';
 
-Tableau Online can connect to ClickHouse Cloud or on-premise ClickHouse setup via MySQL interface using the official MySQL data source.
+Tableau Cloud (formerly Tableau Online) can connect to ClickHouse with the [official ClickHouse connector](https://exchange.tableau.com/products/1064) or through the [MySQL interface](#clickhouse-cloud-setup).
 
-## ClickHouse Cloud setup {#clickhouse-cloud-setup}
+## Connecting Tableau Cloud with the ClickHouse connector {#connecting-tableau-cloud-with-the-clickhouse-connector}
+
+Use your ClickHouse username and password. [Sign in with SSO](/integrations/connectors/data-visualization/tableau/tableau-connection-tips#authentication) is available only on Tableau Desktop and Tableau Server.
+
+### Direct connection {#direct-connection}
+
+In Tableau Cloud, select **New → Workbook** and open the **Connectors** tab. If **ClickHouse** isn't listed, use [Tableau Bridge](#tableau-bridge) or Tableau's built-in [MySQL connector](#clickhouse-cloud-setup).
+
+For a direct connection, Tableau Cloud must be able to reach your ClickHouse server. If your ClickHouse Cloud service restricts access by IP address, [allow the IP addresses of your Tableau Cloud site](/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list).
+
+1. Select **ClickHouse** and enter the host name without the protocol or port.
+2. Enter the port for your ClickHouse HTTP or HTTPS endpoint. For ClickHouse Cloud, use port `8443` and select **SSL**.
+3. Enter your username and password, select **Sign In**, and choose your schema and tables.
+
+### Tableau Bridge {#tableau-bridge}
+
+Use Bridge if your site doesn't list the connector or your ClickHouse server is on a private network.
+
+1. Ask your Tableau Cloud administrator to [configure a Bridge pool and routing rule](https://help.tableau.com/current/online/en-us/to_enable_bridge_live_connections.htm) for your ClickHouse host. If your service restricts access by IP address, allow the outbound IP addresses of the Bridge clients.
+2. [Install the ClickHouse connector and JDBC driver](https://help.tableau.com/current/online/en-us/to_sync_local_data.htm#exchange-connect) on each Bridge client in the pool and restart each client.
+3. [Create the data source in Tableau Desktop](/integrations/connectors/data-visualization/tableau/tableau-and-clickhouse) and select **Server → Publish Data Source**.
+4. For a [live connection through Bridge](https://help.tableau.com/current/online/en-us/to_bridge_vpc.htm#publish-private-cloudbased-data-sources-that-use-live-connections), select **Embedded password** and **Publish with Bridge** when prompted. In Tableau Cloud, check that the published data source's **Network type** is **Private Network**.
+
+## Set up the MySQL interface in ClickHouse Cloud {#clickhouse-cloud-setup}
 <MySQLCloudSetup />
 
-## On-premise ClickHouse server setup {#on-premise-clickhouse-server-setup}
+## Set up the MySQL interface on a self-managed ClickHouse server {#on-premise-clickhouse-server-setup}
 <MySQLOnPremiseSetup />
 
-## Connecting Tableau Online to ClickHouse (on-premise without SSL) {#connecting-tableau-online-to-clickhouse-on-premise-without-ssl}
+## Connect to a self-managed server over MySQL without SSL {#connecting-tableau-online-to-clickhouse-on-premise-without-ssl}
 
-Login to your Tableau Cloud site and add a new Published Data Source.
+Sign in to Tableau Cloud and add a new published data source.
 
 <div className="ch-image-md">
 
@@ -61,7 +84,7 @@ Specify your connection details gathered during the ClickHouse setup.
 </div>
 <br/>
 
-Tableau Online will introspect the database and provide a list of available tables. Drag the desired table to the canvas on the right. Additionally, you can click "Update Now" to preview the data, as well as fine-tune the introspected field types or names.
+Tableau Cloud lists the available tables. Drag a table to the canvas on the right. Click **Update Now** to preview the data and adjust the field types or names.
 
 <Note>
 Tableau uses `INFORMATION_SCHEMA` while discovering available tables. In ClickHouse, `information_schema` and `INFORMATION_SCHEMA` are separate databases. For a least-privilege MySQL user, grant `SELECT` on both databases and on `system.parts`, in addition to the tables that the user needs to query:
@@ -84,18 +107,15 @@ GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
 </div>
 <br/>
 
-After that, all that remains is to click "Publish As" in the top right corner, and you should be able to use a newly created dataset in Tableau Online as usual.
+Click **Publish As** in the top right corner to publish the data source to Tableau Cloud.
 
-NB: if you want to use Tableau Online in combination with Tableau Desktop and share ClickHouse datasets between them, make sure you use Tableau Desktop with the default MySQL connector as well, following the setup guide that is displayed [here](https://www.tableau.com/support/drivers) if you select MySQL from the Data Source drop-down. If you have an M1 Mac, check [this troubleshooting thread](https://community.tableau.com/s/question/0D58b0000Ar6OhvCQE/unable-to-install-mysql-driver-for-m1-mac) for a driver installation workaround.
+To share this data source with Tableau Desktop, use the MySQL connector in Tableau Desktop as well. See [Tableau's MySQL driver instructions](https://www.tableau.com/support/drivers).
 
-## Connecting Tableau Online to ClickHouse (cloud or on-premise setup with SSL) {#connecting-tableau-online-to-clickhouse-cloud-or-on-premise-setup-with-ssl}
+## Connect over MySQL with SSL {#connecting-tableau-online-to-clickhouse-cloud-or-on-premise-setup-with-ssl}
 
-As it isn't possible to provide the SSL certificates via the Tableau Online MySQL connection setup wizard, 
-the only way is to use Tableau Desktop to set the connection up, and then export it to Tableau Online. This process is, however, pretty straightforward.
+To supply an SSL certificate for the MySQL connection, set up the data source in Tableau Desktop and publish it to Tableau Cloud.
 
-Run Tableau Desktop on a Windows or Mac machine, and select "Connect" -> "To a Server" -> "MySQL".
-Likely, it will be required to install the MySQL driver on your machine first. 
-You can do that by following the setup guide that is displayed [here](https://www.tableau.com/support/drivers) if you select MySQL from the Data Source drop-down. 
+In Tableau Desktop, select **Connect → To a Server → MySQL**. If prompted, [install the MySQL driver](https://www.tableau.com/support/drivers).
 If you have an M1 Mac, check [this troubleshooting thread](https://community.tableau.com/s/question/0D58b0000Ar6OhvCQE/unable-to-install-mysql-driver-for-m1-mac) for a driver installation workaround.
 
 <div className="ch-image-md">
@@ -128,8 +148,7 @@ Provide your ClickHouse Cloud instance MySQL user credentials and the path to th
 </div>
 <br/>
 
-Choose the desired tables as usual (similarly to Tableau Online), 
-and select "Server" -> "Publish Data Source" -> Tableau Cloud.
+Choose the tables and select **Server → Publish Data Source → Tableau Cloud**.
 
 <div className="ch-image-md">
 
@@ -142,7 +161,7 @@ and select "Server" -> "Publish Data Source" -> Tableau Cloud.
 </div>
 <br/>
 
-IMPORTANT: you need to select "Embedded password" in "Authentication" options.
+Under **Authentication**, select **Embedded password**. Viewers use this account's ClickHouse permissions.
 
 <div className="ch-image-md">
 
@@ -168,8 +187,8 @@ Additionally, choose "Update workbook to use the published data source".
 </div>
 <br/>
 
-Finally, click "Publish", and your datasource with embedded credentials will be opened automatically in Tableau Online.
+Click **Publish** to open the data source with embedded credentials in Tableau Cloud.
 
-## Known limitations (ClickHouse 23.11) {#known-limitations-clickhouse-2311}
+## Known limitations of the MySQL interface {#known-limitations-clickhouse-2311}
 
-All the known limitations has been fixed in ClickHouse `23.11`. If you encounter any other incompatibilities, please don't hesitate to [contact us](https://clickhouse.com/company/contact) or create a [new issue](https://github.com/ClickHouse/ClickHouse/issues).
+ClickHouse `23.11` fixed the known Tableau compatibility issues with the MySQL interface. If you encounter other incompatibilities, [contact us](https://clickhouse.com/company/contact) or [open an issue](https://github.com/ClickHouse/ClickHouse/issues).

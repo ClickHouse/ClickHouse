@@ -1,8 +1,10 @@
 #include <optional>
 #include <Processors/Formats/IInputFormat.h>
 #include <IO/ReadBuffer.h>
+#include <IO/UTFConvertingReadBuffer.h>
 #include <IO/WithFileName.h>
 #include <Common/Exception.h>
+#include <Common/typeid_cast.h>
 #include <IO/VarInt.h>
 #include <Interpreters/Context_fwd.h>
 
@@ -19,6 +21,19 @@ ChunkInfoRowNumbers::Ptr ChunkInfoRowNumbers::clone() const
     if (applied_filter.has_value())
         res->applied_filter.emplace(applied_filter->begin(), applied_filter->end());
     return res;
+}
+
+std::optional<size_t> getNumRowsOfBuckets(const VectorWithMemoryTracking<FileBucketInfoPtr> & buckets)
+{
+    size_t rows = 0;
+    for (const auto & bucket : buckets)
+    {
+        const auto bucket_rows = bucket->getNumRows();
+        if (!bucket_rows)
+            return std::nullopt;
+        rows += *bucket_rows;
+    }
+    return rows;
 }
 
 IInputFormat::IInputFormat(SharedHeader header, ReadBuffer * in_) : ISource(std::move(header)), in(in_)
@@ -54,9 +69,21 @@ void IInputFormat::resetParser()
     getPort().getInputPort().reopen();
 }
 
+ReadBuffer & IInputFormat::wrapReadBufferForBOMIfNeeded(ReadBuffer & in_)
+{
+    if (need_utf_bom_detection && !typeid_cast<UTFConvertingReadBuffer *>(&in_))
+    {
+        auto utf_buf = std::make_unique<UTFConvertingReadBuffer>(in_, utf_replace_invalid_sequences);
+        auto * res = utf_buf.get();
+        addBuffer(std::move(utf_buf));
+        return *res;
+    }
+    return in_;
+}
+
 void IInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    in = &in_;
+    in = &wrapReadBufferForBOMIfNeeded(in_);
 }
 
 Chunk IInputFormat::getChunkForCount(size_t rows)

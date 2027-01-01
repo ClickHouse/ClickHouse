@@ -44,9 +44,9 @@ for storage in full packed; do
         SYSTEM DROP FILESYSTEM CACHE '$cache_name';
 
         -- Both readers read the same table: no in-memory cache may serve the second one from the first one's read.
-        -- One stream: with several, a stream can leave a file segment that another one downloads partly cached, and the
-        -- injected split of the ranges also reads the key column.
-        SET max_threads = 1, enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0, force_read_through_distributed_cache = 0,
+        -- One stream on one replica: with several, a stream can leave a file segment that another one downloads partly
+        -- cached, and the injected split of the ranges also reads the key column.
+        SET max_threads = 1, enable_parallel_replicas = 0, enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0, force_read_through_distributed_cache = 0,
             enable_reads_from_columns_cache = 0, use_uncompressed_cache = 0 $reader_settings;
         SELECT json.b FROM t_cache_bounds_encrypted_$storage FORMAT Null;
         "

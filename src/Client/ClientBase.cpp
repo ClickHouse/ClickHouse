@@ -67,6 +67,7 @@
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTExplainQuery.h>
+#include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTUseQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -77,7 +78,6 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
-#include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Polyglot/ParserPolyglotQuery.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
@@ -158,6 +158,7 @@ namespace Setting
     extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
+    extern const SettingsString database;
     extern const SettingsDialect dialect;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
@@ -582,11 +583,61 @@ public:
     void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
 };
 
+/// Returns true when both descriptors refer to the same open file or pipe.
+static bool fileDescriptorsReferToSameFile(int lhs_fd, int rhs_fd)
+{
+    if (lhs_fd < 0 || rhs_fd < 0)
+        return false;
+
+    if (lhs_fd == rhs_fd)
+        return true;
+
+#if defined(OS_WINDOWS)
+    /// `st_ino` is always zero on Windows, so compare the kernel objects behind the handles instead:
+    /// a redirection such as `2>&1` duplicates the handle of stdout, and both handles refer to the same object.
+    /// `CompareObjectHandles` (Windows 10 and newer) is resolved at runtime, because not every mingw-w64
+    /// import library of `kernel32` has it. It is exported by `KernelBase.dll` (which is always loaded
+    /// on Windows 10 and newer); `kernel32.dll` is checked as well in case a future version forwards it there.
+    using CompareObjectHandlesFunction = BOOL (WINAPI *)(HANDLE, HANDLE);
+    static const auto compare_object_handles = []() -> CompareObjectHandlesFunction
+    {
+        for (const wchar_t * module_name : {L"KernelBase.dll", L"kernel32.dll"})
+        {
+            HMODULE module = GetModuleHandleW(module_name);
+            if (!module)
+                continue;
+            if (auto * function = GetProcAddress(module, "CompareObjectHandles"))
+                return reinterpret_cast<CompareObjectHandlesFunction>(reinterpret_cast<void *>(function));
+        }
+        return nullptr;
+    }();
+
+    if (!compare_object_handles)
+        return false;
+
+    auto * lhs_handle = reinterpret_cast<HANDLE>(_get_osfhandle(lhs_fd));
+    auto * rhs_handle = reinterpret_cast<HANDLE>(_get_osfhandle(rhs_fd));
+    if (lhs_handle == INVALID_HANDLE_VALUE || rhs_handle == INVALID_HANDLE_VALUE)
+        return false;
+
+    return lhs_handle == rhs_handle || compare_object_handles(lhs_handle, rhs_handle);
+#else
+    struct stat lhs_stat{};
+    struct stat rhs_stat{};
+    if (fstat(lhs_fd, &lhs_stat) != 0 || fstat(rhs_fd, &rhs_stat) != 0)
+        return false;
+
+    return lhs_stat.st_dev == rhs_stat.st_dev
+        && lhs_stat.st_ino == rhs_stat.st_ino;
+#endif
+}
+
 /// Wrapper for write buffer to execute callback before flush.
 /// Used to prevent progress flickering.
-/// The nested buffer is treated as a borrowed reference: this wrapper
-/// neither finalizes nor cancels it, because the nested buffer (e.g. the client's
+/// When constructed with a raw pointer the nested buffer is treated as a borrowed reference:
+/// this wrapper neither finalizes nor cancels it, because the nested buffer (e.g. the client's
 /// persistent `std_out`) is shared and reused across queries.
+/// When constructed with an owning pointer, the nested buffer is finalized or canceled with it.
 class FlushCallbackWriteBuffer : public WriteBufferWithOwnMemoryDecorator
 {
 public:
@@ -612,10 +663,18 @@ public:
         out->next();
     }
 
-    void finalizeImpl() override { next(); }
+    void finalizeImpl() override
+    {
+        next();
+        if (owning_holder)
+            out->finalize();
+    }
 
-    /// Do not propagate cancellation to the nested buffer.
-    void cancelImpl() noexcept override {}
+    void cancelImpl() noexcept override
+    {
+        if (owning_holder)
+            out->cancel();
+    }
 
 private:
     std::function<void()> on_flush_callback;
@@ -889,7 +948,8 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
         if (is_set_escape)
             parser = std::make_unique<ParserQuery>(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
         else if (dialect == Dialect::prql)
-            parser = std::make_unique<ParserPRQLQuery>(max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The PRQL dialect was removed. Use `SET dialect = 'clickhouse'` to switch to ClickHouse SQL, which has pipe operators (`|>`)");
         else if (dialect == Dialect::promql)
             parser = std::make_unique<ParserPrometheusQuery>(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
         else if (dialect == Dialect::polyglot)
@@ -954,6 +1014,42 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
 void ClientBase::adjustQueryEnd(
     const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks)
 {
+    if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
+    {
+        /// The SQL lexer treats `#` comments differently from PromQL (e.g. it ends them only at LF),
+        /// so it can swallow the next PromQL statement after a CR-terminated comment.
+        /// Skip the trailing semicolons and find the next statement with PromQL comment rules.
+        const char * pos = this_query_end;
+        const char * next_query_begin = all_queries_end;
+        while (pos < all_queries_end)
+        {
+            if (isWhitespaceASCII(*pos))
+            {
+                ++pos;
+            }
+            else if (*pos == ';')
+            {
+                ++pos;
+                this_query_end = pos;
+            }
+            else if (*pos == '#')
+            {
+                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
+            }
+            else
+            {
+                next_query_begin = pos;
+                break;
+            }
+        }
+
+        /// Include the trailing same-line comment, as for SQL below.
+        const char * newline = find_first_symbols<'\r', '\n'>(this_query_end, all_queries_end);
+        if (newline <= next_query_begin)
+            this_query_end = newline;
+        return;
+    }
+
     // We have to skip the trailing semicolon that might be left
     // after VALUES parsing or just after a normal semicolon-terminated query.
     Tokens after_query_tokens(this_query_end, all_queries_end);
@@ -996,21 +1092,98 @@ void ClientBase::adjustQueryEnd(
 }
 
 
+/// `EXPLAIN` must resolve the same sources and destination as the statement it explains.
+static const IAST * unwrapExplain(const IAST * query)
+{
+    while (const auto * explain = query->as<ASTExplainQuery>())
+    {
+        if (!explain->getExplainedQuery())
+            break;
+        query = explain->getExplainedQuery().get();
+    }
+    return query;
+}
+
+
+/// An uploaded table takes precedence over an unqualified destination on the server.
+/// `CREATE TABLE` qualifies its destination with the current database, except for temporary tables.
+static String getUnqualifiedWriteTarget(const IAST & query, const NameToNameMap & parameters)
+{
+    const auto * statement = unwrapExplain(&query);
+    ASTPtr target;
+    if (const auto * insert = statement->as<ASTInsertQuery>())
+    {
+        if (insert->table_id)
+            return insert->table_id.hasDatabase() ? String{} : insert->table_id.table_name;
+        if (!insert->database)
+            target = insert->table;
+    }
+    else if (const auto * create = statement->as<ASTCreateQuery>(); create && create->isTemporary())
+        target = create->table;
+
+    if (!target)
+        return {};
+    if (!target->as<ASTIdentifier &>().isParam())
+        return getIdentifierName(target);
+
+    /// Substitute on a copy of the whole query, as on the server. `SETTINGS param_*` on the
+    /// statement or an enclosing `EXPLAIN` can override the destination for this query only.
+    auto resolved = query.clone();
+    ReplaceQueryParameterVisitor(parameters).visit(resolved);
+    const auto * resolved_statement = unwrapExplain(resolved.get());
+    if (const auto * insert = resolved_statement->as<ASTInsertQuery>())
+        return insert->getTable();
+    return resolved_statement->as<const ASTCreateQuery &>().getTable();
+}
+
+
 /// Convert external tables to ExternalTableData and send them using the connection.
 void ClientBase::sendExternalTables(ASTPtr parsed_query)
 {
-    const auto * select = parsed_query->as<ASTSelectWithUnionQuery>();
-    bool has_external_data = !external_tables.empty() || !external_scalars.empty();
-    if (!select && has_external_data)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "External tables could be sent only with select query");
+    ExternalTablesData tables;
+    if (external_tables.empty() && external_scalars.empty())
+    {
+        connection->sendExternalTablesData(tables);
+        return;
+    }
 
-    if (isEmbeeddedClient() && has_external_data)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded more");
+    if (isEmbeeddedClient())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded mode");
+
+    const auto * statement = unwrapExplain(parsed_query.get());
+    const auto * insert = statement->as<ASTInsertQuery>();
+    const auto * create = statement->as<ASTCreateQuery>();
+    const bool can_use_external_data = statement->as<ASTSelectWithUnionQuery>()
+        || statement->as<ASTDescribeQuery>()
+        || (insert && insert->select)
+        || (create && create->select && !create->attach && !create->isView());
+
+    if (!can_use_external_data)
+    {
+        if (!is_interactive)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "External data requires SELECT, DESCRIBE, INSERT SELECT, CREATE TABLE AS SELECT or EXPLAIN of such a query");
+
+        /// The server still expects the end of external data, even for a query such as `SET`.
+        connection->sendExternalTablesData(tables);
+        return;
+    }
+
+    const auto target = external_tables.empty() ? String{} : getUnqualifiedWriteTarget(*parsed_query, query_parameters);
+    for (auto & table : external_tables)
+    {
+        if (!target.empty() && table.name == target)
+        {
+            if (!is_interactive)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "External table {} would shadow the destination table. Qualify the destination with its database or rename the external table",
+                    backQuoteIfNeed(target));
+            continue;
+        }
+        tables.emplace_back(table.getData(client_context));
+    }
 
     Scalars scalars;
-    std::vector<ExternalTableDataPtr> tables;
-    for (auto & table : external_tables)
-        tables.emplace_back(table.getData(client_context));
     for (auto & table : external_scalars)
         scalars[table.name] = table.getScalar(client_context);
 
@@ -1173,6 +1346,25 @@ void ClientBase::resynchronizeConnectionAfterError()
 }
 
 
+std::unique_ptr<Exception> ClientBase::getCurrentExceptionForClient() const
+{
+    try
+    {
+        throw;
+    }
+    catch (const Exception & e)
+    {
+        if (e.isRemoteException())
+            return std::make_unique<Exception>(Exception::createDeprecated(
+                getCurrentExceptionMessage(print_stack_trace), e.code(), /*remote_=*/ true));
+    }
+    catch (...) // NOLINT(bugprone-empty-catch) Ok: only a DB::Exception can be remote
+    {
+    }
+    return std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+}
+
+
 void ClientBase::armResynchronizationAndSendQuery(std::function<void()> send_query, const NameSet & settings_always_sent)
 {
     /// The settings the caller relies on are sent with this query whatever their values are - see
@@ -1288,31 +1480,35 @@ try
             underlying_buf = std_out.get();
         }
 
-        /// The data written to stdout can mix with the progress only if it is displayed on the terminal,
-        /// either directly or through a pager. Otherwise (e.g., stdout is redirected to a pipe or a file),
+        /// The data written to stdout can mix with the progress if it is displayed on the terminal,
+        /// either directly or through a pager, or if the progress is written to the same file or pipe
+        /// (e.g. `--progress=err 2>&1`). Otherwise (e.g., stdout is redirected to a different pipe or file),
         /// clearing the progress on every flush only makes it flicker.
-        const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty();
+        const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty()
+            || (tty_buf && fileDescriptorsReferToSameFile(stdout_fd, tty_buf->getFD()));
+
+        auto clear_progress_before_output = [this, output_goes_to_terminal]()
+        {
+            /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
+            bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
+
+            if (need_render_progress && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_indication.clearProgressOutput(*tty_buf, lock);
+            }
+            if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_table.clearTableOutput(*tty_buf, lock);
+            }
+        };
 
         /// Use the flush callback wrapper to prevent progress flickering
         std_out_wrapper = std::make_unique<CancellationReportingWriteBuffer<FlushCallbackWriteBuffer>>(
             output_buffer_canceled,
             underlying_buf,
-            [this, output_goes_to_terminal]()
-            {
-                /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
-                bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
-
-                if (need_render_progress && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_indication.clearProgressOutput(*tty_buf, lock);
-                }
-                if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_table.clearTableOutput(*tty_buf, lock);
-                }
-            }
+            clear_progress_before_output
         );
 
         WriteBuffer * out_buf = std_out_wrapper.get();
@@ -1387,8 +1583,11 @@ try
                 if (query_with_output->isIntoOutfileWithStdout())
                 {
                     select_into_file_and_stdout = true;
-                    out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
-                        std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
+                    out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{
+                        std::move(out_file_buf),
+                        std::make_shared<FlushCallbackWriteBuffer>(
+                            std::make_unique<WriteBufferToStdout>(stdout_fd, stdout_is_broken),
+                            clear_progress_before_output)});
                 }
 
                 // We are writing to file, so default format is the same as in non-interactive mode.
@@ -2275,7 +2474,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             if (!out_file_if_truncated.empty())
             {
-                if (have_error)
+                /// The first Ctrl+C with `partial_result_on_first_cancel` does not set `cancelled`: that partial result is wanted.
+                if (have_error || cancelled)
                     cleanupTempFile(parsed_query, out_file);
                 else
                     performAtomicRename(parsed_query, out_file_if_truncated);
@@ -2290,8 +2490,12 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             /// Retry when the server said "Client should retry" and no rows
             /// has been received yet.
-            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
+            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED)
             {
+                --retries_left;
+                if (!retries_left)
+                    throw;
+
                 error_stream << "Got a transient error from the server, will"
                         << " retry (" << retries_left << " retries left)" << flush;
             }
@@ -2670,6 +2874,12 @@ void ClientBase::onProfileEvents(Block & block)
             /// Keep the literal in sync with TemporaryDataOnDiskScope::USAGE_EVENT_NAME.
             else if (event_name == "TemporaryDataOnDiskUsage")
                 thread_times[host_name].temp_data_on_disk_usage = std::max(thread_times[host_name].temp_data_on_disk_usage, static_cast<UInt64>(value));
+            /// Of the device memory of a query on the GPU, see `dumpDeviceMemory` of the server. The literals are kept in sync
+            /// with it, as a client is built without the GPU too.
+            else if (event_name == "GPUMemoryUsage")
+                thread_times[host_name].gpu_memory_usage = std::max(thread_times[host_name].gpu_memory_usage, static_cast<UInt64>(value));
+            else if (event_name == "GPUMemoryPeakUsage")
+                thread_times[host_name].gpu_peak_memory_usage = std::max(thread_times[host_name].gpu_peak_memory_usage, static_cast<UInt64>(value));
         }
         progress_indication.updateThreadEventData(thread_times);
         progress_table.updateTable(block);
@@ -2730,8 +2940,7 @@ void ClientBase::resetOutput()
     {
         if (!have_error)
         {
-            client_exception
-                = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+            client_exception = getCurrentExceptionForClient();
             have_error = true;
         }
     };
@@ -3059,6 +3268,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             [&](const Progress & progress) { onProgress(progress); });
     }, settings_pinned_for_running_query);
 
+    bool receive_returning_result = false;
     try
     {
         if (send_external_tables)
@@ -3086,7 +3296,10 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             setInsertionTable(parsed_insert_query);
 
             sendData(sample, columns_description, parsed_query);
-            receiveEndOfQueryForInsert(parsed_query);
+            if (parsed_insert_query.returning)
+                receive_returning_result = true;
+            else
+                receiveEndOfQueryForInsert(parsed_query);
         }
     }
     catch (...)
@@ -3103,6 +3316,15 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
         {
         }
         throw;
+    }
+
+    /// `receiveResult` rethrows a local error after it has received all packets, so the `catch` above must not handle it.
+    if (receive_returning_result)
+    {
+        receiveResult(parsed_query, /*signals_before_stop=*/ 1, /*partial_result_on_first_cancel=*/ false);
+        /// The server may have failed before it received all the data, see `receiveEndOfQueryForInsert`.
+        if (server_exception)
+            connection->disconnect();
     }
 }
 
@@ -3363,15 +3585,16 @@ void ClientBase::sendDataFromPipe(Pipe && pipe, ASTPtr parsed_query, bool have_m
     Block block;
     while (executor.pull(block))
     {
-        if (!cancelled && query_interrupt_handler.cancelled())
+        /// Check if server send Log packet
+        receiveLogsAndProfileEvents(parsed_query);
+
+        if (query_interrupt_handler.cancelled())
         {
-            cancelQuery();
+            if (!cancelled)
+                cancelQuery();
             executor.cancel();
             return;
         }
-
-        /// Check if server send Log packet
-        receiveLogsAndProfileEvents(parsed_query);
 
         /// Check if server send Exception packet
         auto packet_type = connection->checkPacket(0);
@@ -3424,7 +3647,7 @@ void ClientBase::receiveLogsAndProfileEvents(ASTPtr parsed_query)
 {
     auto packet_type = connection->checkPacket(0);
 
-    while (packet_type && (*packet_type == Protocol::Server::Log
+    while (!query_interrupt_handler.cancelled() && packet_type && (*packet_type == Protocol::Server::Log
             || *packet_type == Protocol::Server::ProfileEvents
             || *packet_type == Protocol::Server::TimezoneUpdate
             || *packet_type == Protocol::Server::Data
@@ -3626,11 +3849,11 @@ void ClientBase::processParsedSingleQuery(
                 /// and it can lead to data race with `setSettings`
                 resetOutput();
             }
-            catch (...)
+            catch (...) // Ok: saved as `client_exception`
             {
                 if (!have_error)
                 {
-                    client_exception = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                    client_exception = getCurrentExceptionForClient();
                     have_error = true;
                 }
             }
@@ -3728,32 +3951,21 @@ void ClientBase::processParsedSingleQuery(
         is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
             && insert && insert->hasInlinedData() && !is_inline_insert_data;
 
-        if (is_async_insert_with_inlined_data)
+        if (is_async_insert_with_inlined_data || is_inline_insert_data)
         {
             auto stdin_state = StdinState::EndOfFile;
             if (!is_interactive && !stdin_is_a_tty)
                 stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
 
             const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
-        }
-
-        if (is_inline_insert_data)
-        {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
-
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
+            if (have_data_in_stdin || insert->infile)
+            {
+                if (is_async_insert_with_inlined_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
+            }
         }
 
         String query;
@@ -3859,6 +4071,9 @@ void ClientBase::processParsedSingleQuery(
                 query_parameters.insert_or_assign(name, value);
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
+
+            if (changes_setting("database"))
+                has_database_override = !client_context->getSettingsRef()[Setting::database].value.empty();
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -3874,6 +4089,7 @@ void ClientBase::processParsedSingleQuery(
             /// If the client initiates the reconnection, it takes the settings from the config.
             /// TODO: Revisit
             default_database = new_database;
+            has_database_override = false;
             getClientConfiguration().setString("database", new_database);
             /// If the connection initiates the reconnection, it uses its variable.
             connection->setDefaultDatabase(new_database);
@@ -4061,6 +4277,28 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
             {
                 /// Malformed input (e.g. an unterminated string): let the parser report it properly.
             }
+        }
+        else if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
+        {
+            /// The SQL lexer rejects PromQL comments without a space after '#'.
+            /// Check for comment-only input using PromQL's line comment rules,
+            /// but let the PromQL parser handle any other SQL lexer errors.
+            const char * pos = this_query_begin;
+            while (pos < all_queries_end)
+            {
+                while (pos < all_queries_end && isWhitespaceASCII(*pos))
+                    ++pos;
+                if (pos == all_queries_end || *pos != '#')
+                    break;
+                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
+            }
+            /// The SQL lexer can consume the query after a CR-terminated '#!' or '# ' comment.
+            /// Rely on the PromQL scan, which recognizes both CR and LF as comment terminators.
+            only_comments_left = pos == all_queries_end;
+            /// Start parsing after leading PromQL comments. Otherwise tryParseQuery still sees the
+            /// SQL lexer's EndOfStream token when a comment ends at CR instead of LF.
+            if (!only_comments_left)
+                this_query_begin = pos;
         }
         if (only_comments_left)
             return MultiQueryProcessingStage::QUERIES_END;
@@ -4368,6 +4606,9 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 if (const auto * insert = parsed_query->as<ASTInsertQuery>())
                     insert_query_without_data_length = insert->data - query_to_execute.data();
 
+                const char * parsed_query_end = this_query_end;
+                const Dialect query_dialect = client_context->getSettingsRef()[Setting::dialect];
+
                 // Try to include the trailing comment with test hints. It is just
                 // a guess for now, because we don't yet know where the query ends
                 // if it is an INSERT query with inline data. We will do it again
@@ -4418,7 +4659,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                         is_async_insert_with_inlined_data,
                         insert_query_without_data_length);
                 }
-                catch (...)
+                catch (...) // Ok: saved as `client_exception`
                 {
                     // Surprisingly, this is a client error. A server error would
                     // have been reported without throwing (see onReceiveExceptionFromServer()).
@@ -4427,7 +4668,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                     // so a purely local failure before anything has been sent to the server does
                     // not force a round trip - and a possible reconnection that would lose the
                     // session state - before the next query.
-                    client_exception = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                    client_exception = getCurrentExceptionForClient();
                     have_error = true;
                 }
 
@@ -4557,9 +4798,14 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 // , where the inline data is delimited by semicolon and not by a
                 // newline.
                 auto * insert_ast = parsed_query->as<ASTInsertQuery>();
-                if (insert_ast && insert_ast->data && !is_async_insert_with_inlined_data)
+                const bool has_inline_data = insert_ast && insert_ast->data && !is_async_insert_with_inlined_data;
+                /// SET takes effect after the initial scan. The SQL lexer may have skipped the first
+                /// PromQL statement after a CR-terminated comment, so scan again from the parsed end.
+                const bool entered_promql = query_dialect != Dialect::promql
+                    && client_context->getSettingsRef()[Setting::dialect] == Dialect::promql;
+                if (has_inline_data || entered_promql)
                 {
-                    this_query_end = insert_ast->end;
+                    this_query_end = has_inline_data ? insert_ast->end : parsed_query_end;
                     adjustQueryEnd(
                         this_query_end,
                         all_queries_end,
@@ -4793,7 +5039,9 @@ String ClientBase::getPrompt() const
         display_name += dialect_indicator;
     }
 
+    const auto & database = has_database_override ? client_context->getSettingsRef()[Setting::database].value : default_database;
     boost::replace_all(pattern, "{display_name}", display_name);
+    boost::replace_all(pattern, "{database}", database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
@@ -4955,7 +5203,17 @@ void ClientBase::initAIAgent()
 
         /// Show the query the agent wants to run before asking, as if the user typed it.
         echoQueryForAI(query);
-        return ask("Run this query? [Y/n] ", *std_in, *std_out, /*default_yes=*/ true);
+        if (ai_run_queries_without_asking)
+            return true;
+
+        const auto answer = askOneOf("Run this query? [Y/n/yolo] ", {"y", "n", "yolo"}, *std_in, *std_out);
+        if (answer == "yolo")
+        {
+            ai_run_queries_without_asking = true;
+            writeString("The AI agent will run queries without asking until the session ends.\n", *std_out);
+            std_out->next();
+        }
+        return answer && *answer != "n";
     };
     hooks.check_query = [this](const String & query) { return checkAIQuery(query); };
     hooks.session_restrictions = [this] { return aiSessionRestrictions(); };
@@ -5279,8 +5537,9 @@ bool ClientBase::processAIChat(const String & text_)
                          "\n"
                          "The AI agent sees your recent queries with their results and errors, can explore\n"
                          "the schema and the documentation, runs read-only queries on its own (with a 30 second\n"
-                         "and 10 GiB limit) and asks for confirmation before anything else. The conversation\n"
-                         "keeps its context between questions; type `? clear` to start over.\n"
+                         "and 10 GiB limit) and asks for confirmation before anything else. Answer `yolo` to let it\n"
+                         "run every query, writes and DDL included, without asking until the session ends.\n"
+                         "The conversation keeps its context between questions; type `? clear` to start over.\n"
                          "\n"
                          "After a query has failed, type `? fix` to have the agent fix it.\n"
                          "\n" << flush;
@@ -5290,7 +5549,8 @@ bool ClientBase::processAIChat(const String & text_)
         if (const UInt64 readonly = aiSessionReadonly(); readonly == 1)
             output_stream << "Your session is read-only (readonly = 1): the read-only tool cannot enforce its\n"
                              "execution-time and memory limits, so the agent asks for your confirmation even for\n"
-                             "read-only queries. Writes, DDL and setting changes are refused instead of being confirmed.\n"
+                             "read-only queries, unless you answered `yolo`. Writes, DDL and setting changes are refused\n"
+                             "instead of being confirmed.\n"
                              "\n" << flush;
         else if (readonly != 0)
             output_stream << "Your session is read-only (readonly = " << readonly << "): writes and DDL are refused\n"
@@ -5656,8 +5916,8 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
     });
 
     /// The agent always emits ClickHouse SQL, so its queries are pinned to the ClickHouse
-    /// dialect even when the session was switched to another one (`SET dialect = 'prql'`,
-    /// `'kusto'`, ...) - the validation above also parsed the query as ClickHouse SQL.
+    /// dialect even when the session was switched to another one (`SET dialect = 'kusto'`,
+    /// `'promql'`, ...) - the validation above also parsed the query as ClickHouse SQL.
     /// For run_query the pin is undone afterwards unless the confirmed query changed the
     /// dialect itself. This is tracked from its successfully applied `SET`, rather than by
     /// comparing the final value: setting the dialect to `clickhouse` is a real change too.
@@ -6225,10 +6485,18 @@ bool ClientBase::aiQueryLogMarkerAllowed()
 
 String ClientBase::aiSessionRestrictions()
 {
-    const UInt64 readonly = aiSessionReadonly();
-    if (readonly == 0)
-        return {};
-    return readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+    String restrictions;
+    if (const UInt64 readonly = aiSessionReadonly(); readonly != 0)
+        restrictions = readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+
+    if (ai_run_queries_without_asking)
+    {
+        if (!restrictions.empty())
+            restrictions += "\n\n";
+        restrictions += AIPrompts::SESSION_RUNS_WITHOUT_ASKING_NOTE;
+    }
+
+    return restrictions;
 }
 
 void ClientBase::checkFunctionsForAIReadOnlyTool(const Strings & functions)
@@ -6774,6 +7042,7 @@ void ClientBase::resetServerSessionCaches()
         ai_query_context->dropEntriesOfPreviousSession(/*keep_open_entry=*/ ai_query_context_entry_is_running);
     if (ai_agent)
         ai_agent_reset_pending = true;
+    ai_run_queries_without_asking = false;
 #endif
 }
 
@@ -8275,7 +8544,7 @@ void ClientBase::runInteractive()
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;
-            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream, /*has_time_limit=*/ true);
             if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }
@@ -8559,7 +8828,7 @@ void ClientBase::runInteractive()
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;
-            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream);
+            autocomplete->load(*connection, connection_parameters.timeouts, client_context->getClientInfo(), client_context->getSettingsRef(), error_stream, /*has_time_limit=*/ false);
             if (autocomplete->lastExchangeEndedInSync())
                 connection_needs_resynchronization = false;
         }

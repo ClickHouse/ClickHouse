@@ -19,16 +19,16 @@ printf '%s\0' "${tests_with_query_log[@]}" |
     sed 's|^|Query to system.query_log/system.query_thread_log does not have current_database = currentDatabase() condition in |'
 } > "$O/01" 2>&1 &
 
-# Queries to system.text_log should have an event_time condition: the table is large on CI servers,
+# Queries to system.text_log/system.zookeeper_log should have an event_time condition: the tables are large on CI servers,
 # and a full scan exceeds max_rows_to_read of the test profile. A test that must scan it all sets max_rows_to_read = 0.
 {
-tests_with_text_log=( $(
+tests_with_large_log=( $(
     find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py' -or -iname '*.j2' |
-        xargs grep --with-filename -E 'system\.text_log\b' | grep -vE '^[^:]*:\s*(--|#)' | cut -d: -f1 | sort -u
+        xargs grep --with-filename -E 'system\.(text_log|zookeeper_log)\b' | grep -vE '^[^:]*:\s*(--|#)' | cut -d: -f1 | sort -u
 ) )
-printf '%s\0' "${tests_with_text_log[@]}" |
+printf '%s\0' "${tests_with_large_log[@]}" |
     xargs -0 -r grep -LiE '\bevent_time(_microseconds)?\s*(>|<|=|BETWEEN\b)|max_rows_to_read\s*=\s*0' |
-    sed 's|^|Query to system.text_log does not have an event_time condition in |'
+    sed 's|^|Query to system.text_log/system.zookeeper_log does not have an event_time condition in |'
 } > "$O/02" 2>&1 &
 
 {

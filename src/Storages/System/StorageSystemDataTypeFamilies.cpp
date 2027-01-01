@@ -34,23 +34,36 @@ void StorageSystemDataTypeFamilies::fillData(MutableColumns & res_columns, Conte
         const auto documentation = factory.getDocumentation(dtf_name);
 
         size_t i = 0;
-        res_columns[i++]->insert(dtf_name);
-        res_columns[i++]->insert(factory.isCaseInsensitive(dtf_name));
+        res_columns[i]->insert(dtf_name);
+        ++i;
+        res_columns[i]->insert(factory.isCaseInsensitive(dtf_name));
+        ++i;
 
         if (factory.isAlias(dtf_name))
-            res_columns[i++]->insert(factory.aliasTo(dtf_name));
+        {
+            res_columns[i]->insert(factory.aliasTo(dtf_name));
+            ++i;
+        }
         else
-            res_columns[i++]->insertDefault();
+        {
+            res_columns[i]->insertDefault();
+            ++i;
+        }
 
-        res_columns[i++]->insert(documentation.description);
-        res_columns[i++]->insert(documentation.syntaxAsString());
-        res_columns[i++]->insert(documentation.examplesAsString());
-        res_columns[i++]->insert(documentation.introducedInAsString());
+        res_columns[i]->insert(documentation.description);
+        ++i;
+        res_columns[i]->insert(documentation.syntaxAsString());
+        ++i;
+        res_columns[i]->insert(documentation.examplesAsString());
+        ++i;
+        res_columns[i]->insert(documentation.introducedInAsString());
+        ++i;
 
         Array related;
         for (const auto & name : documentation.related)
             related.push_back(name);
-        res_columns[i++]->insert(related);
+        res_columns[i]->insert(related);
+        ++i;
     }
 }
 

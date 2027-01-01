@@ -13,6 +13,7 @@ namespace Setting
     extern const SettingsBool optimize_limit_by_function_keys;
     extern const SettingsBool optimize_injective_functions_in_limit_by;
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
 }
 
 namespace
@@ -55,7 +56,8 @@ public:
             /// converted shape as well. Only a `FunctionNode` needs it: `unwrapInjectiveFunctionsInKeys`
             /// keeps every other kind of node anyway.
             const bool group_by_use_nulls = getSettings()[Setting::group_by_use_nulls]
-                && (query->isGroupByWithGroupingSets() || query->isGroupByWithRollup() || query->isGroupByWithCube());
+                && (query->isGroupByWithGroupingSets() || query->isGroupByWithRollup() || query->isGroupByWithCube()
+                    || (query->isGroupByWithTotals() && getSettings()[Setting::group_by_use_nulls_with_totals]));
 
             auto register_key = [&](const QueryTreeNodePtr & key)
             {
