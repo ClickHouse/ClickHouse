@@ -1,0 +1,29 @@
+--- an explicit url override of the collection
+denied: grant SHOW NAMED COLLECTIONS SECRETS ON
+--- the same location named by the metadata
+denied: grant SHOW NAMED COLLECTIONS SECRETS ON
+denied: grant SHOW NAMED COLLECTIONS SECRETS ON
+0
+--- with SHOW NAMED COLLECTIONS SECRETS
+allowed
+canary_04_lw
+allowed
+canary_04_lw
+--- ON CLUSTER, a Backup database that opens it through the collection
+allowed
+1
+--- a collection whose url is NOT OVERRIDABLE
+refused: override of url not allowed
+0
+--- a collection whose url is OVERRIDABLE
+allowed
+canary_04_lw
+--- a Backup database opened through the collection after its url is locked
+refused: override of url not allowed
+0
+--- an explicit url, with READ ON S3 filtered to the url
+denied: grant READ ON S3
+0
+--- with READ ON S3
+allowed
+canary_04_lw

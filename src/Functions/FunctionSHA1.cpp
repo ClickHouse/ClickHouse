@@ -18,15 +18,11 @@
 
 #include <Common/TargetSpecific.h>
 
-#include "config.h"
+#include <Common/Crypto/OpenSSLInitializer.h>
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/evp.h>
 
-#if USE_SSL
-#    include <Common/Crypto/OpenSSLInitializer.h>
-#    include <Common/OpenSSLHelpers.h>
-#    include <openssl/evp.h>
-#endif
-
-#if USE_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
+#if USE_X86_64_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
 #    include <immintrin.h>
 #endif
 
@@ -100,18 +96,18 @@ class FunctionSHA1Base : public IFunction
 public:
     static constexpr auto name = "SHA1";
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 1; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
-    bool useDefaultImplementationForVariant() const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (!isStringOrFixedString(arguments[0]) && !isIPv6(arguments[0])) [[unlikely]]
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
-        return std::make_shared<DataTypeFixedString>(SHA1_DIGEST_LEN);
+        return make_intrusive<DataTypeFixedString>(SHA1_DIGEST_LEN);
     }
 };
 
@@ -119,14 +115,14 @@ public:
 /// ============================================================
 /// Multi-buffer SHA-1, templated on Ops.
 ///
-/// Template functions go inside DECLARE_MULTITARGET_CODE so each
+/// Template functions go inside DECLARE_X86_64_MULTITARGET_CODE so each
 /// target-specific copy is compiled with the correct ISA flags.
 /// The Ops struct (AVX512SHA1Ops) is in its own DECLARE block
 /// and found via same-namespace lookup.
 /// ============================================================
 
 /// One SHA-1 round step for a single group of N lanes.
-/// Defined outside DECLARE_MULTITARGET_CODE because preprocessor
+/// Defined outside DECLARE_X86_64_MULTITARGET_CODE because preprocessor
 /// directives inside macro arguments are undefined behavior.
 #define SHA1_STEP(func, a, b, c, d, e, wi, k) \
     { \
@@ -152,7 +148,7 @@ public:
     SHA1_EXPAND(w, i) \
     SHA1_STEP(func, a, b, c, d, e, w[(i) & 15], k)
 
-DECLARE_MULTITARGET_CODE(
+DECLARE_X86_64_MULTITARGET_CODE(
 
     template <typename Ops> struct SHA1State { typename Ops::Vec a, b, c, d, e; };
 
@@ -367,8 +363,8 @@ DECLARE_MULTITARGET_CODE(
     /// Batch process ColumnString data using multi-buffer SHA-1.
     template <typename Ops>
     static void sha1BatchColumnString(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnFixedString::Chars & chars_to,
         size_t input_rows_count)
     {
@@ -462,7 +458,7 @@ DECLARE_MULTITARGET_CODE(
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function SHA1", arguments[0].column->getName());
     }
 
-    ) // DECLARE_MULTITARGET_CODE
+    ) // DECLARE_X86_64_MULTITARGET_CODE
 
 #undef SHA1_STEP
 #undef SHA1_EXPAND
@@ -471,8 +467,6 @@ DECLARE_MULTITARGET_CODE(
 
 /// Default path: use OpenSSL for hardware-accelerated SHA-1
 /// (SHA-NI on x86, ARM Crypto Extensions on ARM, etc.)
-#if USE_SSL
-
 DECLARE_DEFAULT_CODE(
 
 class FunctionSHA1Impl : public FunctionSHA1Base
@@ -571,23 +565,6 @@ public:
 };
 
 ) // DECLARE_DEFAULT_CODE
-
-#else
-
-DECLARE_DEFAULT_CODE(
-
-class FunctionSHA1Impl : public FunctionSHA1Base
-{
-public:
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t) const override
-    {
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function {} requires OpenSSL", name);
-    }
-};
-
-) // DECLARE_DEFAULT_CODE
-
-#endif
 
 
 /// AVX-512 (16 lanes = 16 parallel digests)
@@ -779,14 +756,12 @@ public:
 class FunctionSHA1 : public TargetSpecific::Default::FunctionSHA1Impl
 {
 public:
-    explicit FunctionSHA1([[maybe_unused]] ContextPtr context)
+    FunctionSHA1()
     {
-#    if USE_SSL
         if (OpenSSLInitializer::instance().isFIPSEnabled())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function {} is not available in FIPS mode", name);
-#    endif
 
-#    if USE_MULTITARGET_CODE
+#    if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
         {
             impl = std::make_unique<TargetSpecific::x86_64_v4::FunctionSHA1Impl>();
@@ -796,12 +771,12 @@ public:
         impl = std::make_unique<TargetSpecific::Default::FunctionSHA1Impl>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         return impl->executeImpl(arguments, result_type, input_rows_count);
     }
 
-    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionSHA1>(context); }
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionSHA1>(); }
 
 private:
     std::unique_ptr<IFunction> impl;

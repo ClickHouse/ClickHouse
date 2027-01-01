@@ -52,13 +52,16 @@
 #include <Poco/Logger.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/SharedLockGuard.h>
+#include <Common/atomicRename.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 
 #include <Disks/DiskLocal.h>
+#include <Disks/TemporaryFileOnDisk.h>
 #include <IO/SharedThreadPools.h>
 #include <base/sort.h>
 
@@ -69,6 +72,7 @@
 #include <rocksdb/options.h>
 #include <rocksdb/statistics.h>
 #include <rocksdb/table.h>
+#include <rocksdb/utilities/checkpoint.h>
 #include <rocksdb/utilities/db_ttl.h>
 
 #include <cstddef>
@@ -91,10 +95,18 @@ namespace RocksDBSetting
 extern const RocksDBSettingsBool optimize_for_bulk_insert;
 }
 
+namespace FailPoints
+{
+extern const char rocksdb_rename_throw_filesystem_error[];
+extern const char rocksdb_rename_fail_reopen[];
+extern const char rocksdb_rename_pause_before_rollback[];
+}
+
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int CANNOT_RESTORE_TABLE;
+extern const int FAULT_INJECTED;
 extern const int LOGICAL_ERROR;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int ROCKSDB_ERROR;
@@ -133,7 +145,7 @@ public:
         FieldVector::const_iterator begin_,
         FieldVector::const_iterator end_,
         const size_t max_block_size_)
-        : ISource(header)
+        : ISource(std::move(header))
         , storage(storage_)
         , storage_snapshot(storage_snapshot_)
         , physical_header(storage_snapshot_->metadata->getSampleBlock())
@@ -152,7 +164,7 @@ public:
         std::shared_ptr<rocksdb::DB> rocksdb_ptr_,
         std::unique_ptr<rocksdb::Iterator> iterator_,
         const size_t max_block_size_)
-        : ISource(header)
+        : ISource(std::move(header))
         , storage(storage_)
         , storage_snapshot(storage_snapshot_)
         , physical_header(storage_snapshot_->metadata->getSampleBlock())
@@ -175,11 +187,11 @@ public:
         if (block.empty())
             return {};
 
-        fillVirtualColumns(block);
+        fillVirtualColumns();
         return Chunk(block.getColumns(), block.rows());
     }
 
-    void fillVirtualColumns([[maybe_unused]] Block & block) const
+    void fillVirtualColumns() const
     {
         auto virtual_columns = storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
         if (!virtual_columns.empty())
@@ -243,8 +255,8 @@ private:
 VirtualColumnsDescription StorageEmbeddedRocksDB::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -263,6 +275,7 @@ StorageEmbeddedRocksDB::StorageEmbeddedRocksDB(
     , WithContext(context_->getGlobalContext())
     , log(getLogger(fmt::format("StorageEmbeddedRocksDB ({})", getStorageID().getNameForLogs())))
     , primary_keys{std::move(primary_keys_)}
+    , implicit_path(rocksdb_dir_.empty())
     , rocksdb_dir(std::move(rocksdb_dir_))
     , ttl(ttl_)
     , read_only(read_only_)
@@ -287,7 +300,7 @@ StorageEmbeddedRocksDB::StorageEmbeddedRocksDB(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path must be inside user-files path: {}", user_files_path.string());
     }
 
-    if (mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(mode))
     {
         fs::create_directories(rocksdb_dir);
     }
@@ -319,6 +332,9 @@ StorageEmbeddedRocksDB::~StorageEmbeddedRocksDB() = default;
 void StorageEmbeddedRocksDB::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &)
 {
     std::lock_guard lock(rocksdb_ptr_mx);
+    /// rocksdb_dir may differ from the metadata path, which is what a reload opens.
+    throwIfHandleUnusable();
+
     /// rocksdb_ptr may already be null if a previous truncate() emptied the directory and
     /// the following initDB() threw (e.g. a read_only table whose data was wiped).
     if (rocksdb_ptr)
@@ -330,6 +346,99 @@ void StorageEmbeddedRocksDB::truncate(const ASTPtr &, const StorageMetadataPtr &
     (void)fs::remove_all(rocksdb_dir);
     fs::create_directories(rocksdb_dir);
     initDB();
+}
+
+void StorageEmbeddedRocksDB::initDBForRename()
+{
+    fiu_do_on(FailPoints::rocksdb_rename_fail_reopen,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while reopening RocksDB after a rename");
+    });
+    initDB();
+}
+
+void StorageEmbeddedRocksDB::throwIfHandleUnusable() const
+{
+    if (handle_unusable)
+        throw Exception(
+            ErrorCodes::ROCKSDB_ERROR,
+            "Table {} has no usable RocksDB handle after a failed rename; its data is at {}",
+            getStorageID().getNameForLogs(), rocksdb_dir);
+}
+
+void StorageEmbeddedRocksDB::rename(const String & new_path_to_table_data, const StorageID & new_table_id)
+{
+    /// A directory given explicitly in the engine arguments does not belong to the table's
+    /// location, may be shared, and must stay where the user put it.
+    if (implicit_path)
+    {
+        const String new_rocksdb_dir = getContext()->getPath() + new_path_to_table_data;
+        if (new_rocksdb_dir != rocksdb_dir)
+        {
+            std::lock_guard lock(rocksdb_ptr_mx);
+
+            const String old_rocksdb_dir = rocksdb_dir;
+            if (rocksdb_ptr)
+            {
+                rocksdb_ptr->Close();
+                rocksdb_ptr = nullptr;
+            }
+
+            /// Tracked explicitly: the old path can exist again even though the data was moved.
+            bool moved = false;
+
+            try
+            {
+                fs::create_directories(parentPath(new_rocksdb_dir));
+                fiu_do_on(FailPoints::rocksdb_rename_throw_filesystem_error,
+                {
+                    throw fs::filesystem_error(
+                        "injected", old_rocksdb_dir, new_rocksdb_dir,
+                        std::make_error_code(std::errc::no_such_file_or_directory));
+                });
+                renameNoReplace(old_rocksdb_dir, new_rocksdb_dir);
+                moved = true;
+                rocksdb_dir = new_rocksdb_dir;
+                initDBForRename();
+            }
+            catch (...)
+            {
+                /// The caller re-attaches the table under its old name after a throw, so restore the handle first.
+                try
+                {
+                    FailPointInjection::pauseFailPoint(FailPoints::rocksdb_rename_pause_before_rollback);
+                    /// rocksdb_dir keeps naming the directory that holds the data until the move back succeeds.
+                    if (moved)
+                    {
+                        try
+                        {
+                            renameNoReplace(new_rocksdb_dir, old_rocksdb_dir);
+                        }
+                        catch (...)
+                        {
+                            /// Only an empty directory may be removed from the old location: it cannot hold data.
+                            std::error_code ec;
+                            if (!fs::is_directory(old_rocksdb_dir, ec) || !fs::is_empty(old_rocksdb_dir, ec))
+                                throw;
+                            fs::remove(old_rocksdb_dir, ec);
+                            renameNoReplace(new_rocksdb_dir, old_rocksdb_dir);
+                        }
+                    }
+                    rocksdb_dir = old_rocksdb_dir;
+                    if (!rocksdb_ptr)
+                        initDBForRename();
+                }
+                catch (...)
+                {
+                    handle_unusable = true;
+                    tryLogCurrentException(log, "Failed to restore RocksDB handle after a failed rename");
+                }
+                throw;
+            }
+        }
+    }
+
+    renameInMemory(new_table_id);
 }
 
 void StorageEmbeddedRocksDB::checkMutationIsPossible(const MutationCommands & commands, const Settings & /* settings */) const
@@ -392,7 +501,7 @@ void StorageEmbeddedRocksDB::mutate(const MutationCommands & commands, ContextPt
 
                 for (size_t j = 0; j < columns.size(); ++j)
                 {
-                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, {});
+                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, getDefaultFormatSettings());
                 }
                 auto status = batch.Delete(wb_key.str());
                 if (!status.ok())
@@ -476,7 +585,10 @@ bool StorageEmbeddedRocksDB::optimize(
 
     SharedLockGuard lock(rocksdb_ptr_mx);
     if (!rocksdb_ptr)
+    {
+        throwIfHandleUnusable();
         return true;
+    }
     rocksdb::CompactRangeOptions compact_options;
     auto status = rocksdb_ptr->CompactRange(compact_options, nullptr, nullptr);
     if (!status.ok())
@@ -508,7 +620,23 @@ static constexpr std::string_view rocksdb_backup_ttl_filename = "ttl.txt";
 /// full in-RAM copy of the table (EmbeddedRocksDB is an on-disk engine).
 static constexpr size_t rocksdb_restore_batch_flush_bytes = 64 * 1024 * 1024;
 
+/// `db` must be a root DB: a `DBWithTTL` wrapper strips the timestamp suffix from the values.
+static void dumpRocksDB(rocksdb::DB & db, WriteBuffer & out)
+{
+    /// The iterator reads from an implicit snapshot, so the dump is consistent.
+    std::unique_ptr<rocksdb::Iterator> iterator(db.NewIterator(rocksdb::ReadOptions()));
+    for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next())
+    {
+        writeStringBinary(iterator->key().ToStringView(), out);
+        writeStringBinary(iterator->value().ToStringView(), out);
+    }
+
+    if (!iterator->status().ok())
+        throw Exception(ErrorCodes::ROCKSDB_ERROR, "RocksDB iterator error: {}", iterator->status().ToString());
+}
+
 /// Lazily dumps all key-value pairs of a RocksDB table into a single compressed backup entry.
+/// The constructor runs under the lock of the backup on the table, `generate` runs after the lock is released.
 class EmbeddedRocksDBBackup : public IBackupEntriesLazyBatch, boost::noncopyable
 {
 public:
@@ -520,9 +648,39 @@ public:
         , tmp_data(std::move(tmp_data_))
     {
         file_path = fs::path(data_path_in_backup) / rocksdb_backup_data_filename;
+
+        if (!storage->read_only)
+            createCheckpoint();
     }
 
 private:
+    void createCheckpoint()
+    {
+        SharedLockGuard lock(storage->rocksdb_ptr_mx);
+        if (!storage->rocksdb_ptr)
+            throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table is dropped");
+
+        /// Next to the data of the tables, because RocksDB copies the files if it cannot make hard links to them.
+        auto disk = std::make_shared<DiskLocal>("_tmp_rocksdb_backup", storage->getContext()->getPath());
+        checkpoint_owner = std::make_unique<TemporaryFileOnDisk>(disk, "tmp/");
+        disk->createDirectories(checkpoint_owner->getRelativePath());
+        checkpoint_path = checkpoint_owner->getAbsolutePath() + "/checkpoint";
+
+        rocksdb::DB * root_db = storage->rocksdb_ptr->GetRootDB();
+        rocksdb::Checkpoint * checkpoint_ptr = nullptr;
+        auto status = rocksdb::Checkpoint::Create(root_db, &checkpoint_ptr);
+        std::unique_ptr<rocksdb::Checkpoint> checkpoint(checkpoint_ptr);
+        if (status.ok())
+            status = checkpoint->CreateCheckpoint(checkpoint_path);
+        if (!status.ok())
+            throw Exception(ErrorCodes::ROCKSDB_ERROR, "Failed to create a RocksDB checkpoint at: {}: {}", checkpoint_path, status.ToString());
+
+        /// The options of an open DB have its directory in `db_paths` and `cf_paths` (and in `wal_dir`, if it is configured).
+        /// Opened with them, the checkpoint would read the files of the table.
+        checkpoint_options = rocksdb::Options(rocksdb::DBOptions(), root_db->GetOptions());
+        checkpoint_options.cf_paths.clear();
+    }
+
     size_t getSize() const override { return 1; }
 
     const String & getName(size_t i) const override
@@ -535,33 +693,40 @@ private:
     {
         auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
 
+        if (checkpoint_owner)
         {
-            /// A shared lock keeps the rocksdb handle alive for the whole scan without blocking
-            /// concurrent inserts (they take a shared lock too); it only excludes drop/truncate.
-            /// The iterator reads from an implicit snapshot, so the dump is consistent.
+            std::unique_ptr<rocksdb::DB> db;
+            auto status = rocksdb::DB::OpenForReadOnly(checkpoint_options, checkpoint_path, &db);
+            if (!status.ok())
+                throw Exception(ErrorCodes::ROCKSDB_ERROR, "Failed to open a RocksDB checkpoint at: {}: {}", checkpoint_path, status.ToString());
+
+            dumpRocksDB(*db, *data_out);
+        }
+        else
+        {
+            /// A shared lock keeps the rocksdb handle alive for the whole scan; it only excludes drop/truncate.
             SharedLockGuard lock(storage->rocksdb_ptr_mx);
             if (!storage->rocksdb_ptr)
                 throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table is dropped");
 
-            /// GetRootDB() bypasses the DBWithTTL wrapper so raw values keep their TTL timestamp suffix.
-            std::unique_ptr<rocksdb::Iterator> iterator(storage->rocksdb_ptr->GetRootDB()->NewIterator(rocksdb::ReadOptions()));
-            for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next())
-            {
-                writeStringBinary(iterator->key().ToStringView(), *data_out);
-                writeStringBinary(iterator->value().ToStringView(), *data_out);
-            }
-
-            if (!iterator->status().ok())
-                throw Exception(ErrorCodes::ROCKSDB_ERROR, "RocksDB iterator error: {}", iterator->status().ToString());
+            dumpRocksDB(*storage->rocksdb_ptr->GetRootDB(), *data_out);
         }
 
         data_out->finishWriting();
+
+        /// This object lives until the end of the backup, and the hard links keep files that the table may have deleted.
+        checkpoint_owner.reset();
+
         return {{file_path, std::make_shared<BackupEntryFromAppendOnlyFile>(std::move(data_out))}};
     }
 
     std::shared_ptr<const StorageEmbeddedRocksDB> storage;
     TemporaryDataOnDiskScopePtr tmp_data;
     String file_path;
+
+    std::unique_ptr<TemporaryFileOnDisk> checkpoint_owner;
+    String checkpoint_path;
+    rocksdb::Options checkpoint_options;
 };
 
 /// Election id used to pick a single owner among tables sharing one rocksdb_dir. A writable table (there
@@ -959,7 +1124,7 @@ void StorageEmbeddedRocksDB::initDB()
     rocksdb::Options merged = base;
     rocksdb::BlockBasedTableOptions table_options;
 
-    const auto & config = getContext()->getConfigRef();
+    const auto & config = getContext()->getConfigRefSlow();
     if (config.has("rocksdb.options"))
     {
         auto config_options = getOptionsFromConfig(config, "rocksdb.options");
@@ -1089,12 +1254,14 @@ void StorageEmbeddedRocksDB::initDB()
 
         rocksdb_ptr = std::move(db);
     }
+
+    handle_unusable = false;
 }
 
 class ReadFromEmbeddedRocksDB : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromEmbeddedRocksDB"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromEmbeddedRocksDB"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -1163,6 +1330,7 @@ void ReadFromEmbeddedRocksDB::initializePipeline(QueryPipelineBuilder & pipeline
             SharedLockGuard lock(storage.rocksdb_ptr_mx);
             if (!storage.rocksdb_ptr)
             {
+                storage.throwIfHandleUnusable();
                 pipeline.init(Pipe(std::make_shared<NullSource>(sample_block)));
                 return;
             }
@@ -1239,7 +1407,7 @@ void ReadFromEmbeddedRocksDB::describeActions(JSONBuilder::JSONMap & map) const
 SinkToStoragePtr StorageEmbeddedRocksDB::write(
     const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context, bool /*async_insert*/)
 {
-    if (getSettings()[RocksDBSetting::optimize_for_bulk_insert])
+    if ((*getSettings())[RocksDBSetting::optimize_for_bulk_insert])
     {
         LOG_DEBUG(log, "Using bulk insert");
         return std::make_shared<EmbeddedRocksDBBulkSink>(query_context, *this, metadata_snapshot);
@@ -1323,7 +1491,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     auto settings = std::make_unique<RocksDBSettings>();
     settings->loadFromQuery(*args.storage_def);
     if (args.storage_def->settings)
-        metadata.settings_changes = args.storage_def->settings->ptr();
+        metadata.setSettingsChanges(args.storage_def->settings->ptr());
     else
     {
         /// A workaround because embedded rocksdb doesn't have default immutable settings
@@ -1332,7 +1500,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         auto settings_changes = make_intrusive<ASTSetQuery>();
         settings_changes->is_standalone = false;
         settings_changes->changes.insertSetting("optimize_for_bulk_insert", (*settings)[RocksDBSetting::optimize_for_bulk_insert].value);
-        metadata.settings_changes = settings_changes;
+        metadata.setSettingsChanges(settings_changes);
     }
     return std::make_shared<StorageEmbeddedRocksDB>(
         args.table_id,
@@ -1360,7 +1528,10 @@ StorageEmbeddedRocksDB::multiGet(const std::vector<rocksdb::Slice> & slices_keys
 {
     SharedLockGuard lock(rocksdb_ptr_mx);
     if (!rocksdb_ptr)
+    {
+        throwIfHandleUnusable();
         return {};
+    }
     return rocksdb_ptr->MultiGet(rocksdb::ReadOptions(), slices_keys, &values);
 }
 
@@ -1407,7 +1578,7 @@ Chunk StorageEmbeddedRocksDB::getByKeys(
                 null_map[i] = 0;
                 break;
             }
-            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, {});
+            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, getDefaultFormatSettings());
         }
         wb.finalize();
     }
@@ -1480,7 +1651,10 @@ std::optional<UInt64> StorageEmbeddedRocksDB::totalRows(ContextPtr query_context
         return {};
     SharedLockGuard lock(rocksdb_ptr_mx);
     if (!rocksdb_ptr)
+    {
+        throwIfHandleUnusable();
         return {};
+    }
     UInt64 estimated_rows = 0;
     if (!rocksdb_ptr->GetIntProperty("rocksdb.estimate-num-keys", &estimated_rows))
         return {};
@@ -1491,7 +1665,10 @@ std::optional<UInt64> StorageEmbeddedRocksDB::totalBytes(ContextPtr) const
 {
     SharedLockGuard lock(rocksdb_ptr_mx);
     if (!rocksdb_ptr)
+    {
+        throwIfHandleUnusable();
         return {};
+    }
     UInt64 estimated_bytes = 0;
     if (!rocksdb_ptr->GetAggregatedIntProperty("rocksdb.estimate-live-data-size", &estimated_bytes))
         return {};
@@ -1502,9 +1679,10 @@ void StorageEmbeddedRocksDB::alter(const AlterCommands & params, ContextPtr quer
 {
     IStorage::alter(params, query_context, holder, ddl_guard);
     auto new_metadata = getInMemoryMetadataPtr(query_context, false);
-    if (new_metadata->settings_changes)
+    if (new_metadata->hasSettingsChanges())
     {
-        const auto & settings_changes = new_metadata->settings_changes->as<const ASTSetQuery &>();
+        const auto settings_changes_ast = new_metadata->getSettingsChanges();
+        const auto & settings_changes = settings_changes_ast->as<const ASTSetQuery &>();
         auto new_settings = std::make_unique<RocksDBSettings>();
         new_settings->applyChanges(settings_changes.changes);
         setSettings(std::move(new_settings));
@@ -1520,12 +1698,11 @@ void registerStorageEmbeddedRocksDB(StorageFactory & factory)
         .supports_ttl = true,
         .supports_parallel_insert = true,
         .has_builtin_setting_fn = RocksDBSettings::hasBuiltin,
+        .stores_data_on_disk = true,
     };
 
-    factory.registerStorage("EmbeddedRocksDB", create, features, Documentation{
+    factory.registerStorage("EmbeddedRocksDB", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # EmbeddedRocksDB table engine
 
 <CloudNotSupportedBadge />

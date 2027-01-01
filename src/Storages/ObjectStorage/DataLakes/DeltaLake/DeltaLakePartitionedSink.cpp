@@ -9,9 +9,15 @@
 #include <Common/ArenaUtils.h>
 #include <Common/Arena.h>
 #include <Common/PODArray.h>
-#include <base/hex.h>
+#include <Common/Hex.h>
+#include <Common/isValidUTF8.h>
 #include <Core/UUID.h>
 #include <Core/Settings.h>
+
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesDecimal.h>
 
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -35,6 +41,7 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
+    extern const int FAULT_INJECTED;
 }
 
 namespace Setting
@@ -47,6 +54,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char delta_lake_write_cancel_in_commit_window[];
+    extern const char delta_lake_write_throw_before_commit[];
 }
 
 namespace
@@ -89,6 +97,12 @@ namespace
         component += '=';
         component += pv.is_null ? String(HIVE_DEFAULT_PARTITION) : hiveEscape(pv.value);
         return component;
+    }
+
+    /// Delta treats both SQL NULL and an empty string as null-equivalent partition values.
+    bool isNullEquivalentPartitionValue(const IColumn & column, size_t row)
+    {
+        return column.isNullAt(row) || column.getDataAt(row).empty();
     }
 
     /// delta-kernel-rs `partition::hive::HADOOP_URI_PATH_ENCODE_SET` (Hadoop Path.toUri()).
@@ -153,10 +167,12 @@ namespace
 DeltaLakePartitionedSink::DeltaLakePartitionedSink(
     DeltaLake::WriteTransactionPtr delta_transaction_,
     const Names & partition_columns_,
+    const NameSet & utc_adjusted_timestamp_columns_,
     ObjectStoragePtr object_storage_,
     ContextPtr context_,
     SharedHeader sample_block_,
     const std::optional<FormatSettings> & format_settings_,
+    FormatFilterInfoPtr format_filter_info_,
     const String & write_format_,
     const String & write_compression_method_)
     : SinkToStorage(sample_block_)
@@ -165,6 +181,7 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
     , partition_columns(partition_columns_)
     , object_storage(object_storage_)
     , format_settings(format_settings_)
+    , format_filter_info(std::move(format_filter_info_))
     , data_file_max_rows(context_->getSettingsRef()[Setting::delta_lake_insert_max_rows_in_data_file])
     , data_file_max_bytes(context_->getSettingsRef()[Setting::delta_lake_insert_max_bytes_in_data_file])
     , accurate_write_cast(context_->getSettingsRef()[Setting::delta_lake_accurate_write_cast])
@@ -177,7 +194,7 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
 {
     delta_transaction->validateSchema(getHeader());
 
-    /// Per partition column: `toString(<cast>(<column>))` casts to the Delta write-schema type (like the data columns) so an out-of-range key is rejected (accurate) or truncated (plain) instead of being committed verbatim.
+    /// Each partition value is cast to the Delta write-schema type (like the data columns) so an out-of-range key is rejected (accurate) or truncated (plain) instead of being committed verbatim.
     const auto & write_schema = delta_transaction->getWriteSchema();
     partition_value_actions.reserve(partition_columns.size());
     partition_column_nullable.reserve(partition_columns.size());
@@ -193,8 +210,37 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
             accurate_write_cast ? "accurateCast" : "_CAST",
             make_intrusive<ASTIdentifier>(column),
             make_intrusive<ASTLiteral>(schema_column->type->getName()));
-        ASTPtr to_string_ast = makeASTFunction("toString", std::move(value_ast));
-        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(to_string_ast));
+
+        /// The Delta form of each type: `boolean` the literals (not `bool_true_representation`'s
+        /// tokens), `decimal` exactly `scale` fractional digits, a UTC-adjusted `timestamp` the
+        /// protocol's ISO8601 `Z`, and the zone-less `timestamp_ntz` the space form it can parse.
+        const auto & value_type = removeNullable(schema_column->type);
+        ASTPtr text_ast;
+        if (isBool(value_type))
+            /// `if` is not usable here: a NULL condition takes the `false` branch, committing a value.
+            text_ast = makeASTFunction(
+                "multiIf",
+                makeASTFunction("isNull", value_ast),
+                make_intrusive<ASTLiteral>(Field()),
+                value_ast,
+                make_intrusive<ASTLiteral>("true"),
+                make_intrusive<ASTLiteral>("false"));
+        else if (isDecimal(value_type))
+            text_ast = makeASTFunction(
+                "toDecimalString",
+                value_ast,
+                make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(getDecimalScale(*value_type)))));
+        else if (isDateTime64(value_type) && utc_adjusted_timestamp_columns_.contains(column))
+            text_ast = makeASTFunction(
+                "formatDateTime",
+                value_ast,
+                make_intrusive<ASTLiteral>("%Y-%m-%dT%H:%i:%S.%fZ"),
+                make_intrusive<ASTLiteral>("UTC"));
+        else if (isDateTime64(value_type))
+            text_ast = makeASTFunction("toString", value_ast, make_intrusive<ASTLiteral>("UTC"));
+        else
+            text_ast = makeASTFunction("toString", value_ast);
+        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(text_ast));
 
         partition_column_nullable.push_back(schema_column->type->isNullable());
     }
@@ -212,6 +258,27 @@ Columns DeltaLakePartitionedSink::computePartitionValueColumns(const Chunk & chu
         result.push_back(block.getByName(actions_with_column.column_name).column->convertToFullColumnIfConst());
     }
     return result;
+}
+
+void DeltaLakePartitionedSink::updateStatistics(
+    DeltaLake::TableStatisticsNdvWriter & statistics_writer, const Chunk & chunk, const Columns & partition_value_columns) const
+{
+    const auto & statistics_header = statistics_writer.getHeader();
+    auto columns = DeltaLake::castChunkToDeltaWriteSchema(chunk, getHeader(), statistics_header, accurate_write_cast).detachColumns();
+    for (size_t col = 0; col < partition_columns.size(); ++col)
+    {
+        auto & column = columns[statistics_header.getPositionByName(partition_columns[col])];
+        column = column->convertToFullColumnIfConst();
+        const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
+        if (!nullable)
+            continue;
+        auto null_map = ColumnUInt8::create(nullable->size());
+        auto & null_map_data = null_map->getData();
+        for (size_t row = 0; row < null_map_data.size(); ++row)
+            null_map_data[row] = isNullEquivalentPartitionValue(*partition_value_columns[col], row);
+        column = ColumnNullable::create(nullable->getNestedColumnPtr(), std::move(null_map));
+    }
+    statistics_writer.update(columns);
 }
 
 DeltaLakePartitionedSink::~DeltaLakePartitionedSink()
@@ -253,8 +320,11 @@ void DeltaLakePartitionedSink::onException(std::exception_ptr)
 
 void DeltaLakePartitionedSink::consume(Chunk & chunk)
 {
-    /// Serialized (toString) value of each partition column, preserving nulls.
+    /// Serialized value of each partition column, preserving nulls.
     const Columns partition_value_columns = computePartitionValueColumns(chunk);
+
+    if (auto * statistics_writer = delta_transaction->getStatisticsWriter())
+        updateStatistics(*statistics_writer, chunk, partition_value_columns);
 
     /// Not all columns are serialized using the format writer
     /// (e.g, hive partitioning stores partition columns in the file path)
@@ -283,10 +353,9 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
         for (size_t col = 0; col < partition_columns.size(); ++col)
         {
             const IColumn & column = *partition_value_columns[col];
-            /// Delta treats both SQL NULL and an empty string as null-equivalent partition values.
             const bool is_null = column.isNullAt(row);
             String value = is_null ? String{} : String{column.getDataAt(row)};
-            const bool is_null_equivalent = is_null || value.empty();
+            const bool is_null_equivalent = isNullEquivalentPartitionValue(column, row);
 
             /// A null-equivalent value is committed as a JSON null in `partitionValues`; for a
             /// non-nullable partition column the reader would then fail with
@@ -296,6 +365,13 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
                     ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
                     "Cannot write {} partition value into non-nullable DeltaLake partition column '{}'",
                     is_null ? "NULL" : "empty-string", partition_columns[col]);
+
+            /// Partition values are stored in the Delta log, which is UTF-8 JSON.
+            if (!is_null_equivalent && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Cannot write a partition value that is not valid UTF-8 into DeltaLake partition column '{}'",
+                    partition_columns[col]);
 
             PartitionValue pv;
             pv.name = partition_columns[col];
@@ -395,7 +471,8 @@ DeltaLakePartitionedSink::createSinkForPartition(std::string_view partition_key)
         write_format_header,
         getContext(),
         write_format,
-        write_compression_method);
+        write_compression_method,
+        format_filter_info);
 }
 
 void DeltaLakePartitionedSink::onFinish()
@@ -441,6 +518,12 @@ void DeltaLakePartitionedSink::onFinish()
     fiu_do_on(FailPoints::delta_lake_write_cancel_in_commit_window, {
         if (auto query_context = CurrentThread::tryGetQueryContext())
             query_context->killCurrentQuery();
+    });
+
+    /// Test-only hook: fail between the finalized data files and the commit, exercising the
+    /// cleanup of already-uploaded files for a failed commit.
+    fiu_do_on(FailPoints::delta_lake_write_throw_before_commit, {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before the Delta commit");
     });
 
     try

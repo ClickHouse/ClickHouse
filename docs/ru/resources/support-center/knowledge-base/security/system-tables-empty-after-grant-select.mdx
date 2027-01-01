@@ -1,0 +1,119 @@
+---
+title: 'Почему таблица `system.parts` пуста для пользователя с привилегией `SELECT` на неё?'
+sidebarTitle: 'Пустые системные таблицы после GRANT SELECT'
+slug: /resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select
+description: 'Строки system.parts, system.tables и других системных таблиц фильтруются по привилегиям SHOW, поэтому при наличии только привилегии SELECT на системную таблицу запрос возвращает пустой результат.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Troubleshooting']
+keywords: ['system.parts', 'GRANT SELECT', 'SHOW TABLES', 'пустой результат', 'управление доступом']
+---
+
+`GRANT SELECT ON system.parts` позволяет пользователю выполнять запросы к таблице, однако она возвращает только строки с описанием тех таблиц, которые этот пользователь может видеть. Если у пользователя нет привилегии `SHOW TABLES` на эти таблицы, он получит пустой результат, причём без какой-либо ошибки. Выдайте `SHOW TABLES` (или любую другую привилегию) на те таблицы, части которых пользователь должен видеть.
+
+## Пример {#example}
+
+От имени администратора создайте таблицу и пользователя с правом чтения `system.parts`:
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.events
+(
+    id UInt64,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.events SELECT number, 'event' FROM numbers(1000);
+
+CREATE USER monitoring IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT SELECT ON system.parts TO monitoring;
+```
+
+Подключитесь от имени пользователя `monitoring` и выполните:
+
+```sql
+SELECT database, table, name, rows
+FROM system.parts
+WHERE active;
+```
+
+Запрос выполняется успешно, но не возвращает ни одной строки. Теперь от имени администратора выдайте недостающую привилегию:
+
+```sql
+GRANT SHOW TABLES ON db1.* TO monitoring;
+```
+
+Тот же запрос, выполненный от имени `monitoring`, теперь возвращает эту часть данных:
+
+```text
+   ┌─database─┬─table──┬─name──────┬─rows─┐
+1. │ db1      │ events │ all_1_1_0 │ 1000 │
+   └──────────┴────────┴───────────┴──────┘
+```
+
+`SHOW TABLES` показывает только метаданные. Попытка прочитать саму таблицу `db1.events` по-прежнему завершается ошибкой `ACCESS_DENIED`, пока вы не выдадите на неё привилегию `SELECT`.
+
+## Почему это происходит {#why-this-happens}
+
+`system.parts` раскрывает имена баз данных и таблиц, поэтому часть данных отображается в нём, только если у текущего пользователя есть привилегия `SHOW TABLES` на таблицу, к которой эта часть относится. Проверка выполняется для каждой таблицы отдельно: пользователь может видеть части одних таблиц и не видеть части других.
+
+Привилегию `SHOW TABLES` можно выдать на одну таблицу, на базу данных или на все объекты:
+
+```sql
+GRANT SHOW TABLES ON db1.events TO monitoring;
+GRANT SHOW TABLES ON db1.* TO monitoring;
+GRANT SHOW TABLES ON *.* TO monitoring;
+```
+
+Пользователь также неявно обладает привилегиями `SHOW` на объект, если у него есть любая другая привилегия на этот объект. Например, пользователь с привилегией `SELECT` на `db1.events` видит части `db1.events` без отдельного grant `SHOW TABLES`.
+
+## Другие системные таблицы, скрывающие строки {#other-system-tables-that-hide-rows}
+
+Та же фильтрация применяется и к другим системным таблицам, описывающим базы данных, таблицы, столбцы и словари:
+
+| Системные таблицы                                                                                                                                            | Привилегия, при которой строка видна |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| `system.databases`                                                                                                                                           | `SHOW DATABASES` на базу данных      |
+| `system.tables`, `system.detached_tables`                                                                                                                    | `SHOW TABLES` на таблицу             |
+| `system.columns`                                                                                                                                             | `SHOW COLUMNS` на столбец            |
+| `system.dictionaries`                                                                                                                                        | `SHOW DICTIONARIES` на словарь       |
+| `system.parts`, `system.parts_columns`, `system.projection_parts`, `system.projection_parts_columns`, `system.detached_parts`, `system.dropped_tables_parts` | `SHOW TABLES` на таблицу             |
+| `system.merges`, `system.moves`, `system.mutations`, `system.replicas`, `system.replication_queue`, `system.replicated_fetches`, `system.distribution_queue` | `SHOW TABLES` на таблицу             |
+| `system.data_skipping_indices`, `system.projections`                                                                                                         | `SHOW TABLES` на таблицу             |
+
+`SHOW COLUMNS` включает в себя `SHOW TABLES`, а `SHOW TABLES` или `SHOW DICTIONARIES` — `SHOW DATABASES`. Чтобы пользователь мониторинга видел все метаданные, выдайте ему всю группу привилегий:
+
+```sql
+GRANT SHOW ON *.* TO monitoring;
+```
+
+`system.databases`, `system.tables` и `system.columns` доступны для чтения любому пользователю даже без grant на `SELECT`, и строки в них фильтруются точно так же.
+
+## Как отличить отсутствие grant на `SELECT` от скрытых строк {#how-to-tell-a-missing-select-grant-from-hidden-rows}
+
+При значении настройки [`select_from_system_db_requires_grant`](/ru/reference/settings/server-settings/settings/access-control#access_control_improvements) по умолчанию отсутствие grant на `SELECT` для системной таблицы приводит к ошибке, а не к пустому результату:
+
+```text
+Code: 497. DB::Exception: monitoring: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+Если запрос выполняется успешно, но части строк нет, проверьте привилегии `SHOW` у пользователя:
+
+```sql
+SHOW GRANTS FOR monitoring;
+```
+
+```text
+GRANT SHOW TABLES ON db1.* TO monitoring
+GRANT SELECT ON system.parts TO monitoring
+```
+
+## Связанная документация {#related-documentation}
+
+* [`GRANT`: привилегии `SHOW`](/ru/reference/statements/grant#show)
+* [`system.parts`](/ru/reference/system-tables/parts)
+* [Система управления доступом и учётными записями](/ru/concepts/features/security/access-rights)

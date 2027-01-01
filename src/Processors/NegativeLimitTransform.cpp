@@ -1,3 +1,4 @@
+#include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <Processors/NegativeLimitTransform.h>
 #include <Processors/Port.h>
@@ -11,7 +12,7 @@ extern const int LOGICAL_ERROR;
 }
 
 NegativeLimitTransform::NegativeLimitTransform(
-    SharedHeader header_, UInt64 limit_, UInt64 offset_, size_t num_streams, bool with_ties_, SortDescription description_)
+    SharedHeader header_, UInt64 limit_, UInt64 offset_, size_t num_streams, bool with_ties_, PositionalSortDescription description_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit(limit_)
     , offset(offset_)
@@ -41,7 +42,7 @@ NegativeLimitTransform::NegativeLimitTransform(
     }
 
     for (const auto & desc : description)
-        sort_column_positions.push_back(header_->getPositionByName(desc.column_name));
+        sort_column_positions.push_back(desc.column_number);
 }
 
 /// First, our goal is to pull all the data from input ports. Once we have reached the end,
@@ -57,6 +58,10 @@ NegativeLimitTransform::Status NegativeLimitTransform::prepare()
 
     if (stage == Stage::Pull)
     {
+        if (!was_output_needed && !isAnyOutputNeeded())
+            return Status::PortFull;
+        was_output_needed = true;
+
         bool has_data_need = false;
 
         auto process = [&](size_t pos)
@@ -233,15 +238,17 @@ bool NegativeLimitTransform::sortKeysEqual(const Chunk & lhs, UInt64 lhs_row, co
         const size_t pos = sort_column_positions[i];
         const auto & desc = description[i];
         const auto & lhs_col = *lhs_cols[pos];
-        const auto & rhs_col = *rhs_cols[pos];
+
+        /// The chunks can hold the key in different representations, and a full column compares only with a full one.
+        const auto rhs_key = removeSpecialRepresentations(rhs_cols[pos]->cut(rhs_row, 1));
 
         /// Compare ties using the same collation as ORDER BY, otherwise rows that are equal
         /// according to the collation would be treated as distinct and the tie run would be cut short.
         int res = 0;
         if (desc.collator && lhs_col.isCollationSupported())
-            res = lhs_col.compareAtWithCollation(lhs_row, rhs_row, rhs_col, desc.nulls_direction, *desc.collator);
+            res = lhs_col.compareAtWithCollation(lhs_row, 0, *rhs_key, desc.nulls_direction, *desc.collator);
         else
-            res = lhs_col.compareAt(lhs_row, rhs_row, rhs_col, desc.nulls_direction);
+            res = lhs_col.compareAt(lhs_row, 0, *rhs_key, desc.nulls_direction);
 
         if (res != 0)
             return false;

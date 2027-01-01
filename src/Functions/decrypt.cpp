@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsAES.h>
 
@@ -87,9 +83,7 @@ aes-256-cbc no IV	FC552E5096F1455997B2732FB31DCFEB
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Encryption;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionDecrypt<DecryptImpl>>(documentation);
+    factory.registerFunction<FunctionDecrypt<DecryptImpl>>(documentation, FunctionFactory::Case::Sensitive, encryptionFunctionSecretArguments());
 }
 
 }
-
-#endif

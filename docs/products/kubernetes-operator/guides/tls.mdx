@@ -1,6 +1,5 @@
 ---
 position: 6
-slug: /clickhouse-operator/guides/tls
 title: Securing a cluster with TLS
 keywords: ['kubernetes', 'tls', 'ssl', 'cert-manager', 'security', 'certificates']
 description: 'How to secure a ClickHouse cluster with TLS using cert-manager, including client connections and Keeper encryption.'
@@ -229,10 +228,10 @@ spec:
         name: keeper-cert
 ```
 
-Keeper exposes its secure client port on `2281`. Once Keeper has TLS enabled, **the
-ClickHouse cluster connects to it over TLS automatically** — no extra setting on the
-ClickHouseCluster side. ClickHouse verifies the Keeper certificate against the system
-trust store, plus any [`caBundle`](#custom-ca) you configure.
+Keeper exposes its secure client port on `2281`. Once Keeper has TLS enabled,
+**a ClickHouse cluster referencing it through `keeperClusterRef` connects over TLS automatically** — no extra setting on the ClickHouseCluster side.
+For an externally managed Keeper, set `spec.externalKeeper.tls: Enabled` instead, and set each node's `port` to the ensemble's secure client port (for example `9281`); the `9181` default is plaintext.
+ClickHouse verifies the Keeper certificate against the system trust store, plus any [`caBundle`](#custom-ca) you configure.
 
 ## Custom CA bundle {#custom-ca}
 

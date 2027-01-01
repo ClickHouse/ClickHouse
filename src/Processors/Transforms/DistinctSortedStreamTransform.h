@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/SetVariants.h>
@@ -34,8 +35,8 @@ public:
         SharedHeader header_,
         const SizeLimits & output_size_limits_,
         UInt64 limit_hint_,
-        const SortDescription & sorted_columns_descr_,
-        const Names & source_columns_);
+        const PositionalSortDescription & sorted_columns_descr_,
+        const ColumnNumbers & source_columns_);
 
     String getName() const override { return "DistinctSortedStreamTransform"; }
 
@@ -53,6 +54,8 @@ private:
     template <typename Method>
     size_t buildFilterForRange(Method & method, IColumnFilter & filter, size_t range_begin, size_t range_end);
 
+    bool fillFilterRangeWithPolling(IColumnFilter & filter, size_t begin, size_t end);
+
 
     ClearableSetVariants data;
     const size_t limit_hint;
@@ -61,13 +64,16 @@ private:
     /// Restrictions on the maximum size of the output data.
     const SizeLimits output_size_limits;
 
-    const SortDescription sorted_columns_descr;
+    const PositionalSortDescription sorted_columns_descr;
     ColumnNumbers sorted_columns_pos;
     ColumnRawPtrs sorted_columns; // used during processing
+    SortedKeyRuns key_runs; // runs of the sorting prefix in the current chunk
 
     ColumnNumbers other_columns_pos;
     Sizes other_columns_sizes;
     ColumnRawPtrs other_columns; // used during processing
+    Columns other_columns_holder; // owns the columns in `other_columns` with negative zeros replaced
+    ColumnNumbers materialized_columns_pos;
 
     MutableColumns prev_chunk_latest_key;
 };

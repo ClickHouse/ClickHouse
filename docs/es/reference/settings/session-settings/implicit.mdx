@@ -14,9 +14,45 @@ import { ExperimentalBadge } from "/snippets/es/components/ExperimentalBadge/Exp
 
 Estos SETTINGS están disponibles en [system.settings](/es/reference/system-tables/settings) y se generan automáticamente a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="implicit_select">
-  ## implicit_select
-</div>
+## implicit_merge_of_aggregate_function_states {#implicit_merge_of_aggregate_function_states}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración: una función de agregación fusiona los estados de la misma función de agregación que recibe como único argumento, de modo que `sum(state)` equivale a `sumMerge(state)`. Anteriormente, un estado siempre se procesaba como un valor ordinario, comportamiento que se restaura con `compatibility` inferior a 26.12."}]}]} />
+
+Si se llama a una función de agregación con un único argumento que es un estado de la misma función de agregación (un valor de tipo [`AggregateFunction`](/es/reference/data-types/aggregatefunction)), la función fusiona los estados como si se llamara con el combinador [`-Merge`](/es/reference/functions/aggregate-functions/combinators#-merge): `sum(state)` equivale a `sumMerge(state)`.
+
+También se aplica con otros combinadores: `sumIf(state, cond)` equivale a `sumMergeIf(state, cond)`, y `sumState(state)` equivale a `sumMergeState(state)`. Con el combinador `-Tuple`, los estados se fusionan si todos los elementos de la tupla son estados de la función: `sumTuple((state1, state2))` equivale a `sumMergeTuple((state1, state2))`.
+
+El estado debe ser compatible con la función, igual que con el combinador `-Merge`: `quantile(0.9)(state)` fusiona estados de tipo `AggregateFunction(quantile(0.5), UInt64)`, mientras que `uniqCombined(12)(state)` lanza una excepción para un estado de tipo `AggregateFunction(uniqCombined(17), String)`.
+Un estado de otra función de agregación no se fusiona: las funciones que lo admiten lo procesan como un valor ordinario; de lo contrario, la consulta falla.
+Para fusionar estados independientemente de la función, utilice la función de agregación [`merge`](/es/reference/functions/aggregate-functions/merge).
+
+El parámetro de configuración se aplica a las llamadas a funciones de agregación en una consulta, incluidas las funciones de ventana. Las funciones que reciben el nombre de una función de agregación como argumento, como `arrayReduce` e `initializeAggregation`, utilizan la función exactamente con el nombre indicado: páseles `'sumMerge'` o `'merge'` para fusionar estados.
+El parámetro de configuración tampoco se aplica a la consulta de una [proyección](/es/reference/engines/table-engines/mergetree-family/mergetree#projections), ya que las partes almacenan el resultado de esa consulta: utilice en ella el combinador `-Merge`. Una consulta con `sum(state)` utiliza una proyección con `sumMerge(state)`.
+
+Si el parámetro de configuración está deshabilitado, un estado siempre se procesa como un valor ordinario, como en las versiones de ClickHouse anteriores a 26.12.
+Esto marca la diferencia en las funciones que aceptan valores de cualquier tipo: para un estado de tipo `AggregateFunction(count)`, `count(state)` devuelve el recuento fusionado si el parámetro de configuración está habilitado, y el número de filas si está deshabilitado.
+
+**Ejemplo**
+
+```sql
+SELECT sum(s), uniq(u), quantileExact(0.9)(q)
+FROM
+(
+    SELECT sumState(number) AS s, uniqState(number % 7) AS u, quantileExactState(number) AS q
+    FROM numbers(100)
+    GROUP BY number % 10
+);
+```
+
+```text
+┌─sum(s)─┬─uniq(u)─┬─quantileExact(0.9)(q)─┐
+│   4950 │       7 │                    90 │
+└────────┴─────────┴───────────────────────┘
+```
+
+## implicit_select {#implicit_select}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -26,9 +62,7 @@ Permite escribir consultas SELECT simples sin la palabra clave SELECT al princip
 
 En `clickhouse-local`, está habilitado de forma predeterminada y se puede deshabilitar explícitamente.
 
-<div id="implicit_table_at_top_level">
-  ## implicit_table_at_top_level
-</div>
+## implicit_table_at_top_level {#implicit_table_at_top_level}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": ""},{"label": "Nuevo SETTING, utilizada en clickhouse-local"}]}]} />
 
@@ -44,9 +78,7 @@ No está especificado cómo afecta este SETTING a las vistas ni a las consultas 
 El SETTING acepta un nombre de tabla (en cuyo caso la tabla se resuelve desde la base de datos actual) o un nombre calificado con el formato &#39;database.table&#39;.
 Tanto los nombres de la base de datos como los de la tabla deben ir sin comillas; solo se permiten identificadores simples.
 
-<div id="implicit_transaction">
-  ## implicit_transaction
-</div>
+## implicit_transaction {#implicit_transaction}
 
 <ExperimentalBadge />
 

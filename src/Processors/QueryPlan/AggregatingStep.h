@@ -1,8 +1,10 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/Aggregator.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/SelectQueryInfo.h>
@@ -10,15 +12,29 @@
 namespace DB
 {
 
+struct AggregatingTransformParams;
+using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
+
 Block appendGroupingSetColumn(Block header);
-Block generateOutputHeader(const Block & input_header, const Names & keys, bool use_nulls);
+/// The first `keys_size` columns of `aggregated_header` are the keys.
+Block generateOutputHeader(const Block & aggregated_header, size_t keys_size, bool use_nulls);
 
 /// Whether an aggregation over `keys` - or, when `grouping_sets_params` is not empty, over any of its grouping sets -
-/// can dispatch to the single-`String` method, i.e. whether `enable_packed_string_keys_in_aggregation` can affect it
-/// at all. See `AggregatedDataVariants::chooseMethod` and `Aggregator::Params::enable_packed_string_keys`.
-/// Returns `true` when a key type cannot be resolved from `header`, so that a caller which uses this to decide whether
-/// the choice has to be communicated to a remote peer errs on the side of communicating it.
-bool aggregationCanUsePackedStringKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+/// can dispatch to the methods of fixed-width keys and one `String` key (see
+/// `AggregatedDataVariants::isKeysAndPackedString`), i.e. whether `enable_fixed_and_packed_string_keys_in_aggregation`
+/// can affect the aggregation. See `AggregationMethods::enable_fixed_and_packed_string_keys`.
+bool aggregationCanUseFixedAndPackedStringKeys(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
+/// The same with a nullable key: whether `AggregationHashVersion` can affect it.
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
+/// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
+/// of the values serialized by `IColumn::serializeValueIntoArena`. The methods of fixed-width keys and one `String`
+/// key count as well, because the aggregation takes a serialized method instead of them when
+/// `enable_fixed_and_packed_string_keys_in_aggregation` is off.
+bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
 /// Whether `dag` forwards the column `name` unchanged (possibly through aliases). Guards the GROUP BY top-K
 /// optimization: the heap ranks the aggregation keys, so every expression between the aggregation and the sort
@@ -40,165 +56,241 @@ public:
     };
 
     AggregatingStep(
-        const SharedHeader & input_header_,
-        Aggregator::Params params_,
-        GroupingSetsParamsList grouping_sets_params_,
-        bool final_,
-        size_t max_block_size_,
+        AggregationDescription description_,
+        AggregationSettings aggregation_settings_,
         size_t aggregation_in_order_max_block_bytes_,
         size_t merge_threads_,
         size_t temporary_data_merge_threads_,
         bool storage_has_evenly_distributed_read_,
-        bool group_by_use_nulls_,
-        SortDescription sort_description_for_merging_,
-        SortDescription group_by_sort_description_,
+        const SortDescription & sort_description_for_merging,
+        const SortDescription & group_by_sort_description,
         bool should_produce_results_in_order_of_bucket_number_,
         bool memory_bound_merging_of_aggregation_results_enabled_,
-        bool explicit_sorting_required_for_aggregation_in_order_);
+        bool explicit_sorting_required_for_aggregation_in_order_,
+        AggregationHints hints_ = {});
 
-    static Block appendGroupingColumn(const Block & block, const Names & keys, bool has_grouping, bool use_nulls);
+    static Block appendGroupingColumn(const Block & aggregated_header, size_t keys_size, bool has_grouping, bool use_nulls);
 
-    String getName() const override { return "Aggregating"; }
+    [[nodiscard]] String getName() const override { return "Aggregating"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
-    std::vector<size_t> getStepGroups() const override;
-    String getStepGroupName(size_t group) const override;
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
+    [[nodiscard]] String getStepGroupName(size_t group) const override;
+
+    [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
     void describeActions(FormatSettings &) const override;
     void describePipeline(FormatSettings & settings) const override;
 
-    const Aggregator::Params & getParams() const { return params; }
-    bool isFinal() const { return final; }
+    [[nodiscard]] const AggregationDescription & getDescription() const { return description; }
+    [[nodiscard]] const AggregationSettings & getSettings() const { return aggregation_settings; }
+    [[nodiscard]] const AggregationHints & getHints() const { return hints; }
+    [[nodiscard]] Names getKeyNames() const { return description.getKeyNames(); }
+    [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return description.getAggregateDescriptions(); }
+    [[nodiscard]] bool isFinal() const { return description.final; }
+
+    /// The parameters of the `Aggregator`, for the execution of the step.
+    [[nodiscard]] Aggregator::Params makeAggregatorParams() const { return DB::makeAggregatorParams(description, aggregation_settings, hints); }
+
+    /// See `Aggregator::Params::threshold_top_k`; called by the plan optimization.
+    void enableThresholdTopK(Aggregator::Params::ThresholdTopKParams threshold_top_k)
+    {
+        hints.threshold_top_k = threshold_top_k;
+    }
+
+    /// Whether the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`) may compute this aggregation.
+    /// Shared by the plan optimization that stamps the statistics key and by `transformPipeline`.
+    [[nodiscard]] bool canUseRadixUniqExact() const;
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
-    void enableBucketTopK(size_t n, bool ascending, size_t count_index)
+    void enableBucketTopK(const BucketTopK & selection) { hints.bucket_top_k = selection; }
+
+    /// An upper bound of the groups that this aggregation writes to its output on one node that has `groups` groups:
+    /// with a selection of `ORDER BY <aggregate> LIMIT n`, only the best groups of each bucket of the hash table.
+    [[nodiscard]] Float64 estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const;
+
+    /// Drops both strategies when the aggregation no longer feeds the original `ORDER BY ... LIMIT`.
+    void disableBucketTopK()
     {
-        params.bucket_top_k = n;
-        params.bucket_top_k_ascending = ascending;
-        params.bucket_top_k_count_index = count_index;
+        hints.threshold_top_k.reset();
+        hints.bucket_top_k = {};
     }
 
     /// See `Aggregator::Params::having_prefilter_op`; called by the plan optimization.
     void enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp op, UInt64 threshold, size_t count_index)
     {
-        params.having_prefilter_op = op;
-        params.having_prefilter_threshold = threshold;
-        params.having_prefilter_count_index = count_index;
+        hints.having_prefilter_op = op;
+        hints.having_prefilter_threshold = threshold;
+        hints.having_prefilter_count_index = count_index;
     }
 
-    const auto & getGroupingSetsParamsList() const { return grouping_sets_params; }
-    bool isGroupByUseNulls() const { return group_by_use_nulls; }
+    [[nodiscard]] GroupingSetsParamsList getGroupingSetsParamsList() const { return description.getGroupingSetsParams(); }
+    [[nodiscard]] bool isGroupByUseNulls() const { return description.group_by_use_nulls; }
 
-    bool inOrder() const { return !sort_description_for_merging.empty(); }
-    bool isMergingSkipped() const { return skip_merging; }
-    bool explicitSortingRequired() const { return explicit_sorting_required_for_aggregation_in_order; }
-    bool isGroupingSets() const { return !grouping_sets_params.empty(); }
-    void applyOrder(SortDescription sort_description_for_merging_, SortDescription group_by_sort_description_);
+    [[nodiscard]] bool inOrder() const { return sorted_input_columns != 0; }
+    [[nodiscard]] bool isMergingSkipped() const { return hints.skip_merging; }
+    [[nodiscard]] bool explicitSortingRequired() const { return explicit_sorting_required_for_aggregation_in_order; }
+    [[nodiscard]] bool isGroupingSets() const { return !description.grouping_sets.empty(); }
+    /// `sort_description_for_merging` is the order of the input. It must be a prefix of `group_by_sort_description`, which
+    /// has all keys.
+    void applyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description);
+    /// Set by the plan optimization when the input is read in order of the argument of the single `uniqExact`.
+    void applyUniqExactInOrder(SortColumnOrder order, size_t layer_prefix)
+    {
+        hints.uniq_exact_in_order = AggregationHints::UniqExactInOrder{
+            .order = std::move(order), .layer_prefix = layer_prefix, .disjoint_streams = false};
+    }
+    /// Set by `optimizeAggregationInOrder` for a read by parallel replicas, whose order is decided before the projections.
+    void setOrderDecidedBeforeProjections() { hints.order_decided_before_projections = true; }
+    [[nodiscard]] bool isOrderDecidedBeforeProjections() const { return hints.order_decided_before_projections; }
+    [[nodiscard]] bool hasUniqExactInOrder() const { return hints.uniq_exact_in_order.has_value(); }
+    void clearUniqExactInOrder() { hints.uniq_exact_in_order.reset(); }
+    [[nodiscard]] size_t getUniqExactInOrderLayerPrefix() const
+    {
+        return hints.uniq_exact_in_order ? hints.uniq_exact_in_order->layer_prefix : 0;
+    }
+    /// Set when the read is split into layers by the key, so that no value of the argument is in two streams.
+    void setUniqExactInOrderDisjointStreams();
+    /// The kept-keys cutoff of a trivial `GROUP BY ... LIMIT` (`shared_kept_keys_for_overflow_any`) keeps the values
+    /// of the kept keys exact only when this aggregation runs both stages. A partial aggregation whose states are merged
+    /// with those of other nodes drops it, the same way `serializeSettings` drops it from a plan shipped to them.
+    void disableKeptKeysCutoff()
+    {
+        if (!aggregation_settings.shared_kept_keys_for_overflow_any)
+            return;
+        aggregation_settings.shared_kept_keys_for_overflow_any = false;
+        aggregation_settings.max_rows_to_group_by = 0;
+    }
     void applyTopKOptimization(Aggregator::Params::TopKParams top_k);
-    bool memoryBoundMergingWillBeUsed() const;
-    void skipMerging() { skip_merging = true; }
+    void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker);
+    [[nodiscard]] bool memoryBoundMergingWillBeUsed() const;
+    void skipMerging()
+    {
+        hints.skip_merging = true;
+        /// The skip-merging path (`ConvertingAggregatedToChunksSource`) only calls
+        /// `Aggregator::convertOneBucketToChunk` and never reaches the top-K threshold merge,
+        /// which the first optimization pass may have set. Drop it, like `applyOrder` does.
+        hints.threshold_top_k.reset();
+    }
     /// `prefix_columns` is the number of leading columns of the group-by sort description
     /// the query is ordered by; the in-order streams may stop only at a boundary of them.
     void setLimitHint(size_t limit, size_t prefix_columns)
     {
-        limit_hint = limit;
-        limit_hint_prefix_columns = prefix_columns;
+        hints.limit = limit;
+        hints.limit_prefix_columns = prefix_columns;
     }
-    size_t getLimitHint() const { return limit_hint; }
-    const SortDescription & getGroupBySortDescription() const { return group_by_sort_description; }
+    [[nodiscard]] size_t getLimitHint() const { return hints.limit; }
+    [[nodiscard]] SortDescription getGroupBySortDescription() const { return description.getNamedKeyOrder(key_order); }
 
-    const SortDescription & getSortDescription() const override;
+    [[nodiscard]] SortDescription getSortDescription() const override;
 
-    bool canUseProjection() const;
-    /// Returns nullptr when the adaptive aggregator can engage, and otherwise a short reason
-    /// for the trace log.
-    const char * adaptiveAggregatorRejectionReason(const QueryPipelineBuilder & pipeline) const;
+    [[nodiscard]] bool canUseProjection() const;
     /// When we apply aggregate projection (which is full), this step will only merge data.
     /// Argument input_stream replaces current single input.
     /// Probably we should replace this step to MergingAggregated later? (now, aggregation-in-order will not work)
     void requestOnlyMergeForAggregateProjection(const SharedHeader & input_header);
     /// When we apply aggregate projection (which is partial), this step should be replaced to AggregatingProjection.
     /// Argument input_stream would be the second input (from projection).
-    std::unique_ptr<AggregatingProjectionStep> convertToAggregatingProjection(const SharedHeader & input_header) const;
+    [[nodiscard]] std::unique_ptr<AggregatingProjectionStep> convertToAggregatingProjection(const SharedHeader & input_header) const;
 
+    /// `in_header` has the keys of the grouping set `group` and then the aggregates, `out_header` has all `keys_size` keys
+    /// and then the aggregates.
     static ActionsDAG makeCreatingMissingKeysForGroupingSetDAG(
         const Block & in_header,
         const Block & out_header,
-        const GroupingSetsParamsList & grouping_sets_params,
+        size_t keys_size,
+        const GroupingSetsKeys & grouping_sets,
         UInt64 group,
         bool group_by_use_nulls);
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
-    bool isSerializable() const override
+    [[nodiscard]] bool isSerializable() const override
     {
-        return sort_description_for_merging.empty() && !explicit_sorting_required_for_aggregation_in_order;
+        return !inOrder() && !explicit_sorting_required_for_aggregation_in_order;
     }
 
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
 
-    QueryPlanStepPtr clone() const override;
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     void enableMemoryBoundMerging() { memory_bound_merging_of_aggregation_results_enabled = true; }
 
     /// AggregatingStep does not contain any ActionDAGs.
     /// All the expressions used in the AggregatingStep must be evaluated before that.
-    bool hasCorrelatedExpressions() const override { return false; }
+    [[nodiscard]] bool hasCorrelatedExpressions() const override { return false; }
 
-    Aggregator::Params getAggregatorParameters() const { return params; }
     /// Set during query-plan optimization (see setAggregationHashTableCacheKeys). A non-zero key
     /// enables hash-table-size preallocation; StatsCollectingParams treats key == 0 as disabled.
-    void setStatsCacheKey(UInt64 stats_cache_key) { params.stats_collecting_params.setKey(stats_cache_key); }
-    bool getFinal() const noexcept { return final; }
+    void setStatsCacheKey(UInt64 stats_cache_key) { aggregation_settings.stats_collecting_params.setKey(stats_cache_key); }
+    [[nodiscard]] bool getFinal() const noexcept { return description.final; }
     void setFinal(bool new_value);
     void setProduceResultsInBucketOrder(bool new_value) { should_produce_results_in_order_of_bucket_number = new_value; }
+    /// Replaces the function and the arguments of one aggregate; the name and the type of its result column stay.
+    void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names);
     /// Re-bases the aggregation onto a new input with a different key set; aggregates unchanged.
-    void rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys);
-    size_t getMaxBlockSize() const noexcept { return max_block_size; }
-    size_t getMaxBlockSizeForAggregationInOrder() const noexcept { return aggregation_in_order_max_block_bytes; }
-    size_t getMergeThreads() const noexcept { return merge_threads; }
-    size_t getTemporaryDataMergeThreads() const noexcept { return temporary_data_merge_threads; }
-    bool shouldProduceResultsInBucketOrder() const noexcept { return should_produce_results_in_order_of_bucket_number; }
+    void rebaseOntoInput(const SharedHeader & new_input_header, const Names & new_keys);
+    [[nodiscard]] size_t getMaxBlockSizeForAggregationInOrder() const noexcept { return aggregation_in_order_max_block_bytes; }
+    [[nodiscard]] size_t getMergeThreads() const noexcept { return merge_threads; }
+    [[nodiscard]] size_t getTemporaryDataMergeThreads() const noexcept { return temporary_data_merge_threads; }
+    [[nodiscard]] bool shouldProduceResultsInBucketOrder() const noexcept { return should_produce_results_in_order_of_bucket_number; }
     void setShouldProduceResultsInBucketOrder(bool new_value) { should_produce_results_in_order_of_bucket_number = new_value; }
-    bool usingMemoryBoundMerging() const noexcept { return memory_bound_merging_of_aggregation_results_enabled; }
+    [[nodiscard]] bool usingMemoryBoundMerging() const noexcept { return memory_bound_merging_of_aggregation_results_enabled; }
 
-    bool supportsDataflowStatisticsCollection() const override
-    {
-        return grouping_sets_params.empty();
-    }
+    [[nodiscard]] bool supportsDataflowStatisticsCollection() const override;
 
 private:
     void updateOutputHeader() override;
+    [[nodiscard]] SharedHeader makeOutputHeader() const;
 
-    Aggregator::Params params;
-    GroupingSetsParamsList grouping_sets_params;
-    bool final;
-    size_t max_block_size;
+    void setKeyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description);
+    /// The order of the input: positions in the input header.
+    [[nodiscard]] PositionalSortDescription getInputSortDescription() const;
+    /// The same with names, for `EXPLAIN` and for the serialized plan.
+    [[nodiscard]] SortDescription getNamedInputSortDescription() const;
+    /// The order of the argument of the `uniqExact`, see `AggregationHints::UniqExactInOrder`.
+    [[nodiscard]] PositionalSortDescription getUniqExactSortDescription() const;
+
+    void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
+
+    /// Returns nullptr when the adaptive aggregator can engage, and otherwise a short reason for the trace log.
+    /// `params` are the parameters that the pipeline will use.
+    [[nodiscard]] const char *
+    adaptiveAggregatorRejectionReason(const Aggregator::Params & params, const QueryPipelineBuilder & pipeline) const;
+
+    /// Replaces the aggregation by the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`), if `canUseRadixUniqExact`.
+    void buildRadixUniqExact(
+        QueryPipelineBuilder & pipeline,
+        const AggregatingTransformParamsPtr & transform_params,
+        size_t max_threads,
+        size_t new_temporary_data_merge_threads,
+        const StatsCollectingParams & stats_collecting_params,
+        bool spill_on_request);
+
+    AggregationDescription description;
+    AggregationSettings aggregation_settings;
+    AggregationHints hints;
+
+    /// The order of all keys, for the final merge of the data aggregated in order. `column_number` is an index in
+    /// `description.keys`, that is also the position of the key in the aggregated data.
+    PositionalSortDescription key_order;
+    /// The input is sorted by this number of the first columns of `key_order`. Zero if the aggregation is not in order.
+    size_t sorted_input_columns = 0;
+    bool explicit_sorting_required_for_aggregation_in_order;
     size_t aggregation_in_order_max_block_bytes;
-    size_t merge_threads;
-    size_t temporary_data_merge_threads;
-    bool skip_merging = false; // if we aggregate partitioned data merging is not needed
-
-    bool storage_has_evenly_distributed_read;
-    bool group_by_use_nulls;
-
-    /// Both sort descriptions are needed for aggregate-in-order optimization.
-    /// Both sort descriptions are subset of GROUP BY key columns (or monotonic functions over it).
-    /// Sort description for merging is a sort description for input and a prefix of group_by_sort_description.
-    /// group_by_sort_description contains all GROUP BY keys and is used for final merging of aggregated data.
-    SortDescription sort_description_for_merging;
-    SortDescription group_by_sort_description;
 
     /// These settings are used to determine if we should resize pipeline to 1 at the end.
     bool should_produce_results_in_order_of_bucket_number;
     bool memory_bound_merging_of_aggregation_results_enabled;
-    bool explicit_sorting_required_for_aggregation_in_order;
 
-    size_t limit_hint = 0;
-    size_t limit_hint_prefix_columns = 0;
+    /// Like the resources in `AggregationSettings`, these are not serialized. Zero threads mean the values of the server
+    /// that executes the step.
+    size_t merge_threads;
+    size_t temporary_data_merge_threads;
+    bool storage_has_evenly_distributed_read;
 
     Processors aggregating_in_order;
     Processors aggregating_sorted;
@@ -210,28 +302,34 @@ private:
 class AggregatingProjectionStep : public IQueryPlanStep
 {
 public:
+    /// The first input is the one of `description_`, and the second one has the states from the projection.
     AggregatingProjectionStep(
-        SharedHeaders input_headers_,
-        Aggregator::Params params_,
-        bool final_,
+        AggregationDescription description_,
+        SharedHeader projection_header,
+        AggregationSettings aggregation_settings_,
+        AggregationHints hints_,
         size_t merge_threads_,
-        size_t temporary_data_merge_threads_
-    );
+        size_t temporary_data_merge_threads_);
 
-    String getName() const override { return "AggregatingProjection"; }
+    [[nodiscard]] String getName() const override { return "AggregatingProjection"; }
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & settings) override;
 
-    std::vector<size_t> getStepGroups() const override;
-    String getStepGroupName(size_t group) const override;
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
+    [[nodiscard]] String getStepGroupName(size_t group) const override;
 
-    const Aggregator::Params & getParams() const { return params; }
+    [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
+    [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return description.getAggregateDescriptions(); }
 
 private:
     void updateOutputHeader() override;
 
-    Aggregator::Params params;
-    bool final;
+    /// The aggregation of the first input, which has the rows of the parts without the projection.
+    AggregationDescription description;
+    /// The same aggregation over the second input, which has the states from the projection.
+    AggregationDescription projection_description;
+    AggregationSettings aggregation_settings;
+    AggregationHints hints;
     size_t merge_threads;
     size_t temporary_data_merge_threads;
 

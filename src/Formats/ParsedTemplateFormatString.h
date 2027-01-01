@@ -3,15 +3,15 @@
 #include <base/types.h>
 #include <functional>
 #include <optional>
-#include <vector>
+#include <Core/Types_fwd.h>
 #include <Formats/FormatSchemaInfo.h>
 #include <Formats/FormatSettings.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
 class Block;
-using Strings = std::vector<String>;
 
 struct ParsedTemplateFormatString
 {
@@ -21,9 +21,9 @@ struct ParsedTemplateFormatString
     /// The following vectors is filled with corresponding values, delimiters.size() - 1 = formats.size() = format_idx_to_column_idx.size()
     /// If format_idx_to_column_idx[i] has no value, then TemplateRowInputFormat will skip i-th column.
 
-    std::vector<String> delimiters;
-    std::vector<EscapingRule> escaping_rules;
-    std::vector<std::optional<size_t>> format_idx_to_column_idx;
+    VectorWithMemoryTracking<String> delimiters;
+    VectorWithMemoryTracking<EscapingRule> escaping_rules;
+    VectorWithMemoryTracking<std::optional<size_t>> format_idx_to_column_idx;
 
     /// For diagnostic info
     Strings column_names;
@@ -36,9 +36,9 @@ struct ParsedTemplateFormatString
     void parse(const String & format_string, const ColumnIdxGetter & idx_by_name, bool allow_indexes = true);
 
     static const char * readMayBeQuotedColumnNameInto(const char * pos, size_t size, String & s);
-    size_t columnsCount() const;
+    [[nodiscard]] size_t columnsCount() const;
 
-    String dump() const;
+    [[nodiscard]] String dump() const;
     [[noreturn]] void throwInvalidFormat(const String & message, size_t column) const;
 };
 

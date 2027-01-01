@@ -13,6 +13,7 @@
 
 #include <Core/Settings.h>
 #include <Core/PostgreSQL/PoolWithFailover.h>
+#include <Core/PostgreSQL/bytea.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -35,7 +36,9 @@
 #include <Interpreters/Context.h>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -64,6 +67,7 @@ namespace Setting
 {
     extern const SettingsBool external_table_functions_use_nulls;
     extern const SettingsUInt64 glob_expansion_max_elements;
+    extern const SettingsBool postgresql_decode_bytea;
 }
 
 namespace PostgreSQLSetting
@@ -125,8 +129,8 @@ StoragePostgreSQL::StoragePostgreSQL(
 VirtualColumnsDescription StoragePostgreSQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -154,6 +158,20 @@ ColumnsDescription StoragePostgreSQL::getTableStructureFromData(
 namespace
 {
 
+/// The query to get the types of the columns of a remote table from.
+String describeQuery(const Names & columns, const String & schema, const String & table)
+{
+    WriteBufferFromOwnString out;
+    out << "SELECT ";
+    for (size_t i = 0; i < columns.size(); ++i)
+        out << (i ? ", " : "") << doubleQuoteStringPostgreSQL(columns[i]);
+    out << " FROM ";
+    if (!schema.empty())
+        out << doubleQuoteStringPostgreSQL(schema) << ".";
+    out << doubleQuoteStringPostgreSQL(table);
+    return out.str();
+}
+
 class ReadFromPostgreSQL : public SourceStepWithFilter
 {
 public:
@@ -171,16 +189,16 @@ public:
         : SourceStepWithFilter(std::move(sample_block), column_names_, query_info_, storage_snapshot_, context_)
         , logger(getLogger("ReadFromPostgreSQL"))
         , max_block_size(max_block_size_)
-        , remote_table_schema(remote_table_schema_)
-        , remote_table_or_query(remote_table_or_query_)
+        , remote_table_schema(std::move(remote_table_schema_))
+        , remote_table_or_query(std::move(remote_table_or_query_))
         , local_only_columns(std::move(local_only_columns_))
         , pool(std::move(pool_))
     {
     }
 
-    std::string getName() const override { return "ReadFromPostgreSQL"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromPostgreSQL"; }
 
-    QueryPlanStepPtr clone() const override
+    [[nodiscard]] QueryPlanStepPtr clone() const override
     {
         return std::make_unique<ReadFromPostgreSQL>(
             requiredSourceColumns(),
@@ -198,6 +216,8 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
         String query;
+        PostgreSQLByteaOptions bytea_options;
+        bytea_options.decode = context->getSettingsRef()[Setting::postgresql_decode_bytea];
         if (remote_table_or_query.isQuery())
         {
             /// The user-provided query is passed to PostgreSQL as is, wrapped into a subquery to project
@@ -224,23 +244,45 @@ public:
             /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote
             /// table (its value is written there on `INSERT` and read back from there), so a predicate over it
             /// is pushed down like one over an ordinary column.
-            query = transformQueryForExternalDatabase(
-                query_info,
-                required_source_columns,
-                storage_snapshot->metadata->getColumns().getAllPhysical(),
-                IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
-                LiteralEscapingStyle::PostgreSQL,
-                remote_table_schema,
-                remote_table_or_query.getTableName(),
-                storage_snapshot->storage.getStorageID(),
-                context,
-                transform_query_limit,
-                {},
-                local_only_columns);
+            auto build_query = [query_info_copy = query_info,
+                                columns = required_source_columns,
+                                snapshot = storage_snapshot,
+                                schema = remote_table_schema,
+                                table = remote_table_or_query.getTableName(),
+                                query_context = context,
+                                transform_query_limit](const NameSet & local_only)
+            {
+                return transformQueryForExternalDatabase(
+                    query_info_copy,
+                    columns,
+                    snapshot->metadata->getColumns().getAllPhysical(),
+                    IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
+                    LiteralEscapingStyle::PostgreSQL,
+                    schema,
+                    table,
+                    snapshot->storage.getStorageID(),
+                    query_context,
+                    transform_query_limit,
+                    {},
+                    local_only);
+            };
+            query = build_query(local_only_columns);
+
+            /// The bytes of a constant are not a valid `bytea` literal, so conditions over `bytea` columns are not pushed
+            /// down. The types of the remote columns are only known once the source is connected. The query to describe
+            /// has no conditions, because such a constant can make the whole query invalid.
+            bytea_options.describe_query = describeQuery(required_source_columns, remote_table_schema, remote_table_or_query.getTableName());
+            bytea_options.rewrite_query = [build_query, local_only = local_only_columns](const NameSet & bytea_columns)
+            {
+                NameSet columns = local_only;
+                columns.insert(bytea_columns.begin(), bytea_columns.end());
+                return build_query(columns);
+            };
         }
         LOG_TRACE(logger, "Query: {}", query);
 
-        pipeline.init(Pipe(std::make_shared<PostgreSQLSource<>>(pool->get(), query, getOutputHeader(), max_block_size)));
+        pipeline.init(Pipe(std::make_shared<PostgreSQLSource<>>(
+            pool->get(), query, getOutputHeader(), max_block_size, String{}, std::move(bytea_options))));
     }
 
     LoggerPtr logger;
@@ -269,9 +311,6 @@ void StoragePostgreSQL::readImpl(
     for (const String & column_name : column_names)
     {
         auto column_data = storage_snapshot->metadata->getColumns().getPhysical(column_name);
-        WhichDataType which(column_data.type);
-        if (which.isEnum())
-            column_data.type = std::make_shared<DataTypeString>();
         sample_block.insert({ column_data.type, column_data.name });
     }
 
@@ -301,13 +340,15 @@ public:
         postgres::ConnectionHolderPtr connection_holder_,
         const String & remote_table_name_,
         const String & remote_table_schema_,
-        const String & on_conflict_)
+        const String & on_conflict_,
+        bool encode_bytea_)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
         , metadata_snapshot(metadata_snapshot_)
         , connection_holder(std::move(connection_holder_))
         , remote_table_name(remote_table_name_)
         , remote_table_schema(remote_table_schema_)
         , on_conflict(on_conflict_)
+        , encode_bytea(encode_bytea_)
     {
     }
 
@@ -318,18 +359,23 @@ public:
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
         if (!inserter)
         {
+            /// Empty if there can be no `bytea` columns to encode.
+            String describe_query;
+            if (encode_bytea && std::ranges::any_of(block, [](const auto & column) { return canHoldBytea(column.type); }))
+                describe_query = describeQuery(block.getNames(), remote_table_schema, remote_table_name);
+
             if (on_conflict.empty())
             {
                 inserter = std::make_unique<StreamTo>(connection_holder->get(),
                         remote_table_schema.empty() ? pqxx::table_path({remote_table_name})
-                                                    : pqxx::table_path({remote_table_schema, remote_table_name}), block.getNames());
+                                                    : pqxx::table_path({remote_table_schema, remote_table_name}), block.getNames(), describe_query);
             }
             else
             {
                 inserter = std::make_unique<PreparedInsert>(connection_holder->get(),
                         remote_table_schema.empty() ? pqxx::table_path({remote_table_name})
                                                     : pqxx::table_path({remote_table_schema, remote_table_name}),
-                        block.getNames(), on_conflict);
+                        block.getNames(), on_conflict, describe_query);
             }
         }
 
@@ -353,13 +399,21 @@ public:
                 {
                     WriteBufferFromOwnString ostr;
 
-                    if (isArray(data_types[j]))
+                    if (const auto bytea_kind = inserter->byteaKind(j); canHoldBytea(data_types[j], bytea_kind))
+                    {
+                        const Field value = (*columns[j])[i];
+                        if (bytea_kind == ByteaKind::Array)
+                            writeByteaArray(value.safeGet<Array>(), ostr);
+                        else
+                            writeBytea(value.safeGet<String>(), ostr);
+                    }
+                    else if (isArray(data_types[j]))
                     {
                         parseArray((*columns[j])[i], data_types[j], ostr);
                     }
                     else
                     {
-                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, FormatSettings{});
+                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, getDefaultFormatSettings());
                     }
 
                     row[j] = ostr.str();
@@ -496,6 +550,11 @@ public:
             const auto & type = typeid_cast<const DataTypeDecimal<Decimal256> *>(nested.get());
             nested_column = ColumnDecimal<Decimal256>::create(0, type->getScale());
         }
+        else if (which.isDecimal512())
+        {
+            const auto & type = typeid_cast<const DataTypeDecimal<Decimal512> *>(nested.get());
+            nested_column = ColumnDecimal<Decimal512>::create(0, type->getScale());
+        }
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Type conversion not supported");
 
@@ -511,10 +570,20 @@ private:
     {
         pqxx::connection & connection;
         pqxx::work tx;
+        VectorWithMemoryTracking<ByteaKind> bytea_columns;
 
-        explicit Inserter(pqxx::connection & connection_)
+        Inserter(pqxx::connection & connection_, const String & describe_query)
             : connection(connection_)
-            , tx(connection) {}
+            , tx(connection)
+        {
+            if (!describe_query.empty())
+                bytea_columns = describeByteaColumns(tx, describe_query);
+        }
+
+        [[nodiscard]] ByteaKind byteaKind(size_t column) const
+        {
+            return column < bytea_columns.size() ? bytea_columns[column] : ByteaKind::None;
+        }
 
         virtual ~Inserter() = default;
 
@@ -527,8 +596,8 @@ private:
         Names columns;
         pqxx::stream_to stream;
 
-        StreamTo(pqxx::connection & connection_, pqxx::table_path table_, Names columns_)
-            : Inserter(connection_)
+        StreamTo(pqxx::connection & connection_, pqxx::table_path table_, Names columns_, const String & describe_query)
+            : Inserter(connection_, describe_query)
             , columns(std::move(columns_))
             , stream(pqxx::stream_to::raw_table(tx, connection.quote_table(table_), connection.quote_columns(columns)))
         {
@@ -542,14 +611,19 @@ private:
 
         void insert(const Row & row) override
         {
-            stream.write_values(row);
+            stream.write_row(row);
         }
     };
 
     struct PreparedInsert : Inserter
     {
-        PreparedInsert(pqxx::connection & connection_, const pqxx::table_path & table, const Names & columns, const String & on_conflict_)
-            : Inserter(connection_)
+        PreparedInsert(
+            pqxx::connection & connection_,
+            const pqxx::table_path & table,
+            const Names & columns,
+            const String & on_conflict_,
+            const String & describe_query)
+            : Inserter(connection_, describe_query)
             , statement_name("insert_" + getHexUIntLowercase(thread_local_rng()))
         {
             WriteBufferFromOwnString buf;
@@ -601,18 +675,25 @@ private:
     StorageMetadataPtr metadata_snapshot;
     postgres::ConnectionHolderPtr connection_holder;
     const String remote_db_name, remote_table_name, remote_table_schema, on_conflict;
+    const bool encode_bytea;
 
     std::unique_ptr<Inserter> inserter;
 };
 
 
 SinkToStoragePtr StoragePostgreSQL::write(
-        const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr /* context */, bool /*async_insert*/)
+        const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
     if (remote_table_or_query.isQuery())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Cannot write into a PostgreSQL table representing the result of a query");
 
-    return std::make_shared<PostgreSQLSink>(metadata_snapshot, pool->get(), remote_table_or_query.getTableName(), remote_table_schema, on_conflict);
+    return std::make_shared<PostgreSQLSink>(
+        metadata_snapshot,
+        pool->get(),
+        remote_table_or_query.getTableName(),
+        remote_table_schema,
+        on_conflict,
+        local_context->getSettingsRef()[Setting::postgresql_decode_bytea]);
 }
 
 postgres::ConnectionSSLParams StoragePostgreSQL::getSSLParams(const NamedCollection & named_collection)
@@ -764,7 +845,9 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
     return ssl_params;
 }
 
-StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult(const NamedCollection & named_collection, PostgreSQLSettings * storage_settings, ContextPtr context_, bool require_table)
+StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult(
+    const NamedCollection & named_collection, PostgreSQLSettings * storage_settings, ContextPtr context_,
+    const RemoteDescriptionCaller & caller, bool require_table)
 {
     StoragePostgreSQL::Configuration configuration;
     ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> required_arguments = {"user", "username", "password", "database", "db"};
@@ -797,7 +880,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
     {
         size_t max_addresses = context_->getSettingsRef()[Setting::glob_expansion_max_elements];
         configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-            configuration.addresses_expr, max_addresses, 5432);
+            configuration.addresses_expr, max_addresses, 5432, caller);
     }
 
     configuration.username = named_collection.getAny<String>({"username", "user"});
@@ -821,12 +904,16 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
     return configuration;
 }
 
-StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(ASTs engine_args, ContextPtr context, PostgreSQLSettings * storage_settings, const StorageID * table_id)
+StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
+    ASTs engine_args, ContextPtr context, PostgreSQLSettings * storage_settings,
+    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings)
 {
     StoragePostgreSQL::Configuration configuration;
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(
+            engine_args, context, mysqlPostgreSQLSecretArguments(4), /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
     {
-        configuration = StoragePostgreSQL::processNamedCollectionResult(*named_collection, storage_settings, context, /*require_table=*/ true);
+        configuration = StoragePostgreSQL::processNamedCollectionResult(
+            *named_collection, storage_settings, context, caller, /*require_table=*/ true);
     }
     else
     {
@@ -866,7 +953,8 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(ASTs engine
         configuration.addresses_expr = checkAndGetLiteralArgument<String>(engine_args[0], "host:port");
         size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
 
-        configuration.addresses = parseRemoteDescriptionForExternalDatabase(configuration.addresses_expr, max_addresses, 5432);
+        configuration.addresses = parseRemoteDescriptionForExternalDatabase(
+            configuration.addresses_expr, max_addresses, 5432, caller);
         if (configuration.addresses.size() == 1)
         {
             configuration.host = configuration.addresses[0].first;
@@ -897,16 +985,22 @@ void registerStoragePostgreSQL(StorageFactory & factory)
 {
     factory.registerStorage("PostgreSQL", [](const StorageFactory::Arguments & args)
     {
-        /// Seed the connection-pool parameters from the query-level `postgresql_*` settings (preserving
-        /// the historical behaviour); a named collection may override them, and an explicit SETTINGS
-        /// clause on the table takes the final precedence.
+        /// Precedence: the SETTINGS clause, the named collection, the session; a new table stores the values from the session
+        /// that differ from the server's.
         PostgreSQLSettings postgresql_settings;
-        postgresql_settings.loadFromQueryContext(*args.getLocalContext());
 
-        auto configuration = StoragePostgreSQL::getConfiguration(args.engine_args, args.getLocalContext(), &postgresql_settings, &args.table_id);
+        auto configuration = StoragePostgreSQL::getConfiguration(
+            args.engine_args, args.getLocalContext(), &postgresql_settings,
+            globCaller("Table engine 'PostgreSQL'"), &args.table_id, args.storage_def->settings);
 
-        if (args.storage_def)
-            postgresql_settings.loadFromQuery(*args.storage_def);
+        postgresql_settings.loadFromQuery(*args.storage_def);
+
+        /// Unlike `isFreshDefinition`, also on the other replicas of a `Replicated` database, which run the original query
+        /// with the initiator's settings. Not on `RESTORE`, which rejects a definition that differs from the backup.
+        bool is_new_definition = !isLoadingFromExistingMetadata(args.mode) && !args.query.attach_short_syntax
+            && !args.getLocalContext()->isRecoveryFromStoredMetadata() && !args.is_restore_from_backup;
+        postgresql_settings.loadFromQueryContext(
+            *args.getLocalContext(), args.storage_def->settings, is_new_definition ? args.storage_def : nullptr);
 
         if (!postgresql_settings[PostgreSQLSetting::postgresql_connection_pool_size])
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "postgresql_connection_pool_size cannot be zero.");
@@ -930,11 +1024,16 @@ void registerStoragePostgreSQL(StorageFactory & factory)
             configuration.schema,
             configuration.on_conflict);
     },
+    mysqlPostgreSQLSecretArguments(4),
     {
         .supports_settings = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,
+        /// A query sent to the external database as text.
+        .is_expression_argument_fn = [](const ASTs & arguments, size_t position)
+        { return position == 2 && arguments[2]->as<ASTSubquery>(); },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -1010,6 +1109,8 @@ TLS/SSL parameters are forwarded to `libpq` and can be set as named collection k
 - `sslrootcert` (CA certificate, or the special value `system`), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files. They can only be specified in a named collection defined in the server configuration file and cannot be overridden in a query: the server opens the files with its own privileges.
 - `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead of a path. They can be specified anywhere — in a query, in a named collection created with SQL, or as an override of a named collection — and are masked in logs and `SHOW` queries like a password.
 
+Unless both a client certificate (`sslcert` or `sslcert_pem`) and a client key (`sslkey` or `sslkey_pem`) are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not authenticate with the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`): a connection whose endpoint and user are chosen in SQL must not reuse the service account's default credential.
+
 For example, to require an encrypted connection and verify the server certificate:
 
 ```xml
@@ -1037,7 +1138,7 @@ ENGINE = PostgreSQL('localhost:5432', 'database', 'table', 'user', 'password',
 
 ## Settings {#settings}
 
-The connection pool used by the `PostgreSQL` table engine (and the [`postgresql`](/reference/functions/table-functions/postgresql) table function) can be configured per table with a `SETTINGS` clause. When a setting is not specified, it defaults to the value of the corresponding query-level `postgresql_*` setting.
+The connection pool used by the `PostgreSQL` table engine (and the [`postgresql`](/reference/functions/table-functions/postgresql) table function) can be configured per table with a `SETTINGS` clause. When a setting is not specified, it defaults to the value of the corresponding query-level `postgresql_*` setting. A new table, except one restored from a backup, adds the values it takes this way that differ from the server's values, e.g. set with `SET` or a settings profile of the user, to its `SETTINGS`, so that it keeps them after a server restart. A value equal to the server's is not stored, so such a table follows the server's value if it changes later. A setting that a named collection sets is not taken from the query-level setting, so nothing is stored for it. A stored value is a part of the `SETTINGS` of the table, so it overrides the same key added to the named collection later, and if that key is `NOT OVERRIDABLE`, the table fails to load with `Override not allowed`. In the `SETTINGS` clause of a table, a setting reset with `name = DEFAULT` is not taken from the query-level setting.
 
 ### `postgresql_connection_pool_size` {#postgresql-connection-pool-size}
 
@@ -1088,7 +1189,7 @@ SETTINGS postgresql_connection_pool_size = 32, postgresql_connection_pool_auto_c
 
 Simple `WHERE` clauses such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` are executed on the PostgreSQL server.
 
-All joins, aggregations, sorting, `IN [ array ]` conditions and the `LIMIT` sampling constraint are executed in ClickHouse only after the query to PostgreSQL finishes.
+All joins, aggregations, sorting, and `IN [ array ]` conditions are executed in ClickHouse after the query to PostgreSQL finishes. The `LIMIT` sampling constraint is pushed to PostgreSQL only when it is safe and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled; otherwise, it is executed in ClickHouse.
 
 ## Passing a query instead of a table name {#passing-a-query}
 
@@ -1279,7 +1380,8 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
     /// replicas) to obtain the result columns without fetching any data. The wrapping mirrors how the data
     /// is read later (see buildQueryForExternalDatabaseSubquery).
     pqxx::ReadTransaction tx(connection);
-    pqxx::result sample{tx.exec("SELECT * FROM (" + query + ") AS __subquery LIMIT 0")};
+    pqxx::result sample{
+        tx.exec(buildQueryForExternalDatabaseSubquery(query, {}, IdentifierQuotingStyle::DoubleQuotesPostgreSQL) + " LIMIT 0")};
 
     const auto num_columns = sample.columns();
     if (num_columns == 0)
@@ -1335,7 +1437,7 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
             ndims_exprs.push_back("array_ndims(c" + std::to_string(i) + ")");
 
         pqxx::result ndims_result{tx.exec(
-            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + ") AS __subquery("
+            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + "\n) AS __subquery("
             + boost::algorithm::join(alias_columns, ",") + ") LIMIT 1")};
 
         if (!ndims_result.empty())

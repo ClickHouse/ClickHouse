@@ -48,6 +48,12 @@ and
 The exception is `legacy_join_size_limits_trigger_spilling`: with it on, the part of a
 join that already runs on disk treats this limit as a further spill trigger instead of a cap.
 
+When an `ON` section determines no join key at all, there is no algorithm to choose: the limit
+applies to the right side materialized by the
+[block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition),
+spilled blocks included, and the action on overflow is
+[`join_overflow_mode`](/reference/settings/session-settings/join#join_overflow_mode).
+
 Possible values:
 
 - Positive integer.
@@ -92,6 +98,20 @@ The maximum number of rows that can be read from a table when running a query.
 The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
+
+For a `STREAM` query over `MergeTree` the limit counts whole source parts before they are read,
+and it is one limit for the whole query, as for a normal query: all its threads and all its reads share it.
+What happens when the limit is reached depends on `read_overflow_mode`:
+
+- `throw`: the query fails before it reads the part that passes the limit.
+- `break`: the query reads whole parts until the limit is reached. The part that reaches or passes the limit
+  is the last one, so at least one part is read. An unbounded stream stops reading then and ends.
+  A refresh of an incremental refreshable materialized view is such a query: it reads up to the limit,
+  and the next refresh continues from where it stopped.
+
+The limit bounds the rows the query returns, not the rows it scans. The read skips the parts outside of its range only
+if the table has the MergeTree setting `part_minmax_index_columns = 'with_block_number_offset'`; otherwise it scans
+the whole partition and filters the rows.
 
 ## max_rows_to_read_leaf {#max_rows_to_read_leaf}
 

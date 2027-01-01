@@ -158,6 +158,17 @@ def assert_took(took, should_take):
     assert took >= should_take * 0.80
 
 
+def local_read_settings(policy="default"):
+    # The default `pread_threadpool` and `pread` do not account the reads that are served from the
+    # OS page cache in the local read throttler, and the data written by these tests is still in the
+    # page cache. Read it with a method that cannot tell a cached read from a device read, so that the
+    # throttler has something to account. `05111_local_read_throttler_page_cache` covers the
+    # accounting of `pread_threadpool` and `pread` themselves.
+    if policy != "default":
+        return {}
+    return {"local_filesystem_read_method": "read"}
+
+
 @pytest.mark.parametrize(
     "policy,backup_storage,mode,setting,value,should_take",
     [
@@ -394,8 +405,21 @@ def test_read_throttling(policy, mode, setting, value, should_take):
         insert into data select * from numbers(1e6);
     """
     )
-    _, took = elapsed(node, "select * from data")
+    _, took = elapsed(node, "select * from data", settings=local_read_settings(policy))
     assert_took(took, should_take)
+    if setting == "max_remote_read_network_bandwidth_for_server":
+        assert (
+            node.query(
+                "SELECT value FROM system.server_settings WHERE name = 'max_distributed_cache_read_bandwidth_for_server'"
+            ).strip()
+            == "0"
+        )
+        assert (
+            node.query(
+                "SELECT getServerSetting('max_distributed_cache_read_bandwidth_for_server')"
+            ).strip()
+            == "0"
+        )
 
 
 def test_remote_read_throttling_reload():
@@ -421,6 +445,22 @@ def test_remote_read_throttling_reload():
     _, took = elapsed(node, "select * from data")
     assert_took(took, 3)
 
+    # The configured server-wide limit is reported, not the reading session's own limit.
+    assert (
+        node.query(
+            "SELECT value FROM system.server_settings"
+            " WHERE name = 'max_remote_read_network_bandwidth_for_server'"
+            " SETTINGS max_remote_read_network_bandwidth = 1000001"
+        ).strip()
+        == "2000000"
+    )
+    assert (
+        node.query(
+            "SELECT getServerSetting('max_remote_read_network_bandwidth_for_server')"
+        ).strip()
+        == "2000000"
+    )
+
     # update bandwidth back to 0
     node_update_config(
         "server", "max_remote_read_network_bandwidth_for_server", "0", False
@@ -440,7 +480,7 @@ def test_local_read_throttling_reload():
     """
     )
     # without bandwidth limit
-    _, took = elapsed(node, "select * from data")
+    _, took = elapsed(node, "select * from data", settings=local_read_settings())
     assert_took(took, 0)
 
     # add bandwidth limit and reload config on fly
@@ -450,8 +490,54 @@ def test_local_read_throttling_reload():
     node.query("SYSTEM RELOAD CONFIG")
 
     # reading 1e6*8 bytes with 2M default bandwidth should take (8-2)/2=3 seconds
-    _, took = elapsed(node, "select * from data")
+    _, took = elapsed(node, "select * from data", settings=local_read_settings())
     assert_took(took, 3)
+
+    # The configured server-wide limit is reported, not the reading session's own limit.
+    assert (
+        node.query(
+            "SELECT value FROM system.server_settings"
+            " WHERE name = 'max_local_read_bandwidth_for_server'"
+            " SETTINGS max_local_read_bandwidth = 1000001"
+        ).strip()
+        == "2000000"
+    )
+    assert (
+        node.query(
+            "SELECT getServerSetting('max_local_read_bandwidth_for_server')"
+        ).strip()
+        == "2000000"
+    )
+
+    # `pread_threadpool` serves the same (cached) data from the OS page cache, which must not be
+    # accounted in the server throttler created on reload, so this scan is not throttled.
+    query_id = f"page_cache_{uuid.uuid4().hex}"
+    node.query(
+        "select * from data",
+        query_id=query_id,
+        settings={
+            "local_filesystem_read_method": "pread_threadpool",
+            "use_page_cache_for_local_disks": 0,
+            "use_page_cache_for_disks_without_file_cache": 0,
+        },
+    )
+    node.query("SYSTEM FLUSH LOGS query_log")
+    duration, hit_bytes = map(
+        float,
+        node.query(
+            f"""
+            SELECT query_duration_ms / 1000.0, ProfileEvents['ThreadPoolReaderPageCacheHitBytes']
+            FROM system.query_log
+            WHERE type = 'QueryFinish' AND query_id = '{query_id}'
+            """
+        )
+        .strip()
+        .split("\t"),
+    )
+    # `preadv2` with `RWF_NOWAIT` is not usable on every system (old kernels, `seccomp` profiles,
+    # some filesystems). Then every read falls back to `pread` and is throttled as a device read.
+    if hit_bytes > 0:
+        assert duration < 3
 
     # update bandwidth back to 0
     node_update_config(
@@ -459,8 +545,32 @@ def test_local_read_throttling_reload():
     )
     node.query("SYSTEM RELOAD CONFIG")
 
-    _, took = elapsed(node, "select * from data")
+    _, took = elapsed(node, "select * from data", settings=local_read_settings())
     assert took < 3
+
+    # Without an active limit, there is no point in detecting the reads served from the OS page cache
+    # (it costs an extra system call), so the synchronous `pread` does not do it anymore.
+    query_id = f"no_limit_{uuid.uuid4().hex}"
+    node.query(
+        "select * from data",
+        query_id=query_id,
+        settings={
+            "local_filesystem_read_method": "pread",
+            "use_page_cache_for_local_disks": 0,
+            "use_page_cache_for_disks_without_file_cache": 0,
+        },
+    )
+    node.query("SYSTEM FLUSH LOGS query_log")
+    assert (
+        node.query(
+            f"""
+            SELECT ProfileEvents['ReadBufferFromFileDescriptorPageCacheHitBytes']
+            FROM system.query_log
+            WHERE type = 'QueryFinish' AND query_id = '{query_id}'
+            """
+        ).strip()
+        == "0"
+    )
 
 @pytest.mark.parametrize(
     "policy,mode,setting,value,should_take",
@@ -522,6 +632,19 @@ def test_write_throttling(policy, mode, setting, value, should_take):
     )
     _, took = elapsed(node, "insert into data select * from numbers(1e6)")
     assert_took(took, should_take)
+    if setting == "max_remote_write_network_bandwidth_for_server":
+        assert (
+            node.query(
+                "SELECT value FROM system.server_settings WHERE name = 'max_distributed_cache_write_bandwidth_for_server'"
+            ).strip()
+            == "0"
+        )
+        assert (
+            node.query(
+                "SELECT getServerSetting('max_distributed_cache_write_bandwidth_for_server')"
+            ).strip()
+            == "0"
+        )
 
 
 def test_remote_write_throttling_reload():
@@ -546,6 +669,22 @@ def test_remote_write_throttling_reload():
     # writing 1e6*8 bytes with 2M default bandwidth should take (8-2)/2=3 seconds
     _, took = elapsed(node, "insert into data select * from numbers(1e6)")
     assert_took(took, 3)
+
+    # The configured server-wide limit is reported, not the reading session's own limit.
+    assert (
+        node.query(
+            "SELECT value FROM system.server_settings"
+            " WHERE name = 'max_remote_write_network_bandwidth_for_server'"
+            " SETTINGS max_remote_write_network_bandwidth = 1000001"
+        ).strip()
+        == "2000000"
+    )
+    assert (
+        node.query(
+            "SELECT getServerSetting('max_remote_write_network_bandwidth_for_server')"
+        ).strip()
+        == "2000000"
+    )
 
     # update bandwidth back to 0
     node_update_config(
@@ -578,6 +717,22 @@ def test_local_write_throttling_reload():
     # writing 1e6*8 bytes with 2M default bandwidth should take (8-2)/2=3 seconds
     _, took = elapsed(node, "insert into data select * from numbers(1e6)")
     assert_took(took, 3)
+
+    # The configured server-wide limit is reported, not the reading session's own limit.
+    assert (
+        node.query(
+            "SELECT value FROM system.server_settings"
+            " WHERE name = 'max_local_write_bandwidth_for_server'"
+            " SETTINGS max_local_write_bandwidth = 1000001"
+        ).strip()
+        == "2000000"
+    )
+    assert (
+        node.query(
+            "SELECT getServerSetting('max_local_write_bandwidth_for_server')"
+        ).strip()
+        == "2000000"
+    )
 
     # update bandwidth back to 0
     node_update_config(
@@ -617,3 +772,74 @@ def test_max_merges_bandwidth_for_server():
     _, took = elapsed(node, "optimize table data final")
     # reading 1e6*8 bytes with 1M/s bandwidth should take (8-1)/1=7 seconds
     assert_took(took, 7)
+
+
+@pytest.mark.parametrize(
+    "policy,read_method",
+    [
+        pytest.param("default", None, id="local"),
+        # A read through `mmap` does not pass a throttler, so merges and mutations must not use it.
+        pytest.param("default", "mmap", id="local_mmap"),
+        pytest.param("s3", None, id="remote"),
+    ],
+)
+def test_merges_and_mutations_bandwidth_with_text_index(policy, read_method):
+    if read_method:
+        node.replace_config(
+            "/etc/clickhouse-server/users.d/users_overrides.xml",
+            f"""
+            <clickhouse><profiles><default>
+                <local_filesystem_read_method>{read_method}</local_filesystem_read_method>
+                <min_bytes_to_use_mmap_io>1</min_bytes_to_use_mmap_io>
+            </default></profiles></clickhouse>
+            """,
+        )
+        node.restart_clickhouse()
+
+    # The tables differ only in the text index, so the difference in throttled bytes is the reads of the index.
+    suffix = uuid.uuid4().hex
+    no_index = f"data_no_index_{suffix}"
+    text_index = f"data_text_index_{suffix}"
+
+    for table, index in [
+        (no_index, ""),
+        (text_index, ", index idx s type text(tokenizer = splitByNonAlpha)"),
+    ]:
+        node.query(
+            f"""
+            create table {table} (key UInt64, s String{index}) engine=MergeTree() order by key settings storage_policy='{policy}';
+            insert into {table} select number, toString(cityHash64(number)) from numbers(10000);
+            optimize table {table} final;
+            alter table {table} update s = concat(s, ' updated') where 1 settings mutations_sync = 1;
+        """
+        )
+
+    index_bytes = int(
+        node.query(
+            f"select sum(secondary_indices_compressed_bytes) from system.parts where table = '{text_index}' and active"
+        )
+    )
+    assert index_bytes > 0
+
+    node.query("SYSTEM FLUSH LOGS part_log")
+
+    def throttled_bytes(table, event_type, event):
+        return int(
+            node.query(
+                f"select sum(ProfileEvents['{event}']) from system.part_log where table = '{table}' and event_type = '{event_type}'"
+            )
+        )
+
+    for event_type, event in [
+        ("MergeParts", "MergesThrottlerBytes"),
+        ("MutatePart", "MutationsThrottlerBytes"),
+    ]:
+        columns_bytes = throttled_bytes(no_index, event_type, event)
+        assert columns_bytes > 0
+        # Not the exact size of the index: on S3 the throttler also counts the headers of the responses.
+        assert (
+            throttled_bytes(text_index, event_type, event) - columns_bytes
+            > index_bytes / 2
+        )
+
+    node.query(f"drop table {no_index} sync; drop table {text_index} sync")

@@ -27,13 +27,16 @@ using BlobStorageLogWriterPtr = std::shared_ptr<BlobStorageLogWriter>;
 class ReadBufferFromS3 : public ReadBufferFromFileBase
 {
 private:
-    mutable std::shared_ptr<const S3::Client> client_ptr;
+    const std::shared_ptr<const S3::Client> client_ptr;
     String bucket;
     String key;
     String version_id;
     /// ETag observed at read setup; each GET response ETag is checked against it to catch an
     /// in-place overwrite mid-read (instead of stitching two object generations). Empty means skip.
     String expected_etag;
+    /// `getCacheTokenHash` of the ETag each GET response must have, when only the hash is known (on a
+    /// distributed cache server). 0 means skip.
+    UInt64 expected_etag_hash;
     const S3::S3RequestSettings request_settings;
 
     /// These variables are atomic because they can be used for `logging only`
@@ -54,8 +57,6 @@ private:
     LoggerPtr log = getLogger("ReadBufferFromS3");
 
 public:
-    using S3CredentialsRefreshCallback = std::function<std::unique_ptr<const S3::Client>()>;
-
     ReadBufferFromS3(
         std::shared_ptr<const S3::Client> client_ptr_,
         const String & bucket_,
@@ -68,9 +69,9 @@ public:
         size_t read_until_position_ = 0,
         bool restricted_seek_ = false,
         std::optional<size_t> file_size = std::nullopt,
-        const S3CredentialsRefreshCallback & credentials_refresh_callback_ = [] {return nullptr;},
         BlobStorageLogWriterPtr blob_storage_log_ = {},
-        const String & expected_etag_ = {}
+        const String & expected_etag_ = {},
+        UInt64 expected_etag_hash_ = 0
         );
 
     ~ReadBufferFromS3() override = default;
@@ -109,6 +110,8 @@ public:
 
     std::optional<RemoteFileMetadata> getRemoteFileMetadata() const override;
 
+    void setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling) override;
+
 private:
     std::unique_ptr<S3::ReadBufferFromGetObjectResult> initialize(size_t attempt);
 
@@ -118,6 +121,11 @@ private:
     /// Call inside catch() block if GetObject fails. Bumps metrics, logs the error.
     /// Returns true if the error looks retriable.
     bool processException(size_t read_offset, size_t attempt) const;
+
+    /// Call inside catch() block if GetObject fails. Calls `processException` and counts
+    /// `ReadBufferFromS3RequestsFailed` when the read will not be retried, including when
+    /// `processException` throws. Returns true if the read should be retried.
+    bool shouldRetryAfterException(size_t read_offset, size_t attempt, bool last_attempt) const;
 
     size_t getObjectSizeFromS3() const;
 
@@ -132,8 +140,6 @@ private:
     bool restricted_seek;
 
     bool read_all_range_successfully = false;
-
-    const S3CredentialsRefreshCallback credentials_refresh_callback;
 
     mutable BlobStorageLogWriterPtr blob_storage_log;
 };

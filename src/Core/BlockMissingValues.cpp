@@ -24,7 +24,7 @@ void BlockMissingValues::setBits(size_t column_idx, size_t rows)
     mask.resize(rows, true);
 }
 
-void BlockMissingValues::setBitsFromNullMap(size_t column_idx, const PaddedPODArray<UInt8> & null_map)
+void BlockMissingValues::setBitsFromNullMap(size_t column_idx, PaddedSpan<const UInt8> null_map)
 {
     RowsBitMask & mask = rows_mask_by_column_id[column_idx];
     mask.resize(null_map.size());

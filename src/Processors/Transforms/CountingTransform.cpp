@@ -10,6 +10,10 @@ namespace ProfileEvents
 {
     extern const Event InsertedRows;
     extern const Event InsertedBytes;
+    extern const Event DirectInsertedRows;
+    extern const Event DirectInsertedBytes;
+    extern const Event MaterializedViewInsertedRows;
+    extern const Event MaterializedViewInsertedBytes;
 }
 
 
@@ -18,15 +22,32 @@ namespace DB
 
 void CountingTransform::onConsume(Chunk chunk)
 {
+    auto written_rows = chunk.getNumRows();
     auto written_bytes = chunk.bytes();
 
     if (quota)
-        quota->usedForQuery(normalized_query_hash, QuotaType::WRITTEN_BYTES, written_bytes);
+        quota->usedForQuery(normalized_query_hash, {{QuotaType::WRITTEN_ROWS, written_rows}, {QuotaType::WRITTEN_BYTES, written_bytes}});
 
-    Progress local_progress{WriteProgress(chunk.getNumRows(), written_bytes)};
+    Progress local_progress{WriteProgress(written_rows, written_bytes)};
 
     ProfileEvents::increment(ProfileEvents::InsertedRows, local_progress.written_rows);
     ProfileEvents::increment(ProfileEvents::InsertedBytes, written_bytes);
+
+    if (source)
+    {
+        switch (*source)
+        {
+            case InsertSource::Direct:
+                ProfileEvents::increment(ProfileEvents::DirectInsertedRows, local_progress.written_rows);
+                ProfileEvents::increment(ProfileEvents::DirectInsertedBytes, written_bytes);
+                break;
+
+            case InsertSource::MaterializedView:
+                ProfileEvents::increment(ProfileEvents::MaterializedViewInsertedRows, local_progress.written_rows);
+                ProfileEvents::increment(ProfileEvents::MaterializedViewInsertedBytes, written_bytes);
+                break;
+        }
+    }
 
     if (process_elem)
         process_elem->updateProgressOut(local_progress);

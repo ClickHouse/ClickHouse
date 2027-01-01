@@ -1,0 +1,23 @@
+-- denied: expressions reading columns without SELECT
+-- data and metadata unchanged
+1	public_1
+2	public_2
+0
+0
+-- allowed: expressions reading granted columns
+1	PUBLIC_1PUBLIC_1
+2	public_2_2
+-- allowed: a grant on the column covers its subcolumns
+1	a_1
+2	public_2_2
+-- allowed after GRANT SELECT(secret, d)
+1	secret_1
+2	secret_2
+-- denied: a subcolumn of a column named like the table
+1	a_1
+-- denied: a field that an earlier command of the statement adds to a revoked column
+1	public_1	hidden_1
+-- allowed: a lambda parameter named like a column the user cannot read
+1	arr_1
+-- denied: a lambda parameter or an alias on the right side of IN, qualified with the database
+1	arr_1

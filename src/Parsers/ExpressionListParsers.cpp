@@ -1,3 +1,4 @@
+#include <array>
 #include <charconv>
 #include <functional>
 #include <limits>
@@ -5,7 +6,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <base/scope_guard.h>
 
@@ -29,6 +29,7 @@
 #include <Parsers/ParserUnionQueryElement.h>
 #include <Parsers/parseIntervalKind.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/StringUtils.h>
 
 #include <Parsers/ParserSelectWithUnionQuery.h>
@@ -38,6 +39,10 @@
 #include <Parsers/ExpressionOperatorPrettyLookup.h>
 
 #include <fmt/core.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 using namespace std::literals;
 
@@ -374,7 +379,10 @@ bool ParserExpressionList::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
 {
     return ParserList(
         std::make_unique<ParserExpressionWithOptionalAlias>(allow_alias_without_as_keyword, is_table_function, allow_trailing_commas),
-        std::make_unique<ParserToken>(TokenType::Comma))
+        std::make_unique<ParserToken>(TokenType::Comma),
+        true,                  /// allow_empty
+        ',',                   /// result_separator
+        allow_trailing_commas) /// allow_trailing_separator: leave pos after ',' when element parse fails
         .parse(pos, node, expected);
 }
 
@@ -519,7 +527,7 @@ namespace
     class ParserFunctionName : public IParserBase
     {
     protected:
-        const char * getName() const override { return "function name"; }
+        [[nodiscard]] const char * getName() const override { return "function name"; }
         bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
         {
             ParserCompoundIdentifier parser(false, true, Highlight::function);
@@ -591,6 +599,12 @@ struct Operator
     int arity{};
     std::string function_name;
 };
+
+/// The starting part of `?:`, `BETWEEN ... AND` or `NOT BETWEEN ... AND`: only its own closing part completes it.
+static bool isStartingPartOfOperator(OperatorType type)
+{
+    return type == OperatorType::StartIf || type == OperatorType::StartBetween || type == OperatorType::StartNotBetween;
+}
 
 template <typename... Args>
 static boost::intrusive_ptr<ASTFunction> makeASTFunction(Operator & op, Args &&... args)
@@ -676,12 +690,12 @@ public:
 
     virtual bool parse(IParser::Pos & /*pos*/, Expected & /*expected*/, Action & /*action*/) = 0;
 
-    bool isFinished() const
+    [[nodiscard]] bool isFinished() const
     {
         return finished;
     }
 
-    int previousPriority() const
+    [[nodiscard]] int previousPriority() const
     {
         if (operators.empty())
             return 0;
@@ -689,7 +703,7 @@ public:
         return operators.back().priority;
     }
 
-    OperatorType previousType() const
+    [[nodiscard]] OperatorType previousType() const
     {
         if (operators.empty())
             return OperatorType::None;
@@ -697,7 +711,7 @@ public:
         return operators.back().type;
     }
 
-    const Operator * previousOperator() const
+    [[nodiscard]] const Operator * previousOperator() const
     {
         if (operators.empty())
             return nullptr;
@@ -711,7 +725,7 @@ public:
     /// a lambda body can leave higher-priority binary operators on top of the
     /// lambda operator (e.g. `[..., Lambda, Plus]` for `x -> x + 1`), so
     /// inspecting only the stack top via `previousType` would miss the lambda.
-    bool hasPendingOperator(OperatorType type) const
+    [[nodiscard]] bool hasPendingOperator(OperatorType type) const
     {
         for (const auto & op : operators)
             if (op.type == type)
@@ -719,7 +733,7 @@ public:
         return false;
     }
 
-    int isCurrentElementEmpty() const
+    [[nodiscard]] int isCurrentElementEmpty() const
     {
         return operators.empty() && operands.empty();
     }
@@ -755,9 +769,7 @@ public:
             ASTPtr function;
 
             // We should not meet the starting part of the operator while finishing an element
-            if (cur_op.type == OperatorType::StartIf ||
-                cur_op.type == OperatorType::StartBetween ||
-                cur_op.type == OperatorType::StartNotBetween)
+            if (isStartingPartOfOperator(cur_op.type))
                 return false;
 
             if (cur_op.type == OperatorType::FinishIf)
@@ -862,7 +874,7 @@ public:
 
         if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(operands.back().get()))
         {
-            tryGetIdentifierNameInto(node, ast_with_alias->alias);
+            setParsedAlias(*ast_with_alias, node);
             return true;
         }
 
@@ -896,14 +908,14 @@ protected:
         return false;
     }
 
-    std::vector<Operator> operators;
+    VectorWithMemoryTracking<Operator> operators;
     ASTs operands;
     ASTs elements;
     bool finished = false;
     int state = 0;
 };
 
-/// Tweaks for better highlighting of LIKE and REGEXP functions.
+/// Tweaks for better highlighting of LIKE, SIMILAR TO and REGEXP functions.
 static void highlightRegexps(const ASTPtr & node, Expected & expected, size_t depth)
 {
     static constexpr size_t max_depth = 1000;
@@ -925,11 +937,16 @@ static void highlightRegexps(const ASTPtr & node, Expected & expected, size_t de
         return;
 
     bool is_like = false;
+    bool is_similar_to = false;
     bool is_regexp = false;
     if (func->name == "like" || func->name == "notLike"
         || func->name == "ilike" || func->name == "notILike")
     {
         is_like = true;
+    }
+    else if (func->name == "similarTo" || func->name == "notSimilarTo")
+    {
+        is_similar_to = true;
     }
     else if (func->name == "match" || func->name == "notMatch"
              || func->name == "matchCaseInsensitive" || func->name == "notMatchCaseInsensitive"
@@ -969,17 +986,17 @@ static void highlightRegexps(const ASTPtr & node, Expected & expected, size_t de
     if (!token_info)
         return;
 
-    chassert(is_like || is_regexp);
+    chassert(is_like || is_similar_to || is_regexp);
     expected.highlight({
        .begin = token_info->begin,
        .end = token_info->end,
-       .highlight = is_like ? Highlight::string_like : Highlight::string_regexp});
+       .highlight = is_like ? Highlight::string_like : (is_similar_to ? Highlight::string_similar_to : Highlight::string_regexp)});
 }
 
 struct ParserExpressionImpl
 {
-    static const std::vector<std::pair<std::string_view, Operator>> operators_table;
-    static const std::vector<std::pair<std::string_view, Operator>> unary_operators_table;
+    static const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> operators_table;
+    static const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> unary_operators_table;
 
     static const Operator finish_between_operator;
 
@@ -1005,11 +1022,50 @@ struct ParserExpressionImpl
 
     bool parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected);
 
-    using Layers = std::vector<std::unique_ptr<Layer>>;
+    using Layers = VectorWithMemoryTracking<std::unique_ptr<Layer>>;
 
     Action tryParseOperand(Layers & layers, IParser::Pos & pos, Expected & expected);
     Action tryParseOperator(Layers & layers, IParser::Pos & pos, Expected & expected);
 };
+
+/// Given test_pos already advanced past a `FROM` keyword, returns true if that
+/// FROM was a column identifier rather than the start of a FROM clause.
+/// Used by ExpressionLayer to distinguish trailing commas from column lists.
+static bool fromTokenIsColumnName(IParser::Pos test_pos, Expected test_expected)
+{
+    if (!test_pos.isValid() || test_pos->type == TokenType::Semicolon)
+        return false;
+
+    /// Comma after FROM → FROM is a column name (e.g. `SELECT from, FROM t`)
+    if (test_pos->type == TokenType::Comma)
+        return true;
+
+    /// Second FROM → first FROM is a column name (e.g. `SELECT from FROM t`)
+    if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
+        return true;
+
+    /// Explicit alias after FROM not followed by a table-ref token
+    /// → FROM is a column name (e.g. `SELECT from AS x FROM t`, but not
+    ///   `SELECT a, FROM alias_func(...)`)
+    {
+        auto alias_pos = test_pos;
+        Expected alias_expected;
+        if (ParserAlias(false).ignore(alias_pos, alias_expected))
+        {
+            const auto next = alias_pos->type;
+            if (next != TokenType::OpeningRoundBracket && next != TokenType::Dot)
+                return true;
+        }
+    }
+
+    /// Operator after FROM → FROM is a column name in an expression
+    /// (e.g. `SELECT from + 1, FROM t`)
+    for (const auto & [op_str, _] : ParserExpressionImpl::operators_table)
+        if (parseOperator(test_pos, op_str, test_expected))
+            return true;
+
+    return false;
+}
 
 class ExpressionLayer : public Layer
 {
@@ -1035,6 +1091,32 @@ public:
 
     bool parse(IParser::Pos & pos, Expected & /*expected*/, Action & /*action*/) override
     {
+        /// Aliased-column trailing-comma detection.
+        ///
+        /// When an aliased expression like `1 AS a` precedes a trailing comma,
+        /// `ParserList::parseUtil` consumes the comma as a separator and then calls
+        /// `parse_element()` starting at `FROM`.  The non-aliased path is handled
+        /// below (ExpressionLayer sees the comma itself), but for the aliased path
+        /// we must detect the pattern here — at the very first token of the new
+        /// element — and return false so that `parseUtil` treats the comma as
+        /// trailing.  This must only run when we were actually re-entered right
+        /// after such a separator (i.e. the previous token is a comma); otherwise
+        /// this is simply the first element of the whole list, where a leading
+        /// `from` is just an ordinary identifier (e.g. `WITH 1 AS from SELECT from`).
+        if (allow_trailing_commas && isCurrentElementEmpty() && elements.empty() && !pos.atBegin())
+        {
+            auto prev_pos = pos;
+            --prev_pos;
+            if (prev_pos->type == TokenType::Comma)
+            {
+                auto test_pos = pos;
+                Expected test_expected;
+                if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
+                    if (!fromTokenIsColumnName(test_pos, test_expected))
+                        return false;
+            }
+        }
+
         if (pos->type == TokenType::Comma)
         {
             finished = true;
@@ -1061,31 +1143,10 @@ public:
             /// so a comma in front of it is unambiguously a trailing comma.
             if (test_pos.isValid() && test_pos->type != TokenType::Semicolon && test_pos->type != TokenType::PipeOperator)
             {
-                /// If we can't parse FROM then return
                 if (!ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
                     return true;
 
-                // If there is a comma after 'from' then the first one was a name of a column
-                if (test_pos->type == TokenType::Comma)
-                    return true;
-
-                /// If we parse a second FROM then the first one was a name of a column
-                if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
-                    return true;
-
-                /// If we parse an explicit alias to FROM, then it was a name of a column
-                if (ParserAlias(false).ignore(test_pos, test_expected))
-                    return true;
-
-                /// If we parse an operator after FROM then it was a name of a column
-                auto cur_op = ParserExpressionImpl::operators_table.begin();
-                for (; cur_op != ParserExpressionImpl::operators_table.end(); ++cur_op)
-                {
-                    if (parseOperator(test_pos, cur_op->first, test_expected))
-                        break;
-                }
-
-                if (cur_op != ParserExpressionImpl::operators_table.end())
+                if (fromTokenIsColumnName(test_pos, test_expected))
                     return true;
             }
 
@@ -1140,7 +1201,7 @@ class FunctionLayer : public Layer
 {
 public:
     explicit FunctionLayer(String function_name_, bool allow_function_parameters_ = true, bool is_compound_name_ = false, bool is_operator_ = false)
-        : function_name(function_name_), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
+        : function_name(std::move(function_name_)), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
@@ -1156,7 +1217,7 @@ public:
             state = 1;
 
             auto pos_after_bracket = pos;
-            auto old_expected = expected;
+            auto old_expected = expected.save();
 
             ParserKeyword all(Keyword::ALL);
             ParserKeyword distinct(Keyword::DISTINCT);
@@ -1179,7 +1240,7 @@ public:
                 if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                 {
                     pos = pos_after_bracket;
-                    expected = old_expected;
+                    expected.restore(old_expected);
                     has_all = false;
                     has_distinct = false;
                 }
@@ -1240,7 +1301,7 @@ public:
                         return false;
 
                     auto pos_after_bracket = pos;
-                    auto old_expected = expected;
+                    auto old_expected = expected.save();
 
                     ParserKeyword all(Keyword::ALL);
                     ParserKeyword distinct(Keyword::DISTINCT);
@@ -1263,7 +1324,7 @@ public:
                         if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                         {
                             pos = pos_after_bracket;
-                            expected = old_expected;
+                            expected.restore(old_expected);
                             has_distinct = false;
                         }
                     }
@@ -1349,6 +1410,16 @@ private:
     bool is_operator;
 };
 
+/// The value of a literal element that is folded into an enclosing literal. Moved when nothing else holds the element:
+/// copying a nested collection at every level made folding deeply nested literals quadratic in their depth.
+static Field takeLiteralValue(const ASTPtr & element)
+{
+    auto & value = element->as<ASTLiteral &>().value;
+    if (element->use_count() == 1)
+        return std::move(value);
+    return value;
+}
+
 /// Check if all elements are ASTLiteral nodes without aliases, and their field types
 /// are either scalar or match `allowed_compound_type`. This mirrors the cases that
 /// ParserCollectionOfLiterals handles: same-bracket nesting only (arrays inside arrays,
@@ -1402,17 +1473,29 @@ public:
                 /// This keeps `1 IN (((1), (2)))` equivalent to `1 IN (1, 2)`.
                 if (auto * literal = elements[0]->as<ASTLiteral>())
                 {
-                    if (literal->value.getType() == Field::Types::Tuple && elements[0]->tryGetAlias().empty())
+                    if (literal->value.getType() == Field::Types::Tuple && !elements[0]->hasAlias())
                     {
-                        /// Save the tuple value before clearing elements,
+                        /// Take the tuple value before clearing elements,
                         /// because elements.clear() destroys the ASTLiteral
                         /// that owns it.
-                        Tuple tup = literal->value.safeGet<Tuple>();
+                        Tuple tup = takeLiteralValue(elements[0]).safeGet<Tuple>();
                         elements.clear();
-                        elements.reserve(tup.size());
-                        for (auto & elem : tup)
-                            elements.push_back(make_intrusive<ASTLiteral>(std::move(elem)));
                         is_tuple = true;
+
+                        /// When the elements would fold back into a literal, fold the tuple as it is: splitting
+                        /// it at every grouping bracket made deep grouping of a wide tuple quadratic.
+                        auto is_array = [](const Field & elem) { return elem.getType() == Field::Types::Array; };
+                        if (tup.size() >= 2 && std::ranges::none_of(tup, is_array))
+                        {
+                            elements.push_back(make_intrusive<ASTLiteral>(std::move(tup)));
+                            folded_grouped_tuple = true;
+                        }
+                        else
+                        {
+                            elements.reserve(tup.size());
+                            for (auto & elem : tup)
+                                elements.push_back(make_intrusive<ASTLiteral>(std::move(elem)));
+                        }
                         /// Outer parens were grouping (single inner literal-tuple), not tuple delimiters,
                         /// so the resulting literal is parenthesized and must round-trip back to `((1, 2))`.
                         outer_paren_was_grouping = true;
@@ -1433,8 +1516,13 @@ public:
 protected:
     bool getResultImpl(ASTPtr & node) override
     {
+        if (folded_grouped_tuple)
+        {
+            node = std::move(elements[0]);
+            node->setParenthesized(true);
+        }
         // Round brackets can mean priority operator as well as function tuple
-        if (!is_tuple && elements.size() == 1)
+        else if (!is_tuple && elements.size() == 1)
         {
             node = std::move(elements[0]);
             node->setParenthesized(true);
@@ -1447,7 +1535,7 @@ protected:
             Tuple tup;
             tup.reserve(elements.size());
             for (auto & elem : elements)
-                tup.push_back(elem->as<ASTLiteral &>().value);
+                tup.push_back(takeLiteralValue(elem));
             node = make_intrusive<ASTLiteral>(std::move(tup));
             if (outer_paren_was_grouping)
                 node->setParenthesized(true);
@@ -1465,6 +1553,8 @@ protected:
 private:
     bool is_tuple = false;
     bool outer_paren_was_grouping = false;
+    /// `elements` holds the folded literal of a tuple in grouping brackets.
+    bool folded_grouped_tuple = false;
 };
 
 /// Layer for array square brackets operator
@@ -1486,7 +1576,7 @@ protected:
             Array arr;
             arr.reserve(elements.size());
             for (auto & elem : elements)
-                arr.push_back(elem->as<ASTLiteral &>().value);
+                arr.push_back(takeLiteralValue(elem));
             node = make_intrusive<ASTLiteral>(std::move(arr));
         }
         else
@@ -1512,11 +1602,17 @@ public:
 class CastLayer : public Layer
 {
 public:
-    CastLayer() : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
+    /// `is_try` is for `TRY_CAST`, which returns NULL instead of throwing when the value cannot be converted.
+    explicit CastLayer(bool is_try_ = false)
+        : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true)
+        , is_try(is_try_)
+    {
+    }
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
         /// CAST(x [AS alias1], T [AS alias2]) or CAST(x [AS alias1] AS T)
+        /// TRY_CAST takes the same forms.
         ///
         /// 0. Parse all the cases (-> 1)
         /// 1. Parse closing token (finished)
@@ -1535,7 +1631,7 @@ public:
             {
                 auto old_pos = pos;
 
-                if (ParserIdentifier().parse(pos, alias, expected) &&
+                if (ParserIdentifier(/*allow_query_parameter=*/ true).parse(pos, alias, expected) &&
                     as_keyword_parser.ignore(pos, expected))
                 {
                     type_text = parseDataTypeAsText(pos, expected);
@@ -1548,7 +1644,7 @@ public:
                         if (!mergeElement())
                             return false;
 
-                        elements = {createFunctionCast(exactArgument(elements[0], *type_text, pos), std::move(*type_text))};
+                        elements = {makeCast(elements[0], std::move(*type_text), pos)};
                         finished = true;
                         return true;
                     }
@@ -1556,7 +1652,7 @@ public:
 
                 pos = old_pos;
 
-                if (ParserIdentifier().parse(pos, alias, expected) &&
+                if (ParserIdentifier(/*allow_query_parameter=*/ true).parse(pos, alias, expected) &&
                     ParserToken(TokenType::Comma).ignore(pos, expected))
                 {
                     action = Action::OPERAND;
@@ -1579,7 +1675,7 @@ public:
                     if (!mergeElement())
                         return false;
 
-                    elements = {createFunctionCast(exactArgument(elements[0], *type_text, pos), std::move(*type_text))};
+                    elements = {makeCast(elements[0], std::move(*type_text), pos)};
                     finished = true;
                     return true;
                 }
@@ -1616,7 +1712,8 @@ public:
                     type_literal && type_literal->value.getType() == Field::Types::String)
                     argument = exactArgument(argument, type_literal->value.safeGet<String>(), pos);
 
-                elements = {makeASTFunction(toString(toStringView(Keyword::CAST)), std::move(argument), elements[1])};
+                const String function_name = is_try ? "accurateCastOrNull" : toString(toStringView(Keyword::CAST));
+                elements = {makeASTFunction(function_name, std::move(argument), elements[1])};
                 finished = true;
                 return true;
             }
@@ -1644,6 +1741,13 @@ private:
         if (!parseLiteralAsText(pos, literal))
             return;
 
+        /// The text keeps every round bracket inside it, while the expression parser reads a round bracket around a
+        /// single element as a parenthesized expression: `[(1)]` and `((1))` are `[1]` and `1`. None of the types that
+        /// read the text reads a tuple, so the text is taken from the parsed literal instead, as for `(0.1)` - see
+        /// `exactCastArgument`.
+        if (literal.has_round_bracket)
+            return;
+
         /// An `Expected` of its own: this only looks ahead, and what it finds is not what the query
         /// is expected to hold at that position.
         Expected lookahead;
@@ -1655,10 +1759,21 @@ private:
 
     /// `argument` put back as text, when it is a literal and the target type reads the text more
     /// precisely - see `exactCastArgument`.
-    ASTPtr exactArgument(const ASTPtr & argument, const String & type_text, const IParser::Pos & pos) const
+    [[nodiscard]] ASTPtr exactArgument(const ASTPtr & argument, const String & type_text, const IParser::Pos & pos) const
     {
         return exactCastArgument(argument, literal_argument, type_text, pos);
     }
+
+    /// `TRY_CAST(x AS T)` is `accurateCastOrNull(x, 'T')`. It reads a literal argument as exactly as `CAST` does.
+    [[nodiscard]] ASTPtr makeCast(const ASTPtr & argument, String type_text, const IParser::Pos & pos) const
+    {
+        auto exact_argument = exactArgument(argument, type_text, pos);
+        if (is_try)
+            return makeASTFunction("accurateCastOrNull", std::move(exact_argument), make_intrusive<ASTLiteral>(std::move(type_text)));
+        return createFunctionCast(exact_argument, std::move(type_text));
+    }
+
+    const bool is_try;
 };
 
 enum class ExtractUnit : uint8_t
@@ -2005,7 +2120,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2051,7 +2166,7 @@ public:
 
                 state = 2;
             }
-            else if (ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2133,7 +2248,7 @@ public:
 
                 state = 1;
             }
-            else if (!comma_mode && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
+            else if (!comma_mode && action == Action::OPERATOR && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
             {
                 keyword_mode = true;
                 action = Action::OPERAND;
@@ -2156,7 +2271,7 @@ public:
 
                 state = 2;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2178,7 +2293,7 @@ public:
 
                 state = 3;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2252,7 +2367,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::IN).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::IN).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2464,6 +2579,18 @@ private:
     String function_name;
 };
 
+/// The unit of `dateAdd(second, 1, d)` and `dateDiff(second, a, b)` is a bare interval kind followed by a comma.
+/// Otherwise the first argument is an ordinary expression, such as the column `d.x` of the table `d` or `s + 1`.
+static bool parseIntervalKindArgument(IParser::Pos & pos, Expected & expected, IntervalKind & interval_kind)
+{
+    IParser::Pos begin = pos;
+    if (parseIntervalKind(pos, expected, interval_kind) && ParserToken(TokenType::Comma).ignore(pos, expected))
+        return true;
+
+    pos = begin;
+    return false;
+}
+
 class DateAddLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2479,11 +2606,8 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
+            if (parseIntervalKindArgument(pos, expected, interval_kind))
             {
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-
                 action = Action::OPERAND;
                 parsed_interval_kind = true;
             }
@@ -2504,7 +2628,7 @@ protected:
     {
         if (parsed_interval_kind)
         {
-            if (elements.size() < 2)
+            if (elements.size() != 2)
                 return false;
 
             elements[0] = makeASTFunction(interval_kind.toNameOfFunctionToIntervalDataType(), elements[0]);
@@ -2522,6 +2646,12 @@ private:
     bool parsed_interval_kind = false;
 };
 
+bool isDateDiffFunctionName(std::string_view name)
+{
+    return equalsCaseInsensitive(name, "datediff") || equalsCaseInsensitive(name, "date_diff")
+        || equalsCaseInsensitive(name, "timestampdiff") || equalsCaseInsensitive(name, "timestamp_diff");
+}
+
 class DateDiffLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2534,14 +2664,7 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
-            {
-                parsed_interval_kind = true;
-
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-            }
-
+            parsed_interval_kind = parseIntervalKindArgument(pos, expected, interval_kind);
             state = 1;
         }
 
@@ -2605,7 +2728,7 @@ protected:
 /// combinations. Returns nullopt on failure.
 struct ParsedCompoundInterval
 {
-    std::vector<std::pair<UInt64, IntervalKind>> parts;
+    VectorWithMemoryTracking<std::pair<UInt64, IntervalKind>> parts;
     /// Sign of the whole compound expression (from an optional leading +/- sign).
     bool is_negative = false;
 };
@@ -2625,12 +2748,12 @@ static std::optional<ParsedCompoundInterval> parseCompoundIntervalString(
         char separator_before;
     };
 
-    static const std::vector<KindWithSeparator> year_month_group = {
+    static const VectorWithMemoryTracking<KindWithSeparator> year_month_group = {
         {Kind::Year, 0},
         {Kind::Month, '-'},
     };
 
-    static const std::vector<KindWithSeparator> day_time_group = {
+    static const VectorWithMemoryTracking<KindWithSeparator> day_time_group = {
         {Kind::Day, 0},
         {Kind::Hour, ' '},
         {Kind::Minute, ':'},
@@ -2638,8 +2761,8 @@ static std::optional<ParsedCompoundInterval> parseCompoundIntervalString(
     };
 
     /// Extract the sub-range [from_kind .. to_kind] from a group.
-    auto extract_range = [](const std::vector<KindWithSeparator> & group, Kind from, Kind to)
-        -> std::vector<KindWithSeparator>
+    auto extract_range = [](const VectorWithMemoryTracking<KindWithSeparator> & group, Kind from, Kind to)
+        -> VectorWithMemoryTracking<KindWithSeparator>
     {
         size_t from_idx = group.size();
         size_t to_idx = group.size();
@@ -2774,7 +2897,7 @@ public:
             state = 1;
 
             auto begin = pos;
-            auto init_expected = expected;
+            auto init_expected = expected.save();
             ASTPtr string_literal;
             String literal;
 
@@ -2805,7 +2928,7 @@ public:
                 if (!token_pos.isValid())
                 {
                     pos = begin;
-                    expected = init_expected;
+                    expected.restore(init_expected);
                     return true;
                 }
 
@@ -2991,6 +3114,46 @@ private:
     bool has_case_expr{};
 };
 
+/// Layer for table function 'obfuscate'
+class ObfuscateLayer : public Layer
+{
+public:
+    bool getResult(ASTPtr & node) override
+    {
+        node = makeASTFunction("obfuscate", std::move(elements));
+        return true;
+    }
+
+    bool parse(IParser::Pos & pos, Expected & expected, Action & /*action*/) override
+    {
+        /// obfuscate(SELECT ...)
+        ///
+        /// 0. Parse the SELECT query (finished)
+
+        ASTPtr query;
+
+        bool maybe_an_subquery = pos->type == TokenType::OpeningRoundBracket;
+
+        if (!ParserSelectWithUnionQuery().parse(pos, query, expected))
+            return false;
+
+        auto & select_ast = query->as<ASTSelectWithUnionQuery &>();
+        if (select_ast.list_of_selects->children.size() == 1 && maybe_an_subquery)
+        {
+            // It's an subquery. Bail out.
+            return false;
+        }
+
+        pushResult(query);
+
+        if (!ParserToken(TokenType::ClosingRoundBracket).ignore(pos, expected))
+            return false;
+
+        finished = true;
+        return true;
+    }
+};
+
 /// Layer for table function 'view' and 'viewIfPermitted'
 class ViewLayer : public Layer
 {
@@ -3057,7 +3220,13 @@ protected:
     bool getResultImpl(ASTPtr & node) override
     {
         if (if_permitted)
+        {
+            /// The `ELSE` branch is a table function.
+            if (elements.size() == 2)
+                if (auto * else_function = elements[1]->as<ASTFunction>())
+                    else_function->setKind(ASTFunction::Kind::TABLE_FUNCTION);
             node = makeASTFunction("viewIfPermitted", std::move(elements));
+        }
         else
             node = makeASTFunction("view", std::move(elements));
 
@@ -3066,6 +3235,11 @@ protected:
 
 private:
     bool if_permitted;
+};
+
+struct FailedEvalQueryReadings
+{
+    UnorderedSetWithMemoryTracking<const char *> positions;
 };
 
 /// Layer for table function `eval`, which accepts either a usual expression argument
@@ -3080,18 +3254,36 @@ public:
         {
             state = 1;
 
-            ASTPtr query;
-            auto select_pos = pos;
-            auto select_expected = expected;
+            /// The reading as a query depends only on where the argument starts, and a failed one changes neither `pos` nor `expected`.
+            if (!expected.failed_eval_query_readings)
+                expected.failed_eval_query_readings = std::make_shared<FailedEvalQueryReadings>();
+            const auto failed_readings = expected.failed_eval_query_readings;
 
-            if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
-                && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+            if (!failed_readings->positions.contains(pos->begin))
             {
-                pos = select_pos;
-                expected = select_expected;
-                elements = {make_intrusive<ASTSubquery>(std::move(query))};
-                finished = true;
-                return true;
+                ASTPtr query;
+                auto select_pos = pos;
+                auto select_expected = expected;
+                /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
+                select_expected.failed_keyword_readings = nullptr;
+                select_expected.failed_subquery_readings = nullptr;
+                select_expected.failed_literal_readings = nullptr;
+                select_expected.failed_data_type_readings = nullptr;
+
+                if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
+                    && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+                {
+                    pos = select_pos;
+                    select_expected.failed_keyword_readings = expected.failed_keyword_readings;
+                    select_expected.failed_subquery_readings = expected.failed_subquery_readings;
+                    select_expected.failed_literal_readings = expected.failed_literal_readings;
+                    select_expected.failed_data_type_readings = expected.failed_data_type_readings;
+                    expected = select_expected;
+                    elements = {make_intrusive<ASTSubquery>(std::move(query))};
+                    finished = true;
+                    return true;
+                }
+                failed_readings->positions.insert(pos->begin);
             }
         }
 
@@ -3169,6 +3361,8 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
             return std::make_unique<ViewLayer>(false);
         if (function_name_lowercase == "viewifpermitted")
             return std::make_unique<ViewLayer>(true);
+        if (function_name_lowercase == "obfuscate")
+            return std::make_unique<ObfuscateLayer>();
         if (function_name_lowercase == "eval")
             return std::make_unique<EvalLayer>();
     }
@@ -3178,6 +3372,8 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
 
     if (function_name_lowercase == "cast")
         return std::make_unique<CastLayer>();
+    if (function_name_lowercase == "try_cast")
+        return std::make_unique<CastLayer>(/*is_try*/ true);
     if (function_name_lowercase == "extract")
         return std::make_unique<ExtractLayer>();
     if (function_name_lowercase == "date_part" || function_name_lowercase == "datepart")
@@ -3204,8 +3400,7 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     if (function_name_lowercase == "datesub" || function_name_lowercase == "date_sub" || function_name_lowercase == "timestampsub"
         || function_name_lowercase == "timestamp_sub")
         return std::make_unique<DateAddLayer>("minus");
-    if (function_name_lowercase == "datediff" || function_name_lowercase == "date_diff" || function_name_lowercase == "timestampdiff"
-        || function_name_lowercase == "timestamp_diff")
+    if (isDateDiffFunctionName(function_name_lowercase))
         return std::make_unique<DateDiffLayer>();
     if (function_name_lowercase == "grouping")
         return std::make_unique<FunctionLayer>(function_name_lowercase, allow_function_parameters_);
@@ -3221,6 +3416,53 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     return std::make_unique<FunctionLayer>(function_name, allow_function_parameters_, identifier->as<ASTIdentifier>()->compound());
 }
 
+
+/// Checks whether the tokens are `ARRAY[]` or `ARRAY[x, y, ...]` - the array constructor of the SQL standard,
+/// PostgreSQL and Trino. A single element `ARRAY[x]` is not accepted here, because it cannot be distinguished
+/// from subscripting a column named `ARRAY`: it is parsed as a subscript, and the analyzer turns it into the
+/// array constructor if there is no such column.
+static bool isArrayConstructorWithKeyword(IParser::Pos pos)
+{
+    if (pos->type != TokenType::BareWord || !equalsCaseInsensitive(std::string_view(pos->begin, pos->size()), "array"))
+        return false;
+    ++pos;
+    if (pos->type != TokenType::OpeningSquareBracket)
+        return false;
+    ++pos;
+    if (pos->type == TokenType::ClosingSquareBracket)
+        return true;
+
+    /// Look for a comma between the elements, skipping the commas nested in brackets.
+    size_t depth = 0;
+    for (; pos.isValid(); ++pos)
+    {
+        switch (pos->type)
+        {
+            case TokenType::OpeningRoundBracket:
+            case TokenType::OpeningSquareBracket:
+            case TokenType::OpeningCurlyBrace:
+                ++depth;
+                break;
+            case TokenType::ClosingRoundBracket:
+            case TokenType::ClosingSquareBracket:
+            case TokenType::ClosingCurlyBrace:
+                if (depth == 0)
+                    return false;
+                --depth;
+                break;
+            case TokenType::Comma:
+                if (depth == 0)
+                    return true;
+                break;
+            /// The statement ends before the bracket is closed.
+            case TokenType::Semicolon:
+                return false;
+            default:
+                break;
+        }
+    }
+    return false;
+}
 
 static bool ParseCastExpression(IParser::Pos & pos, ASTPtr & node, Expected & expected)
 {
@@ -3321,7 +3563,11 @@ bool ParserFunction::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         auto start = getFunctionLayer(identifier, is_table_function, /*is_first_identifier=*/true, allow_function_parameters);
         start->is_table_function = is_table_function;
         if (ParserExpressionImpl().parse(std::move(start), pos, node, expected))
+        {
+            if (is_table_function)
+                node->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
             return true;
+        }
     }
 
     return false;
@@ -3345,7 +3591,7 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     return false;
 }
 
-const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::operators_table
+[[clang::no_destroy]] const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> ParserExpressionImpl::operators_table
 {
     {"->",            Operator("lambda",          1,  2, OperatorType::Lambda)},
     {"?",             Operator("",                2,  0, OperatorType::StartIf)},
@@ -3364,6 +3610,11 @@ const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::o
     {toStringView(Keyword::IS_NOT_NULL),   Operator("isNotNull",       6,  1, OperatorType::IsNull)},
     {toStringView(Keyword::BETWEEN),       Operator("",                7,  0, OperatorType::StartBetween)},
     {toStringView(Keyword::NOT_BETWEEN),   Operator("",                7,  0, OperatorType::StartNotBetween)},
+    /// Function composition: `f | g` applies `f` and then `g`, and is resolved as a lambda
+    /// where a higher-order function expects one. The single `|` is not bitwise OR (`bitOr`).
+    /// The internal name keeps the operator from stealing the public name `compose`; it must
+    /// stay in sync with `function_composition_name` in `FunctionCompositionRewrite.h`.
+    {"|",             Operator("__compose",       8,  2)},
     {"==",            Operator("equals",          9,  2, OperatorType::Comparison)},
     {"!=",            Operator("notEquals",       9,  2, OperatorType::Comparison)},
     {"<=>",           Operator("isNotDistinctFrom", 9, 2, OperatorType::Comparison)},
@@ -3386,6 +3637,8 @@ const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::o
     {toStringView(Keyword::NOT_IN),        Operator("notIn",           9,  2)},
     {toStringView(Keyword::GLOBAL_IN),     Operator("globalIn",        9,  2)},
     {toStringView(Keyword::GLOBAL_NOT_IN), Operator("globalNotIn",     9,  2)},
+    {toStringView(Keyword::SIMILAR_TO),    Operator("similarTo",       9,  2)},
+    {toStringView(Keyword::NOT_SIMILAR_TO),Operator("notSimilarTo",    9,  2)},
     {"||",            Operator("concat",          10, 2, OperatorType::Mergeable)},
     {toStringView(Keyword::AT_TIME_ZONE),        Operator("toTimeZone",      13, 2)},
     {"+",             Operator("plus",            11, 2)},
@@ -3401,7 +3654,7 @@ const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::o
     {"::",            Operator(toString(toStringView(Keyword::CAST)),            14, 2, OperatorType::Cast)},
 };
 
-const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::unary_operators_table
+[[clang::no_destroy]] const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> ParserExpressionImpl::unary_operators_table
 {
     {toStringView(Keyword::NOT), Operator("not", 5, 1, OperatorType::Not)},
     {"-", Operator("negate", 13, 1)},
@@ -3412,9 +3665,9 @@ const Operator ParserExpressionImpl::finish_between_operator("", 8, 0, OperatorT
 
 std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(std::string_view function_name)
 {
-    static const std::unordered_map<std::string, ExpressionOperatorPrettyInfo> map = []
+    static const UnorderedMapWithMemoryTracking<std::string, ExpressionOperatorPrettyInfo> map = []
     {
-        std::unordered_map<std::string, ExpressionOperatorPrettyInfo> result;
+        UnorderedMapWithMemoryTracking<std::string, ExpressionOperatorPrettyInfo> result;
 
         auto consider = [&](std::string_view lexeme, const Operator & op)
         {
@@ -3466,6 +3719,25 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
     return std::nullopt;
 }
 
+struct FailedKeywordReadings
+{
+    /// Indexed by `is_table_function` of the start layer, which changes how the keyword's operands are parsed.
+    /// The brackets after `SOME`/`ALL` are in the `false` set: `ParserExpression` always reads their contents.
+    std::array<UnorderedSetWithMemoryTracking<const char *>, 2> positions;
+};
+
+static void addFailedKeywordReading(Expected & expected, bool is_table_function, const char * position)
+{
+    if (!expected.failed_keyword_readings)
+        expected.failed_keyword_readings = std::make_shared<FailedKeywordReadings>();
+    expected.failed_keyword_readings->positions[is_table_function].insert(position);
+}
+
+static bool hasFailedKeywordReading(const Expected & expected, bool is_table_function, const char * position)
+{
+    return expected.failed_keyword_readings && expected.failed_keyword_readings->positions[is_table_function].contains(position);
+}
+
 bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected)
 {
     Action next = Action::OPERAND;
@@ -3491,7 +3763,16 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 if (!layers.back()->getResult(res))
                     break;
 
+                /// Bracket layers can fold into one `ASTLiteral`, which `max_ast_depth` does not see,
+                /// so they count towards the parse depth from push to pop.
+                if (typeid_cast<ArrayLayer *>(layers.back().get()) || typeid_cast<RoundBracketsLayer *>(layers.back().get()))
+                    pos.decreaseDepth();
+                const bool finished_keyword_layer
+                    = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
                 layers.pop_back();
+                /// A keyword reading's checkpoint is valid only until its layer finishes.
+                if (finished_keyword_layer)
+                    layers.back()->saved_checkpoint.reset();
                 layers.back()->pushOperand(res);
                 continue;
             }
@@ -3509,11 +3790,13 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
         if (layers.size() == 1 && layers.back()->getResult(node))
             return true;
 
-        layers.pop_back();
-
         /// We try to check whether there was a checkpoint
-        while (!layers.empty() && !layers.back()->saved_checkpoint)
+        bool popped_keyword_layer = false;
+        do
+        {
+            popped_keyword_layer = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
             layers.pop_back();
+        } while (!layers.empty() && !layers.back()->saved_checkpoint);
 
         if (layers.empty())
             return false;
@@ -3523,6 +3806,10 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
 
         auto saved_checkpoint = layers.back()->saved_checkpoint.value();
         layers.back()->saved_checkpoint.reset();
+
+        /// A keyword layer reads nothing below itself, so if it failed unfinished it fails wherever this position is reached.
+        if (popped_keyword_layer)
+            addFailedKeywordReading(expected, layers.front()->is_table_function, saved_checkpoint.first->begin);
 
         pos = saved_checkpoint.first;
         layers.back()->current_checkpoint = saved_checkpoint.second;
@@ -3535,20 +3822,30 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
 /// `OperatorType::None`). These are routed only through the `arrayExists`/`arrayAll` lambda
 /// form, never the subquery -> `IN` rewrite, which has no meaning for them.
 ///
-/// The string-search predicates (`LIKE`, `ILIKE`, `NOT LIKE`, `NOT ILIKE`, `REGEXP`) are
-/// included: `MatchImpl` supports a constant haystack with a non-constant needle, so
-/// `'abc' LIKE SOME(['a%', 'b%'])` rewrites to `arrayExists(_a -> 'abc' LIKE _a, ['a%', 'b%'])`
-/// and evaluates without throwing. Keep this in sync with the operator documentation for the
-/// array quantifier.
+/// The string-search predicates (`LIKE`, `ILIKE`, `NOT LIKE`, `NOT ILIKE`, `REGEXP`,
+/// `SIMILAR TO`, `NOT SIMILAR TO`) are included: `MatchImpl` supports a constant haystack with a
+/// non-constant needle (`constantVector`), so `'abc' LIKE SOME(['a%', 'b%'])` rewrites to
+/// `arrayExists(_a -> 'abc' LIKE _a, ['a%', 'b%'])` and evaluates without throwing. Keep this in
+/// sync with the operator documentation for the array quantifier.
 static bool isArrayQuantifierPredicate(std::string_view function_name)
 {
-    static const std::unordered_set<std::string_view> predicates
+    static const UnorderedSetWithMemoryTracking<std::string_view> predicates
     {
         "isDistinctFrom", "isNotDistinctFrom",
         "like", "ilike", "notLike", "notILike",
-        "match", "matchCaseInsensitive", "notMatch", "notMatchCaseInsensitive"
+        "match", "matchCaseInsensitive", "notMatch", "notMatchCaseInsensitive",
+        "similarTo", "notSimilarTo"
     };
     return predicates.contains(function_name);
+}
+
+/// Predicates that accept a trailing `ESCAPE 'char'` clause: `LIKE` and `SIMILAR TO`
+/// with their case-insensitive and negated variants.
+static bool isEscapeSupportingPredicate(std::string_view function_name)
+{
+    return function_name == "like" || function_name == "ilike"
+        || function_name == "notLike" || function_name == "notILike"
+        || function_name == "similarTo" || function_name == "notSimilarTo";
 }
 
 /// See the declaration for the ambiguity this resolves. The word is read as a column only when an
@@ -3556,23 +3853,27 @@ static bool isArrayQuantifierPredicate(std::string_view function_name)
 /// the subquery reading is the only one: `(FROM t)`, `(FROM numbers(10) |> LIMIT 1)`,
 /// `(FROM (SELECT 1))`. Even then the reading is taken only if the parentheses really do hold an
 /// expression, which keeps a relation named after an operator readable as one: `1 IN (FROM in)`.
-bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos pos)
+bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos)
 {
-    if (pos->type != TokenType::OpeningRoundBracket)
+    if (pos.in_column_named_from_lookahead)
         return false;
-    ++pos;
+
+    auto token_pos = pos;
+    if (token_pos->type != TokenType::OpeningRoundBracket)
+        return false;
+    ++token_pos;
 
     /// A clause keyword is always a BareWord token, so a quoted `` `from` `` never starts a FROM clause.
-    auto contents_pos = pos;
-    if (pos->type != TokenType::BareWord || !equalsCaseInsensitive(std::string_view(pos->begin, pos->size()), "from"))
+    auto contents_pos = token_pos;
+    if (token_pos->type != TokenType::BareWord || !equalsCaseInsensitive(std::string_view(token_pos->begin, token_pos->size()), "from"))
         return false;
-    ++pos;
+    ++token_pos;
 
     Expected expected;
     bool operator_follows = false;
     for (const auto & [lexeme, unused_operator] : ParserExpressionImpl::operators_table)
     {
-        auto operator_pos = pos;
+        auto operator_pos = token_pos;
         if (parseOperator(operator_pos, lexeme, expected))
         {
             operator_follows = true;
@@ -3586,7 +3887,10 @@ bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos pos)
     /// The contents can also be a tuple or carry an alias, so parse them the way RoundBracketsLayer does.
     ASTPtr contents;
     ParserExpressionList contents_parser(/*allow_alias_without_as_keyword*/ false);
-    return contents_parser.parse(contents_pos, contents, expected) && contents_pos->type == TokenType::ClosingRoundBracket;
+    contents_pos.in_column_named_from_lookahead = true;
+    const bool parsed = contents_parser.parse(contents_pos, contents, expected);
+    pos.backtracks = std::max(pos.backtracks, contents_pos.backtracks);
+    return parsed && contents_pos->type == TokenType::ClosingRoundBracket;
 }
 
 Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos, Expected & expected)
@@ -3637,9 +3941,10 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
     const auto * prev_operator = layers.back()->previousOperator();
     const bool prev_is_comparison = prev_operator && prev_operator->type == OperatorType::Comparison;
     /// The keyword comparison predicates `IS DISTINCT FROM` / `IS NOT DISTINCT FROM` and the
-    /// string-search predicates `LIKE` / `ILIKE` / `NOT LIKE` / `NOT ILIKE` / `REGEXP` are not
-    /// tagged `OperatorType::Comparison`. They are valid on the left of the array form of
-    /// `SOME`/`ALL`, but not of the subquery form (lowered to `IN`/`NOT IN`).
+    /// string-search predicates `LIKE` / `ILIKE` / `NOT LIKE` / `NOT ILIKE` / `REGEXP` /
+    /// `SIMILAR TO` / `NOT SIMILAR TO` are not tagged `OperatorType::Comparison`. They are valid
+    /// on the left of the array form of `SOME`/`ALL`, but not of the subquery form (lowered to
+    /// `IN`/`NOT IN`).
     const bool prev_is_array_predicate
         = prev_operator && !prev_is_comparison && isArrayQuantifierPredicate(prev_operator->function_name);
 
@@ -3659,7 +3964,8 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         /// implementation, or to `arrayExists`/`arrayAll` lambdas otherwise. The array
         /// form also supports the keyword comparison predicates `IS DISTINCT FROM` and
         /// `IS NOT DISTINCT FROM`, and the string-search predicates `LIKE`, `ILIKE`,
-        /// `NOT LIKE`, `NOT ILIKE`, and `REGEXP`, which only go through the lambda form.
+        /// `NOT LIKE`, `NOT ILIKE`, `REGEXP`, `SIMILAR TO`, and `NOT SIMILAR TO`, which only go
+        /// through the lambda form.
         /// `ANY` is excluded from the array form because `any` is also an aggregate
         /// function, so `expr = any(x)` must keep its function-call meaning.
         const bool any_kw = any_parser.ignore(pos, expected);
@@ -3674,7 +3980,8 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
             {
                 /// Existing subquery path: leave `is_subquery = true`.
             }
-            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket)
+            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket
+                && !hasFailedKeywordReading(expected, /*is_table_function=*/ false, pos->begin))
             {
                 auto pos_at_open = pos;
                 ++pos;
@@ -3686,14 +3993,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                 }
                 else
                 {
+                    addFailedKeywordReading(expected, /*is_table_function=*/ false, pos_at_open->begin);
                     pos = pos_at_open;
                     subquery_function_type = SubqueryFunctionType::NONE;
                 }
             }
             else
             {
-                /// `ANY(<non-subquery>)` is not a quantifier; rewind (below) so the
-                /// `any(...)` aggregate function call is parsed normally.
+                /// `ANY(<non-subquery>)` is not a quantifier, and neither is `SOME(...)`/`ALL(...)` that does not
+                /// hold one expression; rewind (below) so the function call is parsed normally.
                 subquery_function_type = SubqueryFunctionType::NONE;
             }
         }
@@ -3738,13 +4046,18 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// General form: lambda `_a -> argument OP _a` wrapped in
                     /// `arrayExists` (for `SOME`) or `arrayAll` (for `ALL`). Walk
                     /// `argument` to find a lambda variable name that does not
-                    /// collide with any identifier it references (otherwise the
-                    /// lambda parameter would shadow that identifier).
-                    std::unordered_set<String> used_identifiers;
+                    /// collide with any identifier it references or alias it defines
+                    /// (otherwise the lambda parameter would shadow the identifier
+                    /// or conflict with the alias).
+                    UnorderedSetWithMemoryTracking<String> used_identifiers;
                     std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
                     {
                         if (!node)
                             return;
+                        /// The operand can be as deep as a chain of operators in it.
+                        checkStackSize();
+                        if (auto alias = node->tryGetAlias(); !alias.empty())
+                            used_identifiers.insert(alias);
                         if (const auto * ident = node->as<ASTIdentifier>())
                         {
                             /// Record the full name and every part. A compound identifier
@@ -3764,7 +4077,29 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     for (size_t suffix = 1; used_identifiers.contains(lambda_var); ++suffix)
                         lambda_var = "_a" + std::to_string(suffix);
 
-                    auto body = makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var));
+                    /// `LIKE` / `SIMILAR TO` (and their variants) accept a trailing `ESCAPE 'char'`
+                    /// clause after the array quantifier: `expr SIMILAR TO SOME(arr) ESCAPE '#'`.
+                    /// It must be consumed here, before the predicate is lowered into the lambda,
+                    /// because afterwards no `LIKE`-family operator remains on the operator stack
+                    /// for the `ESCAPE` handler in `tryParseOperator` to attach to. The escape
+                    /// literal becomes the third argument of the lambda body, mirroring the direct
+                    /// (non-quantified) form.
+                    ASTPtr escape_ast;
+                    if (isEscapeSupportingPredicate(prev_op.function_name))
+                    {
+                        Expected escape_stub;
+                        if (ParserKeyword(Keyword::ESCAPE).checkWithoutMoving(pos, escape_stub))
+                        {
+                            auto escape_pos = pos;
+                            ParserKeyword(Keyword::ESCAPE).ignore(pos, expected);
+                            if (!ParserStringLiteral().parse(pos, escape_ast, expected))
+                                pos = escape_pos;
+                        }
+                    }
+
+                    auto body = escape_ast
+                        ? makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var), escape_ast)
+                        : makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var));
                     auto lambda = makeASTLambda({lambda_var}, std::move(body));
                     const char * fn_name = some_kw ? "arrayExists" : "arrayAll";
                     function = makeASTFunction(fn_name, std::move(lambda), tmp);
@@ -3802,17 +4137,38 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
     auto current_checkpoint = layers.back()->current_checkpoint;
     layers.back()->current_checkpoint = Checkpoint::None;
 
-    if (current_checkpoint != Checkpoint::Interval && parseOperator(pos, toStringView(Keyword::INTERVAL), expected))
+    /// Skipping a failed keyword reading leaves no checkpoint, as trying it again and restoring would.
+    const bool keyword_reading_failed = hasFailedKeywordReading(expected, layers.front()->is_table_function, old_pos->begin);
+    if (keyword_reading_failed)
+        layers.back()->saved_checkpoint.reset();
+
+    if (current_checkpoint != Checkpoint::Interval && !keyword_reading_failed
+        && parseOperator(pos, toStringView(Keyword::INTERVAL), expected))
     {
         layers.back()->saved_checkpoint = {old_pos, Checkpoint::Interval};
         layers.push_back(std::make_unique<IntervalLayer>());
         return Action::OPERAND;
     }
-    if (current_checkpoint != Checkpoint::Case && parseOperator(pos, toStringView(Keyword::CASE), expected))
+    if (current_checkpoint != Checkpoint::Case && !keyword_reading_failed
+        && parseOperator(pos, toStringView(Keyword::CASE), expected))
     {
         layers.back()->saved_checkpoint = {old_pos, Checkpoint::Case};
         layers.push_back(std::make_unique<CaseLayer>());
         return Action::OPERAND;
+    }
+
+    const bool is_array_constructor = isArrayConstructorWithKeyword(pos);
+
+    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. A bare word is one
+    /// identifier, so the next token decides, except in `ARRAY[...]`: only the qualified readings highlight its `ARRAY`.
+    bool maybe_qualified = true;
+    bool maybe_function = true;
+    if (pos->type == TokenType::BareWord && !is_array_constructor)
+    {
+        auto next = pos;
+        ++next;
+        maybe_qualified = next->type == TokenType::Dot;
+        maybe_function = maybe_qualified || next->type == TokenType::OpeningRoundBracket;
     }
 
     if (ParseDateOperatorExpression(pos, tmp, expected) ||
@@ -3822,16 +4178,25 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         number_parser.parse(pos, tmp, expected) ||
         literal_parser.parse(pos, tmp, expected) ||
         asterisk_parser.parse(pos, tmp, expected) ||
-        qualified_asterisk_parser.parse(pos, tmp, expected) ||
+        (maybe_qualified && qualified_asterisk_parser.parse(pos, tmp, expected)) ||
         columns_matcher_parser.parse(pos, tmp, expected) ||
-        qualified_columns_matcher_parser.parse(pos, tmp, expected))
+        (maybe_qualified && qualified_columns_matcher_parser.parse(pos, tmp, expected)))
     {
         layers.back()->pushOperand(std::move(tmp));
     }
     else
     {
+        if (is_array_constructor)
+        {
+            ++pos;
+            ++pos;
+            layers.push_back(std::make_unique<ArrayLayer>());
+            pos.increaseDepth();
+            return Action::OPERAND;
+        }
+
         old_pos = pos;
-        if (function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
+        if (maybe_function && function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
         {
             ++pos;
             layers.push_back(getFunctionLayer(tmp, layers.front()->is_table_function, isFirstIdentifier(layers)));
@@ -3861,12 +4226,14 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
 
             ++pos;
             layers.push_back(std::make_unique<RoundBracketsLayer>());
+            pos.increaseDepth();
             return Action::OPERAND;
         }
         else if (pos->type == TokenType::OpeningSquareBracket)
         {
             ++pos;
             layers.push_back(std::make_unique<ArrayLayer>());
+            pos.increaseDepth();
             return Action::OPERAND;
         }
         else if (mysql_global_variable_parser.parse(pos, tmp, expected))
@@ -3892,12 +4259,12 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     if (ParserKeyword(Keyword::IN_PARTITION).checkWithoutMoving(pos, stub))
         return Action::NONE;
 
-    /// 'ESCAPE' can follow a LIKE expression: expr LIKE pattern ESCAPE char
+    /// 'ESCAPE' can follow a LIKE or SIMILAR TO expression: expr LIKE pattern ESCAPE char
     if (ParserKeyword(Keyword::ESCAPE).checkWithoutMoving(pos, stub))
     {
         /// The pattern may use operators with priority strictly higher than `LIKE` (e.g.
         /// `LIKE 'a' || 'b' ESCAPE '#'`). Fold those first so the top of the operator
-        /// stack becomes the `LIKE`/`ILIKE`/`NOT LIKE`/`NOT ILIKE` itself.
+        /// stack becomes the `LIKE`/`ILIKE`/`NOT LIKE`/`NOT ILIKE`/`SIMILAR TO`/`NOT SIMILAR TO` itself.
         constexpr int like_priority = 9;
         while (layers.back()->previousPriority() > like_priority)
         {
@@ -3917,11 +4284,10 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         Operator top_op;
         bool popped = layers.back()->popOperator(top_op);
 
-        bool is_like = popped
-            && (top_op.function_name == "like" || top_op.function_name == "ilike"
-                || top_op.function_name == "notLike" || top_op.function_name == "notILike");
+        /// LIKE and SIMILAR TO both accept a trailing `ESCAPE 'char'` clause.
+        bool supports_escape = popped && isEscapeSupportingPredicate(top_op.function_name);
 
-        if (is_like)
+        if (supports_escape)
         {
             auto saved_pos = pos;
 
@@ -4036,6 +4402,9 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
+        if (isStartingPartOfOperator(layers.back()->previousType()))
+            return Action::NONE;
+
         ASTPtr function;
         Operator prev_op;
         layers.back()->popOperator(prev_op);
@@ -4163,14 +4532,23 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         layers.push_back(std::make_unique<ArrayElementLayer>());
 
     if (op.type == OperatorType::StartBetween || op.type == OperatorType::StartNotBetween)
+    {
+        /// The subject of `BETWEEN` is in the AST twice, and the AST is walked as a tree, so nested `BETWEEN` double its size.
+        ASTPtr subject;
+        if (!layers.back()->popOperand(subject))
+            return Action::NONE;
+        pos.addBacktracks(subject->checkSize(std::numeric_limits<size_t>::max()));
+        layers.back()->pushOperand(std::move(subject));
+
         ++layers.back()->between_counter;
+    }
 
     return Action::OPERAND;
 }
 
-std::map<String, Documentation> ParserExpression::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserExpression::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["IN"] =
     {
@@ -4271,10 +4649,10 @@ SELECT
     avg(UserID IN
     (
         SELECT UserID
-        FROM test.hits
+        FROM datasets.metrica_hits
         WHERE EventDate = toDate('2014-03-17')
     )) AS ratio
-FROM test.hits
+FROM datasets.metrica_hits
 GROUP BY EventDate
 ORDER BY EventDate ASC
 ```
@@ -4328,6 +4706,61 @@ FROM t_null
 │                     1 │
 └───────────────────────┘
 ```
+
+## IN in External Memory {#in-in-external-memory}
+
+The set that `IN` builds from a subquery or a table can be written to disk when it is too large to
+keep in memory. Lookups then read the set from disk, which requires additional disk I/O and can make
+queries slower. A list of values, such as `IN (1, 2, 3)`, and a table with the `Set` engine always
+stay in memory.
+
+Two settings control when spilling starts:
+
+- `max_bytes_before_external_set` sets a threshold in bytes of total query memory. It defaults to `0`
+  (disabled).
+- `max_bytes_ratio_before_external_set` sets a fraction of available memory under the query's
+  `max_memory_usage` and the server or user limits, measured at the start of execution. It defaults to
+  `0.5`, half of the available memory, and has no effect when no limit applies.
+
+When both thresholds apply, the smaller is used. A set is written to disk only once it takes at least
+16 MiB, or the threshold if it is smaller. For example, this query writes the set to disk once the set
+takes at least 16 MiB:
+
+```sql
+SELECT count()
+FROM numbers(10000000)
+WHERE number IN (SELECT number * 3 FROM numbers(10000000))
+SETTINGS max_bytes_before_external_set = 16777216;
+```
+
+A set is usually built before the rest of the query takes much memory. A set that stays in memory while
+it is built can still be written to disk later, while the query uses it: once query memory, together with
+the memory that the set keeps when it is on disk, such as its Bloom filter, exceeds the threshold, the set is
+written to disk, and most of its memory is released for the rest of the query, such as an aggregation that
+grows after the set is built.
+
+These thresholds do not cap memory usage. Leave room for other query processing and the spill itself.
+
+A set on disk keeps a Bloom filter of its keys in memory, so that lookups of keys that are not in the set
+can skip reading the disk. `max_bytes_for_external_set_bloom_filter` limits the memory of the filter,
+128 MiB by default.
+
+A set on disk also caches in memory the blocks that its lookups read, so that later lookups of keys in
+the same blocks do not read the disk again. `max_bytes_for_external_set_cache` limits the memory of the
+cache, 128 MiB by default.
+
+A set written to disk while it is built cannot be used by the primary key or data skipping indexes. With
+`GLOBAL IN`, the temporary table that sends the result of the subquery to the remote servers stays in
+memory, while the sets that the remote servers build from it can be written to disk.
+
+When a set is written to disk while it is built, the whole subquery is read before the size limits of the
+set are checked: `max_rows_in_set` counts its distinct keys, and `max_bytes_in_set` counts each key at
+its width in the set, from 1 to 32 bytes, such as 8 bytes for a `UInt64` and 16 bytes for a `String`, but
+not the memory that lookups use, such as the Bloom filter and the cache. With
+`set_overflow_mode = 'break'`, the set keeps the keys that come first in the order in which it stores
+them on disk, up to the limits, and not the keys of the first rows of the subquery. For keys of numbers,
+dates and short `FixedString` values, alone or in a tuple, these are the smallest keys. Other keys, such
+as `String`, form an arbitrary subset.
 
 ## Distributed Subqueries {#distributed-subqueries}
 
@@ -4452,14 +4885,14 @@ When [max_parallel_replicas](#distributed-subqueries-and-max_parallel_replicas) 
 For example, the following:
 
 ```sql
-SELECT CounterID, count() FROM distributed_table_1 WHERE UserID IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
+SELECT CounterID, count() FROM distributed_table_1 WHERE UserID GLOBAL IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
 SETTINGS max_parallel_replicas=3
 ```
 
 is transformed on each server into:
 
 ```sql
-SELECT CounterID, count() FROM local_table_1 WHERE UserID IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
+SELECT CounterID, count() FROM local_table_1 WHERE UserID IN _data1
 SETTINGS parallel_replicas_count=3, parallel_replicas_offset=M
 ```
 
@@ -4467,9 +4900,11 @@ where `M` is between `1` and `3` depending on which replica the local query is e
 
 These settings affect every MergeTree-family table in the query and have the same effect as applying `SAMPLE 1/3 OFFSET (M-1)/3` on each table.
 
-Therefore adding the [max_parallel_replicas](#distributed-subqueries-and-max_parallel_replicas) setting will only produce correct results if both tables have the same replication scheme and are sampled by UserID or a subkey of it. In particular, if `local_table_2` does not have a sampling key, incorrect results will be produced. The same rule applies to `JOIN`.
+These settings would also split `local_table_2` if it were read on the shards. So a shard is read from several replicas only if the query sent to it reads one table.
 
-One workaround if `local_table_2` does not meet the requirements, is to use `GLOBAL IN` or `GLOBAL JOIN`.
+With a plain `IN` or `JOIN`, each shard is read from one replica. To use several replicas, write `GLOBAL IN`, `GLOBAL INNER JOIN` or `GLOBAL LEFT JOIN`: every replica then gets the second table in full.
+
+Before version 27.1, a plain `IN` or `JOIN` could return incorrect results here, unless both tables were sampled by the same key.
 
 If a table doesn't have a sampling key, more flexible options for [parallel_replicas_custom_key](/reference/settings/session-settings/parallel-replicas#parallel_replicas_custom_key) can be used that can produce different and more optimal behaviour.
 )DOCS_MD",

@@ -13,12 +13,30 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
 {
+
+/// Integer type names (and MySQL aliases) that accept the MySQL display-width modifier `(N)` and the
+/// SIGNED/UNSIGNED suffix. Matched by exact (uppercased) name: a loose substring test on "INT" also
+/// matched unrelated names like `quantileInterpolatedWeighted`, silently eating their first `(...)`
+/// group as a display width and breaking the parse round-trip.
+bool isIntegerTypeName(const String & type_name_upper)
+{
+    static const UnorderedSetWithMemoryTracking<std::string_view> integer_type_names
+    {
+        "INT8", "INT16", "INT32", "INT64", "INT128", "INT256", "INT512",
+        "UINT8", "UINT16", "UINT32", "UINT64", "UINT128", "UINT256", "UINT512",
+        "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "INT1",
+    };
+    return integer_type_names.contains(type_name_upper);
+}
 
 namespace
 {
@@ -28,28 +46,13 @@ bool isEnumType(const String & type_name_upper)
     return type_name_upper == "ENUM" || type_name_upper == "ENUM8" || type_name_upper == "ENUM16";
 }
 
-/// Integer type names (and MySQL aliases) that accept the MySQL display-width modifier `(N)` and the
-/// SIGNED/UNSIGNED suffix. Matched by exact (uppercased) name: a loose substring test on "INT" also
-/// matched unrelated names like `quantileInterpolatedWeighted`, silently eating their first `(...)`
-/// group as a display width and breaking the parse round-trip.
-bool isIntegerTypeName(const String & type_name_upper)
-{
-    static const std::unordered_set<std::string_view> integer_type_names
-    {
-        "INT8", "INT16", "INT32", "INT64", "INT128", "INT256",
-        "UINT8", "UINT16", "UINT32", "UINT64", "UINT128", "UINT256",
-        "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "INT1",
-    };
-    return integer_type_names.contains(type_name_upper);
-}
-
 /// Parse enum values directly into the vector without creating ASTLiteral nodes.
 /// Format: 'name1' = value1, 'name2' = value2, ...
 /// Only handles fully explicit enums (all values must have = number).
 /// Returns false to fall back to generic parser for auto-assigned values or special literals.
 bool parseEnumValues(
     IParser::Pos & pos,
-    std::vector<std::pair<String, Int64>> & values,
+    ASTEnumDataType::Values & values,
     Expected & expected)
 {
     bool first_element = true;
@@ -131,7 +134,7 @@ bool parseEnumValues(
 class DynamicArgumentParser : public IParserBase
 {
 private:
-    const char * getName() const override { return "Dynamic data type optional argument"; }
+    [[nodiscard]] const char * getName() const override { return "Dynamic data type optional argument"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
     {
         ASTPtr identifier;
@@ -161,7 +164,7 @@ private:
 class ObjectArgumentParser : public IParserBase
 {
 private:
-    const char * getName() const override { return "JSON data type optional argument"; }
+    [[nodiscard]] const char * getName() const override { return "JSON data type optional argument"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
     {
         auto argument = make_intrusive<ASTObjectTypeArgument>();
@@ -196,33 +199,66 @@ private:
         }
 
         ParserCompoundIdentifier compound_identifier_parser;
+        ParserDataType type_parser;
         ASTPtr identifier;
-        if (!compound_identifier_parser.parse(pos, identifier, expected))
-            return false;
+        ASTPtr type;
 
-        /// some_parameter=N
-        if (pos->type == TokenType::Equals)
+        /// `path Type` with the first word as the path wins when it ends the argument, since a path may be named
+        /// `shared` (older servers wrote it unquoted) or `SHARED`, as in `shared DOUBLE PRECISION`; otherwise SHARED
+        /// is the keyword of `SHARED some.path Type`.
+        bool shared = false;
+        Pos begin = pos;
+        bool has_identifier = compound_identifier_parser.parse(pos, identifier, expected);
+        Pos after_identifier = pos;
+        bool has_type = has_identifier && type_parser.parse(pos, type, expected);
+        Pos after_type = pos;
+        bool plain_path = has_type && (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket);
+        if (!plain_path)
         {
-            ++pos;
-            ASTPtr number;
-            ParserNumber number_parser;
-            if (!number_parser.parse(pos, number, expected))
-                return false;
-
-            argument->parameter = makeASTOperator("equals", identifier, number);
-            argument->children.push_back(argument->parameter);
-            node = argument;
-            return true;
+            pos = begin;
+            ASTPtr shared_identifier;
+            ASTPtr shared_type;
+            if (ParserKeyword(Keyword::SHARED).ignore(pos) && compound_identifier_parser.parse(pos, shared_identifier, expected)
+                && type_parser.parse(pos, shared_type, expected))
+            {
+                shared = true;
+                identifier = std::move(shared_identifier);
+                type = std::move(shared_type);
+            }
         }
 
-        ParserDataType type_parser;
-        ASTPtr type;
-        if (!type_parser.parse(pos, type, expected))
-            return false;
+        if (!shared && !plain_path)
+        {
+            /// The first reading stands: parsing the type again from the same position would double the work of
+            /// every nesting level of a malformed type.
+            if (!has_identifier)
+                return false;
+            pos = after_identifier;
+
+            /// some_parameter=N
+            if (pos->type == TokenType::Equals)
+            {
+                ++pos;
+                ASTPtr number;
+                ParserNumber number_parser;
+                if (!number_parser.parse(pos, number, expected))
+                    return false;
+
+                argument->parameter = makeASTOperator("equals", identifier, number);
+                argument->children.push_back(argument->parameter);
+                node = argument;
+                return true;
+            }
+
+            if (!has_type)
+                return false;
+            pos = after_type;
+        }
 
         auto name_and_type = make_intrusive<ASTObjectTypedPathArgument>();
         name_and_type->path = getIdentifierName(identifier);
         name_and_type->type = type;
+        name_and_type->shared = shared;
         name_and_type->children.push_back(name_and_type->type);
         argument->path_with_type = name_and_type;
         argument->children.push_back(argument->path_with_type);
@@ -231,12 +267,9 @@ private:
     }
 };
 
-}
-
-bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
+/// Not inlined, to keep its variables out of the frame of `ParserDataType::parseImpl`, which can recurse on a small coroutine stack.
+NO_INLINE bool parseTypeName(IParser::Pos & pos, String & type_name, String & type_name_upper, Expected & expected)
 {
-    String type_name;
-
     ParserIdentifier name_parser;
     ASTPtr identifier;
     if (!name_parser.parse(pos, identifier, expected))
@@ -248,6 +281,7 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ///  * Array(`x.y`) -> Array(x.y) -> fails to parse
     ///  * `Null` -> Null -> parses as keyword instead of type name
     ///  * `8` -> 8 -> parses as a numeric literal instead of a type name
+    ///  * Nullable(`true`) -> Nullable(true) -> the argument parses back as a bool literal
     /// Here we check for these cases and reject.
     if (type_name.empty()
         || isNumericASCII(type_name[0])
@@ -268,9 +302,16 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             expected.add(pos, "type name");
             return false;
         }
+        /// Bareword literals (Bool and inf/nan Float64): in data type argument position
+        /// literals are parsed before nested types, so these names cannot round-trip.
+        if (n == "TRUE" || n == "FALSE" || n == "INF" || n == "INFINITY" || n == "NAN")
+        {
+            expected.add(pos, "type name");
+            return false;
+        }
     }
 
-    String type_name_upper = Poco::toUpper(type_name);
+    type_name_upper = Poco::toUpper(type_name);
     String type_name_suffix;
 
     /// Special cases for compatibility with SQL standard. We can parse several words as type name
@@ -329,6 +370,16 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!type_name_suffix.empty())
         type_name = type_name_upper + " " + type_name_suffix;
 
+    /// The SQL standard, PostgreSQL and Trino spell the composite types case-insensitively,
+    /// e.g. ARRAY(INTEGER), MAP(VARCHAR, BIGINT).
+    if (pos->type == TokenType::OpeningRoundBracket)
+    {
+        if (type_name_upper == "ARRAY")
+            type_name = "Array";
+        else if (type_name_upper == "MAP")
+            type_name = "Map";
+    }
+
     /// skip trailing comma in types, e.g. Tuple(Int, String,)
     if (pos->type == TokenType::Comma)
     {
@@ -341,26 +392,45 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
     }
 
+    return true;
+}
+
+/// Not inlined for the same reason as `parseTypeName`. Returns false to fall back to the generic parser.
+NO_INLINE bool parseEnumType(IParser::Pos & pos, const String & type_name, ASTPtr & node, Expected & expected)
+{
+    auto saved_pos = pos;
+    ++pos;
+
+    auto enum_node = make_intrusive<ASTEnumDataType>();
+    enum_node->name = type_name;
+
+    if (parseEnumValues(pos, enum_node->values, expected) && pos->type == TokenType::ClosingRoundBracket)
+    {
+        ++pos;
+        enum_node->values.shrink_to_fit();
+        node = enum_node;
+        return true;
+    }
+    pos = saved_pos;
+    return false;
+}
+
+}
+
+bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
+{
+    checkStackSize();
+
+    String type_name;
+    String type_name_upper;
+    if (!parseTypeName(pos, type_name, type_name_upper, expected))
+        return false;
+
     /// Handle Enum types specially - parse directly into ASTEnumDataType
     /// to avoid creating hundreds of ASTLiteral nodes for large enums.
     /// Only handles fully explicit enums; falls back to generic parser for auto-assigned values.
-    if (isEnumType(type_name_upper) && pos->type == TokenType::OpeningRoundBracket)
-    {
-        auto saved_pos = pos;
-        ++pos;
-
-        auto enum_node = make_intrusive<ASTEnumDataType>();
-        enum_node->name = type_name;
-
-        if (parseEnumValues(pos, enum_node->values, expected) && pos->type == TokenType::ClosingRoundBracket)
-        {
-            ++pos;
-            enum_node->values.shrink_to_fit();
-            node = enum_node;
-            return true;
-        }
-        pos = saved_pos;
-    }
+    if (isEnumType(type_name_upper) && pos->type == TokenType::OpeningRoundBracket && parseEnumType(pos, type_name, node, expected))
+        return true;
 
     /// Handle Tuple types specially - parse directly into ASTTupleDataType
     /// to avoid creating ASTNameTypePair nodes for each named element.

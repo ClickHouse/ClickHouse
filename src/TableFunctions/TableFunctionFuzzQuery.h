@@ -15,12 +15,13 @@ class TableFunctionFuzzQuery : public ITableFunction
 public:
     static constexpr auto name = "fuzzQuery";
     std::string getName() const override { return name; }
+    bool isDeterministicInScopeOfQuery() const override { return false; }
 
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
     ColumnsDescription getActualTableStructure(ContextPtr /* context */, bool /* is_insert_query */) const override
     {
-        return ColumnsDescription{{"query", std::make_shared<DataTypeString>()}};
+        return ColumnsDescription{{"query", make_intrusive<DataTypeString>()}};
     }
 
 private:

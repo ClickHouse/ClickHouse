@@ -1,21 +1,12 @@
 #include <Processors/Transforms/Window/WindowTransformParams.h>
+#include <Common/VectorWithMemoryTracking.h>
 
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsNumber.h>
+#include <Columns/IColumn.h>
 
-#include <Interpreters/convertFieldToType.h>
-
-#include <WindowFunctions/IWindowFunction.h>
+#include <WindowFunctions/IGeneralWindowFunction.h>
 
 #include <Common/Exception.h>
-#include <Common/FieldAccurateComparison.h>
-#include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 
-#include <base/arithmeticOverflow.h>
-#include <base/defines.h>
-
-#include <optional>
 #include <ranges>
 
 namespace DB
@@ -23,107 +14,37 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
-    extern const int NOT_IMPLEMENTED;
+    extern const int INCORRECT_DATA;
 }
 
 namespace
 {
 
-/// The value moved by the offset, empty when it leaves the type's range.
-template <typename T>
-std::optional<T> shift(T value, T offset, bool preceding)
+/// The position of the bound column of a RANGE OFFSET frame that the functions read, which has exactly one ORDER BY key. Zero for any other bound.
+size_t findRangeBound(const Block & header, const WindowDescription & description, const WindowFunctionRequirements & requirements, WindowFrame::BoundaryType bound_type, const String & bound_column_name)
 {
-    if constexpr (std::is_floating_point_v<T>)
-    {
-        return preceding ? value - offset : value + offset;
-    }
-    else
-    {
-        T result{};
-        const bool overflow = preceding ? common::subOverflow(value, offset, result) : common::addOverflow(value, offset, result);
-        return overflow ? std::nullopt : std::optional(result);
-    }
-}
-
-template <typename T>
-int compareRangeOffset(
-    const IColumn * lhs_column, size_t lhs_row,
-    const IColumn * rhs_column, size_t rhs_row,
-    const Field & offset, bool offset_is_preceding)
-{
-    const T lhs_value = assert_cast<const ColumnVector<T> &>(*lhs_column).getData()[lhs_row];
-    const T rhs_value = assert_cast<const ColumnVector<T> &>(*rhs_column).getData()[rhs_row];
-    const std::optional<T> shifted_rhs = shift(rhs_value, static_cast<T>(offset.safeGet<T>()), offset_is_preceding);
-
-    if (!shifted_rhs)
-        return offset_is_preceding ? 1 : -1;
-    else if (lhs_value < *shifted_rhs)
-        return -1;
-    else if (lhs_value == *shifted_rhs)
+    const bool is_frame_read = requirements.frame_start || requirements.frame_end;
+    if (!is_frame_read || description.frame.type != WindowFrame::FrameType::RANGE || bound_type != WindowFrame::BoundaryType::Offset)
         return 0;
-    else
-        return 1;
+
+    const ColumnWithTypeAndName & key = header.getByName(description.order_by[0].column_name);
+    const ColumnWithTypeAndName & bound = header.getByName(bound_column_name);
+    if (!key.column->structureEquals(*bound.column))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The bound column '{}' of type {} cannot be compared with the ORDER BY column '{}' of type {}",
+            bound.name, bound.type->getName(), key.name, key.type->getName());
+
+    return header.getPositionByName(bound_column_name);
 }
 
-// The same over a Nullable column: NULL sorts before every value and equals NULL.
-template <typename T>
-int compareNullableRangeOffset(
-    const IColumn * lhs_column, size_t lhs_row,
-    const IColumn * rhs_column, size_t rhs_row,
-    const Field & offset, bool offset_is_preceding)
+VectorWithMemoryTracking<size_t> findPassthroughPositions(const Block & input_header, const Block & output_header)
 {
-    const auto & lhs = assert_cast<const ColumnNullable &>(*lhs_column);
-    const auto & rhs = assert_cast<const ColumnNullable &>(*rhs_column);
+    VectorWithMemoryTracking<size_t> positions;
+    for (size_t position = 0; position < input_header.columns(); ++position)
+        if (output_header.has(input_header.getByPosition(position).name))
+            positions.push_back(position);
 
-    const bool lhs_is_null = lhs.isNullAt(lhs_row);
-    const bool rhs_is_null = rhs.isNullAt(rhs_row);
-    if (lhs_is_null || rhs_is_null)
-        return lhs_is_null == rhs_is_null ? 0 : (lhs_is_null ? -1 : 1);
-
-    return compareRangeOffset<T>(&lhs.getNestedColumn(), lhs_row, &rhs.getNestedColumn(), rhs_row, offset, offset_is_preceding);
-}
-
-/// The comparator specialised for the value type of `column`, which is the nested column for a Nullable key.
-template <bool nullable>
-RangeOffsetComparator chooseRangeOffsetComparatorForValueType(const IColumn & column)
-{
-    switch (column.getDataType())
-    {
-        case TypeIndex::UInt8: return nullable ? compareNullableRangeOffset<UInt8> : compareRangeOffset<UInt8>;
-        case TypeIndex::UInt16: return nullable ? compareNullableRangeOffset<UInt16> : compareRangeOffset<UInt16>;
-        case TypeIndex::UInt32: return nullable ? compareNullableRangeOffset<UInt32> : compareRangeOffset<UInt32>;
-        case TypeIndex::UInt64: return nullable ? compareNullableRangeOffset<UInt64> : compareRangeOffset<UInt64>;
-        case TypeIndex::Int8: return nullable ? compareNullableRangeOffset<Int8> : compareRangeOffset<Int8>;
-        case TypeIndex::Int16: return nullable ? compareNullableRangeOffset<Int16> : compareRangeOffset<Int16>;
-        case TypeIndex::Int32: return nullable ? compareNullableRangeOffset<Int32> : compareRangeOffset<Int32>;
-        case TypeIndex::Int64: return nullable ? compareNullableRangeOffset<Int64> : compareRangeOffset<Int64>;
-        case TypeIndex::Int128: return nullable ? compareNullableRangeOffset<Int128> : compareRangeOffset<Int128>;
-        case TypeIndex::Float32: return nullable ? compareNullableRangeOffset<Float32> : compareRangeOffset<Float32>;
-        case TypeIndex::Float64: return nullable ? compareNullableRangeOffset<Float64> : compareRangeOffset<Float64>;
-        default:
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The RANGE OFFSET frame for '{}' ORDER BY column is not implemented", column.getName());
-    }
-}
-
-bool isRangeOffsetFrame(const WindowFrame & frame)
-{
-    const bool has_offset = frame.begin_type == WindowFrame::BoundaryType::Offset || frame.end_type == WindowFrame::BoundaryType::Offset;
-    return frame.type == WindowFrame::FrameType::RANGE && has_offset;
-}
-
-/// Null for every frame but RANGE OFFSET, which has exactly one ORDER BY key.
-RangeOffsetComparator chooseRangeOffsetComparator(const Block & header, const WindowFrame & frame, const std::vector<size_t> & order_by_indices)
-{
-    if (!isRangeOffsetFrame(frame))
-        return nullptr;
-
-    chassert(order_by_indices.size() == 1);
-    const IColumn & column = *header.getByPosition(order_by_indices[0]).column;
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-        return chooseRangeOffsetComparatorForValueType<true>(nullable->getNestedColumn());
-    else
-        return chooseRangeOffsetComparatorForValueType<false>(column);
+    return positions;
 }
 
 Block materializeHeader(Block header)
@@ -136,28 +57,34 @@ Block materializeHeader(Block header)
     return header;
 }
 
-std::vector<size_t> findPositions(const Block & header, const SortDescription & columns)
+VectorWithMemoryTracking<size_t> findPositions(const Block & header, const SortDescription & description)
 {
-    return columns
-        | std::views::transform([&](const auto & column) { return header.getPositionByName(column.column_name); })
-        | std::ranges::to<std::vector<size_t>>();
+    return description
+        | std::views::transform([&](const SortColumnDescription & column) { return header.getPositionByName(column.column_name); })
+        | std::ranges::to<VectorWithMemoryTracking<size_t>>();
 }
 
-std::vector<bool> markColumnsToMaterialize(
+VectorWithMemoryTracking<bool> markColumnsToMaterialize(
     const Block & header,
     const SortDescription & partition_by,
     const SortDescription & order_by,
-    const std::vector<WindowFunctionDescription> & functions)
+    const VectorWithMemoryTracking<WindowFunctionDescription> & functions,
+    const Names & range_bound_columns)
 {
-    std::vector<bool> should_materialize(header.columns(), false);
+    VectorWithMemoryTracking<bool> should_materialize(header.columns(), false);
 
     /// Compared across blocks to find the partition end.
     for (const auto & column : partition_by)
         should_materialize[header.getPositionByName(column.column_name)] = true;
 
-    /// Compared across blocks for peer groups, and cast to a concrete ColumnVector by the RANGE comparator.
+    /// Compared across blocks for peer groups and with the bounds of a RANGE OFFSET frame.
     for (const auto & column : order_by)
         should_materialize[header.getPositionByName(column.column_name)] = true;
+
+    /// Compared across blocks with the ORDER BY key.
+    for (const auto & column_name : range_bound_columns)
+        if (header.has(column_name))
+            should_materialize[header.getPositionByName(column_name)] = true;
 
     /// Fed to aggregate functions, which cannot take wrapped columns.
     for (const auto & f : functions)
@@ -167,92 +94,62 @@ std::vector<bool> markColumnsToMaterialize(
     return should_materialize;
 }
 
-WindowFrame applyFunctionDefaultFrame(const WindowFrame & frame, const std::vector<WindowFunctionDescription> & functions)
+WindowFunctionRequirements collectRequirements(const WindowDescription & description, const VectorWithMemoryTracking<WindowFunctionDescription> & functions)
 {
-    if (!frame.is_default || functions.size() != 1)
-        return frame;
-
-    const auto * window_function = dynamic_cast<const IWindowFunction *>(functions[0].aggregate_function.get());
-    if (!window_function)
-        return frame;
-
-    return window_function->getDefaultFrame().value_or(frame);
-}
-
-/// We need convert offsets to order by type to be able to use them in shift function.
-WindowFrame prepareRangeOffsets(const WindowFrame & frame, const DataTypePtr & order_by_type)
-{
-    auto convert = [&](const Field & offset, std::string_view bound_name)
+    WindowFunctionRequirements requirements;
+    for (const auto & function : functions)
     {
-        const Field converted = convertFieldToTypeOrThrow(offset, *order_by_type, nullptr, {}, /*convert_inexact_floats=*/true);
-        if (accurateLess(converted, Field(0)))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Window frame {} offset must be nonnegative, {} given", bound_name, converted);
+        if (function.general_function)
+            requirements = unionOf(requirements, function.general_function->getRequirements(description));
+        else
+            requirements = unionOf(requirements, WindowFunctionRequirements{.frame_start = true, .frame_end = true});
+    }
 
-        return converted;
-    };
-
-    WindowFrame converted = frame;
-
-    if (frame.begin_type == WindowFrame::BoundaryType::Offset)
-        converted.begin_offset = convert(frame.begin_offset, "start");
-
-    if (frame.end_type == WindowFrame::BoundaryType::Offset)
-        converted.end_offset = convert(frame.end_offset, "end");
-
-    return converted;
+    return requirements;
 }
 
-WindowDescription prepareDescriptionForExecution(
-    const Block & header,
-    const WindowDescription & description,
-    const WindowFrame & frame,
-    const std::vector<size_t> & order_by_indices)
+bool needsPeerGroupIndexes(const WindowDescription & description, const WindowFunctionRequirements & requirements)
 {
-    WindowDescription prepared = description;
-    prepared.frame = frame;
-
-    if (isRangeOffsetFrame(prepared.frame))
-        prepared.frame = prepareRangeOffsets(prepared.frame, header.getByPosition(order_by_indices[0]).type);
-
-    return prepared;
+    const bool functions_read_peer_groups = requirements.peers_start || requirements.peers_end;
+    const bool frame_reads_peer_groups = (requirements.frame_start || requirements.frame_end) && description.frame.type != WindowFrame::FrameType::ROWS;
+    return functions_read_peer_groups || frame_reads_peer_groups;
 }
 
 }
 
 WindowTransformParams WindowTransformParams::create(
     const Block & input_header,
-    const WindowDescription & window_description,
-    const std::vector<WindowFunctionDescription> & functions)
+    const Block & output_header,
+    WindowDescription window_description,
+    VectorWithMemoryTracking<WindowFunctionDescription> functions,
+    WindowFunctionSettings settings)
 {
     auto header = materializeHeader(input_header);
     auto partition_by_indices = findPositions(header, window_description.partition_by);
     auto order_by_indices = findPositions(header, window_description.order_by);
-    auto should_materialize = markColumnsToMaterialize(header, window_description.partition_by, window_description.order_by, functions);
-    auto frame = applyFunctionDefaultFrame(window_description.frame, functions);
-    auto range_offset_comparator = chooseRangeOffsetComparator(header, frame, order_by_indices);
-    auto description = prepareDescriptionForExecution(header, window_description, frame, order_by_indices);
+    auto passthrough_indices = findPassthroughPositions(header, output_header);
+    auto range_begin_bound_column = window_description.getRangeBeginBoundColumnName();
+    auto range_end_bound_column = window_description.getRangeEndBoundColumnName();
+    auto should_materialize = markColumnsToMaterialize(header, window_description.partition_by, window_description.order_by, functions, {range_begin_bound_column, range_end_bound_column});
+    auto requirements = collectRequirements(window_description, functions);
+    auto range_begin_bound_index = findRangeBound(header, window_description, requirements, window_description.frame.begin_type, range_begin_bound_column);
+    auto range_end_bound_index = findRangeBound(header, window_description, requirements, window_description.frame.end_type, range_end_bound_column);
+    auto needs_peer_group_indexes = needsPeerGroupIndexes(window_description, requirements);
 
     return WindowTransformParams{
         std::move(header),
-        std::move(description),
+        std::move(window_description),
+        std::move(functions),
+        std::move(settings),
         std::move(partition_by_indices),
         std::move(order_by_indices),
+        std::move(passthrough_indices),
         std::move(should_materialize),
-        std::move(range_offset_comparator),
+        std::move(requirements),
+        std::move(needs_peer_group_indexes),
+        std::move(range_begin_bound_index),
+        std::move(range_end_bound_index),
     };
-}
-
-bool WindowTransformParams::arePeers(const Columns & lhs, size_t lhs_row, const Columns & rhs, size_t rhs_row) const
-{
-    if (window_description.frame.type == WindowFrame::FrameType::ROWS)
-        return false;
-
-    // For RANGE and GROUPS frames, rows that compare equal on the ORDER BY key are peers; without ORDER BY all rows are.
-    for (const size_t key : order_by_indices)
-        if (lhs[key]->compareAt(lhs_row, rhs_row, *rhs[key], /*nan_direction_hint=*/1) != 0)
-            return false;
-
-    return true;
 }
 
 }

@@ -1,4 +1,4 @@
--- Tags: no-fasttest, long
+-- Tags: no-fasttest, long, no-msan
 -- no-fasttest: 'countmin' sketches need a 3rd party library
 
 -- Tests that DDL statements which create / drop / materialize statistics
@@ -50,7 +50,7 @@ CREATE TABLE tab (col UUID STATISTICS(tdigest)) Engine = MergeTree() ORDER BY tu
 CREATE TABLE tab (col IPv4 STATISTICS(tdigest)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE tab (col IPv6 STATISTICS(tdigest)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 
---   uniq requires data_type.isValueRepresentedByInteger or (Fixed)String
+--   uniq requires data_type.isValueRepresentedByInteger or (Fixed)String or UUID
 --     These types work:
 CREATE TABLE tab (col UInt8 STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 CREATE TABLE tab (col UInt256 STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
@@ -67,11 +67,14 @@ CREATE TABLE tab (col LowCardinality(UInt8) STATISTICS(uniq)) Engine = MergeTree
 CREATE TABLE tab (col LowCardinality(Nullable(UInt8)) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 CREATE TABLE tab (col String STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 CREATE TABLE tab (col FixedString(1) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col UUID STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col Nullable(UUID) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col LowCardinality(UUID) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col LowCardinality(Nullable(UUID)) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 --     These types don't work:
 CREATE TABLE tab (col Array(Float64) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE tab (col Tuple(Float64, Float64) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE tab (col Map(UInt64, UInt64) STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
-CREATE TABLE tab (col UUID STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE tab (col IPv6 STATISTICS(uniq)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 
 --   countmin requires data_type.isValueRepresentedByInteger or data_type = (Fixed)String
@@ -128,7 +131,7 @@ CREATE TABLE tab (col Map(UInt64, UInt64) STATISTICS(basic)) Engine = MergeTree(
 CREATE TABLE tab (col UUID STATISTICS(basic)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 CREATE TABLE tab (col IPv6 STATISTICS(basic)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 
---   uniq_v2 requires data_type.isValueRepresentedByNumber or data_type = (Fixed)String (same validator as uniq)
+--   uniq_v2 requires data_type.isValueRepresentedByNumber or data_type = (Fixed)String or UUID (same validator as uniq)
 --     These types work:
 CREATE TABLE tab (col UInt8 STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 CREATE TABLE tab (col UInt256 STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
@@ -145,11 +148,14 @@ CREATE TABLE tab (col LowCardinality(UInt8) STATISTICS(uniq_v2)) Engine = MergeT
 CREATE TABLE tab (col LowCardinality(Nullable(UInt8)) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 CREATE TABLE tab (col String STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 CREATE TABLE tab (col FixedString(1) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col UUID STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col Nullable(UUID) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col LowCardinality(UUID) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
+CREATE TABLE tab (col LowCardinality(Nullable(UUID)) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); DROP TABLE tab;
 --     These types don't work:
 CREATE TABLE tab (col Array(Float64) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE tab (col Tuple(Float64, Float64) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE tab (col Map(UInt64, UInt64) STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
-CREATE TABLE tab (col UUID STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 CREATE TABLE tab (col IPv6 STATISTICS(uniq_v2)) Engine = MergeTree() ORDER BY tuple(); -- { serverError ILLEGAL_STATISTICS }
 
 -- CREATE TABLE was easy, ALTER is more fun
@@ -313,6 +319,31 @@ ALTER TABLE tab MODIFY COLUMN b UInt64 ALIAS a + 1 SETTINGS mutations_sync = 0;
 SYSTEM START MERGES tab;
 ALTER TABLE tab MATERIALIZE STATISTICS a SETTINGS mutations_sync = 2;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'tab' AND NOT is_done;
+DROP TABLE tab;
+
+-- The same holds when the column is dropped while the mutation is still queued.
+CREATE TABLE tab (a UInt64, note String, b UInt64 STATISTICS(tdigest)) Engine = MergeTree() ORDER BY a;
+INSERT INTO tab VALUES (1, '', 1);
+SYSTEM STOP MERGES tab;
+ALTER TABLE tab MATERIALIZE STATISTICS b SETTINGS mutations_sync = 0;
+ALTER TABLE tab DROP COLUMN b SETTINGS alter_sync = 0, mutations_sync = 0;
+SYSTEM START MERGES tab;
+ALTER TABLE tab UPDATE note = 'u' WHERE a = 1 SETTINGS mutations_sync = 2;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'tab' AND NOT is_done;
+SELECT a, note FROM tab;
+DROP TABLE tab;
+
+-- And when the column is dropped and added back without statistics.
+CREATE TABLE tab (a UInt64, note String, b UInt64 STATISTICS(tdigest)) Engine = MergeTree() ORDER BY a SETTINGS auto_statistics_types = '';
+INSERT INTO tab VALUES (1, '', 1);
+SYSTEM STOP MERGES tab;
+ALTER TABLE tab MATERIALIZE STATISTICS b SETTINGS mutations_sync = 0;
+ALTER TABLE tab DROP COLUMN b SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE tab ADD COLUMN b UInt64 SETTINGS mutations_sync = 0;
+SYSTEM START MERGES tab;
+ALTER TABLE tab UPDATE note = 'u' WHERE a = 1 SETTINGS mutations_sync = 2;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'tab' AND NOT is_done;
+SELECT a, note FROM tab;
 DROP TABLE tab;
 
 -- Naming a non-physical column with no statistics description is rejected, not silently skipped.

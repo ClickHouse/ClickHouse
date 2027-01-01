@@ -1,6 +1,5 @@
 ---
 title: 'BYOC operations and maintenance'
-slug: /cloud/reference/byoc/operations
 sidebarTitle: 'Operations and maintenance'
 keywords: ['BYOC', 'cloud', 'bring your own cloud', 'operations', 'maintenance']
 description: 'Deploy ClickHouse on your own cloud infrastructure'
@@ -43,10 +42,6 @@ The Kubernetes cluster (EKS for AWS, GKE for GCP, AKS for Azure) that hosts your
 <Note>
 Kubernetes node upgrades may cause brief pod restarts during the migration process. ClickHouse Cloud uses pod disruption budgets and graceful shutdowns to minimize impact on your workloads.
 </Note>
-
-### Upgrade Schedule {#upgrade-schedule}
-
-Kubernetes cluster upgrades are scheduled in coordination with you through ClickHouse Support. We will communicate upgrade plans in advance and work with you to identify an appropriate maintenance window that minimizes operational impact.
 
 ### Version Support {#version-support}
 

@@ -30,7 +30,6 @@
 
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/diskSettings.h>
 
-#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
@@ -54,17 +53,19 @@ namespace CurrentMetrics
     extern const Metric ObjectStorageS3ThreadsScheduled;
 }
 
-namespace DB::FailPoints
-{
-    extern const char object_storage_force_refresh_callback_success[];
-}
-
-
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsBool s3_validate_request_settings;
+}
+
+namespace S3AuthSetting
+{
+    extern const S3AuthSettingsString access_key_id;
+    extern const S3AuthSettingsSecretString secret_access_key;
+    extern const S3AuthSettingsSecretString session_token;
+    extern const S3AuthSettingsString region;
 }
 
 namespace S3RequestSetting
@@ -76,6 +77,7 @@ namespace S3RequestSetting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
 }
@@ -137,7 +139,8 @@ public:
         std::shared_ptr<const S3::Client> client_,
         size_t max_list_size,
         bool with_tags_,
-        const std::optional<std::string> & start_after_)
+        const std::optional<std::string> & start_after_,
+        const std::string & version_id_)
         : IObjectStorageIteratorAsync(
             CurrentMetrics::ObjectStorageS3Threads,
             CurrentMetrics::ObjectStorageS3ThreadsActive,
@@ -146,6 +149,7 @@ public:
         , client(client_)
         , request(std::make_unique<S3::ListObjectsV2Request>())
         , with_tags(with_tags_)
+        , reads_explicit_version(!version_id_.empty())
         , start_after_set(start_after_.has_value() && !start_after_->empty())
         , description(fmt::format("Bucket: {}, Prefix: {}", bucket_, path_prefix))
     {
@@ -199,16 +203,25 @@ private:
             auto objects = outcome.GetResult().GetContents();
             for (const auto & object : objects)
             {
+                /// The listing describes the current version of each object, but the objects are read at the version
+                /// selected by `?versionId=`, whose size can differ (and the size bounds the read). So the metadata
+                /// is left unset, to be requested with a `HEAD` of the selected version where it is needed.
+                if (reads_explicit_version)
+                {
+                    batch.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey())));
+                    continue;
+                }
+
                 ObjectMetadata metadata{
                     .size_bytes = static_cast<uint64_t>(object.GetSize()),
                     .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
-                    .etag = object.GetETag(),
+                    .etag = String(object.GetETag()),
                     .tags = {},
                     .attributes = {},
                 };
                 if (with_tags)
                     metadata.tags = S3::getObjectTags(*client, request->GetBucket(), object.GetKey());
-                batch.emplace_back(std::make_shared<RelativePathWithMetadata>(object.GetKey(), std::move(metadata)));
+                batch.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey()), std::move(metadata)));
             }
 
             /// It returns false when all objects were returned
@@ -224,6 +237,7 @@ private:
     std::shared_ptr<const S3::Client> client;
     std::unique_ptr<S3::ListObjectsV2Request> request;
     const bool with_tags;
+    const bool reads_explicit_version;
     bool start_after_set;
     const std::string description;
 };
@@ -303,7 +317,6 @@ std::unique_ptr<ReadBufferFromFileBase> S3ObjectStorage::readObject( /// NOLINT
         /// size, so it must map to `std::nullopt` (read to EOF) just like the legacy `0` value —
         /// otherwise `ReadBufferFromS3` treats it as a real size and issues ranged reads forever.
         (object.bytes_size && object.bytes_size != StoredObject::UnknownSize) ? std::optional<size_t>(object.bytes_size) : std::nullopt,
-        credentials_refresh_callback,
         std::move(blob_storage_log),
         object.etag);
 }
@@ -346,6 +359,12 @@ std::unique_ptr<WriteBufferFromFileBase> S3ObjectStorage::writeObject( /// NOLIN
         const auto & settings = query_context->getSettingsRef();
         request_settings.updateFromSettings(settings, /* if_changed */ true, settings[Setting::s3_validate_request_settings]);
     }
+    else if (const auto global_context = Context::getGlobalContextInstance();
+             !global_context || global_context->getSettingsRef()[Setting::s3_validate_request_settings])
+    {
+        /// A table merges its endpoint section into the stored settings without validating them.
+        request_settings.validateUploadSettings();
+    }
 
     ThreadPoolCallbackRunnerUnsafe<void> scheduler;
     if (write_settings.s3_allow_parallel_part_upload)
@@ -379,7 +398,27 @@ ObjectStorageIteratorPtr S3ObjectStorage::iterate(
     auto settings_ptr = s3_settings.get();
     if (!max_keys)
         max_keys = settings_ptr->request_settings[S3RequestSetting::list_object_keys_size];
-    return std::make_shared<S3IteratorAsync>(uri.bucket, path_prefix, client.get(), max_keys, with_tags, start_after);
+    return std::make_shared<S3IteratorAsync>(uri.bucket, path_prefix, client.get(), max_keys, with_tags, start_after, uri.version_id);
+}
+
+size_t S3ObjectStorage::getListObjectsDefaultPageSize() const
+{
+    return s3_settings.get()->request_settings[S3RequestSetting::list_object_keys_size];
+}
+
+size_t S3ObjectStorage::getListedObjectPayloadBytesUpperBound(bool with_tags) const
+{
+    static constexpr size_t max_key_bytes = 1024;
+    /// A quoted 32-character MD5 plus a `-<parts>` suffix is 45 bytes at most; leave room for compatible
+    /// storages with slightly longer ones.
+    static constexpr size_t max_etag_bytes = 128;
+    static constexpr size_t max_tags = 10;
+    static constexpr size_t max_tag_bytes = sizeof(ObjectAttributes::value_type) + 4 * (128 + 256);
+
+    size_t bytes = max_key_bytes + max_etag_bytes;
+    if (with_tags)
+        bytes += max_tags * max_tag_bytes;
+    return bytes;
 }
 
 void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const
@@ -412,11 +451,11 @@ void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMet
         /// would silently drop every object after it.
         for (const auto & object : objects)
             children.emplace_back(std::make_shared<RelativePathWithMetadata>(
-                object.GetKey(),
+                String(object.GetKey()),
                 ObjectMetadata{
                     .size_bytes = static_cast<uint64_t>(object.GetSize()),
                     .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
-                    .etag = object.GetETag(),
+                    .etag = String(object.GetETag()),
                     .tags = {},
                     .attributes = {},
                 }));
@@ -429,7 +468,9 @@ void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMet
 
         if (max_keys)
         {
-            ssize_t keys_left = static_cast<ssize_t>(max_keys) - children.size();
+            /// `children.size()` is unsigned, so casting only the left operand would leave the
+            /// subtraction in `size_t` and the `<= 0` test below would depend on the wrap.
+            ssize_t keys_left = static_cast<ssize_t>(max_keys) - static_cast<ssize_t>(children.size());
             if (keys_left <= 0)
                 break;
             request.SetMaxKeys(static_cast<int>(keys_left));
@@ -437,6 +478,85 @@ void S3ObjectStorage::listObjects(const std::string & path, RelativePathsWithMet
 
         request.SetContinuationToken(outcome.GetResult().GetNextContinuationToken());
     } while (outcome.GetResult().GetIsTruncated());
+}
+
+ObjectStorageListResult S3ObjectStorage::listObjectsSingleLevel(
+    const std::string & path_prefix,
+    const std::string & delimiter,
+    size_t max_keys,
+    bool with_tags,
+    const std::string & start_after,
+    const std::string & continuation_token) const
+{
+    auto settings_ptr = s3_settings.get();
+
+    S3::ListObjectsV2Request request;
+    request.SetBucket(uri.bucket);
+    request.SetPrefix(path_prefix);
+    /// A recursive listing is the request without the `delimiter` parameter, the same one `iterate` sends,
+    /// rather than a request with an empty `delimiter`: a bucket policy can depend on the parameter.
+    if (!delimiter.empty())
+        request.SetDelimiter(delimiter);
+    if (max_keys)
+        request.SetMaxKeys(static_cast<int>(max_keys));
+    else
+        request.SetMaxKeys(static_cast<int>(settings_ptr->request_settings[S3RequestSetting::list_object_keys_size]));
+    /// `StartAfter` and `ContinuationToken` are mutually exclusive: the token already encodes the
+    /// resume position, so `StartAfter` is only meaningful on the first request of a listing.
+    if (!continuation_token.empty())
+        request.SetContinuationToken(continuation_token);
+    else if (!start_after.empty())
+        request.SetStartAfter(start_after);
+
+    ProfileEvents::increment(ProfileEvents::S3ListObjects);
+    ProfileEvents::increment(ProfileEvents::DiskS3ListObjects);
+
+    auto outcome = client.get()->ListObjectsV2(request);
+    /// The message of the serial listing (`S3IteratorAsync`): a failure to list a globbed path reads the
+    /// same whichever way the path is listed.
+    if (!outcome.IsSuccess())
+        throw S3Exception(outcome.GetError().GetErrorType(),
+                          "Could not list objects in bucket {} with prefix {}, S3 exception: {}, message: {}",
+                          quoteString(uri.bucket), quoteString(path_prefix),
+                          backQuote(outcome.GetError().GetExceptionName()), quoteString(outcome.GetError().GetMessage()));
+
+    const auto & result = outcome.GetResult();
+
+    /// The same as in `S3IteratorAsync`: the listing describes the current version of each object, but the
+    /// objects are read at the version selected by `?versionId=`, whose size, `ETag` and tags can differ
+    /// (and the size bounds the read). So the metadata is left unset, to be requested with a `HEAD` of the
+    /// selected version where it is needed.
+    const bool reads_explicit_version = !uri.version_id.empty();
+
+    ObjectStorageListResult res;
+    for (const auto & object : result.GetContents())
+    {
+        if (reads_explicit_version)
+        {
+            res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey())));
+            continue;
+        }
+
+        ObjectMetadata metadata{
+            .size_bytes = static_cast<uint64_t>(object.GetSize()),
+            .last_modified = Poco::Timestamp::fromEpochTime(object.GetLastModified().Seconds()),
+            .etag = String(object.GetETag()),
+            .tags = {},
+            .attributes = {},
+        };
+        if (with_tags)
+            metadata.tags = S3::getObjectTags(*client.get(), uri.bucket, object.GetKey());
+        res.objects.emplace_back(std::make_shared<RelativePathWithMetadata>(String(object.GetKey()), std::move(metadata)));
+    }
+
+    for (const auto & common_prefix : result.GetCommonPrefixes())
+        res.common_prefixes.emplace_back(common_prefix.GetPrefix());
+
+    res.is_truncated = result.GetIsTruncated();
+    if (res.is_truncated)
+        res.next_continuation_token = String(result.GetNextContinuationToken());
+
+    return res;
 }
 
 void S3ObjectStorage::removeObjectImpl(const StoredObject & object, bool if_exists)
@@ -458,7 +578,8 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
 
     Strings successful_keys;
 
-    SCOPE_EXIT({
+    auto collect_results = [&]()
+    {
         if (successful_objects)
         {
             UnorderedSetWithMemoryTracking<std::string_view> successful_keys_set(successful_keys.begin(), successful_keys.end());
@@ -469,32 +590,42 @@ void S3ObjectStorage::removeObjectsImpl(const StoredObjects & objects, bool if_e
                     successful_objects->emplace_back(object);
             }
         }
-    });
+    };
 
-    for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
+    try
     {
-        Strings keys = collectRemotePaths(objects_in_bucket);
-
-        auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
-        Strings local_paths_for_blob_storage_log;
-        VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
-        if (blob_storage_log)
+        for (const auto & [bucket, objects_in_bucket] : groupByBucket(objects))
         {
-            local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
-            file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
-            for (const auto & object : objects_in_bucket)
-            {
-                local_paths_for_blob_storage_log.push_back(object.local_path);
-                file_sizes_for_blob_storage_log.push_back(object.bytes_size);
-            }
-        }
+            Strings keys = collectRemotePaths(objects_in_bucket);
 
-        deleteFilesFromS3(client.get(), bucket, keys, if_exists,
-                          s3_capabilities, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
-                          blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
-                          ProfileEvents::DiskS3DeleteObjects,
-                          &successful_keys);
+            auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
+            Strings local_paths_for_blob_storage_log;
+            VectorWithMemoryTracking<size_t> file_sizes_for_blob_storage_log;
+            if (blob_storage_log)
+            {
+                local_paths_for_blob_storage_log.reserve(objects_in_bucket.size());
+                file_sizes_for_blob_storage_log.reserve(objects_in_bucket.size());
+                for (const auto & object : objects_in_bucket)
+                {
+                    local_paths_for_blob_storage_log.push_back(object.local_path);
+                    file_sizes_for_blob_storage_log.push_back(object.bytes_size);
+                }
+            }
+
+            deleteFilesFromS3(client.get(), bucket, keys, if_exists,
+                              s3_capabilities, settings_ptr->request_settings, settings_ptr->request_settings[S3RequestSetting::objects_chunk_size_to_delete],
+                              blob_storage_log, local_paths_for_blob_storage_log, file_sizes_for_blob_storage_log,
+                              ProfileEvents::DiskS3DeleteObjects,
+                              &successful_keys);
+        }
     }
+    catch (...)
+    {
+        collect_results();
+        throw;
+    }
+
+    collect_results();
 }
 
 void S3ObjectStorage::removeObjectIfExists(const StoredObject & object)
@@ -543,7 +674,7 @@ static void putObjectsTagOnS3(
                 existing_tag_set.end(),
                 [&] (const Aws::S3::Model::Tag& tag)
                 {
-                    return tag.GetKey() == tag_key && tag.GetValue() == tag_value;
+                    return std::string_view(tag.GetKey()) == tag_key && std::string_view(tag.GetValue()) == tag_value;
                 })
             != existing_tag_set.end());
         if (present)
@@ -597,7 +728,9 @@ std::optional<ObjectMetadata> S3ObjectStorage::tryGetObjectMetadata(const std::s
 {
     auto settings_ptr = s3_settings.get();
     const auto [bucket, key] = splitBucketAndKey(path);
-    auto object_info = S3::getObjectInfoIfExists(*client.get(), bucket, key, {}, /* with_metadata= */ true, with_tags);
+    /// The metadata must describe the version that `readObject` reads (`?versionId=`), not the current one:
+    /// its size bounds the read (e.g. with the small-file prefetch).
+    auto object_info = S3::getObjectInfoIfExists(*client.get(), bucket, key, uri.version_id, /* with_metadata= */ true, with_tags);
 
     if (object_info.size == 0 && object_info.last_modification_time == 0 && object_info.metadata.empty())
         return {};
@@ -605,6 +738,7 @@ std::optional<ObjectMetadata> S3ObjectStorage::tryGetObjectMetadata(const std::s
     ObjectMetadata result;
     result.size_bytes = object_info.size;
     result.is_size_known = object_info.is_size_known;
+    result.is_server_side_decompressed = object_info.is_server_side_decompressed;
     result.last_modified = Poco::Timestamp::fromEpochTime(object_info.last_modification_time);
     result.etag = object_info.etag;
     result.tags = object_info.tags;
@@ -618,33 +752,21 @@ ObjectMetadata S3ObjectStorage::getObjectMetadata(const std::string & path, bool
     auto settings_ptr = s3_settings.get();
     const auto [bucket, key] = splitBucketAndKey(path);
     S3::ObjectInfo object_info;
+    /// Of the version that `readObject` reads (`?versionId=`), see `tryGetObjectMetadata`.
     try
     {
-        object_info = S3::getObjectInfo(*client.get(), bucket, key, /*version_id=*/ {}, /*with_metadata=*/ true, /*with_tags=*/ with_tags);
+        object_info = S3::getObjectInfo(*client.get(), bucket, key, uri.version_id, /*with_metadata=*/ true, /*with_tags=*/ with_tags);
     }
     catch (DB::Exception & e)
     {
-        bool updated = false;
-        if (credentials_refresh_callback)
-        {
-            auto new_client = credentials_refresh_callback();
-            if (new_client)
-            {
-                client.set(std::move(new_client));
-                object_info = S3::getObjectInfo(*client.get(), bucket, key, /*version_id=*/ {}, /*with_metadata=*/ true, /*with_tags=*/ with_tags);
-                updated = true;
-            }
-        }
-        if (!updated)
-        {
-            e.addMessage("while reading '{}' in bucket '{}' on disk '{}'", key, bucket, disk_name);
-            throw;
-        }
+        e.addMessage("while reading '{}' in bucket '{}' on disk '{}'", key, bucket, disk_name);
+        throw;
     }
 
     ObjectMetadata result;
     result.size_bytes = object_info.size;
     result.is_size_known = object_info.is_size_known;
+    result.is_server_side_decompressed = object_info.is_server_side_decompressed;
     result.last_modified = Poco::Timestamp::fromEpochTime(object_info.last_modification_time);
     result.etag = object_info.etag;
     result.tags = std::move(object_info.tags);
@@ -696,23 +818,9 @@ void S3ObjectStorage::copyObjectToAnotherObjectStorage( // NOLINT
         catch (S3Exception & exc)
         {
             /// If authentication/permissions error occurs then fallthrough to copy with buffer.
-            if (exc.getS3ErrorCode() != Aws::S3::S3Errors::ACCESS_DENIED)
+            /// Only for credentials that a catalog vends: the source and the destination may have different ones.
+            if (exc.getS3ErrorCode() != Aws::S3::S3Errors::ACCESS_DENIED || !credentials_provider)
                 throw;
-            else
-            {
-                bool updated = false;
-                if (credentials_refresh_callback)
-                {
-                    auto new_client = credentials_refresh_callback();
-                    if (new_client)
-                    {
-                        updated = true;
-                        client.set(std::move(new_client));
-                    }
-                }
-                if (!updated)
-                    throw;
-            }
             LOG_WARNING(getLogger("S3ObjectStorage"),
                 "S3-server-side copy object from the disk {} to the disk {} can not be performed: {}\n",
                 getName(), dest_s3->getName(), exc.what());
@@ -733,27 +841,36 @@ void S3ObjectStorage::copyObject( // NOLINT
     auto settings_ptr = s3_settings.get();
     const auto [src_bucket, src_key] = splitBucketAndKey(object_from.remote_path);
     const auto [dest_bucket, dest_key] = splitBucketAndKey(object_to.remote_path);
-    auto size = S3::getObjectSize(*current_client, src_bucket, src_key, {});
-    auto scheduler = threadPoolCallbackRunnerUnsafe<void>(getThreadPoolWriter(), ThreadName::S3_COPY_POOL);
-    const auto read_settings_to_use = patchSettings(read_settings);
-    auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
-    if (blob_storage_log)
-        blob_storage_log->local_path = object_to.local_path;
 
-    copyS3File(
-        /*src_s3_client=*/current_client,
-        /*src_bucket=*/src_bucket,
-        /*src_key=*/src_key,
-        /*src_size=*/size,
-        /*dest_s3_client=*/current_client,
-        /*dest_bucket=*/dest_bucket,
-        /*dest_key=*/dest_key,
-        settings_ptr->request_settings,
-        read_settings_to_use,
-        blob_storage_log,
-        scheduler,
-        [&, this]{ return readObject(object_from, read_settings_to_use);},
-        object_to_attributes);
+    try
+    {
+        auto size = S3::getObjectSize(*current_client, src_bucket, src_key, {});
+        auto scheduler = threadPoolCallbackRunnerUnsafe<void>(getThreadPoolWriter(), ThreadName::S3_COPY_POOL);
+        const auto read_settings_to_use = patchSettings(read_settings);
+        auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
+        if (blob_storage_log)
+            blob_storage_log->local_path = object_to.local_path;
+
+        copyS3File(
+            /*src_s3_client=*/current_client,
+            /*src_bucket=*/src_bucket,
+            /*src_key=*/src_key,
+            /*src_size=*/size,
+            /*dest_s3_client=*/current_client,
+            /*dest_bucket=*/dest_bucket,
+            /*dest_key=*/dest_key,
+            settings_ptr->request_settings,
+            read_settings_to_use,
+            blob_storage_log,
+            scheduler,
+            [&, this]{ return readObject(object_from, read_settings_to_use);},
+            object_to_attributes);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(fmt::format("While copying '{}' to '{}' on disk {}", object_from.remote_path, object_to.remote_path, disk_name));
+        throw;
+    }
 }
 
 void S3ObjectStorage::shutdown()
@@ -777,19 +894,38 @@ void S3ObjectStorage::applyNewSettings(
     ContextPtr context,
     const ApplyNewSettingsOptions & options)
 {
-    std::unique_ptr<S3Settings> settings_from_config = std::make_unique<S3Settings>();
+    /// The client is shared by all sessions and a query uses it after this call, so a session never changes its
+    /// restriction mode (`s3_allow_server_credentials_in_user_queries`): a restricted session may not use a client
+    /// built with the opt-in, and a client built restricted stays restricted. Only a forced rebuild (config reload,
+    /// or a rebuild by the server itself) follows the given context. Server disks are never restricted.
+    const bool session_restricts = !for_disk_s3 && context->shouldRestrictUserQueryS3Credentials();
+    if (!options.force_client_rebuild)
+        checkSessionMayUseServerCredentials(context);
+    const bool restricts_now = options.force_client_rebuild ? session_restricts : (!for_disk_s3 && client_restricts_server_credentials);
+    const bool restriction_mode_changed = client_restricts_server_credentials != restricts_now;
 
+    std::unique_ptr<S3Settings> settings_from_config = std::make_unique<S3Settings>();
+    const bool validate_settings = context->getSettingsRef()[Setting::s3_validate_request_settings];
+
+    /// A table and a disk reload are validated below.
     settings_from_config->loadFromConfigForObjectStorage(
-        config, config_prefix, context->getSettingsRef(), uri.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
+        config, config_prefix, context->getSettingsRef(), uri.uri.getScheme(),
+        /* validate_settings */ for_disk_s3 && !options.server_disk_reload && validate_settings);
 
     auto modified_settings = std::make_unique<S3Settings>(*s3_settings.get());
+    /// Merging below only adds the fields a layer sets, so credentials removed from the config would be kept.
+    if (options.server_disk_reload)
+        modified_settings->auth_settings = S3::S3AuthSettings();
 
     /// Static configurations keep their resolved authentication settings when a session change rebuilds the client.
+    /// So does a restricted client: the parsing of a restricted query dropped the server's authentication material
+    /// (`role_arn`, headers, GCP OAuth) from its settings, and the config must not bring it back.
+    const bool merge_auth_from_config = options.allow_client_change && !restricts_now;
     auto apply_endpoint_settings = [&]
     {
         if (auto endpoint_settings = context->getStorageS3Settings().getSettings(uri.uri.toString(), context->getUserName()))
         {
-            if (options.allow_client_change)
+            if (merge_auth_from_config)
                 modified_settings->auth_settings.updateIfChanged(endpoint_settings->auth_settings);
             modified_settings->request_settings.updateIfChanged(endpoint_settings->request_settings);
         }
@@ -797,7 +933,7 @@ void S3ObjectStorage::applyNewSettings(
 
     auto apply_config_settings = [&]
     {
-        if (options.allow_client_change)
+        if (merge_auth_from_config)
             modified_settings->auth_settings.updateIfChanged(settings_from_config->auth_settings);
         modified_settings->request_settings.updateIfChanged(settings_from_config->request_settings);
     };
@@ -817,17 +953,44 @@ void S3ObjectStorage::applyNewSettings(
         apply_endpoint_settings();
     }
 
+    for (const auto & [name, value] : options.explicit_request_settings)
+        modified_settings->request_settings.setByName(name, value);
+
+    if (validate_settings)
+    {
+        if (options.server_disk_reload)
+        {
+            try
+            {
+                settings_from_config->request_settings.validateUploadSettings();
+                modified_settings->request_settings.validateUploadSettings();
+            }
+            catch (const Exception & e)
+            {
+                /// Not rethrown: the rest of the config reload must still be applied, including the new authentication
+                /// settings of this disk, so its client is rebuilt below.
+                LOG_ERROR(log, "The new S3 request settings of disk {} were not applied, it keeps its current ones: {}", disk_name, e.message());
+                modified_settings->request_settings = S3::S3RequestSettings(s3_settings.get()->request_settings);
+            }
+        }
+        else if (!for_disk_s3 && context->hasQueryContext() && !context->isBackgroundContext())
+        {
+            /// The check of readObject and writeObject, done before the query settings are stored in the table.
+            auto request_settings = modified_settings->request_settings;
+            request_settings.updateFromSettings(context->getSettingsRef(), /* if_changed */ true);
+        }
+    }
+
     modified_settings->request_settings.proxy_resolver = DB::ProxyConfigurationResolverProvider::getFromOldSettingsFormat(
         ProxyConfiguration::protocolFromString(uri.uri.getScheme()), config_prefix, config);
 
-    /// The effective credentials of a non-disk S3 storage depend on the accessing session's restriction mode
-    /// (`s3_allow_server_credentials_in_user_queries`), not only on the stored settings. Rebuild the client when
-    /// that mode differs from the one the current client was built under, so an opt-in session cannot leave a
-    /// credentialed client in the shared slot for a later restricted session to reuse (and a restricted session
-    /// keeps using an anonymous client). Server disks (`for_disk_s3`) are never restricted, so their mode is
-    /// constant and this adds no rebuilds.
-    const bool restricts_now = !for_disk_s3 && context->shouldRestrictUserQueryS3Credentials();
-    const bool restriction_mode_changed = client_restricts_server_credentials != restricts_now;
+    ContextPtr client_context = context;
+    if (restricts_now && !session_restricts)
+    {
+        auto restricted_context = Context::createCopy(context);
+        restricted_context->setSetting("s3_allow_server_credentials_in_user_queries", Field{false});
+        client_context = std::move(restricted_context);
+    }
 
     auto current_settings = s3_settings.get();
     /// The client is rebuilt only when a setting it is built from changes (see `S3Settings::hasChangesAffectingClient`):
@@ -836,20 +999,27 @@ void S3ObjectStorage::applyNewSettings(
     /// proxy resolver is re-created from the config on every call) reach the client only on a forced rebuild, which
     /// the config reload of a server disk requests (see `DiskObjectStorage::applyNewSettings`).
     ///
-    /// A change in the accessing session's restriction mode forces a client rebuild even for an otherwise static
-    /// configuration: the restriction is a per-session security property, not a stored setting. Without this, a
-    /// table whose client was built credentialed by an opt-in session (or at create) would keep serving those
-    /// server credentials to later restricted sessions. The rebuild under the restricted context fails closed
-    /// (getClient throws ACCESS_DENIED), which read() propagates instead of falling back to the cached client.
+    /// The restriction mode changes only on a forced rebuild, or once for a server disk, whose initial mode is restricted.
     if ((options.allow_client_change && current_settings->hasChangesAffectingClient(*modified_settings))
         || restriction_mode_changed
         || options.force_client_rebuild)
     {
-        auto new_client = getClient(uri, *modified_settings, context, for_disk_s3, disk_name);
+        auto new_client = getClient(uri, *modified_settings, client_context, for_disk_s3, disk_name, credentials_provider);
         client.set(std::move(new_client));
         client_restricts_server_credentials = restricts_now;
     }
     s3_settings.set(std::move(modified_settings));
+}
+
+void S3ObjectStorage::checkSessionMayUseServerCredentials(const ContextPtr & context) const
+{
+    /// The settings of such a client may hold server-derived material (a `role_arn`, headers) that only the parsing
+    /// of a restricted query drops, so it is refused as a whole.
+    if (!for_disk_s3 && !client_restricts_server_credentials && context->shouldRestrictUserQueryS3Credentials())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "This S3 storage was created with `s3_allow_server_credentials_in_user_queries` enabled, so it may use the "
+            "server's credentials, and the setting is disabled for this session");
 }
 
 ObjectStoragePtr S3ObjectStorage::cloneImpl() const
@@ -864,7 +1034,7 @@ ObjectStoragePtr S3ObjectStorage::cloneImpl() const
         key_generator,
         disk_name,
         for_disk_s3,
-        credentials_refresh_callback,
+        credentials_provider,
         client_restricts_server_credentials.load());
 }
 
@@ -886,18 +1056,34 @@ std::shared_ptr<const S3::Client> S3ObjectStorage::tryGetS3StorageClient()
     return client.get();
 }
 
-bool S3ObjectStorage::tryRefreshCredentialsViaCallback()
+std::optional<String> S3ObjectStorage::getCredentialsIdentityForCacheKey() const
 {
-    fiu_do_on(FailPoints::object_storage_force_refresh_callback_success, { return true; });
-
-    if (!credentials_refresh_callback)
-        return false;
-    auto new_client = credentials_refresh_callback();
-    if (!new_client)
-        return false;
-    client.set(std::move(new_client));
-    return true;
+    return client.get()->getCredentialsIdentityForCacheKey();
 }
+
+std::unique_ptr<S3Settings> S3ObjectStorage::getS3SettingsForExternalClients() const
+{
+    auto client_ptr = client.get();
+    auto credentials = client_ptr->getCredentials();
+
+    auto result = std::make_unique<S3Settings>(*s3_settings.get());
+    result->auth_settings = S3::S3AuthSettings();
+    result->auth_settings[S3AuthSetting::access_key_id] = credentials.GetAWSAccessKeyId();
+    result->auth_settings[S3AuthSetting::secret_access_key] = credentials.GetAWSSecretKey();
+    result->auth_settings[S3AuthSetting::session_token] = credentials.GetSessionToken();
+    result->auth_settings[S3AuthSetting::region] = client_ptr->getRegion();
+
+    auto gcs_token = client_ptr->getGCSOAuthToken();
+    if (!gcs_token.empty())
+    {
+        result->auth_settings.headers.push_back(
+            {"Authorization", fmt::format("Bearer {}", gcs_token)});
+    }
+
+    return result;
+
+}
+
 }
 
 #endif

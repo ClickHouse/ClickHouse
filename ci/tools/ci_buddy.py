@@ -1,17 +1,21 @@
 import argparse
 import json
 import os
+import sys
+from pathlib import Path
 from typing import Dict, List, Union
 
 import requests
 from botocore.exceptions import ClientError
 
-from ci_utils import Shell, WithIter
 from get_robot_token import get_parameter_from_ssm
 from pr_info import PRInfo
 
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+from ci.praktika.utils import MetaClasses, Shell
 
-class Channels(metaclass=WithIter):
+
+class Channels(metaclass=MetaClasses.WithIter):
     # Channel names must match json keys in ParameterStore
     ALERTS = "alerts-channel"
     INFO = "info-channel"
@@ -85,7 +89,8 @@ class CIBuddy:
                     url, headers=self._HEADERS, data=json.dumps(data), timeout=10
                 )
         except Exception as e:
-            print(f"ERROR: Failed to post message, ex {e}")
+            # The text of a `requests` exception contains the URL, which is the webhook
+            print(f"ERROR: Failed to post message, ex {type(e).__name__}")
 
     def _post_formatted(
         self,

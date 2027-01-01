@@ -1,5 +1,6 @@
 #include <Server/HTTP/deferHTTP100Continue.h>
 #include <Server/HTTP/HTTPServerConnection.h>
+#include <Server/ConnectionRegistry.h>
 #include <Server/TCPServer.h>
 
 #include <Poco/Net/NetException.h>
@@ -43,7 +44,15 @@ void HTTPServerConnection::run()
     std::string server = params->getSoftwareVersion();
     Poco::Net::HTTPServerSession session(socket(), params);
 
+    /// Stop waiting for the next request as soon as the server is shutting down,
+    /// otherwise an idle keep-alive connection would block shutdown until the
+    /// keep-alive timeout elapses (`server_pool.joinAll()` waits for this thread).
+    session.setStopCallback([this] { return stopped || !tcp_server.isOpen(); });
+
     ProfileEvents::increment(ProfileEvents::HTTPServerConnectionsCreated);
+
+    /// This object stays until the socket closes. Thus, `system.connections` shows a keep-alive connection as idle between the requests.
+    HTTPConnectionRegistration connection_registration{.connected_time = std::time(nullptr), .handle = {}};
 
     while (!stopped && tcp_server.isOpen() && session.connected())
     {
@@ -72,11 +81,15 @@ void HTTPServerConnection::run()
             {
                 HTTPServerResponse response(session);
                 HTTPServerRequest request(context, response, session, read_event);
+                request.setConnectionRegistration(&connection_registration);
 
                 Poco::Timestamp now;
 
                 if (!forwarded_for.empty())
+                {
+                    request.erase("X-Forwarded-For");
                     request.set("X-Forwarded-For", forwarded_for);
+                }
 
                 if (request.isSecure())
                 {

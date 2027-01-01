@@ -1,4 +1,6 @@
+#include <Analyzer/Utils.h>
 #include <Core/Block.h>
+#include <Core/ConstantValue.h>
 #include <Parsers/IAST_fwd.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -8,12 +10,13 @@
 #include <Storages/MutationCommands.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/Context.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/FunctionProperties.h>
 
 namespace DB
 {
@@ -55,15 +58,19 @@ public:
         }
         else if (const auto * function = typeid_cast<const ASTFunction *>(node.get()))
         {
-            /// Property of being deterministic for lambda expression is completely determined
-            /// by the contents of its definition, so we just proceed to it.
-            if (function->name != "lambda")
+            /// `exists` is not registered in `FunctionFactory`, because the analyzer rewrites it.
+            /// Its argument is always a subquery, which may be nondeterministic.
+            if (function->name == "exists")
+                data.result.subquery = true;
+            /// `lambda` and `untuple` are not registered in `FunctionFactory` either. They are not looked up: whether they are
+            /// deterministic depends only on the functions in the body or in the argument, which are visited as children.
+            else if (function->name != "lambda" && function->name != "untuple")
             {
-                /// NOTE It may be an aggregate function, so get(...) may throw.
+                /// NOTE It may be an aggregate function, so the lookup may throw.
                 /// However, an aggregate function can be used only in subquery and we do not go into subquery.
-                const auto func = FunctionFactory::instance().get(function->name, data.context);
-                if (!func->isDeterministic())
-                    data.result.nondeterministic_function_name = func->getName();
+                const auto properties = getFunctionProperties(function->name, data.context);
+                if (!properties.is_deterministic)
+                    data.result.nondeterministic_function_name = properties.name;
             }
         }
     }
@@ -108,12 +115,14 @@ public:
         if (builder->isDeterministic() || !builder->isDeterministicInScopeOfQuery())
             return;
 
-        Field field;
+        ColumnPtr column;
         DataTypePtr type;
 
         try
         {
-            std::tie(field, type) = evaluateConstantExpression(ast, data.context);
+            auto value = evaluateConstantExpressionAsColumn(ast, data.context);
+            column = value.getColumn()->convertToFullColumnIfConst();
+            type = value.getType();
         }
         catch (...)
         {
@@ -123,15 +132,9 @@ public:
             return;
         }
 
-        auto column = type->createColumn();
-        column->insert(field);
-
-        Block scalar{{std::move(column), type, "_constant"}};
+        Block scalar{{column, type, "_constant"}};
         if (worthConvertingScalarToLiteral(scalar, data.max_literal_size))
-        {
-            auto literal = make_intrusive<ASTLiteral>(std::move(field));
-            ast = addTypeConversionToAST(std::move(literal), type->getName());
-        }
+            ast = columnConstantToCompactExactLiteralAST(scalar.getByPosition(0).column, 0, type);
     }
 };
 
@@ -211,7 +214,7 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
     {
         Scalars scalars;
         Scalars local_scalars;
-
+        /// The rewritten command is stored, so read table names in its subqueries as written.
         ExecuteScalarSubqueriesVisitor::Data data{
             WithContext{context},
             /*subquery_depth=*/0,
@@ -220,7 +223,8 @@ ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, C
             /*only_analyze=*/false,
             /*is_create_parameterized_view=*/false,
             /*replace_only_to_literals=*/true,
-            settings[Setting::mutations_max_literal_size_to_replace]};
+            settings[Setting::mutations_max_literal_size_to_replace],
+            /*allow_compound_table_identifier_qualification=*/ false};
 
         ExecuteScalarSubqueriesVisitor visitor(data);
         visit(visitor);

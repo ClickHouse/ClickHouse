@@ -1,41 +1,40 @@
 (Expression)
 ExpressionTransform × 16
-  (Expression)
-  ExpressionTransform × 16
-    (Join)
-    SimpleSquashingTransform × 16
-      Resize × 2 16 → 1
-        FillingRightJoinSide
+  (Join)
+  SimpleSquashingTransform × 16
+    Resize × 2 16 → 1
+      JoinBuildCoordinator 0 → 16
+        FillingRightJoinSide 2 → 1
           SimpleSquashingTransform
-            FillingRightJoinSide
+            FillingRightJoinSide 2 → 1
               SimpleSquashingTransform
-                FillingRightJoinSide
+                FillingRightJoinSide 2 → 1
                   SimpleSquashingTransform
-                    FillingRightJoinSide
+                    FillingRightJoinSide 2 → 1
                       SimpleSquashingTransform
-                        FillingRightJoinSide
+                        FillingRightJoinSide 2 → 1
                           SimpleSquashingTransform
-                            FillingRightJoinSide
+                            FillingRightJoinSide 2 → 1
                               SimpleSquashingTransform
-                                FillingRightJoinSide
+                                FillingRightJoinSide 2 → 1
                                   SimpleSquashingTransform
-                                    FillingRightJoinSide
+                                    FillingRightJoinSide 2 → 1
                                       SimpleSquashingTransform
-                                        FillingRightJoinSide
+                                        FillingRightJoinSide 2 → 1
                                           SimpleSquashingTransform
-                                            FillingRightJoinSide
+                                            FillingRightJoinSide 2 → 1
                                               SimpleSquashingTransform
-                                                FillingRightJoinSide
+                                                FillingRightJoinSide 2 → 1
                                                   SimpleSquashingTransform
-                                                    FillingRightJoinSide
+                                                    FillingRightJoinSide 2 → 1
                                                       SimpleSquashingTransform
-                                                        FillingRightJoinSide
+                                                        FillingRightJoinSide 2 → 1
                                                           SimpleSquashingTransform
-                                                            FillingRightJoinSide
+                                                            FillingRightJoinSide 2 → 1
                                                               SimpleSquashingTransform
-                                                                FillingRightJoinSide
+                                                                FillingRightJoinSide 2 → 1
                                                                   SimpleSquashingTransform
-                                                                    FillingRightJoinSide
+                                                                    FillingRightJoinSide 2 → 1
                                                                       SimpleSquashingTransform
                                                                         Resize 1 → 16
                                                                           JoiningTransform 2 → 1
@@ -73,17 +72,13 @@ ExpressionTransform × 16
                                                                                                                                           Resize 1 → 16
                                                                                                                                             (Expression)
                                                                                                                                             ExpressionTransform
-                                                                                                                                              (Expression)
-                                                                                                                                              ExpressionTransform
-                                                                                                                                                (Limit)
-                                                                                                                                                Limit
-                                                                                                                                                  (ReadFromSystemNumbers)
-                                                                                                                                                  NumbersRange 0 → 1
+                                                                                                                                              (Limit)
+                                                                                                                                              Limit
+                                                                                                                                                (ReadFromSystemNumbers)
+                                                                                                                                                NumbersRange 0 → 1
                                                                                                                                             (Expression)
                                                                                                                                             ExpressionTransform
-                                                                                                                                              (Expression)
-                                                                                                                                              ExpressionTransform
-                                                                                                                                                (Limit)
-                                                                                                                                                Limit
-                                                                                                                                                  (ReadFromSystemNumbers)
-                                                                                                                                                  NumbersRange 0 → 1
+                                                                                                                                              (Limit)
+                                                                                                                                              Limit
+                                                                                                                                                (ReadFromSystemNumbers)
+                                                                                                                                                NumbersRange 0 → 1

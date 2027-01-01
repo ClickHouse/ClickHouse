@@ -57,18 +57,27 @@ class FunctionArrayShuffleImpl final : public IFunction
 public:
     static constexpr auto name = Traits::name;
 
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return Traits::getArgumentsThatAreAlwaysConstant(); }
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return Traits::getArgumentsThatAreAlwaysConstant(); }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    /// The rows of a block share one generator. With a seed, the result for a row is then determined by the rows before it.
+    [[nodiscard]] bool isBlockDependent(const DataTypes & arguments) const override { return arguments.size() == Traits::max_num_params; }
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayShuffleImpl<Traits>>(); }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
+    {
+        if constexpr (Traits::has_limit)
+            return "(Array(T), [const Integer], [const Integer]) -> Array(T)";
+        return "(Array(T), [const Integer]) -> Array(T)";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.size() > Traits::max_num_params || arguments.empty())
         {
@@ -101,7 +110,7 @@ public:
         return arguments[0];
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override;
 
 private:
     static ColumnPtr executeGeneric(const ColumnArray & array, pcg64_fast & rng, size_t limit);
@@ -132,8 +141,8 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
         {
             if (arguments.size() > 1)
             {
-                const auto * val = arguments[1].column.get();
-                return val->getUInt(0);
+                /// A negative limit, clamped to Int64 and read as UInt64, is 2^63 or more: the whole array, as for a native -1.
+                return clampIntegerColumnToInt64(arguments[1].column)->getUInt(0);
             }
         }
         return 0;
@@ -143,9 +152,9 @@ ColumnPtr FunctionArrayShuffleImpl<Traits>::executeImpl(const ColumnsWithTypeAnd
 }
 
 template <typename Traits>
-ColumnPtr FunctionArrayShuffleImpl<Traits>::executeGeneric(const ColumnArray & array, pcg64_fast & rng, size_t limit [[maybe_unused]])
+ColumnPtr FunctionArrayShuffleImpl<Traits>::executeGeneric(const ColumnArray & array, pcg64_fast & rng, size_t limit)
 {
-    const ColumnArray::Offsets & offsets = array.getOffsets();
+    ColumnArray::OffsetsView offsets = array.getOffsets();
 
     size_t size = offsets.size();
     size_t nested_size = array.getData().size();

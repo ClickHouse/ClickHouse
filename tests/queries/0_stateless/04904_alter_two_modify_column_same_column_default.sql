@@ -153,21 +153,24 @@ ALTER TABLE t_mod_def MODIFY COLUMN c REMOVE MATERIALIZED;
 ALTER TABLE t_mod_def MODIFY COLUMN c UInt32; -- { serverError BAD_ARGUMENTS }
 DROP TABLE t_mod_def;
 
--- 10. Two type-carrying subcommands over a pre-existing default keep colliding as before.
+-- 10. Two type-carrying subcommands over a pre-existing default compose, and reach the same
+--     outcome as the two statements written separately.
 CREATE TABLE t_mod_def (event String, c UInt32 MATERIALIZED JSONExtractUInt(event, 'x'))
     ENGINE = MergeTree() ORDER BY tuple();
 ALTER TABLE t_mod_def MODIFY COLUMN c UInt64 CODEC(T64, LZ4),
-                      MODIFY COLUMN c UInt64 COMMENT 'z'; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+                      MODIFY COLUMN c UInt64 COMMENT 'z';
+SELECT '10', type, default_kind, default_expression, comment, compression_codec FROM system.columns
+    WHERE database = currentDatabase() AND table = 't_mod_def' AND name = 'c';
+INSERT INTO t_mod_def (event) VALUES ('{"x":42}');
+SELECT '10', c FROM t_mod_def;
 DROP TABLE t_mod_def;
 
--- 11. An existing default that cannot be read as the new type is still rejected, with or without a
---     second subcommand, and whether or not the statements are combined.
+-- 11. An existing default that cannot be read as the new type is rejected, and removing it in the same
+--     ALTER lets the type change through, as the two statements issued separately do.
 CREATE TABLE t_mod_def (event String, c Enum8('x' = 1) MATERIALIZED 'x')
     ENGINE = MergeTree() ORDER BY tuple();
-ALTER TABLE t_mod_def MODIFY COLUMN c REMOVE MATERIALIZED, MODIFY COLUMN c Int8; -- { serverError CANNOT_PARSE_TEXT }
 ALTER TABLE t_mod_def MODIFY COLUMN c Int8; -- { serverError CANNOT_PARSE_TEXT }
-ALTER TABLE t_mod_def MODIFY COLUMN c REMOVE MATERIALIZED;
-ALTER TABLE t_mod_def MODIFY COLUMN c Int8;
+ALTER TABLE t_mod_def MODIFY COLUMN c REMOVE MATERIALIZED, MODIFY COLUMN c Int8;
 SELECT '11', type, default_kind FROM system.columns
     WHERE database = currentDatabase() AND table = 't_mod_def' AND name = 'c';
 DROP TABLE t_mod_def;
@@ -178,5 +181,5 @@ ALTER TABLE t_mod_def MODIFY COLUMN v UInt32 MATERIALIZED k + 1,
                       MODIFY COLUMN v UInt32 CODEC(T64, LZ4);
 SELECT '12', default_kind, default_expression FROM system.columns
     WHERE database = currentDatabase() AND table = 't_mod_def' AND name = 'v';
-ALTER TABLE t_mod_def MODIFY COLUMN v UInt32 ALIAS k; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_mod_def MODIFY COLUMN v UInt32 ALIAS k; -- { serverError BAD_ARGUMENTS }
 DROP TABLE t_mod_def;

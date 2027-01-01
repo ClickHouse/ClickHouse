@@ -6,26 +6,56 @@
 #include <Processors/ISource.h>
 #include <Processors/Port.h>
 #include <Core/ExternalResultDescription.h>
+#include <Core/Names.h>
 #include <Core/PostgreSQL/insertPostgreSQLValue.h>
 #include <Core/PostgreSQL/ConnectionHolder.h>
 #include <Core/PostgreSQL/Utils.h>
 
+#include <functional>
+#include <memory>
 #include <mutex>
+
+/// libpq's PGcancel.
+struct pg_cancel;
 
 
 namespace DB
 {
+
+struct PostgreSQLCancelDeleter
+{
+    void operator()(pg_cancel * cancel) const noexcept;
+};
+
+/// How to read `bytea` columns.
+struct PostgreSQLByteaOptions
+{
+    /// Convert the values of `bytea` columns into bytes. Otherwise they are read in their text form.
+    bool decode = false;
+
+    /// The query that is described to find the `bytea` columns, with the same columns as the query to execute.
+    /// If empty, it is the query to execute.
+    String describe_query;
+
+    /// Called if there are `bytea` columns, returns the query to execute instead of the original one: a constant to
+    /// compare a `bytea` column with is written in another way than for a column of a text type.
+    std::function<String(const NameSet & bytea_columns)> rewrite_query;
+};
 
 template <typename T = pqxx::ReadTransaction>
 class PostgreSQLSource : public ISource
 {
 
 public:
+    /// structure_hint_, if set, is appended to the error of a failed value conversion or of a row of the wrong
+    /// width. Callers that map the result positionally use it to state the column order the result must be in.
     PostgreSQLSource(
         postgres::ConnectionHolderPtr connection_holder_,
         const String & query_str_,
         SharedHeader sample_block,
-        UInt64 max_block_size_);
+        UInt64 max_block_size_,
+        const String & structure_hint_ = {},
+        PostgreSQLByteaOptions bytea_options_ = {});
 
     String getName() const override { return "PostgreSQL"; }
 
@@ -50,11 +80,19 @@ protected:
 private:
     void init(const Block & sample_block);
 
-    void finalize(const std::shared_ptr<T> & tx_to_cancel, pqxx::stream_from * stream_to_close) noexcept;
+    /// Finds the `bytea` columns of the result.
+    void prepareBytea();
+
+    void finalize(pg_cancel * cancel, pqxx::stream_from * stream_to_close) noexcept;
 
     const UInt64 max_block_size;
     bool auto_commit = true;
     ExternalResultDescription description;
+    const String structure_hint;
+    const PostgreSQLByteaOptions bytea_options;
+    /// Empty if there is nothing to decode.
+    VectorWithMemoryTracking<bool> bytea_columns;
+    String decoded_bytea;
 
     std::atomic<bool> started{false};
     /// Asks the read to stop. A signal only: it never takes the teardown from whoever owes it.
@@ -65,12 +103,13 @@ private:
     /// Claimed by whichever comes first, the clean finish in prepare() or the interrupt in onCancel().
     std::atomic<bool> teardown_started{false};
 
-    /// tx and stream are written only by the pipeline thread; this is for onCancel() to read tx.
+    /// tx, stream, cancel_handle and interrupt_fd are written only by the pipeline thread; this
+    /// publishes cancel_handle and interrupt_fd to onCancel().
     std::mutex tx_mutex;
     /// Our own duplicate of the connection's socket. The client library may close its own on a failed read.
     int interrupt_fd = -1;
-    /// Serializes the cancel_query() in finalize() between onCancel() and the destructor.
-    std::mutex cancel_mutex;
+    /// Built by the thread that runs the read. Sending it reads only this copy, so onCancel() may.
+    std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> cancel_handle;
 
     postgres::ConnectionHolderPtr connection_holder;
 
@@ -96,7 +135,7 @@ public:
         const std::string & query_str_,
         SharedHeader sample_block_,
         const UInt64 max_block_size_)
-        : PostgreSQLSource<T>(tx_, query_str_, sample_block_, max_block_size_, false) {}
+        : PostgreSQLSource<T>(tx_, query_str_, std::move(sample_block_), max_block_size_, false) {}
 };
 
 }

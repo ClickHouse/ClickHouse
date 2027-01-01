@@ -23,7 +23,8 @@ void BroadcastReceiveStep::initializePipeline(QueryPipelineBuilder & pipeline, c
         stream_ids.emplace_back(exchange_id, shard_id, bucket_id);
 
     /// The order of the chunks does not matter after a broadcast, so the receive runs on all threads.
-    pipeline = receiveExchangeStreams(output_header, exchange_id, stream_ids, settings, /*spread_over_max_threads=*/ true);
+    pipeline
+        = receiveExchangeStreams(output_header, exchange_id, stream_ids, settings, /*spread_over_max_threads=*/ true, /*advisory=*/ false);
     processors = pipeline.getProcessors();
 }
 
@@ -42,7 +43,6 @@ std::unique_ptr<IQueryPlanStep> BroadcastReceiveStep::deserialize(Deserializatio
     size_t shard_id_count = 0;
     readVarUInt(shard_id_count, ctx.in);
     Strings list_of_shard_ids;
-    list_of_shard_ids.reserve(shard_id_count);
     for (size_t i = 0; i < shard_id_count; ++i)
     {
         String shard_id;

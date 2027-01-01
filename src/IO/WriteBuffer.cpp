@@ -35,19 +35,24 @@ WriteBuffer::~WriteBuffer()
     }
 }
 
-NO_INLINE void WriteBuffer::throwWriteToFinalizedBuffer()
+NO_INLINE void WriteBufferFastPath::throwWriteToFinalizedBuffer()
 {
     throw Exception{ErrorCodes::LOGICAL_ERROR, "Cannot write to finalized buffer"};
 }
 
-NO_INLINE void WriteBuffer::throwWriteToCanceledBuffer(int code)
+NO_INLINE void WriteBufferFastPath::throwWriteToCanceledBuffer(int code)
 {
     throw Exception{code, "Cannot write to canceled buffer"};
 }
 
-void WriteBuffer::write(const char * from, size_t n)
+NO_INLINE void WriteBufferFastPath::nextOutOfLine()
 {
-    if (finalized)
+    static_cast<WriteBuffer &>(*this).next();
+}
+
+WriteBufferFastPath::Position WriteBufferFastPath::writeSlow(const char * from, size_t n)
+{
+    if (static_cast<const WriteBuffer &>(*this).finalized)
         throwWriteToFinalizedBuffer();
 
     if (canceled)
@@ -66,11 +71,12 @@ void WriteBuffer::write(const char * from, size_t n)
         pos += bytes_to_copy;
         bytes_copied += bytes_to_copy;
     }
+    return pos;
 }
 
-void WriteBuffer::write(char x)
+WriteBufferFastPath::Position WriteBufferFastPath::writeSlow(char x)
 {
-    if (finalized)
+    if (static_cast<const WriteBuffer &>(*this).finalized)
         throwWriteToFinalizedBuffer();
 
     /// `write(const char *, size_t)` reports `CANNOT_WRITE_AFTER_BUFFER_CANCELED` for the same condition.
@@ -80,6 +86,7 @@ void WriteBuffer::write(char x)
     nextIfAtEnd();
     *pos = x;
     ++pos;
+    return pos;
 }
 
 void WriteBuffer::cancel() noexcept
@@ -90,6 +97,7 @@ void WriteBuffer::cancel() noexcept
     LockMemoryExceptionInThread lock(VariableContext::Global);
     cancelImpl();
     canceled = true;
+    closed = true;
 }
 
 void WriteBuffer::finalize()
@@ -105,6 +113,7 @@ void WriteBuffer::finalize()
     {
         finalizeImpl();
         finalized = true;
+        closed = true;
     }
     catch (...)
     {

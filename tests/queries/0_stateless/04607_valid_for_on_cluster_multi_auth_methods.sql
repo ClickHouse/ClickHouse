@@ -7,6 +7,7 @@
 -- replica, and the parser treats the clause as global only while no authentication method has been
 -- parsed yet. The formatter therefore has to print the global clause before the `IDENTIFIED` list;
 -- otherwise it would re-parse as the last method's clause and only that method would get the deadline.
+-- The windows add calendar days, like VALID FOR does: across a DST change in the session time zone a day is 23 or 25 hours.
 
 SET distributed_ddl_output_mode = 'none';
 
@@ -19,7 +20,7 @@ CREATE USER user_04607_valid_for ON CLUSTER test_shard_localhost
     IDENTIFIED WITH plaintext_password BY 'a', plaintext_password BY 'b';
 SELECT length(valid_until),
        valid_until[1] = valid_until[2],
-       valid_until[1] BETWEEN now() + INTERVAL 23 HOUR AND now() + INTERVAL 25 HOUR
+       valid_until[1] BETWEEN now() + INTERVAL 1 DAY - INTERVAL 1 HOUR AND now() + INTERVAL 1 DAY + INTERVAL 1 HOUR
 FROM system.users WHERE name = 'user_04607_valid_for';
 DROP USER user_04607_valid_for ON CLUSTER test_shard_localhost;
 
@@ -41,6 +42,6 @@ ALTER USER user_04607_valid_for ON CLUSTER test_shard_localhost
     ADD IDENTIFIED WITH plaintext_password BY 'b';
 SELECT length(valid_until),
        valid_until[1] = valid_until[2],
-       valid_until[1] BETWEEN now() + INTERVAL 47 HOUR AND now() + INTERVAL 49 HOUR
+       valid_until[1] BETWEEN now() + INTERVAL 2 DAY - INTERVAL 1 HOUR AND now() + INTERVAL 2 DAY + INTERVAL 1 HOUR
 FROM system.users WHERE name = 'user_04607_valid_for';
 DROP USER user_04607_valid_for ON CLUSTER test_shard_localhost;

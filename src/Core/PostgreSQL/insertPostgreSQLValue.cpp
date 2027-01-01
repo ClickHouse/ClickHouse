@@ -1,6 +1,7 @@
 #include <Core/PostgreSQL/insertPostgreSQLValue.h>
 
 #if USE_LIBPQXX
+#include <Core/PostgreSQL/bytea.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
@@ -12,12 +13,14 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Formats/ParseError.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/assert_cast.h>
 #include <pqxx/pqxx>
 
@@ -96,7 +99,11 @@ try
             assert_cast<ColumnFloat64 &>(column).insertValue(pqxx::from_string<double>(value));
             break;
         case ExternalResultDescription::ValueType::vtEnum8:
+            assert_cast<ColumnInt8 &>(column).insertValue(assert_cast<const DataTypeEnum8 &>(*data_type).getValue(value));
+            break;
         case ExternalResultDescription::ValueType::vtEnum16:
+            assert_cast<ColumnInt16 &>(column).insertValue(assert_cast<const DataTypeEnum16 &>(*data_type).getValue(value));
+            break;
         case ExternalResultDescription::ValueType::vtFixedString:
             assert_cast<ColumnFixedString &>(column).insertData(value.data(), value.size());
             break;
@@ -125,17 +132,21 @@ try
         {
             ReadBufferFromString in(value);
             DateTime64 time = 0;
-            readDateTime64Text(time, 6, in, assert_cast<const DataTypeDateTime64 *>(data_type.get())->getTimeZone());
+            /// Parse with the column's own scale: the inferred type is no longer always `DateTime64(6)`
+            /// (a `timestamp(p)` carries its precision), and the stored value is in units of 10^-scale.
+            const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*data_type);
+            readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
             assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(time);
             break;
         }
         case ExternalResultDescription::ValueType::vtDecimal32: [[fallthrough]];
         case ExternalResultDescription::ValueType::vtDecimal64: [[fallthrough]];
         case ExternalResultDescription::ValueType::vtDecimal128: [[fallthrough]];
-        case ExternalResultDescription::ValueType::vtDecimal256:
+        case ExternalResultDescription::ValueType::vtDecimal256: [[fallthrough]];
+        case ExternalResultDescription::ValueType::vtDecimal512:
         {
             ReadBufferFromString istr(value);
-            data_type->getDefaultSerialization()->deserializeWholeText(column, istr, FormatSettings{});
+            data_type->getDefaultSerialization()->deserializeWholeText(column, istr, getDefaultFormatSettings());
             break;
         }
         case ExternalResultDescription::ValueType::vtArray:
@@ -151,8 +162,12 @@ try
 
             while (parsed.first != pqxx::array_parser::juncture::done)
             {
-                if ((parsed.first == pqxx::array_parser::juncture::row_start) && (++dimension > expected_dimensions))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Got more dimensions than expected");
+                if (parsed.first == pqxx::array_parser::juncture::row_start)
+                {
+                    ++dimension;
+                    if (dimension > expected_dimensions)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Got more dimensions than expected");
+                }
 
                 if (parsed.first == pqxx::array_parser::juncture::string_value)
                     dimensions[dimension].emplace_back(parse_value(parsed.second));
@@ -178,7 +193,9 @@ try
                 parsed = parser.get_next();
             }
 
-            if (max_dimension < expected_dimensions)
+            /// PostgreSQL prints an empty array as `{}` whatever its dimensionality, so an empty value
+            /// carries no nesting to count and is a valid empty array for every expected dimension.
+            if (max_dimension < expected_dimensions && !dimensions[1].empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Got less dimensions than expected. ({} instead of {})", max_dimension, expected_dimensions);
 
@@ -216,7 +233,8 @@ catch (const std::exception & e)
 
 
 void preparePostgreSQLArrayInfo(
-        UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> & array_info, size_t column_idx, DataTypePtr data_type)
+        UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo> & array_info, size_t column_idx, DataTypePtr data_type,
+        bool decode_bytea)
 {
     const auto * array_type = typeid_cast<const DataTypeArray *>(data_type.get());
     auto nested = array_type->getNestedType();
@@ -272,6 +290,13 @@ void preparePostgreSQLArrayInfo(
         parser = [](std::string & field) -> Field { return pqxx::from_string<double>(field); };
     else if (which.isUUID())
         parser = [](std::string & field) -> Field { return parse<UUID>(field); };
+    else if ((which.isString() || which.isFixedString()) && decode_bytea)
+        parser = [](std::string & field) -> Field
+        {
+            String bytes;
+            decodeBytea(field, bytes);
+            return bytes;
+        };
     else if (which.isString() || which.isFixedString())
         parser = [](std::string & field) -> Field { return field; };
     else if (which.isDate())
@@ -292,8 +317,13 @@ void preparePostgreSQLArrayInfo(
         {
             ReadBufferFromString in(field);
             DateTime64 time = 0;
-            readDateTime64Text(time, 6, in, assert_cast<const DataTypeDateTime64 *>(nested.get())->getTimeZone());
-            time = std::max<time_t>(time, 0);
+            /// Parse with the element type's own scale: the inferred type is no longer always
+            /// `DateTime64(6)` (a `timestamp(p)` carries its precision), and the stored value is in
+            /// units of 10^-scale.
+            const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*nested);
+            readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
+            /// No non-negative clamp here: unlike 32-bit `DateTime`, `DateTime64` has a valid
+            /// pre-epoch range, so negative values must be preserved (same as the scalar parser).
             return time;
         };
     else if (which.isDecimal32())
@@ -322,6 +352,13 @@ void preparePostgreSQLArrayInfo(
         {
             const auto & type = typeid_cast<const DataTypeDecimal<Decimal256> *>(nested.get());
             DataTypeDecimal<Decimal256> res(getDecimalPrecision(*type), getDecimalScale(*type));
+            return convertFieldToType(field, res);
+        };
+    else if (which.isDecimal512())
+        parser = [nested](std::string & field) -> Field
+        {
+            const auto & type = typeid_cast<const DataTypeDecimal<Decimal512> *>(nested.get());
+            DataTypeDecimal<Decimal512> res(getDecimalPrecision(*type), getDecimalScale(*type));
             return convertFieldToType(field, res);
         };
     else

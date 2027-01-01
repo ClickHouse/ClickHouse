@@ -4,8 +4,13 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Parsers/SecretArguments.h>
 
-extern "C" int LLVMFuzzerInitialize(const int *argc, char ***argv);
+/// No engine is registered, so the secrets of their arguments are shown.
+[[maybe_unused]] static const bool secret_arguments_finder_installed
+    = (DB::setSecretArgumentsFinder(&DB::NoSecretArgumentsFinder::instance()), true);
+
+extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
 /// This fuzzer supports its own arguments:
@@ -83,7 +88,7 @@ static std::unordered_map<std::string, std::string> parseSettingsFromArgs(int ar
     return settings;
 }
 
-extern "C" int LLVMFuzzerInitialize(const int *argc, char ***argv)
+extern "C" int LLVMFuzzerInitialize(int *argc, char ***argv)
 {
     // Check if this is a merge run and skip initialization if so
     if (isMerge(*argc, *argv))

@@ -1,9 +1,11 @@
 #include <Processors/LimitTransform.h>
 
+#include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <Processors/Port.h>
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -20,14 +22,13 @@ LimitTransform::LimitTransform(
     size_t num_streams,
     bool always_read_till_end_,
     bool with_ties_,
-    SortDescription description_,
+    PositionalSortDescription description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr updater_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit(limit_)
     , offset(offset_)
     , always_read_till_end(always_read_till_end_)
     , with_ties(with_ties_)
-    , description(std::move(description_))
     , updater(std::move(updater_))
 {
     if (num_streams != 1 && with_ties)
@@ -51,19 +52,29 @@ LimitTransform::LimitTransform(
         ++cur_stream;
     }
 
-    for (const auto & desc : description)
-        sort_column_positions.push_back(header_->getPositionByName(desc.column_name));
+    for (auto & desc : description_)
+    {
+        /// A constant column has the same value in every row, so it never ends a run of ties.
+        const auto & column = header_->getByPosition(desc.column_number).column;
+        if (column && isColumnConst(*column))
+            continue;
+        sort_column_positions.push_back(desc.column_number);
+        description.push_back(std::move(desc));
+    }
 }
 
 Chunk LimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const
 {
     chassert(row < chunk.getNumRows());
     ColumnRawPtrs current_columns = extractSortColumns(chunk.getColumns());
-    MutableColumns last_row_sort_columns;
-    for (size_t i = 0; i < current_columns.size(); ++i)
+    Columns last_row_sort_columns;
+    last_row_sort_columns.reserve(current_columns.size());
+    for (const auto * column : current_columns)
     {
-        last_row_sort_columns.emplace_back(current_columns[i]->cloneEmpty());
-        last_row_sort_columns[i]->insertFrom(*current_columns[i], row);
+        auto row_column = column->cloneEmpty();
+        row_column->insertFrom(*column, row);
+        /// The next chunk can hold the key in another representation, and a full column compares only with a full one.
+        last_row_sort_columns.push_back(removeSpecialRepresentations(std::move(row_column)));
     }
     return Chunk(std::move(last_row_sort_columns), 1);
 }
@@ -144,6 +155,7 @@ LimitTransform::Status LimitTransform::prepare()
     return prepare({ports_data.front().input_port}, {ports_data.front().output_port});
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 LimitTransform::Status LimitTransform::preparePair(PortsData & data)
 {
     auto & output = *data.output_port;
@@ -340,7 +352,7 @@ void LimitTransform::splitChunk(PortsData & data)
 
     /// Check if other rows in current block equals to last one in limit
     /// when rows read >= offset + limit.
-    if (with_ties && offset + limit <= rows_read && length)
+    if (with_ties && !limit_is_unreachable && offset + limit <= rows_read && length)
     {
         UInt64 current_row_num = start + length;
         previous_row_chunk = makeChunkWithPreviousRow(data.current_chunk, current_row_num - 1);

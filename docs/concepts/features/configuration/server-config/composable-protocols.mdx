@@ -2,7 +2,6 @@
 description: 'Composable protocols allows more flexible configuration of TCP access
   to the ClickHouse server.'
 sidebarTitle: 'Composable protocols'
-slug: /operations/settings/composable-protocols
 title: 'Composable protocols'
 doc_type: 'reference'
 ---
@@ -287,3 +286,7 @@ to be specified as follows:
 
 </protocols>
 ```
+
+A TLS layer can also set `cipherList` and `cipherSuites`, but they only take effect when the layer
+has its own `privateKeyFile` (and `certificateFile`, if the certificate is in a separate file). A
+non-empty `cipherSuites` in a layer without them is a startup error.
