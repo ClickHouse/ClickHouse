@@ -145,6 +145,19 @@ ObjectAttributes getObjectTags(
     return tags;
 }
 
+[[noreturn]] static void throwGetObjectInfoError(const S3::Error & error, const String & bucket, const String & key)
+{
+    throw S3Exception(
+        error.type,
+        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key,
+        bucket,
+        getMessageWithoutTrailingPeriod(error),
+        httpResponseCodeToString(error.http_status),
+        error.type,
+        getAuthenticationErrorHint(error));
+}
+
 ObjectInfo getObjectInfoIfExists(
     const S3::Client & client,
     const String & bucket,
@@ -162,15 +175,7 @@ ObjectInfo getObjectInfoIfExists(
     if (isNotFoundError(error.type))
         return {};
 
-    throw S3Exception(
-        error.type,
-        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
-        key,
-        bucket,
-        getMessageWithoutTrailingPeriod(error),
-        httpResponseCodeToString(error.http_status),
-        error.type,
-        getAuthenticationErrorHint(error));
+    throwGetObjectInfoError(error, bucket, key);
 }
 
 ObjectInfo getObjectInfo(
@@ -188,15 +193,21 @@ ObjectInfo getObjectInfo(
     if (object_info)
         return *object_info;
 
-    throw S3Exception(
-        error.type,
-        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
-        key,
-        bucket,
-        getMessageWithoutTrailingPeriod(error),
-        httpResponseCodeToString(error.http_status),
-        error.type,
-        getAuthenticationErrorHint(error));
+    throwGetObjectInfoError(error, bucket, key);
+}
+
+std::optional<Int64> getGCSObjectGeneration(
+    const S3::Client & client, const String & bucket, const String & key, size_t expected_size)
+{
+    /// Read the generation from the actual `x-goog-generation` response header, never from
+    /// user-defined object metadata.
+    auto outcome = headObject(client, bucket, key, {});
+    if (!outcome)
+        throwGetObjectInfoError(outcome.error(), bucket, key);
+
+    if (!outcome->has_content_length || outcome->content_length != expected_size)
+        return std::nullopt;
+    return outcome->gcs_generation;
 }
 
 size_t getObjectSize(

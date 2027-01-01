@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -612,6 +613,15 @@ Outcome<HeadObjectResult> HeadObjectResult::parse(AWS::HTTPResponse & response)
         stored_content_encoding != response.headers.end() ? std::make_optional(stored_content_encoding->second) : std::nullopt,
         response.headers.contains("content-encoding"),
         result.has_content_length);
+    if (const auto generation = response.headers.find("x-goog-generation"); generation != response.headers.end())
+    {
+        const auto & value = generation->second;
+        const auto * end = value.data() + value.size();
+        Int64 parsed = 0;
+        const auto [ptr, ec] = std::from_chars(value.data(), end, parsed);
+        if (ec == std::errc{} && ptr == end && parsed > 0)
+            result.gcs_generation = parsed;
+    }
     return result;
 }
 

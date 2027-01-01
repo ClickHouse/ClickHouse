@@ -19,6 +19,7 @@
 
 #include <map>
 #include <optional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -231,6 +232,8 @@ struct HeadObjectResult : ObjectHeaders
 {
     /// GCS decompressive transcoding, see `isDecompressiveTranscodingResponse`.
     bool is_server_side_decompressed = false;
+    /// The positive generation from the `x-goog-generation` header of GCS, if it is present and valid.
+    std::optional<Int64> gcs_generation;
 
     static Outcome<HeadObjectResult> parse(AWS::HTTPResponse & response);
 };
