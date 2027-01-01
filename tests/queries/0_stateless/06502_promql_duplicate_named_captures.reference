@@ -1,0 +1,4 @@
+{'region':'east'}	3
+:west	//west
+east:west	east/east/west
+west	west//

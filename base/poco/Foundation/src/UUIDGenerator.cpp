@@ -15,9 +15,6 @@
 #include "Poco/UUIDGenerator.h"
 #include "Poco/Thread.h"
 #include "Poco/RandomStream.h"
-#include "Poco/DigestEngine.h"
-#include "Poco/MD5Engine.h"
-#include "Poco/SHA1Engine.h"
 #include "Poco/SingletonHolder.h"
 #include <cstring>
 
@@ -53,44 +50,6 @@ UUID UUIDGenerator::create()
 }
 
 
-UUID UUIDGenerator::createFromName(const UUID& nsid, const std::string& name)
-{
-	MD5Engine md5;
-	return createFromName(nsid, name, md5);
-}
-
-
-UUID UUIDGenerator::createFromName(const UUID& nsid, const std::string& name, DigestEngine& de)
-{
-	UUID::Version version = UUID::UUID_NAME_BASED;
-	if (dynamic_cast<SHA1Engine*>(&de)) version = UUID::UUID_NAME_BASED_SHA1;
-	return createFromName(nsid, name, de, version);
-}
-
-
-UUID UUIDGenerator::createFromName(const UUID& nsid, const std::string& name, DigestEngine& de, UUID::Version version)
-{
-	poco_assert_dbg (de.digestLength() >= 16);
-
-	UUID netNsid = nsid;
-	netNsid.toNetwork();
-	de.reset();
-	de.update(&netNsid._timeLow, sizeof(netNsid._timeLow));
-	de.update(&netNsid._timeMid, sizeof(netNsid._timeMid));
-	de.update(&netNsid._timeHiAndVersion, sizeof(netNsid._timeHiAndVersion));
-	de.update(&netNsid._clockSeq, sizeof(netNsid._clockSeq));
-	de.update(&netNsid._node[0], sizeof(netNsid._node));
-	de.update(name);
-	char buffer[16];
-	const DigestEngine::Digest& d = de.digest();
-	for (int i = 0; i < 16; ++i)
-	{
-		buffer[i] = d[i];
-	}
-	return UUID(buffer, version);
-}
-
-	
 UUID UUIDGenerator::createRandom()
 {
 	char buffer[16];

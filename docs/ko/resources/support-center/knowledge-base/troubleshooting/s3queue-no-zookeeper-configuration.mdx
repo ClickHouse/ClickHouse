@@ -1,0 +1,98 @@
+---
+title: '단일 노드 서버에서 S3Queue가 "There is no Zookeeper configuration in server config" 오류로 실패하는 경우'
+sidebarTitle: 'S3Queue: ZooKeeper 구성 없음'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration
+description: 'S3Queue 테이블은 자가 관리형 서버가 하나뿐이어도 ClickHouse Keeper가 필요합니다. clickhouse-server에 내장된 ClickHouse Keeper를 활성화하여 NO_ELEMENTS_IN_CONFIG 오류를 해결하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Data Ingestion']
+keywords: ['S3Queue', 'ClickHouse Keeper', 'NO_ELEMENTS_IN_CONFIG', 'There is no Zookeeper configuration in server config', 'keeper_server', 'single node']
+---
+
+[`S3Queue`](/ko/reference/engines/table-engines/integrations/s3queue) 테이블 엔진은 서버가 하나뿐이어도 상태(state)를 ClickHouse Keeper(또는 ZooKeeper)에 저장합니다. 자가 관리형 서버의 기본 구성에는 ClickHouse Keeper 연결이 설정되어 있지 않으므로 `S3Queue` 테이블을 생성하면 `NO_ELEMENTS_IN_CONFIG` 오류가 발생합니다. 단일 서버에서는 `clickhouse-server`에 내장된 ClickHouse Keeper를 활성화한 후 서버를 재시작하십시오.
+
+## 오류 내용 {#the-error}
+
+```sql
+CREATE TABLE s3_queue
+(
+    id UInt64,
+    message String
+)
+ENGINE = S3Queue('https://my-bucket.s3.amazonaws.com/incoming/*.csv', NOSIGN, 'CSV')
+SETTINGS mode = 'ordered';
+```
+
+```text
+Code: 139. DB::Exception: There is no Zookeeper configuration in server config. (NO_ELEMENTS_IN_CONFIG)
+```
+
+## `S3Queue`에 ClickHouse Keeper가 필요한 이유 {#why-s3queue-needs-clickhouse-keeper}
+
+`S3Queue` 테이블은 ClickHouse Keeper에 자신을 등록하고, 이미 처리한 파일을 그곳에 기록합니다. 따라서 재시작한 후에도, 그리고 여러 레플리카가 같은 버킷을 읽는 경우에도 모든 파일이 한 번만 로드됩니다. 기록 위치는 [`keeper_path`](/ko/reference/engines/table-engines/integrations/s3queue#keeper_path) 테이블 설정(table setting)으로 지정하며, 기본값은 `/clickhouse/s3queue/` 아래의 경로입니다.
+
+서버는 ClickHouse Keeper의 주소를 자체 구성에서 가져옵니다. 구성에 주소가 없으면 SQL 문이 위의 오류와 함께 실패합니다.
+
+이는 필수 설정인 `mode`의 값과 관계없이 동일합니다. `mode = 'exclusive'`인 테이블은 처리된 파일을 추적하지 않지만, ClickHouse Keeper가 없는 서버에서 이 테이블을 생성해도 같은 오류와 함께 실패합니다.
+
+## 내장 ClickHouse Keeper 활성화 {#enable-the-embedded-clickhouse-keeper}
+
+`/etc/clickhouse-server/config.d/keeper.xml`과 같은 파일을 생성하십시오.
+
+```xml
+<clickhouse>
+    <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id>1</server_id>
+        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+        <raft_configuration>
+            <server>
+                <id>1</id>
+                <hostname>localhost</hostname>
+                <port>9234</port>
+            </server>
+        </raft_configuration>
+    </keeper_server>
+
+    <zookeeper>
+        <node>
+            <host>localhost</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+</clickhouse>
+```
+
+* `keeper_server` 섹션은 서버 프로세스 내부에서 단일 노드 ClickHouse Keeper를 시작합니다. 이 Keeper는 `tcp_port`에서 클라이언트 연결을 수신합니다.
+* `zookeeper` 섹션은 서버가 연결할 대상을 지정합니다. 이 섹션을 생략하면 서버는 `raft_configuration`에 지정된 호스트의 `tcp_port`로 연결하므로, 이 예제에서는 결과가 동일합니다.
+
+서버를 재시작한 후 `CREATE TABLE` SQL 문을 다시 실행하세요. 이번에는 성공합니다:
+
+```sql
+SELECT name, engine
+FROM system.tables
+WHERE name = 's3_queue';
+```
+
+```text
+   ┌─name─────┬─engine──┐
+1. │ s3_queue │ S3Queue │
+   └──────────┴─────────┘
+```
+
+<Note>
+  단일 서버나 테스트 환경이라면 서버에 내장된 단일 노드 ClickHouse Keeper만으로 충분합니다. 클러스터 환경에서는 [ClickHouse Keeper 가이드](/ko/guides/oss/deployment-and-scaling/keeper)에 설명된 대로 설정하십시오.
+</Note>
+
+## 참고 {#notes}
+
+* [`S3Queue` 참고 문서](/ko/reference/engines/table-engines/integrations/s3queue#description)에 설명된 대로, 테이블은 materialized view를 연결한 후에야 파일을 읽기 시작합니다.
+* 서버 구성에 `s3queue_log` 섹션이 있고 테이블 설정(table setting) `enable_logging_to_queue_log`가 켜져 있으면(기본값) 처리 완료된 파일과 실패한 파일이 `system.s3queue_log`에 기록됩니다. 로그 테이블(log table)은 첫 번째 플러시 시점에 생성됩니다. 자세한 내용은 [시스템 로그 테이블을 활성화했는데 왜 보이지 않습니까?](/ko/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling)를 참조하십시오.
+* 같은 구성이 누락되면 `CREATE TABLE ... ENGINE = ReplicatedMergeTree`도 다음과 같은 다른 메시지를 표시하며 실패합니다: `Can't create replicated table without ZooKeeper. (NO_ZOOKEEPER)`.
+
+## 관련 페이지 {#related-pages}
+
+* [`S3Queue` 테이블 엔진](/ko/reference/engines/table-engines/integrations/s3queue)
+* [ClickHouse Keeper](/ko/guides/oss/deployment-and-scaling/keeper)
+* [`zookeeper` 서버 설정](/ko/reference/settings/server-settings/settings/zookeeper#zookeeper)

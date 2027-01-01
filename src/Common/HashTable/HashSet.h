@@ -123,7 +123,7 @@ public:
             if constexpr (prefetch_distance != 0)
             {
                 if (i + prefetch_distance < num_keys)
-                    __builtin_prefetch(&cells[local_grower.place(this->hash(keys[i + prefetch_distance]))]);
+                    DB::prefetchAddress(&cells[local_grower.place(this->hash(keys[i + prefetch_distance]))]);
             }
 
             const Key key = keys[i];

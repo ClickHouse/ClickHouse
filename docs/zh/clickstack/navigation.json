@@ -63,18 +63,25 @@
                   "group": "2026",
                   "pages": [
                     {
+                      "group": "November",
+                      "pages": [
+                        "zh/clickstack/observability/demo-days/2026/2026-11-20",
+                        "zh/clickstack/observability/demo-days/2026/2026-11-12"
+                      ]
+                    },
+                    {
                       "group": "October",
                       "pages": [
-                        "zh/clickstack/demo-days/2026/2026-10-22",
-                        "zh/clickstack/demo-days/2026/2026-10-15",
-                        "zh/clickstack/demo-days/2026/2026-10-08",
-                        "zh/clickstack/demo-days/2026/2026-10-01"
+                        "zh/clickstack/observability/demo-days/2026/2026-10-22",
+                        "zh/clickstack/observability/demo-days/2026/2026-10-15",
+                        "zh/clickstack/observability/demo-days/2026/2026-10-08",
+                        "zh/clickstack/observability/demo-days/2026/2026-10-01"
                       ]
                     },
                     {
                       "group": "September",
                       "pages": [
-                        "zh/clickstack/demo-days/2026/2026-09-24",
+                        "zh/clickstack/observability/demo-days/2026/2026-09-24",
                         "zh/clickstack/observability/demo-days/2026/2026-09-17",
                         "zh/clickstack/observability/demo-days/2026/2026-09-10",
                         "zh/clickstack/observability/demo-days/2026/2026-09-04"
@@ -230,6 +237,7 @@
             "zh/clickstack/observability/integration-partners/index",
             "zh/clickstack/observability/integration-partners/bindplane",
             "zh/clickstack/observability/integration-partners/bitdrift",
+            "zh/clickstack/observability/integration-partners/encore",
             "zh/clickstack/observability/integration-partners/odigos",
             "zh/clickstack/observability/integration-partners/telflo"
           ]
@@ -353,6 +361,7 @@
           "group": "Onboarding guides",
           "hidden": true,
           "pages": [
+            "zh/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless",
             "zh/clickstack/managed-onboarding/instrument-application-serverless",
             "zh/clickstack/managed-onboarding/instrument-application",
             "zh/clickstack/managed-onboarding/managed-getting-started",
@@ -364,6 +373,7 @@
             "zh/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless",
             "zh/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector",
             "zh/clickstack/managed-onboarding/tuning-clickstack-schema",
+            "zh/clickstack/managed-onboarding/using-the-mcp-server-serverless",
             "zh/clickstack/observability/managed-onboarding/instrument-application",
             "zh/clickstack/observability/managed-onboarding/monitoring-aws-cloudwatch-logs",
             "zh/clickstack/observability/managed-onboarding/monitoring-kubernetes",
@@ -473,6 +483,13 @@
                 {
                   "group": "2026",
                   "pages": [
+                    {
+                      "group": "November",
+                      "pages": [
+                        "zh/clickstack/demo-days/2026/2026-11-20",
+                        "zh/clickstack/demo-days/2026/2026-11-12"
+                      ]
+                    },
                     {
                       "group": "October",
                       "pages": [
@@ -589,6 +606,7 @@
                     "zh/clickstack/integration-examples/jvm-metrics",
                     "zh/clickstack/integration-examples/kafka-metrics",
                     "zh/clickstack/integration-examples/kubernetes",
+                    "zh/clickstack/integration-examples/loom",
                     "zh/clickstack/integration-examples/mysql",
                     "zh/clickstack/integration-examples/nodejs-traces",
                     "zh/clickstack/integration-examples/postgres-logs",

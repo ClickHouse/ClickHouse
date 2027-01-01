@@ -224,7 +224,7 @@ cat <<EOF >>$SOURCE_FILE
 #define LOG_MAIN(msg) LOG(msg)
 #define AVERAGE "MainAvg"
 #else
-std::barrier barrier($THREADS + 1);
+std::barrier<> barrier($THREADS + 1);
 std::mutex log_mutex;
 #define SYNC() barrier.arrive_and_wait()
 #define LOG(msg) do { std::scoped_lock lock{log_mutex}; std::cout << "\033[01;3" << (1 + thread_id % 8) << "m[" << std::setw(2) << std::setfill('0') << thread_id << "] " << msg << "\033[00m" << std::endl; } while (false)
@@ -235,7 +235,7 @@ size_t max_tests = $BENCHMARK_TESTS;
 size_t max_steps = $BENCHMARK_STEPS;
 
 $GLOBAL
-int work(int thread_id = 0) {
+static int work(int thread_id = 0) {
   (void)thread_id;
   try {
 EOF

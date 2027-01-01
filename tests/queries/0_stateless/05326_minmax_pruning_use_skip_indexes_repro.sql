@@ -1,7 +1,12 @@
+-- Random settings limits: index_granularity=(100, None)
+-- The reference counts granules, so each 24-row daily part must stay a single granule.
+
 -- Reproducer from https://github.com/ClickHouse/ClickHouse/issues/123363:
 -- `use_skip_indexes = 0` must not disable the part-level min-max index on the partition-key columns.
 
 SET enable_parallel_replicas = 0, use_query_condition_cache = 0;
+-- `INSERT` computes the partition key in the time zone of merges (the server one), while the `DateTime` literals below are parsed in `session_timezone`: use the server zone for both.
+SET session_timezone = '';
 
 DROP TABLE IF EXISTS t;
 

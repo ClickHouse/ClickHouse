@@ -1,6 +1,6 @@
 ---
 description: 'Быстро установите ClickHouse с помощью установочного скрипта curl'
-keywords: ['ClickHouse', 'установка', 'быстро', 'curl']
+keywords: ['ClickHouse', 'установка', 'быстро', 'curl', 'windows']
 sidebarTitle: 'Быстрая установка'
 slug: /install/quick-install
 title: 'Быстрая установка'
@@ -39,8 +39,28 @@ doc_type: 'guide'
     curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 sh
     ```
 
+    В Windows запустите скрипт через `cmd` вместо `sh` — в командной строке (Command Prompt) или в PowerShell:
+
+    ```powershell
+    curl.exe https://clickhouse.com/ | cmd
+    ```
+
+    Необходимо использовать именно `curl.exe`, а не `curl`: в Windows PowerShell `curl` является псевдонимом другой команды.
+    В Git Bash, MSYS2 или Cygwin используйте `curl https://clickhouse.com/ | sh`, как в Linux.
+    Обе команды загружают `clickhouse.exe` в текущий каталог.
+
     <Note>
       Для пользователей Mac: если вы получаете ошибки о том, что не удается проверить разработчика бинарного файла, см. [здесь](/ru/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos).
+    </Note>
+
+    <Note>
+      Для пользователей Windows: `clickhouse.exe` — это экспериментальная нативная сборка ClickHouse для Windows; портирование ещё не завершено.
+      Это сборка ветки `master` без `clickhousectl` для процессоров x86-64 с поддержкой AVX2. В Windows 11 на ARM64 она работает в режиме эмуляции.
+      В неё входят `clickhouse-local` и `clickhouse-client`, но не сервер; кроме того, в ней отсутствует большинство интеграций.
+      Текущее состояние портирования см. в разделе [Сборка в Linux для Windows](/ru/resources/develop-contribute/build/build-cross-windows#current-state).
+      Чтобы запустить сервер ClickHouse в Windows, используйте сборку для Linux в
+      [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
+      выполните `wsl --install`, а затем `curl https://clickhouse.com/ | sh` в терминале WSL.
     </Note>
   </Step>
 
@@ -55,6 +75,8 @@ doc_type: 'guide'
     ```bash
     ./clickhouse
     ```
+
+    В Windows используйте команду `.\clickhouse.exe`.
   </Step>
 
   <Step title="Запуск clickhouse-server" id="start-clickhouse-server">
@@ -64,6 +86,9 @@ doc_type: 'guide'
     ```bash
     ./clickhouse server
     ```
+
+    Нативная сборка для Windows не включает сервер. Она может подключаться к серверу на другой машине
+    с помощью `.\clickhouse.exe client --host <host>`.
   </Step>
 
   <Step title="Запуск clickhouse-client" id="start-clickhouse-client">

@@ -4,7 +4,7 @@
     </settings>
 
     <create_query>
-        CREATE TABLE t_subcolumns (a Array(UInt64), s Nullable(String), m Map(String, UInt64)) ENGINE = MergeTree ORDER BY tuple()
+        CREATE TABLE t_subcolumns (a Array(UInt64) CODEC(LZ4), s Nullable(String), m Map(String, UInt64) CODEC(LZ4)) ENGINE = MergeTree ORDER BY tuple()
     </create_query>
 
     <fill_query>

@@ -1,6 +1,9 @@
 #include <Parsers/IParser.h>
 #include <cstring>
 #include <iostream>
+#include <limits>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -8,6 +11,17 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int TOO_SLOW_PARSING;
+}
+
+
+void IParser::Pos::addBacktracks(size_t count)
+{
+    const size_t sum = backtracks + count;
+    backtracks = static_cast<uint32_t>(std::min<size_t>(sum, std::numeric_limits<uint32_t>::max()));
+
+    if (max_backtracks && sum > max_backtracks)
+        throw Exception(ErrorCodes::TOO_SLOW_PARSING, "Maximum amount of backtracking ({}) exceeded in the parser. "
+            "Consider rising max_parser_backtracks parameter.", max_backtracks);
 }
 
 
@@ -21,12 +35,7 @@ IParser::Pos & IParser::Pos::operator=(const IParser::Pos & rhs)
     in_column_named_from_lookahead = rhs.in_column_named_from_lookahead;
 
     if (rhs < *this)
-    {
-        ++backtracks;
-        if (max_backtracks && backtracks > max_backtracks)
-            throw Exception(ErrorCodes::TOO_SLOW_PARSING, "Maximum amount of backtracking ({}) exceeded in the parser. "
-                "Consider rising max_parser_backtracks parameter.", max_backtracks);
-    }
+        addBacktracks(1);
 
     TokenIterator::operator=(rhs);
 
@@ -43,9 +52,9 @@ static bool intersects(T a_begin, T a_end, T b_begin, T b_end)
 }
 
 
-std::vector<HighlightedRange> expandHighlights(const std::set<HighlightedRange> & highlights)
+VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryTracking<HighlightedRange> & highlights)
 {
-    std::vector<HighlightedRange> result;
+    VectorWithMemoryTracking<HighlightedRange> result;
     result.reserve(highlights.size());
 
     for (const auto & range : highlights)

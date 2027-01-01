@@ -20,11 +20,11 @@ ColumnsDescription StorageSystemKeeperSnapshots::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"last_log_index", std::make_shared<DataTypeUInt64>(), "Last log index covered by the snapshot."},
-        {"path", std::make_shared<DataTypeString>(), "Snapshot file path on the disk."},
-        {"disk_name", std::make_shared<DataTypeString>(), "Name of the disk that stores the snapshot."},
-        {"size_bytes", std::make_shared<DataTypeUInt64>(), "Size of the snapshot file on disk."},
-        {"last_modified_at", std::make_shared<DataTypeDateTime>(), "Last modification time of the snapshot file."},
+        {"last_log_index", make_intrusive<DataTypeUInt64>(), "Last log index covered by the snapshot."},
+        {"path", make_intrusive<DataTypeString>(), "Snapshot file path on the disk."},
+        {"disk_name", make_intrusive<DataTypeString>(), "Name of the disk that stores the snapshot."},
+        {"size_bytes", make_intrusive<DataTypeUInt64>(), "Size of the snapshot file on disk."},
+        {"last_modified_at", make_intrusive<DataTypeDateTime>(), "Last modification time of the snapshot file."},
         {"is_received", DataTypeFactory::instance().get("Bool"), "True if the snapshot is currently being received from the leader. For such rows `size_bytes` and `last_modified_at` reflect the partial file as written so far and may underreport."},
         {"exists_on_disk", DataTypeFactory::instance().get("Bool"), "Whether the snapshot file is currently present on disk. Always true for finalized snapshots (`is_received` = false) unless the file was removed out of band or is corrupted; may be false for snapshots being received (`is_received` = true) before any bytes are written."},
     };
@@ -60,13 +60,20 @@ void StorageSystemKeeperSnapshots::fillData(MutableColumns & res_columns, Contex
         }
 
         size_t i = 0;
-        res_columns[i++]->insert(entry.last_log_index);
-        res_columns[i++]->insert(entry.path);
-        res_columns[i++]->insert(entry.disk->getName());
-        res_columns[i++]->insert(size_bytes);
-        res_columns[i++]->insert(last_modified_at);
-        res_columns[i++]->insert(static_cast<UInt8>(entry.is_received));
-        res_columns[i++]->insert(static_cast<UInt8>(exists_on_disk));
+        res_columns[i]->insert(entry.last_log_index);
+        ++i;
+        res_columns[i]->insert(entry.path);
+        ++i;
+        res_columns[i]->insert(entry.disk->getName());
+        ++i;
+        res_columns[i]->insert(size_bytes);
+        ++i;
+        res_columns[i]->insert(last_modified_at);
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(entry.is_received));
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(exists_on_disk));
+        ++i;
     }
 }
 

@@ -27,6 +27,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/assert_cast.h>
 #include <Common/StackWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -43,6 +44,7 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER;
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_IDENTIFIER;
 }
 
 namespace Setting
@@ -247,13 +249,12 @@ VectorWithMemoryTracking<ConstantColumnPosition> getConstantColumnPositionsAfter
 
 VectorWithMemoryTracking<ConstantColumnPosition> collectConstantColumnsAfterFilter(
     const ActionsDAG & dag,
-    const String & filter_column_name,
+    const ActionsDAG::Node * filter,
     const Block & transformed_header)
 {
     VectorWithMemoryTracking<ConstantColumnPosition> result;
     UnorderedSetWithMemoryTracking<size_t> added_positions;
 
-    const auto * filter = &dag.findInOutputs(filter_column_name);
     StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     nodes.push(filter);
@@ -317,29 +318,27 @@ auto incrementProfileEvents = [](size_t num_rows, const Columns & columns)
 
 /// The part of transformHeader after the expression: validate the filter column type
 /// and remove the filter column if requested.
-static Block checkAndRemoveFilterColumn(Block result, const String & filter_column_name, bool remove_filter_column)
+static Block checkAndRemoveFilterColumn(Block result, size_t filter_column_position, bool remove_filter_column)
 {
-    auto filter_type = result.getByName(filter_column_name).type;
-    if (!FilterTransform::canUseType(filter_type))
+    chassert(filter_column_position < result.columns());
+    const auto & filter_column = result.getByPosition(filter_column_position);
+    if (!FilterTransform::canUseType(filter_column.type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER,
             "Illegal type {} of column {} for filter. Must be native integer or float type",
-            filter_type->getName(), filter_column_name);
+            filter_column.type->getName(), filter_column.name);
 
     if (remove_filter_column)
-        result.erase(filter_column_name);
+        result.erase(filter_column_position);
 
     return result;
 }
 
-/// constant folding in prepare misses an empty set behind a Nullable argument - no constness at 0 rows
-static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & checked)
+using AlwaysFalseByEmptySet = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
+
+static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked);
+
+static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
 {
-    while (node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.at(0);
-
-    if (!checked.insert(node).second)
-        return false;
-
     if (node->type != ActionsDAG::ActionType::FUNCTION)
         return false;
 
@@ -347,16 +346,16 @@ static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, UnorderedSetW
 
 #if USE_EMBEDDED_COMPILER
     if (node->is_function_compiled)
-    {
-        auto conjuncts = ActionsDAG::getCompiledConjuncts(*node);
-        return std::any_of(conjuncts.begin(), conjuncts.end(), is_always_false);
-    }
+        return ActionsDAG::isCompiledAlwaysFalse(*node, is_always_false);
 #endif
 
     const auto & function_name = node->function_base->getName();
 
     if (function_name == "and")
         return std::any_of(node->children.begin(), node->children.end(), is_always_false);
+
+    if (function_name == "or")
+        return std::all_of(node->children.begin(), node->children.end(), is_always_false);
 
     /// The negative variants never make the filter always false, and the -IgnoreSet variants must not fold
     if (function_name != "in" && function_name != "globalIn" && function_name != "nullIn" && function_name != "globalNullIn")
@@ -382,13 +381,39 @@ static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, UnorderedSetW
     return set && set->getTotalRowCount() == 0;
 }
 
+/// constant folding in prepare misses an empty set behind a Nullable argument - no constness at 0 rows
+static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.at(0);
+
+    /// A node shared by several branches of an `or` must give the same answer on every visit.
+    if (auto it = checked.find(node); it != checked.end())
+        return it->second;
+
+    bool always_false = isAlwaysFalseByEmptySetImpl(node, checked);
+    checked.emplace(node, always_false);
+    return always_false;
+}
+
 Block FilterTransform::transformHeader(
     const Block & header, const ActionsDAG * expression, const String & filter_column_name, bool remove_filter_column)
 {
     /// updateHeader (dry-run evaluation) correctly handles constant propagation,
     /// unlike expression->execute() which would fail with not-ready sets.
-    return checkAndRemoveFilterColumn(
-        expression ? expression->updateHeader(header) : header, filter_column_name, remove_filter_column);
+    Block result = expression ? expression->updateHeader(header) : header;
+    const size_t filter_column_position = result.getPositionByName(filter_column_name);
+    return checkAndRemoveFilterColumn(std::move(result), filter_column_position, remove_filter_column);
+}
+
+FilterTransform::Binding FilterTransform::bindByNames(
+    const Block & header, const Block & transformed_header, const ExpressionActions * expression, const String & filter_column_name)
+{
+    Binding binding;
+    if (expression)
+        binding.input_positions = expression->getInputPositions(header);
+    binding.filter_column_position = transformed_header.getPositionByName(filter_column_name);
+    return binding;
 }
 
 FilterTransform::FilterTransform(
@@ -427,37 +452,97 @@ FilterTransform::FilterTransform(
     std::optional<std::pair<UInt64, String>> condition_,
     bool update_row_numbers_info_,
     std::optional<bool> optimize_constant_columns_after_filter_)
-    : ISimpleTransform(
+    : FilterTransform(
             header_,
-            std::make_shared<const Block>(checkAndRemoveFilterColumn(*transformed_header_, filter_column_name_, remove_filter_column_)),
+            transformed_header_,
+            expression_,
+            bindByNames(*header_, *transformed_header_, expression_.get(), filter_column_name_),
+            remove_filter_column_,
+            on_totals_,
+            std::move(rows_filtered_),
+            std::move(condition_),
+            update_row_numbers_info_,
+            optimize_constant_columns_after_filter_)
+{
+}
+
+FilterTransform::FilterTransform(
+    SharedHeader header_,
+    SharedHeader transformed_header_,
+    ExpressionActionsPtr expression_,
+    const VectorWithMemoryTracking<std::optional<size_t>> & input_positions_,
+    size_t filter_output_,
+    bool remove_filter_column_,
+    bool on_totals_,
+    std::shared_ptr<std::atomic<size_t>> rows_filtered_,
+    std::optional<std::pair<UInt64, String>> condition_,
+    bool update_row_numbers_info_,
+    std::optional<bool> optimize_constant_columns_after_filter_)
+    : FilterTransform(
+            header_,
+            transformed_header_,
+            expression_,
+            Binding{expression_->getInputPositions(*header_, input_positions_), filter_output_},
+            remove_filter_column_,
+            on_totals_,
+            std::move(rows_filtered_),
+            std::move(condition_),
+            update_row_numbers_info_,
+            optimize_constant_columns_after_filter_)
+{
+}
+
+FilterTransform::FilterTransform(
+    SharedHeader header_,
+    SharedHeader transformed_header_,
+    ExpressionActionsPtr expression_,
+    Binding binding_,
+    bool remove_filter_column_,
+    bool on_totals_,
+    std::shared_ptr<std::atomic<size_t>> rows_filtered_,
+    std::optional<std::pair<UInt64, String>> condition_,
+    bool update_row_numbers_info_,
+    std::optional<bool> optimize_constant_columns_after_filter_)
+    : ISimpleTransform(
+            std::move(header_),
+            std::make_shared<const Block>(checkAndRemoveFilterColumn(*transformed_header_, binding_.filter_column_position, remove_filter_column_)),
             true)
     , expression(std::move(expression_))
-    , filter_column_name(std::move(filter_column_name_))
+    , input_positions(std::move(binding_.input_positions))
     , remove_filter_column(remove_filter_column_)
     , on_totals(on_totals_)
     , update_row_numbers_info(update_row_numbers_info_)
+    , filter_column_position(binding_.filter_column_position)
     , rows_filtered(rows_filtered_)
-    , condition(condition_)
+    , condition(std::move(condition_))
     , transformed_header(*transformed_header_)
     , optimize_constant_columns_after_filter(optimize_constant_columns_after_filter_)
 {
     if (expression)
     {
+        /// The header after the expression is its outputs, then the columns that it does not read.
+        const auto & outputs = expression->getActionsDAG().getOutputs();
+        if (filter_column_position >= outputs.size())
+            throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
+                "Unknown identifier: '{}'", transformed_header.getByPosition(filter_column_position).name);
+
+        const auto * node = outputs[filter_column_position];
         if (optimize_constant_columns_after_filter.value_or(true))
-            constant_columns_after_filter
-                = collectConstantColumnsAfterFilter(expression->getActionsDAG(), filter_column_name, transformed_header);
+            constant_columns_after_filter = collectConstantColumnsAfterFilter(expression->getActionsDAG(), node, transformed_header);
 
         set_spillables.add(expression->getActionsDAG());
         /// Special check to stop queries like "WHERE ignore(...)"
-        const auto * node = &expression->getActionsDAG().findInOutputs(filter_column_name);
         while (node->type == ActionsDAG::ActionType::ALIAS)
             node = node->children[0];
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "ignore")
             always_false = true;
-    }
 
-    filter_column_position = transformed_header.getPositionByName(filter_column_name);
+        count_rows_before_filtering = std::ranges::any_of(
+            expression->getActionsDAG().getNodes(),
+            [](const ActionsDAG::Node & dag_node)
+            { return dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base->getName() == "__applyFilter"; });
+    }
 
     auto & column = transformed_header.getByPosition(filter_column_position).column;
     if (column)
@@ -481,12 +566,17 @@ IProcessor::Status FilterTransform::prepare()
         if (!always_false && expression && !on_totals)
         {
             const auto & actions_dag = expression->getActionsDAG();
-            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> checked;
-            always_false = isAlwaysFalseByEmptySet(&actions_dag.findInOutputs(filter_column_name), checked);
+            AlwaysFalseByEmptySet checked;
+            always_false = isAlwaysFalseByEmptySet(actions_dag.getOutputs()[filter_column_position], checked);
 
             if (!always_false)
             {
-                auto header = actions_dag.updateHeader(getInputPort().getHeader());
+                ActionsDAG::InputPositions bound_positions;
+                bound_positions.reserve(input_positions.size());
+                for (const auto position : input_positions)
+                    bound_positions.push_back(position < 0 ? std::nullopt : std::optional<size_t>(position));
+
+                auto header = actions_dag.updateHeader(getInputPort().getHeader(), bound_positions);
                 auto & column = header.getByPosition(filter_column_position).column;
                 if (column)
                     always_false = ConstantFilterDescription(*column).always_false;
@@ -575,7 +665,7 @@ namespace
 /// Compose `filter` (a dense mask over this chunk's pre-filter rows) into the chunk's
 /// `ChunkInfoRowNumbers.applied_filter`, mirroring `DeletionVectorTransform`, so physical row
 /// numbers survive filtering. No-op when the chunk carries no such info.
-void updateRowNumbersInfo(const Chunk & chunk, const IColumn::Filter & filter)
+void updateRowNumbersInfo(const Chunk & chunk, IColumn::FilterView filter)
 {
     auto row_numbers_info = chunk.getChunkInfos().get<ChunkInfoRowNumbers>();
     if (!row_numbers_info)
@@ -607,7 +697,7 @@ void updateRowNumbersInfo(const Chunk & chunk, const IColumn::Filter & filter)
         /// First filtering on this chunk: the mask directly becomes the applied filter.
         /// `IColumnFilter` (PaddedPODArray) is noncopyable, so copy explicitly via `assign`.
         applied_filter.emplace();
-        applied_filter->assign(filter);
+        applied_filter->assign(filter.begin(), filter.end());
     }
 }
 
@@ -632,32 +722,27 @@ void FilterTransform::doTransform(Chunk & chunk)
 {
     size_t num_rows_before_filtration = chunk.getNumRows();
     auto columns = chunk.detachColumns();
-    DataTypes types;
 
+    if (isCancelled())
     {
-        Block block = getInputPort().getHeader().cloneWithColumns(columns);
-        columns.clear();
+        stopReading();
+        return;
+    }
 
-        if (isCancelled())
-        {
-            stopReading();
-            return;
-        }
+    if (expression)
+        columns = expression->executeOnColumns(
+            std::move(columns), getInputPort().getHeader(), input_positions, num_rows_before_filtration, false, &getCancellationFlag());
 
-        if (expression)
-            expression->execute(block, num_rows_before_filtration, false, false, &getCancellationFlag());
-
-        if (isCancelled())
-        {
-            stopReading();
-            return;
-        }
-
-        columns = block.getColumns();
-        types = block.getDataTypes();
+    if (isCancelled())
+    {
+        stopReading();
+        return;
     }
 
     size_t num_columns = columns.size();
+    if (num_columns != transformed_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The filter got {} columns, the header after its expression is [{}]", num_columns, transformed_header.dumpStructure());
     ColumnPtr filter_column = columns[filter_column_position];
     ConstantFilterDescription constant_filter_description(*filter_column);
 
@@ -711,12 +796,15 @@ void FilterTransform::doTransform(Chunk & chunk)
       */
     size_t first_non_constant_column = num_columns;
     size_t min_size_in_memory = std::numeric_limits<size_t>::max();
-    for (size_t i = 0; i < num_columns; ++i)
+    /// Without a candidate the loop below picks no column to filter first, so the survivors are counted in the mask.
+    const size_t num_candidate_columns = count_rows_before_filtering ? 0 : num_columns;
+    for (size_t i = 0; i < num_candidate_columns; ++i)
     {
-        DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(types[i]);
+        const auto & type = transformed_header.getByPosition(i).type;
+        DataTypePtr type_not_null = removeNullableOrLowCardinalityNullable(type);
         if (i != filter_column_position && !isColumnConst(*columns[i]) && type_not_null->isValueRepresentedByNumber())
         {
-            size_t size_in_memory = type_not_null->getSizeOfValueInMemory() + (isNullableOrLowCardinalityNullable(types[i]) ? 1 : 0);
+            size_t size_in_memory = type_not_null->getSizeOfValueInMemory() + (isNullableOrLowCardinalityNullable(type) ? 1 : 0);
             if (size_in_memory < min_size_in_memory)
             {
                 min_size_in_memory = size_in_memory;
@@ -768,7 +856,7 @@ void FilterTransform::doTransform(Chunk & chunk)
     if (update_row_numbers_info && chunk.getChunkInfos().get<ChunkInfoRowNumbers>())
     {
         auto mask_column = FilterDescription::preprocessFilterColumn(filter_column);
-        const IColumn::Filter & mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
+        IColumn::FilterView mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
         updateRowNumbersInfo(chunk, mask);
     }
 

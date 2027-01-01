@@ -29,6 +29,18 @@ struct SelectivityEstimate
     double reported_value = 1.0;
     bool reliable = false;
     bool has_equi = false;
+
+    /// An equi join without reliable NDV is estimated by assuming that the key of one side is unique.
+    [[nodiscard]] bool assumesUniqueKey() const { return has_equi && !reliable; }
+
+    /// Accounts for one more predicate of the same join.
+    void add(const SelectivityEstimate & other)
+    {
+        value = std::min(value, other.value);
+        reported_value = std::min(reported_value, other.reported_value);
+        reliable |= other.reliable;
+        has_equi |= other.has_equi;
+    }
 };
 
 using SelectivityCache = UnorderedMapWithMemoryTracking<JoinActionRef, SelectivityEstimate>;
@@ -40,6 +52,18 @@ struct ColumnDistinctValues
     /// `ndv` if known, otherwise the row count of the column's relation; 0 when neither is known.
     UInt64 upper_bound = 0;
 };
+
+/// About three standard errors of `uniq_v2` statistics (`uniqCombined64` with 2^12 cells, 1.6% each).
+constexpr double DISTINCT_COUNT_SKETCH_ERROR = 0.05;
+
+/// A measured key count within the sketch error of the row count, or above it, is the row count: the key is unique.
+inline UInt64 joinKeyDistinctValues(const ColumnStats & stats, std::optional<UInt64> rows)
+{
+    if (stats.ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics && rows && *rows > 0
+        && static_cast<double>(stats.num_distinct_values) >= (1.0 - DISTINCT_COUNT_SKETCH_ERROR) * static_cast<double>(*rows))
+        return *rows;
+    return stats.num_distinct_values;
+}
 
 /// Number of distinct values of a join-key column.
 inline ColumnDistinctValues getColumnStats(
@@ -57,7 +81,10 @@ inline ColumnDistinctValues getColumnStats(
         {
             auto col_it = it->second->column_stats.find(column_name);
             if (col_it != it->second->column_stats.end())
-                return {col_it->second.num_distinct_values, col_it->second.num_distinct_values};
+            {
+                const UInt64 ndv = joinKeyDistinctValues(col_it->second, it->second->estimated_rows);
+                return {ndv, ndv};
+            }
             return {{}, it->second->estimated_rows.value_or(0)};
         }
         return {};
@@ -65,7 +92,10 @@ inline ColumnDistinctValues getColumnStats(
 
     const auto & relation_stat = relation_stats.at(rel_id.value());
     if (auto it = relation_stat.column_stats.find(column_name); it != relation_stat.column_stats.end())
-        return {it->second.num_distinct_values, it->second.num_distinct_values};
+    {
+        const UInt64 ndv = joinKeyDistinctValues(it->second, relation_stat.estimated_rows);
+        return {ndv, ndv};
+    }
     return {{}, relation_stat.estimated_rows.value_or(0)};
 }
 
@@ -116,13 +146,7 @@ inline SelectivityEstimate computeSelectivity(
 {
     SelectivityEstimate estimate;
     for (const auto & edge : edges)
-    {
-        auto edge_estimate = computeSelectivity(query_graph, dp_table, expression_selectivity, *edge);
-        estimate.value = std::min(estimate.value, edge_estimate.value);
-        estimate.reported_value = std::min(estimate.reported_value, edge_estimate.reported_value);
-        estimate.reliable |= edge_estimate.reliable;
-        estimate.has_equi |= edge_estimate.has_equi;
-    }
+        estimate.add(computeSelectivity(query_graph, dp_table, expression_selectivity, *edge));
     return estimate;
 }
 
@@ -145,7 +169,7 @@ inline double estimateJoinedRows(
         return selectivity.reported_value * lhs * rhs;
     if (selectivity.reliable)
         return selectivity.value * lhs * rhs;
-    if (selectivity.has_equi)
+    if (selectivity.assumesUniqueKey())
         return std::max(lhs, rhs);
     return lhs * rhs;
 }
@@ -198,6 +222,9 @@ inline std::optional<UInt64> estimateJoinCardinality(
 
     double joined_rows = std::max(estimateJoinedRows(selectivity, left_rows, right_rows), 1.0);
 
+    if (selectivity.assumesUniqueKey() && (join_kind == JoinKind::Left || join_kind == JoinKind::Right))
+        joined_rows = std::max(join_kind == JoinKind::Left ? lhs : rhs, 1.0);
+
     if (join_kind == JoinKind::Left)
         joined_rows = std::max(joined_rows, lhs);
     if (join_kind == JoinKind::Right)
@@ -222,6 +249,19 @@ inline std::optional<UInt64> estimateJoinCardinality(
     JoinKind join_kind = JoinKind::Inner)
 {
     return estimateJoinCardinality(left->estimated_rows, right->estimated_rows, selectivity, join_kind);
+}
+
+/// Whether the estimate of a join rests on a key assumed unique for lack of NDV, by this join or below it.
+inline bool joinEstimateAssumesUniqueKey(bool assumes_unique_key, JoinKind kind, JoinStrictness strictness, bool left, bool right)
+{
+    if (assumes_unique_key && (kind == JoinKind::Left || kind == JoinKind::Right))
+    {
+        const bool exact = strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny || strictness == JoinStrictness::Asof;
+        return !exact || (kind == JoinKind::Left ? left : right);
+    }
+    if (assumes_unique_key && kind != JoinKind::Full)
+        return true;
+    return left || right;
 }
 
 inline double computeJoinCost(const DPJoinEntryPtr & left, const DPJoinEntryPtr & right, const SelectivityEstimate & selectivity)
@@ -281,7 +321,7 @@ inline bool isCheaperPlan(double cost, double rows_cost, double stored_cost, dou
 /// A sort-merge join charges its own work, on the scale of a hash join with `computeHashJoinWork`, so plans of different
 /// join trees compare, whichever methods they use. A sharded merge reads `probe_fraction` of the larger input, plus a margin.
 inline double computeMergeJoinCost(
-    const MergeJoinInput & left, const MergeJoinInput & right, const SelectivityEstimate & selectivity, bool sharded, double probe_fraction)
+    const MergeJoinInput & left, const MergeJoinInput & right, double joined_rows, bool sharded, double probe_fraction)
 {
     const double row_cost = sharded ? MERGE_SHARDED_ROW_COST : MERGE_UNSHARDED_ROW_COST;
     const double probe_read = sharded ? std::min(1.0, probe_fraction + MERGE_PROBE_READ_MARGIN) : 1.0;
@@ -298,7 +338,7 @@ inline double computeMergeJoinCost(
     };
     const double merge_join = MERGE_JOIN_FIXED_COST + input_cost(left, left_probes ? probe_read : 1.0)
         + input_cost(right, left_probes ? 1.0 : probe_read);
-    return left.cost + right.cost + estimateJoinedRows(selectivity, left.rows, right.rows) + merge_join;
+    return left.cost + right.cost + joined_rows + merge_join;
 }
 
 }

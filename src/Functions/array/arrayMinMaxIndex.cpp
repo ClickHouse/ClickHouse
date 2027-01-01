@@ -31,7 +31,7 @@ struct ArrayMinMaxIndexImpl
 
     static DataTypePtr getReturnType(const DataTypePtr &, const DataTypePtr &)
     {
-        return std::make_shared<DataTypeUInt32>();
+        return make_intrusive<DataTypeUInt32>();
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)

@@ -196,16 +196,41 @@ ClickPipes для Postgres стремится максимально натив�
 
 В настоящее время мы не поддерживаем настройку пользовательских сопоставлений типов данных в рамках пайпа. Однако обратите внимание, что сопоставление типов данных по умолчанию, используемое в ClickPipes, максимально приближено к нативным типам. Большинство типов столбцов в Postgres реплицируются в максимально близкие им нативные эквиваленты в ClickHouse. Например, типы целочисленных массивов в Postgres реплицируются как типы целочисленных массивов в ClickHouse.
 
-<div id="how-are-json-and-jsonb-columns-replicated-from-postgres">
-  ### Как реплицируются столбцы `json` и `jsonb` из Postgres? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
-</div>
+### Как реплицируются столбцы `json` и `jsonb` из Postgres? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 
-Столбцы `json` и `jsonb` реплицируются в ClickHouse как тип String из-за несовместимости с [нативным типом JSON](/ru/reference/data-types/newjson). Например:
+По умолчанию столбцы `json` и `jsonb` реплицируются в ClickHouse как `String`. Для их последующей обработки можно напрямую применять к столбцам [функции JSON](/ru/reference/functions/regular-functions/json-functions). Для повышения производительности запросов можно также использовать materialized view, чтобы извлекать нужные поля в типизированные столбцы.
 
-* PostgreSQL допускает на верхнем уровне любое корректное значение JSON (строки, числа, массивы), тогда как тип JSON в ClickHouse поддерживает только объекты.
-* Ключи, содержащие точки (например, &quot;app.kubernetes.io/name&quot;), тип JSON в ClickHouse также интерпретирует как вложенные пути, что может изменить структуру данных.
+Также их можно реплицировать как [нативный тип JSON](/ru/reference/data-types/newjson) ClickHouse, чтобы обращаться к полям в запросах как к подстолбцам.
 
-Чтобы работать с JSON-строками после Postgres CDC ClickPipe, можно напрямую применять [JSON functions](/ru/reference/functions/regular-functions/json-functions) к столбцам, чтобы извлекать и обрабатывать данные. Для повышения query performance можно также использовать materialized view: извлекать нужные поля в typed columns или приводить столбец к нативному типу JSON (учитывая, что приведение может завершиться ошибкой из-за межплатформенной несовместимости типов).
+#### Нативный JSON {#postgres-native-json}
+
+<Note>
+  Нативное сопоставление типов JSON можно настроить только при создании ClickPipe. Чтобы изменить его для существующего ClickPipe, необходимо создать ClickPipe заново.
+</Note>
+
+Чтобы включить нативное сопоставление типов JSON, включите параметр **Sync JSON values in native JSON format** при настройке таблиц для нового ClickPipe. При использовании [OpenAPI](/ru/integrations/clickpipes/programmatic-access/openapi) задайте для `useJsonNativeFormat` значение `true` в настройках источника Postgres. При использовании [Terraform](/ru/integrations/clickpipes/programmatic-access/terraform) задайте для `use_json_native_format` значение `true` в `source.postgres.settings` (провайдер версии 3.45.0 или новее).
+
+| Тип Postgres        | Нативный JSON выключен (по умолчанию) | Нативный JSON включен | Нативный JSON включен, столбцы с типом Nullable включены |
+| ------------------- | ------------------------------------- | --------------------- | -------------------------------------------------------- |
+| `json`, `jsonb`     | `String`                              | `JSON`                | `Nullable(JSON)`                                         |
+| `json[]`, `jsonb[]` | `String`                              | `Array(JSON)`         | `Array(Nullable(JSON))`                                  |
+
+Тип JSON в ClickHouse допускает на верхнем уровне только объекты, тогда как Postgres разрешает любое значение JSON. ClickPipes оборачивает любое значение, не являющееся объектом, в `{"_value": ...}`. То же относится к каждому элементу массива `json[]` или `jsonb[]`:
+
+| Исходное значение            | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | Как для `JSON`      |
+| JSON `null`                  | `{}`                                                             | `{}`                |
+| SQL `NULL`                   | `{}`                                                             | `NULL`              |
+
+Массив со значением SQL `NULL` реплицируется как `[]`. В столбце `Array(JSON)` элементы со значением null реплицируются как `{}`, поэтому `[null, null]` превращается в `[{}, {}]`.
+
+Например, для столбца `preferences` типа `jsonb` и столбца `tags` типа `jsonb[]` поля объекта становятся подстолбцами, а обёрнутые значения размещаются в `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 <div id="what-happens-to-inserts-when-a-mirror-is-paused">
   ### Что происходит со вставками, когда mirror приостановлен? {#what-happens-to-inserts-when-a-mirror-is-paused}

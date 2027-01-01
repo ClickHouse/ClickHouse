@@ -8,14 +8,10 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse は、複数のカタログ (Unity、Glue、Polaris など) とのインテグレーションをサポートしています。このガイドでは、ClickHouse を介して [Lakehouse runtime catalog (別名 BigLake Metastore) ](https://docs.cloud.google.com/biglake/docs/) 内の Iceberg テーブルをクエリする手順を説明します。
 
 <Note>
-  この機能はベータのため、次の設定を有効にする必要があります。
+  このカタログはバージョン 26.12 以降、デフォルトで有効になっています。それより前のバージョンを使用している場合、または `compatibility` 設定で 26.12 より前のバージョンを指定している場合は、次のコマンドで有効化してください。
   `SET allow_database_iceberg = 1;`
 </Note>
 
@@ -34,8 +30,6 @@ ClickHouse から Lakehouse runtime catalog (BigLake Metastore) への接続を�
 OAuth 認証情報を用意したら、[DataLakeCatalog](/ja/reference/engines/database-engines/datalake) データベースエンジンを使用するデータベースを ClickHouse に作成します：
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE lakehouse_runtime_catalog
 ENGINE = DataLakeCatalog('https://biglake.googleapis.com/iceberg/v1/restcatalog')
 SETTINGS

@@ -17,11 +17,9 @@ Essas configurações estão disponíveis em [system.merge&#95;tree&#95;settings
 
 ## enable_adaptive_codec_selection {#enable_adaptive_codec_selection}
 
-<BetaBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nova configuração."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "A seleção adaptativa de codecs passou para Beta."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nova configuração."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "A seleção adaptativa de codecs está pronta para produção e habilitada por padrão."}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "0"},{"label": "A seleção adaptativa de codecs passou para Beta."}]}]} />
 
 Quando habilitada, a execução de mesclagem e mutações escolhe um codec por bloco para colunas que usam o codec padrão (sem cláusula `CODEC` ou com `CODEC(Default)`).
 Os candidatos são o codec padrão da tabela (consulte a configuração `default_compression_codec`), `NONE` e codecs especializados adequados ao tipo da coluna, cada um isoladamente e também seguido do codec padrão, quando este for uma compressão de uso geral, como `LZ4` ou `ZSTD`.
@@ -100,12 +98,25 @@ Valores possíveis:
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Habilita por padrão a combinação de atualizações de máscara de linha"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "Habilita por padrão a combinação de atualizações de máscara de linha"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "A alteração recebeu backport para a 26.8 e está registrada nessa versão."}]}]} />
 
 Combina comandos singleton adjacentes `UPDATE _row_exists = 0` durante a mutação de uma
 parte Wide com armazenamento Full. Os comandos de mutação persistidos e suas
 versões não são alterados.
 Defina como false para executar cada comando separadamente.
+
+## enable_text_index_phrase_search {#enable_text_index_phrase_search}
+
+**Nomes alternativos**: `allow_experimental_text_index_phrase_search`
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "Nova configuração"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "A busca por frase passa a ser Beta e fica habilitada por padrão. Adicionado o nome alternativo para configuração `allow_experimental_text_index_phrase_search`."}]}]} />
+
+Permite criar índices de texto com o argumento `support_phrase_search`,
+que armazena as posições dos tokens para oferecer suporte à correspondência exata de frases.
 
 ## enable_the_endpoint_id_with_zookeeper_name_prefix {#enable_the_endpoint_id_with_zookeeper_name_prefix}
 

@@ -178,6 +178,7 @@ namespace
     using SettingFieldRestoreUDFCreationMode = SettingFieldRestoreAccessCreationMode;
     using SettingFieldRestoreNamedCollectionCreationMode = SettingFieldRestoreAccessCreationMode;
     using SettingFieldRestoreWorkloadsAndResourcesCreationMode = SettingFieldRestoreAccessCreationMode;
+    using SettingFieldRestoreHandlerCreationMode = SettingFieldRestoreAccessCreationMode;
 }
 
 #if CLICKHOUSE_CLOUD
@@ -213,6 +214,7 @@ namespace
     M(RestoreUDFCreationMode, create_function) \
     M(RestoreNamedCollectionCreationMode, create_named_collection) \
     M(RestoreWorkloadsAndResourcesCreationMode, create_workloads_and_resources) \
+    M(RestoreHandlerCreationMode, create_handler) \
     M(Bool, allow_azure_native_copy) \
     M(Bool, allow_s3_native_copy) \
     M(Bool, use_same_s3_credentials_for_base_backup) \
@@ -297,7 +299,7 @@ void RestoreSettings::copySettingsToQuery(ASTBackupQuery & query) const
 
     /// Read from the incoming clause before it is replaced.
     const auto core_default_names = extractCoreSettingsFromQuery(query).default_names;
-    query.settings = makeSettingsClauseForOtherHosts(std::move(changes), core_settings, core_default_names);
+    query.setSettings(makeSettingsClauseForOtherHosts(std::move(changes), core_settings, core_default_names));
 
     auto base_backup_name = base_backup_info ? base_backup_info->toAST() : nullptr;
     if (base_backup_name)
@@ -305,7 +307,7 @@ void RestoreSettings::copySettingsToQuery(ASTBackupQuery & query) const
     else
         query.reset(query.base_backup_name);
 
-    query.cluster_host_ids = !cluster_host_ids.empty() ? BackupSettings::Util::clusterHostIDsToAST(cluster_host_ids) : nullptr;
+    query.setClusterHostIDs(!cluster_host_ids.empty() ? BackupSettings::Util::clusterHostIDsToAST(cluster_host_ids) : nullptr);
 }
 
 std::map<String, String> RestoreSettings::getSerializedSettings() const

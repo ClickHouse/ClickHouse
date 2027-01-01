@@ -2,6 +2,7 @@
 #include <Processors/Chunk.h>
 #include <Processors/FractionalLimitTransform.h>
 
+#include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <Processors/Port.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeLogEntry.h>
@@ -25,7 +26,8 @@ void FractionalLimitTransform::finalizeLimits()
     limit_rows = static_cast<UInt64>(std::ceil(static_cast<double>(total_input_rows) * limit_fraction));
     offset_rows += static_cast<UInt64>(std::ceil(static_cast<double>(total_input_rows) * offset_fraction));
 
-    if (with_ties && rows_processed < limit_rows + offset_rows)
+    const bool limit_is_unreachable = limit_rows > std::numeric_limits<UInt64>::max() - offset_rows;
+    if (with_ties && (limit_is_unreachable || rows_processed < limit_rows + offset_rows))
         ties_last_row = {};
 
     limits_are_final = true;
@@ -38,13 +40,12 @@ FractionalLimitTransform::FractionalLimitTransform(
     UInt64 offset_,
     size_t num_streams,
     bool with_ties_,
-    SortDescription limit_with_ties_sort_description_)
+    PositionalSortDescription limit_with_ties_sort_description_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit_fraction(limit_fraction_)
     , offset_fraction(offset_fraction_)
     , offset_rows(offset_)
     , with_ties(with_ties_)
-    , limit_with_ties_sort_description(std::move(limit_with_ties_sort_description_))
 {
     if (limit_fraction <= 0.0 || limit_fraction >= 1.0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Fractional LIMIT values must be in the range (0, 1)");
@@ -71,19 +72,29 @@ FractionalLimitTransform::FractionalLimitTransform(
         ++stream_idx;
     }
 
-    for (const auto & desc : limit_with_ties_sort_description)
-        sort_key_positions.push_back(header_->getPositionByName(desc.column_name));
+    for (auto & desc : limit_with_ties_sort_description_)
+    {
+        /// A constant column has the same value in every row, so it never ends a run of ties.
+        const auto & column = header_->getByPosition(desc.column_number).column;
+        if (column && isColumnConst(*column))
+            continue;
+        sort_key_positions.push_back(desc.column_number);
+        limit_with_ties_sort_description.push_back(std::move(desc));
+    }
 }
 
 Chunk FractionalLimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const
 {
     chassert(row < chunk.getNumRows());
     ColumnRawPtrs current_columns = extractSortColumns(chunk.getColumns());
-    MutableColumns last_row_sort_columns;
-    for (size_t i = 0; i < current_columns.size(); ++i)
+    Columns last_row_sort_columns;
+    last_row_sort_columns.reserve(current_columns.size());
+    for (const auto * column : current_columns)
     {
-        last_row_sort_columns.emplace_back(current_columns[i]->cloneEmpty());
-        last_row_sort_columns[i]->insertFrom(*current_columns[i], row);
+        auto row_column = column->cloneEmpty();
+        row_column->insertFrom(*column, row);
+        /// The next chunk can hold the key in another representation, and a full column compares only with a full one.
+        last_row_sort_columns.push_back(removeSpecialRepresentations(std::move(row_column)));
     }
     return Chunk(std::move(last_row_sort_columns), 1);
 }
