@@ -1,3 +1,4 @@
+import io
 import pytest
 import time
 import uuid
@@ -1916,6 +1917,33 @@ def test_async_insert_into_iceberg_table_with_forbidden_header():
         for table in ["iceberg_header_view", "iceberg_header_source", "iceberg_header"]:
             node1.query(f"DROP TABLE IF EXISTS {table}")
         node1.exec_in_container(["rm", "-f", S3_ENDPOINT_CONFIG_PATH])
+        node1.query("SYSTEM RELOAD CONFIG")
+
+
+def test_async_insert_into_url_database_table_with_globs():
+    # A table of a `URL` database asks the storage behind it before an insert is queued. Paths with globs can only be read.
+    config_path = "/etc/clickhouse-server/config.d/url_scheme_mappers.xml"
+    bucket = f"url-database-{uuid.uuid4().hex}"
+    cluster.create_minio_buckets([bucket], set_public_policy=True)
+    cluster.minio_client.put_object(bucket, "part1.tsv", io.BytesIO(b"1\n"), 2)
+    minio = f"http://{cluster.minio_host}:{cluster.minio_port}"
+    # The bucket is public, so the requests to it are not signed.
+    config = (
+        f'<clickhouse><url_scheme_mappers><gs><to replace="1">{minio}/{{bucket}}</to></gs></url_scheme_mappers>'
+        f"<s3><url_globs><endpoint>{minio}/{bucket}/</endpoint>"
+        "<use_environment_credentials>false</use_environment_credentials></url_globs></s3></clickhouse>"
+    )
+    try:
+        node1.exec_in_container(["bash", "-c", f"echo '{config}' > {config_path}"])
+        node1.query("SYSTEM RELOAD CONFIG")
+        node1.query(f"CREATE DATABASE url_globs ENGINE = URL('gs://{bucket}/')")
+        assert node1.query("SELECT * FROM url_globs.`part*.tsv`") == "1\n"
+        for mode in [{}, ASYNC_INSERT_NO_WAIT]:
+            error = node1.query_and_get_error("INSERT INTO url_globs.`part*.tsv` VALUES (2)", settings=mode)
+            assert "DATABASE_ACCESS_DENIED" in error, error
+    finally:
+        node1.query("DROP DATABASE IF EXISTS url_globs")
+        node1.exec_in_container(["rm", "-f", config_path])
         node1.query("SYSTEM RELOAD CONFIG")
 
 
