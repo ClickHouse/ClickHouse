@@ -516,6 +516,9 @@ public:
             if (input->result_name.starts_with(TEXT_INDEX_VIRTUAL_COLUMN_PREFIX))
                 virtual_column_inputs.emplace(input->result_name, input);
         }
+
+        while (std::ranges::any_of(actions_dag.getNodes(), [&](const auto & node) { return node.result_name.ends_with(transform_suffix); }))
+            transform_suffix += '_';
     }
 
     struct ResultReplacement
@@ -614,6 +617,9 @@ private:
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
+    /// `ActionsDAG::mergeNodes` matches nodes by name. With this suffix a node of a transform matches only a node of another
+    /// transform of the same haystack, and never a column or an alias named e.g. `lower(s)` or `1`.
+    String transform_suffix = "__index_transform";
 
     VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
     {
@@ -718,6 +724,9 @@ private:
         ActionsDAG::NodeMapping inputs_map;
         for (const auto * input : transform.getInputs())
             inputs_map.emplace(input, haystack);
+
+        for (const auto & node : transform.getNodes())
+            const_cast<ActionsDAG::Node &>(node).result_name += transform_suffix;
 
         ActionsDAG::NodeRawConstPtrs merged_outputs;
         actions_dag.mergeNodes(std::move(transform), &merged_outputs, &inputs_map);

@@ -1,0 +1,16 @@
+aliases
+1	1	zzz
+2	0	foo
+1	1	zzz
+2	0	foo
+1	1	['zzz']
+2	0	['foo']
+1	1	['zzz']
+2	0	['foo']
+the preprocessor is evaluated once
+1
+columns
+1
+1
+mutation
+2
