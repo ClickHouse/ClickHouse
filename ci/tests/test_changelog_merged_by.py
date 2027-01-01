@@ -300,7 +300,10 @@ def test_every_attribution_has_to_keep_merged_by():
     assert cn.lost_merged_by(OLD, edited, "2612") == ["1"]
 
 
-WRITE_LAMBDA = "clickhouse-gh-token-write"
+# The write lambda name differs between the public and private repos
+# (`clickhouse-gh-token-write` vs `clickhouseprivate-gh-token`), so take it from
+# the module under test rather than hardcoding it.
+WRITE_LAMBDA = cn.GH_AUTH_WRITE_LAMBDA_NAME
 
 
 def _shell(commands, script_ok=True, changed=True):
