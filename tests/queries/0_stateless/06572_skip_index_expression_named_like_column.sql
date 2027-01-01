@@ -42,6 +42,7 @@ SELECT '-- the name of a nested function, default settings';
 CREATE TABLE t_nested (id UInt64, x String, `lower(x)` String, INDEX i upper(lower(x)) TYPE minmax GRANULARITY 1, INDEX j `lower(x)` TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO t_nested VALUES (1, 'Aa', 'q'), (2, 'Bb', 'r');
+SELECT x, `lower(x)` FROM t_nested ORDER BY id;
 SELECT 'function', (SELECT count() FROM t_nested WHERE upper(lower(x)) = 'AA'), (SELECT count() FROM t_nested WHERE upper(lower(x)) = 'AA' SETTINGS use_skip_indexes = 0);
 
 SELECT '-- text index';
@@ -52,6 +53,8 @@ INSERT INTO t_text SETTINGS materialize_skip_indexes_on_insert = 0 VALUES (3, 'C
 OPTIMIZE TABLE t_text FINAL;
 SELECT x, `lower(x)` FROM t_text ORDER BY id;
 SELECT 'function', (SELECT count() FROM t_text WHERE hasToken(lower(x), 'cc')), (SELECT count() FROM t_text WHERE hasToken(lower(x), 'cc') SETTINGS use_skip_indexes = 0);
+SELECT 'the index is used', count() > 0
+FROM (EXPLAIN indexes = 1 SELECT x FROM t_text WHERE hasToken(lower(x), 'cc') SETTINGS use_skip_indexes_on_data_read = 0) WHERE explain ILIKE '%Granules: 1/%';
 
 SELECT '-- mutations of some columns and of the whole part';
 CREATE TABLE t_mutation (id UInt64, name String, `length(name)` UInt64, INDEX i length(name) TYPE minmax GRANULARITY 1)

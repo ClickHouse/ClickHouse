@@ -61,8 +61,8 @@ struct IndexDescription
     /// (if using the `escape_index_filenames`).
     bool escape_filenames{};
 
-    /// A function of the index has the name of a table column: `length(name)` next to a column `length(name)`. A block has one
-    /// column per name, so the writer calculates such an index separately, from the columns that it reads.
+    /// A function or an alias of the index has the name of a table column: `length(name)` next to a column `length(name)`. A block
+    /// has one column per name, so the writer calculates such an index separately, from the columns that it reads.
     bool is_calculated_by_writer{};
 
     /// The columns for this index in a block that is written to a part, and the expressions that produce them.

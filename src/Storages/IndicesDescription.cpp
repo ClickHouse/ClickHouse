@@ -332,6 +332,17 @@ ASTPtr replaceAliasesInExpressionList(ASTPtr index_expression, const ColumnsDesc
     return expr_list;
 }
 
+/// Aliases inside a subquery are local to it.
+void collectAliases(const ASTPtr & ast, NameSet & names)
+{
+    if (const String alias = ast->tryGetAlias(); !alias.empty())
+        names.insert(alias);
+    if (ast->as<ASTSubquery>())
+        return;
+    for (const auto & child : ast->children)
+        collectAliases(child, names);
+}
+
 }
 
 ASTPtr IndexDescription::getExpandedExpressionList(const ASTPtr & definition_ast, const ColumnsDescription & columns, ContextPtr context)
@@ -374,9 +385,10 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
 
     expression_list_ast = expr_list->clone();
 
-    NameSet function_names;
-    collectFunctionColumnNames(expression_list_ast, function_names);
-    is_calculated_by_writer = std::ranges::any_of(function_names, [&](const auto & function_name) { return columns.hasPhysical(function_name); });
+    NameSet result_names;
+    collectFunctionColumnNames(expression_list_ast, result_names);
+    collectAliases(expression_list_ast, result_names);
+    is_calculated_by_writer = std::ranges::any_of(result_names, [&](const auto & result_name) { return columns.hasPhysical(result_name); });
 
     /// The index is computed in the time zone of background merges, so its `DateTime` types have this time zone, as in `KeyDescription`.
     SessionTimezoneBlockerInThread session_timezone_blocker;

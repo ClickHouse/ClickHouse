@@ -19,12 +19,15 @@ function	1	1
 3	30
 function	1	1
 -- the name of a nested function, default settings
+Aa	q
+Bb	r
 function	1	1
 -- text index
 Aa	q
 Bb	r
 Cc	s
 function	1	1
+the index is used	1
 -- mutations of some columns and of the whole part
 xyz	77
 ab	43
