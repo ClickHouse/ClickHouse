@@ -1134,6 +1134,10 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
             continue;
         String filter_id(label->column->getDataAt(0));
 
+        /// The pruning predicate is an `IN` over the key, and `in` rejects a type with a dynamic structure, e.g. `Dynamic` or `JSON`.
+        if (node->children[1]->result_type->hasDynamicStructure())
+            continue;
+
         /// Argument 1: the probe key column, possibly wrapped in at most one CAST and/or aliases
         /// (composing the filter through expression steps turns a renamed key into an alias
         /// of the physical column - looking through it reports the physical name).
