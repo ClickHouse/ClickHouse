@@ -110,7 +110,7 @@ public:
         max_value = std::max(max_value, other.max_value);
     }
 
-    double quantile(double level) const
+    [[nodiscard]] double quantile(double level) const
     {
         const auto rank = static_cast<UInt64>(level * static_cast<double>(count));
         UInt64 seen = 0;
@@ -123,7 +123,7 @@ public:
         return static_cast<double>(max_value);
     }
 
-    double max() const { return static_cast<double>(max_value); }
+    [[nodiscard]] double max() const { return static_cast<double>(max_value); }
 
 private:
     static constexpr size_t precision_bits = 4;
@@ -294,7 +294,8 @@ private:
     template <typename F>
     ALWAYS_INLINE void measure(Latencies & latencies, F && f)
     {
-        if (++sequence % sample_period)
+        ++sequence;
+        if (sequence % sample_period != 0)
         {
             f();
             operations += measuring.load(std::memory_order_relaxed);
