@@ -18,6 +18,8 @@ USING	10.0.0.0/8	100
 USING	10.1.0.0/16	200
 dictionary()	10.0.0.0/8	100
 dictionary()	10.1.0.0/16	200
+Alias	10.0.0.0/8	100
+Alias	10.1.0.0/16	200
 POLYGON
 square
 1	square

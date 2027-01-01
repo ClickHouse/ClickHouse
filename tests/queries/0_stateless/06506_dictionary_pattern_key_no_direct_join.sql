@@ -4,6 +4,7 @@
 SET join_algorithm = 'direct,hash';
 SET join_use_nulls = 0;
 
+DROP TABLE IF EXISTS alias_ip;
 DROP DICTIONARY IF EXISTS dict_ip;
 DROP DICTIONARY IF EXISTS dict_string;
 DROP DICTIONARY IF EXISTS dict_polygon;
@@ -31,6 +32,8 @@ SELECT 'LEFT SEMI', a.prefix, d.asn FROM addresses AS a LEFT SEMI JOIN dict_ip A
 SELECT 'LEFT ANTI', a.prefix FROM addresses AS a LEFT ANTI JOIN dict_ip AS d ON a.prefix = d.prefix ORDER BY ALL;
 SELECT 'USING', prefix, d.asn FROM addresses AS a INNER JOIN dict_ip AS d USING (prefix) ORDER BY ALL;
 SELECT 'dictionary()', a.prefix, d.asn FROM addresses AS a INNER JOIN dictionary('dict_ip') AS d ON a.prefix = d.prefix ORDER BY ALL;
+CREATE TABLE alias_ip ENGINE = Alias('dict_ip');
+SELECT 'Alias', a.prefix, d.asn FROM addresses AS a INNER JOIN alias_ip AS d ON a.prefix = d.prefix ORDER BY ALL;
 SELECT a.prefix, d.asn FROM addresses AS a INNER JOIN dict_ip AS d ON a.prefix = d.prefix SETTINGS join_algorithm = 'direct'; -- { serverError NOT_IMPLEMENTED }
 
 SELECT 'POLYGON';
@@ -56,6 +59,7 @@ WHERE explain LIKE '%Algorithm: DirectKeyValueJoin%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT a.prefix, d.asn FROM addresses AS a LEFT JOIN dict_ip AS d ON a.prefix = d.prefix SETTINGS enable_parallel_replicas = 0)
 WHERE explain LIKE '%Algorithm: DirectKeyValueJoin%';
 
+DROP TABLE alias_ip;
 DROP DICTIONARY dict_ip;
 DROP DICTIONARY dict_string;
 DROP DICTIONARY dict_polygon;
