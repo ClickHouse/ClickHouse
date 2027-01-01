@@ -113,6 +113,7 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const BoundAg
                 continue;
             case AggregateFunctionRowSelection::Kind::BestRow:
             {
+                selection.updates_by_comparison &= function_selection.updates_by_comparison;
                 const size_t argument = function_selection.ordering_argument;
                 const TypeIndex type = function.getArgumentTypes()[argument]->getTypeId();
                 if (!isOrderingValueType(type))
@@ -128,6 +129,8 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const BoundAg
                 if (group != selection.ordering_groups.end())
                 {
                     selection.aggregate_slots[i] = group - selection.ordering_groups.begin();
+                    /// One comparison picks the row of several aggregates.
+                    selection.updates_by_comparison = false;
                     continue;
                 }
                 if (selection.ordering_groups.size() == adaptive_max_ordering_groups)
@@ -154,6 +157,7 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const BoundAg
                 continue;
             }
             case AggregateFunctionRowSelection::Kind::DistinctRows:
+                selection.updates_by_comparison &= function_selection.updates_by_comparison;
                 break;
         }
         /// The aggregates that reach this point are compared: a function of distinct rows, such as `uniq`,

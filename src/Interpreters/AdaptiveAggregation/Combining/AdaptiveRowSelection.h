@@ -96,6 +96,16 @@ struct AdaptiveRowSelection
     VectorWithMemoryTracking<size_t> count_aggregates;
     /// The aggregates whose arguments a miss repeats to combine, in query order.
     VectorWithMemoryTracking<size_t> compared_aggregates;
+    /// Whether adding a row to the states takes as many comparisons as combining it.
+    bool updates_by_comparison = true;
+
+    /// The comparisons that combining a row takes, or 0 when they save more work than they cost.
+    [[nodiscard]] size_t comparisonsPerRow(bool key_is_fixed_width) const
+    {
+        /// Repeated rows of a fixed-width key are found in a vectorized loop (see `FrozenTableProbe::marks_repeated_rows`).
+        const bool marks_repeated_rows = key_is_fixed_width && ordering_groups.empty();
+        return updates_by_comparison && !marks_repeated_rows ? ordering_groups.size() + compared_aggregates.size() : 0;
+    }
 
     /// Whether a record carries the number of rows it stands for, which a `count` needs.
     [[nodiscard]] bool countsRows() const { return !count_aggregates.empty(); }

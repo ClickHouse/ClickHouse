@@ -425,7 +425,8 @@ struct AdaptiveAggregationProducer
     /// record, and the slot never grows the table. The row takes no lookup, so it is neither a hit nor a miss.
     ///
     /// A low hit rate ends probing. A table that reduced the input well can give way to a new one
-    /// immediately. Otherwise the producer stages misses directly and watches for new frequent keys.
+    /// immediately. Otherwise the producer stages misses directly and watches for new frequent keys, and for runs
+    /// of a key that take more comparisons to combine than a group of a new table costs.
     /// Constant-key blocks still look up their one key, so they can keep growing the retained states even
     /// after per-row probes are bypassed.
     struct FrozenState
@@ -467,14 +468,17 @@ struct AdaptiveAggregationProducer
             }
         }
 
-        [[nodiscard]] Action finishProbeWindow(const AggregatedDataVariants & table, bool can_relearn);
+        [[nodiscard]] Action finishProbeWindow(const AggregatedDataVariants & table, bool can_relearn, size_t comparisons_per_row);
+        [[nodiscard]] size_t windowMisses() const { return missed_rows - misses_before_window; }
         [[nodiscard]] size_t windowRecords() const { return staged_records - records_before_window; }
         [[nodiscard]] bool stagingIsExpensive() const;
+        [[nodiscard]] bool combiningIsExpensive(size_t comparisons_per_row) const;
         void startWindow()
         {
             sampled_hits = 0;
             sampled_rows = 0;
             rows_before_window = rows;
+            misses_before_window = missed_rows;
             records_before_window = staged_records;
         }
 
@@ -502,6 +506,7 @@ struct AdaptiveAggregationProducer
                 const PartitionedRecordBuffer & buffer,
                 size_t window_records,
                 bool staging_is_expensive,
+                bool long_runs,
                 IAdaptivePartitionTails * partition_tails);
 
             KeySample sampled_hashes;
@@ -512,6 +517,7 @@ struct AdaptiveAggregationProducer
             VectorWithMemoryTracking<Int64> partition_baseline;
             std::optional<size_t> previous_hot_partition;
             std::optional<KeySample> previous_sample;
+            bool previous_long_runs = false;
         };
 
         std::unique_ptr<BypassWindow> bypass_window;
@@ -520,6 +526,8 @@ struct AdaptiveAggregationProducer
         /// Thawing also weighs the cost of these records and estimates how often their keys repeat
         /// from a sparse sample of distinct hashes (see `Aggregator::adaptiveStagingRepeats`).
         size_t rows = 0;
+        /// The rows that missed the table, combined or not. Only a row selection counts them.
+        size_t missed_rows = 0;
         size_t staged_records = 0;
         size_t staged_bytes = 0;
 
@@ -559,6 +567,7 @@ struct AdaptiveAggregationProducer
         size_t sampled_hits = 0;
         size_t sampled_rows = 0;
         size_t rows_before_window = 0;
+        size_t misses_before_window = 0;
         size_t records_before_window = 0;
 
         [[nodiscard]] static size_t estimatedKeys(const KeySample & sample)
@@ -605,7 +614,7 @@ struct AdaptiveAggregationProducer
     }
 
     /// Decides what to do on the next block after all misses of this frozen block have been staged.
-    void finishFrozenBlock(const AggregatedDataVariants & table, bool can_relearn);
+    void finishFrozenBlock(const AggregatedDataVariants & table, bool can_relearn, size_t comparisons_per_row);
 
     void learnAgain() { phase = LearningState{}; }
     void standDown() { phase = BaselineState{}; }

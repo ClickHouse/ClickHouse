@@ -308,9 +308,15 @@ public:
     /// total order of the values, and without one a repeated row still changes nothing.
     [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
     {
+        /// As in `min` and `max`, only a state of numbers has no destructor.
+        constexpr bool updates_by_comparison = std::is_trivially_destructible_v<Data>;
         if (singleValueTypeIsTotallyOrdered(type_val))
-            return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 1, .largest = !isMin};
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+            return {
+                .kind = AggregateFunctionRowSelection::Kind::BestRow,
+                .ordering_argument = 1,
+                .largest = !isMin,
+                .updates_by_comparison = updates_by_comparison};
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows, .updates_by_comparison = updates_by_comparison};
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override

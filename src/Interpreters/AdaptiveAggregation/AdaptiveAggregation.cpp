@@ -43,6 +43,8 @@ namespace
 /// it requires a larger reduction in merge work over the table's lifetime.
 constexpr size_t immediate_relearn_reduction_factor = 8;
 constexpr size_t window_reduction_factor = 4;
+/// The cost of adding a group to a new table, in comparisons of combined rows.
+constexpr size_t comparisons_per_new_group = 128;
 
 /// A partition that receives at least a quarter of the records can hold up the parallel merge.
 constexpr size_t hot_partition_share_inverse = 4;
@@ -260,10 +262,19 @@ bool AdaptiveAggregationProducer::FrozenState::stagingIsExpensive() const
     return windowRecords() * window_reduction_factor >= rows - rows_before_window;
 }
 
+/// Combining is expensive if the misses of the current window took more comparisons per record they left
+/// than adding a group to a new table costs. Rows without a record of their key are not compared, so only
+/// misses that combined well count.
+bool AdaptiveAggregationProducer::FrozenState::combiningIsExpensive(size_t comparisons_per_row) const
+{
+    return windowMisses() * comparisons_per_row > windowRecords() * comparisons_per_new_group
+        && windowMisses() > windowRecords() * immediate_relearn_reduction_factor;
+}
+
 /// Called at the end of each block while probing the frozen table, after all misses have been staged.
 /// Decides whether to keep probing, bypass the table or learn frequent keys in a new table.
 AdaptiveAggregationProducer::FrozenState::Action AdaptiveAggregationProducer::FrozenState::finishProbeWindow(
-    const AggregatedDataVariants & table, bool can_relearn)
+    const AggregatedDataVariants & table, bool can_relearn, size_t comparisons_per_row)
 {
     if (sampled_rows < adaptive_bypass_sample_rows)
         return Action::Probe;
@@ -284,16 +295,17 @@ AdaptiveAggregationProducer::FrozenState::Action AdaptiveAggregationProducer::Fr
     /// last window because every change of keys costs another window to detect.
     const size_t merge_records = table.sizeWithoutOverflowRow() + staged_records;
     const bool was_effective = merge_records * immediate_relearn_reduction_factor < learning_rows + rows;
-    return was_effective && stagingIsExpensive() ? Action::Relearn : Action::Bypass;
+    return was_effective && (stagingIsExpensive() || combiningIsExpensive(comparisons_per_row)) ? Action::Relearn : Action::Bypass;
 }
 
-void AdaptiveAggregationProducer::finishFrozenBlock(const AggregatedDataVariants & table, bool can_relearn)
+void AdaptiveAggregationProducer::finishFrozenBlock(
+    const AggregatedDataVariants & table, bool can_relearn, size_t comparisons_per_row)
 {
     using Action = FrozenState::Action;
     auto & frozen = std::get<FrozenState>(phase);
     if (frozen.action == Action::Probe)
     {
-        frozen.action = frozen.finishProbeWindow(table, can_relearn);
+        frozen.action = frozen.finishProbeWindow(table, can_relearn, comparisons_per_row);
         if (frozen.action == Action::Bypass && can_relearn)
         {
             frozen.bypass_window = std::make_unique<FrozenState::BypassWindow>(*partitions, session->layout.numPartitions());
@@ -307,10 +319,13 @@ void AdaptiveAggregationProducer::finishFrozenBlock(const AggregatedDataVariants
         return;
 
     const size_t window_records = frozen.windowRecords();
-    if (window_records < frozen.bypass_window->minRecords())
+    /// Long runs of a key leave few records, so the rows that combined into them can end a window too.
+    const bool long_runs = frozen.windowMisses() >= FrozenState::BypassWindow::full_window_records
+        && frozen.combiningIsExpensive(comparisons_per_row);
+    if (!long_runs && window_records < frozen.bypass_window->minRecords())
         return;
 
-    if (frozen.bypass_window->finish(*partitions, window_records, frozen.stagingIsExpensive(), tails.get()))
+    if (frozen.bypass_window->finish(*partitions, window_records, frozen.stagingIsExpensive(), long_runs, tails.get()))
         frozen.action = Action::Relearn;
     else
         frozen.startWindow();
@@ -333,6 +348,7 @@ bool AdaptiveAggregationProducer::FrozenState::BypassWindow::finish(
     const PartitionedRecordBuffer & buffer,
     size_t window_records,
     bool staging_is_expensive,
+    bool long_runs,
     IAdaptivePartitionTails * partition_tails)
 {
     /// A replacement stays in the same partition, so its count cannot shrink. A combined
@@ -355,6 +371,10 @@ bool AdaptiveAggregationProducer::FrozenState::BypassWindow::finish(
     }
 
     chassert(physical_records >= window_records);
+    /// One window of long runs can end with the next block, so two in a row start a new table.
+    if (std::exchange(previous_long_runs, long_runs) && long_runs)
+        return true;
+
     const bool hot = staging_is_expensive && largest * hot_partition_share_inverse >= physical_records;
     if (hot && previous_hot_partition == largest_partition)
         return true;
@@ -421,7 +441,7 @@ bool Aggregator::advanceAdaptiveProducer(
     {
         /// Prefer a fresh bounded table when the keys change. Otherwise repeated misses can
         /// justify growing the current table unless top-K pruning will discard most of them.
-        adaptive.finishFrozenBlock(result, params.adaptiveMayRelearn());
+        adaptive.finishFrozenBlock(result, params.adaptiveMayRelearn(), adaptive_comparisons_per_row);
         if (adaptive.relearningPending())
             return true;
         if (adaptiveStagingRepeats(adaptive) && !adaptiveTopKPruningFreesStaging(result, adaptive))

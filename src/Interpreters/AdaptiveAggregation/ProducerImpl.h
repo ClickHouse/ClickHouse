@@ -561,6 +561,8 @@ namespace adaptive_producer_detail
             probes.hits += rest.hits;
             probes.null_rows += rest.null_rows;
         }
+        std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).missed_rows
+            += row_end - row_begin - probes.hits - probes.null_rows;
         return probes;
     }
 
