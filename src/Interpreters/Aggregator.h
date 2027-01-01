@@ -804,16 +804,6 @@ private:
     /// - There's no need to allocate and maintain full aggregation state.
     bool is_simple_count = false;
 
-    /// The width and signedness of each key when the blocks may be aggregated by `executeDirectIndexBlock`; empty otherwise.
-    struct DirectIndexKey
-    {
-        size_t size = 0;
-        bool is_signed = false;
-    };
-    std::vector<DirectIndexKey> direct_index_keys;
-    /// `AggregationSettings::aggregation_direct_index_max_cells`, clamped so that the cells fit in `UInt32`.
-    UInt64 direct_index_max_cells = 0;
-
     /// A plain `count` among other aggregates stores its count directly in its state. The adaptive
     /// merge can count first and build the remaining states only for the best groups (see
     /// `AdaptiveMergeUnit::selectBestGroups`). A lone plain `count` uses the cell itself instead.
@@ -902,7 +892,7 @@ private:
         ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
         LastElementCacheStats & consecutive_keys_cache_stats,
-        AggregatedDataVariants::DirectIndexBackoff & direct_index_backoff,
+        ColumnsHashing::DirectIndexStats & direct_index_stats,
         bool no_more_keys,
         bool all_keys_are_const,
         AggregateDataPtr overflow_row,
@@ -919,24 +909,23 @@ private:
         ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
         LastElementCacheStats & consecutive_keys_cache_stats,
-        AggregatedDataVariants::DirectIndexBackoff & direct_index_backoff,
+        ColumnsHashing::DirectIndexStats & direct_index_stats,
         bool no_more_keys,
         bool all_keys_are_const,
         AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Aggregates the rows through an array indexed by each row's combination of key values, looking each distinct key up once.
-    /// Returns false, leaving the table untouched, if the rows are few, span over `max_cells` combinations or repeat too rarely.
     template <typename Method>
-    bool executeDirectIndexBlock(
+    bool executeImplByDirectIndex(
         Method & method,
         Arena * aggregates_pool,
         size_t row_begin,
         size_t row_end,
         const ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
-        AggregatedDataVariants::DirectIndexBackoff & backoff,
-        UInt64 max_cells) const;
+        UInt64 max_cells,
+        ColumnsHashing::DirectIndexStats & direct_index_stats,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     template <typename Method, typename State>
     void executeImpl(
@@ -1060,7 +1049,8 @@ private:
         size_t row_end,
         bool no_more_keys,
         AggregateDataPtr overflow_row,
-        size_t prefetch_look_ahead) const;
+        size_t prefetch_look_ahead,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// Registers keys without building aggregate states; shared by the set methods and by the
     /// no-aggregates fast path of the map methods.
