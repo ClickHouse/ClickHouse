@@ -297,7 +297,7 @@ TEST(AggregatingStepSettingsRoundTrip, DirectIndexMaxCellsTravels)
             in, registry, receiver_context, input_headers, header, settings, QueryPlanSerializationVersion(DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
 
         auto restored = AggregatingStep::deserialize(ctx);
-        EXPECT_EQ(typeid_cast<AggregatingStep &>(*restored).makeAggregatorParams().aggregation_direct_index_max_cells, value)
+        EXPECT_EQ(typeid_cast<AggregatingStep &>(*restored).makeAggregatorParams().settings.aggregation_direct_index_max_cells, value)
             << "value " << value;
     }
 }

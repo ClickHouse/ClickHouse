@@ -316,6 +316,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_drop_detached;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
@@ -7403,6 +7404,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     auto analysis_context = Context::createCopy(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
+    if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        analysis_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.
@@ -7568,6 +7571,34 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands, co
             "to keep every row of the part they rewrite are allowed.",
             magic_enum::enum_name(command.type));
     }
+}
+
+bool MergeTreeData::canAlterGranularitySettingForNewParts(const String & setting_name, const MergeTreeSettings & new_settings, ContextPtr local_context) const
+{
+    if (setting_name != "index_granularity" && setting_name != "index_granularity_bytes")
+        return false;
+
+    /// Replicated engines pin these in Keeper as immutable table-identity fields that every replica
+    /// must match, with no replicated path to change them; keep them readonly there.
+    if (supportsReplication())
+        return false;
+
+    /// A `Replicated` database applies the change to shared metadata on replicas that can hold different local parts
+    /// (e.g. after a non-replicated `ATTACH PARTITION ... FROM`), and retries a replay until it succeeds. The checks
+    /// below could pass on one replica and fail on another, stalling the database queue. Refuse uniformly instead.
+    /// Ordinary `ON CLUSTER` has no such transaction and needs none: each host's table is independent.
+    if (local_context->getZooKeeperMetadataTransaction())
+        return false;
+
+    /// New parts must be adaptive: a non-adaptive part takes its granule size from the live `index_granularity`.
+    /// Existing non-adaptive parts are checked from the parts themselves when the change is applied, not with
+    /// `has_non_adaptive_index_granularity_parts`, which stays set after such parts are gone.
+    if (!canUseAdaptiveGranularity())
+        return false;
+
+    /// Keep the table adaptive: with `index_granularity_bytes = 0` new parts get the non-adaptive mark
+    /// format. A RESET falls back to the configured default, which may be zero too.
+    return new_settings[MergeTreeSetting::index_granularity_bytes] != 0;
 }
 
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context, bool check_unfinished_mutation_reads) const
@@ -9380,6 +9411,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkSettingsChange(
             old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
             new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            *alter_effective_settings,
             local_context,
             disk_setting_changed);
 
@@ -9737,7 +9769,12 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
     return false;
 }
 
-void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
+void MergeTreeData::checkSettingsChange(
+    SettingsChanges current_changes,
+    SettingsChanges new_changes,
+    const MergeTreeSettings & new_settings,
+    ContextPtr local_context,
+    bool disk_setting_changed) const
 {
     MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
@@ -9753,9 +9790,20 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = changed_setting.name;
         const auto & new_value = changed_setting.value;
         MergeTreeSettings::checkCanSet(setting_name, new_value);
-        const Field * current_value = current_changes.tryGet(setting_name);
 
-        if (check_readonly && (!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        /// A definition may state a setting more than once and the last occurrence is in effect, so a change is
+        /// compared with that one: the first could equal the new value while the effective one does not.
+        const Field * current_value = nullptr;
+        for (const auto & current_setting : current_changes)
+        {
+            if (current_setting.name == setting_name)
+                current_value = &current_setting.value;
+        }
+
+        if (check_readonly
+            && (!current_value || *current_value != new_value)
+            && isReadonlySetting(setting_name)
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -9792,7 +9840,8 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = current_setting.name;
         const Field * new_value = new_changes.tryGet(setting_name);
         /// Prevent unsetting readonly setting
-        if (check_readonly && isReadonlySetting(setting_name) && !new_value)
+        if (check_readonly && isReadonlySetting(setting_name) && !new_value
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -14165,6 +14214,8 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
     }
     /// Read table names as written, like `MutationsInterpreter` does for the commands.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
 
     /// The predicate comes from a serialized mutation command that was re-parsed, so its set
     /// operations (`UNION`/`INTERSECT`/`EXCEPT`) are not normalized yet and the analyzer would
@@ -16616,6 +16667,12 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
 
+    /// The copied parts would leave behind the delete bitmaps that other parts hold for them, and a destination needs
+    /// its keys deduplicated.
+    if (src_snapshot->hasUniqueKey() || my_snapshot->hasUniqueKey())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "REPLACE, ATTACH or MOVE PARTITION from or to a table with UNIQUE KEY is not supported");
+
     const auto & my_columns = my_snapshot->getColumns();
     const auto & src_columns = src_snapshot->getColumns();
     const auto my_physical_columns = my_columns.getAllPhysical();
@@ -17763,7 +17820,7 @@ void collectReadNames(const QueryTreeNodePtr & node, bool in_subquery, const Col
         else
         {
             for (const auto & column : columns)
-                if (matcher_node->isMatchingColumn(column.name))
+                if (matcher_node->isMatchingColumn(column.name, column.name))
                     names.insert(column.name);
         }
     }
@@ -17780,6 +17837,15 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
 {
     if (!command.isDropOrRename() || unfinished_mutations.empty())
         return;
+
+    /// The dropped column name is compared with the real identifier names of the mutation command: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
 
     const auto throw_exception = throwAffectedByUnfinishedMutation;
 
@@ -17813,7 +17879,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     ASTPtr predicate(alter->predicate);
                     normalizeSetOperations(predicate, local_context);
 
-                    auto query_tree = buildQueryTree(predicate, local_context);
+                    auto query_tree = buildQueryTree(predicate, build_context);
                     auto identifiers = collectIdentifiersFullNames(query_tree);
 
                     if (identifiers.contains(command.column_name))
@@ -17831,7 +17897,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         ASTPtr assignment_expression = assignment.expression();
                         normalizeSetOperations(assignment_expression, local_context);
 
-                        auto query_tree = buildQueryTree(assignment_expression, local_context);
+                        auto query_tree = buildQueryTree(assignment_expression, build_context);
                         auto identifiers = collectIdentifiersFullNames(query_tree);
                         if (identifiers.contains(command.column_name))
                             throw_exception(mutation_name, action, "column", command.column_name);
@@ -17900,10 +17966,19 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet read;
     NameSet updated;
 
+    /// The names are compared with real column names: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+
     auto add_identifiers = [&](ASTPtr expression)
     {
         normalizeSetOperations(expression, local_context);
-        collectReadNames(buildQueryTree(expression, local_context), /*in_subquery=*/ false, columns, read);
+        collectReadNames(buildQueryTree(expression, build_context), /*in_subquery=*/ false, columns, read);
     };
 
     /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.

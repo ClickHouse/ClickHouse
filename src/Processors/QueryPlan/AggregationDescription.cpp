@@ -3,12 +3,15 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/BoundActions.h>
+#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Common/Exception.h>
+#include <Common/JSONBuilder.h>
 #include <Common/iota.h>
 
 #include <algorithm>
@@ -245,7 +248,7 @@ GroupingSetsParamsList AggregationDescription::getGroupingSetsParams() const
     return result;
 }
 
-Block AggregationDescription::getAggregatedHeader() const
+Block AggregationDescription::getAggregatedHeader(bool finalized) const
 {
     Block res;
     for (const size_t key : keys)
@@ -254,7 +257,7 @@ Block AggregationDescription::getAggregatedHeader() const
     for (const auto & aggregate : aggregates)
     {
         DataTypePtr type;
-        if (final)
+        if (finalized)
             type = aggregate.function->getResultType();
         else if (only_merge)
             type = input_header->getByPosition(aggregate.arguments[0]).type;
@@ -272,6 +275,84 @@ Block AggregationDescription::getAggregatedHeader() const
     return materializeBlock(res);
 }
 
+void AggregationDescription::explain(ExplainFormatSettings & settings) const
+{
+    const String & prefix = settings.detail_prefix;
+    auto & out = settings.out;
+
+    out << prefix << "Keys:";
+    bool first = true;
+    for (const auto & key : getKeyNames())
+    {
+        out << (first ? " " : ", ");
+        first = false;
+        out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(key, settings.pretty_names) : key);
+    }
+    out << '\n';
+
+    if (!aggregates.empty())
+    {
+        if (settings.pretty)
+        {
+            out << prefix << "Aggregates:";
+            first = true;
+            for (const auto & aggregate : getAggregateDescriptions())
+            {
+                out << (first ? " " : ", ");
+                first = false;
+                aggregate.explainPretty(settings);
+            }
+            out << '\n';
+        }
+        else
+        {
+            out << prefix << "Aggregates:\n";
+            for (const auto & aggregate : getAggregateDescriptions())
+                aggregate.explain(out, prefix, 4);
+        }
+    }
+
+    if (top_k)
+        out << fmt::format(
+            "{}Top-K: limit={}, columns={}, directions=[{}]\n", prefix, top_k->k, top_k->key_columns, fmt::join(top_k->directions, ","));
+}
+
+void AggregationDescription::explain(JSONBuilder::JSONMap & map) const
+{
+    auto keys_array = std::make_unique<JSONBuilder::JSONArray>();
+
+    for (const auto & key : getKeyNames())
+        keys_array->add(key);
+
+    map.add("Keys", std::move(keys_array));
+
+    if (!aggregates.empty())
+    {
+        auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
+
+        for (const auto & aggregate : getAggregateDescriptions())
+        {
+            auto aggregate_map = std::make_unique<JSONBuilder::JSONMap>();
+            aggregate.explain(*aggregate_map);
+            aggregates_array->add(std::move(aggregate_map));
+        }
+
+        map.add("Aggregates", std::move(aggregates_array));
+    }
+
+    if (top_k)
+    {
+        auto top_k_map = std::make_unique<JSONBuilder::JSONMap>();
+        top_k_map->add("Limit", top_k->k);
+        top_k_map->add("Columns", top_k->key_columns);
+        auto directions = std::make_unique<JSONBuilder::JSONArray>();
+        for (int direction : top_k->directions)
+            directions->add(direction);
+        top_k_map->add("Directions", std::move(directions));
+        map.add("Top-K", std::move(top_k_map));
+    }
+}
+
 AggregationHints AggregationHints::forAnotherInput() const
 {
     AggregationHints result = *this;
@@ -286,43 +367,19 @@ AggregationHints AggregationHints::forAnotherInput() const
 Aggregator::Params makeAggregatorParams(
     const AggregationDescription & description, const AggregationSettings & settings, const AggregationHints & hints)
 {
-    Aggregator::Params params(
-        description.getKeyNames(),
-        description.getAggregateDescriptions(),
-        description.overflow_row,
-        settings.max_rows_to_group_by,
-        settings.group_by_overflow_mode,
-        settings.group_by_two_level_threshold,
-        settings.group_by_two_level_threshold_bytes,
-        settings.max_bytes_before_external_group_by,
-        settings.min_bytes_before_external_group_by,
-        settings.empty_result_for_aggregation_by_empty_set,
-        settings.tmp_data_scope,
-        settings.max_threads,
-        settings.min_free_disk_space,
-        settings.compile_aggregate_expressions,
-        settings.min_count_to_compile_aggregate_expression,
-        settings.max_block_size,
-        settings.enable_prefetch,
-        description.only_merge,
-        settings.optimize_group_by_constant_keys,
-        settings.min_hit_rate_to_use_consecutive_keys_optimization,
-        settings.stats_collecting_params,
-        settings.enable_producing_buckets_out_of_order_in_aggregation,
-        settings.enable_parallel_single_level_merge,
-        settings.enable_parallel_single_level_merge_by_index,
-        description.methods.enable_packed_string_keys,
-        description.methods.enable_fixed_and_packed_string_keys,
-        settings.enable_adaptive_aggregator,
-        settings.adaptive_aggregator_freeze_threshold,
-        settings.adaptive_aggregator_freeze_threshold_bytes,
-        settings.adaptive_aggregator_disable_thaw,
-        settings.adaptive_aggregator_combine_rows,
-        settings.use_aggregation_memory_tracker);
+    BoundAggregates aggregates;
+    aggregates.reserve(description.aggregates.size());
+    for (const auto & aggregate : description.aggregates)
+        aggregates.push_back({.function = aggregate.function, .arguments = aggregate.arguments});
 
-    params.hash_version = description.methods.hash_version;
-    params.shared_kept_keys_for_overflow_any = settings.shared_kept_keys_for_overflow_any;
-    params.aggregation_direct_index_max_cells = settings.aggregation_direct_index_max_cells;
+    Aggregator::Params params(
+        description.keys,
+        std::move(aggregates),
+        description.getStatesHeader(),
+        description.overflow_row,
+        description.only_merge,
+        settings,
+        description.methods);
 
     params.top_k = description.top_k;
     if (params.top_k)
@@ -333,15 +390,6 @@ Aggregator::Params makeAggregatorParams(
     params.having_prefilter_op = hints.having_prefilter_op;
     params.having_prefilter_threshold = hints.having_prefilter_threshold;
     params.having_prefilter_count_index = hints.having_prefilter_count_index;
-    return params;
-}
-
-Aggregator::Params makeGroupByModifierParams(const AggregationDescription & description, const AggregationSettings & settings)
-{
-    auto params = makeAggregatorParams(description, settings, {});
-    /// With `group_by_use_nulls`, `GroupByModifierTransform` makes an `Aggregator` over a finalized header. With
-    /// `only_merge`, that `Aggregator` would take the finalized types as the types of the states.
-    params.only_merge = false;
     return params;
 }
 
