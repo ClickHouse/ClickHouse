@@ -20,6 +20,10 @@ struct SelectQueryDescription
     /// validates query.
     static SelectQueryDescription getSelectQueryFromASTForMatView(const ASTPtr & select, bool refreshable, ContextPtr context);
 
+    /// Refuses PREWHERE, SAMPLE and FINAL in every SELECT of the unions. `getSelectQueryFromASTForMatView` stops at
+    /// a SELECT without FROM, and so accepts stored views that this check refuses: they have to load.
+    void checkNewDefinition() const;
+
     SelectQueryDescription() = default;
     SelectQueryDescription(const SelectQueryDescription & other);
     SelectQueryDescription & operator=(const SelectQueryDescription & other);
