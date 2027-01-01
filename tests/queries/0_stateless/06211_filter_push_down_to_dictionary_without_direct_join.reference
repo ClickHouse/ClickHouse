@@ -1,0 +1,9 @@
+The direct join filters after the lookup
+Filter
+FilledJoin
+20
+The hash join reads the filtered dictionary
+Join
+Filter
+ReadFromDictionary
+20

@@ -62,8 +62,6 @@ file (GLOB PARSER_SOURCES CONFIGURE_DEPENDS
 )
 
 set (SUPPORT_SOURCES
-    "${CH}/src/Access/IAccessStorage.cpp"
-    "${CH}/src/Access/MaskingPolicy.cpp"
     "${CH}/src/Common/Allocator.cpp"
     "${CH}/src/Common/AllocatorWithMemoryTracking.cpp"
     "${CH}/src/Common/CalendarTimeInterval.cpp"
@@ -92,6 +90,7 @@ set (SUPPORT_SOURCES
     "${CH}/src/Common/levenshteinDistance.cpp"
     "${CH}/src/Common/likePatternToRegexp.cpp"
     "${CH}/src/Common/quoteString.cpp"
+    "${CH}/src/Common/ServerType.cpp"
     "${CH}/src/Common/SettingsChanges.cpp"
     "${CH}/src/Common/typeid_cast.cpp"
     "${CH}/src/Core/DecimalFunctions.cpp"
@@ -110,8 +109,6 @@ set (SUPPORT_SOURCES
     "${CH}/src/IO/WriteBufferFromString.cpp"
     "${CH}/src/IO/WriteHelpers.cpp"
     "${CH}/src/IO/readFloatText.cpp"
-    "${CH}/src/Interpreters/StorageID.cpp"
-    "${CH}/src/Server/ServerType.cpp"
     "${CH}/base/base/Decimal.cpp"
     "${CH}/base/base/demangle.cpp"
     "${CH}/base/base/errnoToString.cpp"
@@ -221,7 +218,6 @@ target_include_directories (parser SYSTEM PRIVATE
     "${CH}/contrib/pdqsort"
     "${CH}/contrib/ipnsort"
     "${CH}/contrib/driftsort"
-    "${CH}/contrib/wyhash"
     "${CH}/contrib/xxHash"
     "${CH}/contrib/double-conversion"
     "${CH}/contrib/fast_float/include"

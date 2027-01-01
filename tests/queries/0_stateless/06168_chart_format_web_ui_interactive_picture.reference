@@ -19,5 +19,5 @@ const picture = is_vector ? buildSVGPicture(new TextDecoder().decode(bytes)) : n
 svg.style.height = 'auto';
 svg.style.width = '100%';
 --- the colors of the dark theme of the picture follow the theme of the page
-this._vectorImageRoot.adoptedStyleSheets = is_dark ? this._vectorImageStyleSheets : this._vectorImageStyleSheets.slice(0, 1);
+? [style_sheet, dark_style_sheet, svgPictureInteractionStyleSheet()]
 1

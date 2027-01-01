@@ -21,8 +21,8 @@ std::shared_ptr<IArchiveReader> createArchiveReader(const String & path_to_archi
 
 std::shared_ptr<IArchiveReader> createArchiveReader(
     const String & path_to_archive,
-    [[maybe_unused]] const std::function<std::unique_ptr<SeekableReadBuffer>()> & archive_read_function,
-    [[maybe_unused]] size_t archive_size)
+    const std::function<std::unique_ptr<SeekableReadBuffer>()> & archive_read_function,
+    size_t archive_size)
 {
     if (hasSupportedZipExtension(path_to_archive))
     {

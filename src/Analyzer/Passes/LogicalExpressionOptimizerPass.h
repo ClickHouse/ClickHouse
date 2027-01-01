@@ -96,6 +96,18 @@ namespace DB
  * SELECT * FROM t1 WHERE a AND b AND (c OR d)
  * SELECT * FROM t1 WHERE a AND b
  * -------------------------------
+ * In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them,
+ * if what is left of the conjuncts is always false, or if one of the conjuncts has nothing left.
+ * The conjuncts are kept otherwise: they serve PREWHERE and index analysis better than their combination.
+ * -------------------------------
+ * SELECT * FROM t1 WHERE (a > 5 OR c) AND (a < 3 OR c)
+ * SELECT * FROM t1 WHERE c AND (a OR c)
+ *
+ * will be transformed into
+ *
+ * SELECT * FROM t1 WHERE c
+ * SELECT * FROM t1 WHERE c
+ * -------------------------------
  *
  * 7. Populate constant comparison in AND chains. Support operators <, <=, >, >=, = and mix of them.
  * -------------------------------
@@ -145,6 +157,24 @@ namespace DB
  * -- strengthen: `!=` combined with inclusive range tightens to strict
  * will be transformed into
  * SELECT * FROM table WHERE a < 3;
+ * -------------------------------
+ *     The same within OR chains, for expressions of a type whose values are all ordered (not a float, not Nullable):
+ *     `a OR b` is `NOT (NOT a AND NOT b)`, so the negated comparisons go through the analysis above.
+ * -------------------------------
+ * SELECT * FROM table WHERE a < 3 OR a < 7;
+ * -- the wider bound covers the other
+ * will be transformed into
+ * SELECT * FROM table WHERE a < 7;
+ *
+ * SELECT * FROM table WHERE a > 5 OR a <= 5;
+ * -- every value satisfies one of the conditions
+ * will be transformed into
+ * SELECT * FROM table WHERE true;
+ *
+ * SELECT * FROM table WHERE a < 3 OR a = 3;
+ * -- widen: `=` at the bound of a strict range makes it inclusive
+ * will be transformed into
+ * SELECT * FROM table WHERE a <= 3;
  * -------------------------------
  */
 

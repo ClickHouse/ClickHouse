@@ -37,6 +37,7 @@ protected:
     virtual bool canGenerate() = 0;
     virtual Chunk generate() = 0;
     virtual Chunk getRemaining() { return {}; }
+    virtual bool passesMarkers() const { return false; }
 
 public:
     IInflatingTransform(SharedHeader input_header, SharedHeader output_header);

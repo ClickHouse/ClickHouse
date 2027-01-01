@@ -1,0 +1,9 @@
+-- an unused UUID
+INCORRECT_QUERY
+-- the UUID of another database
+INCORRECT_QUERY
+1
+-- the own UUID
+42
+-- the short syntax
+42

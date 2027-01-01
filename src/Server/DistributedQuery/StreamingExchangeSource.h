@@ -9,6 +9,7 @@
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <Processors/ISource.h>
 #include <Columns/ColumnString.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Poco/Net/StreamSocket.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -33,6 +34,8 @@ using DistributedQueryCancellationPtr = std::shared_ptr<DistributedQueryCancella
 ///
 /// A packet that states a body larger than `max_packet_body_bytes` is rejected. The body is allocated
 /// as its bytes arrive, so a large stated size alone does not allocate memory.
+///
+/// Its rows are not counted as read: the producer task reports the rows it read.
 class StreamingExchangeSource final : public ISource
 {
 public:
@@ -43,13 +46,15 @@ public:
         String host_,
         UInt16 port_,
         DistributedQueryCancellationPtr cancellation_,
+        const DistributedExecutionFormatsVersion & formats_,
         String auth_token_ = {},
         bool output_is_serialized_ = false,
         bool advisory_ = false,
         UInt64 max_packet_body_bytes_ = StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES)
-        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_)
+        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_, /*enable_auto_progress=*/ false)
         , output_is_serialized(output_is_serialized_)
         , advisory(advisory_)
+        , formats(formats_)
         , max_packet_body_bytes(max_packet_body_bytes_)
         , host(std::move(host_))
         , port(port_)
@@ -106,6 +111,8 @@ private:
 
     const bool output_is_serialized;
     const bool advisory;
+    /// The revision of the blocks it reads and the protocol version it speaks (see `DistributedExecutionFormatsVersion`).
+    const DistributedExecutionFormatsVersion formats;
     const UInt64 max_packet_body_bytes;
     const String host;
     const UInt16 port;

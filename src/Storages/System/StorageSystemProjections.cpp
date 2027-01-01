@@ -81,7 +81,7 @@ public:
         ColumnPtr databases_,
         ContextPtr context_,
         IDatabase::FilterByNameFunction table_name_filter_)
-        : ISource(header)
+        : ISource(std::move(header))
         , column_mask(std::move(columns_mask_))
         , max_block_size(max_block_size_)
         , databases_cursor(std::move(databases_))
@@ -101,6 +101,7 @@ protected:
 
         const auto access = context->getAccess();
         const bool check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
+        const bool check_access_for_columns = !access->isGranted(AccessType::SHOW_COLUMNS);
 
         /// Positions of `total_rows`, `data_compressed_bytes` and `data_uncompressed_bytes` in the table structure.
         const bool need_projection_sizes = column_mask[4] || column_mask[5] || column_mask[6];
@@ -148,6 +149,12 @@ protected:
                     continue;
                 const auto & projections = metadata_snapshot->getProjections();
 
+                /// The sorting key and the query name the table's columns, so they need `SHOW COLUMNS`, as `DESCRIBE` does.
+                const auto * table_alias = table->as<StorageAlias>();
+                const bool can_show_columns = !check_access_for_columns
+                    || (access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name)
+                        && (!table_alias || table_alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {})));
+
                 /// A part references its storage, also in its destructor, so the storage must outlive `parts`.
                 /// For an `Alias` nothing else here holds the target, so keep it in `parts_storage`, declared before `parts`.
                 std::shared_ptr<const MergeTreeData> parts_storage;
@@ -183,17 +190,33 @@ protected:
                     size_t res_index = 0;
 
                     // 'database' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(database_name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(database_name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'table' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(table_name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(table_name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'name' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(projection.name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(projection.name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'type' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(projection.type);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(projection.type);
+                        ++res_index;
+                    }
+                    ++src_index;
 
                     size_t total_rows = 0;
                     size_t data_compressed = 0;
@@ -219,35 +242,67 @@ protected:
                     }
 
                     // 'total_rows' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(total_rows);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(total_rows);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'data_compressed_bytes' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(data_compressed);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(data_compressed);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'data_uncompressed_bytes' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(data_uncompressed);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(data_uncompressed);
+                        ++res_index;
+                    }
+                    ++src_index;
 
                     // 'sorting_key' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
-                        auto columns = projection.metadata->getSortingKeyColumns();
-
-                        Array sorting_key;
-                        sorting_key.reserve(columns.size());
-                        for (const auto & column : columns)
+                        if (can_show_columns)
                         {
-                            sorting_key.push_back(column);
+                            auto columns = projection.metadata->getSortingKeyColumns();
+
+                            Array sorting_key;
+                            sorting_key.reserve(columns.size());
+                            for (const auto & column : columns)
+                            {
+                                sorting_key.push_back(column);
+                            }
+                            res_columns[res_index]->insert(sorting_key);
+                            ++res_index;
                         }
-                        res_columns[res_index++]->insert(sorting_key);
+                        else
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
                     // 'query' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
-                        res_columns[res_index++]->insert(projection.definition_ast->children.at(0)->formatForLogging());
+                        if (can_show_columns)
+                        {
+                            res_columns[res_index]->insert(projection.definition_ast->children.at(0)->formatForLogging());
+                            ++res_index;
+                        }
+                        else
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
                     // 'settings' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         Map settings_map;
                         const auto & projection_definition = projection.definition_ast->as<ASTProjectionDeclaration &>();
@@ -261,8 +316,10 @@ protected:
                                 settings_map.push_back(std::move(pair));
                             }
                         }
-                        res_columns[res_index++]->insert(settings_map);
+                        res_columns[res_index]->insert(settings_map);
+                        ++res_index;
                     }
+                    ++src_index;
                 }
             }
         }
@@ -369,6 +426,8 @@ void ReadFromSystemProjections::initializePipeline(QueryPipelineBuilder & pipeli
 {
     MutableColumnPtr column = ColumnString::create();
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
     const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
     for (const auto & [database_name, database] : databases)
     {
@@ -377,6 +436,9 @@ void ReadFromSystemProjections::initializePipeline(QueryPipelineBuilder & pipeli
         if (database->isExternal())
             continue;
         if (database_name_filter && !database_name_filter(database_name))
+            continue;
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
             continue;
         column->insert(database_name);
     }

@@ -68,6 +68,13 @@ protected:
         buf->finalize();
     }
 
+    /// The files are at the root of the disk, so their names are their paths.
+    static std::shared_ptr<const BackupEntryFromImmutableFile::Directory> rootDirectory(DiskPtr disk, bool copy_encrypted = false)
+    {
+        return std::make_shared<const BackupEntryFromImmutableFile::Directory>(
+            std::move(disk), /* path_= */ "", copy_encrypted, /* allow_checksum_from_remote_path_= */ true, /* holder_= */ nullptr);
+    }
+
     static String getChecksum(const BackupEntryPtr & backup_entry)
     {
         return getHexUIntUppercase(backup_entry->getChecksum({}));
@@ -112,7 +119,7 @@ TEST_F(BackupEntriesTest, BackupEntryFromImmutableFile)
 {
     writeFile(local_disk, "a.txt");
 
-    auto entry = std::make_shared<BackupEntryFromImmutableFile>(local_disk, "a.txt");
+    auto entry = std::make_shared<BackupEntryFromImmutableFile>(rootDirectory(local_disk), "a.txt");
     EXPECT_EQ(entry->getSize(), 9);
     EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
     EXPECT_EQ(getPartialChecksum(entry, 0), NO_CHECKSUM);
@@ -124,7 +131,7 @@ TEST_F(BackupEntriesTest, BackupEntryFromImmutableFile)
 
     writeEmptyFile(local_disk, "empty.txt");
 
-    auto empty_entry = std::make_shared<BackupEntryFromImmutableFile>(local_disk, "empty.txt");
+    auto empty_entry = std::make_shared<BackupEntryFromImmutableFile>(rootDirectory(local_disk), "empty.txt");
     EXPECT_EQ(empty_entry->getSize(), 0);
     EXPECT_EQ(getChecksum(empty_entry), ZERO_CHECKSUM);
     EXPECT_EQ(getPartialChecksum(empty_entry, 0), ZERO_CHECKSUM);
@@ -132,7 +139,8 @@ TEST_F(BackupEntriesTest, BackupEntryFromImmutableFile)
     EXPECT_EQ(getPartialChecksum(empty_entry, 1000), ZERO_CHECKSUM);
     EXPECT_EQ(readAll(empty_entry), "");
 
-    auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(local_disk, "a.txt", false, PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
+    auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(
+        rootDirectory(local_disk), "a.txt", PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
     EXPECT_EQ(precalculated_entry->getSize(), PRECALCULATED_SIZE);
 
     EXPECT_EQ(getChecksum(precalculated_entry), PRECALCULATED_CHECKSUM);
@@ -240,7 +248,7 @@ TEST_F(BackupEntriesTest, DecryptedEntriesFromEncryptedDisk)
     {
         writeFile(encrypted_disk, "a.txt");
         std::pair<BackupEntryPtr, bool /* partial_checksum_allowed */> test_cases[]
-            = {{std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "a.txt"), false},
+            = {{std::make_shared<BackupEntryFromImmutableFile>(rootDirectory(encrypted_disk), "a.txt"), false},
                {std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "a.txt"), true},
                {std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "a.txt", read_settings), true}};
         for (const auto & [entry, partial_checksum_allowed] : test_cases)
@@ -259,7 +267,7 @@ TEST_F(BackupEntriesTest, DecryptedEntriesFromEncryptedDisk)
     {
         writeEmptyFile(encrypted_disk, "empty.txt");
         BackupEntryPtr entries[]
-            = {std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "empty.txt"),
+            = {std::make_shared<BackupEntryFromImmutableFile>(rootDirectory(encrypted_disk), "empty.txt"),
                std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "empty.txt"),
                std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "empty.txt", read_settings)};
         for (const auto & entry : entries)
@@ -273,7 +281,8 @@ TEST_F(BackupEntriesTest, DecryptedEntriesFromEncryptedDisk)
     }
 
     {
-        auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "a.txt", false, PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
+        auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(
+            rootDirectory(encrypted_disk), "a.txt", PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
         EXPECT_EQ(precalculated_entry->getSize(), PRECALCULATED_SIZE);
         EXPECT_EQ(getChecksum(precalculated_entry), PRECALCULATED_CHECKSUM);
         EXPECT_EQ(getPartialChecksum(precalculated_entry, 0), NO_CHECKSUM);
@@ -290,7 +299,7 @@ TEST_F(BackupEntriesTest, EncryptedEntriesFromEncryptedDisk)
     {
         writeFile(encrypted_disk, "a.txt");
         BackupEntryPtr entries[]
-            = {std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "a.txt", /* copy_encrypted= */ true),
+            = {std::make_shared<BackupEntryFromImmutableFile>(rootDirectory(encrypted_disk, /* copy_encrypted= */ true), "a.txt"),
                std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "a.txt", /* copy_encrypted= */ true),
                std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "a.txt", read_settings, /* copy_encrypted= */ true)};
 
@@ -323,7 +332,7 @@ TEST_F(BackupEntriesTest, EncryptedEntriesFromEncryptedDisk)
     {
         writeEmptyFile(encrypted_disk, "empty.txt");
         BackupEntryPtr entries[]
-            = {std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "empty.txt", /* copy_encrypted= */ true),
+            = {std::make_shared<BackupEntryFromImmutableFile>(rootDirectory(encrypted_disk, /* copy_encrypted= */ true), "empty.txt"),
                std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "empty.txt", /* copy_encrypted= */ true),
                std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "empty.txt", read_settings, /* copy_encrypted= */ true)};
         for (const auto & entry : entries)
@@ -337,7 +346,8 @@ TEST_F(BackupEntriesTest, EncryptedEntriesFromEncryptedDisk)
     }
 
     {
-        auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "a.txt", /* copy_encrypted= */ true, PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
+        auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(
+            rootDirectory(encrypted_disk, /* copy_encrypted= */ true), "a.txt", PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
         EXPECT_EQ(precalculated_entry->getSize(), PRECALCULATED_SIZE + FileEncryption::Header::kSize);
 
         auto encrypted_checksum = getChecksum(precalculated_entry);

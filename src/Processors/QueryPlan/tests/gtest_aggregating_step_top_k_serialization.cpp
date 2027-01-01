@@ -4,7 +4,7 @@
 
 #include <Columns/Collator.h>
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -31,7 +31,7 @@ namespace ErrorCodes
 
 using namespace DB;
 
-/// Pins the wire format of the `GROUP BY` top-K parameters carried by `Aggregating` step versions 1 and 2.
+/// Pins the wire format of the `GROUP BY` top-K parameters carried by the `Aggregating` step: version 3 adds the collations.
 /// Every supported field survives `serialize -> deserialize -> serialize`.
 
 namespace
@@ -65,21 +65,21 @@ SharedHeader makeHeader()
 std::unique_ptr<AggregatingStep> makeStep(
     std::optional<Aggregator::Params::TopKParams> top_k, bool in_order = false, GroupingSetsParamsList grouping_sets_params = {})
 {
-    /// Merge-only constructor.
-    Aggregator::Params merge_only_params(
+    AggregationDescription description(
+        makeHeader(),
         Names{"a", "b"},
         AggregateDescriptions{},
-        /*overflow_row=*/false,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
-    /// A merge-only step with grouping sets is rejected on read before its top-K is looked at.
-    Aggregator::Params params = grouping_sets_params.empty()
-        ? std::move(merge_only_params)
-        : merge_only_params.cloneWithKeys(merge_only_params.keys, /*only_merge_=*/false);
-    params.top_k = std::move(top_k);
+        grouping_sets_params,
+        /// A merge-only step with grouping sets is rejected on read before its top-K is looked at.
+        {.only_merge = grouping_sets_params.empty()},
+        {});
+    description.top_k = std::move(top_k);
+
+    AggregationSettings settings{
+        .max_block_size = 65536,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+        .max_threads = 1,
+    };
 
     /// Input sorted by `a`, aggregated in order over `GROUP BY a, b`.
     SortDescription sort_description_for_merging;
@@ -92,18 +92,14 @@ std::unique_ptr<AggregatingStep> makeStep(
     }
 
     return std::make_unique<AggregatingStep>(
-        makeHeader(),
-        std::move(params),
-        std::move(grouping_sets_params),
-        /*final=*/false,
-        /*max_block_size=*/65536,
+        std::move(description),
+        std::move(settings),
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
-        std::move(sort_description_for_merging),
-        std::move(group_by_sort_description),
+        sort_description_for_merging,
+        group_by_sort_description,
         /*should_produce_results_in_order_of_bucket_number=*/false,
         /*memory_bound_merging_of_aggregation_results_enabled=*/false,
         /*explicit_sorting_required_for_aggregation_in_order=*/false);
@@ -183,8 +179,8 @@ TEST(AggregatingStepTopKSerialization, MultiKeyMixedDirectionsRoundTrip)
     const String bytes = serializeStep(*makeStep(top_k), version);
     auto restored = deserializeStep(bytes, version);
 
-    ASSERT_TRUE(restored->getParams().top_k.has_value());
-    expectSameTopK(top_k, *restored->getParams().top_k);
+    ASSERT_TRUE(restored->getDescription().top_k.has_value());
+    expectSameTopK(top_k, *restored->getDescription().top_k);
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 
@@ -200,8 +196,8 @@ TEST(AggregatingStepTopKSerialization, PrefixOfGroupByKeysRoundTrip)
     const String bytes = serializeStep(*makeStep(top_k), version);
     auto restored = deserializeStep(bytes, version);
 
-    ASSERT_TRUE(restored->getParams().top_k.has_value());
-    expectSameTopK(top_k, *restored->getParams().top_k);
+    ASSERT_TRUE(restored->getDescription().top_k.has_value());
+    expectSameTopK(top_k, *restored->getDescription().top_k);
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 
@@ -215,7 +211,7 @@ TEST(AggregatingStepTopKSerialization, AbsentTopKRoundTrip)
     const String bytes = serializeStep(*makeStep(std::nullopt), version);
     auto restored = deserializeStep(bytes, version);
 
-    EXPECT_FALSE(restored->getParams().top_k.has_value());
+    EXPECT_FALSE(restored->getDescription().top_k.has_value());
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 
@@ -301,13 +297,13 @@ TEST(AggregatingStepTopKSerialization, CollatedKeysRoundTrip)
     const String bytes = serializeStep(*makeStep(top_k), version);
     auto restored = deserializeStep(bytes, version);
 
-    ASSERT_TRUE(restored->getParams().top_k.has_value());
-    expectSameTopK(top_k, *restored->getParams().top_k);
-    EXPECT_EQ(collationLocales(*restored->getParams().top_k), (std::vector<String>{"en", ""}));
+    ASSERT_TRUE(restored->getDescription().top_k.has_value());
+    expectSameTopK(top_k, *restored->getDescription().top_k);
+    EXPECT_EQ(collationLocales(*restored->getDescription().top_k), (std::vector<String>{"en", ""}));
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 
-/// A peer that reads `Aggregating` version 1 would rank a collated key in byte order, so a collated top-K is
+/// A peer that reads `Aggregating` below version 3 would rank a collated key in byte order, so a collated top-K is
 /// omitted towards it, while a top-K without collation is still sent.
 TEST(AggregatingStepTopKSerialization, OlderPeerOmitsCollatedTopK)
 {
@@ -316,7 +312,7 @@ TEST(AggregatingStepTopKSerialization, OlderPeerOmitsCollatedTopK)
 
     const UInt64 version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K_COLLATION - 1;
     ASSERT_EQ(stepRegistry().versionToWrite(step_name, version), 1u);
-    ASSERT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K_COLLATION), 2u);
+    ASSERT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K_COLLATION), 3u);
 
     auto collated = makeTopK(2, {1, -1}, {1, 1});
     collated.collators = {nullptr, std::make_shared<Collator>("en")};
@@ -324,12 +320,12 @@ TEST(AggregatingStepTopKSerialization, OlderPeerOmitsCollatedTopK)
     const String with_collated_top_k = serializeStep(*makeStep(collated), version);
     const String without_top_k = serializeStep(*makeStep(std::nullopt), version);
     EXPECT_EQ(with_collated_top_k, without_top_k);
-    EXPECT_FALSE(deserializeStep(with_collated_top_k, version)->getParams().top_k.has_value());
+    EXPECT_FALSE(deserializeStep(with_collated_top_k, version)->getDescription().top_k.has_value());
 
     const auto plain = makeTopK(2, {1, -1}, {1, 1});
     auto restored = deserializeStep(serializeStep(*makeStep(plain), version), version);
-    ASSERT_TRUE(restored->getParams().top_k.has_value());
-    expectSameTopK(plain, *restored->getParams().top_k);
+    ASSERT_TRUE(restored->getDescription().top_k.has_value());
+    expectSameTopK(plain, *restored->getDescription().top_k);
 }
 
 #endif

@@ -22,14 +22,14 @@ class DatabaseAtomic : public DatabaseOrdinary
 {
 public:
     DatabaseAtomic(
-        String name_,
+        const String & name_,
         String metadata_path_,
         UUID uuid,
         const String & logger_name,
         ContextPtr context_,
         DatabaseMetadataDiskSettings database_metadata_disk_settings_ = {});
     DatabaseAtomic(
-        String name_,
+        const String & name_,
         String metadata_path_,
         UUID uuid,
         ContextPtr context_,
@@ -39,6 +39,7 @@ public:
     UUID getUUID() const override { return db_uuid; }
 
     void renameDatabase(ContextPtr query_context, const String & new_name) override;
+    void exchangeDatabase(ContextPtr query_context, IDatabase & other_database) override;
 
     void renameTable(
             ContextPtr context,
@@ -50,6 +51,10 @@ public:
 
     void dropTable(ContextPtr context, const String & table_name, bool sync) override;
     void dropTableImpl(ContextPtr context, const String & table_name, bool sync);
+
+    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & name) const override;
+    void dropTableFailedToLoad(ContextPtr context, const String & name, bool sync) override;
+    void detachTableFailedToLoad(ContextPtr context, const String & name, bool permanently) override;
 
     void attachTable(ContextPtr context, const String & name, const StoragePtr & table, const String & relative_table_path) override;
     StoragePtr detachTable(ContextPtr context, const String & name) override;
@@ -93,6 +98,15 @@ protected:
     void createDirectoriesUnlocked() TSA_REQUIRES(mutex);
 
     void tryCreateMetadataSymlink();
+    void tryRemoveMetadataSymlink();
+
+    /// Checks that the tables can get `new_database_name` as the database name. `exchanged_table_names` are
+    /// the sorted names of the tables that take the old database name in `EXCHANGE DATABASES`.
+    void checkTablesBeforeRenamingDatabaseUnlocked(
+        ContextPtr query_context, const String & new_database_name, const Strings & exchanged_table_names = {}) const TSA_REQUIRES(mutex);
+    /// The names of the tables in sorted order.
+    Strings getTableNamesUnlocked() const TSA_REQUIRES(mutex);
+    void renameInMemoryUnlocked(const String & new_name) TSA_REQUIRES(mutex);
 
     virtual bool allowMoveTableToOtherDatabaseEngine(IDatabase & /*to_database*/) const { return false; }
 
