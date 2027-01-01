@@ -231,7 +231,6 @@ size_t MergeTreeReaderCompact::getSubstreamPosition(size_t column_idx, const ISe
 
     /// A part has all substreams of the columns and subcolumns it declares. Only the reader can ask for another one.
     const auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::All, column.getNameInStorage());
-    /// The sizes of a missing column are looked up in another column, which the part declares.
     const bool is_in_part = columns_for_offsets[column_idx]
         || (column_in_part
             && (!column.isSubcolumn() || hasSubcolumnInPart(column.getNameInStorage(), *column_in_part->type, column.getSubcolumnName())));
