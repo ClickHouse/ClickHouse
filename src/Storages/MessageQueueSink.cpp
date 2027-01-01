@@ -55,7 +55,7 @@ MessageQueueSink::MessageQueueSink(
     std::unique_ptr<IMessageProducer> producer_,
     const String & storage_name_,
     const ContextPtr & context_)
-    : SinkToStorage(header)
+    : SinkToStorage(std::move(header))
     , format_name(format_name_)
     , max_rows_per_message(max_rows_per_message_)
     , format_header(std::move(format_header_))
@@ -89,6 +89,7 @@ void MessageQueueSink::onStart()
 
     auto format_settings = getFormatSettings(context);
     format_settings.protobuf.allow_multiple_rows_without_delimiter = true;
+    format_settings.write_utf8_bom = false;
 
     format = FormatFactory::instance().getOutputFormat(format_name, *buffer, *format_header, context, format_settings);
     row_format = dynamic_cast<IRowOutputFormat *>(format.get());

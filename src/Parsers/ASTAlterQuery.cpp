@@ -20,7 +20,7 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Storages/DataDestinationType.h>
+#include <Parsers/DataDestinationType.h>
 #include <base/scope_guard.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
@@ -1142,6 +1142,7 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
         ostr << "MODIFY TTL ";
         auto nested_frame = frame;
         nested_frame.expression_list_prepend_whitespace = false;
+        nested_frame.modify_ttl_list = true;
         ttl->format(ostr, settings, state, nested_frame);
     }
     else if (type == ASTAlterCommand::REMOVE_TTL)

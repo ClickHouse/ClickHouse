@@ -96,6 +96,12 @@ static size_t getRequestBytesCost(const Coordination::ZooKeeperRequest & request
 {
     return request.bytesSize() + sizeof(Coordination::ZooKeeperRequest);
 }
+/// The same cost for a queued request: the value stored by tryPutRequest, if any.
+static size_t getRequestBytesCost(const KeeperRequestForSession & request)
+{
+    chassert(!request.request_bytes_cost || request.request_bytes_cost == getRequestBytesCost(*request.request));
+    return request.request_bytes_cost ? request.request_bytes_cost : getRequestBytesCost(*request.request);
+}
 static size_t getResponseBytesCost(const Coordination::ZooKeeperResponse & response)
 {
     return response.bytesSize() + sizeof(Coordination::ZooKeeperResponse);
@@ -329,7 +335,14 @@ PutRequestResult KeeperRequestDispatcher::tryPutRequest(
         request->spans.maybeInitialize(KeeperSpan::DispatcherRequestsQueue, request->tracing_context.get());
 
     int64_t max_request_queue_bytes = int64_t(keeper_context->getCoordinationSettings()[CoordinationSetting::max_request_queue_bytes_size]);
-    if (requests_queue_bytes.load() > max_request_queue_bytes || !requests_queue.tryPush(request_info))
+    if (requests_queue_bytes.load() > max_request_queue_bytes)
+        return PutRequestResult::QueueFull;
+
+    /// tryPopRequest subtracts the stored cost, so it is exactly the number added below.
+    const size_t request_bytes_cost = getRequestBytesCost(*request);
+    request_info.request_bytes_cost = request_bytes_cost;
+
+    if (!requests_queue.tryPush(request_info))
         return PutRequestResult::QueueFull;
 
     /// We increment requests_queue_bytes after adding it to queue rather than before. So
@@ -340,7 +353,7 @@ PutRequestResult KeeperRequestDispatcher::tryPutRequest(
     /// This is all fine. Alternatively, we could pre-increment the counter and have these problems instead:
     ///  * can get stuck if multiple threads try to enqueue requests whose total size is above the limit,
     ///  * have to un-increment if failed to enqueue.
-    requests_queue_bytes.fetch_add(int64_t(getRequestBytesCost(*request)));
+    requests_queue_bytes.fetch_add(int64_t(request_bytes_cost));
     CurrentMetrics::add(CurrentMetrics::KeeperOutstandingRequests);
 
     return PutRequestResult::Queued;
@@ -385,7 +398,7 @@ bool KeeperRequestDispatcher::tryPopRequest(KeeperRequestForSession & request)
     bool res = requests_queue.tryPop(request);
     if (res)
     {
-        requests_queue_bytes.fetch_sub(int64_t(getRequestBytesCost(*request.request)));
+        requests_queue_bytes.fetch_sub(int64_t(getRequestBytesCost(request)));
         CurrentMetrics::sub(CurrentMetrics::KeeperOutstandingRequests);
 
         request.request->spans.maybeFinalize(
@@ -467,19 +480,23 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
 
 void KeeperRequestDispatcher::registerSession(int64_t session_id, ZooKeeperResponseCallback callback)
 {
+    std::shared_ptr<const ZooKeeperResponseCallback> response_callback;
+    if (callback)
+        response_callback = std::make_shared<const ZooKeeperResponseCallback>(std::move(callback));
+
     std::lock_guard sessions_lock(sessions_mutex);
 
     auto [it, inserted] = sessions.try_emplace(session_id);
     if (!inserted)
         throw Exception(DB::ErrorCodes::LOGICAL_ERROR, "Session with id {} already registered in dispatcher", session_id);
 
-    it->second.response_callback = std::move(callback);
+    it->second.response_callback = std::move(response_callback);
     CurrentMetrics::add(CurrentMetrics::KeeperAliveConnections);
 }
 
 void KeeperRequestDispatcher::finishSession(int64_t session_id)
 {
-    ZooKeeperResponseCallback callback;
+    std::shared_ptr<const ZooKeeperResponseCallback> callback;
     {
         std::lock_guard sessions_lock(sessions_mutex);
 
@@ -505,7 +522,7 @@ void KeeperRequestDispatcher::finishSession(int64_t session_id)
         bool deferred_deallocation = false;
         try
         {
-            deferred_deallocation = callback(close_response, nullptr);
+            deferred_deallocation = (*callback)(close_response, nullptr);
         }
         catch (...)
         {
@@ -878,7 +895,7 @@ void KeeperRequestDispatcher::dispatchThread()
                         ///  limit being "amortized" across multiple batches.)
                         reads_requests += 1;
                         reads_subrequests += getSubrequestCount(*request.request);
-                        reads_bytes += getRequestBytesCost(*request.request);
+                        reads_bytes += getRequestBytesCost(request);
 
                         chassert(session);
 
@@ -925,7 +942,7 @@ void KeeperRequestDispatcher::dispatchThread()
                             session->last_batch_idx = batch_idx;
 
                         batch_subrequests += getSubrequestCount(*request.request);
-                        batch_bytes += getRequestBytesCost(*request.request);
+                        batch_bytes += getRequestBytesCost(request);
                         requests.push_back(std::move(request));
                     }
 
@@ -1221,7 +1238,7 @@ void KeeperRequestDispatcher::responseThread()
 
             const UInt64 dequeue_time_us = ZooKeeperOpentelemetrySpans::now();
 
-            ZooKeeperResponseCallback callback;
+            std::shared_ptr<const ZooKeeperResponseCallback> callback;
             {
                 std::shared_lock sessions_lock(sessions_mutex);
 
@@ -1230,25 +1247,8 @@ void KeeperRequestDispatcher::responseThread()
                     callback = it->second.response_callback;
             }
 
-            bool deferred_deallocation = false;
-            bool response_was_sent = false;
-            if (callback)
-            {
-                try
-                {
-                    deferred_deallocation = callback(response_for_session.response, response_for_session.request);
-                    response_was_sent = true;
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(__PRETTY_FUNCTION__);
-                }
-            }
-
-            if (!deferred_deallocation)
-                onResponseDeallocated(*response_for_session.response);
-
-            if (response_was_sent && response_for_session.request)
+            /// Before the callback: it starts the request's `SendResponse` operation and hands its spans to the handler thread.
+            if (callback && response_for_session.request)
             {
                 response_for_session.request->spans.maybeFinalize(
                     KeeperSpan::DispatcherResponsesQueue,
@@ -1265,6 +1265,22 @@ void KeeperRequestDispatcher::responseThread()
                     "",
                     dequeue_time_us);
             }
+
+            bool deferred_deallocation = false;
+            if (callback)
+            {
+                try
+                {
+                    deferred_deallocation = (*callback)(response_for_session.response, response_for_session.request);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(__PRETTY_FUNCTION__);
+                }
+            }
+
+            if (!deferred_deallocation)
+                onResponseDeallocated(*response_for_session.response);
         }
     }
     catch (...)

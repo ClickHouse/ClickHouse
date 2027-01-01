@@ -5,10 +5,8 @@
 #include <Common/quoteString.h>
 #include <base/range.h>
 #include <base/insertAtEnd.h>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/adaptor/reversed.hpp>
-#include <boost/range/algorithm/copy.hpp>
-#include <boost/range/algorithm/find.hpp>
+#include <ranges>
+#include <algorithm>
 
 
 namespace DB
@@ -50,7 +48,7 @@ void MultipleAccessStorage::shutdown()
 {
     /// It's better to shutdown the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | boost::adaptors::reversed)
+    for (const auto & storage : *storages | std::views::reverse)
     {
         storage->shutdown();
     }
@@ -66,7 +64,7 @@ void MultipleAccessStorage::setStorages(const std::vector<StoragePtr> & storages
 void MultipleAccessStorage::addStorage(const StoragePtr & new_storage)
 {
     std::lock_guard lock{mutex};
-    if (boost::range::find(*nested_storages, new_storage) != nested_storages->end())
+    if (std::ranges::find(*nested_storages, new_storage) != nested_storages->end())
         return;
     auto new_storages = std::make_shared<Storages>(*nested_storages);
     new_storages->push_back(new_storage);
@@ -76,7 +74,7 @@ void MultipleAccessStorage::addStorage(const StoragePtr & new_storage)
 void MultipleAccessStorage::removeStorage(const StoragePtr & storage_to_remove)
 {
     std::lock_guard lock{mutex};
-    auto it = boost::range::find(*nested_storages, storage_to_remove);
+    auto it = std::ranges::find(*nested_storages, storage_to_remove);
     if (it == nested_storages->end())
         return;
     size_t index = it - nested_storages->begin();
@@ -90,7 +88,7 @@ void MultipleAccessStorage::removeAllStorages()
 {
     /// It's better to remove the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | boost::adaptors::reversed)
+    for (const auto & storage : *storages | std::views::reverse)
     {
         removeStorage(storage);
     }
@@ -106,7 +104,7 @@ std::vector<ConstStoragePtr> MultipleAccessStorage::getStorages() const
     auto storages = getStoragesInternal();
     std::vector<ConstStoragePtr> res;
     res.reserve(storages->size());
-    boost::range::copy(*storages, std::back_inserter(res));
+    std::ranges::copy(*storages, std::back_inserter(res));
     return res;
 }
 
@@ -313,7 +311,7 @@ void MultipleAccessStorage::moveAccessEntities(const std::vector<UUID> & ids, co
             rollback_errors += getCurrentExceptionMessage(false);
         };
 
-        for (size_t i : inserted | boost::adaptors::reversed)
+        for (size_t i : inserted | std::views::reverse)
         {
             try
             {

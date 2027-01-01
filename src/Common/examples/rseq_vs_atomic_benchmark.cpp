@@ -83,7 +83,15 @@ bool parseOptions(int argc, char ** argv, Options & opts)
     for (int i = 1; i < argc; ++i)
     {
         std::string_view a = argv[i];
-        auto next = [&]() -> const char * { return (i + 1 < argc) ? argv[++i] : nullptr; };
+        auto next = [&]() -> const char *
+        {
+            if (i + 1 < argc)
+            {
+                ++i;
+                return argv[i];
+            }
+            return nullptr;
+        };
         Int64 value = 0;
         if (!parseNumber(next(), value))
         {

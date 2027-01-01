@@ -46,6 +46,7 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/QueryFuzzer.h>
@@ -231,8 +232,7 @@ constexpr size_t MAX_ORACLE_QUERY_LENGTH = 10000;
 /// Maximum total output size from an oracle sub-query (bytes).
 constexpr size_t MAX_ORACLE_OUTPUT_SIZE = 10 * 1024 * 1024;
 
-/// Maximum row count for an oracle sub-query result. Caps memory before the
-/// post-execution size check in `executeAndCollect*` triggers.
+/// Maximum row count for an oracle sub-query result.
 constexpr size_t MAX_ORACLE_RESULT_ROWS = 10'000'000;
 
 /// Case-insensitive view of `nonDeterministicFunctions`. ClickHouse resolves
@@ -318,7 +318,8 @@ bool namesUnsafeFunctionAfterStripping(String name)
 }
 
 /// As above, but a name is also unsafe when the aggregate function it is an
-/// alias of is, or when it names an aggregate registered as order-dependent.
+/// alias of is, when it names an aggregate registered as order-dependent,
+/// or when it returns an aggregate function state.
 bool isOracleUnsafeFunctionName(String name)
 {
     /// Window functions are registered as order-dependent too; their order comes from `OVER`.
@@ -329,6 +330,10 @@ bool isOracleUnsafeFunctionName(String name)
     while (true)
     {
         if (nonDeterministicFunctionsLower().contains(Poco::toLower(name)))
+            return true;
+        /// A state serializes as written, e.g. the hash set of `-Distinct` in its cell order, which depends on
+        /// the order of the rows: equal states can differ as text. `-SimpleState` returns a plain value.
+        if (name.ends_with("State") && !name.ends_with("SimpleState"))
             return true;
         /// The raw spelling is tested first and separately, never replaced by
         /// the canonical one: the set is free to name a function by whichever
@@ -396,7 +401,8 @@ std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToName
             continue;
         if (param == ast->children.end())
             return std::nullopt;
-        const auto it = query_parameters.find((*param++)->as<ASTQueryParameter &>().name);
+        const auto it = query_parameters.find((*param)->as<ASTQueryParameter &>().name);
+        ++param;
         if (it == query_parameters.end() || it->second.empty())
             return std::nullopt;
         part = it->second;
@@ -548,6 +554,32 @@ std::vector<String> splitIntoRows(const String & output)
     return rows;
 }
 
+/// Collects the formatted output of a query, throwing `TOO_MANY_BYTES` once it would exceed `limit` bytes.
+class LimitedStringWriteBufferImpl : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    explicit LimitedStringWriteBufferImpl(size_t limit_) : limit(limit_) {}
+
+    String & str()
+    {
+        finalize();
+        return value;
+    }
+
+private:
+    void nextImpl() override
+    {
+        if (value.size() + offset() > limit)
+            throw Exception(ErrorCodes::TOO_MANY_BYTES, "The output of an oracle sub-query exceeds {} bytes", limit);
+        value.append(working_buffer.begin(), offset());
+    }
+
+    const size_t limit;
+    String value;
+};
+
+using LimitedStringWriteBuffer = AutoCanceledWriteBuffer<LimitedStringWriteBufferImpl>;
+
 /// ARRAY JOIN multiplies rows (one input → many output), breaking partition identity.
 bool hasArrayJoin(const ASTSelectQuery & select)
 {
@@ -574,13 +606,15 @@ bool hasArrayJoin(const ASTSelectQuery & select)
 /// correctly detects this divergence but the divergence is allowed, so we
 /// must skip these queries (issue #105743).
 /// Scan every slot of an ASTSelectQuery that can host a window function:
-/// SELECT list, QUALIFY clause, and named WINDOW definitions. The bare
+/// SELECT list, `WITH` clause, QUALIFY clause, and named WINDOW definitions. The bare
 /// `hasWindowFunctionWithoutOrderBy(select.select())` we used previously
 /// missed `QUALIFY row_number() OVER () = 1` and `WINDOW w AS (...)` cases.
 bool hasWindowFunctionWithoutOrderBy(const ASTPtr & ast);
 bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
 {
     if (select.select() && hasWindowFunctionWithoutOrderBy(select.select()))
+        return true;
+    if (select.with() && hasWindowFunctionWithoutOrderBy(select.with()))
         return true;
     if (select.qualify() && hasWindowFunctionWithoutOrderBy(select.qualify()))
         return true;
@@ -1410,6 +1444,15 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
     forEachChild(ast, [&](const ASTPtr & child) { scanAggregatesSafe(child, out); });
 }
 
+/// The SELECT list may reference any `WITH` alias, so its aggregates and window functions count as the query's.
+SafeAggregateScan scanSelectListAndWith(const ASTSelectQuery & select)
+{
+    SafeAggregateScan data;
+    scanAggregatesSafe(select.with(), data);
+    scanAggregatesSafe(select.select(), data);
+    return data;
+}
+
 /// A sub-query runs on a thread group of its own context: code that takes the query context from the thread
 /// (e.g. distributed plan stage tasks) must see the oracle's settings, not the fuzzed query's.
 ThreadGroupSwitcher switchToThreadGroupOf(const ContextPtr & oracle_context)
@@ -1491,13 +1534,8 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select)
         return false;
 
     /// Window functions are never safe for oracle testing.
-    if (select.select())
-    {
-        SafeAggregateScan data;
-        scanAggregatesSafe(select.select(), data);
-        if (!data.window_functions.empty())
-            return false;
-    }
+    if (!scanSelectListAndWith(select).window_functions.empty())
+        return false;
 
     return true;
 }
@@ -1505,11 +1543,7 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select)
 
 bool QueryOracleChecker::hasAggregates(const ASTSelectQuery & select)
 {
-    if (!select.select())
-        return false;
-    SafeAggregateScan data;
-    scanAggregatesSafe(select.select(), data);
-    return !data.aggregates.empty();
+    return !scanSelectListAndWith(select).aggregates.empty();
 }
 
 
@@ -1651,8 +1685,7 @@ ContextMutablePtr QueryOracleChecker::makeOracleContext(const ContextMutablePtr 
     /// Cap result size so oracle sub-queries (especially TLP's UNION ALL of three
     /// partitions) cannot allocate unbounded memory. We use `result_overflow_mode=throw`
     /// — `break` would silently truncate the result before the cap fires, and the
-    /// caller's post-check on `output.size() > MAX_ORACLE_OUTPUT_SIZE` would then never
-    /// trip (the output sits at exactly the cap). The caller catches the resulting
+    /// caller's output cap would then never trip. The caller catches the resulting
     /// `TOO_MANY_ROWS` / `TOO_MANY_BYTES` exception and treats the query as skipped.
     oracle_context->setSetting("max_result_rows", Field(UInt64(MAX_ORACLE_RESULT_ROWS)));
     oracle_context->setSetting("max_result_bytes", Field(UInt64(MAX_ORACLE_OUTPUT_SIZE)));
@@ -1689,11 +1722,12 @@ QueryOracleChecker::executeAndCollectSortedRows(const String & query, const Cont
     /// ClickHouse handles all column serialization within the pipeline internally,
     /// writing formatted text directly to the output buffer.
     ReadBufferFromString istr(query);
-    WriteBufferFromOwnString ostr;
+    LimitedStringWriteBuffer ostr(MAX_ORACLE_OUTPUT_SIZE);
 
     try
     {
         executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true});
+        ostr.finalize();
     }
     catch (const Exception & e)
     {
@@ -1707,8 +1741,6 @@ QueryOracleChecker::executeAndCollectSortedRows(const String & query, const Cont
     }
 
     String output = ostr.str();
-    if (output.size() > MAX_ORACLE_OUTPUT_SIZE)
-        return std::nullopt; /// Belt-and-braces: still cap the formatted output.
 
     auto rows = splitIntoRows(output);
     std::sort(rows.begin(), rows.end());
@@ -1771,10 +1803,11 @@ QueryOracleChecker::executeWithSettings(
     auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
 
     ReadBufferFromString istr(query);
-    WriteBufferFromOwnString ostr;
+    LimitedStringWriteBuffer ostr(MAX_ORACLE_OUTPUT_SIZE);
     try
     {
         executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true});
+        ostr.finalize();
     }
     catch (const Exception & e)
     {
@@ -1784,8 +1817,6 @@ QueryOracleChecker::executeWithSettings(
     }
 
     String output = ostr.str();
-    if (output.size() > MAX_ORACLE_OUTPUT_SIZE)
-        return std::nullopt;
 
     auto rows = splitIntoRows(output);
     std::sort(rows.begin(), rows.end());
@@ -2029,13 +2060,8 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
         return false;
 
     /// Window functions are never safe for oracle testing.
-    if (select.select())
-    {
-        SafeAggregateScan data;
-        scanAggregatesSafe(select.select(), data);
-        if (!data.window_functions.empty())
-            return false;
-    }
+    if (!scanSelectListAndWith(select).window_functions.empty())
+        return false;
 
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
@@ -2478,7 +2504,8 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
             /// grouped queries (caught by 04658_ast_fuzzer_oracle_tlp_aggregate_counter).
             if (!dynamic_cast<const ASTWithAlias *>(group_expr.get()))
                 return false;
-            String g_alias = fmt::format("_g_{}", g_idx++);
+            String g_alias = fmt::format("_g_{}", g_idx);
+            ++g_idx;
             group_key_alias[group_expr->getTreeHash(/*ignore_aliases=*/true).low64] = g_alias;
             auto g_clone = group_expr->clone();
             g_clone->setAlias(g_alias);

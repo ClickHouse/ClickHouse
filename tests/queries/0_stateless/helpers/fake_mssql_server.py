@@ -1159,8 +1159,9 @@ class Session:
             # The answer of the gateway of Azure SQL: go to another server.
             target = struct.pack("<BH", 0, self.args.redirect_to) + us_varchar(self.args.redirect_host)
             routing = struct.pack("<H", len(target)) + target + struct.pack("<H", 0)
-            self.send_message(PACKET_RESPONSE, token_env_change(20, routing, b"") + token_done())
+            # Record the redirect before the client can query the destination.
             log("login: redirected to %s:%d" % (self.args.redirect_host, self.args.redirect_to))
+            self.send_message(PACKET_RESPONSE, token_env_change(20, routing, b"") + token_done())
             return False
 
         if user != "tester" or password != self.args.password:
