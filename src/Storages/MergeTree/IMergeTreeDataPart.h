@@ -317,6 +317,8 @@ public:
     /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
     /// archive is not loaded yet, the part is assumed to have them.
     bool mayHaveStatistics(const NameSet & columns) const;
+    /// Whether the part has files with statistics. Nothing is read from disk, and the cost does not depend on the number of columns.
+    bool hasAnyStatistics() const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
@@ -705,7 +707,15 @@ public:
 
     bool hasBrokenProjection(const String & projection_name) const;
 
-    /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
+    /// The projection part lacks a column that the projection has now: its description changed after the part was written.
+    bool hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
+
+    /// True if the row counts allow the projection part `projection_part` of this part to hold lightweight-deleted rows.
+    /// Does not read the `_row_exists` mask.
+    bool projectionPartMayHaveDeletedRows(const IMergeTreeDataPart & projection_part) const;
+
+    /// Returns why the projection part `projection_part` of this part holds lightweight-deleted rows, or an empty string.
+    /// Reads the `_row_exists` mask of this part when the row counts are not enough to decide.
     String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;
 
     /// Listed in checksums but not loaded by loadProjections, e.g. because the part was loaded with table metadata that did not have it yet.
@@ -838,7 +848,7 @@ public:
     bool hasLightweightDelete() const;
 
     /// Read existing rows count from _row_exists column
-    UInt64 readExistingRowsCount();
+    UInt64 readExistingRowsCount() const;
 
     void writeChecksums(const MergeTreeDataPartChecksums & checksums_, const WriteSettings & settings);
 

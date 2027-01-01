@@ -76,25 +76,40 @@ void TransactionsInfoLogElement::appendToBlock(MutableColumns & columns) const
     chassert(type != UNKNOWN);
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(type);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(type);
+    ++i;
     auto event_time_seconds = event_time / 1000000;
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time_seconds).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(thread_id);
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time_seconds).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(thread_id);
+    ++i;
 
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(Tuple{tid.start_csn, tid.local_tid, tid.host_id, tid.session_node_version});
-    columns[i++]->insert(tid.getHash());
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(Tuple{tid.start_csn, tid.local_tid, tid.host_id, tid.session_node_version});
+    ++i;
+    columns[i]->insert(tid.getHash());
+    ++i;
 
-    columns[i++]->insert(csn);
+    columns[i]->insert(csn);
+    ++i;
 
-    columns[i++]->insert(table.database_name);
-    columns[i++]->insert(table.table_name);
-    columns[i++]->insert(table.uuid);
-    columns[i++]->insert(part_name);
+    columns[i]->insert(table.database_name);
+    ++i;
+    columns[i]->insert(table.table_name);
+    ++i;
+    columns[i]->insert(table.uuid);
+    ++i;
+    columns[i]->insert(part_name);
+    ++i;
 }
 
 

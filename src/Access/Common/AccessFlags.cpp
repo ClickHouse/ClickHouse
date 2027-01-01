@@ -214,7 +214,10 @@ namespace
             node->node_type = node_type;
             node->aliases = splitAliases(aliases);
             if (node_type != GROUP)
-                node->setFlag(next_flag++);
+            {
+                node->setFlag(next_flag);
+                ++next_flag;
+            }
 
             bool has_parent_group = (parent_group_name != std::string_view{"NONE"});
             if (!has_parent_group)
@@ -264,6 +267,12 @@ namespace
             };
 
 #           undef MAKE_ACCESS_FLAGS_NODE
+
+            /// Every access type except the groups takes a flag.
+            static_assert(
+                std::ranges::count_if(node_descriptors, [](const auto & descriptor) { return descriptor.node_type != GROUP; })
+                    <= static_cast<ptrdiff_t>(AccessFlags::SIZE),
+                "Too many access types, increase `AccessFlags::SIZE`");
 
             for (const auto & descriptor : node_descriptors)
                 makeNode(
