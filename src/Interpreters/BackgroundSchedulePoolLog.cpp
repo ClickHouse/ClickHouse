@@ -50,23 +50,37 @@ void BackgroundSchedulePoolLogElement::appendToBlock(MutableColumns & columns) c
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
 
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(database_name);
-    columns[i++]->insert(table_name);
-    columns[i++]->insert(table_uuid);
-    columns[i++]->insert(log_name);
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(database_name);
+    ++i;
+    columns[i]->insert(table_name);
+    ++i;
+    columns[i]->insert(table_uuid);
+    ++i;
+    columns[i]->insert(log_name);
+    ++i;
 
-    columns[i++]->insert(duration_ms);
+    columns[i]->insert(duration_ms);
+    ++i;
 
-    columns[i++]->insert(error);
-    columns[i++]->insert(exception);
+    columns[i]->insert(error);
+    ++i;
+    columns[i]->insert(exception);
+    ++i;
 }
 
 }

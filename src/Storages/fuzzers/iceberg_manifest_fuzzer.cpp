@@ -180,7 +180,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const auto manifest_file
             = Iceberg::ManifestFileCacheableInfo::fromBytes(std::move(manifest), key->manifest_file_path, getFormatSettings(context));
         (void)Iceberg::getManifestFileEntriesHandle(
-            manifest_file, components, context, *key, opened->schema_id, opened->format_version, opened->legacy_schema_scope);
+            manifest_file, components, context, *key, opened->schema_id, opened->format_version, opened->legacy_schema_scope,
+            Iceberg::tryGetPartitionSpecs(opened->metadata));
     }
     catch (...)
     {

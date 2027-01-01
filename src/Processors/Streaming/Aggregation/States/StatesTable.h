@@ -25,7 +25,8 @@ public:
 
     void addRows(const Columns & columns, size_t rows);
     void addStates(const Columns & columns, size_t rows);
-    Chunks convertToChunks();
+    Chunk updateStatesAndFinalize(const Columns & columns, size_t rows);
+    Chunks convertToStatesChunks();
 
 private:
     const StreamingAggregationParams & params;
