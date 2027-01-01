@@ -75,6 +75,17 @@ public:
     /// Report decompression errors as CANNOT_DECOMPRESS, not CORRUPTED_DATA
     void setExternalDataFlag() { decompression_error_code = ErrorCodes::CANNOT_DECOMPRESS; }
 
+    /// Refuse to decompress the variants of this codec, and the nested codecs, that are gated by a setting (see
+    /// `CompressionCodecFactory::checkMethodByteIsNotGated`). For data received from a client or another server.
+    void setRefuseGatedCodecsFlag() { refuse_gated_codecs = true; }
+
+    /// Copies the flags that tell where the data comes from to a codec this one delegates to, e.g. a nested codec of `Multiple`.
+    void copyDecompressionFlagsTo(ICompressionCodec & other) const
+    {
+        other.decompression_error_code = decompression_error_code;
+        other.refuse_gated_codecs = refuse_gated_codecs;
+    }
+
     /// Number of bytes, that will be used to compress uncompressed_size bytes with current codec
     [[nodiscard]] virtual UInt32 getCompressedReserveSize(UInt32 uncompressed_size) const
     {
@@ -163,6 +174,9 @@ protected:
     UInt32 writeHeader(char * dest, UInt32 body_size, UInt32 uncompressed_size) const;
 
     int decompression_error_code = ErrorCodes::CORRUPTED_DATA;
+
+    /// See `setRefuseGatedCodecsFlag`.
+    bool refuse_gated_codecs = false;
 };
 
 using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;

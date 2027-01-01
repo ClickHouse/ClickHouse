@@ -29,6 +29,7 @@ enum Capability
     CLIENT_SECURE_CONNECTION = 0x00008000,
     CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA = 0x00200000,
     CLIENT_PLUGIN_AUTH = 0x00080000,
+    CLIENT_CONNECT_ATTRS = 0x00100000,
     CLIENT_DEPRECATE_EOF = 0x01000000,
 };
 
@@ -82,7 +83,7 @@ public:
     uint64_t affected_rows;
     uint64_t last_insert_id;
     int16_t warnings = 0;
-    uint32_t status_flags;
+    uint16_t status_flags;
     String session_state_changes;
     String info;
 
@@ -104,8 +105,8 @@ class EOFPacket : public IMySQLWritePacket, public IMySQLReadPacket
 {
 public:
     UInt8 header = 0xfe;
-    int warnings;
-    int status_flags;
+    UInt16 warnings;
+    UInt16 status_flags;
 
 protected:
     [[nodiscard]] size_t getPayloadSize() const override;
@@ -124,7 +125,7 @@ class ERRPacket : public IMySQLWritePacket, public IMySQLReadPacket
 {
 public:
     UInt8 header = 0xff;
-    int error_code;
+    UInt16 error_code;
     String sql_state;
     String error_message;
 

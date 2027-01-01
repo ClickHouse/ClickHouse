@@ -1,0 +1,7 @@
+0
+no zero key in the right table	left any	48	1	1
+no zero key in the right table	inner all	48	1	1
+no zero key in the right table	asof	48	1	1
+no zero key in the right table	left semi	48	1	1
+no zero key in the right table	off	8	[0]
+no zero key in the right table	on	8	[12]

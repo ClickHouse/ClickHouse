@@ -201,8 +201,10 @@ PODArray<char> Compressor::compress(CompressionCodec codec, const char * src, si
     LZ4F_preferences_t prefs;
     memset(&prefs, 0, sizeof(prefs));
     prefs.compressionLevel = level;
-    /// Larger blocks mean far fewer per-block calls and headers, which dominate throughput here.
-    prefs.frameInfo.blockSizeID = LZ4F_max4MB;
+    /// Larger blocks mean fewer per-block calls and headers. But some readers (arrow-rs) allocate the declared
+    /// maximum block size for every buffer, and 4 MiB makes them several times slower, while 256 KiB compresses
+    /// almost as well: the match window of LZ4 is 64 KiB anyway.
+    prefs.frameInfo.blockSizeID = LZ4F_max256KB;
     prefs.frameInfo.contentSize = size;
 
     const size_t bound = LZ4F_compressFrameBound(size, &prefs);

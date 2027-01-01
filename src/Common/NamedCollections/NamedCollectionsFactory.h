@@ -5,7 +5,7 @@
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <boost/noncopyable.hpp>
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/hashed_index.hpp>
@@ -109,7 +109,7 @@ public:
     /// must not depend on the key being loadable.
     MetadataStorageProperties getMetadataStorageProperties();
 
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     /// Describes the key of the metadata storage, which must be encrypted (see
     /// `MetadataStorageProperties::is_encrypted`), see
     /// NamedCollectionsMetadataStorage::getEncryptionKeyInfo. Loads the key if it is not loaded

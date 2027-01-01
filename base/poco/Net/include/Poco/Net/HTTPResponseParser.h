@@ -42,10 +42,10 @@ namespace Net
     /// pieces of any size. An interim `1xx` response, such as `100 Continue` or `103 Early Hints`, is
     /// dropped, and the response after it is parsed; see `HTTPResponse::isInterim`.
     /// For the same bytes, it gives the same response and throws the same exceptions as
-    /// `HTTPClientSession::receiveResponse`, which calls `HTTPResponse::read` until the response is
-    /// not interim, except for `101 Switching Protocols`: `receiveResponse` gives it to the caller,
-    /// for a `WebSocket` handshake, and the parser throws `MalformedMessageException`, because its
-    /// callers never ask for a protocol upgrade. It keeps its state between the pieces, so the same parser serves a caller that
+    /// `HTTPResponse::read` called on a stream until the response is not interim, except for
+    /// `101 Switching Protocols`: `HTTPResponse::read` returns it, and the parser throws
+    /// `MalformedMessageException`, because its callers never ask for a protocol upgrade.
+    /// It keeps its state between the pieces, so the same parser serves a caller that
     /// reads a socket without blocking and continues later, and a caller that blocks until the
     /// header is complete.
     ///

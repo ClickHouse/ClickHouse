@@ -2,6 +2,7 @@
 
 #include <Interpreters/InterserverIOHandler.h>
 #include <boost/noncopyable.hpp>
+#include <base/types.h>
 
 namespace DB
 {

@@ -4,8 +4,10 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -102,7 +104,9 @@ bool collectExpressionsBeforeWindow(const QueryTreeNodePtr & node, QueryTreeNode
     {
         /// the part stores the expression, not its arguments
         result.resize(size_before);
-        result.push_back(node);
+        /// an argument of a lambda around the expression is not a column of the part
+        if (!findColumnOfOuterExpression(node))
+            result.push_back(node);
     }
 
     return has_window_function;
@@ -162,10 +166,26 @@ NamesAndTypes ProjectionPlanner::getSourceColumns() const
     return planner_context->getTableExpressionDataOrThrow(query_tree->as<QueryNode &>().getJoinTreeNode()).getColumns();
 }
 
+NameSet ProjectionPlanner::getStoredExpressionNames() const
+{
+    const auto & query_node = query_tree->as<QueryNode &>();
+    QueryTreeNodes stored_nodes = query_node.getGroupBy().getNodes();
+    if (stored_nodes.empty())
+        collectExpressionsBeforeWindow(query_node.getProjectionNode(), stored_nodes);
+
+    NameSet names;
+    for (const auto & node : stored_nodes)
+        if (!node->as<ColumnNode>())
+            names.insert(getStoredName(node, query_node.getContext()));
+    for (const auto & aggregate : aggregates)
+        names.insert(aggregate.column_name);
+    return names;
+}
+
 ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
 {
     ActionsDAG actions_dag;
-    ColumnNodePtrWithHashSet no_correlated_columns;
+    ColumnNodePtrWithLocalHashSet no_correlated_columns;
     PlannerActionsVisitor actions_visitor(planner_context, no_correlated_columns);
 
     NameSet output_names;
@@ -183,11 +203,15 @@ ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
 
 ActionsDAG ProjectionPlanner::buildKeysAndArgumentsActions()
 {
-    QueryTreeNodes expressions{query_tree->as<QueryNode &>().getGroupByNode()};
+    QueryTreeNodes expressions = query_tree->as<QueryNode &>().getGroupBy().getNodes();
     for (const auto & aggregate_function_node : collectAggregateFunctionNodes(query_tree))
-        expressions.push_back(aggregate_function_node->as<FunctionNode &>().getArgumentsNode());
+    {
+        const auto & arguments = aggregate_function_node->as<FunctionNode &>().getArguments().getNodes();
+        expressions.insert(expressions.end(), arguments.begin(), arguments.end());
+    }
 
-    return buildActions(expressions);
+    /// Visit one list so the planner indexes the actions DAG only once.
+    return buildActions({std::make_shared<ListNode>(std::move(expressions))});
 }
 
 ActionsDAG ProjectionPlanner::buildBeforeAggregationActions(ActionsDAG::NodeRawConstPtrs & stored_keys)
@@ -301,6 +325,8 @@ Block ProjectionPlanner::getHeaderOfNormalProjection()
 
 QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
 {
+    validateAggregateAndWindowFunctionArguments(collectAggregateFunctionNodes(query_tree));
+
     auto plan = buildPlanForSource(std::move(source));
 
     plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), buildKeysAndArgumentsActions()));
@@ -310,16 +336,13 @@ QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
     const auto & settings = query_context->getSettingsRef();
     auto max_threads = getEffectiveMaxThreads(*query_context);
     plan.addStep(std::make_unique<AggregatingStep>(
-        plan.getCurrentHeader(),
-        getAggregatorParams(query_context, keys, aggregates),
-        GroupingSetsParamsList{},
-        /*final_=*/false,
-        settings[Setting::max_block_size],
+        AggregationDescription(
+            plan.getCurrentHeader(), keys, aggregates, /*grouping_sets_=*/{}, /*flags=*/{}, getAggregationMethods(settings)),
+        getAggregationSettings(query_context),
         settings[Setting::aggregation_in_order_max_block_bytes],
         /*merge_threads_=*/max_threads,
         /*temporary_data_merge_threads_=*/max_threads,
         /*storage_has_evenly_distributed_read_=*/false,
-        /*group_by_use_nulls_=*/false,
         SortDescription{},
         SortDescription{},
         /*should_produce_results_in_order_of_bucket_number_=*/false,
@@ -334,8 +357,14 @@ QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
 
 Block ProjectionPlanner::getHeaderOfAggregateProjection()
 {
-    auto aggregated_header = getAggregatorParams(planner_context->getQueryContext(), getUniquePlannerKeyNames(), aggregates)
-        .getHeader(getHeaderWithoutExecution(buildKeysAndArgumentsActions()), /*final=*/false);
+    const AggregationDescription description(
+        std::make_shared<const Block>(getHeaderWithoutExecution(buildKeysAndArgumentsActions())),
+        getUniquePlannerKeyNames(),
+        aggregates,
+        /*grouping_sets_=*/{},
+        AggregationDescription::Flags{.final = false},
+        AggregationMethods{});
+    const auto aggregated_header = description.getAggregatedHeader();
     return getHeaderWithoutExecution(buildStoredNamesActions(aggregated_header));
 }
 
@@ -383,7 +412,7 @@ void ProjectionPlanner::addSubquerySetsStep(QueryPlan & plan)
         subquery->setQueryPlan(std::make_unique<QueryPlan>(std::move(subquery_planner).extractQueryPlan()));
     }
 
-    addCreatingSetsStep(plan, std::move(subqueries), query_context);
+    addCreatingSetsStep(plan, subqueries, query_context);
 }
 
 }

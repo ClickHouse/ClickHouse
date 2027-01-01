@@ -24,6 +24,9 @@ TABLE_NAME = "promqltest_scenario"
 FLOAT_FRACTION = 0.00001
 FLOAT_MARGIN = 0.0001
 
+# Prometheus marks a stale sample with this exact NaN payload.
+STALE_NAN_SQL = "reinterpretAsFloat64(0x7FF0000000000002)"
+
 _DURATION_TOKEN = re.compile(r"([0-9]*\.?[0-9]+)(ms|s|m|h|d|w|y)")
 _UNITS_NS = {
     "ms": 1_000_000,
@@ -911,11 +914,6 @@ def parse_test_file(path: Path) -> list[Scenario]:
             pending_eval.native_histogram = True
         pending_eval.stale_markers = any(
             sample.stale
-            for block in current.loads
-            for series in block.series
-            for sample in series.samples
-        ) or any(
-            sample.stale
             for series in pending_eval.expected_series
             for sample in series.samples
         )
@@ -1213,7 +1211,10 @@ def series_insert_values(interval_ns: int, series: SeriesSpec) -> Optional[str]:
                 hist_points.append(_histogram_tuple_sql(ts, sample.histogram))
             continue
         if sample.stale:
+            val = STALE_NAN_SQL
+        elif sample.value is not None and math.isnan(sample.value):
             val = "nan"
+
         elif sample.value is None:
             continue
         else:
@@ -1344,10 +1345,10 @@ def eval_sql(table: str, case: EvalCase) -> str:
     # column (a vector has no `histograms`, a matrix no `histogram`, scalars have neither).
     if case.kind == "range":
         return (
-            f"SELECT * EXCEPT (histograms) FROM prometheusQueryRange({table}, {expr}, "
-            f"{case.start_s}, {case.end_s}, {case.step_s})"
+            f"SELECT * EXCEPT (histograms) FROM prometheusQuery({table}, {expr}, start_time = "
+            f"{case.start_s}, end_time = {case.end_s}, step = {case.step_s})"
         )
-    return f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery({table}, {expr}, {case.time_s})"
+    return f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery({table}, {expr}, time = {case.time_s})"
 
 
 def values_approx_equal(a: float, b: float) -> bool:

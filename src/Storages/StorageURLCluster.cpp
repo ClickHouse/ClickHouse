@@ -21,7 +21,9 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/extractTableFunctionFromSelectQuery.h>
 
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Storages/HivePartitioningUtils.h>
 
 #include <TableFunctions/TableFunctionURLCluster.h>
@@ -34,6 +36,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
 }
 
@@ -55,8 +58,22 @@ StorageURLCluster::StorageURLCluster(
     const ConstraintsDescription & constraints_,
     const StorageURL::Configuration & configuration_)
     : IStorageCluster(cluster_name_, table_id_, getLogger("StorageURLCluster (" + table_id_.getFullTableName() + ")"))
-    , uri(uri_), format_name(format_)
+    , uri(uri_), format_name(format_), body_literal(configuration_.body.literal)
 {
+    /// A subquery `body(...)` is executed at request time, so every worker would re-execute it
+    /// locally and could send a different payload (and receive a response of a different schema)
+    /// than the one this constructor infers from below. The callers reject or avoid this case
+    /// before any schema-inference request is sent (`TableFunctionURLCluster` throws,
+    /// `TableFunctionURL` falls back to a non-clustered read); this check only guards
+    /// against new callers taking a clustered read with a subquery body.
+    if (configuration_.body.query)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "A clustered read from `url` does not support a subquery in the 'body' argument: "
+            "every shard would re-execute the subquery locally, so the request body and the response "
+            "schema could differ between the shards and the initiator. "
+            "Use a constant string in 'body' instead.");
+
     const auto glob_caller = tableFunctionURLClusterCaller();
     auto headers = configuration_.headers;
     context->getRemoteHostFilter().checkURL(parseURI(uri));
@@ -69,13 +86,14 @@ StorageURLCluster::StorageURLCluster(
         ColumnsDescription columns;
         if (format_name == "auto")
             std::tie(columns, format_name) = StorageURL::getTableStructureAndFormatFromData(
-                uri, chooseCompressionMethod(parseURI(uri).getPath(), compression_method), headers, std::nullopt, context, glob_caller, /*check_redirect_access=*/ true);
+                uri, chooseCompressionMethod(parseURI(uri).getPath(), compression_method), headers, configuration_.body, std::nullopt, context, glob_caller, /*check_redirect_access=*/ true);
         else
             columns = StorageURL::getTableStructureFromData(
                 format_,
                 uri,
                 chooseCompressionMethod(parseURI(uri).getPath(), compression_method),
                 headers,
+                configuration_.body,
                 std::nullopt,
                 context,
                 glob_caller,
@@ -90,10 +108,12 @@ StorageURLCluster::StorageURLCluster(
                            uri,
                            chooseCompressionMethod(parseURI(uri).getPath(), compression_method),
                            headers,
+                           configuration_.body,
                            std::nullopt,
                            context,
                            glob_caller,
-                           /*check_redirect_access=*/ true)
+                           /*check_redirect_access=*/ true,
+                           /*structure_is_required=*/false)
                            .second;
 
         storage_metadata.setColumns(columns_);
@@ -170,18 +190,37 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
         if (!target_cluster_name.empty())
             args.front() = make_intrusive<ASTLiteral>(target_cluster_name);
     }
+
+    /// Send the body the initiator evaluated rather than the expression: a non-constant-folded expression such as
+    /// `hostName()` would be evaluated by every worker on its own, so the workers would send different bodies.
+    if (body_literal)
+    {
+        for (auto & arg : args)
+        {
+            auto * function = arg->as<ASTFunction>();
+            if (function && function->name == "body")
+            {
+                auto * body_args = function->arguments->as<ASTExpressionList>();
+                if (!body_args)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected the arguments of `body` to be an expression list");
+                body_args->children = {make_intrusive<ASTLiteral>(*body_literal)};
+            }
+        }
+    }
 }
 
 RemoteQueryExecutor::Extension StorageURLCluster::getTaskIteratorExtension(
     const ActionsDAG::Node * predicate, const ActionsDAG * /* filter */, const ContextPtr & context, ClusterPtr, StorageMetadataPtr metadata) const
 {
+    checkWriteAccessIfErrorsAreRecorded(context);
     const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
     const bool with_globs = urlWithGlobs(uri);
+    checkReadAccessForURLGlob(uri, context, tableFunctionURLClusterCaller());
     auto iterator = std::make_shared<StorageURLSource::DisclosedGlobIterator>(
         uri, with_globs, max_addresses, predicate, metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), hive_partition_columns_to_read_from_file_path, context, tableFunctionURLClusterCaller());
 
-    /// Every task is expanded into its failover options (`|`) only on the worker, which knows nothing
-    /// about the other tasks. The limit is on the addresses of both stages together, as for `url`, so the
+    /// The worker receives one task at a time and expands its failover options (`|`).
+    /// The limit is on the addresses of both stages together, as for `url`, so the
     /// iterator counts the options of every task as it generates it, before the `_path` / `_file` filter:
     /// `{1,2}{1|2}` is four addresses, not two tasks of two addresses each.
     auto next_callback = [iter = std::move(iterator), context](size_t, const std::atomic_bool &) mutable -> ClusterFunctionReadTaskResponsePtr

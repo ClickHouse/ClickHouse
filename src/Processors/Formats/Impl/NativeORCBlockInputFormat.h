@@ -190,6 +190,7 @@ private:
         bool inside_nullable,
         DataTypePtr type_hint = nullptr,
         const String & mapper_path = {},
+        bool union_branch = false,
         bool only_hinted_fields = false) const;
 
     /// Reads an unshredded variant, a struct of binary `metadata` and `value`, as `Dynamic` or `JSON`.

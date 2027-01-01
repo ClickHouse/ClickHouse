@@ -4,11 +4,17 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Which aggregations `adaptive_aggregator_combine_arg_min_max` applies to. The aggregations whose aggregate
-# functions do not all select one row by one ordering column of a type stored as an integer of up to 64 bits
-# keep one staged record per missed row. The top-K modes and `HAVING` combine the misses. Each shape runs with
-# the setting off and then on, and prints whether the results match and, unless it stages no records, whether
-# the setting staged fewer records or the same records.
+# Which aggregations `adaptive_aggregator_combine_rows` lets combine their misses. Every function that
+# selects the best row by an ordering column of a type stored as an integer of up to 64 bits keeps the best
+# row of its column and direction, so `argMax` beside `argMin`, or beside `max` of another column, combines.
+# Beside `argMax(x, o)`, the functions of `-o` keep the row of the smallest `o`: `argMax(x, -o)`, which reads
+# `x` too, and `max(-o)`, which reads no column of it. An aggregation keeps one staged record per missed row
+# when an aggregate function depends on every row of its group, or when a function that compares its
+# arguments, as the `NULL` adapter, `-If` and an ordering column without an integer rank make it, sees a new
+# argument in every row, as every `x` here is. `any(k * 2)` of the grouping key becomes the key itself, so its
+# aggregation is a lone `count`, whose count records combine without the setting. The top-K modes and `HAVING`
+# combine the misses. Each shape runs with the setting off and then on, and prints whether the results match
+# and, unless it stages no records, whether the setting staged fewer records or the same records.
 #
 # Everything runs in one clickhouse-local process, so the staged-record counter in `system.events` belongs to
 # these queries, and each query's share is the difference of the counter around it. Four UNION ALL lanes feed
@@ -34,12 +40,13 @@ function add_shape()
 function grouped()
 {
     local aggregates=$1 tail=$2
-    echo "SELECT k, ${aggregates} FROM (${ROWS}) GROUP BY k ${tail} SETTINGS adaptive_aggregator_combine_arg_min_max = __VALUE__"
+    echo "SELECT k, ${aggregates} FROM (${ROWS}) GROUP BY k ${tail} SETTINGS adaptive_aggregator_combine_rows = __VALUE__"
 }
 
 HASH="count(), sum(cityHash64(*))"
-add_shape "argMax and argMin" same "$HASH" "$(grouped "argMax(x, o), argMin(x, o)")"
-add_shape "two ordering columns" same "$HASH" "$(grouped "argMax(x, o), max(x)")"
+add_shape "argMax and argMin" fewer "$HASH" "$(grouped "argMax(x, o), argMin(x, o)")"
+add_shape "two ordering columns" fewer "$HASH" "$(grouped "argMax(x, o), max(x)")"
+add_shape "functions of -o beside argMax(x, o)" fewer "$HASH" "$(grouped "argMax(x, o), argMax(x, -o), max(-o)")"
 add_shape "Nullable argument" same "$HASH" "$(grouped "argMax(toNullable(x), o), max(o)")"
 add_shape "combinator" same "$HASH" "$(grouped "argMaxIf(x, o, x % 3 = 0), max(o)")"
 add_shape "another aggregate function" same "$HASH" "$(grouped "argMax(x, o), sum(x)")"

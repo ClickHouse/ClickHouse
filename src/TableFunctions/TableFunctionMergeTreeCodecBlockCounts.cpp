@@ -161,7 +161,7 @@ A table object with one row per (active part, column, substream) of the source t
 - `substream` ([String](/reference/data-types/string)) — The physical stream of the column the counts are for. Matches `system.parts_columns.substreams`.
 - `data_compressed_bytes` ([Nullable(UInt64)](/reference/data-types/nullable)) — Size of compressed data in the substream, in bytes. `NULL` for `Compact` parts.
 - `data_uncompressed_bytes` ([Nullable(UInt64)](/reference/data-types/nullable)) — Size of uncompressed data in the substream, in bytes. `NULL` for `Compact` parts.
-- `codec_block_counts` ([Map(String, UInt64)](/reference/data-types/map)) — The number of compressed blocks of this substream grouped by codec. Empty for `Compact` parts, whose columns share one data file and so have no per-stream codec attribution.
+- `codec_block_counts` ([Map(String, UInt64)](/reference/data-types/map)) — The number of compressed blocks of this substream grouped by codec. A key lists the codec families of the block's chain, e.g. `Delta, ZSTD`, without arguments such as levels and widths, and `LZ4HC` appears as `LZ4`. Empty for `Compact` parts, whose columns share one data file and so have no per-stream codec attribution.
 
 ## Usage example {#usage-example}
 

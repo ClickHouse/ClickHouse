@@ -1,5 +1,7 @@
 <clickhouse>
     <access_control_improvements>
         <table_engines_require_grant>true</table_engines_require_grant>
+        <!-- Removed to run at the default that an upgraded deployment has: its config.xml does not have the element. -->
+        <inherit_table_secrets_requires_grant remove="1"/>
     </access_control_improvements>
 </clickhouse>

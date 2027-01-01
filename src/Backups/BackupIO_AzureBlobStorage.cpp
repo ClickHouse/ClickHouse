@@ -76,6 +76,13 @@ namespace
         return result;
     }
 
+    /// A disk that authenticates with a SAS has it in the query of the URL of every blob. The native copy sends
+    /// that URL to the destination, so it must not be used for such a source.
+    bool blobURLHasQuery(const AzureBlobStorage::ContainerClient & client, const String & blob)
+    {
+        return !Azure::Core::Url(client.GetBlockBlobClient(blob).GetUrl()).GetQueryParameters().empty();
+    }
+
 #if CLICKHOUSE_CLOUD
     /// The recorded endpoint of a snapshot's source disk as a service URL: scheme, host, port and path, without
     /// query parameters and trailing slashes. A source disk that authenticates with a SAS records it in the
@@ -216,7 +223,8 @@ void BackupReaderAzureBlobStorage::copyFileToDisk(const String & path_in_backup,
         && destination_data_source_description.is_encrypted == encrypted_in_backup)
     {
         LOG_TRACE(log, "Copying {} from AzureBlobStorage to disk {}", path_in_backup, destination_disk->getName());
-        auto write_blob_function = [&](const Strings & dst_blob_path, WriteMode mode, const std::optional<ObjectAttributes> &) -> size_t
+        auto write_blob_function = [&](
+            const Strings & dst_blob_path, WriteMode mode, const std::optional<ObjectAttributes> &, const ObjectStoragePtr &) -> size_t
         {
             /// Object storage always uses mode `Rewrite` because it simulates append using metadata and different files.
             if (dst_blob_path.size() != 2 || mode != WriteMode::Rewrite)
@@ -316,9 +324,20 @@ bool BackupWriterAzureBlobStorage::copyFileFromDiskNatively(
 
             if ((start_pos == 0) && (length == source_size))
             {
+                auto src_client = src_disk->getObjectStorage()->getAzureBlobStorageClient();
+                if (blobURLHasQuery(*src_client, src_blob_path[0]))
+                {
+                    LOG_TRACE(
+                        log,
+                        "Copying file {} from disk {} through buffers: the URL of its blob has a query, "
+                        "which the native copy would send to the destination",
+                        src_path, src_disk->getName());
+                    return false;
+                }
+
                 LOG_TRACE(log, "Copying file {} from disk {} to AzureBlobStorage", src_path, src_disk->getName());
                 return copyAzureBlobStorageFile(
-                    src_disk->getObjectStorage()->getAzureBlobStorageClient(),
+                    src_client,
                     client,
                     /* src_container */ src_blob_path[1],
                     /* src_path */ src_blob_path[0],
@@ -362,15 +381,23 @@ bool BackupWriterAzureBlobStorage::copyFileFromBlobPath(
     /// `copyAzureBlobStorageFile` only for logging), so the type and the namespace are checked on the object
     /// storage whose client the copy uses: a reload can replace the client, or switch the local location of the
     /// disk, between two separate reads. The account is checked earlier by the caller and can still change in between.
-    auto src_object_storage = src_disk->getObjectStorage();
-    while (auto inner = src_object_storage->getUnderlying())
-        src_object_storage = std::move(inner);
+    auto src_object_storage = getInnermostObjectStorage(src_disk->getObjectStorage());
     const auto * azure_object_storage = typeid_cast<const AzureObjectStorage *>(src_object_storage.get());
     if (!azure_object_storage)
         return false;
     const auto source = azure_object_storage->getClientAndNamespace();
     if (source.objects_namespace != src_blob_namespace)
         return false;
+
+    if (blobURLHasQuery(*source.client, src_blob_key))
+    {
+        LOG_TRACE(
+            log,
+            "Cannot copy blob {} from disk {} with the Azure-to-Azure copy: the URL of the blob has a query, "
+            "which the native copy would send to the destination",
+            src_blob_key, src_disk->getName());
+        return false;
+    }
 
     /// The Azure-to-Azure copy transfers the whole source blob and cannot copy a byte range, so it is
     /// usable only when the request covers the entire source. `start_pos != 0` is not a sound test,
