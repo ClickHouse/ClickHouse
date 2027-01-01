@@ -1,0 +1,61 @@
+-- Tags: shard
+
+-- A `Distributed` table read through another `Distributed` table under `Merge` or `Buffer` must leave the query
+-- unfinished, because the tables above it finish the query.
+
+CREATE TABLE t (key Int32, o Int32) ENGINE = MergeTree ORDER BY key;
+CREATE TABLE loc (key Int32, e Int32) ENGINE = MergeTree ORDER BY key;
+INSERT INTO t VALUES (1, 5), (2, 6);
+INSERT INTO loc VALUES (9, 90);
+
+CREATE TABLE in1 (key Int32, o Int32, a Int32 ALIAS o + 1) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t);
+CREATE TABLE in2 (key Int32, o Int32, a Int32 ALIAS o + 1) ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), t);
+CREATE TABLE out1 (key Int32, o Int32, a Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), in1);
+CREATE TABLE out2 (key Int32, o Int32, a Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), in2);
+CREATE TABLE m1 (key Int32, o Int32, a Int32) ENGINE = Merge(currentDatabase(), '^out1$');
+CREATE TABLE m2 (key Int32, o Int32, a Int32) ENGINE = Merge(currentDatabase(), '^out2$');
+CREATE TABLE m1_str (key String) ENGINE = Merge(currentDatabase(), '^out1$');
+
+-- The inner `Distributed` table is behind a `Buffer` with a row that is not flushed.
+CREATE TABLE buf (key Int32, o Int32) ENGINE = Buffer(currentDatabase(), in1, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO buf VALUES (3, 7);
+CREATE TABLE out_buf (key Int32, o Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), buf);
+CREATE TABLE m_buf (key Int32, o Int32) ENGINE = Merge(currentDatabase(), '^out_buf$');
+
+-- The inner `Distributed` table is behind a `Merge` of tables with different columns.
+CREATE TABLE mid (key Int32, o Int32, e Int32) ENGINE = Merge(currentDatabase(), '^(in1|loc)$');
+CREATE TABLE out_mid (key Int32, o Int32, e Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), mid);
+CREATE TABLE m_mid (key Int32, o Int32, e Int32) ENGINE = Merge(currentDatabase(), '^out_mid$');
+
+{% for prefer_localhost_replica in [1, 0] -%}
+SET prefer_localhost_replica = {{ prefer_localhost_replica }};
+SELECT '-- one shard, prefer_localhost_replica = {{ prefer_localhost_replica }}';
+SELECT key, x FROM m1 ARRAY JOIN [10] AS x ORDER BY key;
+SELECT m1.key FROM m1 JOIN t ON m1.key = t.key ORDER BY m1.key;
+SELECT key, toTypeName(key) FROM m1_str ORDER BY key;
+SELECT a, o, x FROM m1 ARRAY JOIN [10] AS x WHERE o = 6;
+SELECT o, count(), sum(key) FROM m1 ARRAY JOIN [10, 20] AS x GROUP BY o ORDER BY o;
+SELECT key, o FROM m_buf ARRAY JOIN [10] AS x ORDER BY key;
+SELECT key, o, e FROM m_mid ARRAY JOIN [10] AS x ORDER BY key;
+
+{% endfor -%}
+
+-- No column `a` here: a drop of the `Buffer` writes its row through this table to `in1`, where `a` is an `ALIAS`.
+CREATE TABLE out1_rw (key Int32, o Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), in1);
+CREATE TABLE buf_out (key Int32, o Int32) ENGINE = Buffer(currentDatabase(), out1_rw, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO buf_out VALUES (3, 7);
+
+{% for distributed_group_by_no_merge in [1, 2] -%}
+SET distributed_group_by_no_merge = {{ distributed_group_by_no_merge }};
+SELECT '-- distributed_group_by_no_merge = {{ distributed_group_by_no_merge }}';
+SELECT key, x FROM m2 ARRAY JOIN [10] AS x ORDER BY key;
+SELECT key, count(), max(o) FROM merge(currentDatabase(), '^(out2|t)$') GROUP BY key ORDER BY key;
+SELECT key, count(), max(o) FROM buf_out GROUP BY key ORDER BY key;
+
+{% endfor -%}
+
+DROP TABLE buf, buf_out;
+DROP TABLE m1, m2, m1_str, m_buf, m_mid, mid;
+DROP TABLE out1, out1_rw, out2, out_buf, out_mid;
+DROP TABLE in1, in2;
+DROP TABLE t, loc;
