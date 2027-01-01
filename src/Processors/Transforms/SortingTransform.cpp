@@ -5,6 +5,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <type_traits>
 
 #include <Columns/ColumnArray.h>
@@ -57,6 +58,15 @@ void insertDefaults(IColumn & merged, size_t & defaults)
     if (defaults)
         merged.insertManyDefaults(defaults);
     defaults = 0;
+}
+
+/// Appends the rows [start, start + length) of a column holding no sparse one to the full column `merged`.
+void insertDenseRows(IColumn & merged, const IColumn & column, size_t start, size_t length)
+{
+    if (length == 1)
+        merged.insertFrom(column, start);
+    else
+        merged.insertRangeFrom(column, start, length);
 }
 
 /// Whether the column is `Replicated` or holds a `Replicated` one in a `Tuple`.
@@ -147,21 +157,18 @@ void MergeSorter::insertRowsFromSource(IColumn & merged, Source & source, size_t
 {
     if (source.plain_sparse)
     {
-        insertRowsFromPlainSparse(merged, source.sparse_cursor, start, length, defaults);
+        insertRowsFromPlainSparse(merged, source.sparse->cursor, start, length, defaults);
         return;
     }
     size_t next_cursor = 0;
-    insertRowsFromSparseColumn(merged, *source.column, start, length, defaults, source.tuple_cursors, next_cursor);
+    insertRowsFromSparseColumn(merged, *source.column, start, length, defaults, source.sparse->tuple_cursors, next_cursor);
 }
 
 void MergeSorter::insertRowsMaterializing(IColumn & merged, Source & source, size_t start, size_t length)
 {
     if (!source.holds_sparse)
     {
-        if (length == 1)
-            merged.insertFrom(*source.column, start);
-        else
-            merged.insertRangeFrom(*source.column, start, length);
+        insertDenseRows(merged, *source.column, start, length);
         return;
     }
     size_t defaults = 0;
@@ -230,10 +237,6 @@ MergeSorter::MergeSorter(
 
     chunks.swap(nonempty_chunks);
 
-    column_count = header->columns();
-    replicated_sources.assign(cursors.size() * column_count, ColumnPtr());
-    sources.assign(cursors.size() * column_count, Source());
-
     for (const auto & chunk : chunks)
     {
         input_rows += chunk.getNumRows();
@@ -287,6 +290,10 @@ void MergeSorter::initFixedSizeColumns()
     }
 
     fixed_size_output.resize(fixed_size_columns.size());
+
+    other_column_index.assign(num_columns, std::numeric_limits<size_t>::max());
+    for (size_t i = 0; i < other_columns.size(); ++i)
+        other_column_index[other_columns[i]] = i;
 }
 
 
@@ -356,7 +363,13 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
             return;
         const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
         for (size_t i = 0; i < merged_columns.size(); ++i)
-            insertRowsMaterializing(*merged_columns[i], sourceOf(cursor_index, i), range_start, range_length);
+        {
+            /// A fixed-size column is written in place elsewhere; here its rows are only copied.
+            if (other_column_index[i] == std::numeric_limits<size_t>::max())
+                insertDenseRows(*merged_columns[i], *cursors[cursor_index].all_columns[i], range_start, range_length);
+            else
+                insertRowsMaterializing(*merged_columns[i], sourceOf(cursor_index, i), range_start, range_length);
+        }
         inserted_rows += range_length;
         range_length = 0;
     };
@@ -600,26 +613,31 @@ size_t MergeSorter::byteSizeOfMergedRows(
 
 MergeSorter::Source & MergeSorter::sourceOf(size_t cursor, size_t position)
 {
-    Source & source = sources[cursor * column_count + position];
+    if (sources.empty())
+        sources.resize(cursors.size() * other_columns.size());
+    Source & source = sources[cursor * other_columns.size() + other_column_index[position]];
     if (!source.column)
     {
         const IColumn * column = cursors[cursor].all_columns[position];
-        /// One holding a sparse column under `Replicated` is converted once, its indexes kept, so that the merged
-        /// column goes on reusing the nested rows.
+        /// The rows of the merged column go on reusing the nested ones of a `Replicated` column.
         if (recursiveHasSparse(column->getPtr()) && holdsReplicated(*column))
         {
-            ColumnPtr & converted = replicated_sources[cursor * column_count + position];
-            if (!converted)
-                converted = recursiveRemoveSparse(column->getPtr());
-            column = converted.get();
+            source.sparse = std::make_unique<SparseState>();
+            source.sparse->converted = recursiveRemoveSparse(column->getPtr());
+            column = source.sparse->converted.get();
         }
         source.holds_sparse = recursiveHasSparse(column->getPtr());
-        if (const auto * sparse = checkAndGetColumn<ColumnSparse>(column))
+        if (source.holds_sparse)
         {
-            const auto offsets = sparse->getOffsetsData();
-            source.sparse_cursor
-                = {.offsets = offsets.data(), .values = &sparse->getValuesColumn(), .num_offsets = offsets.size()};
-            source.plain_sparse = true;
+            if (!source.sparse)
+                source.sparse = std::make_unique<SparseState>();
+            if (const auto * sparse = checkAndGetColumn<ColumnSparse>(column))
+            {
+                const auto offsets = sparse->getOffsetsData();
+                source.sparse->cursor
+                    = {.offsets = offsets.data(), .values = &sparse->getValuesColumn(), .num_offsets = offsets.size()};
+                source.plain_sparse = true;
+            }
         }
         source.column = column;
     }
@@ -790,9 +808,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 const size_t row = first_row + skipped_rows;
                 auto insert_rows = [&](size_t position)
                 {
-                    insertRowsMaterializing(
-                        *merged_columns[position], sourceOf(static_cast<size_t>(current.impl - cursors.data()), position), row,
-                        rows_to_insert);
+                    insertDenseRows(*merged_columns[position], *current->all_columns[position], row, rows_to_insert);
                 };
 
                 if (!fixed_size_columns.empty())
