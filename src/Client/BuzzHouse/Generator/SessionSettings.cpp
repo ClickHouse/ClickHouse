@@ -1378,6 +1378,10 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"final", trueOrFalseSettingNoOracle},
     {"finalize_projection_parts_synchronously", trueOrFalseSettingNoOracle},
     {"flatten_nested", trueOrFalseSettingNoOracle},
+};
+
+/// Split from `serverSettings`, because a single huge initializer exceeds the stack frame limit on some platforms.
+static std::unordered_map<String, CHSetting> serverSettings3 = {
     {"force_aggregate_partitions_independently", trueOrFalseSetting},
     {"force_creating_set_partitions_independently", trueOrFalseSetting},
     {"force_distinct_partitions_independently", trueOrFalseSetting},
@@ -2712,6 +2716,10 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
         serverSettings.insert(setting);
     }
     for (auto & setting : serverSettings2)
+    {
+        serverSettings.emplace(std::move(setting));
+    }
+    for (auto & setting : serverSettings3)
     {
         serverSettings.emplace(std::move(setting));
     }
