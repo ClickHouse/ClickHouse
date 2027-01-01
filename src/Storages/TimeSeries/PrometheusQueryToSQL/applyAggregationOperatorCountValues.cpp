@@ -68,7 +68,6 @@ SQLQueryPiece applyAggregationOperatorCountValues(
     const bool has_value_label = !operator_node->without
         || (label_name != kMetricName && std::ranges::find(operator_node->labels, label_name) == operator_node->labels.end());
 
-    /// Step 1: get the group of the result for each series, without the value label.
     ASTPtr regrouped_query;
     {
         SelectQueryBuilder builder;
@@ -94,7 +93,7 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         regrouped_query = builder.getSelectQuery();
     }
 
-    /// Step 2: unroll each per-series values array into one row per non-null grid point.
+    /// Unroll each per-series values array into one row per non-null grid point.
     ASTPtr unrolled_query;
     {
         SelectQueryBuilder builder;
@@ -132,7 +131,6 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         unrolled_query = builder.getSelectQuery();
     }
 
-    /// Step 3: count the samples of each group with the same value at each grid point.
     ASTPtr counted_query;
     {
         SelectQueryBuilder builder;
@@ -153,7 +151,6 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         counted_query = builder.getSelectQuery();
     }
 
-    /// Step 4: collect the counts of each group and value into a grid, and add the value label.
     {
         SelectQueryBuilder builder;
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(counted_query), SQLSubqueryType::TABLE});
@@ -176,8 +173,7 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         builder.select_list.push_back(std::move(group));
         builder.select_list.back()->setAlias(ColumnNames::Group);
 
-        /// `mapPopulateSeries` fills the gaps between the first index and the last step with zeros, and `arrayResize` adds the zeros
-        /// before the first index.
+        /// `mapPopulateSeries` starts at the smallest index, so `arrayResize` with a negative size adds the zeros before it.
         const size_t num_steps = stepsInTimeSeriesRange(res.start_time, res.end_time, res.step);
         auto counts_from_first_index = makeASTFunction(
             "tupleElement",
