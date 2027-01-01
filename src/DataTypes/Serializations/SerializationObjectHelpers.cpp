@@ -114,7 +114,7 @@ void insertPathsIntoSharedData(
 {
     const size_t num_rows = end - start;
 
-    /// Most paths can be absent in most rows, so the columns are scanned one by one instead of testing every path in every row.
+    /// Most paths can be absent in most rows, so the present ones are grouped by row first.
     /// row_offsets[i] is the position in `path_indexes` of the first path of row i.
     PaddedPODArray<size_t> row_offsets(num_rows + 1, 0);
     for (const auto & [_, column] : sorted_paths)
