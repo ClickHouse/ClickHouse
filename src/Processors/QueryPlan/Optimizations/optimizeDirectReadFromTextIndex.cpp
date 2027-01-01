@@ -712,6 +712,19 @@ private:
         return node;
     }
 
+    /// Binds the transform's inputs to `haystack` itself: the DAG may hold several nodes with its name.
+    const ActionsDAG::Node * mergeTransform(ActionsDAG transform, const ActionsDAG::Node * haystack)
+    {
+        ActionsDAG::NodeMapping inputs_map;
+        for (const auto * input : transform.getInputs())
+            inputs_map.emplace(input, haystack);
+
+        ActionsDAG::NodeRawConstPtrs merged_outputs;
+        actions_dag.mergeNodes(std::move(transform), &merged_outputs, &inputs_map);
+        chassert(merged_outputs.size() == 1);
+        return merged_outputs.front();
+    }
+
     /// Applies preprocessor, tokenizer and postprocessor for text-search functions.
     const ActionsDAG::Node * processTextIndexFunction(
         const ActionsDAG::Node & function_node,
@@ -766,13 +779,9 @@ private:
                 }
                 else
                 {
-                    ActionsDAG::NodeRawConstPtrs merged_outputs;
-                    actions_dag.mergeNodes(
+                    new_children[0] = mergeTransform(
                         preprocessor->getActionsDAGForColumn(new_children[0]->result_name, new_children[0]->result_type),
-                        &merged_outputs);
-
-                    chassert(merged_outputs.size() == 1);
-                    new_children[0] = merged_outputs.front();
+                        new_children[0]);
                 }
 
                 /// Needles in array are not processed and passed as is.
@@ -823,16 +832,11 @@ private:
         /// parts). getOriginalActionsDAG yields an Array(String) of postprocessed tokens.
         if (apply_postprocessor && !match_phrase_per_element)
         {
-            /// Name the postprocessor's haystack input after the haystack node's actual result_name so
-            /// mergeNodes reuses that node (it matches by result_name). A reconstructed name can diverge for
-            /// an ALIAS/expression haystack (e.g. `ifNull(str, 'default')`), leaving a dangling input.
+            /// Named after the haystack, so the node names match an earlier transform of the same haystack.
             const auto & haystack_name = new_children[0]->result_name;
-            ActionsDAG::NodeRawConstPtrs merged_outputs;
-            actions_dag.mergeNodes(
+            new_children[0] = mergeTransform(
                 postprocessor->getOriginalActionsDAG(haystack_name, new_children[0]->result_type, tokenizer->getDescription(), preprocessor_source_ast),
-                &merged_outputs);
-            chassert(merged_outputs.size() == 1);
-            new_children[0] = merged_outputs.front();
+                new_children[0]);
         }
 
         if (apply_postprocessor)
@@ -912,18 +916,15 @@ private:
 
         if (match_phrase_per_element)
         {
-            ActionsDAG::NodeRawConstPtrs merged_outputs;
-            actions_dag.mergeNodes(
+            const ActionsDAG::Node * phrase_node = mergeTransform(
                 postprocessor->getPhraseActionsDAG(
                     new_children[0]->result_name,
                     new_children[0]->result_type,
                     tokenizer->getDescription(),
                     needles_field.safeGet<Array>(),
                     preprocessor_source_ast),
-                &merged_outputs);
-            chassert(merged_outputs.size() == 1);
+                new_children[0]);
 
-            const ActionsDAG::Node * phrase_node = merged_outputs.front();
             if (!phrase_node->result_type->equals(*function_node.result_type))
                 phrase_node = &actions_dag.addCast(*phrase_node, function_node.result_type, "", context);
 
@@ -1371,9 +1372,17 @@ void processAndOptimizeTextIndexFunctions(
             continue;
         }
 
+        /// The read step builds its new header from names, so the names connect the filter to that header.
+        if (read_from_merge_tree_step && filter_step && it == walk_begin && !filter_step->readsByNames())
+        {
+            update_source_columns(filter_step->getExpression());
+            continue;
+        }
+
         if (read_from_merge_tree_step && filter_step && it == walk_begin)
         {
-            ActionsDAG & filter_dag = filter_step->getExpression();
+            /// The rewrite edits a copy: the step gets it only when something changed.
+            ActionsDAG filter_dag = filter_step->getExpression().clone();
             bool direct_read_allowed = direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
             const auto * result_filter_node = processAndOptimizeTextIndexDAG(
                 *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed);
@@ -1384,7 +1393,7 @@ void processAndOptimizeTextIndexFunctions(
 
             bool removes_filter_column = filter_step->removesFilterColumn();
             auto new_filter_column_name = result_filter_node->result_name;
-            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), filter_dag.clone(), new_filter_column_name, removes_filter_column);
+            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), std::move(filter_dag), new_filter_column_name, removes_filter_column);
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_filter_step->setStepDescription(*step);
             node->step = std::move(new_filter_step);
@@ -1392,22 +1401,24 @@ void processAndOptimizeTextIndexFunctions(
         }
 
         /// Inject-only rewrite: a merged postprocessor DAG reads only the indexed column, so inputs and output names are unchanged -- reuse the step's input header.
-        ActionsDAG & dag = filter_step ? filter_step->getExpression() : expression_step->getExpression();
+        ActionsDAG dag = (filter_step ? filter_step->getExpression() : expression_step->getExpression()).clone();
         bool is_rewritten = applyTextIndexInject(scan_context, dag, text_index_infos, source_columns);
         update_source_columns(dag);
         if (!is_rewritten)
             continue;
 
+        /// The rewrite keeps the inputs and the places of the outputs, so each input reads the same column.
         const SharedHeader & input_header = step->getInputHeaders().front();
         QueryPlanStepPtr new_step;
         if (filter_step)
         {
-            auto new_filter_step = std::make_unique<FilterStep>(input_header, dag.clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+            auto new_filter_step = std::make_unique<FilterStep>(
+                input_header, BoundActions{std::move(dag), filter_step->getInputPositions()}, filter_step->getFilterOutput(), filter_step->removesFilterColumn());
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_step = std::move(new_filter_step);
         }
         else
-            new_step = std::make_unique<ExpressionStep>(input_header, dag.clone());
+            new_step = std::make_unique<ExpressionStep>(input_header, BoundActions{std::move(dag), expression_step->getInputPositions()});
         new_step->setStepDescription(*step);
         node->step = std::move(new_step);
     }

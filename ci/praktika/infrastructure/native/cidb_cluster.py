@@ -6,6 +6,7 @@ from praktika.infrastructure.iam_instance_profile import IAMInstanceProfile
 from praktika.infrastructure.iam_role import IAMRole
 from praktika.infrastructure.secret_parameter import SecretParameter
 
+from . import iam_scope
 from .configs import (
     CIDB_ADMIN_PASSWORD_SECRET_NAME,
     CIDB_INSTANCE_PROFILE_NAME,
@@ -90,7 +91,6 @@ class CIDBCluster:
             trust_service="ec2.amazonaws.com",
             policy_arns=[
                 "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
-                "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy",
             ],
             inline_policies={
                 "CIDBAccess": {
@@ -107,16 +107,11 @@ class CIDBCluster:
                                 f"arn:aws:ssm:*:*:parameter/{secret_name_for_arn}",
                             ],
                         },
-                        {
-                            "Sid": "CloudWatchLogs",
-                            "Effect": "Allow",
-                            "Action": [
-                                "logs:CreateLogGroup",
-                                "logs:CreateLogStream",
-                                "logs:PutLogEvents",
-                            ],
-                            "Resource": "arn:aws:logs:*:*:*",
-                        },
+                        # Scoped inline CloudWatch-agent policy instead of the
+                        # managed CloudWatchAgentServerPolicy (logs:* on "*", which
+                        # the previous inline arn:aws:logs:*:*:* also matched):
+                        # limit log writes to this project's own groups.
+                        *iam_scope.cloudwatch_agent_statements(["*"]),
                     ],
                 },
             },

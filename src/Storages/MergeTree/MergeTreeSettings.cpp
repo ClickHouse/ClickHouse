@@ -418,7 +418,15 @@ Possible values:
 - basic — Use the standard serialization for `Nullable(T)`.
 
 - allow_sparse — Permit `Nullable(T)` to use sparse encoding.
+
+- compact_null_map — The same as `allow_sparse`, and the null map is written in the compact form:
+  a granule without NULLs (or with only NULLs) takes a few bytes in the null map stream instead of a byte per row,
+  and it is read without creating the null map in memory. The parts written with this version cannot be read by
+  older versions of ClickHouse.
+
+This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
 )", 0, \
+        {"27.1", "basic", "basic", "New value `compact_null_map`"}, \
         {"25.12", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeObjectSerializationVersion, object_serialization_version, "v3", R"(
 Serialization version for JSON data type. Required for compatibility.
@@ -2461,6 +2469,8 @@ Reject primary/secondary indexes and sorting keys with identical expressions, an
     DECLARE(Bool, allow_minmax_index_for_json, false, R"(
 Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default because the minmax
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
+
+A JSON column of such an index is never used to skip granules: its bounds may not cover all the values of a granule.
     )", 0, \
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_tuple_element_aggregation, false, R"(
@@ -3256,6 +3266,12 @@ Compression codec selecting order for a column:
 The codec combinator `FirstApplicable` selects a codec for the data type of every column (and every stream of it),
 e.g. `FirstApplicable(PCO, ZSTD(3))` compresses numbers with `PCO` and other data with `ZSTD(3)`. At least one of its
 alternatives must be applicable to any data type, and lossy codecs are not allowed among them.
+
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is
+rejected here unless it is inside `FirstApplicable`, because the other columns could not be compressed with it.
+`Delta` and `Gorilla` are accepted: without a data type they compress values of one byte.
+Enabling `allow_suspicious_codecs` skips this check.
+
 Default value: an empty string (not defined).
 )", 0, \
         {"25.4", "", "", "New setting"}) \
