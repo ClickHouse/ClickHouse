@@ -1,11 +1,12 @@
 #pragma once
-#include <Interpreters/Aggregator.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 
 namespace DB
 {
 
+class AggregatingStep;
 struct AggregatingTransformParams;
 using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
 
@@ -14,36 +15,51 @@ class MergingAggregatedStep : public ITransformingStep
 {
 public:
     MergingAggregatedStep(
-        const SharedHeader & input_header_,
-        Aggregator::Params params_,
-        GroupingSetsParamsList grouping_sets_params_,
-        bool final_,
+        AggregationDescription description_,
+        AggregationSettings aggregation_settings_,
         bool memory_efficient_aggregation_,
         size_t memory_efficient_merge_threads_,
         bool should_produce_results_in_order_of_bucket_number_,
-        size_t max_block_size_,
         size_t memory_bound_merging_max_block_bytes_,
-        bool memory_bound_merging_of_aggregation_results_enabled_);
+        bool memory_bound_merging_of_aggregation_results_enabled_,
+        AggregationHints hints_ = {});
+
+    /// The step that merges the partial states of `aggregating_step` into its results. `input_header` has the columns of
+    /// the output of the partial aggregation.
+    static std::unique_ptr<MergingAggregatedStep> makeForPartialStates(
+        const AggregatingStep & aggregating_step,
+        SharedHeader input_header,
+        bool memory_efficient_aggregation,
+        bool should_produce_results_in_order_of_bucket_number,
+        bool memory_bound_merging_of_aggregation_results_enabled);
 
     [[nodiscard]] String getName() const override { return "MergingAggregated"; }
-    [[nodiscard]] const Aggregator::Params & getParams() const { return params; }
+
+    [[nodiscard]] const AggregationDescription & getDescription() const { return description; }
+    [[nodiscard]] const AggregationSettings & getSettings() const { return aggregation_settings; }
+    [[nodiscard]] const AggregationHints & getHints() const { return hints; }
+    [[nodiscard]] Names getKeyNames() const { return description.getKeyNames(); }
+    [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return description.getAggregateDescriptions(); }
+    /// The parameters of the `Aggregator`, for the execution of the step.
+    [[nodiscard]] Aggregator::Params makeAggregatorParams() const { return DB::makeAggregatorParams(description, aggregation_settings, hints); }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    void applyOrder(SortDescription input_sort_description);
+    /// The columns of `group_by_sort_description` must be keys.
+    void applyOrder(const SortDescription & group_by_sort_description);
     [[nodiscard]] SortDescription getSortDescription() const override;
-    [[nodiscard]] const SortDescription & getGroupBySortDescription() const { return group_by_sort_description; }
+    [[nodiscard]] SortDescription getGroupBySortDescription() const { return description.getNamedKeyOrder(key_order); }
 
     [[nodiscard]] bool memoryBoundMergingWillBeUsed() const;
     [[nodiscard]] bool isMemoryEfficient() const { return memory_efficient_aggregation; }
 
-    [[nodiscard]] bool isGroupingSets() const { return !grouping_sets_params.empty(); }
-    [[nodiscard]] bool isFinal() const { return final; }
+    [[nodiscard]] bool isGroupingSets() const { return !description.grouping_sets.empty(); }
+    [[nodiscard]] bool isFinal() const { return description.final; }
     [[nodiscard]] bool shouldProduceResultsInBucketOrder() const { return should_produce_results_in_order_of_bucket_number; }
-    [[nodiscard]] const auto & getGroupingSetsParamsList() const { return grouping_sets_params; }
+    [[nodiscard]] GroupingSetsParamsList getGroupingSetsParamsList() const { return description.getGroupingSetsParams(); }
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
@@ -59,20 +75,24 @@ private:
     [[nodiscard]] std::unique_ptr<MergingAggregatedStep> cloneImpl(bool memory_efficient_aggregation_) const;
 
     void updateOutputHeader() override;
+    [[nodiscard]] SharedHeader makeOutputHeader() const;
 
-    Aggregator::Params params;
-    GroupingSetsParamsList grouping_sets_params;
-    bool final;
-    const bool memory_efficient_aggregation;
-    size_t max_threads;
+    AggregationDescription description;
+    AggregationSettings aggregation_settings;
+    AggregationHints hints;
+
+    /// The order of the keys in the input and in the output, for the memory-bound merging. `column_number` is an index in
+    /// `description.keys`, that is also the position of the key in both, because this merging does not support grouping sets.
+    PositionalSortDescription key_order;
+
+    bool memory_efficient_aggregation;
+    /// Zero means the value of the server that executes the step.
     size_t memory_efficient_merge_threads;
-    const size_t max_block_size;
-    const size_t memory_bound_merging_max_block_bytes;
-    SortDescription group_by_sort_description;
+    size_t memory_bound_merging_max_block_bytes;
 
     /// These settings are used to determine if we should resize pipeline to 1 at the end.
-    const bool should_produce_results_in_order_of_bucket_number;
-    const bool memory_bound_merging_of_aggregation_results_enabled;
+    bool should_produce_results_in_order_of_bucket_number;
+    bool memory_bound_merging_of_aggregation_results_enabled;
 };
 
 }

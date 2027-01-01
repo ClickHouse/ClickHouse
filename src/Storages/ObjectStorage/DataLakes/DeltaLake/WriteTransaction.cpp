@@ -237,6 +237,8 @@ const std::unordered_set<String> & WriteTransaction::getTimestampNtzPaths() cons
 
 void WriteTransaction::create(const DB::Names & partition_columns)
 {
+    /// Taken before the engine is built: if the credentials change between them, the commit builds a new engine.
+    engine_credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
     engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
 
     /// The transaction starts from the latest version of the table.
@@ -419,6 +421,16 @@ void WriteTransaction::commitImpl(
     fiu_do_on(DB::FailPoints::delta_lake_commit_fail_before_log_write, {
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");
     });
+
+    /// The S3 client can refresh the credentials while it writes the data files, but the engine of `create` keeps
+    /// the old ones. The kernel takes the engine at commit, so the log is written with a new one.
+    const auto credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
+    if (credentials_fingerprint != engine_credentials_fingerprint)
+    {
+        LOG_DEBUG(log, "The credentials changed after the transaction was created, building a new engine for the commit");
+        engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
+        engine_credentials_fingerprint = credentials_fingerprint;
+    }
 
     commit_outcome_unknown = true;
     try

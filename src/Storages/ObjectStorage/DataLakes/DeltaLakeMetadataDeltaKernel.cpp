@@ -53,7 +53,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int ILLEGAL_COLUMN;
     extern const int DELTA_KERNEL_ERROR;
-    extern const int DATALAKE_DATABASE_ERROR;
     extern const int INCORRECT_DATA;
 }
 
@@ -896,16 +895,12 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
 
     auto write_object_storage = object_storage_;
     auto write_kernel_helper = kernel_helper;
-    if (catalog && object_storage_->hasCredentialsRefreshCallback())
+    /// The credentials that the catalog vended for the reads may not allow writes.
+    if (catalog && object_storage_->getCredentialsProvider())
     {
-        if (auto write_credentials_callback = catalog->getWriteCredentialsConfigurationCallback(table_id))
+        if (auto write_credentials_provider = catalog->getWriteCredentialsProvider(table_id))
         {
-            write_object_storage = configuration->createObjectStorage(context, /* is_readonly */ false, write_credentials_callback);
-            if (!write_object_storage->tryRefreshCredentialsViaCallback())
-                throw Exception(
-                    ErrorCodes::DATALAKE_DATABASE_ERROR,
-                    "The catalog did not vend storage credentials for writing into table {}",
-                    table_id.getNameForLogs());
+            write_object_storage = configuration->createObjectStorage(context, /* is_readonly */ false, std::move(write_credentials_provider));
             write_kernel_helper = DB::getKernelHelper(configuration, write_object_storage);
         }
     }
