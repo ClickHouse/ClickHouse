@@ -182,6 +182,18 @@ public:
         cache_policy->set(key, mapped);
     }
 
+    /// `set`, but only if nothing is cached under `key`, in one lock, so that it never replaces what a concurrent `set` stored.
+    /// Unlike `getOrSet`, it waits for no loader: `mapped` is made by the caller. Returns whether it was set.
+    bool setIfAbsent(const Key & key, const MappedPtr & mapped)
+    {
+        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
+        std::lock_guard lock(mutex);
+        if (cache_policy->contains(key))
+            return false;
+        cache_policy->set(key, mapped);
+        return true;
+    }
+
     /// `set`, and whether `mapped` is in the cache right after it: the policy can refuse it or evict it at once.
     /// If it is, calls `on_resident` under the same lock, so nothing else can replace it before the call returns.
     template <typename OnResident>

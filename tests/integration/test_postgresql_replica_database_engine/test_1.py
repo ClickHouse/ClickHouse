@@ -468,6 +468,26 @@ def test_drop_database_cancels_startup_retries(started_cluster):
             drop_thread.join()
 
 
+def test_refused_drop_database_keeps_replication(started_cluster):
+    table_name = "postgresql_replica_0"
+    pg_manager.create_and_fill_postgres_table(table_name)
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
+    )
+    check_tables_are_synchronized(instance, table_name)
+
+    error = instance.query_and_get_error(
+        "DROP DATABASE test_database SETTINGS max_table_size_to_drop = 1"
+    )
+    assert "TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT" in error
+
+    # The refused drop must leave the replication running: new rows still arrive.
+    instance.query(
+        f"INSERT INTO postgres_database.{table_name} SELECT number, number FROM numbers(50, 50)"
+    )
+    check_tables_are_synchronized(instance, table_name)
+
+
 def test_drop_table_after_killed_sync_drop(started_cluster):
     # A killed `DROP TABLE ... SYNC` stops in the wait for the nested table, after the replication handler is gone; the table stays.
     table = "drop_after_killed_drop"

@@ -67,7 +67,7 @@ void SerializationDetached::serializeBinaryBulk(
 void SerializationDetached::deserializeBinaryBulk(
     IColumn & column,
     ReadBuffer & istr,
-    [[maybe_unused]]     size_t limit,
+        size_t limit,
     [[maybe_unused]] double avg_value_size_hint) const
 {
     auto & blob_column = typeid_cast<ColumnBLOB &>(column);

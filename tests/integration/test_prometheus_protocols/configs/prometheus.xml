@@ -47,6 +47,13 @@
                     <type>remote_write</type>
                 </handler>
             </my_rule_1_dynamic_query_params>
+            <my_rule_write_v2>
+                <url>/write_v2</url>
+                <handler>
+                    <type>write</type>
+                    <table>default.prometheus_v2</table>
+                </handler>
+            </my_rule_write_v2>
             <my_rule_2>
                 <url>/read</url>
                 <handler>
