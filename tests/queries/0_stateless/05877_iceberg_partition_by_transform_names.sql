@@ -5,6 +5,7 @@
 -- The Iceberg transform names `year`, `month`, `day` and `hour` in an Iceberg table's PARTITION BY and ORDER BY
 -- are the Iceberg transforms, not the ClickHouse aliases `toYear`, `toMonth`, `toDayOfMonth` and `toHour`.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 
 CREATE TEMPORARY TABLE iceberg_path AS
