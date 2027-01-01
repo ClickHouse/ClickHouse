@@ -148,7 +148,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         chassert(database);
 
         ostr << " ";
-        print_identifier(getDatabase());
+        database->format(ostr, settings, state, frame);
 
         return ostr;
     };
