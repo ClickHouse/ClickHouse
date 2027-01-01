@@ -223,7 +223,7 @@ private:
     /// Not inlined, to keep this case out of the code of the search.
     NO_INLINE ColumnPtr executeOverElements(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
-        /// A value can have no elements. `ESCAPE` and the patterns are then checked as for a column of empty strings.
+        /// A value can have no elements, and a wrong `ESCAPE` or pattern must still be reported.
         if (arguments.size() >= 3)
         {
             ColumnsWithTypeAndName empty_strings = arguments;

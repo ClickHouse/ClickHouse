@@ -1293,8 +1293,7 @@ static bool castToStringMatchesIndexText(const IDataType & path_type, const Cont
 
 static bool isSubstringSearchFunction(std::string_view function_name);
 
-/// With a string needle, these functions accept only a string haystack, except `like` and `ilike`, which match the text of
-/// a value that is not a string, or the texts of its elements.
+/// With a string needle, these functions accept only a string haystack. `like` and `ilike` also accept other values and match their texts.
 static bool searchesOnlyStrings(const String & function_name)
 {
     return function_name == "hasToken" || function_name == "hasTokenOrNull"
@@ -1302,9 +1301,8 @@ static bool searchesOnlyStrings(const String & function_name)
         || function_name == "startsWith" || function_name == "endsWith" || isSubstringSearchFunction(function_name);
 }
 
-/// `JSONAllValues` holds an array or an object as one text, in which the strings are escaped, while `LIKE` matches its elements.
-/// Replaces the characters of the pattern that can be escaped there by `%`. If an element matches `pattern`, its part of the text
-/// has all the literal parts of the result.
+/// `JSONAllValues` holds an array or an object as one text in which the strings are escaped, while `LIKE` matches its elements.
+/// Puts `%` for the characters that can be escaped there, so the text has all the literal parts of the result if an element matches.
 static String replaceCharactersEscapedInElements(std::string_view pattern, bool ignores_punctuation)
 {
     String result;
@@ -1415,8 +1413,7 @@ bool MergeTreeIndexConditionText::canSearchJSONAllValues(
     if (!WhichDataType(value_type).isStringOrFixedString())
         return false;
 
-    /// The index holds the text of the `String` values that these functions search. `like` and `ilike` also search the texts of
-    /// other values and of elements, see `replaceCharactersEscapedInElements`.
+    /// The index holds the texts that these functions search. For elements, see `replaceCharactersEscapedInElements`.
     if (searchesOnlyStrings(function_name))
         return true;
 

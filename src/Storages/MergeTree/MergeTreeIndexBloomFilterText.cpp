@@ -666,8 +666,8 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 {
     const auto key_node = unwrapLosslessConversion(wrapped_key_node);
 
-    /// `LIKE` matches the text of a value that is not a string, while the index stores the raw bytes of `IPv6`. It also matches
-    /// the elements of arrays, but this is not supported here. So check the haystack before unwrapping arrays.
+    /// `LIKE` matches the text of a value that is not a string, while the index stores the raw bytes of `IPv6`.
+    /// It also matches the elements of arrays, but this is not supported here.
     if ((function_name == "like" || function_name == "notLike")
         && !isStringOrFixedString(removeLowCardinalityAndNullable(key_node.getDAGNode()->result_type)))
         return false;

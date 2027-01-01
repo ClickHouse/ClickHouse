@@ -54,7 +54,6 @@ public:
             matches[i] |= (data[i] != static_cast<UInt8>(negate)) && !(nullable && nullable->isNullAt(i));
     }
 
-    /// The same for the elements of arrays.
     void addMatchesInArrays(
         const ColumnPtr & elements,
         const DataTypePtr & type,
