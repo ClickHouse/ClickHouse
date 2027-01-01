@@ -175,6 +175,9 @@ void UniqueKeyTxnManager::commitTransaction(
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): published part {}, not yet visible",
             kind, partition_id, holder.name);
 
+        if (staged->kills_own_rows)
+            staged->targets.push_back(holder.info);
+
         /// Before the commit point, so the moment this part becomes visible its staged bitmaps
         /// are already discoverable from their targets.
         deleteBitmapStore().registerStagedBitmaps(holder.info, staged->targets);
