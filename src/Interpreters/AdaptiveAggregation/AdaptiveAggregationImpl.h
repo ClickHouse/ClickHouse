@@ -388,7 +388,7 @@ struct AdaptiveMergeTask
     PaddedPODArray<AggregateDataPtr> record_places;
     RowPointers records;
     PaddedPODArray<UInt32> diverged_records;
-    AdaptiveRecordRanges ranges;
+    VectorWithMemoryTracking<std::string_view> ranges;
     std::vector<std::pair<UInt64, UInt64>> best_counts_and_hashes;
     PaddedPODArray<UInt64> best_hashes;
     PaddedPODArray<UInt64> best_hash_bits;
