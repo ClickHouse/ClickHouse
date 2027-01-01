@@ -63,6 +63,14 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
 
             if (!properties->is_deterministic_in_scope_of_query)
                 data.is_deterministic_function = false;
+
+            /// Only a lambda shows its functions: `arrayMap` also takes the name of a SQL function or a composition `f | g`
+            if (properties->is_higher_order && ast_function.arguments && ast_function.arguments->children.size() >= 2)
+            {
+                const auto * lambda = ast_function.arguments->children.front()->as<ASTFunction>();
+                if (!lambda || !isASTLambdaFunction(*lambda))
+                    data.depends_on_evaluated_rows = true;
+            }
         }
     }
 }
