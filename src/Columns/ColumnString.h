@@ -4,6 +4,7 @@
 
 #include <Columns/IColumn.h>
 #include <Columns/IColumnImpl.h>
+#include <Common/CacheLine.h>
 #include <Common/PODArray.h>
 #include <Common/memcpySmall.h>
 #include <base/memcmpSmall.h>
@@ -22,7 +23,9 @@ namespace DB
 class Arena;
 
 /// Column for String values.
-class ColumnString final : public COWHelper<IColumnHelper<ColumnString>, ColumnString>
+/// With the two borrowed memory holders the column no longer fits in a cache line.
+/// Avoid false sharing when parallel parsers update `offsets` and `chars` for every row.
+class alignas(CH_CACHE_LINE_SIZE) ColumnString final : public COWHelper<IColumnHelper<ColumnString>, ColumnString>
 {
 public:
     using Char = UInt8;
