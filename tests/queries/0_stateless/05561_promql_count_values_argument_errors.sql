@@ -18,19 +18,19 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
     ('m', map('host', 'h3'), [(toDateTime64(110, 3), 7)]);
 
 SELECT '-- count_values expects exactly 2 arguments';
-SELECT * FROM prometheusQuery('prometheus', 'count_values(m)', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('prometheus', 'count_values("v")', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('prometheus', 'count_values("v", m, m)', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'count_values(m)', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'count_values("v")', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'count_values("v", m, m)', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SELECT '-- the first argument must be a string';
-SELECT * FROM prometheusQuery('prometheus', 'count_values(1, m)', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('prometheus', 'count_values(m, m)', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'count_values(1, m)', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'count_values(m, m)', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SELECT '-- the second argument must be an instant vector';
-SELECT * FROM prometheusQuery('prometheus', 'count_values("v", 1)', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('prometheus', 'count_values("v", "x")', 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'count_values("v", 1)', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'count_values("v", "x")', time = 110); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SELECT '-- a valid call counts the series per distinct sample value';
-SELECT * FROM prometheusQuery('prometheus', 'count_values("v", m)', 110) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'count_values("v", m)', time = 110) ORDER BY tags;
 
 DROP TABLE prometheus;
