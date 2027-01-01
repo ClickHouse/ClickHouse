@@ -186,10 +186,13 @@ SELECT count() FROM t_06188_qcc PREWHERE x >= 4 SETTINGS use_query_condition_cac
 SELECT count() FROM t_06188_qcc PREWHERE x >= 4 SETTINGS use_query_condition_cache = 1, max_block_size = 4, max_threads = 1, enable_parallel_replicas = 0, log_comment = '06188_qcc_primed';
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['QueryConditionCacheHits'] > 0 FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = '06188_qcc_primed' AND type = 'QueryFinish';
--- The filter sees the rows of the read whether the cache is warm or not.
-SELECT
-    (SELECT count() FROM t_06188_qcc PREWHERE x >= 4 SETTINGS additional_table_filters = {'t_06188_qcc': 'rowNumberInBlock() < 2'}, use_query_condition_cache = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000000, parallel_replicas_plan_based = 0)
-    = (SELECT count() FROM t_06188_qcc PREWHERE x >= 4 SETTINGS additional_table_filters = {'t_06188_qcc': 'rowNumberInBlock() < 2'}, use_query_condition_cache = 1, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000000, parallel_replicas_plan_based = 0);
+-- The filter sees the rows of the read whether the cache is warm or not, and drops some of the 4 rows that PREWHERE keeps.
+SELECT cold = warm, cold < 4 FROM
+(
+    SELECT
+        (SELECT count() FROM t_06188_qcc PREWHERE x >= 4 SETTINGS additional_table_filters = {'t_06188_qcc': 'rowNumberInBlock() < 2'}, use_query_condition_cache = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000000, parallel_replicas_plan_based = 0) AS cold,
+        (SELECT count() FROM t_06188_qcc PREWHERE x >= 4 SETTINGS additional_table_filters = {'t_06188_qcc': 'rowNumberInBlock() < 2'}, use_query_condition_cache = 1, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000000, parallel_replicas_plan_based = 0) AS warm
+);
 
 SELECT 'Parquet';
 CREATE TABLE t_06188_parquet (id UInt32, tenant_value String) ENGINE = File(Parquet);
