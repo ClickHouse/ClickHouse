@@ -141,6 +141,9 @@ private:
     /// If a column with the same name is re-added, old data in parts should be ignored.
     NameSet dropped_columns;
 
+    /// The columns of `dropped_columns` that a `DROP COLUMN` removes from the part, not only a `CLEAR COLUMN`.
+    NameSet removed_columns;
+
     /// Every name used by a pending `RENAME COLUMN` (both sides) or `DROP COLUMN` command, as written
     /// in the command, before the normalization done for `rename_map` and `dropped_columns`.
     NameSet columns_touched_by_metadata_mutations;

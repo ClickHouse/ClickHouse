@@ -5624,9 +5624,19 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("make_distributed_plan", false);
 
     const auto discarded_by_later_drop = getCommandsDiscardedByLaterDrop(*ctx->commands, ctx->metadata_snapshot);
+    NameSet dropped_earlier;
     for (size_t i = 0; i < ctx->commands->size(); ++i)
     {
         const auto & command = (*ctx->commands)[i];
+        if (command.type == MutationCommand::DROP_COLUMN && !command.clear)
+            dropped_earlier.insert(command.column_name);
+        else if (command.type == MutationCommand::RENAME_COLUMN)
+        {
+            /// The part does not store a column that was added again after a drop.
+            if (dropped_earlier.contains(command.column_name))
+                continue;
+            dropped_earlier.erase(command.rename_to);
+        }
         if (!discarded_by_later_drop[i] && !canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }

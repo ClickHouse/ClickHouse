@@ -2391,6 +2391,8 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
     erase(std::unique(begin(), end(), from_same_group), end());
     for (auto & command : *this)
     {
+        if (command.type == AlterCommand::ADD_COLUMN)
+            command.if_not_exists = command.ast->as<const ASTAlterCommand &>().if_not_exists;
         if (!command.nested_group)
             continue;
         set_column(command, command.nested_group->name);
@@ -2404,6 +2406,7 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
 
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     auto columns = metadata->columns;
+    Names dropped_groups;
 
     AlterCommands expanded;
     for (auto & command : *this)
@@ -2419,6 +2422,15 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
 
         if (members.empty())
         {
+            /// `prepare` would ignore an ADD of a group, or of its member, that a previous command of this ALTER drops.
+            const auto overlaps = [name = command.column_name + "."](const String & group)
+            {
+                return name.starts_with(group + ".") || group.starts_with(name);
+            };
+            if (command.type == AlterCommand::ADD_COLUMN && std::ranges::any_of(dropped_groups, overlaps)
+                && !columns.has(command.column_name) && !columns.hasNested(command.column_name))
+                command.if_not_exists = false;
+
             /// `prepare` ignores a conditional command by the columns before the ALTER.
             const bool in_table = metadata->columns.has(command.column_name)
                 || (command.type != AlterCommand::DROP_COLUMN && metadata->columns.hasNested(command.column_name));
@@ -2427,6 +2439,9 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
             expanded.push_back(std::move(command));
             continue;
         }
+
+        if (!command.clear && !command.partition)
+            dropped_groups.push_back(command.column_name);
 
         const auto group = std::make_shared<const AlterCommand::NestedGroup>(command.column_name, NameSet(members.begin(), members.end()));
         for (const auto & member : members)
