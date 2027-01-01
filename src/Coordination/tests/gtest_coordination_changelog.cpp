@@ -10566,6 +10566,158 @@ TYPED_TEST(CoordinationChangelogTest, RetriedDetachOfRecoveryCopySynchronizesThe
     EXPECT_EQ(restarted.entryAt(3)->get_term(), 2);
 }
 
+TYPED_TEST(CoordinationChangelogTest, FailedRetirementOfRecoveryCopyKeepsAppendUnwritten)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the retirement of recovery copies is independent of compression";
+
+    /// The first append retires the retained recovery copy of a detached range, see
+    /// `AppendRetiresRecoveryCopiesOfDetachedChangelogs`. If that fails, the entry is not written, and it
+    /// must stay unwritten: a later flush must not report it durable, and a later append must not be
+    /// written after it, leaving a gap in the changelog.
+    ChangelogDirTest regular("./logs_failed_retirement_regular");
+    ChangelogDirTest latest("./logs_failed_retirement_latest");
+    ChangelogDirTest scratch("./logs_failed_retirement_scratch");
+    DB::DiskPtr regular_disk = std::make_shared<DB::DiskLocal>("regular", regular.path);
+    auto latest_disk = std::make_shared<DetachSyncFailingDisk>("latest", latest.path);
+    DB::DiskPtr scratch_disk = std::make_shared<DB::DiskLocal>("scratch", scratch.path);
+    const DB::LogFileSettings settings{
+        .force_sync = true,
+        .compress_logs = false,
+        .rotate_interval = 10,
+        .startup_read_max_streams = 4,
+    };
+    constexpr std::string_view detached_path = "changelog_6_15.bin";
+
+    this->keeper_context->setLogDisk(regular_disk);
+    {
+        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        writer.readChangelogAndInitWriter(0, 0);
+        for (uint64_t index = 1; index <= 5; ++index)
+            writer.appendEntry(index, getLogEntry("entry_" + std::to_string(index), 1));
+        writer.flush();
+    }
+
+    /// A changelog of the range starting at 6, with entries of the old term.
+    this->keeper_context->setLogDisk(scratch_disk);
+    {
+        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        writer.readChangelogAndInitWriter(5, 0);
+        for (uint64_t index = 6; index <= 10; ++index)
+            writer.appendEntry(index, getLogEntry("obsolete_" + std::to_string(index), 1));
+        writer.flush();
+    }
+    ASSERT_TRUE(scratch_disk->existsFile(String(detached_path)));
+
+    /// The latest disk holds that changelog with a marker of an unknown version, so startup retains
+    /// it as a recovery copy and selects the empty changelog on the regular disk.
+    scratch_disk->copyFile(String(detached_path), *latest_disk, String(detached_path), {});
+    {
+        String marker_contents = DB::serializeKeeperMoveMarker(DB::computeKeeperFileDigest(scratch_disk, String(detached_path)));
+        marker_contents[8] = 2;
+        auto marker = DB::DiskPtr(latest_disk)->writeFile("tmp_" + String(detached_path));
+        marker->write(marker_contents.data(), marker_contents.size());
+        marker->finalize();
+    }
+    {
+        auto empty = regular_disk->writeFile(String(detached_path), DB::DBMS_DEFAULT_BUFFER_SIZE, DB::WriteMode::Rewrite, {});
+        empty->finalize();
+    }
+
+    this->keeper_context->setLogDisk(regular_disk);
+    this->keeper_context->setLatestLogDisk(latest_disk);
+    {
+        DB::Changelog recovered(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        ASSERT_NO_THROW(recovered.readChangelogAndInitWriter(0, 0));
+        EXPECT_EQ(recovered.getNextEntryIndex(), 6);
+        ASSERT_TRUE(latest_disk->existsFile(String(detached_path)));
+        ASSERT_TRUE(recovered.flush());
+        const auto durable_before = recovered.lastDurableIndex();
+
+        latest_disk->remaining_failures = 1;
+        recovered.appendEntry(6, getLogEntry("entry_6", 2));
+        EXPECT_FALSE(recovered.flush());
+        EXPECT_EQ(latest_disk->failed_syncs, 1);
+        EXPECT_EQ(recovered.lastDurableIndex(), durable_before);
+
+        /// A flush without new entries must not report the failed one either.
+        EXPECT_FALSE(recovered.flush());
+        EXPECT_EQ(recovered.lastDurableIndex(), durable_before);
+
+        /// The next append would leave a gap.
+        recovered.appendEntry(7, getLogEntry("entry_7", 2));
+        EXPECT_FALSE(recovered.flush());
+        EXPECT_EQ(recovered.lastDurableIndex(), durable_before);
+
+        /// Rewriting the failed entry retries the retirement and succeeds.
+        recovered.writeAt(6, getLogEntry("rewrite_6", 3));
+        EXPECT_TRUE(recovered.flush());
+        EXPECT_EQ(recovered.lastDurableIndex(), 6);
+        EXPECT_FALSE(latest_disk->existsFile(String(detached_path)));
+    }
+
+    DB::Changelog restarted(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
+    EXPECT_EQ(restarted.getNextEntryIndex(), 7);
+    EXPECT_EQ(restarted.entryAt(5)->get_term(), 1);
+    EXPECT_EQ(restarted.entryAt(6)->get_term(), 3);
+}
+
+TYPED_TEST(CoordinationChangelogTest, DiscardAllEntriesRetiresRecoveryCopies)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the retirement of recovery copies is independent of compression";
+
+    /// Installing a snapshot whose history conflicts with the local log discards all entries. A retained
+    /// recovery copy of a discarded range must go with them: otherwise it is the only changelog of its
+    /// range on restart, and its discarded entries are replayed above the installed snapshot.
+    ChangelogDirTest regular("./logs_discard_retained_copy_regular");
+    ChangelogDirTest latest("./logs_discard_retained_copy_latest");
+    DB::DiskPtr regular_disk = std::make_shared<DB::DiskLocal>("regular", regular.path);
+    DB::DiskPtr latest_disk = std::make_shared<DB::DiskLocal>("latest", latest.path);
+    const DB::LogFileSettings settings{
+        .force_sync = true,
+        .compress_logs = false,
+        .rotate_interval = 5,
+        .startup_read_max_streams = 4,
+    };
+    constexpr std::string_view closed_path = "changelog_6_10.bin";
+
+    this->keeper_context->setLogDisk(regular_disk);
+    {
+        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        writer.readChangelogAndInitWriter(0, 0);
+        for (uint64_t index = 1; index <= 12; ++index)
+            writer.appendEntry(index, getLogEntry("entry_" + std::to_string(index), index <= 5 ? 1 : 3));
+        writer.flush();
+    }
+    ASSERT_TRUE(regular_disk->existsFile(String(closed_path)));
+
+    /// A markerless duplicate of the closed range 6-10: startup selects the one on the latest disk and
+    /// retains the one on the regular disk as a recovery copy.
+    regular_disk->copyFile(String(closed_path), *latest_disk, String(closed_path), {});
+
+    this->keeper_context->setLatestLogDisk(latest_disk);
+    {
+        DB::Changelog recovered(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        ASSERT_NO_THROW(recovered.readChangelogAndInitWriter(0, 0));
+        EXPECT_EQ(recovered.getNextEntryIndex(), 13);
+        ASSERT_TRUE(regular_disk->existsFile(String(closed_path)));
+
+        /// The new log starts inside the discarded range, so the copy covers its first entries.
+        recovered.discardAllEntries(7);
+        EXPECT_FALSE(regular_disk->existsFile(String(closed_path)));
+        EXPECT_FALSE(latest_disk->existsFile(String(closed_path)));
+        /// The copy was never compared with the selected changelog, so it is archived, not removed.
+        EXPECT_EQ(countDetachedFiles(regular.path), 1);
+    }
+
+    /// Nothing is appended after the discard, as when Keeper stops before the new log is written.
+    DB::Changelog restarted(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(7, 0));
+    EXPECT_EQ(restarted.getNextEntryIndex(), 8);
+}
+
 TYPED_TEST(CoordinationChangelogTest, DetachOfRecoveryCopySynchronizesTheDetachedDirectory)
 {
     if (this->enable_compression)

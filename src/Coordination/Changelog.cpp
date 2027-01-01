@@ -5489,6 +5489,9 @@ void Changelog::writeThread()
                     {
                         tryLogCurrentException(log, "Failed to remove retained recovery copies of the active changelog, failing the append");
                         batch_append_ok = false;
+                        /// The entry is not written: record it as the first unwritten one, as a failed `appendRecord`
+                        /// does, so that no later flush reports it durable and no later append leaves a gap before it.
+                        first_unwritten_index = append_log->index;
                         continue;
                     }
                 }
@@ -5741,7 +5744,8 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
         last_durable_idx = std::min(last_durable_idx, last_log_index);
     }
 
-    std::vector<ChangelogFileDescriptionPtr> changelogs_to_remove;
+    /// A file to remove, and for a retained recovery copy, the registered changelog of its range (see `RemoveChangelog`).
+    std::vector<std::pair<ChangelogFileDescriptionPtr, ChangelogFileDescriptionPtr>> changelogs_to_remove;
 
     {
         std::lock_guard lock(writer_mutex);
@@ -5751,21 +5755,57 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
             last_log_index + 1,
             max_log_id.load(std::memory_order_relaxed));
 
-        for (auto it = existing_changelogs.rbegin(); it != existing_changelogs.rend(); ++it)
+        /// The retained recovery copies are discarded with the registered changelogs: a copy left alone would be
+        /// the only changelog of its range on restart, and replay the discarded entries above the installed snapshot.
+        /// This includes the copies of the ranges that startup detached, which have no registered changelog.
+        VectorWithMemoryTracking<uint64_t> ranges;
+        ranges.reserve(existing_changelogs.size() + retained_duplicate_changelogs.size());
+        for (const auto & [from_log_index, _] : existing_changelogs)
+            ranges.push_back(from_log_index);
+        for (const auto & [from_log_index, _] : retained_duplicate_changelogs)
+            ranges.push_back(from_log_index);
+        std::ranges::sort(ranges, std::greater<>());
+        ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+
+        /// A copy of a range that is not registered cannot alias the file of the writer: the name of a changelog
+        /// contains its first index.
+        const auto writer_description = current_writer->getCurrentFileDescription();
+        for (const auto from_log_index : ranges)
         {
-            it->second->marked_as_deleted = true;
-            changelogs_to_remove.push_back(it->second);
+            const auto registered_it = existing_changelogs.find(from_log_index);
+            const auto registered = registered_it != existing_changelogs.end() ? registered_it->second : nullptr;
+
+            /// The recovery copies of a range go before its registered changelog, see `removeChangelogAndRecoveryCopiesAsync`.
+            if (auto duplicate_it = retained_duplicate_changelogs.find(from_log_index); duplicate_it != retained_duplicate_changelogs.end())
+            {
+                for (auto & duplicate : duplicate_it->second)
+                    changelogs_to_remove.emplace_back(std::move(duplicate), registered ? registered : writer_description);
+            }
+
+            if (registered)
+            {
+                registered->marked_as_deleted = true;
+                changelogs_to_remove.emplace_back(registered, nullptr);
+            }
         }
+        retained_duplicate_changelogs.clear();
         existing_changelogs.clear();
         max_log_id.store(last_log_index, std::memory_order_relaxed);
     }
 
     /// Newest first, each removal durable before the next one, so an interrupted discard leaves a prefix of the log.
     /// The new changelog can have the same path as a removed one.
-    for (const auto & changelog_description : changelogs_to_remove)
+    for (const auto & [changelog_description, registered] : changelogs_to_remove)
     {
-        LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
-        auto op = removeChangelogAsync(changelog_description);
+        if (registered)
+            LOG_INFO(
+                log,
+                "Removing retained recovery copy {} on disk {} because all logs are discarded",
+                changelog_description->path,
+                changelog_description->disk->getName());
+        else
+            LOG_INFO(log, "Removing changelog {} because all logs are discarded", changelog_description->getPathSafe());
+        auto op = removeChangelogAsync(changelog_description, registered);
         op->done.wait(false);
         if (auto error = op->getError())
         {
@@ -5779,7 +5819,7 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
             std::terminate();
         }
 
-        if (force_sync)
+        if (force_sync && !registered)
             changelog_description->withReadLock([&] { syncParentDirectory(changelog_description->disk, changelog_description->path); });
     }
 
