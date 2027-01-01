@@ -67,40 +67,66 @@ void ProcessorProfileLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
 
-    columns[i++]->insert(id);
+    columns[i]->insert(id);
+    ++i;
     {
         Array parent_ids_array;
         parent_ids_array.reserve(parent_ids.size());
         for (const UInt64 parent : parent_ids)
             parent_ids_array.emplace_back(parent);
-        columns[i++]->insert(parent_ids_array);
+        columns[i]->insert(parent_ids_array);
+        ++i;
     }
 
-    columns[i++]->insert(plan_step);
-    columns[i++]->insert(plan_step_name);
-    columns[i++]->insert(plan_step_description);
-    columns[i++]->insert(plan_group);
-    columns[i++]->insertData(initial_query_id.data(), initial_query_id.size());
-    columns[i++]->insertData(query_id.data(), query_id.size());
-    columns[i++]->insertData(processor_name.data(), processor_name.size());
-    columns[i++]->insert(elapsed_us);
-    columns[i++]->insert(input_wait_elapsed_us);
-    columns[i++]->insert(output_wait_elapsed_us);
-    columns[i++]->insert(input_rows);
-    columns[i++]->insert(input_bytes);
-    columns[i++]->insert(output_rows);
-    columns[i++]->insert(output_bytes);
-    columns[i++]->insert(processor_uniq_id);
-    columns[i++]->insert(step_uniq_id);
-    columns[i++]->insert(exception_code);
-    columns[i++]->insertData(exception.data(), exception.size());
+    columns[i]->insert(plan_step);
+    ++i;
+    columns[i]->insert(plan_step_name);
+    ++i;
+    columns[i]->insert(plan_step_description);
+    ++i;
+    columns[i]->insert(plan_group);
+    ++i;
+    columns[i]->insertData(initial_query_id.data(), initial_query_id.size());
+    ++i;
+    columns[i]->insertData(query_id.data(), query_id.size());
+    ++i;
+    columns[i]->insertData(processor_name.data(), processor_name.size());
+    ++i;
+    columns[i]->insert(elapsed_us);
+    ++i;
+    columns[i]->insert(input_wait_elapsed_us);
+    ++i;
+    columns[i]->insert(output_wait_elapsed_us);
+    ++i;
+    columns[i]->insert(input_rows);
+    ++i;
+    columns[i]->insert(input_bytes);
+    ++i;
+    columns[i]->insert(output_rows);
+    ++i;
+    columns[i]->insert(output_bytes);
+    ++i;
+    columns[i]->insert(processor_uniq_id);
+    ++i;
+    columns[i]->insert(step_uniq_id);
+    ++i;
+    columns[i]->insert(exception_code);
+    ++i;
+    columns[i]->insertData(exception.data(), exception.size());
+    ++i;
 }
 
 void logProcessorsPipeline(const ContextPtr & context, const Processors & processors)

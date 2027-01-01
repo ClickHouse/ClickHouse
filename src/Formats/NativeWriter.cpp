@@ -221,9 +221,10 @@ std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getS
 
 SerializationInfoSettings NativeWriter::getSerializationInfoSettings(UInt64 client_revision)
 {
-    /// The size-stream String layout follows the peer revision and needs no per-column wire marker.
+    /// The size-stream String layout and the compact null map follow the peer revision and need no per-column wire marker.
     auto settings = SerializationInfoSettings::enableAllSupportedSerializations(
-        client_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION);
+        client_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION,
+        client_revision >= DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION);
     if (client_revision < DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION)
         settings.nullable_serialization_version = MergeTreeNullableSerializationVersion::BASIC;
     return settings;

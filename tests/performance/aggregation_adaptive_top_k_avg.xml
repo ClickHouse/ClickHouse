@@ -1,0 +1,9 @@
+<test>
+    <!-- Almost every `WatchID` occurs once, while many `HID` groups have several rows.
+         The two `SendTiming` queries grouped by `HID` differ only in whether zeros contribute
+         to the mean. The last query ranks signed averages in ascending order. -->
+    <query>SELECT WatchID, avg(SendTiming) AS a FROM hits_100m_single GROUP BY WatchID ORDER BY a DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT HID, avg(SendTiming) AS a, count() FROM hits_100m_single GROUP BY HID ORDER BY a DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT HID, avg(nullIf(SendTiming, 0)) AS a, count() FROM hits_100m_single GROUP BY HID ORDER BY a DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT HID, avg(nullIf(HistoryLength, 0)) AS a FROM hits_100m_single GROUP BY HID ORDER BY a ASC LIMIT 10 FORMAT Null</query>
+</test>

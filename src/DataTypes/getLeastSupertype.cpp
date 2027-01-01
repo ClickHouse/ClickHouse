@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/transformTypesRecursively.h>
 
 
 namespace DB
@@ -635,8 +636,8 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// - max_dynamic_paths / max_dynamic_types: take the maximum
             auto merged_typed_paths = first.getTypedPaths();
             std::unordered_set<String> merged_shared_typed_paths = first.getSharedTypedPaths();
-            std::set<String> merged_paths_to_skip(first.getPathsToSkip().begin(), first.getPathsToSkip().end());
-            std::set<String> merged_regexps_to_skip(first.getPathRegexpsToSkip().begin(), first.getPathRegexpsToSkip().end());
+            std::set<String> merged_paths_to_skip(first.getPathsToSkip()->getPaths().begin(), first.getPathsToSkip()->getPaths().end());
+            std::set<String> merged_regexps_to_skip(first.getPathsToSkip()->getRegexps().begin(), first.getPathsToSkip()->getRegexps().end());
             size_t merged_max_dynamic_paths = first.getMaxDynamicPaths();
             size_t merged_max_dynamic_types = first.getMaxDynamicTypes();
 
@@ -668,7 +669,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 std::erase_if(merged_shared_typed_paths, [&](const String & path) { return !current.isSharedTypedPath(path); });
 
                 /// Paths to skip intersection.
-                std::set<String> skip_set(current.getPathsToSkip().begin(), current.getPathsToSkip().end());
+                std::set<String> skip_set(current.getPathsToSkip()->getPaths().begin(), current.getPathsToSkip()->getPaths().end());
                 std::set<String> skip_intersection;
                 std::set_intersection(
                     merged_paths_to_skip.begin(), merged_paths_to_skip.end(),
@@ -677,7 +678,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 merged_paths_to_skip = std::move(skip_intersection);
 
                 /// Path regexps to skip intersection.
-                std::set<String> regexp_set(current.getPathRegexpsToSkip().begin(), current.getPathRegexpsToSkip().end());
+                std::set<String> regexp_set(current.getPathsToSkip()->getRegexps().begin(), current.getPathsToSkip()->getRegexps().end());
                 std::set<String> regexp_intersection;
                 std::set_intersection(
                     merged_regexps_to_skip.begin(), merged_regexps_to_skip.end(),
@@ -695,8 +696,9 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             return make_intrusive<DataTypeObject>(
                 schema_format,
                 std::move(merged_typed_paths),
-                std::unordered_set<String>(merged_paths_to_skip.begin(), merged_paths_to_skip.end()),
-                std::vector<String>(merged_regexps_to_skip.begin(), merged_regexps_to_skip.end()),
+                std::make_shared<const DataTypeObject::PathsToSkip>(
+                    DataTypeObject::PathsToSkip::Paths(merged_paths_to_skip.begin(), merged_paths_to_skip.end()),
+                    std::vector<String>(merged_regexps_to_skip.begin(), merged_regexps_to_skip.end())),
                 merged_max_dynamic_paths,
                 merged_max_dynamic_types,
                 std::move(merged_shared_typed_paths));
@@ -1086,6 +1088,29 @@ String getNumericVariantSupertypeHint(const DataTypePtr & type)
 DataTypePtr tryGetLeastSupertype(const DataTypes & types)
 {
     return getLeastSupertype<LeastSupertypeOnError::Null>(types);
+}
+
+DataTypePtr promoteBoolForComparison(DataTypePtr common_type, const DataTypes & types)
+{
+    auto is_bool = [](const DataTypePtr & t) { return isBool(t) || isSimpleAggregateFunctionOfBool(*t); };
+    for (const auto & type : types)
+    {
+        bool replaced = false;
+        auto result = replaceNestedTypesInPair(common_type, type,
+            [&](const DataTypePtr & leaf, const DataTypePtr & type_leaf) -> DataTypePtr
+            {
+                if (is_bool(leaf) && !is_bool(type_leaf) && leaf->equals(*type_leaf))
+                {
+                    replaced = true;
+                    return make_intrusive<DataTypeUInt8>();
+                }
+                return leaf;
+            },
+            /*left_is_common_type=*/ true);
+        if (replaced && result)
+            common_type = std::move(result);
+    }
+    return common_type;
 }
 
 template<>
