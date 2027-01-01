@@ -213,12 +213,15 @@ struct MatchImpl
         return row_matcher_cost < bitstream_cost;
     }
 
-    /// When the DFA of RE2 runs out of memory, each byte costs up to one step per instruction of the pattern.
-    static size_t getSearchCost(const OptimizedRegularExpression & regexp, size_t size)
+    /// The number of instructions of the pattern, 0 if it does not need RE2.
+    static size_t getProgramSize(const OptimizedRegularExpression & regexp)
     {
         const auto & re2 = regexp.getRE2();
-        return re2 ? size * (1 + static_cast<size_t>(re2->ProgramSize()) / 64) : size;
+        return re2 ? static_cast<size_t>(re2->ProgramSize()) : 0;
     }
+
+    /// When the DFA of RE2 runs out of memory, each byte costs up to one step per instruction of the pattern.
+    static size_t getCostPerByte(size_t program_size) { return 1 + program_size / 64; }
 
 #ifndef NDEBUG
     /// Assert that the JIT-compiled matcher agrees with RE2 for every row. Debug builds only.
@@ -232,6 +235,7 @@ struct MatchImpl
         const auto regexp = OptimizedRegularExpression(Regexps::createRegexp<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle));
         const std::function<void()> check_cancellation = makeCancellationCheck(name, /*throw_in_break_mode*/ false);
         CancellationBudget budget(check_cancellation);
+        const size_t cost_per_byte = getCostPerByte(getProgramSize(regexp));
         size_t prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -242,7 +246,7 @@ struct MatchImpl
             {
                 const bool re2_match = regexp.match(data, size);
                 chassert(res[i] == static_cast<UInt8>(negate ^ re2_match));
-                budget.charge(getSearchCost(regexp, size));
+                budget.charge(size * cost_per_byte);
             }
             prev_offset = haystack_offsets[i];
         }
@@ -420,6 +424,7 @@ struct MatchImpl
 
         const std::function<void()> check_cancellation = makeCancellationCheck(name, /*throw_in_break_mode*/ false);
         CancellationBudget budget(check_cancellation);
+        const size_t cost_per_byte = getCostPerByte(getProgramSize(regexp));
 
         if (only_rows_with_substring)
         {
@@ -429,7 +434,7 @@ struct MatchImpl
                 const size_t offset = haystack_offsets[static_cast<ssize_t>(i) - 1];
                 const size_t size = haystack_offsets[i] - offset;
                 res[i] = negate ^ regexp.match(reinterpret_cast<const char *>(&haystack_data[offset]), size);
-                budget.charge(getSearchCost(regexp, size));
+                budget.charge(size * cost_per_byte);
             }
         }
         else if (required_substring.empty())
@@ -449,7 +454,7 @@ struct MatchImpl
                         nullptr,
                         0);
                     res[i] = negate ^ match;
-                    budget.charge(getSearchCost(regexp, haystack_offsets[i] - prev_offset));
+                    budget.charge((haystack_offsets[i] - prev_offset) * cost_per_byte);
 
                     prev_offset = haystack_offsets[i];
                 }
@@ -513,7 +518,7 @@ struct MatchImpl
                             nullptr,
                             0);
                         res[i] = negate ^ match;
-                        budget.charge(getSearchCost(regexp, end_pos - start_pos));
+                        budget.charge((end_pos - start_pos) * cost_per_byte);
                     }
                 }
                 else
@@ -615,6 +620,7 @@ struct MatchImpl
 
         const std::function<void()> check_cancellation = makeCancellationCheck(name, /*throw_in_break_mode*/ false);
         CancellationBudget budget(check_cancellation);
+        const size_t cost_per_byte = getCostPerByte(getProgramSize(regexp));
 
         if (required_substring.empty())
         {
@@ -633,7 +639,7 @@ struct MatchImpl
                         nullptr,
                         0);
                     res[i] = negate ^ match;
-                    budget.charge(getSearchCost(regexp, N));
+                    budget.charge(N * cost_per_byte);
 
                     offset += N;
                 }
@@ -697,7 +703,7 @@ struct MatchImpl
                                 nullptr,
                                 0);
                             res[i] = negate ^ match;
-                            budget.charge(getSearchCost(regexp, end_pos - start_pos));
+                            budget.charge((end_pos - start_pos) * cost_per_byte);
                         }
                     }
                     else
@@ -718,7 +724,7 @@ struct MatchImpl
     /// Shared by `vectorVector`, `vectorFixedVector` and `constantVector` (the cases where the needle is non-constant)
     /// so that their per-row logic stays in sync. `required_substr` is reused scratch storage owned by the caller.
     /// `scanned` receives the cost of the row: the bytes read by the substring search, the program size of the pattern,
-    /// which the row may have compiled, and `getSearchCost` of a search by RE2.
+    /// which the row may have compiled, and `getCostPerByte` for each byte of a search by RE2.
     static UInt8 matchOneRow(
         const char * haystack_data,
         size_t haystack_length,
@@ -751,7 +757,8 @@ struct MatchImpl
         }
 
         const OptimizedRegularExpression & regexp = cache.getOrSet<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle);
-        scanned = regexp.getRE2() ? regexp.getRE2()->ProgramSize() : 0;
+        const size_t program_size = getProgramSize(regexp);
+        scanned = program_size;
 
         bool is_trivial = false;
         bool required_substring_is_prefix = false; /// for `anchored` execution of the regexp.
@@ -762,7 +769,7 @@ struct MatchImpl
             if (!regexp.getRE2()) /// An empty regexp. Always matches.
                 return !negate;
 
-            scanned += getSearchCost(regexp, haystack_length);
+            scanned += haystack_length * getCostPerByte(program_size);
             const bool match = regexp.getRE2()->Match(
                 {haystack_data, haystack_length}, 0, haystack_length, re2::RE2::UNANCHORED, nullptr, 0);
             return negate ^ match;
@@ -783,7 +790,7 @@ struct MatchImpl
 
         const size_t start_pos = required_substring_is_prefix ? (match - haystack_begin) : 0;
         const size_t end_pos = haystack_length;
-        scanned += getSearchCost(regexp, haystack_length);
+        scanned += haystack_length * getCostPerByte(program_size);
         const bool match2 = regexp.getRE2()->Match(
             {haystack_data, haystack_length}, start_pos, end_pos, re2::RE2::UNANCHORED, nullptr, 0);
         return negate ^ match2;
