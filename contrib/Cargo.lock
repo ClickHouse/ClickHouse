@@ -3843,8 +3843,7 @@ checksum = "263a3f48f01e7309e857138bd47f785585b4a005e8e56c6d2824ce91195999c3"
 [[package]]
 name = "psm"
 version = "0.1.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
+source = "git+https://github.com/ClickHouse/stacker?branch=ClickHouse%2Fpsm-0.1.32#f121be5acf755baffe33cce9ddcc479f709674dd"
 dependencies = [
  "ar_archive_writer",
  "cc",
