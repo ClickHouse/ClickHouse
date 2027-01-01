@@ -12,12 +12,16 @@ USER="user_${CLICKHOUSE_DATABASE}"
 ROLE_1="role_1_${CLICKHOUSE_DATABASE}"
 ROLE_2="role_2_${CLICKHOUSE_DATABASE}"
 ROLE_3="role_3_${CLICKHOUSE_DATABASE}"
+DEFINER="definer_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT -m -q "
 DROP TABLE IF EXISTS data;
 DROP TABLE IF EXISTS data_dist;
 DROP TABLE IF EXISTS data_dist_dist;
 DROP TABLE IF EXISTS data_dist_secret;
+DROP TABLE IF EXISTS v_dist;
+DROP TABLE IF EXISTS v_dist_secret;
+DROP TABLE IF EXISTS v;
 CREATE TABLE data (id UInt32, key UInt32) ENGINE = MergeTree ORDER BY key;
 INSERT INTO data VALUES (1, 1), (2, 2), (3, 1), (4, 3), (5, 2), (6, 1), (7, 4), (8, 2);
 CREATE TABLE data_dist AS data ENGINE = Distributed(test_cluster_two_shards_localhost, ${CLICKHOUSE_DATABASE}, data);
@@ -33,6 +37,7 @@ CREATE ROW POLICY p_1 ON ${CLICKHOUSE_DATABASE}.data FOR SELECT USING key = 1 TO
 CREATE ROW POLICY p_2 ON ${CLICKHOUSE_DATABASE}.data FOR SELECT USING key = 2 TO ${ROLE_2};
 CREATE ROW POLICY p_3 ON ${CLICKHOUSE_DATABASE}.data FOR SELECT USING key = 3 TO ${ROLE_3};
 DROP USER IF EXISTS ${USER};
+DROP USER IF EXISTS ${DEFINER};
 CREATE USER ${USER} IDENTIFIED WITH no_password;
 GRANT ${ROLE_1}, ${ROLE_2} TO ${USER};
 GRANT REMOTE, CREATE TEMPORARY TABLE ON *.* TO ${USER};
@@ -100,14 +105,44 @@ query_with_role "${ROLE_1}" data_dist
 $CLICKHOUSE_CLIENT -q "REVOKE ${ROLE_3} FROM ${ROLE_1}"
 query_with_role "${ROLE_1}" data_dist
 
+# A view with SQL SECURITY DEFINER runs its query as the definer, so the row policies of the reader do not apply to it,
+# and the row policy of the definer does.
+$CLICKHOUSE_CLIENT -m -q "
+CREATE USER ${DEFINER} IDENTIFIED WITH no_password;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.data TO ${DEFINER};
+CREATE ROW POLICY p_definer ON ${CLICKHOUSE_DATABASE}.data FOR SELECT USING key != 4 TO ${DEFINER};
+CREATE VIEW v DEFINER = ${DEFINER} SQL SECURITY DEFINER AS SELECT id, key FROM data;
+CREATE TABLE v_dist AS data ENGINE = Distributed(test_cluster_two_shards_localhost, ${CLICKHOUSE_DATABASE}, v);
+CREATE TABLE v_dist_secret AS data ENGINE = Distributed(test_cluster_interserver_secret, ${CLICKHOUSE_DATABASE}, v);
+"
+
+echo "-- definer view, local"
+query_with_role "${ROLE_1}" v
+
+# The remote nodes run the query as the user that runs the initial query, as the initiator does.
+# Plan-based parallel replicas reject a read of a DEFINER view through a Distributed table (UNEXPECTED_CLUSTER).
+echo "-- definer view, with a secret"
+SETTINGS="${SETTINGS}, parallel_replicas_plan_based = 0" query_with_role "${ROLE_1}" v_dist_secret
+echo "-- definer view, same user"
+query_with_role "${ROLE_1}" "remote('127.0.0.{1,2}', ${CLICKHOUSE_DATABASE}, v, '${USER}', '')"
+
+# The remote nodes run the query as the cluster user, so the row policies of the reader are still added there.
+echo "-- definer view, cluster user"
+SETTINGS="${SETTINGS}, parallel_replicas_plan_based = 0" query_with_role "${ROLE_1}" v_dist
+
 $CLICKHOUSE_CLIENT -m -q "
 DROP ROW POLICY IF EXISTS p_1 ON ${CLICKHOUSE_DATABASE}.data;
 DROP ROW POLICY IF EXISTS p_2 ON ${CLICKHOUSE_DATABASE}.data;
 DROP ROW POLICY IF EXISTS p_3 ON ${CLICKHOUSE_DATABASE}.data;
+DROP ROW POLICY IF EXISTS p_definer ON ${CLICKHOUSE_DATABASE}.data;
+DROP TABLE IF EXISTS v_dist_secret;
+DROP TABLE IF EXISTS v_dist;
+DROP TABLE IF EXISTS v;
 DROP TABLE IF EXISTS data_dist_dist;
 DROP TABLE IF EXISTS data_dist_secret;
 DROP TABLE IF EXISTS data_dist;
 DROP TABLE IF EXISTS data;
 DROP USER IF EXISTS ${USER};
+DROP USER IF EXISTS ${DEFINER};
 DROP ROLE IF EXISTS ${ROLE_1}, ${ROLE_2}, ${ROLE_3};
 "

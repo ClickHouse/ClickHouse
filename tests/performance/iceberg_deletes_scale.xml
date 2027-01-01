@@ -24,13 +24,13 @@
     <substitution><name>roaring</name><values><value>0</value><value>1</value></values></substitution>
 </substitutions>
 
-<create_query>CREATE TABLE ids (l_orderkey Int32, l_partkey Int32, l_linenumber Int32, l_quantity Float64, l_extendedprice Float64, l_shipdate Date) ENGINE = IcebergS3(perf_s3, filename = 'iceberg_deletes_scale_' || toString(toUnixTimestamp64Micro(now64(6))) || '/')</create_query>
+<create_query>CREATE TABLE ids (l_orderkey Int32, l_partkey Int32, l_linenumber Int32, l_quantity Float64, l_extendedprice Float64, l_shipdate Date) ENGINE = IcebergS3(perf_s3, filename = 'iceberg_deletes_scale_' || toString(toUnixTimestamp64Micro(now64(6))) || '/') SETTINGS compatibility = '26.11'</create_query>
 <fill_query>INSERT INTO ids SELECT l_orderkey, l_partkey, l_linenumber, l_quantity, l_extendedprice, l_shipdate FROM tpch10.lineitem ORDER BY l_orderkey, l_linenumber SETTINGS iceberg_insert_max_rows_in_data_file = 1000000, max_insert_threads = 1, max_block_size = 65409</fill_query>
 <fill_query>DELETE FROM ids WHERE l_orderkey % 100 = 1</fill_query>
 <fill_query>DELETE FROM ids WHERE l_orderkey % 10 = 1</fill_query>
 <fill_query>DELETE FROM ids WHERE l_orderkey >= ({a} * 20 + {b}) * 200000 AND l_orderkey &lt; ({a} * 20 + {b}) * 200000 + 200</fill_query>
-<fill_query>CREATE TABLE ids_1pct ENGINE = IcebergS3(perf_s3, filename = (SELECT extract(_path, 'iceberg_deletes_scale_[0-9]+/') FROM ids LIMIT 1)) SETTINGS iceberg_metadata_file_path = 'metadata/v3.metadata.json'</fill_query>
-<fill_query>CREATE TABLE ids_10pct ENGINE = IcebergS3(perf_s3, filename = (SELECT extract(_path, 'iceberg_deletes_scale_[0-9]+/') FROM ids LIMIT 1)) SETTINGS iceberg_metadata_file_path = 'metadata/v4.metadata.json'</fill_query>
+<fill_query>CREATE TABLE ids_1pct ENGINE = IcebergS3(perf_s3, filename = (SELECT extract(_path, 'iceberg_deletes_scale_[0-9]+/') FROM ids LIMIT 1)) SETTINGS iceberg_metadata_file_path = 'metadata/v3.metadata.json', compatibility = '26.11'</fill_query>
+<fill_query>CREATE TABLE ids_10pct ENGINE = IcebergS3(perf_s3, filename = (SELECT extract(_path, 'iceberg_deletes_scale_[0-9]+/') FROM ids LIMIT 1)) SETTINGS iceberg_metadata_file_path = 'metadata/v4.metadata.json', compatibility = '26.11'</fill_query>
 
 <fill_query>SELECT throwIf(count() != 303) FROM system.iceberg_history WHERE database = 'default' AND table = 'ids'</fill_query>
 <fill_query>SELECT throwIf(countIf(content = 0) != 58 OR (countIf(content = 1) != 302 AND countIf(content = 1) &lt; 2 * 58 + 300)) FROM system.iceberg_files WHERE database = 'default' AND table = 'ids'</fill_query>

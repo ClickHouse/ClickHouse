@@ -10,6 +10,7 @@
 #include <pcg_random.hpp>
 #include <unordered_set>
 #include <Columns/ColumnString.h>
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTLiteral.h>
@@ -274,7 +275,8 @@ String fuzzString(UInt64 min_length, UInt64 max_length, pcg64 & rnd, const Strin
         switch (action)
         {
             case FA::Skip: {
-                result.push_back(source[i++]);
+                result.push_back(source[i]);
+                ++i;
             }
             break;
             case FA::Edit: {
@@ -413,9 +415,17 @@ void fuzzJSONObject(
     if (should_fuzz)
         fuzzSingleJSONNode(*next_node, config, rnd, depth, node_count);
 
+    /// Constructing `FormatSettings` is not cheap, and this function is called for every JSON node.
+    static const FormatSettings format_settings = []
+    {
+        FormatSettings settings;
+        settings.json.escape_forward_slashes = false;
+        return settings;
+    }();
+
     if (next_node->key)
     {
-        writeDoubleQuoted(*next_node->key, out);
+        writeJSONString(*next_node->key, out, format_settings);
         out << fuzzJSONStructure(config, rnd, ":");
     }
 
@@ -425,10 +435,18 @@ void fuzzJSONObject(
     {
         if (val.fixed->getType() == Field::Types::Which::String)
         {
+            WriteBufferFromOwnString escaped;
+            writeJSONString(val.fixed->safeGet<String>(), escaped, format_settings);
+            const String & quoted = escaped.str();
+
             out << fuzzJSONStructure(config, rnd, "\"");
-            writeText(val.fixed->safeGet<String>(), out);
+            out.write(quoted.data() + 1, quoted.size() - 2);
             out << fuzzJSONStructure(config, rnd, "\"");
         }
+        else if (val.fixed->isNull())
+            writeCString("null", out);
+        else if (val.fixed->getType() == Field::Types::Which::Float64)
+            writeFloatText(val.fixed->safeGet<Float64>(), out);
         else
             writeFieldText(*val.fixed, out);
     }
@@ -767,7 +785,7 @@ void registerStorageFuzzJSON(StorageFactory & factory)
             return std::make_shared<StorageFuzzJSON>(args.table_id, args.columns, args.comment, configuration);
         },
         SecretArgumentsSpec{},
-        {.named_collection_argument = true},
+        {.named_collection_argument = true, .stores_no_table_data = true},
         Documentation{
             .description = "Generates random JSON strings by mutating a supplied JSON template. Useful for producing fuzzed JSON input for testing. The table must consist solely of columns of type `String`.",
             .syntax = "ENGINE = FuzzJSON(json_template[, random_seed])",

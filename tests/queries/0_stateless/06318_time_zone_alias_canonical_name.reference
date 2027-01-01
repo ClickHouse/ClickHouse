@@ -1,0 +1,23 @@
+DateTime(\'Fixed/UTC-08:00:00\')	DateTime64(3, \'Fixed/UTC+05:30:00\')	DateTime(\'UTC\')	DateTime(\'Fixed/UTC+03:00:00\')	Nullable(DateTime64(6, \'Fixed/UTC-09:30:00\'))
+Array(DateTime(\'Fixed/UTC-08:00:00\'))
+1	1
+a	DateTime(\'Fixed/UTC-08:00:00\')
+b	DateTime64(3, \'Fixed/UTC+05:30:00\')
+c	Nullable(DateTime(\'Fixed/UTC+03:00:00\'))
+d	DateTime(\'UTC\')
+e	Array(DateTime(\'Fixed/UTC+02:00:00\'))
+4	0	0
+2024-01-15 10:30:45	2024-01-15 10:30:45.123	2024-01-15 10:30:45	2024-01-15 10:30:45	['2024-07-15 10:30:45']	1705343445	1705294845	1705303845	1705314645	1721032245
+2024-01-15 11:30:45	DateTime(\'Fixed/UTC-07:00:00\')
+Fixed/UTC-08:00:00	Fixed/UTC-08:00:00	1969-12-31 16:00:00	DateTime
+Fixed/UTC-08:00:00
+Fixed/UTC+05:45:00	Fixed/UTC+05:45:00	1970-01-01 05:45:00
+Fixed/UTC-03:30:00	Fixed/UTC-03:30:00	1969-12-31 20:30:00
+UTC	UTC
+Fixed/UTC+13:00:00	Fixed/UTC+13:00:00
+UTC	UTC
+Fixed/UTC+09:00:00	Fixed/UTC+09:00:00	1970-01-01 09:00:00
+Fixed/UTC+01:15:00	Fixed/UTC+01:15:00
+Europe/Amsterdam	Europe/Amsterdam
+
+Fixed/UTC+08:00:00	1970-01-01 08:00:00

@@ -16,6 +16,6 @@ DROP TABLE IF EXISTS ts_version_2;
 CREATE TABLE ts_version_2 ENGINE = TimeSeries SETTINGS version = 2;
 INSERT INTO ts_version_2 (metric_name, tags, time_series) VALUES ('up', {'job': 'j'}, [(toDateTime64(1000, 3), 1), (toDateTime64(1060, 3), 2)]);
 SELECT metric_name, time_series FROM ts_version_2;
-SELECT * FROM prometheusQueryRange(ts_version_2, 'up', 1000, 1060, 60) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_version_2, 'up', start_time = 1000, end_time = 1060, step = 60) FORMAT TSVWithNamesAndTypes;
 
 DROP TABLE ts_version_2;

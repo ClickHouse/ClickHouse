@@ -53,8 +53,12 @@ public:
     /// Throws an exception if not found.
     [[nodiscard]] FunctionOverloadResolverPtr get(const std::string & name, ContextPtr context) const;
 
-    /// Returns nullptr if not found.
-    [[nodiscard]] FunctionOverloadResolverPtr tryGet(const std::string & name, ContextPtr context) const;
+    /// Returns nullptr if not found. With `Case::Insensitive`, an exact miss falls back to the name
+    /// registered ignoring case; the returned resolver's `getName` is that registered spelling.
+    [[nodiscard]] FunctionOverloadResolverPtr tryGet(const std::string & name, ContextPtr context, Case case_sensitiveness = Case::Sensitive) const;
+
+    /// Throws `UNKNOWN_FUNCTION` for a name that was not found, with the hints of this factory.
+    [[noreturn]] void throwUnknownFunction(const std::string & name) const;
 
     /// The same methods to get developer interface implementation.
     [[nodiscard]] FunctionOverloadResolverPtr getImpl(const std::string & name, ContextPtr context) const;

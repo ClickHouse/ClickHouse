@@ -128,7 +128,7 @@ NativeWriter::NativeWriter(
     NativeWriterTypeCache * type_cache_)
     : ostr(ostr_)
     , client_revision(client_revision_)
-    , header(header_)
+    , header(std::move(header_))
     , index(index_)
     , initial_size_of_file(initial_size_of_file_)
     , remove_low_cardinality(remove_low_cardinality_)
@@ -178,7 +178,7 @@ void NativeWriter::flush()
     ColumnPtr full_column = column->convertToFullColumnIfConst()->decompress();
 
     ISerialization::SerializeBinaryBulkSettings settings;
-    settings.getter = [&ostr](ISerialization::SubstreamPath) -> WriteBuffer * { return &ostr; };
+    settings.getter = [&ostr](const ISerialization::SubstreamPath &) -> WriteBuffer * { return &ostr; };
     settings.position_independent_encoding = false;
     settings.low_cardinality_max_dictionary_size = 0;
     settings.native_format = true;
@@ -221,9 +221,10 @@ std::tuple<SerializationPtr, SerializationInfoPtr, ColumnPtr> NativeWriter::getS
 
 SerializationInfoSettings NativeWriter::getSerializationInfoSettings(UInt64 client_revision)
 {
-    /// The size-stream String layout follows the peer revision and needs no per-column wire marker.
+    /// The size-stream String layout and the compact null map follow the peer revision and need no per-column wire marker.
     auto settings = SerializationInfoSettings::enableAllSupportedSerializations(
-        client_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION);
+        client_revision >= DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION,
+        client_revision >= DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION);
     if (client_revision < DBMS_MIN_REVISION_WITH_NULLABLE_SPARSE_SERIALIZATION)
         settings.nullable_serialization_version = MergeTreeNullableSerializationVersion::BASIC;
     return settings;

@@ -99,7 +99,7 @@ public:
 
     /// The rank of `row` in group `group`. The caller guarantees that the row is ranked and the ranks are
     /// taken.
-    [[nodiscard]] Int64 ALWAYS_INLINE of([[maybe_unused]] size_t group, size_t row) const
+    [[nodiscard]] Int64 ALWAYS_INLINE of(size_t group, size_t row) const
     {
         if constexpr (ordering == AdaptiveMissOrdering::one)
             return group_ranks[0][row];
@@ -110,7 +110,7 @@ public:
 private:
     static constexpr size_t max_several_groups = ordering == AdaptiveMissOrdering::several ? adaptive_max_ordering_groups : 0;
 
-    [[nodiscard]] size_t ALWAYS_INLINE columnOf([[maybe_unused]] size_t group) const
+    [[nodiscard]] size_t ALWAYS_INLINE columnOf(size_t group) const
     {
         if constexpr (ordering == AdaptiveMissOrdering::one)
             return 0;

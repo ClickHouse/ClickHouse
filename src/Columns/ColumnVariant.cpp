@@ -615,7 +615,10 @@ void ColumnVariant::insertRangeFromImpl(const DB::IColumn & src_, size_t start, 
         auto & offsets_data = getOffsets();
         offsets_data.reserve(offsets_data.size() + length);
         for (size_t i = 0; i != length; ++i)
-            offsets_data.push_back(offset++);
+        {
+            offsets_data.push_back(offset);
+            ++offset;
+        }
         return;
     }
 
@@ -1905,7 +1908,10 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
             for (size_t i = 0; i != local_discriminators_data.size(); ++i)
             {
                 if (null_map[i])
-                    offsets_data[i] = size_hint++;
+                {
+                    offsets_data[i] = size_hint;
+                    ++size_hint;
+                }
                 else
                     local_discriminators_data[i] = NULL_DISCRIMINATOR;
             }
@@ -1925,7 +1931,8 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
                 else
                 {
                    filter.push_back(static_cast<UInt8>(1));
-                   offsets_data[i] = size_hint++;
+                   offsets_data[i] = size_hint;
+                   ++size_hint;
                 }
             }
             variants[*non_empty_local_discr] = variants[*non_empty_local_discr]->filter(filter, size_hint);
@@ -1959,7 +1966,8 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
             }
             else
             {
-                offsets_data[i] = variant_new_sizes[discr]++;
+                offsets_data[i] = variant_new_sizes[discr];
+                ++variant_new_sizes[discr];
             }
         }
     }
@@ -2078,7 +2086,7 @@ bool ColumnVariant::hasStatistics() const
     return false;
 }
 
-void ColumnVariant::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnVariant::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     for (const auto & source_column : source_columns)
         getSourceVariantColumn(*source_column, *this, "statistics");
@@ -2091,7 +2099,7 @@ void ColumnVariant::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
         variant_source_columns.reserve(source_columns.size());
         for (const auto & source_column : source_columns)
             variant_source_columns.push_back(assert_cast<const ColumnVariant &>(*source_column).getVariantPtrByGlobalDiscriminator(i));
-        getVariantByGlobalDiscriminator(i).takeOrCalculateStatisticsFrom(variant_source_columns);
+        getVariantByGlobalDiscriminator(i).takeOrCalculateStatisticsFrom(variant_source_columns, settings);
     }
 }
 

@@ -42,13 +42,20 @@ void StorageSystemDroppedTables::fillData(MutableColumns & res_columns, ContextP
 
     size_t index = 0;
 
-    auto & column_index = assert_cast<ColumnUInt32 &>(*res_columns[index++]);
-    auto & column_database = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_table = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_uuid = assert_cast<ColumnUUID &>(*res_columns[index++]).getData();
-    auto & column_engine = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_metadata_dropped_path = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & column_table_dropped_time = assert_cast<ColumnUInt32 &>(*res_columns[index++]);
+    auto & column_index = assert_cast<ColumnUInt32 &>(*res_columns[index]);
+    ++index;
+    auto & column_database = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_table = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_uuid = assert_cast<ColumnUUID &>(*res_columns[index]).getData();
+    ++index;
+    auto & column_engine = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_metadata_dropped_path = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & column_table_dropped_time = assert_cast<ColumnUInt32 &>(*res_columns[index]);
+    ++index;
 
     auto add_row = [&](UInt32 idx, const DatabaseCatalog::TableMarkedAsDropped & table_mark_dropped)
     {
@@ -67,11 +74,10 @@ void StorageSystemDroppedTables::fillData(MutableColumns & res_columns, ContextP
     UInt32 idx = 0;
     for (const auto & table_mark_dropped : tables_mark_dropped)
     {
-        const UInt32 position = idx++;
         const auto & table_id = table_mark_dropped.table_id;
-        if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, table_id.getDatabaseName(), table_id.getTableName()))
-            continue;
-        add_row(position, table_mark_dropped);
+        if (!check_access_for_tables || access->isGranted(AccessType::SHOW_TABLES, table_id.getDatabaseName(), table_id.getTableName()))
+            add_row(idx, table_mark_dropped);
+        ++idx;
     }
 }
 
