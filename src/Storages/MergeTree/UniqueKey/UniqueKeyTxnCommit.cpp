@@ -21,6 +21,7 @@
 #include <Storages/StorageMergeTree.h>
 
 #include <IO/PackedFilesWriter.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 
@@ -95,17 +96,12 @@ public:
             return {};
         }
 
-        auto kills = kills_per_part;
-
-        if (own_kills && !kills.emplace(own_part->info, own_kills).second)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "UNIQUE KEY write has both a delta and its own bitmap for part {}", own_part->name);
-
-        writeKills(std::move(kills));
+        writeKills(kills_per_part);
 
         StagedWrite staged;
         for (const auto & [target, _] : written_kills)
             staged.targets.push_back(target);
+        staged.kills_own_rows = own_kills != nullptr;
 
         /// Added to `pack` by `prepare`.
         staged.carried = std::move(carried_ahead);
@@ -125,24 +121,28 @@ protected:
     /// what this leaves behind. False means there is nothing to commit.
     virtual bool resolveConflicts() = 0;
 
-    /// Does nothing if `own_part` already holds `kills`
+    /// Writes `kills` and `own_kills`. Does nothing if `own_part` already holds them.
     void writeKills(KillsByPart kills)
     {
-        /// Only a merge carries bitmaps, and it writes once.
-        if (carried_ahead.empty() && sameKills(kills, written_kills))
+        /// Only a merge carries bitmaps, and it writes once. So does a write with `own_kills`, which only `stage` knows.
+        if (carried_ahead.empty() && !own_kills && sameKills(kills, written_kills))
             return;
 
         if (!written_kills.empty())
             removePack();
 
-        for (const auto & [target, bitmap] : kills)
+        const auto add_bitmap = [&](const String & target, const DeleteBitmap & bitmap)
         {
-            /// The name is the member's, not the index's: the store is keyed by info
-            DeleteBitmapFileOps::addBitmap(*pack, {0, target.getPartNameV1()}, *bitmap);
-
+            DeleteBitmapFileOps::addBitmap(*pack, {0, target}, bitmap);
             LOG_TRACE(log, "UNIQUE KEY {} (partition {}): wrote a {}-row delete bitmap for part {} in {}",
-                writeKind(), partitionId(), bitmap->cardinality(), target.getPartNameV1(), own_part->name);
-        }
+                writeKind(), partitionId(), bitmap.cardinality(), target, own_part->name);
+        };
+
+        /// The name is the member's, not the index's: the store is keyed by info
+        for (const auto & [target, bitmap] : kills)
+            add_bitmap(target.getPartNameV1(), *bitmap);
+        if (own_kills)
+            add_bitmap(DeleteBitmapFileOps::OWN_TARGET, *own_kills);
 
         writePackAndChecksums();
         written_kills = std::move(kills);
@@ -173,16 +173,27 @@ protected:
 
         /// Syncs the directory on scope exit, after the files are written and synced.
         auto sync_guard = need_sync ? storage.getDirectorySyncGuard() : nullptr;
-        /// One pack holds all of the part's bitmaps.
-        if (pack->hasModifiedFiles())
-            own_part->checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = DeleteBitmapFileOps::writePack(storage, *pack, need_sync);
+        /// Uploaded together: nothing reads the part before `publish`.
+        std::vector<std::unique_ptr<WriteBufferFromFileBase>> files;
+        /// Does nothing to a finalized file
+        SCOPE_EXIT({
+            for (auto & file : files)
+                file->cancel();
+        });
 
+        /// One pack holds all of the part's bitmaps. Before `checksums.txt`, as it adds the pack's entry.
+        if (pack->hasModifiedFiles())
+            files.push_back(DeleteBitmapFileOps::writePack(storage, *pack, own_part->checksums));
+
+        files.push_back(storage.writeFile("checksums.txt", 4096, {}));
+        own_part->checksums.write(*files.back());
+        files.back()->preFinalize();
+
+        for (auto & file : files)
         {
-            auto out = storage.writeFile("checksums.txt", 4096, {});
-            own_part->checksums.write(*out);
+            file->finalize();
             if (need_sync)
-                out->sync();
-            out->finalize();
+                file->sync();
         }
         storage.commitTransaction();
 
@@ -247,7 +258,7 @@ public:
         dropStaleRows();
         probeNewParts();
         /// Both runs write: the first in parallel with other INSERTs, as only one is pending at a time; the second what changed since.
-        /// `ignore` writes in `stage`, as its bitmap is named by the block number taken under the guard.
+        /// TODO(unique-key): write the bitmap of `ignore` here too. It is written in `stage`.
         if (temp_part.unique_key_conflict_action == UniqueKeyConflictAction::Overwrite)
             writeKills(computeKillsPerPart());
     }

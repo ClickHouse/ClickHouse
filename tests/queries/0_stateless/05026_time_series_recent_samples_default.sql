@@ -28,9 +28,9 @@ SELECT
     (SELECT sum(total_rows) FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.recentsamples.%') AS recent_rows;
 
 SELECT plan LIKE '%.inner_id.recentsamples.%' AS reads_recent
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN SELECT sum(value) FROM prometheusQuery(ts_default, 'default_metric', now())));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN SELECT sum(value) FROM prometheusQuery(ts_default, 'default_metric', time = now())));
 
-SELECT value FROM prometheusQuery(ts_default, 'default_metric', now());
+SELECT value FROM prometheusQuery(ts_default, 'default_metric', time = now());
 
 DROP TABLE ts_default;
 
@@ -44,7 +44,7 @@ SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LI
 INSERT INTO ts_disabled (metric_name, tags, samples) VALUES
     ('default_metric', map('env', 'prod'), [(now64(3) - INTERVAL 1 MINUTE, 7.)]);
 
-SELECT value FROM prometheusQuery(ts_disabled, 'default_metric', now());
+SELECT value FROM prometheusQuery(ts_disabled, 'default_metric', time = now());
 
 DROP TABLE ts_disabled;
 

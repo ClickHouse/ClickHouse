@@ -258,6 +258,13 @@ void collectFloatColumnsUnderNegation(
 
 } /// anonymous namespace
 
+bool StatisticsPartPruner::hasStatisticsForPartPruning(const ColumnDescription * column)
+{
+    if (!column)
+        return false;
+    return statisticsHasMinMaxForPartPruning(column->statistics) || hasBasicStatsOnNullableType(*column);
+}
+
 StatisticsPartPruner::StatisticsPartPruner(
     const StorageMetadataPtr & metadata_,
     const ActionsDAG::Node & filter_node_,
