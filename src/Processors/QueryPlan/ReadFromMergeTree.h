@@ -147,6 +147,9 @@ struct TopKFilterInfo
 /// The caller checks `use_skip_indexes_for_top_k`.
 bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info);
 
+/// throws if a filter input has another type than the table column of that name
+void checkFilterInputsMatchTable(const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id);
+
 namespace QueryPlanOptimizations
 {
 /// The PREWHERE that `installTopKDynamicFilter` gives a read whose current PREWHERE is `existing_prewhere_info`
@@ -155,9 +158,11 @@ namespace QueryPlanOptimizations
 /// the executed read writes its entries under it.
 PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_prewhere_info, const TopKFilterInfo & top_k_filter_info);
 
-/// True if the actions depend on the block they run on, which the threshold filter shrinks: a stateful
-/// function, or one not deterministic within a query (`blockSize`, `rand`, but not `today`), also inside the
-/// body of a lambda (`arrayMap(x -> rowNumberInBlock(), arr)`).
+/// True if the actions depend on the block they run on, which the threshold filter shrinks: they have a
+/// block-dependent function (`blockSize`, `rowNumberInBlock`, see `ActionsDAG::hasBlockDependentFunctions`),
+/// also inside the body of a lambda (`arrayMap(x -> rowNumberInBlock(), arr)`).
+/// This check is broader than the property: a function that is not deterministic within a query
+/// (`rand`, but not `today`) counts as well, although it is not block-dependent.
 bool dependsOnItsBlock(const ActionsDAG & actions);
 }
 
@@ -654,6 +659,9 @@ public:
         is_parallel_reading_from_replicas = true;
         query_info.parallel_replicas_coordinated_under_storage_name = true;
     }
+
+    /// Coordinate the read as its own stream: the name of the table with `#read_<read_number>`.
+    void setParallelReplicasReadSuffix(size_t read_number);
 
     bool supportsDataflowStatisticsCollection() const override { return !isQueryWithFinal(); }
 

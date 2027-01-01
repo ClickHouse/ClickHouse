@@ -42,6 +42,10 @@ SELECT * FROM prometheusQueryRange(ts_repeated_subtrees, 'max by (kind) (rate(m[
 SELECT '-- inside an IN set built at runtime';
 SELECT number FROM numbers(1000) WHERE number IN (SELECT toUInt64(value) FROM prometheusQuery(ts_repeated_subtrees, 'm{instance="0"} + m{instance="0"}', 300)) ORDER BY ALL;
 
+SELECT '-- a repeated selector returns or reads `__name__` after abs drops it';
+SELECT * FROM prometheusQuery(ts_repeated_subtrees, 'abs(m{instance="0"}) > 30 or m{instance="0"}', 300) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts_repeated_subtrees, 'abs(m{instance="0"}) > 30 or label_replace(m{instance="0"}, "n", "$1", "__name__", "(.+)")', 300, 360, 60) ORDER BY ALL;
+
 SELECT '-- without materialized CTEs';
 -- the analyzer warns that MATERIALIZED is ignored with the setting disabled
 SET send_logs_level = 'error';

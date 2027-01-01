@@ -64,14 +64,12 @@ private:
     std::optional<size_t> row_exists_column;
     /// The Array members of `Nested` columns that the new part stores: their sizes must match in every row.
     ColumnNumbers nested_array_columns;
-    /// `header` plus the aggregate function arguments that `argument_expressions` calculate from its columns.
-    Block aggregator_header;
     struct ArgumentExpression
     {
         ExpressionActionsPtr expression;
         /// One for each of the required columns of the expression.
         ColumnNumbers inputs;
-        /// The columns of the result that go to `aggregator_header`.
+        /// The columns of the result that go to the aggregation after the columns of `header`.
         Names outputs;
     };
     VectorWithMemoryTracking<ArgumentExpression> argument_expressions;
