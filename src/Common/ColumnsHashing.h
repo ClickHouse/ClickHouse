@@ -474,7 +474,9 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
             const auto count_row = [&](size_t row)
             {
                 const auto position = indexes[row];
-                if (position_counts[position]++ == 0)
+                const UInt32 old_count = position_counts[position];
+                ++position_counts[position];
+                if (old_count == 0)
                 {
                     position_first_rows[position] = static_cast<UInt32>(row - row_begin);
                     counted_positions.push_back(static_cast<UInt32>(position));
@@ -862,7 +864,7 @@ struct HashMethodSerialized
     /// + prefetch path when the hash table is small enough to fit in caches. Uses a quarter of the threshold of
     /// `Aggregator::executeImpl`'s `prefetch` gate, cell-size correction included.
     template <typename Data>
-    NO_INLINE void initPrecomputedHashes(const Data & data, size_t first_row)
+    void initPrecomputedHashes(const Data & data, size_t first_row)
         requires prealloc
     {
         precomputed_hashes_initialized = true;

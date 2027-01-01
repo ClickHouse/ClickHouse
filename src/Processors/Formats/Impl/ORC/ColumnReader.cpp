@@ -162,7 +162,15 @@ public:
         /// Move the values to their rows from the back: the k-th value goes to a row i >= k, so it is not overwritten before it is moved.
         size_t next_value = num_present;
         for (size_t i = num_values; i > 0; --i)
-            out[i - 1] = not_null[i - 1] ? out[--next_value] : 0;
+        {
+            if (not_null[i - 1])
+            {
+                --next_value;
+                out[i - 1] = out[next_value];
+            }
+            else
+                out[i - 1] = 0;
+        }
     }
 
     void seekToRowGroup(RowGroupPositions & positions) override
@@ -995,7 +1003,9 @@ public:
         {
             if (not_null && !not_null[i])
                 continue;
-            offsets[i] = counts[checkedTag(tags[i])]++;
+            UInt64 & count = counts[checkedTag(tags[i])];
+            offsets[i] = count;
+            ++count;
         }
         for (size_t i = 0; i < num_children; ++i)
         {

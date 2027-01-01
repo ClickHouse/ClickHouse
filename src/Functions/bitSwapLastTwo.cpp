@@ -23,7 +23,7 @@ struct BitSwapLastTwoImpl
     static constexpr const bool allow_string_or_fixed_string = false;
     static constexpr auto signature = "(UInt8) -> UInt8";
 
-    static ResultType NO_SANITIZE_UNDEFINED apply([[maybe_unused]] A a)
+    static ResultType NO_SANITIZE_UNDEFINED apply(A a)
     {
         /// Other argument types are rejected by `getReturnTypeImpl`.
         if constexpr (!std::is_same_v<A, ResultType>)

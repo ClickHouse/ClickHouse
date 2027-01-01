@@ -1,0 +1,7 @@
+<clickhouse>
+    <ldap_servers>
+        <openldap>
+            <verification_cooldown>300</verification_cooldown>
+        </openldap>
+    </ldap_servers>
+</clickhouse>
