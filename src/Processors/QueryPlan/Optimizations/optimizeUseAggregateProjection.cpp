@@ -1730,7 +1730,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 proj_snapshot->getSampleBlockForColumns(best_candidate->dag.getRequiredColumnsNames()));
             /// A distributed plan ships its steps, and a prepared source cannot be shipped.
             if (optimization_settings.make_distributed_plan)
-                projection_reading = std::make_unique<ReadNothingStep>(std::move(empty_header));
+                projection_reading = ReadNothingStep::create(std::move(empty_header));
             else
                 projection_reading = std::make_unique<ReadFromPreparedSource>(Pipe(std::make_shared<NullSource>(std::move(empty_header))));
             /// The projection read that would have announced the base-table stream is gone (the stored

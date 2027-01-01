@@ -1397,7 +1397,7 @@ void tryMakeDistributedProjectionUnion(QueryPlan::Node & node, QueryPlan::Nodes 
             /// The projection may select no marks. A bucketed read needs some, and a read that is not bucketed reads the
             /// parts the node has.
             chassert(!branch->gathered);
-            branch->read_node->step = std::make_unique<ReadNothingStep>(branch->read->getOutputHeader());
+            branch->read_node->step = ReadNothingStep::create(branch->read->getOutputHeader());
             branch->read = nullptr;
             continue;
         }

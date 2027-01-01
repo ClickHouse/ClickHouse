@@ -836,7 +836,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         }
         /// A distributed plan ships its steps, and a prepared source cannot be shipped.
         if (optimization_settings.make_distributed_plan)
-            projection_reading = std::make_unique<ReadNothingStep>(pipe.getSharedHeader());
+            projection_reading = ReadNothingStep::create(pipe.getSharedHeader());
         else
             projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
         projection_replaced_with_prepared_source = true;
