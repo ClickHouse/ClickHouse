@@ -8,7 +8,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Behind a `proxy1` layer of the `protocols` section, the PostgreSQL protocol takes the address of the
 # client from the PROXY protocol header, as the native protocol does: it is recorded as `forwarded_for`,
-# and with `auth_use_forwarded_address` it is the address the user is authenticated with.
+# and with `auth_use_forwarded_address` it is the address the user is authenticated with. The address of
+# the proxy itself stays in `connection_address` and `connection_port` of `system.query_log`.
 
 work="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_postgresql_forwarded_address"
 rm -rf "$work" && mkdir -p "$work"
@@ -35,7 +36,8 @@ cat > "$work/config.xml" <<EOF
         <local_only><no_password/><profile>default</profile><quota>default</quota><networks><ip>127.0.0.1</ip></networks></local_only>
         <forwarded_only><no_password/><profile>default</profile><quota>default</quota><networks><ip>1.2.3.4</ip></networks></forwarded_only>
     </users>
-    <profiles><default/></profiles><quotas><default/></quotas>
+    <profiles><default><log_queries>1</log_queries></default></profiles><quotas><default/></quotas>
+    <query_log><database>system</database><table>query_log</table></query_log>
 </clickhouse>
 EOF
 
@@ -48,6 +50,13 @@ import re, socket, struct, sys, time
 LOG = sys.argv[1]               # the log of the server, which names the port of the listener
 HEADER = b"PROXY TCP4 1.2.3.4 5.6.7.8 1111 2222\r\n"
 QUERY = "SELECT currentUser(), forwarded_for, IPv6NumToString(address) FROM system.processes WHERE query_id = queryID()"
+# The query above in `system.query_log`: its `address` and `port` are the forwarded ones, while `connection_address`
+# and `connection_port` are those of the physical peer (the proxy), which is the client socket of this script.
+QUERY_LOG = (
+    "SELECT IPv6NumToString(address), port, IPv6NumToString(connection_address), connection_port = {port} "
+    "FROM system.query_log WHERE query = '" + QUERY.replace("'", "''") + "' AND type = 'QueryFinish' "
+    "AND current_database = currentDatabase() ORDER BY event_time_microseconds DESC LIMIT 1"
+)
 STEP = 1.0 / 50                 # between two reads of the log below, which waits for a condition
 
 
@@ -94,7 +103,26 @@ def describe_error(body):
     return f"ErrorResponse C={fields.get('C')} M={fields.get('M')}"
 
 
-def login_and_query(port, user):
+def run_query(sock, query):
+    """Runs `query` with the simple query protocol and returns its first row, or the error."""
+    body = query.encode() + b"\x00"
+    sock.sendall(b"Q" + struct.pack(">i", 4 + len(body)) + body)
+    row = "no row"
+    for message_type, body in read_until_ready(sock):
+        if message_type == b"E":
+            return describe_error(body)
+        if message_type == b"D" and row == "no row":
+            values = []
+            pos = 2
+            for _ in range(struct.unpack(">h", body[:2])[0]):
+                (size,) = struct.unpack(">i", body[pos:pos + 4])
+                values.append(body[pos + 4:pos + 4 + size].decode())
+                pos += 4 + size
+            row = "\t".join(values)
+    return row
+
+
+def login_and_query(port, user, check_query_log=False):
     """Logs in as `user` behind the PROXY header and returns the row of `QUERY`, or the error of the login."""
     sock = socket.create_connection(("127.0.0.1", port), timeout=60)
     sock.settimeout(60)
@@ -105,25 +133,18 @@ def login_and_query(port, user):
         if last[0] == b"E":
             return describe_error(last[1])
 
-        body = QUERY.encode() + b"\x00"
-        sock.sendall(b"Q" + struct.pack(">i", 4 + len(body)) + body)
-        for message_type, body in read_until_ready(sock):
-            if message_type == b"E":
-                return describe_error(body)
-            if message_type == b"D":
-                values = []
-                pos = 2
-                for _ in range(struct.unpack(">h", body[:2])[0]):
-                    (size,) = struct.unpack(">i", body[pos:pos + 4])
-                    values.append(body[pos + 4:pos + 4 + size].decode())
-                    pos += 4 + size
-                return "\t".join(values)
-        return "no row"
+        result = run_query(sock, QUERY)
+        if check_query_log:
+            flushed = run_query(sock, "SYSTEM FLUSH LOGS query_log")
+            if flushed.startswith("ErrorResponse"):
+                return flushed
+            result += "\n" + user + " query_log\t" + run_query(sock, QUERY_LOG.format(port=sock.getsockname()[1]))
+        return result
     finally:
         sock.close()
 
 
 PORT = listening_port()
 for name in ("forwarded_only", "local_only"):
-    print(name, login_and_query(PORT, name), sep="\t")
+    print(name, login_and_query(PORT, name, check_query_log=(name == "forwarded_only")), sep="\t")
 EOF

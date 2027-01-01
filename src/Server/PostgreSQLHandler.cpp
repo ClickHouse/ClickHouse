@@ -1095,7 +1095,8 @@ bool PostgreSQLHandler::startup()
         return false;
     }
 
-    authentication_manager.authenticate(user_name, *session, *message_transport, client_address);
+    /// As in `TCPHandler`: the physical peer (a proxy, if any) is kept as `connection_address` of the session.
+    authentication_manager.authenticate(user_name, *session, *message_transport, client_address, socket().peerAddress());
 
     in->clearHandshakeTimeout();
 
