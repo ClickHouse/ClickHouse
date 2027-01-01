@@ -1,0 +1,10 @@
+<clickhouse>
+    <allow_experimental_cluster_discovery>1</allow_experimental_cluster_discovery>
+    <remote_servers>
+        <discovered_shard>
+            <discovery>
+                <path>/clickhouse/discovery/discovered_shard</path>
+            </discovery>
+        </discovered_shard>
+    </remote_servers>
+</clickhouse>

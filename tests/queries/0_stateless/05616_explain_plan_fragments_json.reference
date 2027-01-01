@@ -131,11 +131,11 @@ persisted
 -- the result fragment: no nested plan, its root sends the result to the client
 0	1	GatherSend	final_result	0	0
 -- flat steps: the root is the first step, and every other step is the input of exactly one step of its fragment
-0	4	1	1
-1	3	1	1
-2	6	1	1
-3	4	1	1
-4	2	1	1
+0	1	1	1
+1	1	1	1
+2	1	1	1
+3	1	1	1
+4	1	1	1
 -- flat steps: the inputs of a join in order, the left side first
 JoinLogical	[('ShuffleReceive',0),('ShuffleReceive',1)]
 -- camelCase keys, also the nested keys of the steps: no key with a space, and a sample of converted keys

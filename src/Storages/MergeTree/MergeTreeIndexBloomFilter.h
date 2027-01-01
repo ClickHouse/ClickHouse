@@ -85,7 +85,7 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
 
-    [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_result_disjuntion_fn) const override
+    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_result_disjuntion_fn) const override
     {
         if (const auto & bf_granule = typeid_cast<const MergeTreeIndexGranuleBloomFilter *>(granule.get()))
             return mayBeTrueOnGranule(bf_granule, update_partial_result_disjuntion_fn);

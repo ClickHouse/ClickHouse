@@ -58,16 +58,17 @@ public:
     [[nodiscard]] ObjectStorageType getType() const override { return type; }
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return "Local"; }
+    [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override { return {}; }
 
     [[nodiscard]] Path getRawPath() const override { return path; }
     void setRawPath(const Path & p) override { path = p; }
-    [[nodiscard]] std::string_view getRawURI() const override { return path.path; }
+    [[nodiscard]] String getRawURI() const override { return path.path; }
 
     [[nodiscard]] String getNamespace() const override { return ""; }
     [[nodiscard]] String getDataSourceDescription() const override { return ""; }
     [[nodiscard]] StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) override;
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override;
 
     void addStructureAndFormatToArgsIfNeeded(ASTs &, const String &, const String &, ContextPtr, bool) override { }
 

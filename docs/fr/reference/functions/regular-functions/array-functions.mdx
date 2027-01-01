@@ -3486,7 +3486,8 @@ Introduit dans : v20.4.0
 Applique une fonction d’agrégation aux éléments du tableau dans les plages indiquées et renvoie un tableau contenant le résultat correspondant à chaque plage.
 La fonction renvoie le même résultat que plusieurs `arrayReduce(agg_func, arraySlice(arr1, index, length), ...)`.
 La seule différence est que la longueur est non signée : une longueur supérieure à la valeur maximale de `Int64` sélectionne le reste du tableau,
-alors que `arraySlice` interprète une telle valeur comme une longueur négative.
+alors que `arraySlice` interprète une telle valeur comme une longueur négative. De même, un index `UInt64` supérieur à la valeur maximale de `Int64`
+se situe au-delà de la fin du tableau.
 
 **Syntaxe**
 
@@ -3758,7 +3759,7 @@ SELECT arrayReverseFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], 
 
 ## arrayReverseSort {#arrayReverseSort}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Trie les éléments d’un tableau par ordre décroissant.
 Si une fonction `f` est spécifiée, le tableau fourni est trié en fonction du résultat
@@ -3766,10 +3767,10 @@ de l’application de cette fonction aux éléments du tableau, puis le tableau 
 Si `f` accepte plusieurs arguments, la fonction `arrayReverseSort` reçoit plusieurs tableaux auxquels
 correspondront les arguments de `func`.
 
-Si le tableau à trier contient `-Inf`, `NULL`, `NaN` ou `Inf`, ces valeurs seront triées dans l’ordre suivant :
+Si le tableau à trier contient `-Inf`, `NULL`, `NaN` ou `Inf`, ces valeurs seront triées dans l’ordre suivant :
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 

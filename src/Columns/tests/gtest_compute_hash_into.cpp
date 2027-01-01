@@ -966,7 +966,7 @@ TEST(ComputeHashInto, ReprIndependenceLowCardinalityUInt64)
     for (size_t i = 0; i < n; ++i)
         materialized->insert(pool[i % pool.size()]);
 
-    auto lc_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>());
+    auto lc_type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUInt64>());
     auto low_cardinality = lc_type->createColumn();
     for (size_t i = 0; i < n; ++i)
         low_cardinality->insert(pool[i % pool.size()]);

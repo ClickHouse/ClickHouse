@@ -109,6 +109,7 @@ def create_table(node, table_name, **additional_settings):
         "cleanup_delay_period_random_add": 0,
         "cleanup_thread_preferred_points_per_iteration": 0,
         "auto_statistics_types": "",
+        "add_minmax_index_for_numeric_columns": 0,
     }
     settings.update(additional_settings)
 
@@ -1075,7 +1076,7 @@ def test_s3_engine_heavy_write_check_mem(
     node.query(
         "CREATE TABLE s3_test"
         " ("
-        "   key UInt32 CODEC(NONE), value String CODEC(NONE)"
+        "   key UInt32, value String"
         " )"
         " ENGINE S3('http://resolver:8085/root/data/test-upload.csv', 'minio', '{minio_secret_key}', 'CSV')",
     )

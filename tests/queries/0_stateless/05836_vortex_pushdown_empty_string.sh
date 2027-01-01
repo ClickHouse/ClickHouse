@@ -27,12 +27,14 @@ $CLICKHOUSE_CLIENT -q "
 # Prints the count with and without the pushdown, the pushed and dropped conjuncts, and - for a
 # condition that rules out the first 200 000 rows, which span at least two splits - whether whole
 # splits were dropped.
+# The checked read does not use the query condition cache: an entry left by an earlier read of the same condition
+# (`s != ''` is rewritten into `notEmpty(s)`) would skip the empty splits before the scan sees them.
 run_and_report_events() {
     local query=$1
     local check_empty_splits=${2:-0}
     local query_id="${CLICKHOUSE_DATABASE}_vortex_empty_$RANDOM$RANDOM"
     echo "$query"
-    $CLICKHOUSE_CLIENT --input_format_vortex_preserve_order 1 --query_id="$query_id" -q "SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE $query"
+    $CLICKHOUSE_CLIENT --input_format_vortex_preserve_order 1 --query_id="$query_id" -q "SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE $query SETTINGS use_query_condition_cache = 0"
     $CLICKHOUSE_CLIENT --input_format_vortex_filter_push_down 0 -q "SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE $query"
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
     $CLICKHOUSE_CLIENT -q "

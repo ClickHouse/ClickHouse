@@ -1,5 +1,5 @@
-import datetime
 import json
+import os
 import uuid
 
 import pytest
@@ -7,6 +7,7 @@ import requests
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import elasticsearch_pass, elasticsearch_user
+from helpers.mock_servers import start_mock_servers
 from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
@@ -410,18 +411,17 @@ def test_data_stream():
 
 
 def test_index_date_math():
-    # Elasticsearch resolves `<name-{now/d}>` to today's date in the format yyyy.MM.dd on its own clock.
-    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y.%m.%d")
-    create_index_with_documents(f"idxform-{today}", [{"id": 1}, {"id": 2}, {"id": 3}])
+    # Elasticsearch resolves `<name-{2001.01.01||/d-1d}>` to the computed date in the format yyyy.MM.dd; unlike `now`, a fixed anchor does not depend on the clock.
+    create_index_with_documents("idxform-2001.01.01", [{"id": 1}, {"id": 2}, {"id": 3}])
 
     def count_documents(index_expression):
         return node.query(f"SELECT count() FROM {elasticsearch_table_function(index_expression)}")
 
-    assert count_documents("<idxform-{now}>") == "3\n"
+    assert count_documents("<idxform-{2001.01.01}>") == "3\n"
 
-    assert count_documents("<idxform-{now/d}>") == "3\n"
+    assert count_documents("<idxform-{2001.01.01||/d}>") == "3\n"
     error = node.query_and_get_error(
-        f"SELECT count() FROM {elasticsearch_table_function('<idxform-{now/d-1d}>')}"
+        f"SELECT count() FROM {elasticsearch_table_function('<idxform-{2001.01.01||/d-1d}>')}"
     )
     assert "index_not_found_exception" in error
 
@@ -454,6 +454,22 @@ def test_paging():
         f"SELECT _id FROM {table_function_with_page_size(10001)}"
     )
     assert "max_result_window" in error
+
+    for number_of_shards in (1, 3):
+        create_index_with_documents(
+            "paging_many",
+            [{"id": i} for i in range(1000)],
+            number_of_shards=number_of_shards,
+        )
+        table_function = elasticsearch_table_function(
+            "paging_many", extra_arguments="SETTINGS page_size = 7"
+        )
+        assert (
+            node.query(
+                f"SELECT count(), uniqExact(_id), sum(document.id::Int64) FROM {table_function}"
+            )
+            == "1000\t1000\t499500\n"
+        )
 
 
 def test_settings():
@@ -676,6 +692,66 @@ def test_auth():
     )["encoded"]
     assert count_with_credentials(f"api_key = '{api_key}'") == "2\n"
     assert "401" in error_with_credentials("api_key = 'not-a-key'")
+
+
+VERSION_PROXY_PORT = 9201
+
+
+def set_version_proxy_root_reply(reply):
+    node.exec_in_container(
+        [
+            "curl",
+            "-sf",
+            "-X",
+            "POST",
+            "-d",
+            json.dumps(reply),
+            f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/root",
+        ]
+    )
+
+
+def version_proxy_sorts():
+    return json.loads(
+        node.exec_in_container(
+            ["curl", "-sf", f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/sorts"]
+        )
+    )
+
+
+def test_sort_depends_on_version():
+    start_mock_servers(
+        cluster,
+        os.path.join(os.path.dirname(__file__), "mocks"),
+        [("elasticsearch_version_proxy.py", "node", str(VERSION_PROXY_PORT))],
+    )
+    create_index_with_documents("version_proxy", [{"id": i} for i in range(1000)])
+
+    table_function = (
+        f"elasticsearch('http://127.0.0.1:{VERSION_PROXY_PORT}', 'version_proxy', "
+        f"{BASIC_AUTH_ARGUMENTS}, SETTINGS page_size = 7)"
+    )
+    shard_doc = [{"_shard_doc": "asc"}]
+    doc_and_shard_doc = [{"_doc": "asc"}, {"_shard_doc": "asc"}]
+
+    for root_reply, expected_sort in (
+        ({"version": "7.15.2"}, shard_doc),
+        ({"version": "8.19.3"}, doc_and_shard_doc),
+        ({"status": 403}, shard_doc),
+    ):
+        set_version_proxy_root_reply(root_reply)
+        assert (
+            node.query(f"SELECT count(_id), uniqExact(_id) FROM {table_function}")
+            == "1000\t1000\n"
+        ), root_reply
+        sorts = version_proxy_sorts()
+        assert sorts, root_reply
+        assert all(sort == expected_sort for sort in sorts), (root_reply, sorts[0])
+
+    set_version_proxy_root_reply({"version": "unknown"})
+    assert "no valid version number" in node.query_and_get_error(
+        f"SELECT count(_id) FROM {table_function}"
+    )
 
 
 def test_remote_errors():

@@ -1,9 +1,9 @@
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
 #include <iterator>
-#include <numeric>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -11,11 +11,13 @@
 #include <vector>
 #include <consistent_hashing.h>
 
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <IO/Progress.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/RequestResponse.h>
+#include <base/scope_guard.h>
 #include <boost/algorithm/string/split.hpp>
 #include <fmt/core.h>
 #include <fmt/format.h>
@@ -24,6 +26,7 @@
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/iota.h>
 #include <Common/logger_useful.h>
 
 #include <fmt/ranges.h>
@@ -35,6 +38,14 @@ namespace
 size_t roundDownToMultiple(size_t num, size_t multiple)
 {
     return (num / multiple) * multiple;
+}
+
+/// A replica returns a part with its own patch parts and on-the-fly mutations applied, so it may read a snapshot part
+/// only if its overlay is known to equal the snapshot replica's
+/// (replicas older than `DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_READ_OVERLAY` do not send it).
+bool canReadWithSnapshotOverlay(bool snapshot_known, UInt64 snapshot_hash, bool announced_known, UInt64 announced_hash)
+{
+    return snapshot_known && announced_known && snapshot_hash == announced_hash;
 }
 
 size_t
@@ -206,28 +217,29 @@ public:
     virtual ~ImplInterface() = default;
     ImplInterface(const ImplInterface &) = delete;
 
-    CoordinationMode getCoordinationMode() const { return mode; }
+    [[nodiscard]] CoordinationMode getCoordinationMode() const { return mode; }
 
     virtual ParallelReadResponse handleRequest(ParallelReadRequest request) = 0;
     virtual void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) = 0;
     virtual void markReplicaAsUnavailable(size_t replica_number) = 0;
-    virtual bool isReadingCompleted() const = 0;
+    [[nodiscard]] virtual bool isReadingCompleted() const = 0;
 
     /// Cheap hint used to avoid calling `isReadingCompleted`, which is O(parts x ranges), on every
     /// response. `isReadingCompleted` stays the authority, so neither answer can be unsafe: a
     /// spurious `false` only costs one exact scan, and a spurious `true` only misses an early
     /// release and falls back to the previous behaviour. The default is deliberately the latter.
-    virtual bool mayHaveUnassignedRanges() const { return true; }
-    virtual bool initializedWithEmptyRanges() const = 0;
+    [[nodiscard]] virtual bool mayHaveUnassignedRanges() const { return true; }
+    [[nodiscard]] virtual bool initializedWithEmptyRanges() const = 0;
     /// The working set of parts for this stream — what the coordinator will actually serve in
     /// handleRequest. Captured from the first announcement (in the snapshot-pinned topology that
     /// is the initiator's own pre-split parts list, so this is exactly the per-split assignment)
     /// and echoed back to followers as the authoritative set they should construct sources for.
-    virtual RangesInDataPartsDescription getRegisteredParts() const = 0;
+    [[nodiscard]] virtual RangesInDataPartsDescription getRegisteredParts() const = 0;
 
     void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
     {
-        if (++received_initial_requests > replicas_count)
+        ++received_initial_requests;
+        if (received_initial_requests > replicas_count)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR, "Initiator received more initial requests than there are replicas: replica_num={}", announcement.replica_num);
 
@@ -281,13 +293,13 @@ public:
 
     void markReplicaAsUnavailable(size_t replica_number) override;
 
-    bool isReadingCompleted() const override;
+    [[nodiscard]] bool isReadingCompleted() const override;
 
-    bool mayHaveUnassignedRanges() const override { return !state_initialized || assigned_marks < total_marks; }
+    [[nodiscard]] bool mayHaveUnassignedRanges() const override { return !state_initialized || assigned_marks < total_marks; }
 
-    bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
+    [[nodiscard]] bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
 
-    RangesInDataPartsDescription getRegisteredParts() const override
+    [[nodiscard]] RangesInDataPartsDescription getRegisteredParts() const override
     {
         RangesInDataPartsDescription result;
         for (const auto & part : all_parts_to_read)
@@ -339,6 +351,10 @@ private:
 
     std::unordered_map<std::string, std::unordered_set<size_t>> part_visibility; /// part_name -> set of replicas announced that part
 
+    /// Read overlay hashes of the snapshot parts; a missing entry means 0.
+    bool snapshot_read_overlay_known{false};
+    UnorderedMapWithMemoryTracking<std::string, UInt64> snapshot_read_overlay_hashes;
+
     /// We order parts from biggest (= oldest) to newest and steal from newest. Because we assume
     /// that they're gonna be merged soon anyway and for them we should already expect worse cache hit.
     struct BiggerPartsFirst
@@ -382,7 +398,10 @@ private:
         size_t & current_marks_amount,
         RangesInDataPartsDescription & description);
 
-    size_t computeConsistentHash(const std::string & part_name, size_t segment_begin, ScanMode scan_mode) const;
+    [[nodiscard]] size_t computeConsistentHash(const std::string & part_name, size_t segment_begin, ScanMode scan_mode) const;
+    /// The replica allowed to steal the segment from its owner: one of the other replicas, so that a slow owner
+    /// cannot keep its segments to itself. Equals the owner only when there is a single replica.
+    [[nodiscard]] size_t computeStealer(const std::string & part_name, size_t segment_begin) const;
 
     void tryToTakeFromDistributionQueue(
         size_t replica_num, size_t min_marks_per_request, size_t & current_marks_amount, RangesInDataPartsDescription & description);
@@ -410,7 +429,7 @@ private:
         size_t & current_marks_amount,
         RangesInDataPartsDescription & description);
 
-    bool possiblyCanReadPart(size_t replica, const RangesInDataPartDescription & description) const;
+    [[nodiscard]] bool possiblyCanReadPart(size_t replica, const RangesInDataPartDescription & description) const;
     void enqueueSegment(const RangesInDataPartDescription & description, const MarkRange & segment, size_t owner);
     void enqueueToStealerOrStealingQueue(const RangesInDataPartDescription & description, const MarkRange & segment);
 };
@@ -430,15 +449,42 @@ DefaultCoordinator::~DefaultCoordinator()
 
 void DefaultCoordinator::initializeReadingState(InitialAllRangesAnnouncement announcement)
 {
+    const bool announced_read_overlay_known = announcement.replica_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_READ_OVERLAY;
+    size_t skipped_parts = 0;
+    String skipped_part_example;
+
     for (const auto & part : announcement.description)
     {
+        if (state_initialized)
+        {
+            auto it = snapshot_read_overlay_hashes.find(part.getPartOrProjectionName());
+            const UInt64 snapshot_hash = it == snapshot_read_overlay_hashes.end() ? 0 : it->second;
+            if (!canReadWithSnapshotOverlay(
+                    snapshot_read_overlay_known, snapshot_hash, announced_read_overlay_known, part.read_overlay_hash))
+            {
+                if (skipped_parts == 0)
+                    skipped_part_example = part.getPartOrProjectionName();
+                ++skipped_parts;
+                continue;
+            }
+        }
+
         /// We don't really care here if this part will be included into the working set or not
         part_visibility[part.getPartOrProjectionName()].insert(announcement.replica_num);
     }
 
+    if (skipped_parts)
+        LOG_DEBUG(log, "Replica {} will not read {} parts (e.g. {}): its patch parts or on-the-fly mutations for them "
+                  "differ from the snapshot replica or are unknown", announcement.replica_num, skipped_parts, skipped_part_example);
+
     /// If state is already initialized - just register availabitily info and leave
     if (state_initialized)
         return;
+
+    snapshot_read_overlay_known = announced_read_overlay_known;
+    for (const auto & part : announcement.description)
+        if (part.read_overlay_hash != 0)
+            snapshot_read_overlay_hashes.emplace(part.getPartOrProjectionName(), part.read_overlay_hash);
 
     {
         /// To speedup search for adjacent parts
@@ -620,7 +666,7 @@ void DefaultCoordinator::tryToStealFromQueues(
     {
         /// Try to steal from other replicas starting from replicas with longest queues
         std::vector<size_t> order(replicas_count);
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), size_t{0});
         std::ranges::sort(
             order, [&](auto lhs, auto rhs) { return distribution_by_hash_queue[lhs].size() > distribution_by_hash_queue[rhs].size(); });
 
@@ -690,7 +736,7 @@ void DefaultCoordinator::tryToStealFromQueue(
             {
                 chassert(owner >= 0);
                 const size_t segment_begin = roundDownToMultiple(range.begin, mark_segment_size);
-                can_take = computeConsistentHash(part_ranges.getPartOrProjectionName(), segment_begin, scan_mode) == replica_num;
+                can_take = computeStealer(part_ranges.getPartOrProjectionName(), segment_begin) == replica_num;
             }
             else
             {
@@ -834,10 +880,8 @@ void DefaultCoordinator::enqueueToStealerOrStealingQueue(const RangesInDataPartD
     auto && range = RangesInDataPartDescription{.info = description.info, .ranges = {segment},
                                                 .projection_name = description.projection_name,
                                                 .min_marks_per_task = description.min_marks_per_task};
-    const auto stealer_by_hash = computeConsistentHash(
-        description.getPartOrProjectionName(),
-        roundDownToMultiple(segment.begin, mark_segment_size),
-        ScanMode::TakeWhatsMineForStealing);
+    const auto stealer_by_hash
+        = computeStealer(description.getPartOrProjectionName(), roundDownToMultiple(segment.begin, mark_segment_size));
     if (possiblyCanReadPart(stealer_by_hash, description))
     {
         distribution_by_hash_queue[stealer_by_hash].insert(std::move(range));
@@ -858,6 +902,22 @@ size_t DefaultCoordinator::computeConsistentHash(const std::string & part_name, 
     hash.update(segment_begin);
     hash.update(scan_mode);
     return ConsistentHashing(hash.get64(), replicas_count);
+}
+
+size_t DefaultCoordinator::computeStealer(const std::string & part_name, size_t segment_begin) const
+{
+    const size_t owner = computeConsistentHash(part_name, segment_begin, ScanMode::TakeWhatsMineByHash);
+    if (replicas_count == 1)
+        return owner;
+
+    chassert(segment_begin % mark_segment_size == 0);
+    auto hash = SipHash();
+    hash.update(part_name);
+    hash.update(segment_begin);
+    hash.update(ScanMode::TakeWhatsMineForStealing);
+    /// Choose among the other `replicas_count - 1` replicas, skipping the owner.
+    const size_t stealer = ConsistentHashing(hash.get64(), replicas_count - 1);
+    return stealer >= owner ? stealer + 1 : stealer;
 }
 
 ParallelReadResponse DefaultCoordinator::handleRequest(ParallelReadRequest request)
@@ -913,7 +973,8 @@ ParallelReadResponse DefaultCoordinator::handleRequest(ParallelReadRequest reque
     {
         response.finish = true;
 
-        if (++finished_replicas == replicas_count - unavailable_replicas_count)
+        ++finished_replicas;
+        if (finished_replicas == replicas_count - unavailable_replicas_count)
         {
             /// Nobody will come to process any more data
 
@@ -969,7 +1030,7 @@ bool DefaultCoordinator::isReadingCompleted() const
 class InOrderCoordinator : public ParallelReplicasReadingCoordinator::ImplInterface
 {
 public:
-    InOrderCoordinator([[maybe_unused]] size_t replicas_count_, CoordinationMode mode_, const String & stream_id_ = {})
+    InOrderCoordinator(size_t replicas_count_, CoordinationMode mode_, const String & stream_id_ = {})
         : ParallelReplicasReadingCoordinator::ImplInterface(replicas_count_, mode_, stream_id_)
         , log(getLogger(stream_id_.empty()
             ? fmt::format("{}Coordinator", magic_enum::enum_name(mode))
@@ -982,19 +1043,19 @@ public:
         LOG_TRACE(log, "Coordination done: {}", toString(stats));
     }
 
-    ParallelReadResponse handleRequest([[ maybe_unused ]]  ParallelReadRequest request) override;
-    void doHandleInitialAllRangesAnnouncement([[maybe_unused]] InitialAllRangesAnnouncement announcement) override;
+    ParallelReadResponse handleRequest(ParallelReadRequest request) override;
+    void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) override;
     void markReplicaAsUnavailable(size_t replica_number) override;
-    bool isReadingCompleted() const override;
+    [[nodiscard]] bool isReadingCompleted() const override;
 
     /// An in-order stream whose announcement carried no parts is as empty as a `Default` one. Saying
     /// otherwise - the base class answers `false` for anything that does not override this - makes a
     /// fragment whose streams were all pruned away look like it still had ranges to hand out, and the
     /// release of the replicas that got nothing then trips over its own "someone must have been used"
     /// check.
-    bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
+    [[nodiscard]] bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
 
-    RangesInDataPartsDescription getRegisteredParts() const override
+    [[nodiscard]] RangesInDataPartsDescription getRegisteredParts() const override
     {
         RangesInDataPartsDescription result;
         for (const auto & part : all_parts_to_read)
@@ -1005,6 +1066,7 @@ public:
     Parts all_parts_to_read;
     size_t total_rows_to_read = 0;
     bool state_initialized{false};
+    bool snapshot_read_overlay_known{false};
 
     LoggerPtr log;
 };
@@ -1037,6 +1099,12 @@ void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAn
 
     size_t new_rows_to_read = 0;
 
+    const bool announced_read_overlay_known = announcement.replica_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_READ_OVERLAY;
+    if (!state_initialized)
+        snapshot_read_overlay_known = announced_read_overlay_known;
+    size_t skipped_parts = 0;
+    String skipped_part_example;
+
     /// To get rid of duplicates
     for (auto && part: announcement.description)
     {
@@ -1045,7 +1113,15 @@ void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAn
         /// We have the same part - add the info about presence on the corresponding replica to it
         if (the_same_it != all_parts_to_read.end())
         {
-            the_same_it->replicas.insert(announcement.replica_num);
+            if (canReadWithSnapshotOverlay(
+                    snapshot_read_overlay_known, the_same_it->description.read_overlay_hash, announced_read_overlay_known, part.read_overlay_hash))
+                the_same_it->replicas.insert(announcement.replica_num);
+            else
+            {
+                if (skipped_parts == 0)
+                    skipped_part_example = part.getPartOrProjectionName();
+                ++skipped_parts;
+            }
             continue;
         }
 
@@ -1081,6 +1157,10 @@ void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAn
         auto & ranges = inserted_it->description.ranges;
         std::sort(ranges.begin(), ranges.end());
     }
+
+    if (skipped_parts)
+        LOG_DEBUG(log, "Replica {} will not read {} parts (e.g. {}): its patch parts or on-the-fly mutations for them "
+                  "differ from the snapshot replica or are unknown", announcement.replica_num, skipped_parts, skipped_part_example);
 
 #ifndef NDEBUG
     /// Double check that there are no intersecting parts
@@ -1284,7 +1364,15 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
     if (is_reading_completed)
         return response;
 
-    coordinator->handleInitialAllRangesAnnouncement(std::move(announcement));
+    {
+        /// Only the `RemoteSource` processing the first announcement is known to be running.
+        /// Its callback captures the source, so do not keep it for later requests.
+        if (first_announcement_for_stream)
+            coordinator->setProgressCallback(progress_callbacks[announcement.replica_num]);
+        SCOPE_EXIT({ coordinator->setProgressCallback({}); });
+
+        coordinator->handleInitialAllRangesAnnouncement(std::move(announcement));
+    }
 
     /// Capture the authoritative parts list AFTER the coordinator has processed the first
     /// announcement. Within a single MergeTree replica's announcement, parts are non-overlapping
@@ -1301,6 +1389,18 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
         response.parts = it->second;
 
     return response;
+}
+
+void ParallelReplicasReadingCoordinator::setDataflowStatistics(ParallelReplicasDataflowStatistics statistics)
+{
+    std::lock_guard lock(mutex);
+    dataflow_statistics = statistics;
+}
+
+std::optional<ParallelReplicasDataflowStatistics> ParallelReplicasReadingCoordinator::getDataflowStatistics() const
+{
+    std::lock_guard lock(mutex);
+    return dataflow_statistics;
 }
 
 ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelReadRequest request)
@@ -1480,9 +1580,26 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
 
 void ParallelReplicasReadingCoordinator::markReplicaAsUnavailable(size_t replica_number)
 {
-    ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
-
     std::lock_guard lock(mutex);
+    markReplicaAsUnavailableLocked(replica_number);
+}
+
+bool ParallelReplicasReadingCoordinator::markReplicaAsUnavailableIfUnused(size_t replica_number)
+{
+    std::lock_guard lock(mutex);
+    if (replicas_used.contains(replica_number))
+        return false;
+
+    if (!unavailable_replicas.contains(replica_number) && unavailable_replicas.size() + 1 == replicas_count)
+        return false;
+
+    markReplicaAsUnavailableLocked(replica_number);
+    return true;
+}
+
+void ParallelReplicasReadingCoordinator::markReplicaAsUnavailableLocked(size_t replica_number)
+{
+    ProfileEvents::increment(ProfileEvents::ParallelReplicasUnavailableCount);
 
     auto [_, inserted] = unavailable_replicas.insert(replica_number);
     if (!inserted)
@@ -1526,10 +1643,6 @@ ParallelReplicasReadingCoordinator::getOrCreateCoordinator(const String & stream
             break;
     }
 
-    // progress_callback is not set when local plan is used for initiator
-    if (progress_callback)
-        coordinator->setProgressCallback(progress_callback);
-
     for (const auto replica : unavailable_replicas)
         coordinator->markReplicaAsUnavailable(replica);
 
@@ -1555,7 +1668,9 @@ void ParallelReplicasReadingCoordinator::setSnapshotReplicaNum(size_t replica_nu
     LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"), "Replica {} is set as the snapshot replica", replica_num);
 }
 
-ParallelReplicasReadingCoordinator::ParallelReplicasReadingCoordinator(size_t replicas_count_) : replicas_count(replicas_count_)
+ParallelReplicasReadingCoordinator::ParallelReplicasReadingCoordinator(size_t replicas_count_)
+    : replicas_count(replicas_count_)
+    , progress_callbacks(replicas_count_)
 {
     LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"), "Creating parallel replicas coordinator with replicas_count={}", replicas_count);
 }
@@ -1589,13 +1704,14 @@ ParallelReplicasReadingCoordinator::~ParallelReplicasReadingCoordinator()
     }
 }
 
-void ParallelReplicasReadingCoordinator::setProgressCallback(ProgressCallback callback)
+void ParallelReplicasReadingCoordinator::setProgressCallback(size_t replica_number, ProgressCallback callback)
 {
+    if (replica_number >= replicas_count)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Replica number ({}) is bigger than total replicas count ({})", replica_number, replicas_count);
+
     std::lock_guard lock(mutex);
-    // store callback since coordinators may not be instantiated yet
-    progress_callback = std::move(callback);
-    for (auto & [_, coordinator] : stream_to_coordinator)
-        coordinator->setProgressCallback(progress_callback);
+    progress_callbacks[replica_number] = std::move(callback);
 }
 
 void ParallelReplicasReadingCoordinator::setReadCompletedCallback(ReadCompletedCallback callback)

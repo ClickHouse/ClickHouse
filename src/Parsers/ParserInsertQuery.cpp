@@ -11,8 +11,10 @@
 #include <Parsers/ParserWithElement.h>
 #include <Parsers/ParserInsertQuery.h>
 #include <Parsers/ParserSetQuery.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/InsertQuerySettingsPushDownVisitor.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -47,7 +49,6 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserKeyword s_compression(Keyword::COMPRESSION);
     ParserKeyword s_table(Keyword::TABLE);
     ParserKeyword s_function(Keyword::FUNCTION);
-    ParserToken s_dot(TokenType::Dot);
     ParserKeyword s_values(Keyword::VALUES);
     ParserKeyword s_format(Keyword::FORMAT);
     ParserKeyword s_settings(Keyword::SETTINGS);
@@ -58,7 +59,7 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserKeyword s_returning(Keyword::RETURNING);
     ParserToken s_lparen(TokenType::OpeningRoundBracket);
     ParserToken s_rparen(TokenType::ClosingRoundBracket);
-    ParserIdentifier name_p(true);
+    ParserIdentifier format_p;
     ParserList columns_p(std::make_unique<ParserInsertElement>(), std::make_unique<ParserToken>(TokenType::Comma), false);
     ParserFunction table_function_p{false, true};
     ParserStringLiteral infile_name_p;
@@ -116,18 +117,8 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
     else
     {
-        /// Read one word. It can be table or database name.
-        if (!name_p.parse(pos, table, expected))
+        if (!parseDatabaseAndTableAsAST(pos, expected, database, table))
             return false;
-
-        /// If there is a dot, previous name was database name,
-        /// so read table name after dot.
-        if (s_dot.ignore(pos, expected))
-        {
-            database = table;
-            if (!name_p.parse(pos, table, expected))
-                return false;
-        }
     }
 
     Pos before_lparen = pos;
@@ -168,15 +159,18 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return false;
     }
 
-    /// Check if file is a source of data.
+    /// Check if file is a source of data. Without a file name, `FROM infile ...` is a SELECT from a table named `infile`.
+    Pos before_from_infile = pos;
     if (s_from_infile.ignore(pos, expected))
     {
         /// Read file name to process it later
         if (!infile_name_p.parse(pos, infile, expected))
-            return false;
-
+        {
+            infile.reset();
+            pos = before_from_infile;
+        }
         /// Check for 'COMPRESSION' parameter (optional)
-        if (s_compression.ignore(pos, expected))
+        else if (s_compression.ignore(pos, expected))
         {
             /// Read compression name. Create parser for this purpose.
             ParserStringLiteral compression_p;
@@ -211,7 +205,7 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     else if (s_format.ignore(pos, expected))
     {
         /// If FORMAT is defined, read format name
-        if (!name_p.parse(pos, format, expected))
+        if (!format_p.parse(pos, format, expected))
             return false;
 
         tryGetIdentifierNameInto(format, format_str);
@@ -257,7 +251,7 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
 
         /// FORMAT section is expected if we have input() in SELECT part
-        if (s_format.ignore(pos, expected) && !name_p.parse(pos, format, expected))
+        if (s_format.ignore(pos, expected) && !format_p.parse(pos, format, expected))
             return false;
 
         tryGetIdentifierNameInto(format, format_str);
@@ -398,9 +392,9 @@ bool ParserInsertElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
         || ParserCompoundIdentifier().parse(pos, node, expected);
 }
 
-std::map<String, Documentation> ParserInsertQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserInsertQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["INSERT INTO"] =
     {

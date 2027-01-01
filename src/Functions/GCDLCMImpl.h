@@ -39,18 +39,34 @@ struct GCDLCMImpl
 
         if constexpr (is_signed_v<Result>)
         {
-            /// gcd() internally uses std::abs()
+            /// The absolute value of the minimal signed value does not fit into its type. Only the signed arguments are
+            /// checked: `Int` does not hold all values of an unsigned argument as wide as it.
             Int a_s = static_cast<Int>(a);
             Int b_s = static_cast<Int>(b);
             Int min = std::numeric_limits<Int>::lowest();
             Int max = std::numeric_limits<Int>::max();
-            if (unlikely((a_s == min || a_s == max) || (b_s == min || b_s == max)))
+            if (unlikely((is_signed_v<A> && (a_s == min || a_s == max)) || (is_signed_v<B> && (b_s == min || b_s == max))))
                 throw Exception(ErrorCodes::DECIMAL_OVERFLOW,
                                 "Intermediate result overflow (signed a = {}, signed b = {}, min = {}, max = {})",
                                 a_s, b_s, min, max);
         }
 
         return Impl::applyImpl(a, b);
+    }
+
+    /// The absolute value of an argument in the unsigned type of the width of the result, which holds it exactly.
+    template <typename T>
+    static make_unsigned_t<typename NumberTraits::ToInteger<ResultType>::Type> absoluteValue(T x)
+    {
+        using Int = typename NumberTraits::ToInteger<ResultType>::Type;
+        using Unsigned = make_unsigned_t<Int>;
+        if constexpr (is_signed_v<T>)
+        {
+            const Int value = static_cast<Int>(x);
+            return static_cast<Unsigned>(value < 0 ? -value : value);
+        }
+        else
+            return static_cast<Unsigned>(x);
     }
 
 #if USE_EMBEDDED_COMPILER

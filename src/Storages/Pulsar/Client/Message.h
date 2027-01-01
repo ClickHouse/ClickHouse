@@ -33,6 +33,9 @@ public:
     [[nodiscard]] UInt64 entryId() const { return entry.entry_id; }
     /// -1 when the message is not a part of a batch.
     [[nodiscard]] Int32 batchIndex() const { return batch_index; }
+    /// Whether no other message of the same batch follows. A batch is acknowledged to the broker only
+    /// when all its messages are acknowledged, so the messages up to this one make whole batches.
+    [[nodiscard]] bool isLastInBatch() const { return batch_index < 0 || batch_index + 1 >= batch_size; }
 
     [[nodiscard]] String toString() const;
 

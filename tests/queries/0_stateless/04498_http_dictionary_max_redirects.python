@@ -9,6 +9,7 @@ import traceback
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 
 
 def is_ipv6(host):
@@ -161,7 +162,14 @@ class HttpProcessor(BaseHTTPRequestHandler):
         return
 
 
-class HTTPServerV6(ThreadingHTTPServer):
+class ThreadingHTTPServerWithoutLookup(ThreadingHTTPServer):
+    # Without the reverse DNS lookup of HTTPServer.server_bind, which takes 35 s on the macOS CI runners.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class HTTPServerV6(ThreadingHTTPServerWithoutLookup):
     address_family = socket.AF_INET6
 
 
@@ -169,7 +177,7 @@ def start_server():
     if IS_IPV6:
         httpd = HTTPServerV6(HTTP_SERVER_ADDRESS, HttpProcessor)
     else:
-        httpd = ThreadingHTTPServer(HTTP_SERVER_ADDRESS, HttpProcessor)
+        httpd = ThreadingHTTPServerWithoutLookup(HTTP_SERVER_ADDRESS, HttpProcessor)
     t = threading.Thread(target=httpd.serve_forever)
     t.daemon = True
     return httpd, t

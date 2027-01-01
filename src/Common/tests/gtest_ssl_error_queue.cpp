@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Common/tests/gtest_ephemeral_certificate.h>
@@ -388,5 +384,3 @@ TEST(SSLErrorQueue, FatalPeekSkipsTLSShutdown)
     EXPECT_NO_THROW(pair.getClient().shutdown());
     EXPECT_EQ(ERR_peek_error(), 0UL);
 }
-
-#endif

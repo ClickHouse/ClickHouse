@@ -232,6 +232,30 @@ TEST_F(MetadataPlainRewritableDiskTest, JustWorking)
     EXPECT_EQ(readObject(object_storage, createMetadataObjectPath(metadata, "A/B/C")), "A/B/C/");
 }
 
+TEST_F(MetadataPlainRewritableDiskTest, DirectoryPathsAreGenericUtf8)
+{
+    auto metadata = getMetadataStorage("DirectoryPathsAreGenericUtf8");
+    auto object_storage = getObjectStorage("DirectoryPathsAreGenericUtf8");
+    const String directory = "A/\xD0\xBA\xD0\xB0\xD1\x82\xD0\xB0\xD0\xBB\xD0\xBE\xD0\xB3";
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectory("A");
+        tx->createDirectory(directory);
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    EXPECT_EQ(readObject(object_storage, createMetadataObjectPath(metadata, directory)), directory + "/");
+
+    metadata = restartMetadataStorage("DirectoryPathsAreGenericUtf8");
+    EXPECT_TRUE(metadata->existsDirectory(directory));
+
+    /// The check that a directory is not moved inside itself compares the generic (`/`-separated)
+    /// forms of both paths, and it rejects the move right away rather than at commit time.
+    auto tx = metadata->createTransaction();
+    EXPECT_THROW(tx->moveDirectory("A", "A/B"), Exception);
+}
+
 TEST_F(MetadataPlainRewritableDiskTest, RefreshSkipsUnchangedDirectoryReads)
 {
     class CountingStorage : public LocalObjectStorage
@@ -2211,6 +2235,49 @@ TEST_F(MetadataPlainRewritableDiskTest, CreateDirectoryFromVirtualNode)
             "./CreateDirectoryFromVirtualNode/__meta/ykwvvchguqasvfnkikaqtiebknfzafwv/prefix.path",
             "./CreateDirectoryFromVirtualNode/ykwvvchguqasvfnkikaqtiebknfzafwv/file",
         }));
+}
+
+TEST_F(MetadataPlainRewritableDiskTest, CreateDirectoryOverVirtualDirectory)
+{
+    const std::string test = "CreateDirectoryOverVirtualDirectory";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("A/B/C");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// `A` and `A/B` exist only as the parents of `A/B/C`, without a `prefix.path` of their own.
+    EXPECT_TRUE(metadata->existsDirectory("A"));
+    EXPECT_TRUE(metadata->existsDirectory("A/B"));
+    EXPECT_EQ(allObjects(object_storage, test).size(), 1);
+
+    const auto create_directories = [&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectory("A");
+        tx->commit(DB::NoCommitOptions{});
+
+        tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("A/B");
+        tx->commit(DB::NoCommitOptions{});
+    };
+
+    create_directories();
+    const auto objects = allObjects(object_storage, test);
+    EXPECT_EQ(
+        sorted(objects | std::views::values | std::ranges::to<std::vector<std::string>>()),
+        (std::vector<std::string>{"A/", "A/B/", "A/B/C/"}));
+
+    /// Now the directories have their own `prefix.path`, so creating them again changes nothing.
+    create_directories();
+    EXPECT_EQ(allObjects(object_storage, test), objects);
+
+    metadata = restartMetadataStorage(test);
+    create_directories();
+    EXPECT_EQ(allObjects(object_storage, test), objects);
 }
 
 TEST_F(MetadataPlainRewritableDiskTest, MoveAndHardLinkIntoVirtualDirectory)

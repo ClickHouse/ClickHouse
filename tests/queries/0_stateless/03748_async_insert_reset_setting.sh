@@ -4,6 +4,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+
+# Disable force_primary_key_reverse_order: tests async insert with materialized views, creates MergeTree internally
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 SYNC_USER="${CLICKHOUSE_DATABASE}_sync_user"
 ASYNC_USER="${CLICKHOUSE_DATABASE}_async_user"
 
@@ -57,7 +61,7 @@ INSERT INTO source_table (id, data) SETTINGS async_insert=DEFAULT VALUES (1, 'te
 -- One type of inserts eacnnh
 INSERT INTO source_table (id, data) SETTINGS async_insert=1 VALUES (4, 'test4'), (5, 'test5'), (6, 'test6');
 
--- This time both inserts have async_insert = 0, so 2 async and 4 sync inserts in total
+-- This time both inserts have async_insert = 0. Flushes also send async_insert = 0 to the synchronous remote() targets, so 6 sync inserts in total
 INSERT INTO source_table (id, data) SETTINGS async_insert=0 VALUES (7, 'test7'), (8, 'test8'), (9, 'test9');
 
 SYSTEM FLUSH LOGS query_log;

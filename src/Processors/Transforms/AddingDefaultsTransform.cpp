@@ -7,7 +7,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/inplaceBlockConversions.h>
-#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 
@@ -32,7 +31,6 @@
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/NestedUtils.h>
 
 
 namespace DB
@@ -96,7 +94,7 @@ static void mixNumberColumns(
             }
             if (auto col_defs = checkAndGetColumn<ColVecType>(col_defaults.get()))
             {
-                auto & src = col_defs->getData();
+                const auto & src = col_defs->getData();
                 for (size_t i = 0; i < defaults_mask.size(); ++i)
                     if (defaults_mask[i])
                         dst[i] = src[i];
@@ -141,63 +139,24 @@ static MutableColumnPtr mixColumns(
     return column_mixed;
 }
 
-/// The column that `name` is or is a subcolumn of.
-static String getColumnOfSubcolumn(const ColumnsDescription & columns, const String & name)
-{
-    if (columns.has(name))
-        return name;
-
-    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
-    {
-        const auto * column = columns.tryGet(String(column_name));
-        if (column && column->type->tryGetSubcolumnType(subcolumn_name))
-            return column->name;
-    }
-    return name;
-}
-
-/// Columns of `header` that the default of `column_name` reads: directly, through a subcolumn, or through columns
-/// absent from `header`, whose defaults are inlined into the evaluation.
-static NameSet getHeaderColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & header)
-{
-    NameSet result;
-    NameSet visited{column_name};
-    VectorWithMemoryTracking<ASTPtr> expressions{column_defaults.at(column_name).expression};
-    while (!expressions.empty())
-    {
-        auto expression = expressions.back()->clone();
-        expressions.pop_back();
-
-        RequiredSourceColumnsVisitor::Data data;
-        RequiredSourceColumnsVisitor(data).visit(expression);
-        for (const auto & required : data.requiredColumns())
-        {
-            auto name = getColumnOfSubcolumn(columns, required);
-            if (!visited.insert(name).second)
-                continue;
-
-            if (header.has(name))
-                result.insert(name);
-            else if (auto it = column_defaults.find(name); it != column_defaults.end())
-                expressions.push_back(it->second.expression);
-        }
-    }
-    return result;
-}
-
 
 AddingDefaultsTransform::AddingDefaultsTransform(
     SharedHeader header,
     const ColumnsDescription & columns_,
     IInputFormat & input_format_,
-    ContextPtr context_)
+    ContextPtr context_,
+    const NamesAndTypesList & extra_inputs_,
+    GetExtraInputs get_extra_inputs_)
     : ISimpleTransform(header, header, true)
     , columns(columns_)
     , column_defaults(columns.getDefaults())
     , input_format(input_format_)
     , context(context_)
+    , get_extra_inputs(std::move(get_extra_inputs_))
+    , available_columns(*header)
 {
+    for (const auto & column : extra_inputs_)
+        available_columns.insert({column.type->createColumn(), column.type, column.name});
 }
 
 
@@ -264,21 +223,30 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
         columns_needing_defaults_set.insert(col_name);
 
+    NameSet read_by_defaults;
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
     {
         NameSet deps;
-        for (const auto & read : getHeaderColumnsReadByDefault(col_name, columns, column_defaults, header))
+        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
         {
             if (columns_needing_defaults_set.contains(read))
                 deps.insert(read);
+            read_by_defaults.insert(read);
         }
         dependencies[col_name] = std::move(deps);
     }
+
+    const ColumnsWithTypeAndName extra_inputs = get_extra_inputs ? get_extra_inputs(read_by_defaults, num_rows) : ColumnsWithTypeAndName{};
 
     /// Process columns in dependency order (topological sort).
     /// In each iteration, process columns whose dependencies have all been satisfied.
     UnorderedSetWithMemoryTracking<String> processed;
     UnorderedMapWithMemoryTracking<size_t, MutableColumnPtr> mixed_columns;
+
+    const bool reuse_actions = columns_needing_defaults == cached_columns_needing_defaults;
+    VectorWithMemoryTracking<ExpressionActionsPtr> built_actions;
+    bool keep_actions = true;
+    size_t step = 0;
 
     while (processed.size() < columns_needing_defaults.size())
     {
@@ -316,6 +284,8 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         /// Build evaluate_block: start from res (which has updated values from previous iterations),
         /// then remove only the columns we're computing defaults for in this iteration
         Block evaluate_block{res};
+        for (const auto & column : extra_inputs)
+            evaluate_block.insert(column);
         NamesAndTypesList required_columns_list;
 
         for (const auto & [col_name, col_idx] : ready)
@@ -327,18 +297,39 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         }
 
         if (!evaluate_block.columns())
+        {
+            /// Named outside the columns: a column with this name would be taken as an input of the defaults.
+            String placeholder_name = "_dummy";
+            while (columns.has(placeholder_name) || available_columns.has(placeholder_name) || read_by_defaults.contains(placeholder_name))
+                placeholder_name = "_" + placeholder_name;
             evaluate_block.insert({ColumnConst::create(ColumnUInt8::create(1, static_cast<UInt8>(0)), num_rows),
-                                   std::make_shared<DataTypeUInt8>(), "_dummy"});
+                                   make_intrusive<DataTypeUInt8>(), placeholder_name});
+        }
 
         /// Evaluate defaults for the ready columns
-        auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false);
-        if (dag)
+        ExpressionActionsPtr actions;
+        if (reuse_actions)
         {
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header, dag->getRequiredColumnsNames(), context);
-            auto actions = std::make_shared<ExpressionActions>(
-                ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag)),
-                ExpressionActionsSettings(context, CompileExpressions::yes), true);
+            chassert(step < cached_actions.size());
+            actions = cached_actions[step];
+            ++step;
+        }
+        else
+        {
+            if (auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false))
+            {
+                keep_actions = keep_actions && !dag->hasStatefulFunctions();
+                auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
+                    available_columns, dag->getRequiredColumnsNames(), context, &columns);
+                actions = std::make_shared<ExpressionActions>(
+                    ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag)),
+                    ExpressionActionsSettings(context, CompileExpressions::yes), true);
+            }
+            built_actions.push_back(actions);
+        }
 
+        if (actions)
+        {
             /// Publish the actions before anything can observe the cancellation, so that a
             /// concurrent `onCancel` can always forward `cancelExecution` into a function that is
             /// about to run or already running. Publishing after the check below would leave a
@@ -424,6 +415,12 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
             res.setColumns(std::move(mutation));
             mixed_columns.clear();
         }
+    }
+
+    if (!reuse_actions && keep_actions)
+    {
+        cached_columns_needing_defaults = std::move(columns_needing_defaults);
+        cached_actions = std::move(built_actions);
     }
 
     chunk.setColumns(res.getColumns(), num_rows);

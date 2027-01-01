@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-parallel, no-fasttest, no-object-storage, no-random-settings
+# min_bytes_for_full_part_storage = 0: the test counts the cache entries of the separate files of a part,
+# and on object storage a small part is in packed storage by default.
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 
@@ -18,6 +20,7 @@ CREATE TABLE ttt (id Int32, value String)
 Engine=MergeTree()
 ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0,
+         min_bytes_for_full_part_storage = 0,
          serialization_info_version = 'basic',
          disk = disk(
             type = cache,

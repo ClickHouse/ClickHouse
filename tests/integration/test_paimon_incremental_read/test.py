@@ -33,6 +33,7 @@ CH_MV_PAIMON_TABLE = "paimon_mv_source"
 CH_MV_MERGETREE_TABLE = "paimon_mv_dest"
 CH_MV_NAME = "paimon_refresh_mv"
 CH_TABLE_NAME_ACTIVATE_RECLAIM = "paimon_inc_read_activate_reclaim"
+CH_TABLE_NAME_NON_INCREMENTAL_REWIND = "paimon_non_inc_read_rewind"
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -1404,3 +1405,49 @@ def test_paimon_incremental_read_activate_tolerates_reaped_is_active(started_clu
         if reader is not None:
             reader.join(timeout=60)
         node.query(f"DROP TABLE IF EXISTS {CH_TABLE_NAME_ACTIVATE_RECLAIM} SYNC;")
+
+
+def test_paimon_non_incremental_read_follows_a_rewound_head(started_cluster):
+    """Rollback leaves the manifest and data files in place, so the writer hands out snapshot
+    ids 2 and 3 a second time for different manifests. Both heads hold 21 rows, so the check
+    is on max(f_int) rather than count()."""
+    writer_container_id = cluster.get_instance_docker_id("paimon-incremental-writer")
+
+    warehouse_name = "warehouse_non_incremental_rewind"
+    warehouse_uri = f"file://{USER_FILES_PATH}/{warehouse_name}/"
+    warehouse_dir = f"{USER_FILES_PATH}/{warehouse_name}"
+    table_path = f"{warehouse_dir}/test.db/test_table"
+    backup_path = f"/tmp/{warehouse_name}_snapshot_backup"
+
+    _clean_warehouse(writer_container_id, warehouse_dir)
+    _run_writer(writer_container_id, warehouse_uri=warehouse_uri, start_id=0, rows_per_commit=1, commit_times=1)
+    node.query(f"DROP TABLE IF EXISTS {CH_TABLE_NAME_NON_INCREMENTAL_REWIND} SYNC;")
+    # A background refresh landing between the rollback and the recommit would publish the
+    # rewound head, and the reused ids would no longer match the cached ones. Reads refresh
+    # on every query regardless of this interval.
+    node.query(
+        f"CREATE TABLE {CH_TABLE_NAME_NON_INCREMENTAL_REWIND} "
+        f"ENGINE = PaimonLocal('{table_path}') "
+        "SETTINGS paimon_metadata_refresh_interval_sec = 3600",
+        settings={"enable_paimon_storage_engine": 1},
+    )
+
+    max_id_query = f"SELECT max(f_int) FROM {CH_TABLE_NAME_NON_INCREMENTAL_REWIND}"
+
+    _wait_until_query_result(max_id_query, "0\n", database="default")
+
+    _warehouse_shell(writer_container_id, f"rm -rf {backup_path} && cp -a {table_path}/snapshot {backup_path}")
+    _run_writer(writer_container_id, warehouse_uri=warehouse_uri, start_id=1, rows_per_commit=10, commit_times=2)
+    _wait_until_query_result(max_id_query, "20\n", database="default")
+
+    # What Paimon's rollback_to does: drop the snapshot files above the target and move LATEST
+    # back. The manifests and data files of snapshots 2 and 3 stay on disk.
+    _warehouse_shell(
+        writer_container_id,
+        f"rm -rf {table_path}/snapshot && cp -a {backup_path} {table_path}/snapshot",
+    )
+    _run_writer(writer_container_id, warehouse_uri=warehouse_uri, start_id=100, rows_per_commit=10, commit_times=2)
+
+    _wait_until_query_result(max_id_query, "119\n", database="default")
+
+    node.query(f"DROP TABLE IF EXISTS {CH_TABLE_NAME_NON_INCREMENTAL_REWIND} SYNC;")

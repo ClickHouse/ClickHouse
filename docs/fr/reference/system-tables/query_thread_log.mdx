@@ -69,6 +69,7 @@ Vous pouvez tronquer ou supprimer cette table à tout moment sans risque.
 * `authenticated_user` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — Nom de l’utilisateur authentifié dans la session.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/fr/reference/data-types/enum)) — Interface depuis laquelle la requête a été lancée, telle que signalée par le client. `Unknown` si l’interface signalée n’est pas reconnue par ce serveur.
 * `is_secure` ([UInt8](/fr/reference/data-types/int-uint)) — Indicateur précisant si la connexion était sécurisée.
+* `tls_sni` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — Nom de serveur demandé par le client dans l’extension Server Name Indication (SNI) de la poignée de main TLS. Il indique le nom d’hôte utilisé par le client pour joindre le serveur. Pour une requête distribuée, il s’agit de la valeur de la requête initiale. Vide si la connexion n’était pas sécurisée ou si le client n’a envoyé aucun SNI.
 * `os_user` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — Nom d’utilisateur du système d’exploitation qui exécute clickhouse-client.
 * `client_hostname` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — Nom d’hôte de la machine cliente sur laquelle s’exécute clickhouse-client ou un autre client TCP.
 * `client_name` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — Nom de clickhouse-client ou d’un autre client TCP.
@@ -80,13 +81,14 @@ Vous pouvez tronquer ou supprimer cette table à tout moment sans risque.
 * `script_query_number` ([UInt32](/fr/reference/data-types/int-uint)) — Numéro séquentiel de la requête dans un script multi-requêtes.
 * `script_line_number` ([UInt32](/fr/reference/data-types/int-uint)) — Numéro de ligne, dans un script multi-requêtes, où commence la requête actuelle.
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/fr/reference/data-types/enum)) — Méthode HTTP ayant lancé la requête. `UNKNOWN` si la requête n’est pas arrivée via HTTP, ou si la méthode signalée n’est pas reconnue par ce serveur.
+* `http_host` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — En-tête HTTP `Host` transmis dans la requête HTTP. Il indique le nom d’hôte (et éventuellement le port) utilisé par le client pour s’adresser au serveur. Vide si la requête n’est pas arrivée via HTTP.
 * `http_user_agent` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — En-tête UserAgent transmis dans la requête HTTP.
-* `http_referer` ([String](/fr/reference/data-types/string)) — En-tête HTTP `Referer` transmis dans la requête HTTP (contient une adresse absolue ou partielle de la page qui effectue la requête).
+* `http_referer` ([String](/fr/reference/data-types/string)) — En-tête HTTP `Referer` transmis dans la requête HTTP (contient l’adresse absolue ou partielle de la page à l’origine de la requête).
 * `forwarded_for` ([String](/fr/reference/data-types/string)) — En-tête HTTP `X-Forwarded-For` transmis dans la requête HTTP.
-* `quota_key` ([String](/fr/reference/data-types/string)) — « Clé de quota » spécifiée dans le paramètre quotas.
-* `distributed_depth` ([UInt64](/fr/reference/data-types/int-uint)) — Nombre de fois qu&#39;une query a été relayée entre les serveurs.
+* `quota_key` ([String](/fr/reference/data-types/string)) — « Clé de quota » spécifiée dans le paramètre des quotas.
+* `distributed_depth` ([UInt64](/fr/reference/data-types/int-uint)) — Nombre de fois où une requête a été transmise entre serveurs.
 * `revision` ([UInt32](/fr/reference/data-types/int-uint)) — Révision de ClickHouse.
-* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/fr/reference/data-types/map)) — Les ProfileEvents qui mesurent différentes métriques pour ce thread. Leur description est disponible dans la table system.events.
+* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/fr/reference/data-types/map)) — ProfileEvents mesurant différentes métriques pour ce fil d’exécution. Leur description est disponible dans la table system.events.
 
 **Alias :**
 
