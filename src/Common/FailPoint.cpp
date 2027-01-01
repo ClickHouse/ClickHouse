@@ -285,7 +285,7 @@ namespace DB
     ONCE(delta_kernel_fail_literal_visitor) \
     REGULAR(delta_kernel_force_credentials_fingerprint_drift) \
     ONCE(delta_kernel_force_stale_token_error) \
-    REGULAR(object_storage_force_refresh_callback_success) \
+    REGULAR(delta_kernel_force_credentials_refresh_success) \
     REGULAR(refresh_mv_skip_attach_feature_flag_check) \
     REGULAR(refresh_mv_force_scheduling_feature_flags_missing) \
     REGULAR(refresh_mv_force_coordination_version_conflict) \
@@ -452,6 +452,7 @@ namespace DB
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \
+    REGULAR(merge_task_cancel_before_finalize_part) \
     PAUSEABLE(rmt_mutate_task_pause_in_prepare) \
     PAUSEABLE(rmt_mutate_task_pause_before_rename_part) \
     PAUSEABLE(rmt_mutate_task_pause_after_temporary_part_released) \

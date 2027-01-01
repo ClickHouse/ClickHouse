@@ -27,8 +27,8 @@ GROUP BY t.tags['job'] ORDER BY ALL;
 
 -- Queries see the same samples as when the rows are combined on insert.
 SELECT 'query', tags['job'], arrayMap(x -> (toUnixTimestamp(x.1), x.2), samples)
-FROM prometheusQueryRange({CLICKHOUSE_DATABASE:Identifier}.ts, 'up', 1000, 1030, 15) ORDER BY ALL;
+FROM prometheusQuery({CLICKHOUSE_DATABASE:Identifier}.ts, 'up', start_time = 1000, end_time = 1030, step = 15) ORDER BY ALL;
 SELECT 'query', tags['job'], arrayMap(x -> (toUnixTimestamp(x.1), x.2), samples)
-FROM prometheusQueryRange({CLICKHOUSE_DATABASE:Identifier}.ts, 'count_over_time(up[1m])', 1030, 1030, 15) ORDER BY ALL;
+FROM prometheusQuery({CLICKHOUSE_DATABASE:Identifier}.ts, 'count_over_time(up[1m])', start_time = 1030, end_time = 1030, step = 15) ORDER BY ALL;
 
 DROP TABLE ts;
