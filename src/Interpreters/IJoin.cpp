@@ -58,34 +58,6 @@ void IJoin::setTotals(Chunk chunk)
         totals = std::move(chunk);
 }
 
-Block IJoin::getTotalsBlock() const
-{
-    const auto & chunk = getTotals();
-    if (!chunk)
-        return {};
-    return getJoinSpec().right_header->cloneWithColumns(chunk->getColumns());
-}
-
-static Block makeBlock(const Block & header, Chunk chunk)
-{
-    const size_t num_rows = chunk.getNumRows();
-    Block block = header.cloneWithColumns(chunk.detachColumns());
-    /// A block takes its number of rows from its columns, so without them it has to be told.
-    if (block.columns() == 0)
-        block.setRowsWithoutColumns(num_rows);
-    return block;
-}
-
-Block IJoin::makeLeftBlock(Chunk chunk) const
-{
-    return makeBlock(*getJoinSpec().left_header, std::move(chunk));
-}
-
-Block IJoin::makeRightBlock(Chunk chunk) const
-{
-    return makeBlock(*getJoinSpec().right_header, std::move(chunk));
-}
-
 VectorWithMemoryTracking<JoinColumnSource> IJoin::getConcatenatedResultSources() const
 {
     const auto & spec = getJoinSpec();

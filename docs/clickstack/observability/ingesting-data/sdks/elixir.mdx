@@ -37,7 +37,10 @@ Use the complete HTTPS endpoint, including its port:
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-elixir-app'
 ```
+
+Keep the space after `Bearer`. Unlike most OpenTelemetry SDKs, the Erlang SDK doesn't decode `%20` in this variable.
 
 </Tab>
 <Tab title="Self-managed">
@@ -48,6 +51,7 @@ Use your collector's OTLP HTTP endpoint and ingestion key. Use `http://` instead
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_COLLECTOR_HOST:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-elixir-app'
 ```
 
 </Tab>
@@ -55,6 +59,6 @@ export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 
 ## Verify ingestion {#verify-ingestion}
 
-Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and find your application's service name in Traces.
+Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and search Traces for `my-elixir-app` (or the service name you configured).
 
 For instrumentation and exporter troubleshooting, see the [OpenTelemetry Erlang/Elixir documentation](https://opentelemetry.io/docs/languages/erlang/).
