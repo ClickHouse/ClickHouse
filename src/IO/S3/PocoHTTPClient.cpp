@@ -496,7 +496,7 @@ void PocoHTTPClient::makeRequestInternal(AWS::HTTPRequest & request, AWS::HTTPRe
 {
     if (bearer_token_provider)
     {
-        const auto token = std::get<BearerToken>(bearer_token_provider->get()).token;
+        const auto token = std::get<BearerToken>(bearer_token_provider->get().value).token;
         checkGCPOAuthAccessToken(token);
         request.headers["authorization"] = fmt::format("Bearer {}", token);
     }

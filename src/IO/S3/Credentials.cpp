@@ -2298,7 +2298,7 @@ public:
 
     AWS::Credentials getCredentials() override
     {
-        auto keys = std::get<AWSKeys>(provider->get());
+        auto keys = std::get<AWSKeys>(provider->get().value);
         AWS::Credentials credentials;
         credentials.access_key_id = std::move(keys.access_key_id);
         credentials.secret_access_key = std::move(keys.secret_access_key);
@@ -2312,19 +2312,23 @@ private:
 
 }
 
-AWSKeys toAWSKeys(AWS::Credentials credentials)
+StorageCredentials toStorageCredentials(AWS::Credentials credentials)
 {
-    return AWSKeys{
+    StorageCredentials result{AWSKeys{
         .access_key_id = std::move(credentials.access_key_id),
         .secret_access_key = std::move(credentials.secret_access_key),
-        .session_token = std::move(credentials.session_token)};
+        .session_token = std::move(credentials.session_token)}};
+
+    /// The credentials without an expiration time do not expire.
+    result.expires_at = credentials.expiration;
+    return result;
 }
 
 std::optional<StorageCredentials> AWSCredentialsSource::fetch()
 {
-    LOG_DEBUG(getLogger("AWSCredentialsSource"), "Refreshing AWS credentials after expired token");
+    LOG_DEBUG(getLogger("AWSCredentialsSource"), "Refreshing AWS credentials");
     provider->setNeedRefresh();
-    return toAWSKeys(provider->getCredentials());
+    return toStorageCredentials(provider->getCredentials());
 }
 
 /// Actionable tail of the "server-managed credentials refused" messages. In ClickHouse Cloud the

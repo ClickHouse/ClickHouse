@@ -482,9 +482,9 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
     if (storage_type == StorageType::S3)
     {
         /// The credentials of the chain (instance profile, STS assume-role, web-identity, etc.) are temporary, and these are
-        /// only a copy of the current ones. So when S3 rejects them in a long query, the same chain is asked for new ones.
+        /// only a copy of the current ones. So when they expire in a long query, the same chain is asked for new ones.
         metadata.setStorageCredentials(
-            DB::S3::toAWSKeys(credentials_provider->getCredentials()),
+            DB::S3::toStorageCredentials(credentials_provider->getCredentials()),
             std::make_shared<DB::S3::AWSCredentialsSource>(credentials_provider));
     }
     else
@@ -525,7 +525,7 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
         if (table_metadata.hasStorageCredentials())
             addCredentialsToEngineArgs(args, *table_metadata.getStorageCredentials());
         else
-            addCredentialsToEngineArgs(args, DB::S3::toAWSKeys(credentials_provider->getCredentials()));
+            addCredentialsToEngineArgs(args, DB::S3::toStorageCredentials(credentials_provider->getCredentials()));
     }
 
     auto storage_settings = std::make_shared<DB::DataLakeStorageSettings>();

@@ -121,7 +121,7 @@ namespace
     /// the cache, or for string keys, whose emplace compares key bytes behind the slot. Prefetching a cache-resident slot
     /// is pure overhead.
     template <typename Key, typename Table>
-    bool prefetchesStagedKeys(const Table & table)
+    bool constexpr prefetchesStagedKeys(const Table & table)
     {
         return DB::adaptive_key_stages_bytes<Key> || table.getBufferSizeInBytes() > DB::adaptive_drain_prefetch_min_table_bytes;
     }
@@ -205,7 +205,7 @@ namespace
                 return pos + format.bytes(pos);
         };
 
-        const auto walk_ranges = [&]<bool with_prefetch>() ALWAYS_INLINE
+        [&](bool with_prefetch)
         {
             /// A range is cold until its records are read, and the hardware prefetchers start a new stream
             /// only after its first misses. So whichever reader enters a range first, the prefetch cursor or
@@ -243,19 +243,19 @@ namespace
                     prefetchStagedKey<Key>(table, format, ahead, hash);
                 ahead = next;
             };
-            if constexpr (with_prefetch)
+            if (with_prefetch)
                 for (size_t i = 0; i < DB::adaptive_drain_prefetch_look_ahead; ++i)
                     prefetch_next();
 
             for (size_t range_index = 0; range_index < ranges.size(); ++range_index)
             {
-                if constexpr (!with_prefetch)
+                if (!with_prefetch)
                     request_range(range_index + 1);
                 const char * record = ranges[range_index].data();
                 const char * const end = record + ranges[range_index].size();
                 while (record < end)
                 {
-                    if constexpr (with_prefetch)
+                    if (with_prefetch)
                         prefetch_next();
                     const char * next = with_prefetch ? record + format.bytes(record) : next_record(record, end);
                     const UInt64 hash = format.hash(table, record);
@@ -271,11 +271,7 @@ namespace
                     record = next;
                 }
             }
-        };
-        if (prefetch)
-            walk_ranges.template operator()<true>();
-        else
-            walk_ranges.template operator()<false>();
+        }(prefetch);
         return walk;
     }
 
@@ -285,7 +281,7 @@ namespace
     /// metadata in the high bits of the counts. With `copy_keys`, the next block overwrites the records,
     /// so the counting table copies its new keys into `arena` and the top keeps copies of its own.
     template <bool copy_keys, typename Table, typename Filter, typename Format, typename TopK>
-    size_t NO_INLINE countPartitionGroups(
+    size_t countPartitionGroups(
         Table & counting_table,
         Arena * arena,
         const AdaptiveRecordRanges & ranges,
@@ -627,7 +623,7 @@ private:
 
     struct RoutedCell
     {
-        typename Table::key_type key;
+        Table::key_type key;
         AggregateDataPtr * mapped;
         size_t hash;
     };
@@ -683,7 +679,7 @@ private:
     /// during its callback because the next read reuses its buffer. The read stays out of line
     /// to keep the code for units that did not spill small.
     template <typename F>
-    void NO_INLINE forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
+    void forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
     {
         const auto group_format = aggregator.spilledGroupRecordFormat<Method>();
         const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
@@ -765,7 +761,7 @@ private:
 };
 
 template <typename Method, bool copy_keys, typename Table, typename Filter>
-size_t NO_INLINE Aggregator::drainAdaptivePartition(
+size_t Aggregator::drainAdaptivePartition(
     Table & table,
     Arena * arena,
     const AdaptiveRecordRanges & ranges,
@@ -931,7 +927,7 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
 }
 
 template <typename KeyFormat, typename Table, typename Filter>
-size_t NO_INLINE Aggregator::drainSpilledGroups(
+size_t Aggregator::drainSpilledGroups(
     const SpilledGroupRecord<KeyFormat> & format,
     Table & table,
     Arena * arena,
@@ -940,7 +936,7 @@ size_t NO_INLINE Aggregator::drainSpilledGroups(
     AdaptiveMergeTask & task,
     SpilledGroupStream * streamed) const
 {
-    using Key = typename SpilledGroupRecord<KeyFormat>::RecordKey;
+    using Key = SpilledGroupRecord<KeyFormat>::RecordKey;
     return walkStagedRecords(
         format,
         table,
@@ -959,7 +955,7 @@ size_t NO_INLINE Aggregator::drainSpilledGroups(
 
 template <typename Method>
 template <typename Filter>
-size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
+size_t Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
     Table & table, Arena * arena, const Filter & filter, bool keep_null_key, const ParallelMergeThreshold & parallel_merge) const
 {
     /// A unit gets a batch proportional to its share of the work. Small units merge in place.
@@ -1585,7 +1581,7 @@ size_t Aggregator::collectAdaptiveTableStatistics(
 }
 
 template <typename Method>
-void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
+void Aggregator::addMergeCountedTablesToBounds(
     std::span<const AggregatedDataVariantsPtr> sources,
     const AdaptivePartitionLayout & layout,
     Int32 bucket,
@@ -1919,8 +1915,7 @@ AggregatedDataVariantsPtr Aggregator::createAdaptiveMergeDestination() const
 }
 
 Aggregator::ParallelMergeThreshold
-Aggregator::parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) const
-{
+Aggregator::parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) {
     /// While the workers are busy, a group larger than a worker's share can hold up the merge, and very large states
     /// amortize the pool even when other groups are busy. Without the producers' estimate of the merge work, only a group
     /// of very large states takes the pool then. Small states do not justify its setup even with idle workers.
