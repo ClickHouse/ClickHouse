@@ -65,8 +65,7 @@ std::optional<std::chrono::milliseconds> parseRetryAfter(const std::string & val
 }
 
 #if USE_SSL && !defined(_WIN32)
-/// Every read and write of the socket returns at once and reports retry, so that OpenSSL hands the control back after
-/// every one of them: the fiber-aware sockets of ClickHouse have the same BIO.
+/// The BIO of the fiber-aware sockets of ClickHouse: every read and write returns at once and reports retry.
 Poco::Net::SocketImpl * socketOf(BIO * bio)
 {
     return static_cast<Poco::Net::SocketImpl *>(BIO_get_data(bio));
@@ -142,9 +141,8 @@ const BIO_METHOD * otlpBioMethod()
     return method;
 }
 
-/// Poco waits between the reads of one TLS record by the timeouts of the socket, which the hooks keep equal to the
-/// time left to the deadline. With the default BIO a blocking `SSL_read` reads the whole record inside one call, each
-/// receive limited by the socket timeout alone: a record sent in a trickle held a request past the deadline.
+/// Poco bounds its reads of one TLS record only when `SSL_read` returns after every receive: with the default BIO a
+/// blocking read takes the whole record inside one call, each receive limited by the socket timeout alone.
 void setNonBlockingBIO(Poco::Net::HTTPClientSession & http)
 {
     static_cast<Poco::Net::SecureStreamSocketImpl *>(http.socket().impl())->setBioMethod(otlpBioMethod());
