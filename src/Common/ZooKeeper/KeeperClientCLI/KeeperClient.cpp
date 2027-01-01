@@ -178,6 +178,7 @@ KeeperClientBase::KeeperClientBase(WriteBuffer & cout_, WriteBuffer & cerr_)
         std::make_shared<SetCommand>(),
         std::make_shared<CreateCommand>(),
         std::make_shared<TouchCommand>(),
+        std::make_shared<IncrementCommand>(),
         std::make_shared<GetCommand>(),
         std::make_shared<ExistsCommand>(),
         std::make_shared<GetStatCommand>(),

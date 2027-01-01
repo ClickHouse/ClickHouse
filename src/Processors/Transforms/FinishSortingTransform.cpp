@@ -8,7 +8,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-static bool isPrefix(const SortDescription & pref_descr, const SortDescription & descr)
+static bool isPrefix(const PositionalSortDescription & pref_descr, const PositionalSortDescription & descr)
 {
     if (pref_descr.size() > descr.size())
         return false;
@@ -22,8 +22,8 @@ static bool isPrefix(const SortDescription & pref_descr, const SortDescription &
 
 FinishSortingTransform::FinishSortingTransform(
     SharedHeader header,
-    const SortDescription & description_sorted_,
-    const SortDescription & description_to_sort_,
+    const PositionalSortDescription & description_sorted_,
+    const PositionalSortDescription & description_to_sort_,
     size_t max_merged_block_size_,
     UInt64 limit_,
     bool increase_sort_description_compile_attempts)
@@ -35,21 +35,7 @@ FinishSortingTransform::FinishSortingTransform(
                         "Can't finish sorting. SortDescription "
                         "of already sorted stream is not prefix of SortDescription needed to sort");
 
-    /// Remove constants from description_sorted_.
-    SortDescription description_sorted_without_constants;
-    description_sorted_without_constants.reserve(description_sorted_.size());
-    size_t num_columns = const_columns_to_remove.size();
-    for (const auto & column_description : description_sorted_)
-    {
-        auto pos = header->getPositionByName(column_description.column_name);
-
-        if (pos < num_columns && !const_columns_to_remove[pos])
-            description_sorted_without_constants.push_back(column_description);
-    }
-    /// The target description is modified in SortingTransform constructor.
-    /// To avoid doing the same actions with description_sorted just copy it from prefix of target description.
-    for (const auto & column_sort_desc : description_sorted_without_constants)
-        description_with_positions.emplace_back(column_sort_desc, header_without_constants.getPositionByName(column_sort_desc.column_name));
+    sorted_prefix = removeConstantsFromDescription(description_sorted_);
 }
 
 void FinishSortingTransform::consume(Chunk chunk)
@@ -73,7 +59,7 @@ void FinishSortingTransform::consume(Chunk chunk)
     /// does not accept a `ColumnReplicated` or a `ColumnSparse`.
     size_t num_rows = chunk.getNumRows();
     auto columns = chunk.detachColumns();
-    for (const auto & desc : description_with_positions)
+    for (const auto & desc : sorted_prefix)
         columns[desc.column_number] = columns[desc.column_number]->convertToFullIfWrapped();
     chunk.setColumns(std::move(columns), num_rows);
 
@@ -91,7 +77,7 @@ void FinishSortingTransform::consume(Chunk chunk)
         while (high - low > 1)
         {
             ssize_t mid = (low + high) / 2;
-            if (!less(last_chunk.getColumns(), chunk.getColumns(), last_chunk.getNumRows() - 1, mid, description_with_positions))
+            if (!less(last_chunk.getColumns(), chunk.getColumns(), last_chunk.getNumRows() - 1, mid, sorted_prefix))
                 low = mid;
             else
                 high = mid;

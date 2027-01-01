@@ -323,36 +323,40 @@ Expression ((Project names + (Before ORDER BY + (Projection + WHERE))))
                   ReadFromMergeTree (ParallelRead default.lineitem)
 -- Q16
 DelayedCreatingSets
-  Expression ((Project names + (Before ORDER BY + Projection)))
-    Sorting
-      MergingAggregated
-        GatherExchange
-          Aggregating
-            Expression ((Before GROUP BY + WHERE))
-              JoinLogical (Shuffle HashJoin )
-                Expression ((WHERE + Change column names to column identifiers))
-                  ShuffleExchange
-                    ReadFromMergeTree (ParallelRead default.partsupp)
-                Expression ((WHERE + Change column names to column identifiers))
-                  ShuffleExchange
-                    ReadFromMergeTree (ParallelRead default.part)
+  Expression (Project names)
+    GatherExchange
+      Expression ((Before ORDER BY + Projection))
+        Sorting
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression ((Before GROUP BY + WHERE))
+                  JoinLogical (Shuffle HashJoin )
+                    Expression ((WHERE + Change column names to column identifiers))
+                      ShuffleExchange
+                        ReadFromMergeTree (ParallelRead default.partsupp)
+                    Expression ((WHERE + Change column names to column identifiers))
+                      ShuffleExchange
+                        ReadFromMergeTree (ParallelRead default.part)
 -- Q16 rewrite_in_to_join
-Expression ((Project names + (Before ORDER BY + Projection)))
-  Sorting
-    MergingAggregated
-      GatherExchange
-        Aggregating
-          Expression ((Before GROUP BY + (WHERE + Compute the result of IN from the join)))
-            JoinLogical (Broadcast HashJoin )
-              JoinLogical (Shuffle HashJoin )
-                Expression (Change column names to column identifiers)
-                  ShuffleExchange
-                    ReadFromMergeTree (ParallelRead default.partsupp)
-                Expression (((WHERE + Compute the result of IN from the join) + Change column names to column identifiers))
-                  ShuffleExchange
-                    ReadFromMergeTree (ParallelRead default.part)
-              Expression (((Create the result of IN for the matched rows + (Project names + Projection)) + (WHERE + Change column names to column identifiers)))
-                ReadFromMergeTree (ReplicatedRead default.supplier)
+Expression (Project names)
+  GatherExchange
+    Expression ((Before ORDER BY + Projection))
+      Sorting
+        MergingAggregated
+          ShuffleExchange
+            Aggregating
+              Expression ((Before GROUP BY + (WHERE + Compute the result of IN from the join)))
+                JoinLogical (Broadcast HashJoin )
+                  JoinLogical (Shuffle HashJoin )
+                    Expression (Change column names to column identifiers)
+                      ShuffleExchange
+                        ReadFromMergeTree (ParallelRead default.partsupp)
+                    Expression (((WHERE + Compute the result of IN from the join) + Change column names to column identifiers))
+                      ShuffleExchange
+                        ReadFromMergeTree (ParallelRead default.part)
+                  Expression (((Create the result of IN for the matched rows + (Project names + Projection)) + (WHERE + Change column names to column identifiers)))
+                    ReadFromMergeTree (ReplicatedRead default.supplier)
 -- Q17
 Expression ((Project names + Projection))
   MergingAggregated
