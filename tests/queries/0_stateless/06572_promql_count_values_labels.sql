@@ -33,6 +33,9 @@ SELECT '-- without the value label';
 SELECT tags, samples FROM prometheusQueryRange('prometheus', 'count_values without (host, v) ("v", m)', 100, 120, 10) ORDER BY toString(tags);
 SELECT '-- without the metric name, which the value cannot replace';
 SELECT tags, samples FROM prometheusQueryRange('prometheus', 'count_values without (host) ("__name__", m)', 100, 120, 10) ORDER BY toString(tags);
+SELECT '-- the value label is built after the samples are counted, not for each sample';
+SELECT arrayLastIndex(line -> line LIKE '%FUNCTION timeSeriesPrometheusValueToString(%', plan) BETWEEN 1 AND arrayFirstIndex(line -> line LIKE '%Aggregating%', plan)
+FROM (SELECT groupArray(explain) AS plan FROM (EXPLAIN actions = 1, compact = 0, pretty = 0 SELECT * FROM prometheusQueryRange('prometheus', 'count_values by (job) ("v", m)', 100, 120, 10)));
 SELECT '-- many steps: memory must not grow with the square of their number';
 SELECT tags, length(samples), arraySum(s -> s.2, samples) FROM prometheusQueryRange('prometheus', 'count_values("v", m)', 100, 120, 0.002) ORDER BY toString(tags) SETTINGS max_memory_usage = '500M';
 

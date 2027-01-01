@@ -45,6 +45,8 @@
 -- without the metric name, which the value cannot replace
 {'job':'a'}	[('1970-01-01 00:01:40.000',2),('1970-01-01 00:01:50.000',2),('1970-01-01 00:02:00.000',2)]
 {'job':'b'}	[('1970-01-01 00:01:50.000',1),('1970-01-01 00:02:00.000',2)]
+-- the value label is built after the samples are counted, not for each sample
+1
 -- many steps: memory must not grow with the square of their number
 {'v':'-0'}	1	1
 {'v':'0'}	1	1
