@@ -54,3 +54,5 @@ expr key tuple	3000
 expr key tuple keep plan	1
 key has	0	3000
 key not has keep plan	1
+key has raw byte	10
+key has raw byte noidx	10

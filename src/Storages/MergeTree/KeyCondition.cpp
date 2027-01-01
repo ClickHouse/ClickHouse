@@ -4672,8 +4672,9 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (canBeSafelyCast(set_element_type, key_column_type))
         {
             transformed_set_columns[set_element_index] = castColumn({set_column, set_element_type, {}}, key_column_type);
+            /// A `Bool` key can hold a byte other than 0 and 1, which equals the element but not its cast into `Bool`.
             if (castChangedComparedValue(set_column, set_element_type, transformed_set_columns[set_element_index], key_column_type))
-                out_is_exact = false;
+                return false;
             continue;
         }
 
