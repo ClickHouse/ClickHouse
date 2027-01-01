@@ -666,6 +666,32 @@ void renameShortIdentifier(const ASTPtr & ast, const String & name, const String
         renameShortIdentifier(child, name, new_name);
 }
 
+/// Collect the alias declarations of an `INTERPOLATE` item expression. Subqueries have their own aliases and are not visited.
+void collectAliasDeclarations(const ASTPtr & ast, std::unordered_set<String> & aliases)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+
+    for (const auto & child : ast->children)
+        collectAliasDeclarations(child, aliases);
+}
+
+/// Rename the alias declarations with the name `name` in an `INTERPOLATE` item expression. Subqueries are not visited.
+void renameAliasDeclarations(const ASTPtr & ast, const String & name, const String & new_name)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (ast->tryGetAlias() == name)
+        ast->setAlias(new_name);
+
+    for (const auto & child : ast->children)
+        renameAliasDeclarations(child, name, new_name);
+}
+
 }
 
 ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
@@ -834,6 +860,53 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 
             if (has_renamed_columns)
             {
+                /// An alias declared in an item expression may have the name given to a column from outside, e.g. `y` in
+                /// `INTERPOLATE (x AS x + (1 AS y))` with the column `x` named `y` from outside. Then the query would have
+                /// two different expressions for this alias. Rename such an alias and its references to a fresh name.
+                std::unordered_set<String> new_names;
+                for (size_t i = 0; i < projection_columns.size(); ++i)
+                    if (projection_column_names_before_override[i] != projection_columns[i].name)
+                        new_names.insert(projection_columns[i].name);
+
+                std::unordered_set<String> used_names;
+                bool used_names_collected = false;
+                for (const auto & interpolate_element_ast : interpolate_ast->children)
+                {
+                    auto & interpolate_element = interpolate_element_ast->as<ASTInterpolateElement &>();
+                    std::unordered_set<String> aliases;
+                    collectAliasDeclarations(interpolate_element.expr, aliases);
+                    for (const auto & alias : aliases)
+                    {
+                        /// The interpolated column itself is referenced by its name in this query, it is renamed below.
+                        if (!new_names.contains(alias) || alias == interpolate_element.column)
+                            continue;
+
+                        if (!used_names_collected)
+                        {
+                            collectShortIdentifierNames(select_query, used_names);
+                            collectShortIdentifierNames(interpolate_ast, used_names);
+                            for (size_t i = 0; i < projection_columns.size(); ++i)
+                            {
+                                used_names.insert(projection_column_names_before_override[i]);
+                                used_names.insert(projection_columns[i].name);
+                            }
+                            used_names_collected = true;
+                        }
+
+                        String fresh_name;
+                        for (size_t i = 1;; ++i)
+                        {
+                            fresh_name = alias + "_" + std::to_string(i);
+                            if (!used_names.contains(fresh_name))
+                                break;
+                        }
+                        used_names.insert(fresh_name);
+
+                        renameShortIdentifier(interpolate_element.expr, alias, fresh_name);
+                        renameAliasDeclarations(interpolate_element.expr, alias, fresh_name);
+                    }
+                }
+
                 ASTs renamed_interpolate_elements;
                 renamed_interpolate_elements.reserve(interpolate_ast->children.size());
                 for (const auto & interpolate_element_ast : interpolate_ast->children)
