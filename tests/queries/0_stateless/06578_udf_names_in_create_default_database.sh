@@ -23,7 +23,7 @@ INSERT INTO ${OTHER}.src VALUES (7);
 
 CREATE OR REPLACE FUNCTION ${F}_dict AS x -> dictGet(d, 'v', x);
 CREATE OR REPLACE FUNCTION ${F}_table AS () -> (SELECT max(v) FROM src);
-CREATE OR REPLACE FUNCTION ${F}_cte AS () -> (WITH src AS (SELECT v + 1000 AS v FROM src) SELECT max(v) FROM src);
+CREATE OR REPLACE FUNCTION ${F}_cte AS () -> (WITH src AS (SELECT v + 1000 AS v FROM src AS src) SELECT max(v) FROM src);
 CREATE OR REPLACE FUNCTION ${F}_in AS (x, a) -> x IN a;
 CREATE OR REPLACE FUNCTION ${F}_in_column AS x -> x IN arr;
 CREATE OR REPLACE FUNCTION ${F}_alias AS x -> (WITH 'd' AS e SELECT dictGet(e, 'v', x));
@@ -38,8 +38,9 @@ CREATE VIEW ${OTHER}.view_cte AS SELECT ${F}_cte() AS r;
 CREATE VIEW ${OTHER}.view_outer_cte AS WITH src AS (SELECT toUInt64(1) AS v) SELECT ${F}_table() AS r, v FROM src;
 
 CREATE TABLE ins (id UInt64) ENGINE = MergeTree ORDER BY id;
-CREATE MATERIALIZED VIEW ${OTHER}.mv ENGINE = MergeTree ORDER BY tuple() AS SELECT id, assumeNotNull(${F}_table()) AS r FROM ins;
+CREATE MATERIALIZED VIEW ${OTHER}.mv ENGINE = MergeTree ORDER BY tuple() AS SELECT id, assumeNotNull(${F}_table()) AS r FROM ins AS src;
 INSERT INTO ins VALUES (1);
+CREATE VIEW ${OTHER}.view_dict AS SELECT ${F}_dict(id) AS r FROM ins AS d;
 CREATE MATERIALIZED VIEW ${OTHER}.rmv REFRESH EVERY 1 YEAR ENGINE = MergeTree ORDER BY tuple() AS SELECT assumeNotNull(${F}_table()) AS r;
 SYSTEM WAIT VIEW ${OTHER}.rmv;
 
@@ -57,6 +58,7 @@ SELECT 'view_alias_table', * FROM ${OTHER}.view_alias_table;
 SET skip_redundant_aliases_in_udf = 1;
 CREATE TABLE ${OTHER}.t_marked (id UInt64, arr Array(UInt64), v ALIAS ${F}_dict(id), w ALIAS ${F}_in_column(id)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO ${OTHER}.t_marked (id, arr) VALUES (1, [1]), (2, [1]);
+ALTER TABLE ${OTHER}.t_marked ADD COLUMN u UInt64 ALIAS ${F}_dict(id);
 "
 
 $CLICKHOUSE_CLIENT --query "
@@ -66,9 +68,10 @@ SELECT 'view_table', * FROM view_table;
 SELECT 'view_cte', * FROM view_cte;
 SELECT 'view_outer_cte', * FROM view_outer_cte;
 SELECT 'mv', r FROM mv;
+SELECT 'view_dict', * FROM view_dict;
 SELECT 'rmv', r FROM rmv;
 SELECT 't_in', id, v FROM t_in ORDER BY id;
-SELECT 't_marked', id, v, w FROM t_marked ORDER BY id;
+SELECT 't_marked', id, v, w, u FROM t_marked ORDER BY id;
 DELETE FROM ${CLICKHOUSE_DATABASE}.t WHERE v = 42;
 SELECT 'left', id FROM ${CLICKHOUSE_DATABASE}.t;
 "

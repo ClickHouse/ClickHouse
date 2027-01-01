@@ -7,9 +7,10 @@ view_table	42
 view_cte	1042
 view_outer_cte	1	1
 mv	42
+view_dict	42
 rmv	42
 t_in	1	1
 t_in	2	0
-t_marked	1	42	1
-t_marked	2	0	0
+t_marked	1	42	1	42
+t_marked	2	0	0	0
 left	2

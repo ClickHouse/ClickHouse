@@ -153,7 +153,7 @@ public:
     void keepAmbiguousNames(const IAST & definition)
     {
         keep_ambiguous_names = true;
-        collectAllAliases(definition, /* is_table_expression= */ false);
+        collectAllAliases(definition);
     }
 
 private:
@@ -164,10 +164,8 @@ private:
     std::set<String> external_tables;
     bool reject_temporary_table_refresh_dependencies = true;
     bool keep_ambiguous_names = false;
-    /// All the aliases of the definition given to `keepAmbiguousNames`.
+    /// The aliases of expressions in the definition given to `keepAmbiguousNames`.
     UnorderedSetWithMemoryTracking<String> definition_aliases;
-    /// The ones that a name in `FROM` can refer to: the aliases of table expressions and of identifiers.
-    UnorderedSetWithMemoryTracking<String> definition_table_aliases;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -183,6 +181,8 @@ private:
     mutable std::unordered_map<String, std::vector<WithDeclaration>> with_aliases;
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
+    /// The aliases that a name in `FROM` of the current select query can refer to.
+    mutable UnorderedSetWithMemoryTracking<String> table_aliases;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
     /// common table expression with `USING KEY`. In the scope of a recursive member they have
@@ -230,6 +230,12 @@ private:
         for (const auto & child : select.children)
             collectAliases(child);
 
+        auto enclosing_table_aliases = std::move(table_aliases);
+        table_aliases.clear();
+        if (keep_ambiguous_names)
+            for (const auto & child : select.children)
+                collectTableAliases(*child, /* is_table_expression= */ false);
+
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
 
@@ -241,6 +247,7 @@ private:
                 visit(child);
         }
 
+        table_aliases = std::move(enclosing_table_aliases);
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
     }
@@ -387,19 +394,34 @@ private:
             collectAliases(child);
     }
 
-    /// Unlike `collectAliases`, descends into the nested select queries and the table expressions.
-    void collectAllAliases(const IAST & ast, bool is_table_expression)
+    /// Collect the aliases of table expressions and of identifiers, skipping nested select queries.
+    void collectTableAliases(const IAST & ast, bool is_table_expression) const
     {
-        String alias = ast.tryGetAlias();
-        if (!alias.empty())
-        {
-            definition_aliases.insert(alias);
-            if (is_table_expression || ast.as<ASTIdentifier>())
-                definition_table_aliases.insert(alias);
-        }
+        if (ast.as<ASTSelectQuery>() || ast.as<ASTSelectWithUnionQuery>())
+            return;
+
+        /// In `FROM src AS src` the name is the table, not the alias.
+        const String alias = ast.tryGetAlias();
+        const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast);
+        if (!alias.empty() && (identifier ? identifier->name() != alias : is_table_expression))
+            table_aliases.insert(alias);
 
         for (const auto & child : ast.children)
-            collectAllAliases(*child, ast.as<ASTTableExpression>() != nullptr);
+            collectTableAliases(*child, ast.as<ASTTableExpression>() != nullptr);
+    }
+
+    /// Unlike `collectAliases`, descends into the nested select queries and the table expressions.
+    void collectAllAliases(const IAST & ast)
+    {
+        /// The alias of a table expression cannot be used as an expression.
+        const bool is_table_expression = ast.as<ASTTableExpression>() != nullptr;
+        for (const auto & child : ast.children)
+        {
+            const String alias = child->tryGetAlias();
+            if (!alias.empty() && !is_table_expression)
+                definition_aliases.insert(alias);
+            collectAllAliases(*child);
+        }
     }
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
@@ -518,7 +540,7 @@ private:
         /// There is temporary table with such name, should not be rewritten.
         if (external_tables.contains(identifier.shortName()))
             return;
-        if (definition_table_aliases.contains(identifier.name()))
+        if (table_aliases.contains(identifier.name()))
             return;
         /// This is a common table expression of an enclosing select query.
         if (isWithAlias(identifier.name()))
