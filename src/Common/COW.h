@@ -1,7 +1,7 @@
 #pragma once
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
-#include <boost/smart_ptr/intrusive_ref_counter.hpp>
+#include <atomic>
 #include <initializer_list>
 
 #include <base/defines.h>
@@ -11,6 +11,10 @@
   * Allows to work with shared immutable objects and sometimes unshare and mutate you own unique copy.
   *
   * Usage:
+
+    class Column;
+    void intrusive_ptr_add_ref(const Column * c);
+    void intrusive_ptr_release(const Column * c);
 
     class Column : public COW<Column>
     {
@@ -27,6 +31,9 @@
 
         virtual ~Column() {}
     };
+
+    void intrusive_ptr_add_ref(const Column * c) { c->incrementRefCount(); }
+    void intrusive_ptr_release(const Column * c) { if (c->decrementRefCount()) delete c; }
 
   * It will provide 'create' and 'mutate' methods.
   * And 'Ptr' and 'MutablePtr' types.
@@ -75,7 +82,7 @@
   *   to use std::unique_ptr for it somehow.
   */
 template <typename Derived>
-class COW : public boost::intrusive_ref_counter<Derived>
+class COW
 {
     friend Derived;
 
@@ -83,10 +90,22 @@ private:
     Derived * derived() { return static_cast<Derived *>(this); }
     const Derived * derived() const { return static_cast<const Derived *>(this); }
 
+    /// The number of `mutable_ptr` and `immutable_ptr` to the object. A copy of the object starts from zero.
+    mutable std::atomic<unsigned> ref_counter{0};
+
     COW() = default;
-    COW(const COW&) = default;
+    COW(const COW &) noexcept {}
 
 public:
+    COW & operator=(const COW &) noexcept { return *this; } // NOLINT(cert-oop54-cpp)
+
+    [[nodiscard]] unsigned use_count() const noexcept { return ref_counter.load(std::memory_order_acquire); }
+
+    /// For `intrusive_ptr_add_ref` and `intrusive_ptr_release` of `Derived`.
+    void incrementRefCount() const noexcept { ref_counter.fetch_add(1, std::memory_order_acq_rel); }
+    /// Returns true if it was the last reference.
+    [[nodiscard]] bool decrementRefCount() const noexcept { return ref_counter.fetch_sub(1, std::memory_order_acq_rel) == 1; }
+
     template <typename T>
     class mutable_ptr : public boost::intrusive_ptr<T> /// NOLINT
     {
@@ -273,8 +292,7 @@ public:
   * ConcreteColumn
   *  COWHelper<IColumn, ConcreteColumn>
   *   IColumn
-  *    CowPtr<IColumn>
-  *     boost::intrusive_ref_counter<IColumn>
+  *    COW<IColumn>
   *
   * See example in "cow_columns.cpp".
   */

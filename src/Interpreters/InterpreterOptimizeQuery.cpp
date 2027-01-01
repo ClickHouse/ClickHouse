@@ -16,6 +16,7 @@
 #include <Access/ContextAccess.h>
 #include <Planner/Utils.h>
 #include <Common/typeid_cast.h>
+#include <Common/FailPoint.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -37,6 +38,11 @@ namespace ErrorCodes
     extern const int THERE_IS_NO_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int UNKNOWN_TABLE;
+}
+
+namespace FailPoints
+{
+    extern const char optimize_query_pause_before_storage_call[];
 }
 
 
@@ -65,14 +71,14 @@ BlockIO InterpreterOptimizeQuery::execute()
                         "Table {} does not exist on the initiator. The other hosts do not run the query as the initiating user. So the "
                         "initiator must check the columns that DEDUPLICATE compares. Run the query on a host that has this table. "
                         "Alternatively, let every host check the query as the initiating user. For that, enable the server setting "
-                        "distributed_ddl_use_initial_user_and_roles on every host, and set distributed_ddl_entry_format_version to at least {}",
-                        table_id.getNameForLogs(), DDLLogEntry::INITIATOR_USER_VERSION);
+                        "distributed_ddl_use_initial_user_and_roles on every host",
+                        table_id.getNameForLogs());
                 if (castStorage<StorageAlias>(table, DeferredTable::Load))
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "Table {} is an Alias. The other hosts do not run the query as the initiating user, so they would not check SELECT "
                         "on its target. Run OPTIMIZE ... ON CLUSTER ... DEDUPLICATE on the target table. Alternatively, enable the server "
-                        "setting distributed_ddl_use_initial_user_and_roles on every host, and set distributed_ddl_entry_format_version to at least {}",
-                        table_id.getNameForLogs(), DDLLogEntry::INITIATOR_USER_VERSION);
+                        "setting distributed_ddl_use_initial_user_and_roles on every host",
+                        table_id.getNameForLogs());
                 if (auto view = castStorage<StorageMaterializedView>(table, DeferredTable::Load))
                 {
                     auto view_metadata = view->getInMemoryMetadataPtr(context, false);
@@ -197,6 +203,7 @@ BlockIO InterpreterOptimizeQuery::execute()
     }
 
     getContext()->onQueryExecutionStarted();
+    FailPointInjection::pauseFailPoint(FailPoints::optimize_query_pause_before_storage_call);
     table->optimize(query_ptr, metadata_snapshot, ast.partition, ast.final, ast.deduplicate, column_names, ast.cleanup, getContext());
     return {};
 }

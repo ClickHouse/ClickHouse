@@ -221,6 +221,9 @@ bool atomSafelySubstitutable(const ActionsDAG::Node * node, const SubstitutionMa
             /// rejects a left argument that does not match the type the set was built with
             if (!it->second.type->equals(*child->result_type))
                 return false;
+            /// `IN` compares floats bitwise, while a sort-based join takes every NaN as one key
+            if (is_set_check && hasTypeThatCanContainFloat(child->result_type))
+                return false;
             ++substituted_keys;
         }
         else if (child->type != ActionsDAG::ActionType::COLUMN)
