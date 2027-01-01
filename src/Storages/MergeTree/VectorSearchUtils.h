@@ -17,6 +17,8 @@ struct VectorSearchParameters
     /// Other metadata
     bool additional_filters_present; /// SELECT contains a WHERE or PREWHERE clause
     bool return_distances;
+
+    bool operator==(const VectorSearchParameters &) const = default;
 };
 
 using OptionalVectorSearchParameters = std::optional<VectorSearchParameters>;
