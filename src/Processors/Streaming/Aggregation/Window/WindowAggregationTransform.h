@@ -5,7 +5,7 @@
 #include <Processors/Streaming/Aggregation/Window/WindowStates.h>
 #include <Processors/Transforms/finalizeChunk.h>
 
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>

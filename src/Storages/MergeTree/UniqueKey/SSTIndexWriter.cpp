@@ -394,6 +394,7 @@ struct SSTIndexWriter::Impl
     std::unique_ptr<rocksdb::Env> sst_env;
     std::unique_ptr<rocksdb::SstFileWriter> writer;
     bool opened = false;
+    bool fsync = false;
     Stopwatch lifetime_watch;
     /// Previous key fed to `addEncoded`, for the adjacent-duplicate check
     /// (callers feed keys in ascending encoded order, so equal keys are adjacent).
@@ -457,7 +458,7 @@ void SSTIndexWriter::openOutputStreamOnFirstEntry()
 }
 #endif
 
-UInt64 SSTIndexWriter::finish(MergeTreeDataPartChecksums & out_checksums, bool fsync)
+void SSTIndexWriter::finishAsync(MergeTreeDataPartChecksums & out_checksums, bool fsync)
 {
 #if USE_ROCKSDB
     if (finalized)
@@ -472,9 +473,8 @@ UInt64 SSTIndexWriter::finish(MergeTreeDataPartChecksums & out_checksums, bool f
     /// Empty input: the output stream was never opened, so no `.sst` is produced.
     if (!impl->out_file)
     {
-        finalized = true;
         LOG_DEBUG(getWriterLogger(), "Finished empty SST (no .sst produced)");
-        return 0;
+        return;
     }
 
     /// Without `expected_keys`, `Finish` allocates the whole Bloom filter.
@@ -493,21 +493,46 @@ UInt64 SSTIndexWriter::finish(MergeTreeDataPartChecksums & out_checksums, bool f
     impl->hashing_out->finalize();
     out_checksums.addFile(FILE_NAME, impl->hashing_out->count(), impl->hashing_out->getHash());
 
-    /// Finalize (and optionally fsync) the part-storage file inline.
-    impl->out_file->finalize();
-    if (fsync)
-        impl->out_file->sync();
-
-    /// `finalized` guards the destructor: the file is committed now.
-    finalized = true;
     LOG_DEBUG(getWriterLogger(), "Wrote SST {}: {} entries, {} bytes{}",
-        FILE_NAME, entries_added, impl->hashing_out->count(), fsync ? ", fsynced" : "");
-    return entries_added;
+        FILE_NAME, entries_added, impl->hashing_out->count(), fsync ? ", to be fsynced" : "");
+
+    /// A delayed INSERT keeps one writer per partition until `waitFinished`.
+    impl->writer.reset();
+    impl->sst_env.reset();
+    impl->hashing_out.reset();
+
+    impl->fsync = fsync;
+    impl->out_file->preFinalize();
 #else
     (void)out_checksums; (void)fsync;
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "SSTIndexWriter requires RocksDB support (USE_ROCKSDB=1)");
 #endif
+}
+
+void SSTIndexWriter::waitFinished()
+{
+#if USE_ROCKSDB
+    if (impl->out_file)
+    {
+        impl->out_file->finalize();
+        if (impl->fsync)
+            impl->out_file->sync();
+    }
+
+    /// `finalized` guards the destructor: the file is committed now.
+    finalized = true;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "SSTIndexWriter requires RocksDB support (USE_ROCKSDB=1)");
+#endif
+}
+
+UInt64 SSTIndexWriter::finish(MergeTreeDataPartChecksums & out_checksums, bool fsync)
+{
+    finishAsync(out_checksums, fsync);
+    waitFinished();
+    return entries_added;
 }
 
 SSTIndexWriter::~SSTIndexWriter()
@@ -614,6 +639,15 @@ SSTIndexWriter::SortedKeys sortKeys(
 }
 
 /// Adds one entry per key; a repeated key throws CORRUPTED_DATA.
+std::unique_ptr<SSTIndexWriter> addSortedKeys(
+    IDataPartStorage & part_storage, const SSTIndexWriter::SortedKeys & keys, ContextPtr context)
+{
+    auto writer = std::make_unique<SSTIndexWriter>(part_storage, context, keys.encoded.size());
+    for (size_t i = 0; i < keys.encoded.size(); ++i)
+        writer->addEncoded(keys.encoded[i], keys.part_offsets[i]);
+    return writer;
+}
+
 UInt64 writeSortedKeys(
     IDataPartStorage & part_storage,
     const SSTIndexWriter::SortedKeys & keys,
@@ -624,10 +658,7 @@ UInt64 writeSortedKeys(
     if (keys.encoded.empty())
         return 0;
 
-    auto writer = std::make_unique<SSTIndexWriter>(part_storage, context, keys.encoded.size());
-    for (size_t i = 0; i < keys.encoded.size(); ++i)
-        writer->addEncoded(keys.encoded[i], keys.part_offsets[i]);
-    return writer->finish(out_checksums, fsync);
+    return addSortedKeys(part_storage, keys, context)->finish(out_checksums, fsync);
 }
 
 /// A key the block repeats keeps one row: `overwrite` the last in block order, `ignore` the first; `abort` refuses
@@ -754,7 +785,7 @@ SSTIndexWriter::SortedKeys SSTIndexWriter::sortKeysOnInsert(
 }
 
 
-UInt64 SSTIndexWriter::writeDenseIndexOnInsert(
+std::unique_ptr<SSTIndexWriter> SSTIndexWriter::writeDenseIndexOnInsert(
     IDataPartStorage & storage,
     const SortedKeys & keys,
     MergeTreeDataPartChecksums & out_checksums,
@@ -775,7 +806,12 @@ UInt64 SSTIndexWriter::writeDenseIndexOnInsert(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "UNIQUE KEY dense index requires full part storage, got part storage type {}",
             storage.getType().toString());
-    return writeSortedKeys(storage, keys, out_checksums, fsync, context);
+    if (keys.encoded.empty())
+        return nullptr;
+
+    auto writer = addSortedKeys(storage, keys, context);
+    writer->finishAsync(out_checksums, fsync);
+    return writer;
 }
 
 

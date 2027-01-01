@@ -1,0 +1,19 @@
+--- granted
+ALL ON *.*: 1
+INTROSPECTION ON *.*: 1
+ALL ON db.*: 1
+ALL ON *: 1
+CREATE TABLE ON db.* --allow_ddl 0: 1
+INSERT ON db.* --readonly 1: 1
+--- as another user
+1
+--- one privilege is revoked
+0
+0
+0
+0
+0
+0
+0
+--- and granted again
+1

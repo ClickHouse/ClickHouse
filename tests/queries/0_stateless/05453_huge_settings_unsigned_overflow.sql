@@ -21,6 +21,35 @@ SELECT sum(k) FROM t_threads SETTINGS max_threads = 2, merge_tree_min_read_task_
     allow_prefetched_read_pool_for_local_filesystem = 0, use_statistics_for_sum_avg_aggregation = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 
+-- Q5, Q6: the ranges of a patch part, split into read tasks, when the read starts past its first granule
+-- (in the middle of the key range, so also with a reversed primary key).
+-- Each case runs the same read with the default task size and with 2^64 - 1; both must see the update.
+DROP TABLE IF EXISTS t_patch_v2;
+CREATE TABLE t_patch_v2 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, enable_block_number_column = 1, enable_block_offset_column = 1,
+    apply_patches_on_merge = 0, remove_unused_patch_parts = 0, patch_parts_version = 'v2', min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_patch_v2;
+INSERT INTO t_patch_v2 SELECT number, number FROM numbers(100000) SETTINGS insert_keeper_fault_injection_probability = 0;
+UPDATE t_patch_v2 SET v = v + 1 WHERE 1 SETTINGS enable_lightweight_update = 1, apply_patch_parts = 1;
+SELECT count(), sum(v) FROM t_patch_v2 WHERE k >= 25000 AND k < 75000 SETTINGS enable_lightweight_update = 1, apply_patch_parts = 1;
+SELECT count(), sum(v) FROM t_patch_v2 WHERE k >= 25000 AND k < 75000 SETTINGS enable_lightweight_update = 1, apply_patch_parts = 1,
+    merge_tree_min_read_task_size = 18446744073709551615;
+DROP TABLE t_patch_v2;
+
+DROP TABLE IF EXISTS t_patch_v1;
+CREATE TABLE t_patch_v1 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 64, index_granularity_bytes = 0, enable_block_number_column = 1, enable_block_offset_column = 1,
+    apply_patches_on_merge = 0, remove_unused_patch_parts = 0, patch_parts_version = 'v1', min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_patch_v1;
+INSERT INTO t_patch_v1 SELECT number, number FROM numbers(100000) SETTINGS insert_keeper_fault_injection_probability = 0;
+UPDATE t_patch_v1 SET v = v + 1 WHERE 1 SETTINGS enable_lightweight_update = 1, apply_patch_parts = 1;
+SELECT count(), sum(v) FROM t_patch_v1 WHERE k >= 25000 AND k < 75000 SETTINGS enable_lightweight_update = 1, apply_patch_parts = 1;
+SELECT count(), sum(v) FROM t_patch_v1 WHERE k >= 25000 AND k < 75000 SETTINGS enable_lightweight_update = 1, apply_patch_parts = 1,
+    merge_tree_min_read_task_size = 18446744073709551615;
+DROP TABLE t_patch_v1;
+
 SET enable_parallel_replicas = 2, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3,
     parallel_replicas_for_non_replicated_merge_tree = 1,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';

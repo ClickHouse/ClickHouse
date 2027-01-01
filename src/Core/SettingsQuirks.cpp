@@ -53,7 +53,6 @@ namespace Setting
     extern const SettingsBool make_distributed_plan;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
-    extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
     extern const SettingsBool compile_expressions;
     extern const SettingsBool query_plan_direct_read_from_text_index;
     extern const SettingsBool use_concurrency_control;
@@ -148,14 +147,17 @@ void applySettingsQuirks(Settings & settings, LoggerPtr log)
     }
 }
 
+void adjustSettingsForMakeDistributedPlan(Settings & settings)
+{
+    if (settings[Setting::make_distributed_plan])
+        adjustSettingsForDistributedPlanTask(settings);
+}
+
 /// TODO: This is a temporary workaround (issues #109476, #109329). Remove each override once
 /// distributed plans support the corresponding feature - e.g. for the text index direct read,
 /// let the worker re-run the rewrite over its pinned part list instead of disabling it.
-void adjustSettingsForMakeDistributedPlan(Settings & settings)
+void adjustSettingsForDistributedPlanTask(Settings & settings)
 {
-    if (!settings[Setting::make_distributed_plan])
-        return;
-
     Strings adjusted;
 
     if (settings[Setting::allow_experimental_parallel_reading_from_replicas] > 0)
@@ -167,11 +169,6 @@ void adjustSettingsForMakeDistributedPlan(Settings & settings)
     {
         settings[Setting::automatic_parallel_replicas_mode] = 0;
         adjusted.emplace_back("automatic_parallel_replicas_mode = 0");
-    }
-    if (settings[Setting::correlated_subqueries_use_in_memory_buffer])
-    {
-        settings[Setting::correlated_subqueries_use_in_memory_buffer] = false;
-        adjusted.emplace_back("correlated_subqueries_use_in_memory_buffer = 0");
     }
     if (settings[Setting::compile_expressions])
     {
@@ -195,7 +192,7 @@ void adjustSettingsForMakeDistributedPlan(Settings & settings)
     if (!adjusted.empty())
         LOG_DEBUG(
             getLogger("adjustSettingsForMakeDistributedPlan"),
-            "Adjusted settings not supported by distributed query plans (make_distributed_plan is enabled): {}",
+            "Adjusted settings not supported by distributed query plans: {}",
             fmt::join(adjusted, ", "));
 }
 

@@ -1,13 +1,10 @@
 ---
-slug: '/examples/aggregate-function-combinators/sumForEach'
 title: 'sumForEach'
 description: 'Example of using the sumForEach aggregate function'
 keywords: ['sum', 'ForEach', 'combinator', 'examples', 'sumForEach']
 sidebarTitle: 'sumForEach'
 doc_type: 'reference'
 ---
-
-import { RunnableCode } from "/snippets/components/RunnableCode/RunnableCode.jsx";
 
 ## Description {#description}
 
@@ -18,21 +15,17 @@ array columns, applying the aggregate to each element in the array across rows.
 
 ## Example usage {#example-usage}
 
-For this example we'll make use of the `hits` dataset available in our [SQL playground](https://sql.clickhouse.com/).
+This example uses `datasets.metrica_hits` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets).
 
-The `hits` table contains a column called `isMobile` of type UInt8 which can be 
-`0` for Desktop or `1` for mobile:
+The `IsMobile` column is a `UInt8` with values `0` for desktop and `1` for mobile.
 
-<RunnableCode>
 ```sql
-SELECT EventTime, IsMobile FROM metrica.hits ORDER BY rand() LIMIT 10
+SELECT EventTime, IsMobile FROM datasets.metrica_hits ORDER BY rand() LIMIT 10
 ```
-</RunnableCode>
-We'll use the `sumForEach` aggregate combinator function to analyze how 
-desktop versus mobile traffic varies by hour of the day. Click the play button 
-below to run the query interactively:
 
-<RunnableCode>
+We'll use the `sumForEach` aggregate combinator function to analyze how 
+desktop versus mobile traffic varies by hour of the day. Click **Run** to try the query.
+
 ```sql
 SELECT
     toHour(EventTime) AS hour_of_day,
@@ -41,11 +34,11 @@ SELECT
         IsMobile = 0, -- Desktop visits (IsMobile = 0)
         IsMobile = 1  -- Mobile visits (IsMobile = 1)
     ]) AS device_counts
-FROM metrica.hits
+FROM datasets.metrica_hits
 GROUP BY hour_of_day
 ORDER BY hour_of_day;
 ```
-</RunnableCode>
+
 ## See also {#see-also}
 - [`sum`](/reference/functions/aggregate-functions/sum)
 - [`ForEach` combinator](/reference/functions/aggregate-functions/combinators#-foreach)
