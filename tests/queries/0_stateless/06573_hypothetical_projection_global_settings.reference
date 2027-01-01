@@ -1,0 +1,4 @@
+default count_distinct_implementation
+status:       applicable
+count_distinct_implementation = uniq
+status:       not_applicable

@@ -20,6 +20,11 @@ using DatabasePtr = std::shared_ptr<IDatabase>;
 /// disk, so no mutation rewrites the column (e.g. `UInt32` <-> `DateTime`, or equal types).
 bool isTypeChangeKeepingStoredData(const IDataType & from, const IDataType & to);
 
+/// Builds the descriptor of a projection added by `ALTER TABLE ... ADD PROJECTION`: the definition is validated with
+/// `context`, and the stored descriptor is analyzed with the global settings, as a reload of the table does.
+/// `EXPLAIN WHATIF` builds hypothetical projections the same way, so its estimate matches the real projection.
+ProjectionDescription buildProjectionOfAlter(const ASTPtr & projection_decl, const StorageInMemoryMetadata & metadata, ContextPtr context);
+
 /// Describes whether an ALTER requires rewriting existing parts.
 /// Non-empty `lazy_settings` means that the on-disk representation changes without an immediate
 /// mutation: old parts are converted on read and rewritten by later merges. Such conversions

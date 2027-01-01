@@ -171,11 +171,11 @@ void checkHypotheticalObjectTableAccess(bool is_projection, const String & datab
 ProjectionDescription buildHypotheticalProjection(
     const ASTPtr & declaration, const MergeTreeData & merge_tree, const StorageMetadataPtr & metadata, const ContextPtr & context)
 {
-    /// `LoadingStrictnessLevel::CREATE` is what a real `ADD PROJECTION` passes, so an invalid
-    /// definition is rejected here rather than silently accepted and skipped later
-    auto projection_desc = ProjectionDescription::getProjectionFromAST(
-        declaration, metadata->getColumns(), &metadata->partition_key, context, LoadingStrictnessLevel::CREATE,
-        metadata.get());
+    /// The same builder as the real `ADD PROJECTION`: the definition is validated for the issuer, and the descriptor is
+    /// analyzed with the global settings. Otherwise a session setting such as `count_distinct_implementation` would
+    /// give the hypothetical projection aggregate states that the real one does not have, and the estimate would be
+    /// reported for a projection that cannot serve the query once materialized.
+    auto projection_desc = buildProjectionOfAlter(declaration, *metadata, context);
 
     checkHypotheticalObjectIsAddable(merge_tree, metadata, declaration, context);
     return projection_desc;

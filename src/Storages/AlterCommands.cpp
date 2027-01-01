@@ -319,15 +319,6 @@ ContextPtr getProjectionAnalysisContext(const ContextPtr & context)
     return projection_context;
 }
 
-ProjectionDescription buildProjectionOfAlter(const ASTPtr & projection_decl, const StorageInMemoryMetadata & metadata, ContextPtr context)
-{
-    ProjectionDescription::getProjectionFromAST(
-        projection_decl, metadata.columns, &metadata.partition_key, context, LoadingStrictnessLevel::CREATE, &metadata);
-    return ProjectionDescription::getProjectionFromAST(
-        projection_decl, metadata.columns, &metadata.partition_key, getProjectionAnalysisContext(context), LoadingStrictnessLevel::CREATE,
-        &metadata, /*constraints_context=*/ context);
-}
-
 /// Splits a parsed `SETTINGS` clause into changes and resets.
 /// The parser keeps `name = DEFAULT` entries apart from `changes`, and such an entry means a reset.
 void parseSettingsChangesAndResets(const ASTSetQuery & set_query, SettingsChanges & settings_changes, std::set<String> & settings_resets)
@@ -407,6 +398,15 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
             alter_name);
 }
 
+}
+
+ProjectionDescription buildProjectionOfAlter(const ASTPtr & projection_decl, const StorageInMemoryMetadata & metadata, ContextPtr context)
+{
+    ProjectionDescription::getProjectionFromAST(
+        projection_decl, metadata.columns, &metadata.partition_key, context, LoadingStrictnessLevel::CREATE, &metadata);
+    return ProjectionDescription::getProjectionFromAST(
+        projection_decl, metadata.columns, &metadata.partition_key, getProjectionAnalysisContext(context), LoadingStrictnessLevel::CREATE,
+        &metadata, /*constraints_context=*/ context);
 }
 
 std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, bool stored_definition)
