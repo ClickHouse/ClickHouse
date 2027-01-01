@@ -183,6 +183,25 @@ namespace
         return dest;
     }
 
+    String makeBindDN(const String & bind_dn, const String & escaped_user_name)
+    {
+        return replacePlaceholders(bind_dn, { {"{user_name}", escaped_user_name} });
+    }
+
+    /// OpenLDAP closes a connection without responding when an incoming message exceeds its
+    /// `sockbuf_max_incoming` limit, which is 262143 bytes by default before a successful bind.
+    /// libldap reports the closed connection as `LDAP_SERVER_DOWN`, so an oversized simple bind
+    /// request would arm the server-wide `unreachable_cooldown` breaker. Reject such credentials
+    /// locally instead: the limit stays far below the default directory limit and leaves room for
+    /// the BER framing, while still covering any realistic bind DN and password.
+    constexpr size_t max_simple_bind_request_size = 16 * 1024;
+
+}
+
+bool LDAPClient::isSimpleBindRequestTooLarge(const Params & params)
+{
+    const String bind_dn = makeBindDN(params.bind_dn, escapeForDN(params.user));
+    return bind_dn.size() + params.password.size() > max_simple_bind_request_size;
 }
 
 void LDAPClient::handleError(int result_code, String text)
@@ -229,6 +248,7 @@ void LDAPClient::handleError(int result_code, String text)
 bool LDAPClient::openConnection()
 {
     closeConnection();
+    primary_server_contact_timestamp = std::chrono::steady_clock::time_point{};
 
     {
         LDAPURLDesc url;
@@ -374,7 +394,7 @@ bool LDAPClient::openConnection()
         handleError(ldap_start_tls_s(handle, nullptr, nullptr));
 
     final_user_name = escapeForDN(params.user);
-    final_bind_dn = replacePlaceholders(params.bind_dn, { {"{user_name}", final_user_name} });
+    final_bind_dn = makeBindDN(params.bind_dn, final_user_name);
     final_user_dn = final_bind_dn; // The default value... may be updated right after a successful bind.
 
     switch (params.sasl_mechanism)
@@ -390,10 +410,15 @@ bool LDAPClient::openConnection()
 
                 // Handle invalid credentials gracefully.
                 if (rc == LDAP_INVALID_CREDENTIALS)
+                {
+                    primary_server_contact_timestamp = std::chrono::steady_clock::now();
                     return false;
+                }
 
                 handleError(rc);
             }
+
+            primary_server_contact_timestamp = std::chrono::steady_clock::now();
 
             /// A failure after this point, for example while searching a referral server, does not
             /// mean that the configured server is unreachable.
@@ -623,6 +648,9 @@ LDAPClient::SearchResults LDAPClient::search(const SearchParams & search_params)
 
 bool LDAPSimpleAuthClient::authenticate(const RoleSearchParamsList * role_search_params, SearchResultsList * role_search_results)
 {
+    primary_server_contact_timestamp = std::chrono::steady_clock::time_point{};
+    last_error_code = 0;
+
     if (params.user.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "LDAP authentication of a user with empty name is not allowed");
 
@@ -631,6 +659,12 @@ bool LDAPSimpleAuthClient::authenticate(const RoleSearchParamsList * role_search
 
     // Silently reject authentication attempt if the password is empty as if it didn't match.
     if (params.password.empty())
+        return false;
+
+    /// A simple bind request whose size could exceed the directory's incoming message limit is
+    /// rejected locally, because the directory may close the connection without answering and
+    /// libldap reports that as `LDAP_SERVER_DOWN`, which would arm the server-wide breaker.
+    if (isSimpleBindRequestTooLarge(params))
         return false;
 
     /// A periodic signal from the query profiler would interrupt the blocking connection and response
@@ -673,6 +707,11 @@ bool LDAPSimpleAuthClient::authenticate(const RoleSearchParamsList * role_search
 void LDAPClient::handleError(const int, String)
 {
     throw Exception(ErrorCodes::FEATURE_IS_NOT_ENABLED_AT_BUILD_TIME, "ClickHouse was built without LDAP support");
+}
+
+bool LDAPClient::isSimpleBindRequestTooLarge(const Params &)
+{
+    return false;
 }
 
 bool LDAPClient::openConnection()

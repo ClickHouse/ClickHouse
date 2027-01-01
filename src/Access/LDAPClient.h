@@ -132,6 +132,14 @@ public:
     ~LDAPClient();
 
     [[nodiscard]] int getLastErrorCode() const { return last_error_code; }
+    [[nodiscard]] std::chrono::steady_clock::time_point getPrimaryServerContactTimestamp() const
+    {
+        return primary_server_contact_timestamp;
+    }
+
+    /// Whether a simple bind request for these parameters is rejected locally before any connection
+    /// is made, because the directory may close the connection on an oversized request.
+    [[nodiscard]] static bool isSimpleBindRequestTooLarge(const Params & params);
 
     LDAPClient(const LDAPClient &) = delete;
     LDAPClient(LDAPClient &&) = delete;
@@ -154,6 +162,12 @@ protected:
 
     /// Set once the bind with the configured server succeeds.
     bool primary_server_bound = false;
+
+    /// Time when the configured server answered the bind request, either with success or with invalid
+    /// credentials. Unlike `primary_server_bound`, it is kept after `closeConnection` so that the caller
+    /// can record the successful contact even when a later search fails. A zero value means that the
+    /// server was not contacted, for example when the password was rejected locally.
+    std::chrono::steady_clock::time_point primary_server_contact_timestamp{};
 #if USE_LDAP
     LDAP * handle = nullptr;
 #endif
@@ -168,6 +182,7 @@ class LDAPSimpleAuthClient
 public:
     using LDAPClient::LDAPClient;
     using LDAPClient::getLastErrorCode;
+    using LDAPClient::getPrimaryServerContactTimestamp;
     bool authenticate(const RoleSearchParamsList * role_search_params, SearchResultsList * role_search_results);
 };
 

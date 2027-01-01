@@ -202,6 +202,13 @@ def test_unreachable_cooldown_rejects_subsequent_logins_fast():
             "The first attempt must not be rejected by the breaker"
         )
 
+        # An empty password is rejected by the LDAP method without contacting the server, so the
+        # open breaker must not prevent the later local plaintext method from accepting the user.
+        assert (
+            authenticate("user_breaker_empty_password", password="")
+            == "user_breaker_empty_password"
+        )
+
         start = time.time()
         error = node.query_and_get_error(
             "SELECT currentUser()", user="user_breaker", password="qwerty"
@@ -219,6 +226,109 @@ def test_unreachable_cooldown_rejects_subsequent_logins_fast():
     finally:
         remove_host("ldap-blackhole")
         iptables(blackhole, add=False)
+
+
+def test_successful_bind_clears_breaker_when_search_fails():
+    proxy_path = os.path.join(
+        os.path.dirname(__file__), "bind_search_failure_proxy.py"
+    )
+    node.copy_file_to_container(proxy_path, "/tmp/bind_search_failure_proxy.py")
+    node.exec_in_container(["python3", "/tmp/bind_search_failure_proxy.py"], detach=True)
+    results = []
+
+    def held_login():
+        try:
+            results.append(("ok", authenticate("user_bind_contact")))
+        except Exception as error:
+            results.append(("error", str(error)))
+
+    login_thread = threading.Thread(target=held_login)
+    login_started = False
+    try:
+        wait_for_file("/tmp/bind_search_failure_proxy.ready")
+        rejected_before = int(node.count_in_log(COOLDOWN_LOG_LINE))
+        # The first login is admitted while the breaker is closed and is held after sending its
+        # bind request.
+        login_started = True
+        login_thread.start()
+        wait_for_file("/tmp/bind_search_failure_proxy.bind_held")
+
+        # This connection is reset, so the login fails during the bind and arms the breaker after
+        # the first login has already passed the breaker check.
+        error = node.query_and_get_error(
+            "SELECT currentUser()", user="user_bind_contact", password="qwerty"
+        )
+        assert "Authentication failed" in error, error
+
+        # Let the held bind succeed after the failure, then fail the search that follows it.
+        node.exec_in_container(
+            ["touch", "/tmp/bind_search_failure_proxy.release"], user="root"
+        )
+        login_thread.join(timeout=30)
+        assert not login_thread.is_alive(), "The held login did not finish"
+        assert len(results) == 1 and results[0][0] == "error", results
+        assert "Authentication failed" in results[0][1], results
+
+        # The successful bind is newer than the failure, so the breaker must be cleared and the
+        # next login must reach the healthy server instead of being rejected by the cooldown.
+        assert int(node.count_in_log(COOLDOWN_LOG_LINE)) == rejected_before, (
+            "A successful bind must clear a breaker armed by an older failure"
+        )
+        assert authenticate("user_bind_contact") == "user_bind_contact"
+    finally:
+        node.exec_in_container(
+            ["touch", "/tmp/bind_search_failure_proxy.release"],
+            user="root",
+            nothrow=True,
+        )
+        if login_started:
+            login_thread.join(timeout=30)
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "if test -f /tmp/bind_search_failure_proxy.pid; then kill $(cat /tmp/bind_search_failure_proxy.pid); fi; "
+                "rm -f /tmp/bind_search_failure_proxy.pid /tmp/bind_search_failure_proxy.ready "
+                "/tmp/bind_search_failure_proxy.bind_held /tmp/bind_search_failure_proxy.release "
+                "/tmp/bind_search_failure_proxy.py",
+            ],
+            user="root",
+        )
+
+
+def test_oversized_password_does_not_open_breaker():
+    proxy_path = os.path.join(os.path.dirname(__file__), "oversized_bind_proxy.py")
+    node.copy_file_to_container(proxy_path, "/tmp/oversized_bind_proxy.py")
+    node.exec_in_container(["python3", "/tmp/oversized_bind_proxy.py"], detach=True)
+    try:
+        wait_for_file("/tmp/oversized_bind_proxy.ready")
+        rejected_before = int(node.count_in_log(COOLDOWN_LOG_LINE))
+        connection_errors_before = int(node.count_in_log("Can't contact LDAP server"))
+        # The client rejects a bind request larger than its local limit before any connection is
+        # made. Without the limit the proxy would reset the connection, libldap would report
+        # `LDAP_SERVER_DOWN`, and the breaker would reject the following valid login.
+        error = node.query_and_get_error(
+            "SELECT currentUser()", user="user_oversized", password="x" * 50000
+        )
+        assert "Authentication failed" in error, error
+        assert (
+            int(node.count_in_log("Can't contact LDAP server")) == connection_errors_before
+        ), "An oversized password must be rejected before the bind reaches the directory"
+        assert authenticate("user_oversized") == "user_oversized"
+        assert int(node.count_in_log(COOLDOWN_LOG_LINE)) == rejected_before, (
+            "An oversized password must not open the breaker"
+        )
+    finally:
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "if test -f /tmp/oversized_bind_proxy.pid; then kill $(cat /tmp/oversized_bind_proxy.pid); fi; "
+                "rm -f /tmp/oversized_bind_proxy.pid /tmp/oversized_bind_proxy.ready "
+                "/tmp/oversized_bind_proxy.py",
+            ],
+            user="root",
+        )
 
 
 def test_profiler_signal_does_not_fail_valid_login():

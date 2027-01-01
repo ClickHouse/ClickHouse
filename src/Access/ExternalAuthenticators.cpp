@@ -512,6 +512,50 @@ static UInt128 computeParamsHash(const LDAPClient::Params & params, const LDAPCl
     return hash.get128();
 }
 
+void ExternalAuthenticators::recordLDAPSuccessfulContact(
+    const String & server,
+    const BasicCredentials & credentials,
+    const LDAPClient::RoleSearchParamsList * role_search_params,
+    UInt128 params_hash,
+    std::chrono::steady_clock::time_point contact_timestamp) const
+{
+    try
+    {
+        std::lock_guard lock(mutex);
+
+        /// An attempt that was already in flight during a reload must not clear a breaker that a
+        /// failure against the new configuration has armed.
+        const auto pit = ldap_client_params_blueprint.find(server);
+        if (pit == ldap_client_params_blueprint.end())
+            return;
+
+        auto current_params = pit->second;
+        current_params.user = credentials.getUserName();
+        current_params.password = credentials.getPassword();
+
+        if (current_params.unreachable_cooldown > std::chrono::seconds{0}
+            && params_hash == computeParamsHash(current_params, role_search_params))
+        {
+            auto & entry = ldap_reachability[server];
+            if (entry.last_success < contact_timestamp)
+                entry.last_success = contact_timestamp;
+
+            if (entry.last_failure < contact_timestamp)
+            {
+                /// The successful contact is newer than the failure that armed the breaker.
+                entry.until = std::chrono::steady_clock::time_point{};
+                entry.last_error.clear();
+            }
+        }
+    }
+    catch (...)
+    {
+        /// Recording the successful contact allocates, and a failure there must not replace
+        /// the authentication result.
+        tryLogCurrentException("ExternalAuthenticators", "Failed to record a successful LDAP contact");
+    }
+}
+
 bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const BasicCredentials & credentials,
     const LDAPClient::RoleSearchParamsList * role_search_params, LDAPClient::SearchResultsList * role_search_results,
     std::chrono::steady_clock::time_point * check_timestamp) const
@@ -586,8 +630,12 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
 
         /// Fail fast only if the LDAP server would actually be contacted. This must stay after the
         /// cache check above: a user with a valid cached verification must not be rejected because the
-        /// server has become unreachable during the cooldown period.
-        if (params->unreachable_cooldown > std::chrono::seconds{0})
+        /// server has become unreachable during the cooldown period. An empty or oversized password is
+        /// rejected by `LDAPSimpleAuthClient::authenticate` without contacting the server, so it must
+        /// not be stopped by the breaker either: a later authentication method may still accept the user.
+        if (params->unreachable_cooldown > std::chrono::seconds{0}
+            && !params->password.empty()
+            && !LDAPClient::isSimpleBindRequestTooLarge(*params))
         {
             const auto rit = ldap_reachability.find(server);
             if (rit != ldap_reachability.end())
@@ -621,6 +669,15 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
         /// The timestamp is taken before any other work, so a failure whose LDAP call returned before
         /// a concurrent successful contact is still treated as the older evidence.
         const auto failure_timestamp = std::chrono::steady_clock::now();
+
+        /// A successful bind is a response from the configured server even when a later search in
+        /// this attempt fails. Record it with the time the bind completed, so a concurrent failure
+        /// that is newer than the bind still arms the breaker.
+        if (const auto contact_timestamp = client.getPrimaryServerContactTimestamp();
+            contact_timestamp != std::chrono::steady_clock::time_point{})
+        {
+            recordLDAPSuccessfulContact(server, credentials, role_search_params, params_hash, contact_timestamp);
+        }
 
         if (isLDAPConnectionError(client.getLastErrorCode()))
         {
@@ -669,49 +726,14 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
         throw;
     }
 
-    /// The server responded, either successfully or with invalid credentials, so it is reachable.
-    /// A concurrent failure that completed before this response is overridden by newer evidence.
-    /// A login with an empty password returns without contacting the server, so it says nothing
-    /// about reachability and must not clear the breaker.
-    if (!params->password.empty())
+    /// The configured server answered the bind request, possibly with invalid credentials, so it is
+    /// reachable. A concurrent failure that completed before this response is overridden by newer
+    /// evidence. An attempt rejected locally, for example for an empty or oversized password, has no
+    /// contact timestamp and must not clear the breaker.
+    if (const auto contact_timestamp = client.getPrimaryServerContactTimestamp();
+        contact_timestamp != std::chrono::steady_clock::time_point{})
     {
-        const auto success_timestamp = std::chrono::steady_clock::now();
-
-        try
-        {
-            std::lock_guard lock(mutex);
-
-            /// An attempt that was already in flight during a reload must not clear a breaker that a
-            /// failure against the new configuration has armed.
-            const auto pit = ldap_client_params_blueprint.find(server);
-            if (pit != ldap_client_params_blueprint.end())
-            {
-                auto current_params = pit->second;
-                current_params.user = credentials.getUserName();
-                current_params.password = credentials.getPassword();
-
-                if (current_params.unreachable_cooldown > std::chrono::seconds{0}
-                    && params_hash == computeParamsHash(current_params, role_search_params))
-                {
-                    auto & entry = ldap_reachability[server];
-                    if (entry.last_success < success_timestamp)
-                        entry.last_success = success_timestamp;
-
-                    if (entry.last_failure < success_timestamp)
-                    {
-                        /// The successful contact is newer than the failure that armed the breaker.
-                        entry.until = std::chrono::steady_clock::time_point{};
-                        entry.last_error.clear();
-                    }
-                }
-            }
-        }
-        catch (...)
-        {
-            /// Recording the successful contact allocates, and a failure there must not replace
-            /// the authentication result.
-            tryLogCurrentException("ExternalAuthenticators", "Failed to record a successful LDAP contact");
-        }
+        recordLDAPSuccessfulContact(server, credentials, role_search_params, params_hash, contact_timestamp);
     }
 
     const auto current_check_timestamp = std::chrono::steady_clock::now();

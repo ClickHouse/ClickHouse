@@ -35,5 +35,27 @@
                 <server>reload_cooldown</server>
             </ldap>
         </user_reload>
+        <user_breaker_empty_password>
+            <auth_methods>
+                <ldap_auth>
+                    <ldap>
+                        <server>breaker</server>
+                    </ldap>
+                </ldap_auth>
+                <empty_password_auth>
+                    <password></password>
+                </empty_password_auth>
+            </auth_methods>
+        </user_breaker_empty_password>
+        <user_bind_contact>
+            <ldap>
+                <server>bind_contact</server>
+            </ldap>
+        </user_bind_contact>
+        <user_oversized>
+            <ldap>
+                <server>oversized_password</server>
+            </ldap>
+        </user_oversized>
     </users>
 </clickhouse>

@@ -61,5 +61,29 @@
             <operation_timeout>30</operation_timeout>
             <unreachable_cooldown>60</unreachable_cooldown>
         </reload_cooldown>
+        <bind_contact>
+            <host>127.0.0.1</host>
+            <port>2391</port>
+            <bind_dn>cn=janedoe,ou=users,dc=example,dc=org</bind_dn>
+            <enable_tls>no</enable_tls>
+            <network_timeout>30</network_timeout>
+            <operation_timeout>30</operation_timeout>
+            <unreachable_cooldown>60</unreachable_cooldown>
+            <user_dn_detection>
+                <base_dn>cn=janedoe,ou=users,dc=example,dc=org</base_dn>
+                <scope>base</scope>
+                <search_filter>(objectClass=*)</search_filter>
+                <attribute>dn</attribute>
+            </user_dn_detection>
+        </bind_contact>
+        <oversized_password>
+            <host>127.0.0.1</host>
+            <port>2392</port>
+            <bind_dn>cn=janedoe,ou=users,dc=example,dc=org</bind_dn>
+            <enable_tls>no</enable_tls>
+            <network_timeout>10</network_timeout>
+            <operation_timeout>10</operation_timeout>
+            <unreachable_cooldown>60</unreachable_cooldown>
+        </oversized_password>
     </ldap_servers>
 </clickhouse>

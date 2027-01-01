@@ -53,6 +53,13 @@ public:
 private:
     HTTPAuthClientParams getHTTPAuthenticationParams(const String& server) const;
 
+    void recordLDAPSuccessfulContact(
+        const String & server,
+        const BasicCredentials & credentials,
+        const LDAPClient::RoleSearchParamsList * role_search_params,
+        UInt128 params_hash,
+        std::chrono::steady_clock::time_point contact_timestamp) const;
+
     struct LDAPCacheEntry
     {
         UInt128 last_successful_params_hash = 0;
