@@ -115,6 +115,17 @@ public:
         });
     }
 
+    /// Spreads the first visits across the range while keeping the slots of each bitmap word together.
+    template <typename F>
+    void forEachValueInterleaved(F && f) requires is_map
+    {
+        forEachSlot</*interleave=*/true>([&](size_t slot)
+        {
+            f(index.keyAt(slot), values[slot]);
+            return true;
+        });
+    }
+
     template <typename F>
     void forEachMapped(F && f)
     {
@@ -150,13 +161,25 @@ public:
     }
 
 private:
-    template <typename F>
+    template <bool interleave = false, typename F>
     void forEachSlot(F && f)
     {
-        for (size_t i = 0; i < occupied.size(); ++i)
-            for (Word word = occupied[i]; word; word &= word - 1)
-                if (!f(i * word_bits + std::countr_zero(word)))
+        /// Reversing the bits of a word index visits the two halves in turn, then the quarters,
+        /// and so on. Skip indices past the last word. At least one bit keeps the shift in range.
+        const size_t words = interleave ? std::bit_ceil(std::max<size_t>(2, occupied.size())) : occupied.size();
+        for (size_t i = 0; i < words; ++i)
+        {
+            size_t word_index = i;
+            if constexpr (interleave)
+            {
+                word_index = __builtin_bitreverse64(i) >> std::countl_zero(words - 1);
+                if (word_index >= occupied.size())
+                    continue;
+            }
+            for (Word word = occupied[word_index]; word; word &= word - 1)
+                if (!f(word_index * word_bits + std::countr_zero(word)))
                     return;
+        }
     }
 
     Index index;

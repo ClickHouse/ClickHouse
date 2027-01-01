@@ -4408,7 +4408,14 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkRe
             offer(TableKey{}, null_key_place);
         }
     }
-    data.forEachValue([&](const auto & key, auto & mapped) { offer(key, &mapped); });
+
+    /// When ranks grow with the key, an ordered scan keeps beating the cutoff and repeatedly
+    /// sorts the candidates. Visit distant parts of a range early to establish a tighter cutoff.
+    const auto visit = [&](const auto & key, auto & mapped) { offer(key, &mapped); };
+    if constexpr (requires { data.forEachValueInterleaved(visit); })
+        data.forEachValueInterleaved(visit);
+    else
+        data.forEachValue(visit);
     flush();
     if (kept.size() > limit)
         compact();

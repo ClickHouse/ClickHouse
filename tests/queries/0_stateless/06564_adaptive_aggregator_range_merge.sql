@@ -32,7 +32,16 @@ SELECT count(), min(k), max(k), sumIf(s, k = bitNot(toUInt64(0))) FROM
     FROM numbers(16384) GROUP BY k
 );
 
+SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1;
+
 -- The count-first pass picks a unique winner before the merge computes its sum.
 SELECT if(number < 16384, number % toUInt64(4097), 41) AS k, count() AS c, sum(number)
-FROM numbers(16500) GROUP BY k ORDER BY c DESC LIMIT 1
-SETTINGS query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1;
+FROM numbers(16500) GROUP BY k ORDER BY c DESC LIMIT 1;
+
+-- Rank the final sums across a partially filled last bitmap word and the separate `NULL` group.
+SELECT nullIf(number % toUInt64(65537), 65535) AS k, sum(number) AS s
+FROM numbers(131074) GROUP BY k ORDER BY s DESC LIMIT 3;
+
+-- Equal sums at the cutoff leave the choice of winners to the second sort key.
+SELECT number % toUInt64(65537) AS k, sum(intDiv(k, 512)) AS s
+FROM numbers(131074) GROUP BY k ORDER BY s ASC, k DESC LIMIT 3;
