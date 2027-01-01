@@ -955,8 +955,13 @@ void Planner::buildPlanForUnionNode()
     if (has_unbounded_arm && settings[Setting::use_query_cache])
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "The setting use_query_cache is not supported over an unbounded STREAM");
 
+    /// The plan of a local shard is made from the query text, which has no `canUnsignedBeSigned`, so the common type of the plans can
+    /// differ from the declared one. Below `Complete` the plans return aggregate states or source columns, not the projection.
     Block union_common_header = buildCommonHeaderForUnion(
-        query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
+        query_plans_headers,
+        union_mode,
+        union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type],
+        select_query_options.to_stage == QueryProcessingStage::Complete ? &union_node : nullptr);
     addConvertingToCommonHeaderActionsIfNeeded(query_plans, union_common_header, query_plans_headers, query_context);
     auto max_threads = getEffectiveMaxThreads(*query_context);
 
