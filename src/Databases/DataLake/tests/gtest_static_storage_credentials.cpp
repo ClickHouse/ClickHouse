@@ -27,7 +27,7 @@ TEST(StaticStorageCredentialsTest, ReturnsS3CredentialsFromAwsSettings)
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
     ASSERT_TRUE(credentials);
 
-    const auto * keys = std::get_if<DB::AWSKeys>(&*credentials);
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
     ASSERT_NE(keys, nullptr);
     EXPECT_EQ(keys->access_key_id, "gcs_hmac_access_key");
     EXPECT_EQ(keys->secret_access_key, "gcs_hmac_secret_key");
@@ -44,7 +44,7 @@ TEST(StaticStorageCredentialsTest, ReturnsS3CredentialsFromStoragePrefixedSettin
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
     ASSERT_TRUE(credentials);
 
-    const auto * keys = std::get_if<DB::AWSKeys>(&*credentials);
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
     ASSERT_NE(keys, nullptr);
     EXPECT_EQ(keys->access_key_id, "storage_access");
     EXPECT_EQ(keys->secret_access_key, "storage_secret");
@@ -62,7 +62,7 @@ TEST(StaticStorageCredentialsTest, PrefersNonPrefixedSettingsWhenBothSet)
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
     ASSERT_TRUE(credentials);
 
-    const auto * keys = std::get_if<DB::AWSKeys>(&*credentials);
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
     ASSERT_NE(keys, nullptr);
     EXPECT_EQ(keys->access_key_id, "preferred_access");
     EXPECT_EQ(keys->secret_access_key, "preferred_secret");
@@ -79,7 +79,7 @@ TEST(StaticStorageCredentialsTest, FallsBackToStoragePrefixedPairWhenAwsPairIsIn
     auto credentials = tryGetStaticStorageCredentials(DB::DatabaseDataLakeStorageType::S3, settings);
     ASSERT_TRUE(credentials);
 
-    const auto * keys = std::get_if<DB::AWSKeys>(&*credentials);
+    const auto * keys = std::get_if<DB::AWSKeys>(&credentials->value);
     ASSERT_NE(keys, nullptr);
     EXPECT_EQ(keys->access_key_id, "storage_access");
     EXPECT_EQ(keys->secret_access_key, "storage_secret");

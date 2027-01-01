@@ -3,6 +3,7 @@
 #if USE_PARQUET
 
 #include <Common/Exception.h>
+#include <Databases/DataLake/Common.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
@@ -123,19 +124,24 @@ bool hasValueAndItsNotNone(const std::string & value, const Poco::JSON::Object::
 
 std::optional<DB::StorageCredentials> parseUnityStorageCredentials(const Poco::JSON::Object::Ptr & response, StorageType storage_type)
 {
+    const auto expires_at = tryGetExpirationTime(*response, "expiration_time");
+
     if (storage_type == StorageType::S3 && hasValueAndItsNotNone("aws_temp_credentials", response))
     {
         const auto credentials = response->getObject("aws_temp_credentials");
-        return DB::AWSKeys{
-            .access_key_id = credentials->get("access_key_id").extract<String>(),
-            .secret_access_key = DB::SecretString(credentials->get("secret_access_key").extract<String>()),
-            .session_token = DB::SecretString(credentials->get("session_token").extract<String>())};
+        return DB::StorageCredentials{
+            .value = DB::AWSKeys{
+                .access_key_id = credentials->get("access_key_id").extract<String>(),
+                .secret_access_key = DB::SecretString(credentials->get("secret_access_key").extract<String>()),
+                .session_token = DB::SecretString(credentials->get("session_token").extract<String>())},
+            .expires_at = expires_at};
     }
 
     if (storage_type == StorageType::Azure && hasValueAndItsNotNone("azure_user_delegation_sas", response))
     {
         const auto credentials = response->getObject("azure_user_delegation_sas");
-        return DB::AzureSASToken{DB::SecretString(credentials->get("sas_token").extract<String>())};
+        return DB::StorageCredentials{
+            .value = DB::AzureSASToken{DB::SecretString(credentials->get("sas_token").extract<String>())}, .expires_at = expires_at};
     }
 
     return std::nullopt;
