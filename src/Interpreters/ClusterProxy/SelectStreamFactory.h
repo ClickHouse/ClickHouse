@@ -9,6 +9,7 @@
 #include <QueryPipeline/UnavailableShardTracker.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/StorageSnapshot.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -27,6 +28,9 @@ using QueryPlanPtr = std::unique_ptr<QueryPlan>;
 using QueryPlanPtrs = VectorWithMemoryTracking<QueryPlanPtr>;
 
 struct StorageID;
+
+struct StorageLimits;
+using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
 
 class PreparedSets;
 using PreparedSetsPtr = std::shared_ptr<PreparedSets>;
@@ -82,6 +86,7 @@ public:
         const StorageID & main_table,
         const ASTPtr & table_func_ptr,
         ContextPtr context,
+        const StorageLimitsList & storage_limits,
         QueryPlanPtrs & local_plans,
         Shards & remote_shards,
         UInt32 shard_count,

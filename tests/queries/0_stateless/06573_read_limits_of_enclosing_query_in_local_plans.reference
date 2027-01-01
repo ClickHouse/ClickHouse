@@ -1,0 +1,12 @@
+-- the local shard of a Distributed table
+1867460061329361200
+-- totals and extremes of a remote shard are not read rows
+1
+
+1
+
+1
+1
+-- a MergeTree table that `merge` reads next to a Distributed table
+-- the local plan of parallel replicas
+1

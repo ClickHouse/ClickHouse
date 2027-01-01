@@ -258,7 +258,7 @@ void RemoteSource::onUpdatePorts()
 
 
 RemoteTotalsSource::RemoteTotalsSource(RemoteQueryExecutorPtr executor)
-    : ISource(executor->getSharedHeader())
+    : ISource(executor->getSharedHeader(), false)
     , query_executor(std::move(executor))
 {
 }
@@ -278,7 +278,7 @@ Chunk RemoteTotalsSource::generate()
 
 
 RemoteExtremesSource::RemoteExtremesSource(RemoteQueryExecutorPtr executor)
-    : ISource(executor->getSharedHeader())
+    : ISource(executor->getSharedHeader(), false)
     , query_executor(std::move(executor))
 {
 }

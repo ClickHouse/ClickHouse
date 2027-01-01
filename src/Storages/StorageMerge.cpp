@@ -2705,6 +2705,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
             modified_context,
             child_select_query_options,
             view_source);
+        interpreter.addStorageLimits(*modified_query_info.storage_limits);
 
         auto & planner = interpreter.getPlanner();
         planner.buildQueryPlanIfNeeded();

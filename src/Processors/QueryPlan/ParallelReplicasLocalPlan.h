@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/QueryProcessingStage.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/IAST_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -14,6 +15,9 @@ class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 class Cluster;
 using ClusterPtr = std::shared_ptr<Cluster>;
+
+struct StorageLimits;
+using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
 
 /// Builds the plan fragment shipped to the other replicas, with its coordinated read marked.
 /// Returns null when that read cannot be marked - the caller must then send the query text instead,
@@ -31,7 +35,8 @@ std::pair<QueryPlanPtr, bool> createLocalPlanForParallelReplicas(
     QueryProcessingStage::Enum processed_stage,
     ParallelReplicasReadingCoordinatorPtr coordinator,
     QueryPlanStepPtr read_from_merge_tree,
-    size_t replica_number);
+    size_t replica_number,
+    const StorageLimitsList & storage_limits);
 
 VectorWithMemoryTracking<QueryPlan::Node *> findReadingSteps(QueryPlan::Node * root, bool allow_view_over_mergetree, bool * right_branch_selected = nullptr);
 
