@@ -278,6 +278,8 @@ SET sql_mode='', @mode='';
 /* comment */ COMMIT;
 SET sql_mode=@mode;
 INSERT INTO `t` VALUES (7,'A\ZB');
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (8,'A\ZB');
 $$) ORDER BY id;
 
 -- A stored function or trigger can assign a user variable, and many statements can run it.
@@ -441,7 +443,9 @@ DELIMITER ;
 INSERT INTO `t` VALUES (1,'A\ZB');
 DELIMITER //
 CREATE VIEW v AS SELECT 1;
-INSERT INTO `t` VALUES (2,'A\ZB');
+INSERT INTO `t` VALUES (2,'A\ZB')//
+SET sql_mode='NO_BACKSLASH_ESCAPES'//
+INSERT INTO `t` VALUES (3,'A\ZB'),(4,'A\ZB') //
 $$) ORDER BY id;
 
 SELECT * FROM format(MySQLDump, $$INSERT INTO `a` VALUES (1),(2);

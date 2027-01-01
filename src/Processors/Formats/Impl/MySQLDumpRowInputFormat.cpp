@@ -806,8 +806,12 @@ void applyStatement(const SetStatement & statement, bool starts_statement, MySQL
 
     const SetToken & first = tokens[0];
     const bool is_definition = !starts_statement || first.isWord("create") || first.isWord("alter") || first.isWord("drop");
-    if (is_definition && std::ranges::any_of(tokens, [](const SetToken & token) { return token.isSymbol('@'); }))
-        session.has_program_with_variables = true;
+    for (size_t i = 0; is_definition && i < tokens.size(); ++i)
+    {
+        /// Not the `@` of `DEFINER = user@host`.
+        if (tokens[i].isSymbol('@') && (i < 3 || !tokens[i - 3].isWord("definer")))
+            session.has_program_with_variables = true;
+    }
 
     /// MySQL restores `sql_mode` and `character_set_client` at the end of a stored program, so of the other statements only a prepared
     /// one can change them. Any query can assign user variables, also by a stored program that it runs.
@@ -1404,11 +1408,10 @@ static void readQuotedBytes(
 static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, MySQLDumpSession & session)
 {
     skipWhitespaceIfAny(in);
-    if (!in.eof() && *in.position() == ';')
+    if (checkChar(';', in) || (!session.delimiter.empty() && checkString(session.delimiter, in)))
     {
-        /// ';' means end of INSERT query, skip until data from
+        /// It means end of INSERT query, skip until data from
         /// next INSERT query into the same table or until EOF.
-        ++in.position();
         if (skipToInsertQuery(table_name, in, session))
             skipToDataInInsertQuery(in);
     }
