@@ -697,8 +697,8 @@ Block MergeTextIndexesTask::getHeader() const
 
 void MergeTextIndexesTask::initializeTokensQueue()
 {
-    SortDescription description;
-    description.emplace_back("token");
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
     for (size_t source_num = 0; source_num < inputs.size(); ++source_num)
     {
@@ -798,7 +798,7 @@ void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
         }
 
         const auto & tokens = inputs[source_num].tokens;
-        tokens_cursors[source_num].reset({tokens}, getHeader(), tokens->size());
+        tokens_cursors[source_num].reset({tokens}, tokens->size());
         tokens_queue.push(tokens_cursors[source_num]);
         return;
     }

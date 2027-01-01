@@ -6,10 +6,11 @@
 
 #include <WindowFunctions/Common/WindowArguments.h>
 
-#include <Columns/IColumn_fwd.h>
+#include <Columns/IColumn.h>
 
 #include <Common/AlignedBuffer.h>
 #include <Common/Arena.h>
+#include <Common/Stopwatch.h>
 
 #include <base/defines.h>
 #include <base/types.h>
@@ -96,6 +97,34 @@ public:
             function_.insertResultInto(place.data(), result, arena.get());
     }
 
+    ALWAYS_INLINE void repeatLastResult(IColumn & result, Int64 rows)
+    {
+        if (rows <= 0)
+            return;
+
+        size_t units_per_copy = 1;
+        if (is_result_size_known)
+        {
+            /// Unlike `byteSizeAt`, `byteSize` does not visit every element of an array.
+            const size_t old_bytes = result.byteSize();
+            result.insertRangeFrom(result, result.size() - 1, 1);
+            units_per_copy += (result.byteSize() - old_bytes) / CancellationBudget::bytes_per_unit;
+        }
+        else
+        {
+            const Stopwatch watch;
+            result.insertRangeFrom(result, result.size() - 1, 1);
+            units_per_copy += watch.elapsedNanoseconds() / nanoseconds_per_unit;
+        }
+        budget.chargeUnits(units_per_copy);
+
+        for (Int64 row = 1; row < rows; ++row)
+        {
+            budget.chargeUnits(units_per_copy);
+            result.insertRangeFrom(result, result.size() - 1, 1);
+        }
+    }
+
     [[nodiscard]] ConstAggregateDataPtr getData() const
     {
         throwIfNotCreated();
@@ -104,6 +133,8 @@ public:
 
 private:
     static constexpr size_t arena_replace_bytes = 16 << 20;
+    /// `CancellationBudget::units_per_check` units are then about 30 ms.
+    static constexpr UInt64 nanoseconds_per_unit = 512;
 
     /// The most units a single finalization is charged: at least 512 finalizations per cancellation check.
     /// The check reads the clock, so with a cheap finalization (e.g. `sum` over an unbounded preceding frame)
@@ -123,6 +154,7 @@ private:
     const AggregateFunctionPtr function;
     const bool is_state;
     const bool has_trivial_destructor;
+    const bool is_result_size_known;
 
     AlignedBuffer place;
     std::unique_ptr<Arena> arena;

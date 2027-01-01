@@ -103,7 +103,7 @@ def execute_query_in_clickhouse_sql(
 ):
     quoted_query = "'" + query.replace("'", "''") + "'"
     columns = "*" if with_native_histograms else "* EXCEPT (histogram, histograms)"
-    sql_query = f"SELECT {columns} FROM prometheusQuery({table}, {quoted_query}, {timestamp})"
+    sql_query = f"SELECT {columns} FROM prometheusQuery({table}, {quoted_query}, time = {timestamp})"
     if expect_error:
         return node.query_and_get_error(sql_query)
     return node.query(sql_query)
@@ -158,7 +158,7 @@ def execute_range_query_in_clickhouse_sql(
 ):
     columns = "*" if with_native_histograms else "* EXCEPT (histograms)"
     return node.query(
-        f"SELECT {columns} FROM prometheusQueryRange({table}, '{query}', {start_time}, {end_time}, {step})"
+        f"SELECT {columns} FROM prometheusQuery({table}, '{query}', start_time = {start_time}, end_time = {end_time}, step = {step})"
     )
 
 

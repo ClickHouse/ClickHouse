@@ -180,7 +180,6 @@ struct QueryPlanOptimizationSettings
 
     /// --- Second-pass optimizations
     bool optimize_prewhere;
-    bool optimize_prewhere_after_pushdown;
     bool read_in_order;
     bool distinct_in_order;
     bool limit_by_in_order;
@@ -197,6 +196,9 @@ struct QueryPlanOptimizationSettings
     UInt64 read_in_order_through_join;
     bool optimize_aggregation_in_order_limit;
     bool correlated_subqueries_use_in_memory_buffer;
+    /// Whether a distributed plan can keep the result of a common subplan in temporary files, in place of the
+    /// in-memory buffer. It needs Cascades, and the storage for temporary files unless the plan is executed locally.
+    bool distributed_plan_can_share_subplan_results = false;
     bool push_limit_by_into_sort;
     bool push_down_limit_below_limit_by;
 
@@ -285,7 +287,6 @@ struct QueryPlanOptimizationSettings
 
     /// If full text search using index in payload is enabled.
     bool direct_read_from_text_index;
-    bool enable_full_text_index;
     bool query_plan_optimize_count_from_text_index;
 
     bool use_skip_indexes_for_top_k;
