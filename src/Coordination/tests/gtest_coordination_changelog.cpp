@@ -11241,6 +11241,49 @@ TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfStartupPlacementMoveFailsRe
     }
 }
 
+TEST(KeeperContextDisks, RejectsTwoPlainObjectStorageDisksOnOneLocation)
+{
+    getContext(); /// needed for the disk selector
+    DB::registerDisks(/*global_skip_access_check=*/ true);
+    SCOPE_EXIT({ DB::clearDiskRegistry(); });
+
+    const auto initialize = [](const std::string & root, const std::string & second_endpoint)
+    {
+        Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
+        config->setString("keeper_server.storage_path", root);
+        for (const auto & [name, endpoint] : {std::pair{"plain_a", std::string("http://localhost:11111/bucket/keeper/")}, std::pair{"plain_b", second_endpoint}})
+        {
+            const auto prefix = fmt::format("storage_configuration.disks.{}", name);
+            config->setString(prefix + ".type", "s3_plain");
+            config->setString(prefix + ".endpoint", endpoint);
+            config->setString(prefix + ".access_key_id", "test");
+            config->setString(prefix + ".secret_access_key", "test");
+            config->setBool(prefix + ".skip_access_check", true);
+        }
+        config->setString("keeper_server.log_storage_disk", "plain_a");
+        config->setString("keeper_server.old_log_storage_disk", "plain_b");
+        DB::PlacementInfo::PlacementInfo::instance().initialize(*config);
+        DB::KeeperContext keeper_context(true, std::make_shared<DB::CoordinationSettings>());
+        keeper_context.initialize(*config, nullptr);
+    };
+
+    ChangelogDirTest root("./keeper_context_plain_disks");
+
+    /// Two `s3_plain` disks on one bucket and key prefix list the same objects, which Keeper would take
+    /// for two copies of every changelog.
+    try
+    {
+        initialize(root.path, "http://localhost:11111/bucket/keeper");
+        FAIL() << "Expected an exception";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_NE(e.message().find("in the same location"), std::string::npos) << e.message();
+    }
+
+    EXPECT_NO_THROW(initialize(root.path, "http://localhost:11111/bucket/old_keeper/"));
+}
+
 TEST(KeeperContextDisks, RejectsTwoDisksOnOneDirectory)
 {
     getContext(); /// needed for the disk selector

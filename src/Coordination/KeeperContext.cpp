@@ -7,6 +7,8 @@
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Coordination/Defines.h>
 #include <Disks/DiskLocal.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Interpreters/Context.h>
 #include <IO/S3/Credentials.h>
 #include <IO/WriteHelpers.h>
@@ -167,6 +169,35 @@ std::optional<fs::path> localDiskPath(const DiskPtr & disk)
     return fs::weakly_canonical(path);
 }
 
+/// Where a remote disk keeps the list of its files: two remote disks with one location show Keeper one set of files.
+/// A plain disk (`s3_plain`) lists the objects under its key prefix. A disk with separate metadata (`s3`) lists its
+/// metadata directory, and its objects have generated keys, so two such disks on one bucket and prefix do not share files.
+std::optional<std::string> remoteDiskLocation(const DiskPtr & disk)
+{
+    if (!disk || !disk->isRemote())
+        return {};
+
+    if (disk->isPlain())
+    {
+        const auto object_storage = disk->getObjectStorage();
+        std::string prefix = object_storage->getCommonKeyPrefix();
+        while (!prefix.empty() && prefix.back() == '/')
+            prefix.pop_back();
+        return fmt::format(
+            "objects with the key prefix '{}' in '{}' of '{}'",
+            prefix,
+            object_storage->getObjectsNamespace(),
+            object_storage->getDescription());
+    }
+
+    std::string metadata_path = disk->getMetadataStorage()->getPath();
+    while (metadata_path.size() > 1 && metadata_path.back() == '/')
+        metadata_path.pop_back();
+    if (metadata_path.empty())
+        return {};
+    return fmt::format("the metadata directory '{}'", fs::weakly_canonical(metadata_path).string());
+}
+
 bool isPathPrefixOf(const fs::path & prefix, const fs::path & path)
 {
     const auto [it, unused] = std::mismatch(prefix.begin(), prefix.end(), path.begin(), path.end());
@@ -239,7 +270,8 @@ void KeeperContext::initializeDisks(const Poco::Util::AbstractConfiguration & co
 
     /// Keeper knows a disk only by its object, so two disk objects on one directory are two disks for it, but
     /// one set of files: startup would find every changelog and snapshot twice and retire one of them, which
-    /// is the file in use. The same disk used for several roles is one object and is fine. The state file disk is
+    /// is the file in use. The same holds for two remote disks on one location (see `remoteDiskLocation`).
+    /// The same disk used for several roles is one object and is fine. The state file disk is
     /// not checked: no scan reads its fixed-name files, and it is the snapshot directory itself when
     /// `snapshot_storage_path` ends with `/`.
     std::vector<DiskPtr> disks = getOldLogDisks();
@@ -262,6 +294,17 @@ void KeeperContext::initializeDisks(const Poco::Util::AbstractConfiguration & co
                     disks[i]->getName(),
                     disks[j]->getName(),
                     first_path->string());
+
+            const auto first_location = remoteDiskLocation(disks[i]);
+            const auto second_location = remoteDiskLocation(disks[j]);
+            if (disks[i] != disks[j] && first_location && second_location && *first_location == *second_location)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Disks '{}' and '{}' used by Keeper store their files in the same location: {}. "
+                    "Use one disk for both purposes instead",
+                    disks[i]->getName(),
+                    disks[j]->getName(),
+                    *first_location);
         }
     }
 
