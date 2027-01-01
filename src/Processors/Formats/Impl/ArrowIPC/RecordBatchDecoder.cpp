@@ -3680,9 +3680,12 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     };
 
     FieldSet top_level_fields;
-    FieldSet nested_fields;
+    /// The fields below each top-level field, apart for each of them: the paths of the fields of a struct `t` and of
+    /// a separate top-level field `t.s` can overlap (`t.s.size`), and a name bound through the root `t` must only
+    /// find the fields below `t`, as `ArrowIPC::buildChunk` extracts it from `t`.
+    UnorderedMapWithMemoryTracking<String, FieldSet> nested_fields_by_root;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<FieldAtPath>> decoded_fields;
-    auto collect = [&](this auto && self, const ArrowType & type, const String & path, size_t list_depth, bool decoded) -> void
+    auto collect = [&](this auto && self, const ArrowType & type, const String & path, size_t list_depth, bool decoded, FieldSet & nested_fields) -> void
     {
         switch (type.kind)
         {
@@ -3692,7 +3695,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             case TypeKind::ListView:
             case TypeKind::LargeListView:
             case TypeKind::Map:
-                self(type.children.at(0).type, path, list_depth + 1, decoded);
+                self(type.children.at(0).type, path, list_depth + 1, decoded, nested_fields);
                 break;
             case TypeKind::Struct:
                 for (size_t i = 0; i < type.children.size(); ++i)
@@ -3700,12 +3703,12 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
                     String child_path = structFieldPath(path, type, i);
                     if (decoded)
                         decoded_fields[child_path].push_back({&type.children[i], list_depth});
-                    self(type.children[i].type, child_path, list_depth, decoded);
+                    self(type.children[i].type, child_path, list_depth, decoded, nested_fields);
                     nested_fields.fields.insert(std::move(child_path));
                 }
                 break;
             case TypeKind::RunEndEncoded:
-                self(type.children.at(1).type, path, list_depth, decoded);
+                self(type.children.at(1).type, path, list_depth, decoded, nested_fields);
                 break;
             default:
                 break;
@@ -3721,7 +3724,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             auto & fields = decoded_fields[field.name];
             fields.insert(fields.begin(), FieldAtPath{&field, 0});
         }
-        collect(field.type, field.name, 0, decoded);
+        collect(field.type, field.name, 0, decoded, nested_fields_by_root[field.name]);
     }
 
     /// The path of the field a column is read from, as `ArrowIPC::buildChunk` finds the column: the whole name as a
@@ -3743,6 +3746,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             if (!root)
                 continue;
             const String prefix = *root + ".";
+            FieldSet & nested_fields = nested_fields_by_root[*root];
             for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
             {
                 if (auto path = nested_fields.find(prefix, rest.substr(0, end)))
