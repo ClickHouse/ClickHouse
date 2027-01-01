@@ -1,5 +1,4 @@
 ---
-slug: /clickstack/observability/features/apps/overview
 title: 'Observability Apps'
 sidebarTitle: 'Overview'
 description: 'Build interactive apps on your observability data with an AI builder, then share, version, and manage them with Terraform in ClickHouse Observability.'
@@ -141,7 +140,7 @@ The app's code and chat may include data the builder saw with your access, which
 | **Read** | Listing and opening apps, and viewing their versions, code, and About page. |
 | **Manage** | Everything in **Read**, plus creating apps, changing them with the builder, renaming, sharing (creator only), restoring versions, and deleting. |
 
-The built-in **Admin** and **Member** roles can manage apps. **ReadOnly** can only read them. In a custom role, [fine-grained access rules](/clickstack/observability/managing/rbac#fine-grained-access-rules) can limit access to specific apps by **Name** or **ID**.
+The built-in **Admin** and **Member** roles can manage apps. **ReadOnly** can only read them. Access can't yet be limited to individual apps: a role's access level applies to every app the user can see. More granular access controls are planned.
 
 Roles apply on top of [sharing](#share-an-app): a role grants access only to apps the user can already see, which are their own apps and apps shared with the team.
 

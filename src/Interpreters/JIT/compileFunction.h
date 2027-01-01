@@ -104,7 +104,7 @@ struct CompiledSortDescriptionFunction
 
 CompiledSortDescriptionFunction compileSortDescription(
     CHJIT & jit,
-    SortDescription & description,
+    PositionalSortDescription & description,
     const DataTypes & sort_description_types,
     const std::string & sort_description_dump);
 

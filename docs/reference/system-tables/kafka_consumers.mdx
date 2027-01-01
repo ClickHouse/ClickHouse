@@ -1,7 +1,6 @@
 ---
 description: 'System table containing information about Kafka consumers.'
 keywords: ['system table', 'kafka_consumers']
-slug: /operations/system-tables/kafka_consumers
 title: 'system.kafka_consumers'
 doc_type: 'reference'
 ---
@@ -37,6 +36,7 @@ SELECT value FROM system.build_options WHERE name = 'USE_KAFKA';
 - `exceptions.text` ([Array(String)](/reference/data-types/array)) — Text of 10 most recent exceptions.
 - `last_poll_time` ([DateTime](/reference/data-types/datetime)) — Timestamp of the most recent poll.
 - `num_messages_read` ([UInt64](/reference/data-types/int-uint)) — Number of messages read by the consumer.
+- `num_messages_skipped` ([UInt64](/reference/data-types/int-uint)) — Number of broken messages skipped by the consumer because of `kafka_skip_broken_messages`. For formats with several rows per message, every skipped row is counted.
 - `last_commit_time` ([DateTime](/reference/data-types/datetime)) — Timestamp of the most recent poll.
 - `num_commits` ([UInt64](/reference/data-types/int-uint)) — Total number of commits for the consumer.
 - `last_rebalance_time` ([DateTime](/reference/data-types/datetime)) — Timestamp of the most recent Kafka rebalance.

@@ -1,0 +1,25 @@
+every row
+Float64	['-0','-0','-0','-0','0','0','0','0']
+Float32	['-0','-0','-0','-0','0','0','0','0']
+Nullable	['-0','-0','-0','-0','0','0','0','0']
+best rows
+Float64	0	-0
+Float32	0	-0
+Nullable	0	-0
+distinct values
+Float64	2
+Float32	2
+Nullable	2
+staged
+every row, Float64	1
+every row, Float32	1
+every row, Nullable	1
+best rows, Float64	1
+best rows, Float32	1
+best rows, Nullable	1
+distinct values, Float64	1
+distinct values, Float32	1
+distinct values, Nullable	1
+combined
+best rows, Float64	7
+best rows, Float32	7
