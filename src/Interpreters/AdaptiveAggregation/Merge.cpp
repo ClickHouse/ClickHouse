@@ -676,6 +676,14 @@ private:
         }
     }
 
+    /// Out of line, so that the callers of `forEachSpilledBlock` share one copy per method.
+    void NO_INLINE checkStagedBlock(std::string_view block) const
+    {
+        visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(aggregator.adaptive_argument_layout.get(),
+            aggregator.is_simple_count, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
+            [&](const auto & format) { checkStagedRecords(format, block); });
+    }
+
     /// Visits each partition's blocks in write order until cancelled. A block stays valid only
     /// during its callback because the next read reuses its buffer. The read stays out of line
     /// to keep the code for units that did not spill small.
@@ -693,6 +701,8 @@ private:
                 if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
                     throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
                 const std::string_view chunk(block.data(), block.size());
+                if (kind == BlockKind::StagedRecords)
+                    checkStagedBlock(chunk);
                 if (kind == BlockKind::NullGroup || streamed)
                     static_cast<void>(group_format.checkedEnd(chunk, kind == BlockKind::NullGroup, streamed != nullptr));
                 f(kind, AdaptiveRecordRanges{{&chunk, 1}, bucket}, group_format, streamed);
