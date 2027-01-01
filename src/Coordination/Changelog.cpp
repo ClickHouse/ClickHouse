@@ -4143,6 +4143,8 @@ struct ChangelogRecoveryCandidate
     size_t precedence = 0;
     std::optional<ChangelogRecoveryMarker> marker;
     bool has_unknown_marker_version = false;
+    /// The marker is malformed, empty (legacy), or does not match the file.
+    bool has_mismatched_marker = false;
     size_t file_size = 0;
 };
 
@@ -4279,24 +4281,21 @@ ChangelogFileDescriptionPtr selectRecoveryCandidate(
             candidate.precedence, candidate.file_size, candidate.description->to_log_index, candidate.description->path};
     };
 
-    for (auto it = candidates.begin(); it != candidates.end();)
+    /// Classify every candidate before removing anything, so the decision does not depend on the order of the candidates.
+    for (auto & candidate : candidates)
     {
-        it->file_size = it->description->disk->getFileSize(it->description->path);
-        if (!it->marker)
-        {
-            ++it;
+        candidate.file_size = candidate.description->disk->getFileSize(candidate.description->path);
+        if (!candidate.marker)
             continue;
-        }
 
-        const auto marker = readKeeperMoveMarker(it->marker->disk, it->marker->path);
+        const auto marker = readKeeperMoveMarker(candidate.marker->disk, candidate.marker->path);
         if (!marker)
         {
             switch (marker.error())
             {
                 case KeeperMoveMarkerParseError::UnknownVersion:
                     /// Only a newer server writes other marker versions, so this can only happen after a downgrade.
-                    it->has_unknown_marker_version = true;
-                    ++it;
+                    candidate.has_unknown_marker_version = true;
                     continue;
                 case KeeperMoveMarkerParseError::LegacyEmpty:
                     /// Only older versions write an empty marker for a changelog: their move created it
@@ -4307,33 +4306,49 @@ ChangelogFileDescriptionPtr selectRecoveryCandidate(
                     break; /// handled as a mismatch below
             }
         }
-        else if (it->file_size == marker->size
-            && computeKeeperFileDigest(it->description->disk, it->description->path) == *marker)
+        else if (candidate.file_size == marker->size
+            && computeKeeperFileDigest(candidate.description->disk, candidate.description->path) == *marker)
         {
             LOG_TRACE(
                 log,
                 "Changelog {} on disk {} matches move marker {}, removing the marker",
-                it->description->path,
-                it->description->disk->getName(),
-                it->marker->path);
+                candidate.description->path,
+                candidate.description->disk->getName(),
+                candidate.marker->path);
             keepKeeperFileAndRemoveMoveMarker(
-                it->description->disk, it->description->path, it->marker->disk, it->marker->path);
-            it->marker.reset();
+                candidate.description->disk, candidate.description->path, candidate.marker->disk, candidate.marker->path);
+            candidate.marker.reset();
+            continue;
+        }
+
+        candidate.has_mismatched_marker = true;
+    }
+
+    /// A copy with a mismatched marker is the destination of an interrupted move, and the source of that move is
+    /// another candidate. Remove the copy only if such a candidate exists. Otherwise nothing proves which copy is
+    /// complete: keep all of them, without their markers, and select one by disk precedence below.
+    const bool has_replacement = std::ranges::any_of(candidates, [](const auto & candidate) { return !candidate.has_mismatched_marker; });
+    for (auto it = candidates.begin(); it != candidates.end();)
+    {
+        if (!it->has_mismatched_marker)
+        {
             ++it;
             continue;
         }
 
-        if (candidates.size() == 1)
+        if (!has_replacement)
         {
             LOG_WARNING(
                 log,
-                "Changelog {} on disk {} does not match move marker {}; removing the marker and keeping the only recovery candidate",
+                "Changelog {} on disk {} does not match move marker {}, and no other copy replaces it; removing the marker and "
+                "keeping the changelog as a recovery candidate",
                 it->description->path,
                 it->description->disk->getName(),
                 it->marker->path);
             keepKeeperFileAndRemoveMoveMarker(
                 it->description->disk, it->description->path, it->marker->disk, it->marker->path);
             it->marker.reset();
+            it->has_mismatched_marker = false;
             ++it;
             continue;
         }

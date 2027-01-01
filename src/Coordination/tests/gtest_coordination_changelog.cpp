@@ -7129,6 +7129,63 @@ TYPED_TEST(CoordinationChangelogTest, StartupRecoveryPreservesOnlyCandidateWithI
     }
 }
 
+TYPED_TEST(CoordinationChangelogTest, StartupRecoveryKeepsAllCandidatesWithInvalidMarkers)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the recovery matrix is independent of compression";
+
+    /// Every copy of a range has an invalid marker, so none of them is known to be complete. Startup keeps all of
+    /// them, whatever the order in which it visits them, instead of removing all but the last visited one.
+    for (const bool malformed_on_latest : {false, true})
+    {
+        SCOPED_TRACE(std::string("malformed_on_latest=") + (malformed_on_latest ? "true" : "false"));
+        const std::string suffix = malformed_on_latest ? "latest" : "regular";
+        ChangelogDirTest regular("./logs_all_invalid_markers_regular_" + suffix);
+        ChangelogDirTest latest("./logs_all_invalid_markers_latest_" + suffix);
+        DB::DiskPtr regular_disk = std::make_shared<DB::DiskLocal>("regular", regular.path);
+        DB::DiskPtr latest_disk = std::make_shared<DB::DiskLocal>("latest", latest.path);
+        const DB::LogFileSettings settings{
+            .force_sync = false,
+            .compress_logs = false,
+            .rotate_interval = 10,
+            .startup_read_max_streams = 4,
+        };
+        this->keeper_context->setLogDisk(regular_disk);
+        this->keeper_context->setLatestLogDisk(regular_disk);
+        {
+            DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+            writer.readChangelogAndInitWriter(0, 0);
+            writer.appendEntry(1, getLogEntry("one", 1));
+            writer.flush();
+        }
+
+        constexpr std::string_view path = "changelog_1_10.bin";
+        regular_disk->copyFile(String(path), *latest_disk, String(path), {});
+
+        auto digest = DB::computeKeeperFileDigest(regular_disk, String(path));
+        ++digest.size;
+        const String mismatched_marker = DB::serializeKeeperMoveMarker(digest);
+        const String malformed_marker = "malformed";
+        const auto write_marker = [&](const DB::DiskPtr & disk, const String & contents)
+        {
+            auto marker = disk->writeFile("tmp_" + String(path));
+            marker->write(contents.data(), contents.size());
+            marker->finalize();
+        };
+        write_marker(latest_disk, malformed_on_latest ? malformed_marker : mismatched_marker);
+        write_marker(regular_disk, malformed_on_latest ? mismatched_marker : malformed_marker);
+
+        this->keeper_context->setLatestLogDisk(latest_disk);
+        DB::Changelog recovered(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        EXPECT_TRUE(regular_disk->existsFile(String(path)));
+        EXPECT_TRUE(latest_disk->existsFile(String(path)));
+        EXPECT_FALSE(regular_disk->existsFile("tmp_" + String(path)));
+        EXPECT_FALSE(latest_disk->existsFile("tmp_" + String(path)));
+        ASSERT_NO_THROW(recovered.readChangelogAndInitWriter(0, 0));
+        EXPECT_EQ(recovered.getNextEntryIndex(), 2);
+    }
+}
+
 TYPED_TEST(CoordinationChangelogTest, StartupRecoveryHandlesInvalidMarkedCandidateWhenAlternativeExists)
 {
     if (this->enable_compression)
