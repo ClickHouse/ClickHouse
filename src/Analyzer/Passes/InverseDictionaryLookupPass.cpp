@@ -511,11 +511,10 @@ bool isDictionaryComparison(const QueryTreeNodePtr & node)
             });
 }
 
-/// Comparisons of `query_node`, outside of its subqueries, kept as written because the planner reads a `GROUP BY` key from the
-/// aggregation result by its expression: when `group_by_use_nulls` makes the keys `Nullable` after aggregation, those that are
-/// a key or its `Nullable` copy. A rewritten key would fold to a constant while its copies would not.
-/// Comparisons that read a `dictGet` key after aggregation are covered by `readsGroupByKey`.
-std::unordered_set<QueryTreeNodePtr> collectKeptComparisons(const QueryNode & query_node, const Settings & settings)
+/// The comparisons that are a `GROUP BY` key or its copy when `group_by_use_nulls` makes the keys `Nullable` after aggregation.
+/// The planner reads a key from the aggregation result by its expression, and a rewritten key would not match its copies.
+/// `WHERE` and `PREWHERE` get their own copy of the nodes they share with other clauses, so they are still rewritten.
+std::unordered_set<QueryTreeNodePtr> collectKeptComparisons(QueryNode & query_node, const Settings & settings)
 {
     const bool keys_become_nullable = settings[Setting::group_by_use_nulls]
         && (query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets()
@@ -554,6 +553,9 @@ std::unordered_set<QueryTreeNodePtr> collectKeptComparisons(const QueryNode & qu
             if (child)
                 nodes.push_back(child);
     }
+
+    if (!result.empty())
+        copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
     return result;
 }
 
@@ -571,7 +573,7 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (const auto * query_node = node->as<QueryNode>())
+        if (auto * query_node = node->as<QueryNode>())
         {
             kept_comparisons_stack.push_back(collectKeptComparisons(*query_node, getSettings()));
             return;

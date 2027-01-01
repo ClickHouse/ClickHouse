@@ -59,3 +59,5 @@ q	1
 2
 -- a TOTALS comparison key with group_by_use_nulls_with_totals = 0 is still rewritten
 2
+-- WHERE that shares the alias of a kept comparison key is still rewritten
+1

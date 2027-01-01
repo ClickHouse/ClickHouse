@@ -84,5 +84,9 @@ SELECT '-- a TOTALS comparison key with group_by_use_nulls_with_totals = 0 is st
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT dictGet('d', 'a', number) = 'p' AS k, count() FROM numbers(6)
 GROUP BY k WITH TOTALS SETTINGS group_by_use_nulls = 1, group_by_use_nulls_with_totals = 0) WHERE explain ILIKE '%function_name: in,%';
 
+SELECT '-- WHERE that shares the alias of a kept comparison key is still rewritten';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT dictGet('d', 'a', number) = 'p' AS k, count() FROM numbers(6)
+WHERE k GROUP BY k WITH ROLLUP SETTINGS group_by_use_nulls = 1) WHERE explain ILIKE '%function_name: in,%';
+
 DROP DICTIONARY d;
 DROP TABLE src;
