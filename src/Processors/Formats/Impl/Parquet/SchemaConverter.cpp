@@ -359,10 +359,13 @@ static void checkSchemaDepth(size_t depth, size_t max_parser_depth)
 /// they take the same schema element for the element of the list.
 static bool listHasMiddleLevel(const parq::SchemaElement & list, const parq::SchemaElement & repeated)
 {
-    if (repeated.num_children != 1 || repeated.logicalType.__isset.FILE)
+    if (repeated.num_children != 1)
         return false;
-    const bool is_two_level_element = !repeated.__isset.logicalType && !repeated.__isset.converted_type
-        && (repeated.name == "array" || repeated.name == list.name + "_tuple");
+    /// An annotated repeated group (like `MAP`, `LIST` or `FILE`) is the element itself (a two-level list), even if
+    /// it has only one field: the middle level of a three-level list has no annotation.
+    /// So is an unannotated one named `array` or `<list name>_tuple` (rule 4 of the LIST backward-compatibility rules).
+    const bool is_two_level_element = repeated.__isset.logicalType || repeated.__isset.converted_type
+        || repeated.name == "array" || repeated.name == list.name + "_tuple";
     return !is_two_level_element;
 }
 
@@ -3023,6 +3026,22 @@ void SchemaConverter::processPrimitiveColumn(
     {
         /// Deprecated converted type with no logical type: fall through to reading as `FixedString(12)`.
     }
+    else if (element.__isset.logicalType && !element.__isset.converted_type && logical == parq::LogicalType())
+    {
+        /// A logical type added to the format after this reader (none of the known union members is set).
+        /// As LogicalTypes.md says, ignore it and its column order: read by physical type, without statistics.
+        parq::SchemaElement physical_element = element;
+        physical_element.__isset.logicalType = false;
+        processPrimitiveColumn(
+            physical_element, /*type_hint=*/ nullptr, time_as_stored_integer, out_decoder, out_decoded_type, out_inferred_type,
+            geo_metadata, column_idx);
+        /// Any other requested type would be cast from the raw stored value, e.g. microseconds of an unknown
+        /// timestamp type read as seconds of `DateTime64`, so it is still an error.
+        if (type_hint && !type_hint->equals(*out_inferred_type))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected logical/converted type: {}", thriftToString(element));
+        out_decoder.allow_stats = false;
+        return;
+    }
     else if (element.__isset.logicalType || element.__isset.converted_type)
     {
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected logical/converted type: {}", thriftToString(element));
@@ -3150,11 +3169,17 @@ void SchemaConverter::processPrimitiveColumn(
                 return;
             }
 
-            /// Default Fallback: If it's not a UUID or a BigInt hint, treat it as FixedString.
-            if (!out_inferred_type)
+            std::shared_ptr<FixedSizeConverter> converter;
+            if (out_inferred_type)
+            {
+                converter = std::make_shared<NumberConverter>();
+            }
+            else
+            {
+                /// Default Fallback: If it's not a UUID or a BigInt hint, treat it as FixedString.
                 out_inferred_type = make_intrusive<DataTypeFixedString>(size_t(element.type_length));
-
-            auto converter = std::make_shared<FixedStringConverter>();
+                converter = std::make_shared<FixedStringConverter>();
+            }
             converter->input_size = size_t(element.type_length);
             out_decoder.fixed_size_converter = std::move(converter);
 
