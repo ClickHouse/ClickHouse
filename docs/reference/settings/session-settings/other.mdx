@@ -33,9 +33,9 @@ Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "New setting to keep the adaptive aggregator's local tables frozen whatever the repeats of the staged keys, ignoring a thaw verdict remembered in the hash-table statistics."}]}]}/>
 
-Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that later runs of the query do not use the adaptive aggregator. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with a `max(...) DESC` or `min(...) ASC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
+Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that threads in later runs of the query start with thawed tables. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with an `avg(...)` in either direction, `max(...) DESC`, `min(...) ASC`, `sum(...) DESC`, `countIf(...) DESC` or `sumIf(...) DESC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
 
-With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. The external aggregation settings still allow a growing frozen table to be written to disk and replaced with a new learning table.
+With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. A thread can still start a new local table.
 
 ## adaptive_aggregator_freeze_threshold {#adaptive_aggregator_freeze_threshold}
 
@@ -434,8 +434,15 @@ partition column, but is only correct when rows with the same primary key cannot
 in different partitions — e.g. event-log tables whose partition column is set at insert
 time and never changes.
 
-This setting only affects partitioned tables whose partition-key columns are not contained
-in the sorting key; for other tables partition pruning is always applied.
+This setting only affects partitioned tables where at least one of these is true:
+
+- The partition-key columns are not contained in the sorting key.
+- A partition-key column has a floating-point type, or a type that contains one. `-0.0` and `0.0` are equal
+  in the sorting key, but the partition expression can tell them apart.
+- The partition key applies `assumeNotNull` to a `Nullable` column. All `NULL`s are equal in the sorting key,
+  but `assumeNotNull` returns the value stored under each one.
+
+For other tables partition pruning is always applied.
 
 Possible values:
 
@@ -457,7 +464,6 @@ Which dialect will be used to parse query.
 Supported values:
 - `clickhouse` (default) — standard ClickHouse SQL.
 - `kusto` — Kusto Query Language. Requires the beta setting `enable_kusto_dialect`.
-- `prql` — PRQL. Requires the experimental setting `enable_prql_dialect`.
 - `polyglot` — transpiles SQL from other dialects (MySQL, PostgreSQL, etc.) into ClickHouse SQL. Requires the experimental setting `enable_polyglot_dialect`.
 - `promql` — PromQL (Prometheus Query Language) evaluated over a TimeSeries table, configured by the `promql_database`, `promql_table`, and `promql_evaluation_time` settings.
 - `clickhouse_json` — instead of SQL text, the query is interpreted as a JSON AST (the output of `parseQueryToJSON`). The `SET` query is still recognized in plain form so that the dialect can be switched back. Requires the experimental setting `enable_json_ast_dialect`.
@@ -517,6 +523,18 @@ Possible values:
 
 - 0 - The dropped parts are removed after `old_parts_lifetime` seconds.
 - 1 - The dropped parts are removed at once.
+
+## dynamic_disk_allow_include {#dynamic_disk_allow_include}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "`include` in the dynamic disk configuration (the `disk` function) is supported again, and the setting is not obsolete anymore. Disabled by default."}]}, {"id": "row-2","items": [{"label": "26.5"},{"label": "0"},{"label": "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}]}, {"id": "row-3","items": [{"label": "26.12"},{"label": "0"},{"label": "Obsolete setting: `include` in the dynamic disk configuration (the `disk` function) has been removed."}]}]}/>
+
+Allow using `include` in the dynamic disk configuration (i.e. in the arguments of the `disk` function).
+
+The argument `include = 'name'` adds the elements of the section `name` of the substitutions file of the server (the file specified in `include_from` of the server configuration) to the configuration of the disk.
+
+Disabled by default. The setting is checked when a table is created or attached by a query. A table whose stored definition uses `include` is loaded at server startup regardless of the setting.
 
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
@@ -859,9 +877,9 @@ Overrides the `FORMAT` of the query for both input and output. Wins over the for
 
 <BetaBadge/>
 
-<SettingsInfoBlock type="String" default_value="None" />
+<SettingsInfoBlock type="FramingOutputFormat" default_value="None" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "None"},{"label": "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "None"},{"label": "The type changed from `String` to an enumeration: an unknown value is rejected when the setting is assigned, and the values are case-sensitive."}]}, {"id": "row-2","items": [{"label": "26.8"},{"label": "None"},{"label": "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}]}]}/>
 
 Allows to multiplex different parts of the query response in a single stream: chunks of data, totals and extremes, progress packets, profile events (metrics), and server logs - everything that the native protocol supports.
 
@@ -1150,14 +1168,6 @@ Available since version 27.1.
 
 If enabled, functions 'least' and 'greatest' return NULL if one of their arguments is NULL.
 
-## legacy_array_join_function_nondeterministic_evaluation {#legacy_array_join_function_nondeterministic_evaluation}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated like with the `ARRAY JOIN` clause."}]}]}/>
-
-How non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated. By default `rand()` gives a different value on every output row and `runningDifference` or `neighbor` see the blocks of the expansion, like with the `ARRAY JOIN` clause. Enable to get the behavior of older versions: the `arrayJoin` function is then not planned as an `ARRAY JOIN` step, as with `query_plan_lower_array_join_function = 0`.
-
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1245,7 +1255,6 @@ Make distributed query plan.
 
 Enabling it automatically adjusts settings that control features not supported by distributed query plans yet:
 - `enable_parallel_replicas = 0` and `automatic_parallel_replicas_mode = 0` — the distributed plan does its own work distribution;
-- `correlated_subqueries_use_in_memory_buffer = 0`;
 - `compile_expressions = 0`;
 - `query_plan_direct_read_from_text_index = 0`.
 
@@ -1257,6 +1266,19 @@ Enabling it automatically adjusts settings that control features not supported b
 
 When creating a `Merge` table without an explicit schema or when using the `merge` table function, infer schema as a union of not more than the specified number of matching tables.
 If there is a larger number of tables, the schema will be inferred from the first specified number of tables.
+
+## minmax_index_bulk_filtering_min_granules {#minmax_index_bulk_filtering_min_granules}
+
+<SettingsInfoBlock type="UInt64" default_value="1024" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1024"},{"label": "New setting to skip the bulk evaluation of minmax skip indexes for parts with few granules."}]}]}/>
+
+The minimum number of granules of a `minmax` skip index in a data part to evaluate the index in batches with [use_minmax_index_bulk_filtering](/reference/settings/session-settings/use#use_minmax_index_bulk_filtering). A smaller part is evaluated one granule at a time, because preparing the batched evaluation costs more than it saves on a few granules.
+
+Possible values:
+
+- 0 — Evaluate every part in batches.
+- Positive integer — The minimum number of granules.
 
 ## mongodb_throw_on_unsupported_query {#mongodb_throw_on_unsupported_query}
 
@@ -1287,6 +1309,14 @@ Normalize function names to their canonical names
 Seed for the `obfuscate` table function. Arbitrary string — the seed for each column is derived from it and the column name, so the same seed always produces the same obfuscation. Empty string means a random seed is generated for each query.
 
 The seed is an ordinary setting, not a secret: its value is stored and shown in plain text like any other setting, for example in `system.query_log` and `system.settings`. Do not use a password or another secret as the seed. If the obfuscated outputs of different queries must not be correlatable with each other, keep the default empty value (a fresh random seed per query) instead of setting a fixed seed.
+
+## object_shared_data_max_sub_object_paths_to_read_separately {#object_shared_data_max_sub_object_paths_to_read_separately}
+
+<SettingsInfoBlock type="UInt64" default_value="32" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "32"},{"label": "New setting."}]}]}/>
+
+The maximum number of `SHARED` typed paths under one sub-object of a JSON column that are read each from its own region of a Wide part written with `object_typed_shared_data_serialization_version = 'v2'`. A sub-object with more paths is read from the granule-major layout instead.
 
 ## offset {#offset}
 
@@ -1414,6 +1444,20 @@ Block at the query wait loop on the server for the specified number of seconds.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": ""},{"label": "New setting to specify the source SQL dialect for the polyglot transpiler."}]}]}/>
 
 Source SQL dialect for the polyglot transpiler (e.g. 'sqlite', 'mysql', 'postgresql', 'snowflake', 'duckdb').
+
+## postgresql_decode_bytea {#postgresql_decode_bytea}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Read and write `bytea` columns of PostgreSQL as bytes instead of their text form."}]}]}/>
+
+Read `bytea` and `bytea[]` columns of PostgreSQL into `String` and `FixedString` as bytes, and write such columns from bytes.
+It applies to the `postgresql` table function, the `PostgreSQL` table and database engines, and dictionaries with the PostgreSQL source.
+A condition on such a column is evaluated by ClickHouse and is not sent to PostgreSQL.
+
+If disabled, a value of these types is read and written in its PostgreSQL text form, for example `\xdeadbeef` for four bytes.
+
+A dictionary takes the value of this setting when it is created or loaded from the metadata, not from the query that reads it.
 
 ## postgresql_fault_injection_probability {#postgresql_fault_injection_probability}
 
@@ -1651,7 +1695,7 @@ Possible values:
 Used in workload scheduling. The minimum amount of RAM reserved to be used for running a query on a single server. Reservation is made through the WORKLOAD hierarchy using the value of a `workload` query setting.
 If not enough memory is available to the workload, a query is prevented from starting and waits in pending state until the reservation can be fulfilled.
 A value of `0` means no reservation.
-This setting takes effect only if MEMORY RESERVATION resource is created.
+This setting takes effect only if MEMORY RESERVATION resource is created. `BACKUP` and `RESTORE` queries never reserve memory.
 
 ## restore_replicated_merge_tree_to_shared_merge_tree {#restore_replicated_merge_tree_to_shared_merge_tree}
 
@@ -2063,11 +2107,21 @@ The maximum size of the set in the right-hand side of the `IN` operator for whic
 
 ## stop_refreshable_materialized_views_on_startup {#stop_refreshable_materialized_views_on_startup}
 
-<ExperimentalBadge/>
-
 <SettingsInfoBlock type="Bool" default_value="0" />
 
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "The setting is no longer experimental. The default is unchanged."}]}]}/>
+
 On server startup, prevent scheduling of refreshable materialized views, as if with SYSTEM STOP VIEWS. You can manually start them with `SYSTEM START VIEWS` or `SYSTEM START VIEW <name>` afterwards. Also applies to newly created views. Has no effect on non-refreshable materialized views.
+
+## sync_request_timeout_ms {#sync_request_timeout_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "5000"},{"label": "New setting to configure the timeout of synchronous protocol requests such as `Ping` and `TablesStatusRequest` on server-side connections."}]}]}/>
+
+Timeout in milliseconds for synchronous request-response protocol calls, such as `Ping` and `TablesStatusRequest`, made by the server over its connections to other servers (for example, by the `remote` table function, `Distributed` tables, and parallel replicas).
+
+This setting does not affect `clickhouse-client`. For its own connection, `clickhouse-client` uses the `sync_request_timeout` key of its configuration file, in seconds (fractional values are allowed).
 
 ## tcp_keep_alive_timeout {#tcp_keep_alive_timeout}
 
@@ -2336,6 +2390,14 @@ Scheduling priority of the query within its workload, used by the `priority` wor
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "New setting."}]}]}/>
 
 Write full paths (including s3://) into iceberg metadata files. Tables created in a `DataLakeCatalog` database always get full paths.
+
+## ytsaurus_check_table_schema {#ytsaurus_check_table_schema}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting."}]}]}/>
+
+Enable schema compatibility checks for ytsaurus table function.
 
 ## zstd_window_log_max {#zstd_window_log_max}
 

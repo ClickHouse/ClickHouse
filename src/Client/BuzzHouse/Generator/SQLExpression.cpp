@@ -15,7 +15,9 @@ String StatementGenerator::getNextAlias(RandomGenerator & rg)
 
     if (noption < 81)
     {
-        return "a" + std::to_string(aliases_counter++);
+        const uint32_t alias_number = aliases_counter;
+        ++aliases_counter;
+        return "a" + std::to_string(alias_number);
     }
     return (noption < 91 ? "a" : "c") + std::to_string(rg.randomInt<uint32_t>(0, noption < 91 ? 2 : 3));
 }
@@ -293,7 +295,7 @@ void StatementGenerator::generateLiteralValueInternal(RandomGenerator & rg, cons
         }
         break;
         case LitOp::LitDecimal: {
-            const auto tp_base = randomDecimalType(rg, std::numeric_limits<uint32_t>::max(), nullptr);
+            const auto tp_base = randomDecimalType(rg, nullptr);
             const DecimalType * tp = static_cast<const DecimalType *>(tp_base.get());
 
             lv->set_no_quote_str(DecimalType::appendDecimalValue(rg, complex && rg.nextSmallNumber() < 9, tp));

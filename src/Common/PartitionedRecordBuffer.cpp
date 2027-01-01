@@ -227,7 +227,8 @@ void PartitionedRecordBuffer::releasePartitions(size_t first_partition, size_t c
             if (size == blocks.size())
                 release();
             __builtin_prefetch(block, /*rw=*/1);
-            blocks[size++] = {block, 1};
+            blocks[size] = {block, 1};
+            ++size;
         }
 
         void release()

@@ -66,7 +66,7 @@ void addRowsToPanes(Chunk chunk, PaneStates & pane_states)
 
     const auto pane_start_column = extractPaneStartColumn(chunk);
     for (const auto & pane : splitRowsByPane(chunk.getColumns(), assert_cast<const ColumnInt64 &>(*pane_start_column).getData()))
-        pane_states.getOrCreatePane(pane.pane_start).addRows(pane.columns, pane.num_rows);
+        pane_states.getOrOpenPane(pane.pane_start).addRows(pane.columns, pane.num_rows);
 }
 
 void pushClosedPane(ClosedPane closed_pane, PendingChunks & pending_outputs)
