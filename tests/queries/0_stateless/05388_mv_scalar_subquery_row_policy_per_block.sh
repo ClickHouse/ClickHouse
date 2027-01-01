@@ -98,13 +98,11 @@ CREATE MATERIALIZED VIEW mv ENGINE = Memory AS SELECT
         SETTINGS enable_case_insensitive_syntax = 1, additional_table_filters = {'${DB}.plain': 'GLOBALIN(x, ${DB}.src)'})) AS filter_any_case,
     (SELECT max(x) FROM (SELECT x FROM plain
         SETTINGS enable_case_insensitive_syntax = 1, additional_table_filters = {'${DB}.plain': '${UDF^^}(x)'})) AS filter_udf_any_case,
-    -- The query that 'loop' runs over a table applies its row policy and filter, and the 'additional_result_filter'.
+    -- The query that 'loop' runs over a table applies its row policy and filter.
     (SELECT max(x) FROM (SELECT x FROM loop(${DB}, pol) LIMIT 1)) AS loop_policy,
     (SELECT max(x) FROM (SELECT x FROM loop(${DB}, merge_table) LIMIT 1)) AS loop_merge_policy,
     (SELECT max(x) FROM (SELECT x FROM loop(${DB}, plain) LIMIT 1
-        SETTINGS additional_table_filters = {'${DB}.plain': 'x IN (SELECT x FROM ${DB}.src)'})) AS loop_filter,
-    (SELECT max(x) FROM (SELECT x FROM loop(${DB}, plain) LIMIT 1
-        SETTINGS additional_result_filter = 'x IN (SELECT x FROM ${DB}.src)')) AS loop_result_filter
+        SETTINGS additional_table_filters = {'${DB}.plain': 'x IN (SELECT x FROM ${DB}.src)'})) AS loop_filter
 FROM src;
 
 -- The same scalar in queries with different filters on the source, which its policy reads, and in one without a filter.

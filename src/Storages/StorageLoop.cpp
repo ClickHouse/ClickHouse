@@ -42,11 +42,9 @@ namespace DB
         if (view_source && view_source->getStorageID().getFullNameNotQuoted() == inner_storage->getStorageID().getFullNameNotQuoted())
             return true;
 
-        /// The inner query is planned as a top-level query in the caller's context, so it applies the inner table's
-        /// row policy and `additional_table_filters` entry, and the `additional_result_filter`.
-        return inner_storage->mayReadViewSource(query_context)
-            || hiddenFilterMayReadTable(*inner_storage, "", query_context)
-            || astContainsSubquery(parseAdditionalResultFilter(query_context->getSettingsRef()));
+        /// The inner query is planned in the caller's context, so it applies the inner table's row policy and
+        /// `additional_table_filters` entry.
+        return inner_storage->mayReadViewSource(query_context) || hiddenFilterMayReadTable(*inner_storage, "", query_context);
     }
 
     void StorageLoop::read(

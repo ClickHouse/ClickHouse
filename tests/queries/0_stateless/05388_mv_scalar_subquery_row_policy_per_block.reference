@@ -23,7 +23,6 @@ filter_udf_any_case:           1
 loop_policy:                   1
 loop_merge_policy:             1
 loop_filter:                   1
-loop_result_filter:            1
 
 Row 2:
 ──────
@@ -50,7 +49,6 @@ filter_udf_any_case:           2
 loop_policy:                   2
 loop_merge_policy:             2
 loop_filter:                   2
-loop_result_filter:            2
 filters on the source	1	0	1	1
 filters on the source	2	1	0	1
 filters of the insert	1	1	1
