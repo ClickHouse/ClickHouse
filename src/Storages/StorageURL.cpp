@@ -74,6 +74,7 @@
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
@@ -184,17 +185,6 @@ namespace
             ITableFunction::checkSourceAccessForURI(context, AccessType::READ, AccessTypeObjects::Source::URL, option);
         }
     }
-
-    void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
-    {
-        if (context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
-            return;
-
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "Wildcard expansion for `ENGINE = URL` from HTTP index pages is experimental. "
-            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
-    }
 }
 
 
@@ -239,6 +229,15 @@ bool urlPathHasListableGlobs(std::string_view uri)
     return path.contains('*');
 }
 
+void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Wildcard expansion from HTTP index pages is disabled. "
+            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
+}
+
 String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCaller & caller)
 {
     if (urlWithGlobs(uri))
@@ -275,7 +274,7 @@ IStorageURLBase::IStorageURLBase(
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
     bool check_redirect_access_,
-    bool is_replayed_definition_)
+    bool may_keep_format_unresolved_)
     : IStorage(table_id_)
     , uri(uri_)
     , compression_method(chooseCompressionMethod(parseURI(uri_).getPath(), compression_method_))
@@ -311,12 +310,13 @@ IStorageURLBase::IStorageURLBase(
             try
             {
                 format_name = getTableStructureAndFormatFromData(
-                    uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
+                    uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access,
+                    /*structure_is_required=*/false).second;
             }
             catch (...)
             {
-                /// A stored definition loads with the format unresolved; its reads and writes detect it again (see `checkFormatResolved`).
-                if (!is_replayed_definition_)
+                /// Reads and writes detect it again (`checkFormatResolved`). See `StorageObjectStorageConfiguration::may_keep_format_unresolved`.
+                if (!may_keep_format_unresolved_)
                     throw;
                 tryLogCurrentException(
                     getLogger("StorageURL"),
@@ -476,7 +476,9 @@ public:
                 continue;
             }
 
-            return batch[batch_index++];
+            const size_t index = batch_index;
+            ++batch_index;
+            return batch[index];
         }
     }
 
@@ -1207,7 +1209,7 @@ Chunk StorageURLSource::generate()
         const bool read_whole_file = !isCancelled() && !cancellation->isCancelled();
 
         if (read_whole_file && input_format && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
-            && (!format_filter_info || !format_filter_info->hasFilter()))
+            && (!format_filter_info || !format_filter_info->hasFilter()) && !input_format->isMinMaxFromStatisticsApplied())
             addNumRowsToCache(curr_uri.toString(), total_rows_in_file);
 
         /// With TopN dynamic filtering a row group can end up without a returned row only because the
@@ -2067,7 +2069,8 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
     const RemoteDescriptionCaller & caller,
-    bool check_redirect_access)
+    bool check_redirect_access,
+    bool structure_is_required)
 {
     context->getRemoteHostFilter().checkURL(parseURI(uri));
     /// Enforce <http_forbid_headers> before any network access. This is the single funnel for
@@ -2103,7 +2106,7 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     URLReadBufferIterator read_buffer_iterator(url_producer, uri, format, compression_method, headers, format_settings, context, caller, check_redirect_access);
     if (format)
         return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
-    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context);
+    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
 }
 
 ColumnsDescription IStorageURLBase::getTableStructureFromData(
@@ -2126,9 +2129,11 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
     const RemoteDescriptionCaller & caller,
-    bool check_redirect_access)
+    bool check_redirect_access,
+    bool structure_is_required)
 {
-    return getTableStructureAndFormatFromDataImpl(std::nullopt, uri, compression_method, headers, format_settings, context, caller, check_redirect_access);
+    return getTableStructureAndFormatFromDataImpl(
+        std::nullopt, uri, compression_method, headers, format_settings, context, caller, check_redirect_access, structure_is_required);
 }
 
 bool IStorageURLBase::supportsSubsetOfColumns(const ContextPtr & context) const
@@ -2170,7 +2175,8 @@ void IStorageURLBase::checkFormatResolved(const ContextPtr & context) const
         return;
 
     /// Throws the reason why the detection failed when the table was loaded.
-    getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context, glob_caller, check_redirect_access);
+    getTableStructureAndFormatFromData(
+        uri, compression_method, headers, format_settings, context, glob_caller, check_redirect_access, /*structure_is_required=*/false);
     throw Exception(
         ErrorCodes::CANNOT_DETECT_FORMAT,
         "The format of table {0} was not detected when the table was loaded. "
@@ -2202,6 +2208,9 @@ public:
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
+
+    bool supportsMinMaxFromStatistics() const override;
+    void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
 
     bool canRemoveUnusedColumns() const override
     {
@@ -2269,12 +2278,20 @@ private:
     std::shared_ptr<StorageURLSource::IteratorWrapper> iterator_wrapper;
     bool is_url_with_globs = false;
     bool is_empty_glob = false;
+    bool read_min_max_from_statistics = false;
     /// The number of URLs to read, if it is known before reading, for `RowsToReadTotal`.
     std::optional<size_t> num_uris;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
 
     void createIterator(const ActionsDAG::Node * predicate);
 };
+
+bool ReadFromURL::supportsMinMaxFromStatistics() const
+{
+    return boost::iequals(storage->format_name, "Parquet") && !need_only_count
+        && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
+}
 
 bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
@@ -2484,6 +2501,7 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
     auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(settings, num_streams);
     auto format_filter_info = std::make_shared<FormatFilterInfo>(
         info.getFormatFilter(filter_actions_dag), context, nullptr, query_info.row_level_filter, query_info.prewhere_info);
+    format_filter_info->min_max_from_statistics = read_min_max_from_statistics && supportsMinMaxFromStatistics();
     format_filter_info->need_row_numbers = VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
     format_filter_info->top_k_filter = top_k_filter;
 
@@ -2699,7 +2717,8 @@ StorageURL::StorageURL(
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
     bool is_replayed_definition_,
-    bool check_redirect_access_)
+    bool check_redirect_access_,
+    bool may_keep_format_unresolved_)
     : IStorageURLBase(
         uri_,
         context_,
@@ -2716,7 +2735,7 @@ StorageURL::StorageURL(
         distributed_processing_,
         glob_caller_,
         check_redirect_access_,
-        is_replayed_definition_)
+        may_keep_format_unresolved_)
     , is_replayed_definition(is_replayed_definition_)
 {
     context_->getRemoteHostFilter().checkURL(parseURI(uri));
@@ -3831,6 +3850,7 @@ void registerStorageURL(StorageFactory & factory)
             auto format_settings = StorageURL::getFormatSettingsFromArgs(args);
             auto context = args.getLocalContext();
             const bool is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
+            const bool may_keep_format_unresolved = is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
 
             ASTPtr partition_by;
             if (args.storage_def->partition_by)
@@ -3858,11 +3878,13 @@ void registerStorageURL(StorageFactory & factory)
                     partition_by,
                     /* distributed_processing */ false,
                     tableEngineURLCaller(),
-                    is_replayed_definition);
+                    is_replayed_definition,
+                    /* check_redirect_access */ false,
+                    may_keep_format_unresolved);
             }
 
             if (isFreshDefinition(args.mode))
-                checkExperimentalURLWildcardFromIndexPages(context);
+                checkURLWildcardFromIndexPagesAllowed(context);
 
             /// `getConfiguration` resolves `config.url` through `url_base`, but `engine_args[0]`
             /// still holds the raw user-provided URL. Without this override, e.g.
@@ -3886,6 +3908,7 @@ void registerStorageURL(StorageFactory & factory)
 
             auto configuration = std::make_shared<StorageWebConfiguration>(tableEngineURLCaller());
             configuration->is_replayed_definition = is_replayed_definition;
+            configuration->may_keep_format_unresolved = may_keep_format_unresolved;
             StorageObjectStorageConfiguration::initialize(*configuration, object_storage_args, context, /* with_table_structure */ false);
 
             /// Same contract as `createStorageObjectStorage`: only a user-issued `CREATE` applies the
@@ -3899,7 +3922,7 @@ void registerStorageURL(StorageFactory & factory)
 
             return std::make_shared<StorageObjectStorage>(
                 configuration,
-                configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, std::nullopt),
+                configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, /* credentials_provider */ nullptr),
                 context_copy,
                 args.table_id,
                 args.columns,
@@ -3982,8 +4005,8 @@ You can limit the maximum number of HTTP GET redirect hops using the [max_http_g
 
 ## Wildcards with HTTP index pages {#wildcards-with-http-index-pages}
 
-When [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) is enabled, the `URL` table engine can expand wildcards by fetching HTTP index pages and extracting links from them.
-This is the same mechanism as the [`url`](/reference/functions/table-functions/url#wildcards-with-http-index-pages) table function.
+By default, the `URL` table engine expands `*` and `**` in URL paths by reading HTTP directory listings, just like the [`url`](/reference/functions/table-functions/url#wildcards-with-http-index-pages) table function.
+Set [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) to `0` to prevent creating tables that use this feature. Existing tables continue to load.
 
 Expansion is limited by [max_http_index_page_size](/reference/settings/server-settings/settings/max#max_http_index_page_size) for each fetched index page and by [url_wildcard_max_directories_to_read](/reference/settings/session-settings/url#url_wildcard_max_directories_to_read) for recursive directory traversal.
 

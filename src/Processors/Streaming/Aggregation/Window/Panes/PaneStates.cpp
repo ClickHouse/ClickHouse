@@ -3,6 +3,11 @@
 namespace DB
 {
 
+static bool isPaneClosed(const PaneGrid & grid, Int64 pane, Int64 watermark)
+{
+    return paneEnd(grid, pane) <= watermark;
+}
+
 PaneStates::PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_)
     : params(params_)
     , grid(grid_)
@@ -10,7 +15,7 @@ PaneStates::PaneStates(const StreamingAggregationParams & params_, const PaneGri
 {
 }
 
-StatesTable & PaneStates::getOrCreatePane(Int64 pane)
+StatesTable & PaneStates::getOrOpenPane(Int64 pane)
 {
     auto & table = panes[pane];
     if (!table)
@@ -22,9 +27,9 @@ StatesTable & PaneStates::getOrCreatePane(Int64 pane)
 std::optional<ClosedPane> PaneStates::tryCloseOldestPane(Int64 watermark)
 {
     const auto oldest = panes.begin();
-    if (oldest != panes.end() && isPaneClosed(oldest->first, watermark))
+    if (oldest != panes.end() && isPaneClosed(grid, oldest->first, watermark))
     {
-        ClosedPane closed_pane{oldest->first, oldest->second->convertToChunks()};
+        ClosedPane closed_pane{oldest->first, oldest->second->convertToStatesChunks()};
         panes.erase(oldest);
         return closed_pane;
     }
@@ -38,15 +43,10 @@ VectorWithMemoryTracking<ClosedPane> PaneStates::closeAllPanes()
     closed_panes.reserve(panes.size());
 
     for (auto & [pane, table] : panes)
-        closed_panes.push_back(ClosedPane{pane, table->convertToChunks()});
+        closed_panes.push_back(ClosedPane{pane, table->convertToStatesChunks()});
 
     panes.clear();
     return closed_panes;
-}
-
-bool PaneStates::isPaneClosed(Int64 pane, Int64 watermark) const
-{
-    return addTimeUnits(pane, grid.pane) <= watermark;
 }
 
 bool PaneStates::empty() const

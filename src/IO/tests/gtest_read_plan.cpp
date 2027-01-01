@@ -448,7 +448,12 @@ TEST(ReadPlan, FrontierAdvancingDuringRunAtNeverYieldsEmptyFetch)
     public:
         explicit AdvancingWriter(ByteRange r_) : r(r_) {}
         ByteRange range() const override { return r; }
-        size_t committed() const override { return calls++ == 0 ? r.offset : r.end(); }
+        size_t committed() const override
+        {
+            const bool is_first = calls == 0;
+            ++calls;
+            return is_first ? r.offset : r.end();
+        }
         size_t write(ChainedBuffers, const FillRole &) override { return 0; }
         ChainedBuffers read(ByteRange) override { return {}; }
     private:
