@@ -17,10 +17,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstring>
 #include <cstdlib>
-#include <type_traits>
+#include <cstring>
 #include <limits>
+#include <type_traits>
 
 
 namespace DB
@@ -459,8 +459,8 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
         {
             constexpr auto spec = WRITE_SPEC_LUT[0b11111];
             consumed_bits += spec.prefix_bits + spec.data_bits;
-            const auto payload = (bits << spec.prefix_bits)
-                | (unalignedLoadBigEndian<UInt64>(source + 8) >> (64 - spec.prefix_bits - bit_offset));
+            const auto payload
+                = (bits << spec.prefix_bits) | (unalignedLoadBigEndian<UInt64>(source + 8) >> (64 - spec.prefix_bits - bit_offset));
             const auto magnitude = static_cast<UnsignedDeltaType>((payload & maskLowBits<UInt64>(63)) + 1);
             double_delta = static_cast<UnsignedDeltaType>((payload >> 63) ? -magnitude : magnitude);
         }
