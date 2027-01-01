@@ -1,0 +1,179 @@
+---
+slug: /clickstack/observability/integration-examples/traefik
+title: 'Monitoring Traefik with ClickHouse Observability'
+sidebarTitle: 'Traefik'
+description: 'Send traces, metrics, and logs from Traefik Proxy to ClickHouse Observability with its built-in OpenTelemetry exporters.'
+doc_type: 'guide'
+keywords: ['Traefik', 'Traefik Proxy', 'reverse proxy', 'OTLP', 'traces', 'metrics', 'access logs', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
+
+Traefik Proxy has built-in OpenTelemetry exporters for traces, metrics, access logs, and its own logs. You turn them on in Traefik's install configuration and point them at ClickHouse Observability, with no collector or plugin to install.
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Traefik Proxy 3.0 or later for traces and metrics. Access logs and Traefik's own logs over OTLP need 3.3 or later.
+- **Status:** OTLP logs and access logs are experimental in Traefik and need `experimental.otlpLogs`. Traces and metrics don't.
+- **Tested with:** Traefik Proxy 3.8.3, December 2026.
+- Access to Traefik's install configuration (formerly the static configuration), whether you set it in a file, with CLI flags, or through Helm chart values.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header.
+
+</Tab>
+</Tabs>
+
+## Configure the exporters {#configure-exporters}
+
+Each signal has its own OTLP exporter with an `http` block for the endpoint and headers. Keep the blocks for the signals you want to send. Use the configuration method you already use for Traefik: it doesn't combine a configuration file with CLI flags or environment variables.
+
+<Tabs>
+<Tab title="Configuration file">
+
+Add the following to your install configuration file, for example `/etc/traefik/traefik.yml`:
+
+```yaml
+experimental:
+  otlpLogs: true
+
+tracing:
+  otlp:
+    http:
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/traces
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+
+metrics:
+  otlp:
+    http:
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/metrics
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+
+accessLog:
+  otlp:
+    http:
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+
+log:
+  otlp:
+    http:
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+```
+
+</Tab>
+<Tab title="CLI flags">
+
+Pass the same options as flags, for example in the `command` list of a Docker Compose service:
+
+```yaml
+command:
+  - --experimental.otlpLogs=true
+  - --tracing.otlp.http.endpoint=https://YOUR_OTEL_ENDPOINT:4318/v1/traces
+  - --tracing.otlp.http.headers.Authorization=Bearer YOUR_API_KEY
+  - --metrics.otlp.http.endpoint=https://YOUR_OTEL_ENDPOINT:4318/v1/metrics
+  - --metrics.otlp.http.headers.Authorization=Bearer YOUR_API_KEY
+  - --accesslog.otlp.http.endpoint=https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+  - --accesslog.otlp.http.headers.Authorization=Bearer YOUR_API_KEY
+  - --log.otlp.http.endpoint=https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+  - --log.otlp.http.headers.Authorization=Bearer YOUR_API_KEY
+```
+
+</Tab>
+<Tab title="Helm chart">
+
+Add the following to your Traefik Helm chart values. Chart versions before 41.0.0 use `logs.general` and `logs.access` in place of `log` and `accessLog`.
+
+```yaml
+experimental:
+  otlpLogs: true
+
+tracing:
+  otlp:
+    enabled: true
+    http:
+      enabled: true
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/traces
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+
+metrics:
+  otlp:
+    enabled: true
+    http:
+      enabled: true
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/metrics
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+
+accessLog:
+  enabled: true
+  otlp:
+    enabled: true
+    http:
+      enabled: true
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+
+log:
+  otlp:
+    enabled: true
+    http:
+      enabled: true
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+```
+
+</Tab>
+</Tabs>
+
+Traefik reads its install configuration at startup, so restart Traefik or run `helm upgrade` to apply the change.
+
+## Logs and access logs {#logs}
+
+OTLP logs and access logs are experimental in Traefik, so the configuration sets `experimental.otlpLogs: true`. Without it, Traefik stops at startup with a configuration error. Both kinds of logs go to the `/v1/logs` endpoint.
+
+- Once OTLP access logs are on, Traefik stops writing access logs to stdout. On Traefik 3.7 or later, set `accessLog.dualOutput: true` to keep both.
+- Before Traefik 3.5.4, OTLP logs also replace Traefik's own log output on stdout.
+
+## Adjust what Traefik sends {#adjust}
+
+- `tracing.sampleRate` sets the share of requests Traefik traces, from `0.0` to `1.0`. The default is `1.0`, which traces every request.
+- Metrics carry entrypoint and service labels. Set `metrics.otlp.addRoutersLabels: true` to break them down by router too.
+- From Traefik 3.3, a router or entrypoint can turn off its access logs, metrics, or tracing with its `observability` options. See [Per-router observability](https://doc.traefik.io/traefik/reference/routing-configuration/http/routing/observability/).
+
+## Verify {#verify}
+
+Send a few requests through Traefik, then open **Search** and select your traces or logs source. Traefik sets `service.name` to `traefik` for every signal. Metrics arrive every 10 seconds and include `http.server.request.duration` and `traefik_entrypoint_requests_total`.
+
+Traefik passes W3C trace context to your services, so spans from instrumented backends join the same trace.
+
+## Troubleshooting {#troubleshooting}
+
+- **Traefik doesn't start after the change.** Read the startup error. OTLP logs and access logs fail validation unless `experimental.otlpLogs` is `true`.
+- **No data arrives.** Check that each endpoint is the full HTTPS URL with its `/v1/traces`, `/v1/metrics`, or `/v1/logs` path, and that the header reads `Authorization: Bearer` followed by your API key.
+- **A router sends nothing.** Check the router's `observability` options. Traefik also skips routers to internal services, such as `api@internal` for the dashboard, unless you set `addInternals` for that signal.

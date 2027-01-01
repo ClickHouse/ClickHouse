@@ -1,0 +1,11 @@
+A bound whose type is not an integer is rejected
+A NULL bound of an integer type keeps the Array convention
+[1,2]	QBit(Float32, 2)	[1,2]
+[3,4,5,6,7,8]	QBit(Float32, 6)	[3,4,5,6,7,8]
+[1,2,3,4,5,6,7,8]	QBit(Float32, 8)	[1,2,3,4,5,6,7,8]
+[1,2]	QBit(Float32, 2)	[1,2]
+A negative offset that reaches past the left edge loses the part before it
+[1]	QBit(Float32, 1)	[1]
+[1,2,3,4,5,6,7,8]	QBit(Float32, 8)	[1,2,3,4,5,6,7,8]
+[1,2,3]	QBit(Float32, 3)	[1,2,3]
+0	0

@@ -61,6 +61,16 @@ Tableau Online 可以使用官方 MySQL 数据源，通过 MySQL 接口连接到
 
 Tableau Online 会自动识别数据库结构，并提供可用表列表。将所需的表拖到右侧画布上。此外，还可以点击“Update Now”预览数据，并进一步调整自动识别出的字段类型或名称。
 
+<Note>
+  Tableau 在发现可用表时会使用 `INFORMATION_SCHEMA`。在 ClickHouse 中，`information_schema` 和 `INFORMATION_SCHEMA` 是两个独立的数据库。对于遵循最小权限原则的 MySQL 用户，除了该用户需要查询的表之外，还需授予其对这两个数据库以及 `system.parts` 的 `SELECT` 权限：
+
+  ```sql
+  GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+  ```
+</Note>
+
 <div className="ch-image-md">
   <Frame>
     ![Tableau Online 数据源页面，左侧显示数据库表，右侧显示支持拖放功能的画布](/images/integrations/data-visualization/tableau_online_04.webp)

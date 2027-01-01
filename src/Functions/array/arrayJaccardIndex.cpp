@@ -30,7 +30,7 @@ private:
     };
 
     template <bool left_is_const, bool right_is_const>
-    static LeftAndRightSizes getArraySizes(const ColumnArray::Offsets & left_offsets, const ColumnArray::Offsets & right_offsets, size_t i)
+    static LeftAndRightSizes getArraySizes(ColumnArray::OffsetsView left_offsets, ColumnArray::OffsetsView right_offsets, size_t i)
     {
         size_t left_size = 0;
         size_t right_size = 0;
@@ -49,9 +49,9 @@ private:
     }
 
     static void vector(
-        const ColumnArray::Offsets & intersect_offsets,
-        const ColumnUInt32::Container & left_unique_sizes,
-        const ColumnUInt32::Container & right_unique_sizes,
+        ColumnArray::OffsetsView intersect_offsets,
+        ColumnUInt32::ContainerView left_unique_sizes,
+        ColumnUInt32::ContainerView right_unique_sizes,
         PaddedPODArray<ResultType> & res)
     {
         for (size_t i = 0; i < res.size(); ++i)
@@ -64,7 +64,7 @@ private:
     }
 
     template <bool left_is_const, bool right_is_const>
-    static void vectorWithEmptyIntersect(const ColumnArray::Offsets & left_offsets, const ColumnArray::Offsets & right_offsets, PaddedPODArray<ResultType> & res)
+    static void vectorWithEmptyIntersect(ColumnArray::OffsetsView left_offsets, ColumnArray::OffsetsView right_offsets, PaddedPODArray<ResultType> & res)
     {
         for (size_t i = 0; i < res.size(); ++i)
         {
@@ -129,7 +129,7 @@ public:
 
         /// Throws `NO_COMMON_TYPE` if the elements have no common subtype.
         (void)array_intersect->getReturnType(arguments);
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

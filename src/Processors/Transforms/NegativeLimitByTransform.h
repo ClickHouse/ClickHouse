@@ -120,7 +120,7 @@ private:
 class NegativeLimitBySortedStreamTransform final : public IInflatingTransform
 {
 public:
-    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr);
+    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const PositionalSortDescription & sorted_columns_descr);
 
     String getName() const override { return "NegativeLimitBySortedStreamTransform"; }
 
@@ -140,7 +140,7 @@ private:
     void rememberKey(const Columns & cols, UInt64 row);
     void dropExcessRows(GroupWindow & window) const;
     void dropOffsetRows(GroupWindow & window) const;
-    void appendToPending(const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length);
+    static void appendToPending(DequeWithMemoryTracking<ChunkSlice> & pending, const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length);
     void finalizeWindow(GroupWindow & window);
 
     /// Positions of the non-constant grouping key columns in the chunk header, in physical sort order so

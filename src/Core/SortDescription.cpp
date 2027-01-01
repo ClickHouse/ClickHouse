@@ -14,7 +14,6 @@
 #include <Common/logger_useful.h>
 #include <Common/IntervalKind.h>
 #include <Core/Field.h>
-#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -38,7 +37,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 void dumpSortDescription(const SortDescription & description, ExplainFormatSettings & settings)
@@ -101,6 +99,36 @@ SortDescription commonPrefix(const SortDescription & lhs, const SortDescription 
     return res;
 }
 
+PositionalSortDescription bindSortDescription(const SortDescription & description, const Block & header)
+{
+    PositionalSortDescription result;
+    result.min_count_to_compile_sort_description = description.min_count_to_compile_sort_description;
+    result.compile_sort_description = description.compile_sort_description;
+    result.reserve(description.size());
+    for (const auto & column : description)
+        result.emplace_back(column, header.getPositionByName(column.column_name));
+    return result;
+}
+
+SortDescription getNamedSortDescription(const PositionalSortDescription & description, const Block & header)
+{
+    SortDescription result;
+    result.min_count_to_compile_sort_description = description.min_count_to_compile_sort_description;
+    result.compile_sort_description = description.compile_sort_description;
+    result.reserve(description.size());
+    for (const auto & column : description)
+        result.emplace_back(column, header.getByPosition(column.column_number).name);
+    return result;
+}
+
+NameSet getSortColumnNames(const PositionalSortDescription & description, const Block & header)
+{
+    NameSet names;
+    for (const auto & column : description)
+        names.insert(header.getByPosition(column.column_number).name);
+    return names;
+}
+
 bool comparisonCanMergeDistinctValues(const IDataType & type)
 {
     auto is_ambiguous = [](const IDataType & subtype)
@@ -143,12 +171,12 @@ SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & des
     return prefix;
 }
 
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header)
+bool sortDescriptionIsAllConstant(const PositionalSortDescription & description, const Block & header)
 {
     for (const auto & column_description : description)
     {
-        const auto * column = header.findByName(column_description.column_name);
-        if (!column || !column->column || !isColumnConst(*column->column))
+        const auto & column = header.getByPosition(column_description.column_number);
+        if (!column.column || !isColumnConst(*column.column))
             return false;
     }
 
@@ -183,7 +211,7 @@ class CompiledSortDescriptionFunctionHolder final : public CompiledExpressionCac
 public:
     explicit CompiledSortDescriptionFunctionHolder(CompiledSortDescriptionFunction compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
         : CompiledExpressionCacheEntry(compiled_function_.compiled_module.size)
-        , compiled_sort_description_function(compiled_function_)
+        , compiled_sort_description_function(std::move(compiled_function_))
         , jit_owner(std::move(jit_owner_))
     {}
 
@@ -206,7 +234,7 @@ private:
     std::shared_ptr<CHJIT> jit_owner;
 };
 
-static std::string getSortDescriptionDump(const SortDescription & description, const DataTypes & header_types)
+static std::string getSortDescriptionDump(const PositionalSortDescription & description, const DataTypes & header_types)
 {
     WriteBufferFromOwnString buffer;
 
@@ -229,7 +257,7 @@ static LoggerPtr getLogger()
     return ::getLogger("SortDescription");
 }
 
-void compileSortDescriptionIfNeeded(SortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
+void compileSortDescriptionIfNeeded(PositionalSortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
 {
     static UnorderedMapWithMemoryTracking<UInt128, UInt64, UInt128Hash> counter;
     static std::mutex mutex;
@@ -297,7 +325,7 @@ void compileSortDescriptionIfNeeded(SortDescription & description, const DataTyp
 
 #else
 
-void compileSortDescriptionIfNeeded(SortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
+void compileSortDescriptionIfNeeded(PositionalSortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
 {
     (void)(description);
     (void)(sort_description_types);
@@ -344,10 +372,13 @@ bool isFillArithmeticValue(const Field & value)
         case Field::Types::Int128:
         case Field::Types::UInt256:
         case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
         case Field::Types::Decimal32:
         case Field::Types::Decimal64:
         case Field::Types::Decimal128:
         case Field::Types::Decimal256:
+        case Field::Types::Decimal512:
             return true;
         default:
             return false;
@@ -443,7 +474,7 @@ IntervalKind readIntervalKind(ReadBuffer & in)
 
 /// The `WITH FILL` bounds of one column. `step_func`/`staleness_step_func` are not written: they are
 /// rebuilt from the bounds and the column type by `FillingTransform`, which is where they are set.
-void serializeFillColumnDescription(const FillColumnDescription & fill, WriteBuffer & out)
+void serializeFillColumnDescription(const FillColumnDescription & fill, DataTypeBinaryEncodingVersion type_encoding_version, WriteBuffer & out)
 {
     UInt8 flags = 0;
     if (fill.fill_from_type)
@@ -459,11 +490,11 @@ void serializeFillColumnDescription(const FillColumnDescription & fill, WriteBuf
 
     writeFieldBinary(fill.fill_from, out);
     if (fill.fill_from_type)
-        encodeDataType(fill.fill_from_type, out);
+        encodeDataType(fill.fill_from_type, out, type_encoding_version);
 
     writeFieldBinary(fill.fill_to, out);
     if (fill.fill_to_type)
-        encodeDataType(fill.fill_to_type, out);
+        encodeDataType(fill.fill_to_type, out, type_encoding_version);
 
     writeFieldBinary(fill.fill_step, out);
     if (fill.step_kind)
@@ -506,7 +537,7 @@ void deserializeFillColumnDescription(FillColumnDescription & fill, ReadBuffer &
 void serializeSortDescription(
     const SortDescription & sort_description,
     WriteBuffer & out,
-    UInt64 version,
+    QueryPlanSerializationVersion version,
     bool for_cache_key,
     const Block * input_header)
 {
@@ -536,27 +567,23 @@ void serializeSortDescription(
 
         if (desc.with_fill)
         {
-            if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP)
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "Serialization of a WITH FILL sort description requires query plan serialization version >= {}; "
-                    "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP);
-
             /// The alias travels for the `INTERPOLATE` conflict check in `FillingTransform`, which rejects
             /// a fill column that is also an interpolate output under either of its names.
             writeStringBinary(desc.alias, out);
-            serializeFillColumnDescription(desc.fill_description, out);
+            serializeFillColumnDescription(desc.fill_description, version.dataTypeEncodingVersion(), out);
         }
     }
 }
 
 void deserializeSortDescription(
-    SortDescription & sort_description, ReadBuffer & in, UInt64 version, size_t max_type_complexity)
+    SortDescription & sort_description, ReadBuffer & in, size_t max_type_complexity)
 {
     size_t size = 0;
     readVarUInt(size, in);
-    sort_description.resize(size);
-    for (auto & desc : sort_description)
+    sort_description.clear();
+    for (size_t i = 0; i < size; ++i)
     {
+        auto & desc = sort_description.emplace_back();
         readStringBinary(desc.column_name, in);
         UInt8 flags = 0;
         readIntBinary(flags, in);
@@ -578,11 +605,6 @@ void deserializeSortDescription(
         desc.with_fill = (flags & 8);
         if (desc.with_fill)
         {
-            if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP)
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "Deserialization of a WITH FILL sort description requires query plan serialization version >= {}; "
-                    "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP);
-
             readStringBinary(desc.alias, in);
             deserializeFillColumnDescription(desc.fill_description, in, max_type_complexity);
 

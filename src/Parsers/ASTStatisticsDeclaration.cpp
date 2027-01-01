@@ -7,6 +7,7 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Parsers/ASTFunction.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -28,9 +29,9 @@ ASTPtr ASTStatisticsDeclaration::clone() const
     return res;
 }
 
-std::vector<String> ASTStatisticsDeclaration::getColumnNames() const
+Strings ASTStatisticsDeclaration::getColumnNames() const
 {
-    std::vector<String> result;
+    Strings result;
     result.reserve(columns->children.size());
     for (const ASTPtr & column_ast : columns->children)
     {
@@ -40,10 +41,10 @@ std::vector<String> ASTStatisticsDeclaration::getColumnNames() const
 
 }
 
-std::vector<String> ASTStatisticsDeclaration::getTypeNames() const
+Strings ASTStatisticsDeclaration::getTypeNames() const
 {
     chassert(types != nullptr);
-    std::vector<String> result;
+    Strings result;
     result.reserve(types->children.size());
     for (const ASTPtr & column_ast : types->children)
     {

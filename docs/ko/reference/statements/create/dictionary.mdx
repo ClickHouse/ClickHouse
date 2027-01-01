@@ -46,19 +46,21 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
-| 절                                                                    | 설명                                                                   |
-| -------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| [속성](/ko/reference/statements/create/dictionary/attributes)             | 딕셔너리 속성은 테이블 컬럼과 비슷하게 지정합니다. 필수 속성은 유형뿐이며, 나머지에는 모두 기본값을 지정할 수 있습니다. |
-| PRIMARY KEY                                                          | 딕셔너리 조회에 사용할 키 컬럼을 정의합니다. 레이아웃에 따라 하나 이상의 속성을 키로 지정할 수 있습니다.         |
-| [`SOURCE`](/ko/reference/statements/create/dictionary/sources/overview) | 딕셔너리의 데이터 소스를 정의합니다(예: ClickHouse 테이블, HTTP, PostgreSQL).            |
-| [`LAYOUT`](/ko/reference/statements/create/dictionary/layouts/overview) | 딕셔너리가 메모리에 저장되는 방식을 제어합니다(예: `FLAT`, `HASHED`, `CACHE`).             |
-| [`LIFETIME`](/ko/reference/statements/create/dictionary/lifetime)       | 딕셔너리의 갱신 주기를 설정합니다.                                                  |
-| [`ON CLUSTER`](/ko/reference/statements/distributed-ddl)                | 클러스터에 딕셔너리를 생성합니다. 선택 사항입니다.                                         |
-| `SETTINGS`                                                           | 추가 딕셔너리 설정입니다. 선택 사항입니다.                                             |
-| `COMMENT`                                                            | 딕셔너리에 텍스트 주석을 추가합니다. 선택 사항입니다.                                       |
+| 절                                                                    | 설명                                                                                                                                                                          |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [속성](/ko/reference/statements/create/dictionary/attributes)             | 딕셔너리 속성은 테이블 컬럼과 비슷하게 지정합니다. 필수 속성은 유형뿐이며, 나머지에는 모두 기본값을 지정할 수 있습니다.                                                                                                        |
+| PRIMARY KEY                                                          | 딕셔너리 조회에 사용할 키 컬럼을 정의합니다. 레이아웃에 따라 하나 이상의 속성을 키로 지정할 수 있습니다.                                                                                                                |
+| [`SOURCE`](/ko/reference/statements/create/dictionary/sources/overview) | 딕셔너리의 데이터 소스를 정의합니다(예: ClickHouse 테이블, HTTP, PostgreSQL).                                                                                                                   |
+| [`LAYOUT`](/ko/reference/statements/create/dictionary/layouts/overview) | 딕셔너리가 메모리에 저장되는 방식을 제어합니다(예: `FLAT`, `HASHED`, `CACHE`).                                                                                                                    |
+| [`LIFETIME`](/ko/reference/statements/create/dictionary/lifetime)       | 딕셔너리의 갱신 주기를 설정합니다.                                                                                                                                                         |
+| [`ON CLUSTER`](/ko/reference/statements/distributed-ddl)                | 클러스터에 딕셔너리를 생성합니다. 선택 사항입니다.                                                                                                                                                |
+| `SETTINGS`                                                           | 추가 딕셔너리 설정입니다. 선택 사항입니다.                                                                                                                                                    |
+| `DEFINER`, `SQL SECURITY`                                            | `user`와 `password`를 지정하지 않고 동일한 서버의 [ClickHouse 소스](/ko/reference/statements/create/dictionary/sources/clickhouse#sql-security)를 사용할 때, 소스를 읽는 데 사용할 권한의 사용자를 설정합니다. 선택 사항입니다. |
+| `COMMENT`                                                            | 딕셔너리에 텍스트 주석을 추가합니다. 선택 사항입니다.                                                                                                                                              |
 
 ## 설정 파일로 딕셔너리 생성하기 {#creating-a-dictionary-with-a-configuration-file}
 

@@ -4,7 +4,7 @@
 -- Bytes that text formats escape are copied verbatim.
 SELECT hex(groupConcat('|')(s)) FROM (SELECT arrayJoin(['a\tb', 'c\nd', 'e\'f', 'g\\h', 'i\0j']) AS s);
 
--- The delimiter is skipped while the result is empty.
+-- Empty strings are values, including before the first non-empty string.
 SELECT groupConcat(',')(s) FROM (SELECT arrayJoin(['', '', 'a', '', 'b']) AS s);
 
 -- `Nullable` and `LowCardinality` arguments reach the same `String` path.

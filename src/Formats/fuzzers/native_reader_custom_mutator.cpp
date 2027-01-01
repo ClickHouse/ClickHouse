@@ -24,6 +24,7 @@
 
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 /// Provided by libFuzzer — invokes the built-in mutation engine.
 extern "C" size_t LLVMFuzzerMutate(uint8_t * Data, size_t Size, size_t MaxSize);
@@ -73,11 +74,11 @@ static constexpr size_t kTypeNamesCount = sizeof(kTypeNames) / sizeof(kTypeNames
 /// The same types in the binary encoding produced by `NativeWriter` when
 /// `native.encode_types_in_binary_format` is enabled. Built lazily from the real
 /// `encodeDataType`, so the encodings never drift from the reader's expectations.
-static const std::vector<std::string> & binaryTypeEncodings()
+static const DB::VectorWithMemoryTracking<std::string> & binaryTypeEncodings()
 {
-    static const std::vector<std::string> encodings = []
+    static const DB::VectorWithMemoryTracking<std::string> encodings = []
     {
-        std::vector<std::string> result;
+        DB::VectorWithMemoryTracking<std::string> result;
         result.reserve(kTypeNamesCount);
         for (const auto & name : kTypeNames)
             result.push_back(DB::encodeDataType(DB::DataTypeFactory::instance().get(std::string(name))));
@@ -98,7 +99,8 @@ static size_t writeVarUInt(uint64_t v, uint8_t * buf, size_t cap)
         v >>= 7;
         if (v != 0)
             byte |= 0x80;
-        buf[n++] = byte;
+        buf[n] = byte;
+        ++n;
     } while (v != 0);
     return n;
 }

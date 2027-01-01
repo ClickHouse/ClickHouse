@@ -5,6 +5,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/RowSegmentation.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadHelpers.h>
 
@@ -79,13 +80,13 @@ bool RegexpFieldExtractor::parseRow(PeekableReadBuffer & buf)
 
 RegexpRowInputFormat::RegexpRowInputFormat(
     ReadBuffer & in_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : RegexpRowInputFormat(std::make_unique<PeekableReadBuffer>(in_), header_, params_, format_settings_)
+    : RegexpRowInputFormat(std::make_unique<PeekableReadBuffer>(in_), std::move(header_), std::move(params_), format_settings_)
 {
 }
 
 RegexpRowInputFormat::RegexpRowInputFormat(
     std::unique_ptr<PeekableReadBuffer> buf_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, *buf_, std::move(params_))
+    : IRowInputFormat(std::move(header_), *buf_, std::move(params_))
     , buf(std::move(buf_))
     , format_settings(format_settings_)
     , escaping_rule(format_settings_.regexp.escaping_rule)
@@ -95,8 +96,8 @@ RegexpRowInputFormat::RegexpRowInputFormat(
 
 void RegexpRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    IRowInputFormat::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void RegexpRowInputFormat::resetReadBuffer()
@@ -197,7 +198,9 @@ std::optional<DataTypes> RegexpSchemaReader::readRowAndGetDataTypes()
     if (buf.eof())
         return {};
 
-    field_extractor.parseRow(buf);
+    /// A skipped row determines no types: the extractor still holds the previous row's fields, which may point to reused memory.
+    if (!field_extractor.parseRow(buf))
+        return DataTypes(field_extractor.getMatchedFieldsSize());
 
     DataTypes data_types;
     data_types.reserve(field_extractor.getMatchedFieldsSize());
@@ -215,6 +218,11 @@ void RegexpSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePtr 
     transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, format_settings.regexp.escaping_rule, &json_inference_info);
 }
 
+void RegexpSchemaReader::transformFinalTypeIfNeeded(DataTypePtr & type)
+{
+    transformFinalInferredTypeByEscapingRuleIfNeeded(type, format_settings, format_settings.regexp.escaping_rule, &json_inference_info);
+}
+
 
 void registerInputFormatRegexp(FormatFactory & factory);
 void registerInputFormatRegexp(FormatFactory & factory)
@@ -227,6 +235,7 @@ void registerInputFormatRegexp(FormatFactory & factory)
     {
         return std::make_shared<RegexpRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     }, /*supports_reset_parser=*/ true);
+    factory.markInputFormatIsText("Regexp");
 
     factory.setDocumentation("Regexp", Documentation{
         .description = R"DOCS_MD(
@@ -309,8 +318,11 @@ static std::pair<bool, size_t> segmentationEngine(ReadBuffer & in, DB::Memory<> 
     bool need_more_data = true;
     size_t number_of_rows = 0;
 
+    RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
+        row_skipper.skip<>(in, memory, pos, number_of_rows, min_bytes, 1, max_rows);
+
         pos = find_first_symbols<'\n'>(pos, in.buffer().end());
         if (pos > in.buffer().end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");

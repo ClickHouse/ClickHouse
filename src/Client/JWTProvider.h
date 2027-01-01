@@ -12,12 +12,13 @@
 #include <Poco/URI.h>
 
 #include <memory>
-#include <ostream>
 #include <string>
 
 
 namespace DB
 {
+
+class WriteBuffer;
 
 /// Configuration for interactive OAuth device-code login (`clickhouse-client --login`).
 struct JWTProviderOptions
@@ -41,8 +42,8 @@ class JWTProvider
 public:
     JWTProvider(
         JWTProviderOptions options,
-        std::ostream & out,
-        std::ostream & err);
+        WriteBuffer & out,
+        WriteBuffer & err);
     virtual ~JWTProvider() = default;
 
     /// Returns a valid JWT for authenticating to ClickHouse.
@@ -67,7 +68,7 @@ protected:
 
     static std::unique_ptr<Poco::Net::HTTPSClientSession> createHTTPSession(const Poco::URI & uri);
     static void tryOpenURLInBrowser(const std::string & url);
-    static void tryPrintQRCode(const std::string & url, std::ostream & out);
+    static void tryPrintQRCode(const std::string & url, WriteBuffer & out);
     static std::string httpGet(const Poco::URI & uri);
     void storeAccessTokenFromResponse(const Poco::JSON::Object::Ptr & token_object);
 
@@ -83,8 +84,8 @@ protected:
     std::string resolved_device_authorization_endpoint;
     std::string resolved_token_endpoint;
     bool oauth_endpoints_resolved = false;
-    std::ostream & output_stream;
-    std::ostream & error_stream;
+    WriteBuffer & output_stream;
+    WriteBuffer & error_stream;
 
     // Token State
     std::string idp_access_token;
@@ -97,8 +98,8 @@ protected:
 std::unique_ptr<JWTProvider> createJwtProvider(
     JWTProviderOptions options,
     const std::string & host,
-    std::ostream & out,
-    std::ostream & err);
+    WriteBuffer & out,
+    WriteBuffer & err);
 
 }
 

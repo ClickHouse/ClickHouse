@@ -3,6 +3,7 @@
 
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -46,6 +47,10 @@ bool ParserKillQueryQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     if (!p_where.ignore(pos, expected) || !p_where_expression.parse(pos, query->where_expression, expected))
         return false;
 
+    /// Reject aliases on the whole predicate, including AS {name:Identifier}.
+    if (query->where_expression->hasAlias())
+        return false;
+
     if (p_sync.ignore(pos, expected))
         query->sync = true;
     else if (p_async.ignore(pos, expected))
@@ -59,9 +64,9 @@ bool ParserKillQueryQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     return true;
 }
 
-std::map<String, Documentation> ParserKillQueryQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserKillQueryQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["KILL"] =
     {

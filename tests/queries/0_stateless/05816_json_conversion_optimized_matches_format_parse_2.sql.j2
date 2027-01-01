@@ -1,3 +1,7 @@
+-- Tags: no-msan
+-- no-msan: about 260 s under MSan (up to 490 s) against 3 s in a debug build, about 1 s for each of its ~300 statements;
+-- 05446 runs the same check under MSan, and this test still runs under ASan, UBSan and TSan.
+
 -- The optimized JSON-to-JSON conversion must give the same result as format+parse. Every case runs with
 -- both values of json_use_optimized_type_conversion and only the cases whose results differ are printed,
 -- so the reference is the list of accepted differences. Continuation of 05446 with the new, changed, skip

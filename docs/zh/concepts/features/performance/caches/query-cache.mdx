@@ -10,7 +10,7 @@ doc_type: 'guide'
 根据查询类型的不同，这可以显著降低 ClickHouse 服务器的延迟和资源消耗。
 
 <div id="background-design-and-limitations">
-  ## 背景、设计与局限性
+  ## 背景、设计与局限性 {#background-design-and-limitations}
 </div>
 
 查询缓存通常可分为事务一致和事务不一致两类。
@@ -18,7 +18,7 @@ doc_type: 'guide'
 * 在事务一致的缓存中，如果 `SELECT` 查询的结果已经变化
   或可能发生变化，数据库就会使已缓存的查询结果失效 (丢弃) 。在 ClickHouse 中，会更改数据的操作包括对表执行 insert/update/delete，或发生 collapsing
   merges。事务一致的缓存尤其适用于 OLTP 数据库，例如
-  [MySQL](https://dev.mysql.com/doc/refman/5.6/en/query-cache.html) (已在 v8.0 之后移除 query cache) 以及
+  [MySQL](https://dev.mysql.com/doc/refman/5.6/en/query-cache.html) (已在 v8.0 之后移除 查询缓存) 以及
   [Oracle](https://docs.oracle.com/database/121/TGDBA/tune_result_cache.htm)。
 * 在事务不一致的缓存中，可以接受查询结果存在轻微误差，前提是所有缓存条目
   都会被设置一个有效期，过期后即失效 (例如 1 分钟) ，并且底层数据在这段时间内变化很小。
@@ -32,6 +32,10 @@ doc_type: 'guide'
 配置往往会被重复实现。借助 ClickHouse 的查询缓存，缓存逻辑被移到了服务端。这减少了维护
 工作量，也避免了重复。
 
+ClickHouse 的查询缓存是事务不一致的。底层表的数据发生变化时，已缓存的查询结果不会失效；
+访问权限发生变化时同样不会失效：即使用户已失去对查询所涉及的某个表或某一列的访问权限，仍可能从查询缓存中获得结果
+(参见[访问权限的变更](#changes-of-access-rights)) 。
+
 ## 配置设置与用法 {#configuration-settings-and-usage}
 
 <Note>
@@ -40,7 +44,7 @@ doc_type: 'guide'
 
 <Note>
   [clickhouse-local](/zh/concepts/features/tools-and-utilities/clickhouse-local) 一次只能运行一条查询。对单个进程而言，在内存中缓存查询结果并无实际意义，
-  因此 clickhouse-local 中禁用了内存查询缓存。不过，[磁盘上的查询缓存](#query-cache-on-disk)仍可使用：其条目存放在磁盘上的
+  因此 clickhouse-local 中禁用了内存查询缓存。不过，[磁盘查询缓存](#query-cache-on-disk)仍可使用：其条目存放在磁盘上的
   文件系统缓存中，因此某个 clickhouse-local 进程缓存的结果，可供之后使用同一文件系统缓存目录的其他进程直接复用。
 </Note>
 
@@ -90,7 +94,7 @@ use_query_cache = true`) ，但需要注意的是，这样一来，所有 `SELEC
 不统计[磁盘查询缓存](#query-cache-on-disk)中的条目，磁盘查询缓存目前没有占用量指标。
 
 每个 ClickHouse server process 都有一个查询缓存实例。不过，默认情况下，缓存结果不会在用户之间共享。这一点可以
-更改 (见下文) ，但出于安全原因，不建议这样做。
+更改 (参见[共享条目](#shared-entries)) ，但出于安全原因，不建议这样做。
 
 查询结果在查询缓存中以其查询的[抽象语法树 (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) 作为引用依据。
 这意味着缓存不区分大小写，例如 `SELECT 1` 和 `select 1` 会被视为同一个查询。为了
@@ -245,9 +249,101 @@ ClickHouse 按 [max&#95;block&#95;size](/zh/reference/settings/session-settings/
 [information&#95;schema.tables](/zh/reference/system-tables/information_schema)) 的查询结果不会被缓存。如需强制缓存涉及
 系统表的查询结果，请使用设置 [query&#95;cache&#95;system&#95;table&#95;handling](/zh/reference/settings/session-settings/query-cache#query_cache_system_table_handling)。
 
-最后，出于安全原因，查询缓存 中的条目不会在用户之间共享。例如，用户 A 不应通过执行与另一位用户 B 相同的查询来绕过
-表上的 ROW POLICY，因为用户 B 可能并不存在这样的策略。不过，如有需要，可以通过提供设置
+## 访问控制 {#access-control}
+
+出于安全原因，查询缓存 中的条目不会在用户之间共享。例如，用户 A 不应通过执行与另一位用户 B 相同的查询来绕过
+表上的 行策略，因为用户 B 可能并不存在这样的策略。不过，如有需要，可以通过提供设置
 [query&#95;cache&#95;share&#95;between&#95;users](/zh/reference/settings/session-settings/query-cache#query_cache_share_between_users)，将缓存条目标记为其他用户也可访问 (即共享) 。
+
+非共享条目归属于执行该查询的用户，以及该用户当时处于活跃状态的角色集合 (即
+当前启用的角色) 。只有当同一用户且当前启用的角色集合完全相同时，才会使用该条目。
+
+### 访问权限的变更 {#changes-of-access-rights}
+
+访问权限在执行查询时进行检查。由查询缓存提供结果的查询不会被实际执行，因此不会再次检查用户对该查询所涉及的表和列的访问权限。与数据变更一样，访问权限的变更也不会
+使查询缓存中的条目失效。因此，如果用户在有权限时运行过某个查询，那么即使之后失去了访问权限，仍会继续从查询缓存中获得该查询的结果，
+直到该条目过期 (参见设置
+[query&#95;cache&#95;ttl](/zh/reference/settings/session-settings/query-cache#query_cache_ttl)) 或从查询缓存中被移除为止。例如：
+
+```sql
+GRANT SELECT ON db.table TO user1;
+
+-- Run by user1: the query is executed and its result is stored in the query cache.
+SELECT count() FROM db.table SETTINGS use_query_cache = true;
+
+REVOKE SELECT ON db.table FROM user1;
+
+-- Run by user1: the result is served from the query cache.
+SELECT count() FROM db.table SETTINGS use_query_cache = true;
+
+-- Run by user1: the query is executed and fails with error ACCESS_DENIED.
+SELECT count() FROM db.table;
+```
+
+具体而言，以下变更不会影响查询缓存中的现有条目：
+
+* 撤销用户 (或用户的某个角色) 在数据库、表或列上的特权。
+* 创建或更改了[行策略](/zh/concepts/features/security/access-rights#row-policy-management)。已缓存的结果仍然
+  包含新策略所隐藏的行。
+* 查询所涉及的表被删除、重命名或替换。
+
+此行为是有意为之，不被视为安全漏洞。未在用户之间共享的条目仅包含该用户在执行查询时有权读取的数据。
+这些数据是该用户已经收到的结果，不包含此后写入的任何数据。只有相同的查询才会从查询缓存中获取结果：其他所有查询，以及不使用
+查询缓存的相同查询，都会依据当前的访问权限进行检查。
+
+以下变更会立即生效，对已打开的会话同样有效：
+
+* 用户的当前启用的角色集合发生变化，例如从用户撤销某个角色，或用户运行了
+  [SET ROLE](/zh/reference/statements/set-role)。以不同的当前启用的角色集合写入的条目不会被返回 (如果用户之后以原来的当前启用的角色集合运行该查询，
+  这些条目会再次被返回) 。
+* 用户被删除。条目绑定到用户的内部标识符，因此同名的新用户无法读取这些条目。
+
+相比之下，身份验证方面的限制 (例如更改密码或更改允许的主机列表) 以及
+[设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings) (例如禁止用户
+启用设置 `use_query_cache` 的约束) 仅对变更之后开始的会话生效。已建立的原生协议连接不会重新进行身份验证，
+而已打开的会话会保留其开始时的设置和约束，因此这些会话仍可能收到已缓存的结果。
+
+如果查询中只有某个子查询从查询缓存中获取结果 (参见[子查询缓存](#subquery-caching)) ，则查询的其余部分会
+使用当前的访问权限进行分析和执行。如果用户已失去对已缓存子查询中某个表的全部访问权限，则此类查询会失败，但列级特权和行策略
+不会再次应用于子查询的已缓存结果。
+
+要在更改访问权限后删除已缓存的结果，请运行 `SYSTEM CLEAR QUERY CACHE` (需要
+`SYSTEM DROP QUERY CACHE` 特权) 。请注意以下几点：
+
+* 该语句只会删除执行时已存在的条目。在访问权限变更时已在运行的查询，已在启动时通过了访问检查，
+  因此在该语句执行后仍可能将其结果存入查询缓存。所以，请在该用户于变更前启动的查询全部完成后再运行
+  该语句，或者先使用带 `SYNC` 修饰符的 [KILL QUERY](/zh/reference/statements/kill#kill-query) 停止这些查询 (被取消的查询的结果不会存入
+  查询缓存) 。
+* 对于[磁盘查询缓存](#query-cache-on-disk)，该语句仅从运行该语句的会话中设置
+  `query_cache_on_disk_cache_name` 所指定的文件系统缓存中删除条目。
+* 每台服务器都有自己的查询缓存。在集群中，请在每台服务器上运行该语句，例如使用 `ON CLUSTER` 子句。
+
+用户在访问权限变更后仍能获取已缓存结果的时长，也可以事先通过
+设置约束加以限制。此类约束必须在访问权限变更之前就已生效，因为它只对
+分配之后才开始的会话生效 (见上文) 。
+
+* 限制缓存条目的生命周期。默认生命周期为 60 秒，但除非有约束加以限制，否则用户可以在查询中将设置
+  `query_cache_ttl` 指定为任意其他值：
+
+  ```sql
+  CREATE SETTINGS PROFILE query_cache_short_ttl SETTINGS query_cache_ttl = 60 MAX 300 TO user1;
+  ```
+
+* 对于每次查询都必须强制校验访问权限的用户，禁止其使用查询缓存：
+
+  ```sql
+  CREATE SETTINGS PROFILE no_query_cache SETTINGS use_query_cache = false CONST TO user1;
+  ```
+
+以上内容同样适用于[磁盘查询缓存](#query-cache-on-disk)。与内存查询缓存的条目不同，磁盘查询缓存的
+条目不会因服务器重启而被移除。
+
+### 共享条目 {#shared-entries}
+
+使用设置 `query_cache_share_between_users = true` 写入的条目，会提供给所有在启用查询缓存的情况下运行相同查询的用户。系统完全不会检查这些用户的访问权限：即使用户从未有权访问该查询所涉及的
+表，也同样能获取该条目。仅当服务器上的所有用户都有权查看某些查询的结果时，才应为这些查询启用此设置。若要阻止用户
+共享查询结果，可通过约束禁止修改该设置，例如在
+设置配置文件中使用 `query_cache_share_between_users = false CONST`。与所有约束一样，它仅对分配该约束之后开始的会话生效。
 
 ## 磁盘上的查询缓存 {#query-cache-on-disk}
 
@@ -322,7 +418,7 @@ SETTINGS use_query_cache = true, query_cache_on_disk_cache_name = 'query_results
 系统会先探测内存缓存，因此内存命中数等于 &quot;QueryCacheHits&quot; 减去 &quot;QueryCacheOnDiskHits&quot;。
 
 <div id="related-content">
-  ## 相关内容
+  ## 相关内容 {#related-content}
 </div>
 
 * 博客：[ClickHouse 查询缓存介绍](https://clickhouse.com/blog/introduction-to-the-clickhouse-query-cache-and-design)

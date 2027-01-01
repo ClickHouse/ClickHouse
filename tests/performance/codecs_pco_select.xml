@@ -1,0 +1,56 @@
+<!-- Reads of columns with the `PCO` codec, on one thread: most of the time of a query is the decoder of the codec.
+     The columns are of different types and shapes, so that the encoder chooses different modes and delta encodings.
+     The data is the same on every run: it is made of hashes of the row number, not of random numbers.
+     The Iceberg configuration is off (`iceberg="0"`): a column codec is a `MergeTree` feature. -->
+<test iceberg="0">
+    <settings>
+        <enable_pco_codec>1</enable_pco_codec>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>timestamp</value>
+                <value>price</value>
+                <value>id</value>
+                <value>walk</value>
+                <value>temperature</value>
+                <value>counter</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE codec_pco
+        (
+            timestamp DateTime CODEC(PCO),
+            price Float64 CODEC(PCO),
+            id UInt64 CODEC(PCO),
+            walk Int32 CODEC(PCO),
+            temperature Float32 CODEC(PCO),
+            counter Int64 CODEC(PCO)
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS min_bytes_for_wide_part = 0, auto_statistics_types = ''
+    </create_query>
+
+    <fill_query>
+        INSERT INTO codec_pco SELECT
+            toDateTime('2026-01-01 00:00:00', 'UTC') + intDiv(number, 3) + cityHash64(number, 1) % 5,
+            round(100 + (cityHash64(number, 2) % 100000) / 100, 2),
+            1000000000 + cityHash64(number, 3) % 50000000,
+            toInt32(intDiv(number, 7) + cityHash64(number, 4) % 50),
+            toFloat32(20 + 10 * sin(number / 5000) + (cityHash64(number, 5) % 100) / 100),
+            number * 7 + cityHash64(number, 6) % 1000
+        FROM numbers(40000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE codec_pco FINAL</fill_query>
+
+    <query>SELECT count() FROM codec_pco WHERE NOT ignore({column})</query>
+
+    <drop_query>DROP TABLE IF EXISTS codec_pco</drop_query>
+</test>

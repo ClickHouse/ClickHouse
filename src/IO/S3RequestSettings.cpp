@@ -218,20 +218,8 @@ bool S3RequestSettings::hasChangesAffectingClient(const S3RequestSettings & sett
     return impl->hasChangesAffectingClient(*settings.impl);
 }
 
-void S3RequestSettings::validateUploadSettings()
+void S3RequestSettings::validateUploadPartSizes() const
 {
-    if (!(*this)[S3RequestSetting::max_part_number])
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting max_part_number cannot be zero");
-
-    if ((*this)[S3RequestSetting::strict_upload_part_size] > (*this)[S3RequestSetting::max_upload_part_size])
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting strict_upload_part_size ({}) can't be greater than setting max_upload_part_size ({})",
-            ReadableSize((*this)[S3RequestSetting::strict_upload_part_size].value),
-            ReadableSize((*this)[S3RequestSetting::max_upload_part_size].value));
-
     /// `copyS3File` splits by min and max even when a strict size is set.
     if (!(*this)[S3RequestSetting::min_upload_part_size])
         throw Exception(
@@ -256,7 +244,27 @@ void S3RequestSettings::validateUploadSettings()
             throw Exception(
                 ErrorCodes::INVALID_SETTING_VALUE,
                 "Setting upload_part_size_multiply_parts_count_threshold cannot be zero");
+    }
+}
 
+void S3RequestSettings::validateUploadSettings()
+{
+    if (!(*this)[S3RequestSetting::max_part_number])
+        throw Exception(
+            ErrorCodes::INVALID_SETTING_VALUE,
+            "Setting max_part_number cannot be zero");
+
+    if ((*this)[S3RequestSetting::strict_upload_part_size] > (*this)[S3RequestSetting::max_upload_part_size])
+        throw Exception(
+            ErrorCodes::INVALID_SETTING_VALUE,
+            "Setting strict_upload_part_size ({}) can't be greater than setting max_upload_part_size ({})",
+            ReadableSize((*this)[S3RequestSetting::strict_upload_part_size].value),
+            ReadableSize((*this)[S3RequestSetting::max_upload_part_size].value));
+
+    validateUploadPartSizes();
+
+    if (!(*this)[S3RequestSetting::strict_upload_part_size])
+    {
         size_t maybe_overflow = 0;
         if (common::mulOverflow((*this)[S3RequestSetting::max_upload_part_size].value, (*this)[S3RequestSetting::upload_part_size_multiply_factor].value, maybe_overflow))
             throw Exception(

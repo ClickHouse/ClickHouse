@@ -1,0 +1,17 @@
+shared_first
+1000000000001	Int64	true
+1	Int64	false
+2	Int64	false
+3	Int64	false
+\N	None	false
+1000000000002	Int64	true
+Dynamic column stores type Int64 both as a regular variant and in the shared variant, cannot execute function multiply
+(INCORRECT_DATA)
+regular_first
+1	Int64	false
+1000000000001	Int64	true
+2	Int64	false
+\N	None	false
+3	Int64	false
+Dynamic column stores type Int64 both as a regular variant and in the shared variant, cannot execute function multiply
+(INCORRECT_DATA)

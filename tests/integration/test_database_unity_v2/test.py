@@ -286,14 +286,17 @@ print(urllib.request.urlopen(request).status)
 
 
 def test_experimental_gate(started_cluster):
-    """`CREATE DATABASE` must refuse without the Unity opt-in setting."""
+    """`CREATE DATABASE` must refuse when the Unity catalog is turned off. It is enabled by default."""
     node = started_cluster.instances["node1"]
     db_name = unique_name("gated")
 
-    error = node.query_and_get_error(f"""
+    error = node.query_and_get_error(
+        f"""
 CREATE DATABASE {db_name} ENGINE = DataLakeCatalog('{UC_URL}')
 SETTINGS warehouse = '{CATALOG}', catalog_type = 'unity', {V2_SETTING} = 1, vended_credentials = false
-        """)
+        """,
+        settings={GATE_SETTING: "0"},
+    )
     assert GATE_SETTING in error
 
 

@@ -7,8 +7,6 @@
 #include <Server/ACME/Client.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 
-#include <Poco/Net/HTTPServerResponse.h>
-
 
 namespace DB
 {

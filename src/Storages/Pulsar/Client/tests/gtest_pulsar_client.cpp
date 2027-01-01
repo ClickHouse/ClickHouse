@@ -551,8 +551,13 @@ TEST(PulsarClient, PartitionsAndBatchReceive)
     /// Returns as soon as nothing more can arrive (each partition has 10 permits), long before the timeout.
     UInt64 entry = 1;
     for (const auto & [topic, sub] : subs)
+    {
         for (size_t i = 0; i < 10; ++i)
-            broker.sendMessage(sub.first, sub.second, entry++, metadataOf(), topic);
+        {
+            broker.sendMessage(sub.first, sub.second, entry, metadataOf(), topic);
+            ++entry;
+        }
+    }
     const auto start = std::chrono::steady_clock::now();
     auto messages = consumer->batchReceive(65409, 600s);
     EXPECT_LT(std::chrono::steady_clock::now() - start, HANG_GUARD);
@@ -570,8 +575,13 @@ TEST(PulsarClient, PartitionsAndBatchReceive)
     /// The permits are returned, and a call returns at `max_messages`.
     ASSERT_TRUE(broker.waitForCount(Type::FLOW, 6));
     for (const auto & [topic, sub] : subs)
+    {
         for (size_t i = 0; i < 10; ++i)
-            broker.sendMessage(sub.first, sub.second, entry++, metadataOf(), topic);
+        {
+            broker.sendMessage(sub.first, sub.second, entry, metadataOf(), topic);
+            ++entry;
+        }
+    }
     EXPECT_EQ(consumer->batchReceive(5, 600s).size(), 5);
     EXPECT_EQ(receiveAtLeast(*consumer, 25).size(), 25);
 }
@@ -601,7 +611,10 @@ TEST(PulsarClient, Acknowledgements)
     broker.sendMessage(first.first, first.second, 1, metadata, batchEntry("a") + batchEntry("b") + batchEntry("c"));
     UInt64 entry = 10;
     for (const auto & [topic, sub] : subs)
-        broker.sendMessage(sub.first, sub.second, entry++, metadataOf(), "x");
+    {
+        broker.sendMessage(sub.first, sub.second, entry, metadataOf(), "x");
+        ++entry;
+    }
 
     auto messages = receiveAtLeast(*consumer, 6);
     ASSERT_EQ(messages.size(), 6);
@@ -689,6 +702,37 @@ TEST(PulsarClient, LargeBatchAcknowledgement)
 
     /// Constant time per message: rescanning the batch for each one takes about 30 s in a debug build.
     EXPECT_LT(elapsed, 10s);
+}
+
+TEST(PulsarClient, BatchAcknowledgementOnALaterLedger)
+{
+    FakeBroker broker;
+    broker.setPartitions(topicName("t"), 3);
+    Client client(broker.url(), configuration());
+    auto consumer = client.subscribe({"t"}, "s", {});
+
+    /// A batch of 2 from ledger 2 on each partition.
+    auto metadata = metadataOf();
+    metadata.set_num_messages_in_batch(2);
+    for (const auto & [topic, sub] : subscriptions(broker))
+        broker.sendMessage(sub.first, sub.second, 1, metadata, batchEntry("a") + batchEntry("b"), 2);
+
+    auto messages = receiveAtLeast(*consumer, 6);
+    ASSERT_EQ(messages.size(), 6);
+    std::vector<MessageId> ids; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+    for (const auto & message : messages)
+        ids.push_back(message.id());
+    consumer->acknowledge(ids);
+
+    ASSERT_TRUE(broker.waitForCount(Type::ACK, 3));
+    auto acks = broker.eventsOf(Type::ACK);
+    ASSERT_EQ(acks.size(), 3);
+    for (const auto & ack : acks)
+    {
+        ASSERT_EQ(ack.command.ack().message_id_size(), 1);
+        EXPECT_EQ(ack.command.ack().message_id(0).ledgerid(), 2);
+        EXPECT_EQ(ack.command.ack().message_id(0).entryid(), 1);
+    }
 }
 
 TEST(PulsarClient, ChecksumMismatchIsDiscarded)
@@ -891,8 +935,13 @@ TEST(PulsarClient, QueuedMessagesOfAClosedConsumerAreDropped)
         auto subs = subscriptions(broker);
         String frames;
         for (const auto & [topic, sub] : subs)
+        {
             for (size_t i = 0; i < 2; ++i)
-                frames += FakeBroker::messageFrame(sub.second, entry++, metadataOf(), topic);
+            {
+                frames += FakeBroker::messageFrame(sub.second, entry, metadataOf(), topic);
+                ++entry;
+            }
+        }
         broker.sendRaw(0, frames);
         EXPECT_EQ(receiveAtLeast(*consumer, 1).size(), 1);
 
@@ -902,7 +951,8 @@ TEST(PulsarClient, QueuedMessagesOfAClosedConsumerAreDropped)
             PulsarProto::BaseCommand close;
             close.set_type(Type::CLOSE_CONSUMER);
             close.mutable_close_consumer()->set_consumer_id(it->second.second);
-            close.mutable_close_consumer()->set_request_id(entry++);
+            close.mutable_close_consumer()->set_request_id(entry);
+            ++entry;
             closes += encodeCommand(close);
         }
         const size_t flows = broker.count(Type::FLOW) + closed;

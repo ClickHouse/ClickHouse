@@ -5,7 +5,7 @@
 #include <Parsers/isDiskFunction.h>
 #include <Common/HiddenSecret.h>
 #include <Common/assert_cast.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 
 
 namespace DB

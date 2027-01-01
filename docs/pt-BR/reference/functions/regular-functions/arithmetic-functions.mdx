@@ -306,8 +306,8 @@ inf
 
 Introduzido em: v22.12.0
 
-Realiza a divisão entre dois valores decimais. O valor resultante será do tipo [Decimal256](/pt-BR/reference/data-types/decimal).
-A escala do resultado pode ser especificada explicitamente pelo argumento `result_scale` (um Integer constante no intervalo `[0, 76]`). Se não for especificada, a escala do resultado será a maior escala entre os argumentos fornecidos.
+Realiza a divisão entre dois valores decimais. O valor resultante será do tipo [Decimal256](/pt-BR/reference/data-types/decimal), ou do tipo [Decimal512](/pt-BR/reference/data-types/decimal) se um dos argumentos for um `Decimal512`.
+A escala do resultado pode ser especificada explicitamente pelo argumento `result_scale` (um inteiro constante no intervalo `[0, 76]`, ou `[0, 153]` para um resultado `Decimal512`). Se não for especificada, a escala do resultado será a maior escala entre os argumentos fornecidos.
 
 <Note>
   Esta função é significativamente mais lenta do que a `divide` comum.
@@ -326,7 +326,7 @@ divideDecimal(x, y[, result_scale])
 
 **Valor retornado**
 
-O resultado da divisão com a escala especificada. [`Decimal256`](/pt-BR/reference/data-types/decimal)
+O resultado da divisão com a escala especificada. [`Decimal256`](/pt-BR/reference/data-types/decimal) ou [`Decimal512`](/pt-BR/reference/data-types/decimal)
 
 **Exemplos**
 
@@ -1494,8 +1494,8 @@ SELECT multiply(5,5)
 
 Introduzido em: v22.12.0
 
-Realiza a multiplicação de dois números decimais. O valor resultante será do tipo [Decimal256](/pt-BR/reference/data-types/decimal).
-A escala do resultado pode ser especificada explicitamente pelo argumento `result_scale` (Integer constante no intervalo `[0, 76]`). Se não for especificada, a escala do resultado será a maior escala entre os argumentos fornecidos.
+Realiza a multiplicação de dois números decimais. O valor resultante será do tipo [Decimal256](/pt-BR/reference/data-types/decimal), ou do tipo [Decimal512](/pt-BR/reference/data-types/decimal) se um dos argumentos for um `Decimal512`.
+A escala do resultado pode ser especificada explicitamente pelo argumento `result_scale` (inteiro constante no intervalo `[0, 76]`, ou `[0, 153]` para um resultado `Decimal512`). Se não for especificada, a escala do resultado será a maior escala entre os argumentos fornecidos.
 
 <Note>
   Essas funções são significativamente mais lentas do que a `multiply` comum.
@@ -1516,7 +1516,7 @@ multiplyDecimal(a, b[, result_scale])
 
 **Valor retornado**
 
-O resultado da multiplicação com a escala fornecida. Tipo: [`Decimal256`](/pt-BR/reference/data-types/decimal)
+O resultado da multiplicação com a escala fornecida. Tipo: [`Decimal256`](/pt-BR/reference/data-types/decimal) ou [`Decimal512`](/pt-BR/reference/data-types/decimal)
 
 **Exemplos**
 
@@ -1546,7 +1546,7 @@ SELECT multiplyDecimal(toDecimal64(-12.647, 3), toDecimal32(2.1239, 4));
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-**Sem estouro com multiplyDecimal**
+**Sem overflow com multiplyDecimal**
 
 ```sql title=Query
 SELECT
@@ -1561,7 +1561,7 @@ SELECT
 └───────────────┴───────────────┴───────────────────────┘
 ```
 
-**Estouro em decimal com multiplicação normal**
+**Overflow em decimal com multiplicação normal**
 
 ```sql title=Query
 SELECT

@@ -12,16 +12,14 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 これらはClickHouse サーバーを設定するための項目で、ClickHouseのソースコードから自動生成されています。
 
-<div id="tmp_path">
-  ## tmp_path
-</div>
+## tmp_path {#tmp_path}
 
-<SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/tmp/" changeable_without_restart="いいえ" />
+<SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/tmp/" changeable_without_restart="No" />
 
 大規模なクエリの処理時に使用する一時データを保存するための、local filesystem 上のパスです。
 
 <Note>
-  * 一時データの保存先を設定するには、tmp&#95;path、tmp&#95;policy、temporary&#95;data&#95;in&#95;cache のうち 1 つだけを使用できます。
+  * `tmp_policy` または `temporary_data_in_cache` が設定されている場合、`tmp_path` は使用されません。
   * 末尾のスラッシュは必須です。
 </Note>
 
@@ -31,9 +29,7 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 <tmp_path>/var/lib/clickhouse/tmp/</tmp_path>
 ```
 
-<div id="tmp_policy">
-  ## tmp_policy
-</div>
+## tmp_policy {#tmp_policy}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
@@ -48,9 +44,10 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 </Note>
 
 <Note>
-  * 一時データの保存先の設定に使用できるオプションは 1 つだけです: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+  * `tmp_policy` が設定されている場合、`tmp_path` は使用されません。
+  * `tmp_policy` は [`temporary_data_in_cache`](/ja/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache) と併用できます。その場合、一時データはまずキャッシュに書き込まれ、キャッシュに収まりきらないデータはポリシーのボリュームに書き込まれます。
   * `move_factor`, `keep_free_space_bytes`,`max_data_part_size_bytes` は無視されます。
-  * ポリシーには *ちょうど 1 つの volume* が含まれている必要があります
+  * ポリシーには *ちょうど 1 つの ボリューム* が含まれている必要があります
 
   詳細については、[MergeTree Table Engine](/ja/reference/engines/table-engines/mergetree-family/mergetree) のドキュメントを参照してください。
 </Note>

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <base/types.h>
 #include <Server/SSH/SSHSession.h>
 
@@ -34,7 +35,7 @@ public:
     void disableDefaultConfig();
     // Sets host key for a server. It can be set only one time for each key type.
     // If you provide different keys of one type, the first one will be overwritten.
-    void setHostKey(const std::string & key_path);
+    void setHostKey(std::string_view setting_name, const std::string & key_path);
     // Sets the server banner (the "softwareversion" part of the SSH identification
     // string sent right after the "SSH-2.0-" prefix, see RFC 4253 section 4.2).
     void setBanner(const std::string & banner);

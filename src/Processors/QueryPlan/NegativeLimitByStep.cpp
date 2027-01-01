@@ -40,6 +40,8 @@ NegativeLimitByStep::NegativeLimitByStep(
 
 void NegativeLimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    const auto sort_description = bindSortDescription(sorted_columns_descr, pipeline.getHeader());
+
     pipeline.resize(1);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -48,7 +50,7 @@ void NegativeLimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, con
             return nullptr;
 
         if (!sorted_columns_descr.empty())
-            return std::make_shared<NegativeLimitBySortedStreamTransform>(header, group_length, group_offset, sorted_columns_descr);
+            return std::make_shared<NegativeLimitBySortedStreamTransform>(header, group_length, group_offset, sort_description);
 
         return std::make_shared<NegativeLimitByTransform>(header, group_length, group_offset, columns);
     });
@@ -116,9 +118,9 @@ QueryPlanStepPtr NegativeLimitByStep::deserialize(Deserialization & ctx)
 
     UInt64 num_columns = 0;
     readVarUInt(num_columns, ctx.in);
-    Names columns(num_columns);
-    for (auto & column : columns)
-        readStringBinary(column, ctx.in);
+    Names columns;
+    for (size_t column_num = 0; column_num < num_columns; ++column_num)
+        readStringBinary(columns.emplace_back(), ctx.in);
 
     return std::make_unique<NegativeLimitByStep>(ctx.input_headers.front(), group_length, group_offset, std::move(columns));
 }
