@@ -63,7 +63,7 @@ SELECT 'the key column in the partition key, not loaded in memory';
 
 CREATE TABLE t_pk_tuple_nullable_element (id UInt64, t Tuple(Nullable(Float64), Int32), x Int32) ENGINE = MergeTree
 PARTITION BY t.2 >= 0 ORDER BY (id, t)
-SETTINGS index_granularity = 4, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.5, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+SETTINGS index_granularity = 4, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.5;
 
 INSERT INTO t_pk_tuple_nullable_element VALUES (1,(1.,1),0),(2,(2.,1),0),(3,(10.,1),1),(4,(500.,7),1),(5,(NULL,2),0),(6,(NULL,3),0),(7,(NULL,4),0),(8,(NULL,5),0);
 

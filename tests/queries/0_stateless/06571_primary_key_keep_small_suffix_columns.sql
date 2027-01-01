@@ -81,3 +81,23 @@ SELECT 'FINAL layers, skipped', count() FROM (EXPLAIN PIPELINE SELECT count(), s
 SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5;
 
 DROP TABLE t_final;
+
+-- A condition skips the same granules with and without the small columns in memory. With `b` it would select 2 granules.
+DROP TABLE IF EXISTS t_filter;
+CREATE TABLE t_filter (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi', use_primary_key_cache = 0, add_minmax_index_for_numeric_columns = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+INSERT INTO t_filter SELECT if(number < 5, 50, number), number FROM numbers(100);
+
+CREATE VIEW v_marks AS SELECT
+    (SELECT marks FROM (EXPLAIN ESTIMATE SELECT * FROM t_filter WHERE a = 50 AND b = 3 SETTINGS use_lightweight_primary_key_index_analysis = 0)) AS marks_full_analysis,
+    (SELECT marks FROM (EXPLAIN ESTIMATE SELECT * FROM t_filter WHERE a = 50 AND b = 3 SETTINGS use_lightweight_primary_key_index_analysis = 1)) AS marks_lightweight_analysis;
+
+SELECT 'granules, kept', * FROM v_marks;
+ALTER TABLE t_filter MODIFY SETTING primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+SYSTEM UNLOAD PRIMARY KEY t_filter;
+SELECT 'granules, skipped', * FROM v_marks;
+SELECT * FROM t_filter WHERE a = 50 AND b = 3;
+
+DROP VIEW v_marks;
+DROP TABLE t_filter;

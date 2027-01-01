@@ -86,7 +86,7 @@ DROP TABLE t_pmm_oracle_loaded;
 DROP TABLE IF EXISTS t_pmm_oracle_dropped;
 CREATE TABLE t_pmm_oracle_dropped (event_time UInt32, id UInt32)
 ENGINE = MergeTree PARTITION BY intDiv(event_time, 1000) ORDER BY (id, event_time)
-SETTINGS index_granularity = 8, add_minmax_index_for_numeric_columns = 0, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+SETTINGS index_granularity = 8, add_minmax_index_for_numeric_columns = 0, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01;
 INSERT INTO t_pmm_oracle_dropped SELECT number % 1200, number % 120 FROM numbers(1200);
 
 DROP VIEW IF EXISTS matrix_dropped;
@@ -144,7 +144,7 @@ DROP TABLE t_pmm_oracle_dropped;
 DROP TABLE IF EXISTS t_pmm_oracle_nullable;
 CREATE TABLE t_pmm_oracle_nullable (event_time UInt32, id Nullable(UInt32))
 ENGINE = MergeTree PARTITION BY intDiv(event_time, 1000) ORDER BY (id, event_time)
-SETTINGS index_granularity = 8, add_minmax_index_for_numeric_columns = 0, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+SETTINGS index_granularity = 8, add_minmax_index_for_numeric_columns = 0, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01;
 INSERT INTO t_pmm_oracle_nullable SELECT number % 1200, if(number % 7 = 0, NULL, number % 120) FROM numbers(1200);
 
 DROP VIEW IF EXISTS matrix_nullable;

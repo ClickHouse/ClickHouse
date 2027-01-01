@@ -85,7 +85,7 @@ DROP TABLE IF EXISTS t_05136_merge2;
 CREATE TABLE t_05136_lc2 (a UInt64, b LowCardinality(Bool))
     ENGINE = MergeTree ORDER BY (a, b) PARTITION BY b
     SETTINGS index_granularity = 1, allow_nullable_key = 1, add_minmax_index_for_numeric_columns = 0,
-             primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.5, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+             primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.5;
 INSERT INTO t_05136_lc2 SELECT number, number % 2 = 0 FROM numbers(1000);
 
 -- Merge header declares the plain Bool type over the LowCardinality(Bool) source.
@@ -138,7 +138,7 @@ DROP TABLE IF EXISTS t_05136_merge3;
 CREATE TABLE t_05136_lc3 (a UInt64, b LowCardinality(Bool))
     ENGINE = MergeTree ORDER BY (a, b) PARTITION BY b
     SETTINGS index_granularity = 1, allow_nullable_key = 1, add_minmax_index_for_numeric_columns = 0,
-             primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.5, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+             primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.5;
 INSERT INTO t_05136_lc3 SELECT number, number % 2 = 0 FROM numbers(1000);
 CREATE TABLE t_05136_merge3 (a UInt64, b Bool)
     ENGINE = Merge(currentDatabase(), 't_05136_lc3');

@@ -3167,9 +3167,7 @@ The maximum size, in bytes per data part, of the primary key columns that stay i
 would skip them. The columns are kept in the order of the key, as long as their total size fits into the limit.
 
 In a small data part these columns take little memory, but queries with `FINAL` and queries that read in the order
-of the primary key are slower without them.
-
-A query that filters by these columns alone can get slower when `index_granularity` is small.
+of the primary key are slower without them. Conditions in `WHERE` do not use them to skip granules.
 
 Possible values:
 - 0 - All these columns are skipped.

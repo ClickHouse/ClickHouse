@@ -41,12 +41,12 @@ String getPrimaryIndexFileName(const IDataPartStorage & data_part_storage)
 }
 
 template <typename Columns>
-bool dropPrimaryIndexSuffixColumns(
+size_t dropPrimaryIndexSuffixColumns(
     size_t marks_count, Columns & index_columns, Float64 ratio_to_drop_suffix_columns, UInt64 max_suffix_bytes_to_keep)
 {
     const size_t key_size = index_columns.size();
     if (marks_count == 0 || key_size <= 1 || ratio_to_drop_suffix_columns <= 0 || ratio_to_drop_suffix_columns >= 1)
-        return false;
+        return key_size;
 
     for (size_t j = 0; j < key_size - 1; ++j)
     {
@@ -67,14 +67,14 @@ bool dropPrimaryIndexSuffixColumns(
                     break;
             }
             index_columns.resize(columns_to_keep);
-            break;
+            return j + 1;
         }
     }
-    return true;
+    return key_size;
 }
 
-template bool dropPrimaryIndexSuffixColumns<Columns>(size_t, Columns &, Float64, UInt64);
-template bool dropPrimaryIndexSuffixColumns<MutableColumns>(size_t, MutableColumns &, Float64, UInt64);
+template size_t dropPrimaryIndexSuffixColumns<Columns>(size_t, Columns &, Float64, UInt64);
+template size_t dropPrimaryIndexSuffixColumns<MutableColumns>(size_t, MutableColumns &, Float64, UInt64);
 
 Columns loadPrimaryIndexFromStorage(
     const IDataPartStorage & data_part_storage,

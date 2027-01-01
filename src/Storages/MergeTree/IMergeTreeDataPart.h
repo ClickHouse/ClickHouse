@@ -42,6 +42,7 @@
 #include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
 #include <Storages/MergeTree/PartDirIntent.h>
+#include <Storages/MergeTree/PrimaryIndex.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/Statistics/Statistics.h>
 #include <base/defines.h>
@@ -159,7 +160,7 @@ public:
     using ColumnSizeByNameConstPtr = std::shared_ptr<const ColumnSizeByName>;
     using NameToNumber = SharedPartColumns::NameToNumber;
 
-    using Index = Columns;
+    using Index = PrimaryIndex;
     using IndexPtr = std::shared_ptr<const Index>;
     using IndexSizeByName = std::unordered_map<std::string, ColumnSize>;
     using IndexSizeByNameConstPtr = std::shared_ptr<const IndexSizeByName>;
@@ -1092,9 +1093,9 @@ private:
     /// Loads the index file.
     std::shared_ptr<Index> loadIndex() const;
 
-    /// Optimize index. Drop useless columns from suffix of primary key.
+    /// Optimize index. Drop useless columns from suffix of primary key. Returns `PrimaryIndex::filter_columns`.
     template <typename Columns>
-    void optimizeIndexColumns(size_t marks_count, Columns & index_columns) const;
+    size_t optimizeIndexColumns(size_t marks_count, Columns & index_columns) const;
 
     /// Load rows count for this part from disk (for the newer storage format version).
     /// For the older format version calculates rows count from the size of a column with a fixed size.

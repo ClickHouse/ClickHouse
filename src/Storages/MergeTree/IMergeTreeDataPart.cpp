@@ -848,9 +848,10 @@ void IMergeTreeDataPart::setIndex(Columns index_columns, bool server_owned)
     if (server_owned)
         not_charged_to_the_query.emplace();
     ScopedJemallocThreadArena mergetree_arena_scope(server_owned ? JemallocMergeTreeArena::getArenaIndex() : 0);
-    optimizeIndexColumns(index_granularity->getMarksCount(), index_columns);
+    const size_t filter_columns = optimizeIndexColumns(index_granularity->getMarksCount(), index_columns);
     /// A copy: the vector may be the caller's, the columns are the server's.
-    index = server_owned ? makeServerOwned<Index>(index_columns) : std::make_shared<Index>(std::move(index_columns));
+    index = server_owned ? makeServerOwned<Index>(index_columns, filter_columns)
+                         : std::make_shared<Index>(std::move(index_columns), filter_columns);
 }
 
 void IMergeTreeDataPart::unloadIndex()
@@ -2276,26 +2277,28 @@ void IMergeTreeDataPart::loadIndexGranularity()
 
 
 template <typename Columns>
-void IMergeTreeDataPart::optimizeIndexColumns(size_t marks_count, Columns & index_columns) const
+size_t IMergeTreeDataPart::optimizeIndexColumns(size_t marks_count, Columns & index_columns) const
 {
     if (marks_count == 0)
     {
         chassert(isEmpty());
-        return;
+        return index_columns.size();
     }
 
     /// Do not optimize index for patch parts because patch parts
     /// use manual index analysis which requires all index columns.
     if (info.isPatch())
-        return;
+        return index_columns.size();
 
     const auto storage_settings = storage.getSettings();
-    if (dropPrimaryIndexSuffixColumns(
-            marks_count,
-            index_columns,
-            static_cast<Float64>((*storage_settings)[MergeTreeSetting::primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns]),
-            (*storage_settings)[MergeTreeSetting::primary_key_max_suffix_bytes_to_keep_in_memory]))
-        LOG_TEST(storage.log, "Loaded primary key index for part {}, {} columns are kept in memory", name, index_columns.size());
+    const size_t filter_columns = dropPrimaryIndexSuffixColumns(
+        marks_count,
+        index_columns,
+        static_cast<Float64>((*storage_settings)[MergeTreeSetting::primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns]),
+        (*storage_settings)[MergeTreeSetting::primary_key_max_suffix_bytes_to_keep_in_memory]);
+
+    LOG_TEST(storage.log, "Loaded primary key index for part {}, {} columns are kept in memory", name, index_columns.size());
+    return filter_columns;
 }
 
 std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
@@ -2312,14 +2315,15 @@ std::shared_ptr<IMergeTreeDataPart::Index> IMergeTreeDataPart::loadIndex() const
 
     auto metadata_snapshot = getMetadataSnapshot();
     const size_t marks_count = index_granularity->getMarksCount();
+    size_t filter_columns = 0;
     auto loaded_index = loadPrimaryIndexFromStorage(
         getDataPartStorage(),
         metadata_snapshot->getPrimaryKey(),
         marks_count,
         getReadSettings(),
-        [&](MutableColumns & index_columns) { optimizeIndexColumns(marks_count, index_columns); });
+        [&](MutableColumns & index_columns) { filter_columns = optimizeIndexColumns(marks_count, index_columns); });
 
-    return makeServerOwned<Index>(std::move(loaded_index));
+    return makeServerOwned<Index>(std::move(loaded_index), filter_columns);
 }
 
 NameSet IMergeTreeDataPart::getFileNamesWithoutChecksums() const
