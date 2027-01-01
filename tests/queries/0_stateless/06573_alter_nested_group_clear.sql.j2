@@ -60,15 +60,17 @@ SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
 DROP TABLE t;
 
 SELECT 'a projection is not read for a pending CLEAR';
+SET optimize_use_projections = 1, optimize_use_projection_filtering = 1;
 CREATE TABLE t (id UInt64, k UInt64, `n.x` Array(UInt64) DEFAULT [1], PROJECTION pr (SELECT _part_offset WHERE has(`n.x`, 1) ORDER BY k))
 ENGINE = MergeTree PARTITION BY id >= 1000 ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 1500, index_granularity = 16;
 INSERT INTO t SELECT number, number % 100, [toUInt64(number % 2 = 0)] FROM numbers(3000);
+SELECT count() FROM (EXPLAIN projections = 1 SELECT count() FROM t WHERE k = 5 AND has(`n.x`, 1) SETTINGS enable_parallel_replicas = 0) WHERE explain LIKE '%Name: pr%';
 SYSTEM STOP MERGES t;
 ALTER TABLE t CLEAR COLUMN n IN PARTITION 0, CLEAR COLUMN n IN PARTITION 1 SETTINGS alter_sync = 0, mutations_sync = 0;
-SELECT id >= 1000 AS partition, count() FROM t WHERE k = 5 AND has(`n.x`, 1) GROUP BY partition ORDER BY partition;
+SELECT count() FROM t WHERE k = 5 AND has(`n.x`, 1);
 SYSTEM START MERGES t;
 ALTER TABLE t DELETE WHERE 0;
-SELECT id >= 1000 AS partition, count() FROM t WHERE k = 5 AND has(`n.x`, 1) GROUP BY partition ORDER BY partition;
+SELECT count() FROM t WHERE k = 5 AND has(`n.x`, 1);
 DROP TABLE t;
 
 SELECT 'a part stays readable after CLEAR of another column and of the group';

@@ -60,10 +60,9 @@ p	n.a	n.c	x
 2	[]	[]	6
 2	[]	[]	9
 a projection is not read for a pending CLEAR
-0	10
-1	20
-0	10
-1	20
+1
+30
+30
 a part stays readable after CLEAR of another column and of the group
 0
 1	42	42	[42]	[0]
