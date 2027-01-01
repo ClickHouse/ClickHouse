@@ -135,6 +135,13 @@ ColumnPtr prepareJoinKey(const ColumnPtr & column, bool keep_low_cardinality);
 ColumnRawPtrs extractKeysForJoin(const Columns & columns, const VectorWithMemoryTracking<size_t> & key_positions);
 
 Int64 getCurrentQueryMemoryUsage();
+
+/// Replaces the columns by the copies that `copy` makes. Aliases of one column stay one column, and a copy is used
+/// only when it is smaller, so `columns` never take more memory than before.
+void shrinkColumnsToFit(
+    Columns & columns,
+    ColumnPtr (*copy)(const IColumn &) = [](const IColumn & column) -> ColumnPtr { return column.cloneResized(column.size()); });
+
 /// Gives the columns of a right chunk the representation that a join stores for the columns of `sample_block`.
 /// `columns` has the columns of `right_header`, which has the layout of `sample_block`.
 Columns materializeRightColumns(Columns columns, const Block & right_header, const Block & sample_block);

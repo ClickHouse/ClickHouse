@@ -1788,26 +1788,16 @@ void HashJoin::shrinkStoredBlock(StoredBlock & block)
         data->releaseBytes(old_size - block.allocatedBytes());
     });
 
-    /// Only the last occurrence compacts an aliased column. Replace all its aliases together,
-    /// or the copies can turn a shrink into growth after the round reserved its memory.
-    auto & columns = block.columns;
-    for (auto it = columns.begin(); it != columns.end(); ++it)
-    {
-        const IColumn * old = it->get();
-        const auto is_old = [old](const ColumnPtr & column) { return column.get() == old; };
-        if (std::any_of(std::next(it), columns.end(), is_old))
-            continue;
-
-        ColumnPtr compact;
-        /// A `RIGHT` or `FULL` join can share this map with its unmatched rows.
-        if (const auto * nullable = typeid_cast<const ColumnNullable *>(old))
-            compact = ColumnNullable::create(
-                ColumnPtr(nullable->getNestedColumn().cloneResized(old->size())), nullable->tryGetNullMapColumnPtr());
-        else
-            compact = old->cloneResized(old->size());
-        if (compact->allocatedBytes() < old->allocatedBytes())
-            std::replace_if(columns.begin(), std::next(it), is_old, compact);
-    }
+    JoinCommon::shrinkColumnsToFit(
+        block.columns,
+        [](const IColumn & column) -> ColumnPtr
+        {
+            /// A `RIGHT` or `FULL` join can share this map with its unmatched rows.
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+                return ColumnNullable::create(
+                    ColumnPtr(nullable->getNestedColumn().cloneResized(column.size())), nullable->tryGetNullMapColumnPtr());
+            return column.cloneResized(column.size());
+        });
 }
 
 bool HashJoin::containsNullMap(const Columns & columns, const IColumn * null_map)
