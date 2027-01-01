@@ -195,7 +195,10 @@ void insertTCPFlags(ColumnString & column, UInt8 flags)
         if ((flags & flag) == 0)
             continue;
         if (size != 0)
-            text[size++] = ',';
+        {
+            text[size] = ',';
+            ++size;
+        }
         memcpy(text + size, name.data(), name.size());
         size += name.size();
     }

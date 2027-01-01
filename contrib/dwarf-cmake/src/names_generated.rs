@@ -1,4 +1,4 @@
-// Generated from contrib/llvm-project/llvm/include/llvm/BinaryFormat/Dwarf.def (LLVM 22.1.1).
+// Generated from contrib/llvm-project/llvm/include/llvm/BinaryFormat/Dwarf.def (LLVM 23.1.0).
 // Do not edit by hand.
 
 pub const TAG_NAMES: &[(u16, &str)] = &[
@@ -415,6 +415,8 @@ pub const ATTR_NAMES: &[(u16, &str)] = &[
     (0x3e11, "LLVM_lanes"),
     (0x3e12, "LLVM_lane_pc"),
     (0x3e13, "LLVM_vector_size"),
+    (0x3e14, "LLVM_virtual_call_origin"),
+    (0x3e15, "LLVM_language_dialect"),
     (0x3fe1, "APPLE_optimized"),
     (0x3fe2, "APPLE_flags"),
     (0x3fe3, "APPLE_isa"),

@@ -221,8 +221,8 @@ $CLICKHOUSE_CLIENT --user "${user_create}" -q "
 echo "-- CREATE AS with a destination, without WRITE on S3"
 
 # The engine and the settings of `AS` are inherited after the query is parsed, so the check has to see the final definition.
-# `SELECT` is required because the definition of the source has secret parts.
-$CLICKHOUSE_CLIENT -q "GRANT SHOW COLUMNS, SELECT ON ${db}.t TO ${user_create}"
+# `INHERIT TABLE SECRETS` is required because the definition of the source has secret parts.
+$CLICKHOUSE_CLIENT -q "GRANT SHOW COLUMNS, INHERIT TABLE SECRETS ON ${db}.t TO ${user_create}"
 $CLICKHOUSE_CLIENT --user "${user_create}" -q "
     CREATE TABLE ${db}.t_as AS ${db}.t
     SETTINGS keeper_path = '${keeper_path}_as', after_processing = 'move', after_processing_move_uri = '${dst}', ${keys}

@@ -49,8 +49,7 @@ def ch_roundtrip(geometry, settings=""):
 
 
 # RFC 7946 Appendix A examples that ClickHouse's `Geometry` type can represent, plus adversarial
-# coordinate cases. `MultiPoint` and `GeometryCollection` are covered separately (they are stored as
-# NULL, so they cannot round-trip through a geometry value) in the stateless tests.
+# coordinate cases. `MultiPoint` and `GeometryCollection` are covered separately in the stateless tests.
 ROUNDTRIP_GEOMETRIES = {
     "point": {"type": "Point", "coordinates": [100.0, 0.0]},
     "linestring": {"type": "LineString", "coordinates": [[100.0, 0.0], [101.0, 1.0]]},

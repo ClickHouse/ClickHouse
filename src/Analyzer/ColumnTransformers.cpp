@@ -134,13 +134,13 @@ ExceptColumnTransformerNode::ExceptColumnTransformerNode(std::shared_ptr<re2::RE
 {
 }
 
-bool ExceptColumnTransformerNode::isColumnMatching(const std::string & column_name) const
+bool ExceptColumnTransformerNode::isColumnMatching(const std::string & column_name, const std::string & name_key) const
 {
     if (column_matcher)
         return re2::RE2::PartialMatch(column_name, *column_matcher);
 
     for (const auto & name : except_column_names)
-        if (column_name == name)
+        if (name_key == name)
             return true;
 
     return false;
