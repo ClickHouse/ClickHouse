@@ -2,6 +2,3 @@ left	0	100
 left	0
 partitions	['7','8']
 partitions	['8']
-before	1	2
-r1	1	7
-r2	1	7
