@@ -43,6 +43,7 @@ public:
     void setStructureHint(const ColumnsDescription & structure_hint_) override;
     bool supportsReadingSubsetOfColumns(const ContextPtr & context) override;
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override;
+    NameSet getVirtualsDisablingStructureHint() const override;
     bool hasStaticStructure() const override;
     bool hasUnreplicatedTableDataOnDisk() const override;
 
@@ -127,6 +128,8 @@ protected:
     bool is_relative_url = false;
     /// Whether the structure is a `NOT OVERRIDABLE` "auto" of a named collection, so it cannot be sent to the nodes of a cluster.
     bool is_structure_not_overridable = false;
+    /// Whether the response is read as a stream of server-sent events.
+    bool is_event_stream = false;
 
     /// How the surface the user invoked is named when a glob in the URL generates more addresses
     /// than allowed. `urlCluster` overrides it so that the shared code paths (schema inference,

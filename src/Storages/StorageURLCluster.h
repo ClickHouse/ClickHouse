@@ -46,6 +46,8 @@ private:
     /// workers, which would otherwise re-evaluate the expression and could get a different value, e.g. `hostName()`.
     std::optional<String> body_literal;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
+    /// See `IStorageURLBase::event_stream_columns`. Empty if the response is not an event stream.
+    NameSet event_stream_columns;
 };
 
 

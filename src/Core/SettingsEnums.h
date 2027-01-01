@@ -744,4 +744,11 @@ enum class FramingOutputFormat : uint8_t
 };
 DECLARE_SETTING_ENUM(FramingOutputFormat)
 
+enum class FramingInputFormat : uint8_t
+{
+    None,
+    EventStream,
+};
+DECLARE_SETTING_ENUM(FramingInputFormat)
+
 }

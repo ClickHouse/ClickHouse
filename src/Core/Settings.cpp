@@ -3596,6 +3596,26 @@ Result:
 )", BETA, \
         {"27.1", "None", "None", "The type changed from `String` to an enumeration: an unknown value is rejected when the setting is assigned, and the values are case-sensitive."}, \
         {"26.8", "None", "None", "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}) \
+    DECLARE(FramingInputFormat, framing_input_format, FramingInputFormat::None, R"(
+How the [`url`](/reference/functions/table-functions/url) table function and the [`URL`](/reference/engines/table-engines/special/url) table engine read a response that is a stream of messages with the data inside them. This is the counterpart of [framing_output_format](/reference/settings/session-settings/other#framing_output_format).
+
+Possible values:
+
+- `None` - the body of the response is the data in the input format.
+- `EventStream` - the response is a stream of [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html) (`Content-Type: text/event-stream`), for example of an AI model, of Wikimedia, or of ClickHouse with `framing_output_format = 'EventStream'`. The `data` of each event is read in the input format, and the fields `event`, `id`, `retry` and `data` of the event are available as virtual columns. See [Reading an event stream](/concepts/features/connect-to-clickhouse/protocols/http/framing-formats#reading-an-event-stream).
+
+The setting is available since version 27.1. It is ignored for a URL that another storage reads, such as `s3://` or `file://`.
+
+Example:
+
+```sql
+SELECT event, title, wiki
+FROM url('https://stream.wikimedia.org/v2/stream/recentchange', JSONEachRow, 'title String, wiki String')
+LIMIT 10
+SETTINGS framing_input_format = 'EventStream';
+```
+)", BETA, \
+        {"27.1", "None", "None", "New setting to read a stream of server-sent events in the `url` table function and the `URL` table engine."}) \
     \
     DECLARE(Bool, fsync_metadata, true, R"(
 Enables or disables [fsync](http://pubs.opengroup.org/onlinepubs/9699919799/functions/fsync.html) when writing `.sql` files. Enabled by default.

@@ -363,8 +363,9 @@ HTTPResponseReadBuffer::~HTTPResponseReadBuffer()
     /// it here lets the pool reuse the connection, which is what the old iostream path did on
     /// teardown with `HTTPChunkedInputStream::isComplete(true)`. When the next thing on the wire
     /// is a real chunk instead, the response was abandoned midway and stays incomplete.
-    if (session && !response_complete && encoding == Poco::Net::HTTPClientSession::BodyEncoding::Chunked && !chunked_eof
-        && chunk_left == 0)
+    /// Not for a body that is read as it arrives: the server can be silent at a chunk boundary for a long time.
+    if (session && !response_complete && !read_as_arrives && encoding == Poco::Net::HTTPClientSession::BodyEncoding::Chunked
+        && !chunked_eof && chunk_left == 0)
     {
         try
         {
@@ -419,6 +420,8 @@ bool HTTPResponseReadBuffer::nextImpl()
             break;
         }
         bytes += bytes_read_now;
+        if (read_as_arrives)
+            break;
     }
 
     if (!bytes)
@@ -427,6 +430,20 @@ bool HTTPResponseReadBuffer::nextImpl()
     setWorkingBufferFromInternal();
     working_buffer.resize(bytes);
     return true;
+}
+
+bool HTTPResponseReadBuffer::poll(size_t timeout_microseconds)
+{
+    return hasPendingData() || response_complete || !session || pollSession(timeout_microseconds);
+}
+
+bool HTTPResponseReadBuffer::pollSession(size_t timeout_microseconds)
+{
+    /// Data that the session or the TLS layer has already taken from the socket does not make the socket readable.
+    if (session->buffered() || session->socket().available())
+        return true;
+
+    return session->socket().poll(timeout_microseconds, Poco::Net::Socket::SELECT_READ | Poco::Net::Socket::SELECT_ERROR);
 }
 
 size_t HTTPResponseReadBuffer::readBig(char * to, size_t n)
@@ -516,6 +533,8 @@ size_t HTTPResponseReadBuffer::readChunked(char * to, size_t n)
             chunked_eof = true;
             return 0;
         }
+
+        checkBeforeRead();
     }
 
     const int bytes = session->readRaw(to, static_cast<std::streamsize>(std::min<UInt64>(n, chunk_left)));

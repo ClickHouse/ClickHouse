@@ -7,6 +7,7 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsEnums.h>
 #include <Formats/FormatFactory.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/Operators.h>
@@ -40,6 +41,14 @@ namespace ErrorCodes
 }
 
 
+/// The bridge never sends an event stream.
+static FormatSettings getBridgeFormatSettings(const ContextPtr & context)
+{
+    FormatSettings format_settings = getFormatSettings(context);
+    format_settings.framing_input_format = FramingInputFormat::None;
+    return format_settings;
+}
+
 StorageXDBC::StorageXDBC(
     const StorageID & table_id_,
     const std::string & remote_database_name_,
@@ -54,7 +63,7 @@ StorageXDBC::StorageXDBC(
         context_,
         table_id_,
         IXDBCBridgeHelper::DEFAULT_FORMAT,
-        getFormatSettings(context_),
+        getBridgeFormatSettings(context_),
         columns_,
         constraints_,
         comment,

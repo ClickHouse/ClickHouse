@@ -10,8 +10,11 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/NetException.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/maskURIPassword.h>
+#include <Poco/Exception.h>
+#include <Poco/Net/MediaType.h>
 #include <Poco/Net/NetException.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
 #include <Interpreters/Context.h>
@@ -114,6 +117,7 @@ namespace ErrorCodes
     extern const int TIMEOUT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int FILE_CHANGED_DURING_READ;
+    extern const int NETWORK_ERROR;
 }
 
 ReadInterruptedException::ReadInterruptedException(std::exception_ptr original_exception_)
@@ -263,7 +267,8 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     bool delay_initialization,
     bool check_query_cancellation_,
     std::optional<HTTPFileInfo> file_info_,
-    String expected_etag_)
+    String expected_etag_,
+    bool read_as_arrives_)
     : SeekableReadBuffer(nullptr, 0)
     , connection_group(connection_group_)
     , initial_uri(uri_)
@@ -281,6 +286,7 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     , use_external_buffer(use_external_buffer_)
     , http_skip_not_found_url(http_skip_not_found_url_)
     , check_query_cancellation(check_query_cancellation_)
+    , read_as_arrives(read_as_arrives_)
     , out_stream_callback(std::move(out_stream_callback_))
     , out_stream_fixed_content_length(out_stream_fixed_content_length_)
     , redirect_callback(std::move(redirect_callback_))
@@ -388,6 +394,16 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     /// In the external buffer mode the caller hands its own memory to every read, so the body
     /// buffer needs none of its own.
     auto response_body = receiveHTTPResponse(session, response, use_external_buffer ? 0 : buffer_size);
+    response_body->setReadAsArrives(read_as_arrives);
+    if (read_as_arrives)
+        response_body->setBeforeReadCallback(
+            [this, body = response_body.get()]
+            {
+                /// Zero means no timeout.
+                const auto receive_timeout = timeouts.receive_timeout.totalMicroseconds();
+                if (!waitForData(*body, receive_timeout ? receive_timeout : std::numeric_limits<size_t>::max()))
+                    throw Poco::TimeoutException("receive timed out");
+            });
 
     assertResponseIsOk(current_uri.toString(), response, *response_body, allow_redirects, requestCredentialSecrets(request));
 
@@ -864,12 +880,39 @@ std::unique_ptr<ReadBuffer> ReadWriteBufferFromHTTP::initialize()
         response.getHeaders(response_headers);
     }
     content_encoding = response.get("Content-Encoding", "");
+    content_type = response.get("Content-Type", "");
 
     // Remember file size. It'll be used to report eof in next nextImpl() call.
     if (!read_range.end && response.hasContentLength())
         file_info = parseFileInfo(response, range.has_value() ? getOffset() : 0);
 
     return result;
+}
+
+/// Turns a network error that `doWithRetries` would retry into one that it does not.
+template <typename Read>
+static bool readWithoutRetry(Read && read)
+{
+    try
+    {
+        return read();
+    }
+    catch (const Poco::Net::MalformedMessageException &)
+    {
+        throw;
+    }
+    catch (const NetException & e)
+    {
+        throw Exception(ErrorCodes::NETWORK_ERROR, "The event stream was interrupted: {}", e.message());
+    }
+    catch (const Exception &)
+    {
+        throw;
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::NETWORK_ERROR, "The event stream was interrupted: {}", e.displayText());
+    }
 }
 
 bool ReadWriteBufferFromHTTP::nextImpl()
@@ -919,7 +962,12 @@ bool ReadWriteBufferFromHTTP::nextImpl()
                 impl->position() = position();
             }
 
-            next_result = impl->next();
+            /// A `GET` is sent again as long as nothing was returned. A `POST` is not, once it is answered: it can cost money.
+            if (read_as_arrives && (offset_from_begin_pos || method == Poco::Net::HTTPRequest::HTTP_POST)
+                && Poco::Net::MediaType(content_type).matches("text", "event-stream"))
+                next_result = readWithoutRetry([&] { return impl->next(); });
+            else
+                next_result = impl->next();
 
             setWorkingBuffer(impl->buffer(), impl->offset());
 
@@ -935,6 +983,37 @@ bool ReadWriteBufferFromHTTP::nextImpl()
         !impl);
 
     return next_result;
+}
+
+bool ReadWriteBufferFromHTTP::poll(size_t timeout_microseconds)
+{
+    if (hasPendingData() || !impl)
+        return true;
+
+    /// `impl` shares the working buffer but learns the position only in `nextImpl`.
+    impl->position() = impl->buffer().end();
+
+    return waitForData(*impl, timeout_microseconds);
+}
+
+bool ReadWriteBufferFromHTTP::waitForData(ReadBuffer & body, size_t timeout_microseconds) const
+{
+    constexpr size_t cancellation_check_interval_microseconds = 100'000;
+
+    Stopwatch watch;
+    size_t time_left = timeout_microseconds;
+    while (true)
+    {
+        throwIfInterrupted(cancellation, nullptr, check_query_cancellation);
+
+        if (body.poll(std::min(time_left, cancellation_check_interval_microseconds)))
+            return true;
+
+        const size_t elapsed = watch.elapsedMicroseconds();
+        if (elapsed >= timeout_microseconds)
+            return false;
+        time_left = timeout_microseconds - elapsed;
+    }
 }
 
 size_t ReadWriteBufferFromHTTP::readBigAt(char * to, size_t n, size_t offset, const std::function<bool(size_t)> & progress_callback) const
@@ -1338,7 +1417,8 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
         delay_initialization,
         check_query_cancellation,
         /*file_info_=*/ std::nullopt,
-        expected_etag));
+        expected_etag,
+        read_as_arrives));
     return ptr;
 }
 

@@ -63,6 +63,7 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsSnappyMode snappy_mode;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsAggregateFunctionInputFormat aggregate_function_input_format;
+    extern const SettingsFramingInputFormat framing_input_format;
     extern const SettingsBool allow_special_serialization_kinds_in_output_formats;
     extern const SettingsBool enable_nullable_tuple_type;
     extern const SettingsTimezone session_timezone;
@@ -530,6 +531,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.max_block_size_bytes = settings[Setting::input_format_max_block_size_bytes];
     format_settings.max_block_wait_ms = settings[Setting::input_format_max_block_wait_ms];
     format_settings.connection_handling = settings[Setting::input_format_connection_handling];
+    format_settings.framing_input_format = settings[Setting::framing_input_format];
     format_settings.aggregate_function_input_format = settings[Setting::aggregate_function_input_format];
     format_settings.allow_special_serialization_kinds = settings[Setting::allow_special_serialization_kinds_in_output_formats];
     format_settings.input_format_column_matching_case_sensitivity = settings[Setting::input_format_column_name_matching_mode];
@@ -630,6 +632,7 @@ UInt64 getFormatSettingsHash(const Settings & settings)
     hash.update(static_cast<UInt64>(settings[Setting::aggregate_function_input_format].value));
     hash.update(settings[Setting::allow_special_serialization_kinds_in_output_formats].value);
     hash.update(settings[Setting::enable_nullable_tuple_type].value);
+    hash.update(static_cast<UInt64>(settings[Setting::framing_input_format].value));
     hash.update(settings[Setting::http_write_exception_in_output_format].value);
     hash.update(settings[Setting::max_parser_depth].value);
     return hash.get64();

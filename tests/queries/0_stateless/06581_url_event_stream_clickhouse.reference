@@ -1,0 +1,68 @@
+--- JSONEachRow
+data			0	row 0
+data			1	row 1
+data			2	row 2
+data			3	row 3
+data			4	row 4
+5	3
+--- CSV
+data			0	row 0
+data			1	row 1
+data			2	row 2
+data			3	row 3
+data			4	row 4
+5	3
+--- TSV
+data			0	row 0
+data			1	row 1
+data			2	row 2
+data			3	row 3
+data			4	row 4
+5	3
+--- RowBinary
+data			0	row 0
+data			1	row 1
+data			2	row 2
+data			3	row 3
+data			4	row 4
+5	3
+--- Native
+data			0	row 0
+data			1	row 1
+data			2	row 2
+data			3	row 3
+data			4	row 4
+5	3
+--- the raw packets, decoded
+0	{"n":0,"s":"row 0"}\n{"n":1,"s":"row 1"}\n
+1	{"n":0,"s":"row 0"}\n{"n":1,"s":"row 1"}\n
+2	{"n":2,"s":"row 2"}\n{"n":3,"s":"row 3"}\n
+3	{"n":2,"s":"row 2"}\n{"n":3,"s":"row 3"}\n
+4	{"n":4,"s":"row 4"}\n
+--- schema inference
+n	Nullable(Int64)					
+s	Nullable(String)					
+n	UInt32					
+s	String					
+--- totals and extremes are not rows
+data	0	2
+data	1	2
+--- only the first packet has the header
+Cannot read an event stream of ClickHouse in the format CSVWithNames
+Cannot read an event stream of ClickHouse in the format CSVWithNames
+--- a row that is equal to the name of the column
+3
+--- one document for the whole result
+every packet of ClickHouse is read on its own
+--- an exception in the middle
+Received an exception in the event stream: Code: 395
+--- an ordinary response
+the Content-Type of the response is 'application/x-ndjson; charset=UTF-8' instead of 'text/event-stream'
+--- the URL table engine
+data	0	row 0
+data	1	row 1
+data	2	row 2
+data	3	row 3
+data	4	row 4
+data	0	row 0
+5

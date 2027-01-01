@@ -6612,6 +6612,45 @@ static bool findIdentifier(const FunctionNode & function)
     return false;
 }
 
+/// Whether one of the names is a part of an identifier in any clause of the query. The arguments of table functions do not count.
+static bool hasIdentifierWithAnyOfNames(const IdentifierResolveScope & scope, const NameSet & names)
+{
+    if (names.empty())
+        return false;
+
+    bool found = false;
+    auto check_identifier = [&](const Identifier & identifier)
+    {
+        found |= std::ranges::any_of(identifier, [&](const String & part) { return names.contains(part); });
+    };
+    auto check_node = [&](const QueryTreeNodePtr & node)
+    {
+        if (const auto * identifier_node = node->as<IdentifierNode>())
+        {
+            check_identifier(identifier_node->getIdentifier());
+        }
+        else if (const auto * matcher_node = node->as<MatcherNode>())
+        {
+            check_identifier(matcher_node->getQualifiedIdentifier());
+            std::ranges::for_each(matcher_node->getColumnsIdentifiers(), check_identifier);
+        }
+    };
+    auto is_not_table_function = [](const QueryTreeNodePtr &, const QueryTreeNodePtr & child) { return !child->as<TableFunctionNode>(); };
+
+    traverseQueryTree(scope.scope_node, is_not_table_function, check_node);
+
+    /// The `WITH` section is removed from the query before the tables are resolved. The scope still has what it defines.
+    for (const auto & [_, node] : scope.aliases.alias_name_to_expression_node)
+        traverseQueryTree(node, is_not_table_function, check_node);
+    for (const auto & [_, node] : scope.aliases.alias_name_to_lambda_node)
+        traverseQueryTree(node, is_not_table_function, check_node);
+    for (const auto & [_, nodes] : scope.cte_name_to_query_node)
+        for (const auto & node : nodes)
+            traverseQueryTree(node, is_not_table_function, check_node);
+
+    return found;
+}
+
 /// Resolve table function node in scope
 /** Resolve the first argument of a special wrapper argument of a table function (for example, `body` of `url`)
   * in the enclosing scope, keeping the wrapper itself unresolved. A subquery is resolved as a table expression,
@@ -7093,7 +7132,9 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         = scope_context->getSettingsRef()[Setting::use_structure_from_insertion_table_in_table_functions];
     if (!nested_table_function && !scope.subquery_depth && use_structure_from_insertion_table_in_table_functions && scope_context->hasInsertionTableColumnsDescription()
         && table_function_ptr->needStructureHint()
-        && scope.scope_node->getNodeType() == QueryTreeNodeType::QUERY)
+        && scope.scope_node->getNodeType() == QueryTreeNodeType::QUERY
+        && !(use_structure_from_insertion_table_in_table_functions == 2
+             && hasIdentifierWithAnyOfNames(scope, table_function_ptr->getVirtualsDisablingStructureHint())))
     {
         const auto & insert_columns = *scope_context->getInsertionTableColumnsDescription();
         const auto & insert_column_names = scope_context->hasInsertionTableColumnNames() ? *scope_context->getInsertionTableColumnNames() : insert_columns.getOrdinary().getNames();

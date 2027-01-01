@@ -136,6 +136,13 @@ VirtualColumnsDescription getVirtualsForFileLikeStorage(
 /// The overloads without format settings exist so that this header does not need the definition of FormatSettings.
 VirtualColumnsDescription getVirtualsForFileLikeStorage(ColumnsDescription & storage_columns, ContextPtr context);
 
+/// The names that `addEventStreamVirtuals` can use.
+NameSet getPossibleEventStreamVirtualNames();
+
+/// Adds the columns with the fields of a server-sent event: `event`, `id`, `retry` and `data`. A name that is already
+/// taken gets an underscore in front, and is left out if that is taken too. Returns the names that were added.
+NameSet addEventStreamVirtuals(VirtualColumnsDescription & virtuals, const ColumnsDescription & storage_columns);
+
 std::optional<ActionsDAG> createPathAndFileFilterDAG(
     const ActionsDAG::Node * predicate,
     const NamesAndTypesList & virtual_columns,

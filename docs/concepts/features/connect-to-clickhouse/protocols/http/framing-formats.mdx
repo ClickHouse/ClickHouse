@@ -113,3 +113,87 @@ With `JSONEachPacketBase64`, the same `data` packet looks like:
 Unlike the `data`, `totals`, and `extremes` payloads (see the byte-exactness notes above), the string fields of the auxiliary packets (`query_id`, `text`, and `source` of `log`, `name` of `profile_events`, and the `exception` message) have no base64 escape hatch, and some of them (for example `query_id`, which is taken from the query) can hold arbitrary bytes. These fields are always sanitized to valid UTF-8, replacing invalid sequences with the replacement character (`U+FFFD`), so the auxiliary packets are always valid JSON.
 
 Processing of multiple queries at once is not implemented yet, but the design allows it: every packet can be extended with the information about the query index along multiple queries.
+
+## Reading an event stream {#reading-an-event-stream}
+
+Since version 27.1, the [`url`](/reference/functions/table-functions/url) table function and the [`URL`](/reference/engines/table-engines/special/url) table engine can read a stream of server-sent events. Set [`framing_input_format`](/reference/settings/session-settings/other#framing_input_format) to `EventStream`.
+
+The `data` of each event is read on its own in the input format of the table. The fields of the event are virtual columns of type `String`:
+
+| Column  | Contents                                                    |
+|---------|-------------------------------------------------------------|
+| `event` | The name of the event.                                      |
+| `id`    | The identifier of the event.                                |
+| `retry` | The reconnection time that the event asks for.              |
+| `data`  | The data of the event before it is parsed.                  |
+
+A column is an empty string if the event does not have the field. If the data has a column with the same name, the name of the virtual column starts with an underscore, for example `_id`.
+
+`INSERT SELECT` normally takes the structure of the data from the table that it writes to (see [`use_structure_from_insertion_table_in_table_functions`](/reference/settings/session-settings/use#use_structure_from_insertion_table_in_table_functions)). It does not if an expression of the query uses the name `event`, `id`, `retry` or `data`, also with an underscore in front. Then the structure is inferred from the data, so give it if it cannot be inferred.
+
+An event can have many rows. Each of them gets the same fields, so the `data` column can be large.
+
+A header is not detected automatically in an event, whatever [`input_format_csv_detect_header`](/reference/settings/formats/input-format#input_format_csv_detect_header) and the same settings of other formats say. If every event has a header, use a format with a header, such as `CSVWithNames`.
+
+[`input_format_allow_errors_num`](/reference/settings/formats/input-format#input_format_allow_errors_num) and [`input_format_allow_errors_ratio`](/reference/settings/formats/input-format#input_format_allow_errors_ratio) count the errors of each event, not of the whole stream.
+
+### An AI model {#reading-an-event-stream-ai-model}
+
+```sql
+SELECT choices[1].delta.content AS content
+FROM url(
+    'https://api.example.com/v1/chat/completions',
+    JSONEachRow,
+    'choices Array(Tuple(delta Tuple(content String)))',
+    headers('Content-Type' = 'application/json'),
+    body('{"model": "my-model", "stream": true, "messages": [{"role": "user", "content": "Hello"}]}'))
+SETTINGS framing_input_format = 'EventStream';
+```
+
+Without a structure, the request is sent twice. Give the structure for a model that costs money. Raise [`http_receive_timeout`](/reference/settings/session-settings/http#http_receive_timeout) if the model needs longer for its first word.
+
+A URL can list failover addresses with `|`. The next address gets the request if the previous one fails before it sends the first byte of the body.
+
+APIs that are compatible with OpenAI end the stream with the event `[DONE]`. It is skipped if the input format cannot parse it.
+
+### ClickHouse {#reading-an-event-stream-clickhouse}
+
+```sql
+SELECT event, number
+FROM url('http://localhost:8123/?framing_output_format=EventStream&query=SELECT+number+FROM+numbers(3)+FORMAT+JSONEachRow', JSONEachRow)
+SETTINGS framing_input_format = 'EventStream';
+```
+
+- Only the `data` packets are returned, decoded from base64. The `totals` and `extremes` packets are skipped, like the packets about the progress of the query.
+- An `exception` packet ends the query with the same message.
+- Each packet has the rows of one block, so use a format that writes the rows one after another, for example `JSONEachRow`, `CSV`, `RowBinary` or `Native`.
+- A format that writes one document for the whole result, for example `JSON` or `Parquet`, cannot be read. Neither can a format with a header, for example `CSVWithNames`.
+
+### An endless stream {#reading-an-event-stream-endless}
+
+By default, rows are returned when a block is full or when the stream ends. To get the rows of an endless stream in time, set the longest time to wait for a block:
+
+```sql
+CREATE TABLE edits (event String, title String, wiki String) ENGINE = MergeTree ORDER BY wiki;
+
+INSERT INTO edits
+SELECT event, title, wiki
+FROM url('https://stream.wikimedia.org/v2/stream/recentchange', JSONEachRow, 'title String, wiki String')
+SETTINGS
+    framing_input_format = 'EventStream',
+    input_format_connection_handling = 1,
+    input_format_max_block_wait_ms = 1000,
+    min_insert_block_size_rows = 0,
+    min_insert_block_size_bytes = 0;
+```
+
+- [`input_format_max_block_wait_ms`](/reference/settings/formats/input-format#input_format_max_block_wait_ms) is the time to wait. It requires [`input_format_connection_handling`](/reference/settings/formats/input-format#input_format_connection_handling), which also keeps the rows when the connection is lost. The stream is not continued after that.
+- `INSERT SELECT` joins small blocks. Set `min_insert_block_size_rows` and `min_insert_block_size_bytes` to `0` to write every block at once.
+- A compressed stream is not returned by time.
+- A stream without new data for the time of [`http_receive_timeout`](/reference/settings/session-settings/http#http_receive_timeout) ends like a lost connection.
+
+To infer the structure of the data, ClickHouse sends a request of its own and reads the events of the first second. Give the structure if the first events do not have all the columns. For a format with a header, such as `CSVWithNames`, only the first event is used.
+
+The structure cannot be inferred if a field has different types in different events. In the stream above, `log_params` is an array or an object. Use the format `JSONAsObject` to read each event as one `json` column, or give the type of the field in [`schema_inference_hints`](/reference/settings/formats/schema-inference#schema_inference_hints).
+
+For a table, give the setting in the `CREATE TABLE` query: `ENGINE = URL(...) SETTINGS framing_input_format = 'EventStream'`.

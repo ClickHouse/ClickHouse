@@ -192,6 +192,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Interpreters/FunctionParameterValuesVisitor.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <base/defines.h>
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
@@ -3812,6 +3813,22 @@ static bool findIdentifier(const ASTFunction * function)
     return false;
 }
 
+/// Whether one of the names is a part of an identifier in the expressions. The tables do not count.
+static bool hasIdentifierWithAnyOfNames(const ASTs & expressions, const NameSet & names)
+{
+    if (names.empty())
+        return false;
+
+    return std::ranges::any_of(expressions, [&](const ASTPtr & expression)
+    {
+        if (expression->as<ASTTableExpression>())
+            return false;
+        if (const auto * identifier = expression->as<ASTIdentifier>())
+            return std::ranges::any_of(identifier->name_parts, [&](const String & part) { return names.contains(part); });
+        return hasIdentifierWithAnyOfNames(expression->children, names);
+    });
+}
+
 StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const ASTSelectQuery * select_query_hint)
 {
     ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
@@ -3890,7 +3907,9 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
         uint64_t use_structure_from_insertion_table_in_table_functions
             = getSettingsRef()[Setting::use_structure_from_insertion_table_in_table_functions];
         if (select_query_hint && use_structure_from_insertion_table_in_table_functions && table_function_ptr->needStructureHint()
-            && hasInsertionTableColumnsDescription())
+            && hasInsertionTableColumnsDescription()
+            && !(use_structure_from_insertion_table_in_table_functions == 2
+                 && hasIdentifierWithAnyOfNames(select_query_hint->children, table_function_ptr->getVirtualsDisablingStructureHint())))
         {
             const auto & insert_columns = *getInsertionTableColumnsDescription();
 

@@ -143,6 +143,9 @@ StorageURLCluster::StorageURLCluster(
             VirtualsMaterializationPlace::Reader);
     }
 
+    if (isEventStreamExpected(/* format_settings */ std::nullopt, context))
+        event_stream_columns = VirtualColumnUtils::addEventStreamVirtuals(virtual_columns_desc, storage_metadata.columns);
+
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setVirtuals(virtual_columns_desc);
     setInMemoryMetadata(storage_metadata);
@@ -216,8 +219,11 @@ RemoteQueryExecutor::Extension StorageURLCluster::getTaskIteratorExtension(
     const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
     const bool with_globs = urlWithGlobs(uri);
     checkReadAccessForURLGlob(uri, context, tableFunctionURLClusterCaller());
+    const auto virtual_columns = metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
+                                     .getNamesAndTypesList()
+                                     .eraseNames(event_stream_columns);
     auto iterator = std::make_shared<StorageURLSource::DisclosedGlobIterator>(
-        uri, with_globs, max_addresses, predicate, metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), hive_partition_columns_to_read_from_file_path, context, tableFunctionURLClusterCaller());
+        uri, with_globs, max_addresses, predicate, virtual_columns, hive_partition_columns_to_read_from_file_path, context, tableFunctionURLClusterCaller());
 
     /// The worker receives one task at a time and expands its failover options (`|`).
     /// The limit is on the addresses of both stages together, as for `url`, so the

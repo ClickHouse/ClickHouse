@@ -5,6 +5,7 @@
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Formats/ParseError.h>
 #include <Common/CurrentThread.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <memory>
 #include <optional>
@@ -27,7 +28,7 @@ namespace ErrorCodes
 }
 
 
-static bool isConnectionError(int code)
+bool isConnectionError(int code)
 {
     return code == ErrorCodes::SOCKET_TIMEOUT || code == ErrorCodes::NETWORK_ERROR || code == ErrorCodes::CANNOT_READ_FROM_SOCKET
         || code == ErrorCodes::CANNOT_WRITE_TO_SOCKET || code == ErrorCodes::UNEXPECTED_END_OF_FILE;
@@ -221,8 +222,16 @@ Chunk IRowInputFormat::read()
                 if (elapsed_ms >= max_block_wait_ms)
                     break;
 
+                auto & buf = getReadBuffer();
+                if (ignoresWhitespaceBeforeRow())
+                {
+                    /// The line feed after the last row does not mean that the next row has arrived.
+                    while (buf.hasPendingData() && isWhitespaceASCII(*buf.position()))
+                        ++buf.position();
+                }
+
                 UInt64 remaining_us = (max_block_wait_ms - elapsed_ms) * 1000;
-                if (!getReadBuffer().poll(remaining_us))
+                if (!buf.poll(remaining_us))
                     break;
             }
 

@@ -34,6 +34,7 @@
 
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/Formats/Framing/EventStreamInputFormat.h>
 #include <Processors/Formats/IInputFormat.h>
 
 #include <Columns/ColumnSet.h>
@@ -250,6 +251,38 @@ static NamesAndTypesList getCommonVirtualsForFileLikeStorage()
 NameSet getVirtualNamesForFileLikeStorage()
 {
     return getCommonVirtualsForFileLikeStorage().getNameSet();
+}
+
+static constexpr std::array<std::string_view, 4> event_stream_fields = {"event", "id", "retry", "data"};
+
+NameSet getPossibleEventStreamVirtualNames()
+{
+    NameSet names;
+    for (const auto & field : event_stream_fields)
+    {
+        names.emplace(field);
+        names.emplace(fmt::format("_{}", field));
+    }
+    return names;
+}
+
+NameSet addEventStreamVirtuals(VirtualColumnsDescription & virtuals, const ColumnsDescription & storage_columns)
+{
+    auto is_taken = [&](const String & name) { return storage_columns.has(name) || virtuals.has(name); };
+
+    NameSet names;
+    for (const auto & field : event_stream_fields)
+    {
+        String name{field};
+        if (is_taken(name))
+            name = fmt::format("_{}", field);
+        if (is_taken(name))
+            continue;
+
+        virtuals.addEphemeral(name, make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+        names.insert(name);
+    }
+    return names;
 }
 
 /// Virtual columns that can only be materialized after the read buffer is opened (e.g. HTTP response
@@ -509,10 +542,15 @@ void addRequestedFileLikeStorageVirtualsToChunk(
 {
     std::optional<HivePartitioningUtils::HivePartitioningKeysAndValues> hive_map;
     FormatSettings hive_format_settings;
+    const auto event_stream_fields_info = chunk.getChunkInfos().extract<ChunkInfoEventStreamFields>();
 
     for (const auto & virtual_column : requested_virtual_columns)
     {
-        if (virtual_column.name == "_path")
+        if (event_stream_fields_info && event_stream_fields_info->columns.contains(virtual_column.name))
+        {
+            chunk.addColumn(event_stream_fields_info->columns.at(virtual_column.name));
+        }
+        else if (virtual_column.name == "_path")
         {
             chunk.addColumn(virtual_column.type->createColumnConst(chunk.getNumRows(), virtual_values.path)->convertToFullColumnIfConst());
         }

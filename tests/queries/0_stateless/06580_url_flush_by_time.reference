@@ -1,0 +1,46 @@
+--- rows of an endless stream, sse JSONEachRow
+1
+2
+3
+--- rows of an endless stream, clickhouse JSONEachRow
+1
+2
+3
+--- rows of an endless stream, ndjson JSONEachRow
+1
+2
+3
+--- rows of an endless stream, compact JSONCompactEachRow
+1
+2
+3
+--- rows of an endless stream, compact JSONCompactStringsEachRow
+1
+2
+3
+--- the schema of an endless stream
+x	Nullable(Int64)					
+x	Nullable(Int64)					
+--- the limits by rows and by bytes
+5	2
+5	3
+5	2
+5	3
+--- a wait that is longer than the clock can count
+5	5
+--- a silent server does not hold the query
+TIMEOUT_EXCEEDED
+TIMEOUT_EXCEEDED
+TIMEOUT_EXCEEDED
+CANNOT_EXTRACT_TABLE_STRUCTURE
+1
+QUERY_WAS_CANCELLED
+--- an interrupted stream is not read again from the start
+1
+2
+3
+1
+The event stream was interrupted
+1
+--- the wait needs the handling of the connection
+Setting 'input_format_max_block_wait_ms' requires 'input_format_connection_handling' to be enabled

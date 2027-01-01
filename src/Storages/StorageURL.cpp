@@ -35,6 +35,7 @@
 #include <Parsers/ASTSubquery.h>
 
 #include <IO/ConnectionTimeouts.h>
+#include <IO/EmptyReadBuffer.h>
 #include <IO/WriteBufferFromHTTP.h>
 #include <IO/NullWriteBuffer.h>
 
@@ -43,6 +44,8 @@
 #include <Storages/MergeTree/MarkRange.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <Processors/Formats/Framing/EventStreamInputFormat.h>
+#include <Processors/Formats/Framing/EventStreamPayloadReadBuffer.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -81,6 +84,7 @@
 #include <Formats/SchemaInferenceUtils.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsEnums.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/parseURI.h>
@@ -122,7 +126,9 @@ namespace Setting
     extern const SettingsBool use_query_condition_cache_for_top_k;
     extern const SettingsBool enable_url_encoding;
     extern const SettingsBool engine_url_skip_empty_files;
+    extern const SettingsFramingInputFormat framing_input_format;
     extern const SettingsUInt64 glob_expansion_max_elements;
+    extern const SettingsUInt64 input_format_max_block_wait_ms;
     extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 max_http_get_redirects;
     extern const SettingsMaxThreads max_parsing_threads;
@@ -667,7 +673,9 @@ IStorageURLBase::IStorageURLBase(
         storage_metadata.setColumns(columns_);
     }
 
-    if (format_name != "auto")
+    const bool is_event_stream = isEventStreamExpected(format_settings, context_);
+
+    if (format_name != "auto" && !is_event_stream)
         supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
 
     storage_metadata.setConstraints(constraints_);
@@ -701,8 +709,18 @@ IStorageURLBase::IStorageURLBase(
             VirtualsMaterializationPlace::Reader);
     }
 
+    if (is_event_stream)
+        event_stream_columns = VirtualColumnUtils::addEventStreamVirtuals(virtual_columns_desc, storage_metadata.columns);
+
     storage_metadata.setVirtuals(virtual_columns_desc);
     setInMemoryMetadata(storage_metadata);
+}
+
+bool isEventStreamExpected(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
+{
+    const FramingInputFormat framing
+        = format_settings ? format_settings->framing_input_format : context->getSettingsRef()[Setting::framing_input_format];
+    return framing == FramingInputFormat::EventStream;
 }
 
 
@@ -739,6 +757,22 @@ namespace
             hash.update(header_value);
         }
         return hash.get128();
+    }
+
+    /// Whether the rows have to be returned soon after they arrive.
+    bool shouldReadAsArrives(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
+    {
+        const UInt64 max_block_wait_ms
+            = format_settings ? format_settings->max_block_wait_ms : context->getSettingsRef()[Setting::input_format_max_block_wait_ms];
+        return max_block_wait_ms > 0 || isEventStreamExpected(format_settings, context);
+    }
+
+    /// Every event has a first row, so a row that looks like a header would be lost.
+    void disableHeaderDetection(FormatSettings & settings)
+    {
+        settings.csv.try_detect_header = false;
+        settings.tsv.try_detect_header = false;
+        settings.custom.try_detect_header = false;
     }
 
     /// `description` is the pattern `uri` was generated from: when the failover options of `uri` alone
@@ -1071,7 +1105,8 @@ StorageURLSource::StorageURLSource(
     bool count_in_one_chunk_,
     StorageID storage_id_,
     ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_,
-    RowsToReadTotalPtr rows_to_read_total_)
+    RowsToReadTotalPtr rows_to_read_total_,
+    const std::optional<NameSet> & event_stream_columns_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , WithContext(context_)
     , name(std::move(name_))
@@ -1095,9 +1130,10 @@ StorageURLSource::StorageURLSource(
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
+    , event_stream_columns(event_stream_columns_)
     , rows_to_read_counter(*this, std::move(rows_to_read_total_))
 {
-    if (getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files] && canUseNumRowsFromSchemaCache(format_settings, getContext()))
+    if (!event_stream_columns && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files] && canUseNumRowsFromSchemaCache(format_settings, getContext()))
         num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext());
 
     /// Lazy initialization. We should not perform requests in constructor, because we need to do it in query pipeline.
@@ -1146,6 +1182,7 @@ StorageURLSource::StorageURLSource(
                     headers,
                     glob_url,
                     current_uri_options.size() == 1,
+                    format_settings,
                     redirect_callback_,
                     cancellation);
 
@@ -1262,6 +1299,15 @@ StorageURLSource::StorageURLSource(
                 std::make_shared<const Block>(block_for_format), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size);
             builder.init(Pipe(source));
         }
+        else if (event_stream_columns)
+        {
+            FailPointInjection::pauseFailPoint(FailPoints::storage_url_pause_before_input_format_initialization);
+            if (stop_if_query_cancelled())
+                return false;
+
+            input_format = createEventStreamFormat(compression_method, max_block_size);
+            builder.init(Pipe(input_format));
+        }
         else
         {
             /// `getInput` may construct a `ParallelReadBuffer`, whose workers start range GETs
@@ -1323,6 +1369,80 @@ StorageURLSource::StorageURLSource(
 
 StorageURLSource::~StorageURLSource() = default;
 
+InputFormatPtr StorageURLSource::createEventStreamFormat(CompressionMethod compression_method, size_t max_block_size)
+{
+    const FormatSettings outer_settings = format_settings ? *format_settings : getFormatSettings(getContext());
+    if (outer_settings.max_block_wait_ms > 0 && !outer_settings.connection_handling)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Setting 'input_format_max_block_wait_ms' requires 'input_format_connection_handling' to be enabled");
+
+    /// The content type is known after the response has started.
+    auto & http_buf = dynamic_cast<ReadWriteBufferFromHTTP &>(*read_buf);
+    http_buf.eof();
+    const String content_type = http_buf.hasNotFoundURL() ? "text/event-stream" : http_buf.getContentType();
+
+    if (compression_method != CompressionMethod::None)
+        event_stream_decompressor = wrapReadBufferWithCompressionMethod(
+            wrapReadBufferReference(*read_buf),
+            compression_method,
+            static_cast<int>(getContext()->getSettingsRef()[Setting::zstd_window_log_max]),
+            getContext()->getSettingsRef()[Setting::snappy_mode]);
+    ReadBuffer & in = event_stream_decompressor ? *event_stream_decompressor : *read_buf;
+
+    /// The blocks are formed by `EventStreamInputFormat`.
+    FormatSettings event_settings = outer_settings;
+    event_settings.framing_input_format = FramingInputFormat::None;
+    event_settings.max_block_wait_ms = 0;
+    event_settings.connection_handling = false;
+    disableHeaderDetection(event_settings);
+
+    auto create_format = [this,
+                          max_block_size,
+                          event_settings,
+                          empty_buf = std::make_shared<EmptyReadBuffer>(),
+                          shared_resources = FormatParserSharedResources::singleThreaded(getContext()->getSettingsRef())]
+    {
+        return FormatFactory::instance().getInput(
+            format, *empty_buf, block_for_format, getContext(), max_block_size, event_settings, shared_resources);
+    };
+
+    StreamingFormatExecutor::TransformCreator create_adding_defaults_transform;
+    if (columns_description.hasDefaults())
+    {
+        auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
+            hive_partition_columns_read_by_defaults, curr_uri.getPath(), format_settings, getContext());
+        create_adding_defaults_transform = [this, hive_columns](IInputFormat & event_format)
+        {
+            return std::make_shared<AddingDefaultsTransform>(
+                event_format.getPort().getSharedHeader(),
+                columns_description,
+                event_format,
+                getContext(),
+                hive_partition_columns_read_by_defaults,
+                hive_columns);
+        };
+    }
+
+    Names field_columns;
+    for (const auto & column : requested_virtual_columns)
+        if (event_stream_columns->contains(column.name))
+            field_columns.push_back(column.name);
+
+    return std::make_shared<EventStreamInputFormat>(
+        std::make_shared<const Block>(block_for_format),
+        in,
+        createEventStreamReader(in, content_type, format),
+        create_format,
+        create_adding_defaults_transform,
+        EventStreamInputFormat::Params{
+            .max_block_size_rows = max_block_size,
+            .max_block_size_bytes = outer_settings.max_block_size_bytes,
+            .max_block_wait_ms = outer_settings.max_block_wait_ms,
+            .connection_handling = outer_settings.connection_handling},
+        field_columns);
+}
+
 /// Release the reader, the format and the HTTP buffer on every exit from the reading loop, not only
 /// at the end of a file: `ISource::work` merely marks the source finished, the processor itself is
 /// destroyed only when the whole query is, and a query cancelled softly - a `max_execution_time`
@@ -1337,6 +1457,7 @@ void StorageURLSource::releaseReader()
         pipeline->reset();
     reader.reset();
     input_format.reset();
+    event_stream_decompressor.reset();
     read_buf.reset();
     http_response_headers_initialized = false;
     total_rows_in_file = 0;
@@ -1545,7 +1666,8 @@ Chunk StorageURLSource::generate()
         /// it is recorded either on this source or in its cancellation flag.
         const bool read_whole_file = !isCancelled() && !cancellation->isCancelled();
 
-        if (read_whole_file && input_format && !has_request_body && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
+        if (read_whole_file && input_format && !has_request_body && !event_stream_columns
+            && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
             && (!format_filter_info || !format_filter_info->hasFilter()) && !input_format->isMinMaxFromStatisticsApplied())
             addNumRowsToCache(curr_uri.toString(), total_rows_in_file);
 
@@ -1568,7 +1690,7 @@ std::optional<String> StorageURLSource::makeQueryConditionCacheFileKey() const
     /// Only a table with a UUID has cache entries. A row policy pushed into the read is not part of
     /// `condition_hash`, so with it a row group could be recorded as not matching only because the
     /// policy rejected its rows, and a later query of another user with the same filter would skip them.
-    if (!allow_query_condition_cache || !format_filter_info || !format_filter_info->condition_hash
+    if (event_stream_columns || !allow_query_condition_cache || !format_filter_info || !format_filter_info->condition_hash
         || format_filter_info->row_level_filter || storage_id.uuid == UUIDHelpers::Nil)
         return {};
 
@@ -1643,6 +1765,13 @@ void StorageURLSource::writeQueryConditionCacheEntry() const
 
 void StorageURLSource::onFinish() { parser_shared_resources->finishStream(); }
 
+void StorageURLSource::onUpdatePorts()
+{
+    /// A satisfied `LIMIT` does not cancel the source, and the server can be silent for a long time.
+    if (getPort().isFinished() && shouldReadAsArrives(format_settings, getContext()))
+        cancellation->cancel(/*softly=*/ true);
+}
+
 void StorageURLSource::cancel(CancelReason reason) noexcept
 {
     /// Stop retrying the HTTP requests and wake up the backoff between the attempts, so that the read
@@ -1691,11 +1820,15 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
     const HTTPHeaderEntries & headers,
     bool glob_url,
     bool delay_initialization,
+    const std::optional<FormatSettings> & format_settings,
     ReadWriteBufferFromHTTP::RedirectCallback redirect_callback,
     ReadWriteBufferFromHTTP::CancellationPtr cancellation)
 {
     String first_exception_message;
     ReadSettings read_settings = context_->getReadSettings();
+    /// An event stream has no size, and a server can leave a HEAD request for it without an answer.
+    if (isEventStreamExpected(format_settings, context_))
+        read_settings.http_settings.make_head_request = false;
 
     size_t options = std::distance(option, end);
     std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> last_skipped_empty_res;
@@ -1786,6 +1919,7 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
                            .withSkipNotFound(skip_url_not_found_error)
                            .withHeaders(headers)
                            .withDelayInit(delay_initialization)
+                           .withReadAsArrives(shouldReadAsArrives(format_settings, context_))
                            .withCancellation(cancellation)
                            .create(credentials);
 
@@ -2127,6 +2261,7 @@ namespace
             , http_method(body_.empty() ? Poco::Net::HTTPRequest::HTTP_GET : Poco::Net::HTTPRequest::HTTP_POST)
             , format_settings(format_settings_)
             , check_redirect_access(check_redirect_access_)
+            , is_event_stream(isEventStreamExpected(format_settings_, context_))
         {
             produceMoreURLs();
         }
@@ -2181,29 +2316,51 @@ namespace
                 }
 
                 auto first_option = url_options_to_check[current_index].cbegin();
-                uri_and_buf = StorageURLSource::getFirstAvailableURIAndReadBuffer(
-                    first_option,
-                    url_options_to_check[current_index].cend(),
-                    getContext(),
-                    {},
-                    http_method,
-                    body_callback,
-                    getHTTPTimeouts(getContext()),
-                    credentials,
-                    headers,
-                    false,
-                    false,
-                    check_redirect_access ? makeRedirectAccessCheck(getContext()) : nullptr);
+                /// The cancellation lets a soft time limit end the wait for a silent stream, here and in `EventStreamPayloadReadBuffer`.
+                try
+                {
+                    uri_and_buf = StorageURLSource::getFirstAvailableURIAndReadBuffer(
+                        first_option,
+                        url_options_to_check[current_index].cend(),
+                        getContext(),
+                        {},
+                        http_method,
+                        body_callback,
+                        getHTTPTimeouts(getContext()),
+                        credentials,
+                        headers,
+                        false,
+                        false,
+                        format_settings,
+                        check_redirect_access ? makeRedirectAccessCheck(getContext()) : nullptr,
+                        is_event_stream ? std::make_shared<ReadWriteBufferFromHTTP::Cancellation>() : nullptr);
+                }
+                catch (const ReadInterruptedException &)
+                {
+                    throw Exception(
+                        ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+                        "No data of the event stream was received before the query reached its time limit");
+                }
 
                 ++current_index;
             } while (getContext()->getSettingsRef()[Setting::engine_url_skip_empty_files] && uri_and_buf.second->eof());
 
             current_url_option = uri_and_buf.first.toString();
-            return {wrapReadBufferWithCompressionMethod(
+            const String content_type = uri_and_buf.second->getContentType();
+            auto buf = wrapReadBufferWithCompressionMethod(
                 std::move(uri_and_buf.second),
                 compression_method,
                 static_cast<int>(getContext()->getSettingsRef()[Setting::zstd_window_log_max]),
-                getContext()->getSettingsRef()[Setting::snappy_mode]), std::nullopt, format};
+                getContext()->getSettingsRef()[Setting::snappy_mode]);
+
+            if (is_event_stream)
+            {
+                auto event_reader = createEventStreamReader(*buf, content_type, format.value_or(""));
+                buf = std::make_unique<EventStreamPayloadReadBuffer>(
+                    std::move(buf), std::move(event_reader), formatHasHeader(format.value_or("")));
+            }
+
+            return {std::move(buf), std::nullopt, format};
         }
 
         void setNumRowsToLastFile(size_t num_rows) override
@@ -2214,7 +2371,7 @@ namespace
             if (body_callback)
                 return;
 
-            if (!getContext()->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
+            if (is_event_stream || !getContext()->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return;
 
             auto key = getKeyForSchemaCache(current_url_option, *format, format_settings, getContext());
@@ -2227,7 +2384,7 @@ namespace
             if (body_callback)
                 return;
 
-            if (!getContext()->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
+            if (is_event_stream || !getContext()->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return;
 
             auto key = getKeyForSchemaCache(current_url_option, *format, format_settings, getContext());
@@ -2248,7 +2405,8 @@ namespace
             return masked;
         }
 
-        bool supportsLastReadBufferRecreation() const override { return true; }
+        /// Another request for an event stream gets other events.
+        bool supportsLastReadBufferRecreation() const override { return !is_event_stream; }
 
         std::unique_ptr<ReadBuffer> recreateLastReadBuffer() override
         {
@@ -2266,6 +2424,7 @@ namespace
                 headers,
                 false,
                 false,
+                format_settings,
                 check_redirect_access ? makeRedirectAccessCheck(getContext()) : nullptr);
 
             return wrapReadBufferWithCompressionMethod(
@@ -2361,7 +2520,7 @@ namespace
             if (body_callback)
                 return std::nullopt;
 
-            if (!context->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
+            if (is_event_stream || !context->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return std::nullopt;
             if (check_redirect_access && !hasUnfilteredURLReadAccess(context))
                 return std::nullopt;
@@ -2425,6 +2584,8 @@ namespace
         Poco::Net::HTTPBasicCredentials credentials;
         const std::optional<FormatSettings> & format_settings;
         const bool check_redirect_access;
+        /// What the stream returns is different every time, so nothing about it is cached.
+        const bool is_event_stream;
     };
 }
 
@@ -2472,9 +2633,17 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     }
 
     URLReadBufferIterator read_buffer_iterator(url_producer, uri, format, compression_method, headers, body, format_settings, context, caller, check_redirect_access);
+    auto schema_settings = format_settings;
+    if (isEventStreamExpected(format_settings, context))
+    {
+        if (!schema_settings)
+            schema_settings = getFormatSettings(context);
+        disableHeaderDetection(*schema_settings);
+    }
+
     if (format)
-        return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
-    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
+        return {readSchemaFromFormat(*format, schema_settings, read_buffer_iterator, context), *format};
+    return detectFormatAndReadSchema(schema_settings, read_buffer_iterator, context, structure_is_required);
 }
 
 ColumnsDescription IStorageURLBase::getTableStructureFromData(
@@ -2623,7 +2792,7 @@ public:
         , storage(std::move(storage_))
         , uri_options(uri_options_)
         , info(std::move(info_))
-        , need_only_count(need_only_count_)
+        , need_only_count(need_only_count_ && !storage->event_stream_columns)
         , read_uri_params(std::move(read_uri_params_))
         , read_post_data_callback(std::move(read_post_data_callback_))
         , max_block_size(max_block_size_)
@@ -2658,7 +2827,7 @@ private:
 
 bool ReadFromURL::supportsMinMaxFromStatistics() const
 {
-    return boost::iequals(storage->format_name, "Parquet") && !need_only_count
+    return boost::iequals(storage->format_name, "Parquet") && !need_only_count && !storage->event_stream_columns
         && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
         && info.formatReturnsColumnsUnchanged(*getOutputHeader());
 }
@@ -2828,7 +2997,10 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
         /// Iterate through disclosed URLs and make a source for each file. Even a URL
         /// without globs must go through this iterator: it applies a deferred `_path`
         /// / `_file` filter before the source opens the URL.
-        auto glob_iterator = std::make_shared<StorageURLSource::DisclosedGlobIterator>(storage->uri, is_url_with_globs, max_addresses, predicate, storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), info.hive_partition_columns_to_read_from_file_path, context, glob_caller, storage->format_settings);
+        auto virtual_columns = storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList();
+        if (storage->event_stream_columns)
+            virtual_columns = virtual_columns.eraseNames(*storage->event_stream_columns);
+        auto glob_iterator = std::make_shared<StorageURLSource::DisclosedGlobIterator>(storage->uri, is_url_with_globs, max_addresses, predicate, virtual_columns, info.hive_partition_columns_to_read_from_file_path, context, glob_caller, storage->format_settings);
 
         /// check if we filtered out all the paths
         if (glob_iterator->size() == 0)
@@ -2905,7 +3077,8 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
             count_in_one_chunk,
             storage->getStorageID(),
             storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr,
-            rows_to_read_total);
+            rows_to_read_total,
+            storage->event_stream_columns);
 
         pipes.emplace_back(std::move(source));
     }
@@ -4585,6 +4758,15 @@ SELECT * FROM url_engine_table
 - `_size` — Size of the resource in bytes. Type: `Nullable(UInt64)`. If the size is unknown, the value is `NULL`.
 - `_time` — Last modified time of the file. Type: `Nullable(DateTime)`. If the time is unknown, the value is `NULL`.
 - `_headers` - HTTP response headers. Type: `Map(LowCardinality(String), LowCardinality(String))`.
+
+Since version 27.1, a response that is a stream of server-sent events can be read with [framing_input_format](/reference/settings/session-settings/other#framing_input_format) `= 'EventStream'`. Give the setting in the `SETTINGS` clause of the `CREATE TABLE` query.
+
+The fields of each event are then virtual columns of type `String`:
+
+- `event`, `id`, `retry` - The fields of the event. Empty if the event does not have the field.
+- `data` - The data of the event before it is parsed in the input format.
+
+If the data has a column with the same name, the name of the virtual column starts with an underscore, for example `_id`. See [Reading an event stream](/concepts/features/connect-to-clickhouse/protocols/http/framing-formats#reading-an-event-stream).
 
 ## Resolving relative URLs {#resolving-relative-urls}
 
