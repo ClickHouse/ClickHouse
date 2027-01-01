@@ -338,6 +338,16 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializeSkipIndices(const Block
         const auto index_helper = skip_indices[i];
         auto & index_streams = skip_indices_streams[i];
 
+        const bool is_calculated_here = index_helper->index.is_calculated_by_writer;
+        Block calculated_block;
+        if (is_calculated_here)
+        {
+            ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterSkipIndicesCalculationMicroseconds);
+            calculated_block = index_helper->index.calculateForWriter(skip_indexes_block);
+            execution_stats.skip_indices_build_us[i] += watch.elapsed();
+        }
+        const Block & index_block = is_calculated_here ? calculated_block : skip_indexes_block;
+
         for (const auto & granule : granules_to_write)
         {
             if (query_status)
@@ -379,7 +389,7 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializeSkipIndices(const Block
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterSkipIndicesCalculationMicroseconds);
 
             size_t pos = granule.start_row;
-            skip_indices_aggregators[i]->update(skip_indexes_block, &pos, granule.rows_to_write);
+            skip_indices_aggregators[i]->update(index_block, &pos, granule.rows_to_write);
 
             if (granule.is_complete)
                 ++skip_index_accumulated_marks[i];
@@ -666,8 +676,7 @@ Names MergeTreeDataPartWriterOnDisk::getSkipIndicesColumns() const
 {
     std::unordered_set<String> skip_indexes_column_names_set;
     for (const auto & index : skip_indices)
-        std::copy(index->index.column_names.cbegin(), index->index.column_names.cend(),
-                  std::inserter(skip_indexes_column_names_set, skip_indexes_column_names_set.end()));
+        skip_indexes_column_names_set.insert_range(index->index.getColumnNamesInWrittenBlock());
     return Names(skip_indexes_column_names_set.begin(), skip_indexes_column_names_set.end());
 }
 

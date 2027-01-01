@@ -1,0 +1,32 @@
+-- the column is in the sorting key
+function	1	1
+abcde	1
+	2
+abc	3
+a	4
+abcd	5
+function	1	1
+column	1	1
+the index is used	1
+-- SummingMergeTree, an index over two expressions
+abcde	3	3
+abc	5	2
+	9	1
+function	1	1
+-- no sorting key, a column of another type, both names in one index
+1	10
+2	20
+3	30
+function	1	1
+-- the name of a nested function, default settings
+function	1	1
+-- text index
+Aa	q
+Bb	r
+Cc	s
+function	1	1
+-- mutations of some columns and of the whole part
+xyz	77
+ab	43
+xyz	77
+function	1	1

@@ -61,6 +61,16 @@ struct IndexDescription
     /// (if using the `escape_index_filenames`).
     bool escape_filenames{};
 
+    /// A function of the index has the name of a table column: `length(name)` next to a column `length(name)`. A block has one
+    /// column per name, so the writer calculates such an index separately, from the columns that it reads.
+    bool is_calculated_by_writer{};
+
+    /// The columns for this index in a block that is written to a part, and the expressions that produce them.
+    [[nodiscard]] Names getColumnNamesInWrittenBlock() const;
+    [[nodiscard]] ASTs getExpressionsInWrittenBlock() const;
+    /// The index columns, calculated from a block that has `getColumnNamesInWrittenBlock`. Only with `is_calculated_by_writer`.
+    [[nodiscard]] Block calculateForWriter(const Block & written_block) const;
+
     /// Parse index from definition AST.
     /// `validate_expressions` enables the checks that only fresh user input (`CREATE TABLE`,
     /// `ALTER TABLE ... ADD INDEX`) has to pass. Metadata read back from disk is loaded without them,
