@@ -15,7 +15,7 @@ window functions TOO_LARGE_STRING_SIZE
 window function arguments TOO_LARGE_STRING_SIZE
 window function parameters TOO_LARGE_STRING_SIZE
 shuffle keys TOO_LARGE_STRING_SIZE
-shuffle hash cast types TOO_LARGE_STRING_SIZE
+shuffle hash cast types INCORRECT_DATA
 join expression INCORRECT_DATA
 actions after join INCORRECT_DATA
 array join columns TOO_LARGE_STRING_SIZE
@@ -26,7 +26,7 @@ runtime filter outputs TOO_LARGE_STRING_SIZE
 runtime filter source buckets TOO_LARGE_STRING_SIZE
 runtime filter destination buckets TOO_LARGE_STRING_SIZE
 runtime filter tree source buckets TOO_LARGE_STRING_SIZE
-broadcast shard ids TOO_LARGE_STRING_SIZE
+broadcast shard ids INCORRECT_DATA
 shuffle shard ids TOO_LARGE_STRING_SIZE
 read columns TOO_LARGE_STRING_SIZE
 destination_buckets	1

@@ -138,6 +138,7 @@ forge("window function parameters", "Window", WINDOW + vu(1) + sb("w") + vu(1) +
 
 # `ShuffleSend`: exchange, keys, number of buckets, hash cast types.
 forge("shuffle keys", "ShuffleSend", sb("ex") + vu(MANY) + BAD_STRING, [X])
+# The number itself is refused: there are no keys.
 forge("shuffle hash cast types", "ShuffleSend", sb("ex") + vu(0) + vu(1) + vu(MANY) + BAD_STRING, [X])
 
 # `Join`: flags, one actions DAG with the inputs `l` and `r`, the join operator (expression, residual filter, kind,
@@ -167,6 +168,7 @@ forge("runtime filter tree source buckets", "BuildRuntimeFilter",
       sb("x") + U8 + sb("rf") + NUL + b"\x01" + sb("ex") + vu(CAPPED_MANY) + BAD_STRING, [[("x", U8)]],
       query_id=f"{QUERY_ID_PREFIX}_tree_source_buckets")
 
+# The number itself is refused: a broadcast has one source shard.
 forge("broadcast shard ids", "BroadcastReceive", sb("ex") + vu(MANY) + BAD_STRING)
 forge("shuffle shard ids", "ShuffleReceive", sb("ex") + vu(MANY) + BAD_STRING)
 forge("read columns", "ReadFromMergeTree", sb("db") + sb("t") + vu(MANY) + BAD_STRING)

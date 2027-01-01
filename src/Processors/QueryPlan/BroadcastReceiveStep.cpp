@@ -47,6 +47,9 @@ std::unique_ptr<IQueryPlanStep> BroadcastReceiveStep::deserialize(Deserializatio
     readStringBinary(exchange_id, ctx.in);
     size_t shard_id_count = 0;
     readVarUInt(shard_id_count, ctx.in);
+    if (shard_id_count != 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "BroadcastReceiveStep must have one source shard, got {}", shard_id_count);
+
     Strings list_of_shard_ids;
     for (size_t i = 0; i < shard_id_count; ++i)
     {
@@ -54,10 +57,6 @@ std::unique_ptr<IQueryPlanStep> BroadcastReceiveStep::deserialize(Deserializatio
         readStringBinary(shard_id, ctx.in);
         list_of_shard_ids.push_back(std::move(shard_id));
     }
-    if (list_of_shard_ids.size() != 1)
-        throw Exception(
-            ErrorCodes::INCORRECT_DATA, "BroadcastReceiveStep must have one source shard, got {}", list_of_shard_ids.size());
-
     return std::make_unique<BroadcastReceiveStep>(ctx.output_header, exchange_id, list_of_shard_ids);
 }
 

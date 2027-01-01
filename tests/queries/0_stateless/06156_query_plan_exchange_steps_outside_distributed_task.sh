@@ -97,9 +97,9 @@ def node(step, payload, columns=(), children=(), settings=st(), version=0):
 
 SENT = []
 
-def run(label, root, settings=st()):
+def run(label, root, settings=st(), refusal=""):
     # The plan, then the empty block that ends the external tables of the query, so that the server builds
-    # the pipeline of the plan and runs it.
+    # the pipeline of the plan and runs it. The message of an exception is printed if it does not contain `refusal`.
     SENT.append((label, root))
     plan = vu(VERSION) + vu(0) + NUL + root + vu(0)   # version, max_threads, concurrency, the steps, no sets
     qid = os.urandom(16).hex()
@@ -123,7 +123,8 @@ def run(label, root, settings=st()):
             print(label, "executed", rows)
         elif packet == 2:   # Exception
             code = int.from_bytes(f.read(4), "little")
-            print(label, {117: "INCORRECT_DATA"}.get(code, code))
+            _, message = [f.read(rv(f)).decode() for _ in range(2)]   # the name of the exception, its message
+            print(label, {117: "INCORRECT_DATA"}.get(code, code), *([] if refusal in message else [message]))
         else:
             print(label, "unexpected packet", packet)
 
@@ -171,14 +172,25 @@ run("ReadFromMergeTree", read(0), st(make_distributed_plan=0, **NO_PR))
 run("make_distributed_plan bucketed ReadFromMergeTree", read(2),
     st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=0, **NO_PR))
 
-# Exchange steps with impossible counts are refused while the plan is read.
-run("ShuffleSend without buckets", node("ShuffleSend", sb("ex") + vu(0) + vu(0) + vu(0), children=[ONE]))
-run("BroadcastSend without buckets", node("BroadcastSend", sb("ex") + vu(0), children=[ONE]))
-run("ShuffleSend with a type and no key", node("ShuffleSend", sb("ex") + vu(0) + vu(1) + vu(1) + sb("UInt8"), children=[ONE]))
+# Exchange steps with impossible counts are refused while the plan is read. The message tells this refusal from the
+# refusal of the rows above, which has the same code.
+run("ShuffleSend without buckets", node("ShuffleSend", sb("ex") + vu(0) + vu(0) + vu(0), children=[ONE]),
+    refusal="ShuffleSendStep must have at least one bucket")
+run("BroadcastSend without buckets", node("BroadcastSend", sb("ex") + vu(0), children=[ONE]),
+    refusal="BroadcastSendStep must have at least one bucket")
+run("ShuffleSend with a type and no key", node("ShuffleSend", sb("ex") + vu(0) + vu(1) + vu(1) + sb("UInt8"), children=[ONE]),
+    refusal="ShuffleSendStep has 1 hash cast types for 0 keys")
 run("ShuffleSend with two keys and one type",
-    node("ShuffleSend", sb("ex") + vec(["dummy", "dummy"]) + vu(1) + vu(1) + sb("UInt8"), children=[ONE]))
-run("BroadcastReceive without a source shard", node("BroadcastReceive", sb("ex") + vec([]), [("x", U8)]))
-run("BroadcastReceive with two source shards", node("BroadcastReceive", sb("ex") + vec(["0", "1"]), [("x", U8)]))
+    node("ShuffleSend", sb("ex") + vec(["dummy", "dummy"]) + vu(1) + vu(1) + sb("UInt8"), children=[ONE]),
+    refusal="ShuffleSendStep has 1 hash cast types for 2 keys")
+run("BroadcastReceive without a source shard", node("BroadcastReceive", sb("ex") + vec([]), [("x", U8)]),
+    refusal="BroadcastReceiveStep must have one source shard, got 0")
+run("BroadcastReceive with two source shards", node("BroadcastReceive", sb("ex") + vec(["0", "1"]), [("x", U8)]),
+    refusal="BroadcastReceiveStep must have one source shard, got 2")
+run("GatherReceive without buckets", node("GatherReceive", sb("ex") + vu(0) + vu(0), [("x", U8)]),
+    refusal="GatherReceiveStep must have at least one bucket")
+run("ShuffleReceive without a source shard", node("ShuffleReceive", sb("ex") + vec([]), [("x", U8)]),
+    refusal="ShuffleReceiveStep must have at least one source shard")
 PYEOF
 
 # The server has to be serving after each refusal.
