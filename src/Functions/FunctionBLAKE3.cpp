@@ -225,7 +225,8 @@ ALWAYS_INLINE void hashRows(size_t rows, GetRow && get_row, UInt8 * out)
         inputs[last_block][lanes] = data;
         sizes[last_block][lanes] = static_cast<UInt32>(size);
         outputs[last_block][lanes] = out + i * OUT_LEN;
-        if (++lanes == Lanes::count)
+        ++lanes;
+        if (lanes == Lanes::count)
         {
             hashGroup<Lanes>(inputs[last_block], sizes[last_block], outputs[last_block]);
             lanes = 0;
