@@ -34,15 +34,11 @@ struct AggregatesValidationParams
   */
 void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidationParams params);
 
-/** Returns a column that the node reads and that belongs to a lambda or to `INTERPOLATE` around the node, or nullptr.
-  * An argument of a lambda inside of the node is not such a column.
-  */
+/// Returns a column that the node reads and that belongs to a lambda or to `INTERPOLATE` around the node, or nullptr.
 const ColumnNode * findColumnOfOuterExpression(const QueryTreeNodePtr & node);
 
-/** Validate that aggregate and window functions do not read an argument of a lambda around them or a column of `INTERPOLATE`.
-  * They are calculated before the expression around them, when such a column does not exist yet.
-  * Passes can remove such a read, so call it after them.
-  */
+/// Aggregate and window functions are calculated before the expression around them, so they cannot read its columns.
+/// Query tree passes can remove such a read, so validate after them.
 void validateAggregateAndWindowFunctionArguments(const std::vector<QueryTreeNodePtr> & function_nodes);
 
 /** Assert that there are no function nodes with specified function name in node children.

@@ -545,7 +545,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     bool is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
 
-    /// Such a projection would make every `INSERT` fail. A stored definition is not checked, so that the table still loads.
+    /// A stored definition is not checked, so that the table still loads.
     if (check_settings_of_query)
         validateAggregateAndWindowFunctionArguments(collectAggregateFunctionNodes(query_tree));
 
