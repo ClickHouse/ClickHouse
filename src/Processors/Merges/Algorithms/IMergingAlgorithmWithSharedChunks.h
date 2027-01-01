@@ -14,7 +14,7 @@ class IMergingAlgorithmWithSharedChunks : public IMergingAlgorithm
 {
 public:
     IMergingAlgorithmWithSharedChunks(
-        SharedHeader header_, size_t num_inputs, SortDescription description_, WriteBuffer * out_row_sources_buf_, size_t max_row_refs, std::unique_ptr<MergedData> merged_data_);
+        SharedHeader header_, size_t num_inputs, PositionalSortDescription description_, WriteBuffer * out_row_sources_buf_, size_t max_row_refs, std::unique_ptr<MergedData> merged_data_);
 
     void initialize(Inputs inputs) override;
     void consume(Input & input, size_t source_num) override;
@@ -25,7 +25,7 @@ public:
 
 private:
     SharedHeader header;
-    SortDescription description;
+    PositionalSortDescription description;
 
     /// Allocator must be destroyed after source_chunks.
     detail::SharedChunkAllocator chunk_allocator;

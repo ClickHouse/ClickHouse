@@ -36,7 +36,7 @@ std::optional<size_t> getColumnIndexForJSONObjectEachRowObjectName(const Block &
 }
 
 JSONObjectEachRowInputFormat::JSONObjectEachRowInputFormat(ReadBuffer & in_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : JSONEachRowRowInputFormat(in_, header_, params_, format_settings_, false), field_index_for_object_name(getColumnIndexForJSONObjectEachRowObjectName(*header_, format_settings_))
+    : JSONEachRowRowInputFormat(in_, header_, std::move(params_), format_settings_, false), field_index_for_object_name(getColumnIndexForJSONObjectEachRowObjectName(*header_, format_settings_))
 {
 }
 
@@ -125,6 +125,7 @@ void registerInputFormatJSONObjectEachRow(FormatFactory & factory)
     {
         return std::make_shared<JSONObjectEachRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     }, /*supports_reset_parser=*/ true);
+    factory.markInputFormatIsText("JSONObjectEachRow");
 
     factory.markFormatSupportsSubsetOfColumns("JSONObjectEachRow");
     /// Data in this format is commonly stored in `.json` files, but the `json` extension infers as `JSON`.

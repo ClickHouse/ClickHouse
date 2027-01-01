@@ -1,0 +1,128 @@
+---
+slug: /clickstack/observability/integration-examples/jenkins
+title: 'Monitoring Jenkins with ClickHouse Observability'
+sidebarTitle: 'Jenkins'
+description: 'Send build traces, Jenkins health metrics, and controller logs to ClickHouse Observability with the Jenkins OpenTelemetry plugin.'
+doc_type: 'guide'
+keywords: ['Jenkins', 'CI/CD', 'pipelines', 'OpenTelemetry plugin', 'JCasC', 'OTLP', 'traces', 'metrics', 'logs', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
+
+The Jenkins OpenTelemetry plugin turns every job and pipeline run into a trace, with a span per phase, stage, and step, reports Jenkins health metrics such as queue size and executor usage, and sends the controller's own log messages. You install the plugin from Jenkins' plugin manager and point it at ClickHouse Observability. There's no separate collector to run.
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Jenkins 2.528.1 or later. The current release of the [OpenTelemetry plugin](https://plugins.jenkins.io/opentelemetry) accepts 2.516.3, but other plugins that Jenkins installs with it don't.
+- **Tested with:** Jenkins 2.580.3 and 2.528.1, OpenTelemetry plugin 3.1605.v37c3e29857e5, December 2026.
+- Permission to install plugins and change the system configuration (**Administer**).
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`. If your collector doesn't require authentication, choose **No Authentication**. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, use **Header Authentication** with the header name `Authorization` and a credential that holds the token without the `Bearer` prefix.
+
+</Tab>
+</Tabs>
+
+## Install the plugin {#install-plugin}
+
+Go to **Manage Jenkins → Plugins → Available plugins** and install **OpenTelemetry**. If you list plugins in a `plugins.txt` file, or in `controller.additionalPlugins` of the Jenkins Helm chart, add `opentelemetry`.
+
+## Add your API key {#add-api-key}
+
+Go to **Manage Jenkins → Credentials** and add a **Secret text** credential that holds your API key, for example with the ID `clickhouse-api-key`. Enter the key alone. The plugin adds the `Bearer` prefix.
+
+## Configure the plugin {#configure-plugin}
+
+The plugin sends over gRPC unless you set the protocol, so add the `otel.exporter.otlp.protocol` property. Use the base endpoint. The plugin adds `/v1/traces`, `/v1/metrics`, and `/v1/logs` itself.
+
+Set the endpoint in the plugin. `OTEL_EXPORTER_OTLP_*` environment variables on the controller don't turn the export on by themselves.
+
+<Tabs>
+<Tab title="Jenkins UI">
+
+1. Go to **Manage Jenkins → System**, find the **OpenTelemetry** section, and set these fields:
+
+```text
+OTLP Endpoint:   https://YOUR_OTEL_ENDPOINT:4318
+Authentication:  Bearer Token Authentication, token: clickhouse-api-key
+```
+
+2. Under **Advanced**, add this line to **Configuration properties**:
+
+```text
+otel.exporter.otlp.protocol=http/protobuf
+```
+
+3. Select **Save**.
+
+</Tab>
+<Tab title="Configuration as Code">
+
+With the [Configuration as Code plugin](https://plugins.jenkins.io/configuration-as-code), add this block to your Jenkins YAML. In the Jenkins Helm chart, it goes under `controller.JCasC.configScripts`.
+
+```yaml
+unclassified:
+  openTelemetry:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    authentication:
+      bearerTokenAuthentication:
+        tokenId: clickhouse-api-key
+    configurationProperties: "otel.exporter.otlp.protocol=http/protobuf"
+```
+
+Then restart Jenkins. Reloading the YAML saves the settings, but the export starts only after a restart.
+
+<Warning>
+Don't add a `credentials` block just for this key. Configuration as Code replaces all of Jenkins' system credentials with what the block lists, so it deletes the credentials you added in the UI. If your YAML already manages your credentials, add the key to the existing block as a `string` credential with the same ID.
+</Warning>
+
+</Tab>
+</Tabs>
+
+## What the plugin sends {#what-the-plugin-sends}
+
+- **Traces:** one trace per job or pipeline run, named `BUILD` followed by the job name, with child spans for its phases (`Phase: Start`, `Phase: Run`, `Phase: Finalise`). In a pipeline, each stage and step has a span too, such as `Stage: Build` and `sh`. A step with a label is named after the label. Requests to the Jenkins web UI and API get spans as well.
+- **Metrics:** Jenkins health under `jenkins.`, such as `jenkins.queue.waiting`, `jenkins.executor.busy`, and `jenkins.agents.online`, build counters and durations under `ci.pipeline.run.`, such as `ci.pipeline.run.completed`, and JVM metrics.
+- **Logs:** the controller's own log messages, such as `Completed initialization`. To send console output as well, see [Send pipeline console output](#console-output).
+
+The default `service.name` is `jenkins`. Change it with **Service name** in the plugin settings (`serviceName` in YAML).
+
+## Send pipeline console output {#console-output}
+
+By default, the console output of your builds stays in Jenkins. To send the output of pipelines too, add these lines to **Configuration properties**:
+
+```text
+otel.logs.exporter=otlp
+otel.logs.mirror_to_disk=true
+```
+
+Keep the second line. Without it, the output goes to ClickHouse Observability only, and the build's console page in Jenkins no longer shows it. In YAML, write `configurationProperties` as a block with one property per line, and restart Jenkins.
+
+Build agents send the output of the steps they run, so they need network access to the endpoint. The plugin [doesn't send the output of freestyle jobs](https://github.com/jenkinsci/opentelemetry-plugin/blob/main/docs/build-logs.md).
+
+## Verify {#verify}
+
+Run a job, then open **Search** and select your traces source. Filter on `ServiceName:jenkins` to find the run's `BUILD` span and its child spans. Open **Chart Explorer** and select your metrics source to chart `ci.pipeline.run.completed` or `jenkins.queue.waiting`.
+
+## Troubleshooting {#troubleshooting}
+
+- **The plugin doesn't load.** Look for `or higher required` in the Jenkins log. It names the release that one of the installed plugins needs. Update Jenkins to that release or a later one.
+- **Nothing arrives.** Check that **Configuration properties** includes `otel.exporter.otlp.protocol=http/protobuf`, and that **OTLP Endpoint** has no `/v1/traces` path. If you configured the plugin in YAML, or added the credential after Jenkins started, restart Jenkins.
+- **The Jenkins log shows `HTTP status code 401`.** Check that the credential holds only your API key, without `Bearer`. Also look for `StringCredentials with id` followed by `not found`, which means that the ID in the plugin settings doesn't match your credential.

@@ -29,6 +29,7 @@
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/WriteMode.h>
+#include <IO/StorageCredentialsProvider.h>
 
 #include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 
@@ -149,6 +150,10 @@ struct ObjectMetadata
 {
     uint64_t size_bytes = 0;
     bool is_size_known = true;
+    /// The server removed the `Content-Encoding: gzip` of the object while serving it (GCS decompressive
+    /// transcoding), so the `gzip` implied by the file extension is already undone when reading. Detected only from
+    /// `HeadObject` responses; metadata coming from bucket listings cannot carry this information.
+    bool is_server_side_decompressed = false;
     /// True if this metadata was obtained from a real object-storage request (HEAD/listing).
     /// False for the skip_object_metadata placeholder and for metadata made by `fromTableRecords`.
     bool is_fetched = true;
@@ -165,10 +170,9 @@ struct ObjectMetadata
     std::string etag;
     /// Whether `etag` is a strong content/version identifier, i.e. different content is
     /// guaranteed to produce a different `etag`. Real S3/Azure ETags and the sub-second
-    /// mtime token used for local files are strong. It is only safe to use `etag` as a
-    /// content-cache key (filesystem cache, page cache, Parquet metadata cache) when this
-    /// is true. HDFS can only derive a second-precision `(mtime, size)` token, which is
-    /// fine to expose via the `_etag` virtual column but is not strong: a same-second,
+    /// mtime token used for local files are strong. The generic content-cache token uses
+    /// `etag` only when this is true. HDFS can only derive a second-precision `(mtime, size)`
+    /// token, which is fine to expose via the `_etag` virtual column but is not strong: a same-second,
     /// same-size rewrite would collide and could serve stale cached data.
     bool etag_is_strong = true;
     /// Where `etag` is unique, when it is unique only within a namespace narrower than the object path: the native GCS
@@ -183,8 +187,10 @@ struct ObjectMetadata
 
     /// `etag` may be used as a content-cache key (filesystem cache, page cache, Parquet
     /// metadata cache) only when it is present and a strong content identifier. A weak
-    /// etag (e.g. the second-precision HDFS token) must never key a cache, otherwise a
-    /// same-second, same-size rewrite could serve stale data.
+    /// etag (e.g. the second-precision HDFS token) would collide on a same-second,
+    /// same-size rewrite. The opt-in HDFS filesystem cache uses a separate token, provided
+    /// files are immutable and namespace resolution stays stable. That exception does not
+    /// make `etag` strong or enable it for the page, `Parquet` metadata or distributed caches.
     [[nodiscard]] bool isEtagUsableAsCacheKey() const { return !etag.empty() && etag_is_strong; }
 
     [[nodiscard]] std::optional<String> getContentCacheToken() const
@@ -330,7 +336,11 @@ public:
     /// Common object key prefix relative to the root path.
     [[nodiscard]] virtual std::string getCommonKeyPrefix() const = 0;
 
+    /// Runtime description of the endpoint. May change between restarts.
     [[nodiscard]] virtual std::string getDescription() const = 0;
+
+    /// Persistent identifier of the endpoint. Must not depend on restarts or credentials.
+    [[nodiscard]] virtual std::string getDataLocation() const = 0;
 
     /// Object exists or not
     [[nodiscard]] virtual bool exists(const StoredObject & object) const = 0;
@@ -594,6 +604,9 @@ public:
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     [[nodiscard]] virtual String getObjectsNamespace() const = 0;
 
+    /// Identifies where the objects are (the endpoint and the bucket), for the keys of caches shared by several object storages.
+    [[nodiscard]] String getStorageInfoHash() const;
+
     /// Get unique id for passed absolute path in object storage.
     [[nodiscard]] virtual std::string getUniqueId(const std::string & path) const { return path; }
 
@@ -664,15 +677,6 @@ public:
     }
 #endif
 
-    /// Invokes the catalog-vended credentials refresh callback (e.g. for Glue / Unity / REST
-    /// data-lake tables) and atomically swaps the internal S3 client to one signed with the
-    /// fresh credentials. Returns true if the callback was present and a new client was
-    /// installed. Used by delta-kernel's `ExpiredToken` recovery path, which bypasses the
-    /// `ReadBufferFromS3` / `getObjectMetadata` error handlers that normally invoke this.
-    virtual bool tryRefreshCredentialsViaCallback() { return false; }
-
-    [[nodiscard]] virtual bool hasCredentialsRefreshCallback() const { return false; }
-
 #if USE_AZURE_BLOB_STORAGE || USE_AWS_S3
     /// Assign tag on objects
     virtual void tagObjects( /// NOLINT
@@ -684,6 +688,15 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The method 'tagObjects' is only implemented for S3 and Azure storages");
     }
 #endif
+
+    /// The provider of the credentials that a data lake catalog vends. `nullptr` if the credentials have another origin.
+    [[nodiscard]] virtual StorageCredentialsProviderPtr getCredentialsProvider() const { return nullptr; }
+
+    /// The identity of the credentials with which this storage reads, for the keys of the caches that answer without a
+    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
+    [[nodiscard]] virtual std::optional<String> getCredentialsIdentityForCacheKey() const { return std::nullopt; }
 
     /// Returns the inner (unwrapped) object storage for decorator types such as `CachedObjectStorage`.
     /// Returns nullptr for non-decorator types, meaning this storage is already the base.

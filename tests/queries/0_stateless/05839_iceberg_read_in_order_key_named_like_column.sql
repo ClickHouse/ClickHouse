@@ -4,6 +4,7 @@
 
 -- Reading an Iceberg table in order must not take a column named like a sort key expression for the key.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 -- Three files, more than the threshold: the in-order read computes the key itself to merge the files.
 SET optimize_read_in_order = 1, max_threads = 4, read_in_order_two_level_merge_threshold = 2;

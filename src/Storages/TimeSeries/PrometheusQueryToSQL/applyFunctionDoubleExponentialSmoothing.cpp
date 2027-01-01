@@ -100,7 +100,7 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     res.step = node_range.step;
 
     /// `double_exponential_smoothing` always drops the metric name (PromQL: function outputs have no `__name__`).
-    return dropMetricName(std::move(res), context);
+    return dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 }
 
 }

@@ -26,6 +26,7 @@
 
 #    include <IO/S3/PocoHTTPClient.h>
 #    include <IO/S3Defines.h>
+#    include <IO/StorageCredentialsProvider.h>
 
 class SipHash;
 namespace DB::S3
@@ -304,6 +305,10 @@ struct CredentialsConfiguration
     /// empty, so STS is called in `us-east-1` for them. The `region` of their client configuration cannot be used
     /// instead: they do not set it, and it is what the AWS SDK picks, such as `AWS_REGION` or the region of the EC2 instance.
     std::string s3_client_region{};
+
+    /// When set, the credentials come only from this provider, or are the base for `role_arn`.
+    /// The client refreshes them and repeats the request when S3 rejects them.
+    StorageCredentialsProviderPtr credentials_provider{};
 };
 
 class GeneralHTTPCredentialsProvider : public Aws::Auth::GeneralHTTPCredentialsProvider
@@ -365,7 +370,7 @@ public:
     AssumeRoleResult() = default;
 
     /// `result_node_name` is the request name plus `Result`.
-    AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result, const std::string & result_node_name);
+    AssumeRoleResult(const Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> & result, const std::string & result_node_name);
 
     [[nodiscard]] const Aws::String & getAccessKeyID() const { return access_key_id; }
 
@@ -418,14 +423,18 @@ public:
             uint64_t expiration_window_seconds_,
             std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider,
             const DB::S3::PocoHTTPClientConfiguration & client_configuration,
-            std::string_view sts_endpoint_override = {});
+            std::string_view sts_endpoint_override = {},
+            StorageCredentialsProviderPtr base_credentials = nullptr);
 
+    /// If `base_credentials_` is set, it has the credentials that sign the `AssumeRole` request. They are refreshed when STS
+    /// rejects them, and the role is assumed again after each refresh.
     AwsAuthSTSAssumeRoleCredentialsProvider(
             Aws::String role_arn_,
             Aws::String session_name_,
             Aws::String external_id_,
             uint64_t expiration_window_seconds_,
-            std::shared_ptr<AWSAssumeRoleClient> client_);
+            std::shared_ptr<AWSAssumeRoleClient> client_,
+            StorageCredentialsProviderPtr base_credentials_ = nullptr);
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override;
     void SetNeedRefresh() override;
@@ -451,10 +460,36 @@ private:
     Aws::String external_id;
     uint64_t expiration_window_seconds;
     std::shared_ptr<AWSAssumeRoleClient> client;
+    const StorageCredentialsProviderPtr base_credentials;
+    /// The generation of `base_credentials` with which the role was assumed.
+    UInt64 base_credentials_generation = 0;
     Aws::Auth::AWSCredentials credentials;
     LoggerPtr logger;
     std::mutex get_aws_credentials_mutex;
 };
+
+StorageCredentials toStorageCredentials(const Aws::Auth::AWSCredentials & credentials);
+
+/// New credentials from a provider of the AWS SDK, such as a provider chain that assumes a role.
+class AWSCredentialsSource final : public ICredentialsSource
+{
+public:
+    explicit AWSCredentialsSource(std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider_)
+        : provider(std::move(provider_))
+    {
+    }
+
+    std::optional<StorageCredentials> fetch() override;
+
+private:
+    const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider;
+};
+
+/// Whether the requests are authenticated with a token in the `Authorization` header, and so are not signed. The kind of the credentials never changes.
+inline bool usesBearerToken(const StorageCredentialsProviderPtr & provider)
+{
+    return provider && std::holds_alternative<BearerToken>(provider->get().value);
+}
 
 std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     const DB::S3::PocoHTTPClientConfiguration & configuration,
