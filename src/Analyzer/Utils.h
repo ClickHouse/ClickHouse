@@ -14,6 +14,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <functional>
 #include <unordered_map>
 
 namespace DB
@@ -302,6 +303,9 @@ std::pair<String, String> extractDatabaseAndTableNameForParameterizedView(const 
 bool hasUnknownColumn(
     const QueryTreeNodePtr & node,
     QueryTreeNodePtr table_expression);
+
+/// Keeps only the conjuncts of `expression` that `keep` accepts. The expression becomes null when none is left.
+void filterConjuncts(QueryTreeNodePtr & expression, const std::function<bool(const QueryTreeNodePtr &)> & keep, const ContextPtr & context);
 
 /** Suppose we have a table x with columns a, c, d and
   * a an expression like x.a > 2 AND y.b > 3 AND x.c + 1 == x.d

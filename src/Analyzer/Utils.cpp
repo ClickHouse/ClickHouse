@@ -1538,19 +1538,15 @@ bool hasUnknownColumn(const QueryTreeNodePtr & node, QueryTreeNodePtr table_expr
     return false;
 }
 
-void removeExpressionsThatDoNotDependOnTableIdentifiers(
-    QueryTreeNodePtr & expression,
-    const QueryTreeNodePtr & table_expression,
-    const ContextPtr & context)
+void filterConjuncts(QueryTreeNodePtr & expression, const std::function<bool(const QueryTreeNodePtr &)> & keep, const ContextPtr & context)
 {
     auto * function = expression->as<FunctionNode>();
 
     /// Anything that is not an `and` conjunction is kept or dropped as a whole, bare
-    /// columns and constants included: a column whose source is not `table_expression`
-    /// would be left with a dangling source.
+    /// columns and constants included.
     if (!function || function->getFunctionName() != "and")
     {
-        if (hasUnknownColumn(expression, table_expression))
+        if (!keep(expression))
             expression = nullptr;
         return;
     }
@@ -1583,7 +1579,7 @@ void removeExpressionsThatDoNotDependOnTableIdentifiers(
 
     for (const auto & node : processing)
     {
-        if (!hasUnknownColumn(node, table_expression))
+        if (keep(node))
             conjunctions.push_back(node);
     }
 
@@ -1603,6 +1599,15 @@ void removeExpressionsThatDoNotDependOnTableIdentifiers(
 
     const auto function_impl = FunctionFactory::instance().get("and", context);
     function->resolveAsFunction(function_impl->build(function->getArgumentColumns()));
+}
+
+void removeExpressionsThatDoNotDependOnTableIdentifiers(
+    QueryTreeNodePtr & expression,
+    const QueryTreeNodePtr & table_expression,
+    const ContextPtr & context)
+{
+    /// A column whose source is not `table_expression` would be left with a dangling source.
+    filterConjuncts(expression, [&](const QueryTreeNodePtr & node) { return !hasUnknownColumn(node, table_expression); }, context);
 }
 
 namespace

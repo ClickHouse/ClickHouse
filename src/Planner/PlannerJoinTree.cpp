@@ -277,6 +277,8 @@ bool containsNonDeterministicFunction(const QueryTreeNodePtr & node)
     return false;
 }
 
+}
+
 /// Whether the `LATERAL` subquery contains a function whose value may differ between two evaluations
 /// within one query (`rand`, `generateUUIDv4`, `rowNumberInAllBlocks`, ...). Decorrelation evaluates the
 /// subquery once per distinct value of the correlated columns, not once per outer row, so two outer rows
@@ -320,6 +322,9 @@ bool containsFunctionVolatileInScopeOfQuery(const QueryTreeNodePtr & node)
     }
     return false;
 }
+
+namespace
+{
 
 /// AST-level counterpart of containsNonDeterministicFunction. Used for predicates that the
 /// pushdown injects as shard-side filters but that are NOT present in the outer query tree the

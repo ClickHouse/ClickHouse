@@ -27,6 +27,16 @@ CREATE TABLE mid (key Int32, o Int32, e Int32) ENGINE = Merge(currentDatabase(),
 CREATE TABLE out_mid (key Int32, o Int32, e Int32) ENGINE = Distributed(test_shard_localhost, currentDatabase(), mid);
 CREATE TABLE m_mid (key Int32, o Int32, e Int32) ENGINE = Merge(currentDatabase(), '^out_mid$');
 
+-- The shard of the inner table must not run `DISTINCT` or a filter with a volatile function: `Merge` runs them.
+CREATE TABLE d (key Int32, o Int32, p Tuple(y Int32)) ENGINE = MergeTree ORDER BY key;
+INSERT INTO d VALUES (1, 5, tuple(1)), (2, 5, tuple(2)), (9, 6, tuple(9));
+CREATE TABLE in_d AS d ENGINE = Distributed(test_shard_localhost, currentDatabase(), d);
+CREATE TABLE in_d2 AS d ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), d);
+CREATE TABLE out_d AS d ENGINE = Distributed(test_shard_localhost, currentDatabase(), in_d);
+CREATE TABLE out_d2 AS d ENGINE = Distributed(test_shard_localhost, currentDatabase(), in_d2);
+CREATE TABLE m_d AS d ENGINE = Merge(currentDatabase(), '^out_d$');
+CREATE TABLE m_d2 AS d ENGINE = Merge(currentDatabase(), '^out_d2$');
+
 {% for prefer_localhost_replica in [1, 0] -%}
 SET prefer_localhost_replica = {{ prefer_localhost_replica }};
 SELECT '-- one shard, prefer_localhost_replica = {{ prefer_localhost_replica }}';
@@ -37,6 +47,10 @@ SELECT a, o, x FROM m1 ARRAY JOIN [10] AS x WHERE o = 6;
 SELECT o, count(), sum(key) FROM m1 ARRAY JOIN [10, 20] AS x GROUP BY o ORDER BY o;
 SELECT key, o FROM m_buf ARRAY JOIN [10] AS x ORDER BY key;
 SELECT key, o, e FROM m_mid ARRAY JOIN [10] AS x ORDER BY key;
+SELECT DISTINCT o, count() FROM m_d ARRAY JOIN [10, 20] AS x GROUP BY o ORDER BY o;
+SELECT DISTINCT o, count() OVER (PARTITION BY o) AS c FROM m_d ARRAY JOIN [10, 20] AS x ORDER BY o;
+SELECT DISTINCT o, count() FROM m_d2 ARRAY JOIN [10] AS x GROUP BY o ORDER BY o;
+SELECT sum(key) FROM m_d ARRAY JOIN [1] AS x WHERE arrayJoin([1, 1]) = 1;
 
 {% endfor -%}
 
@@ -59,3 +73,4 @@ DROP TABLE m1, m2, m1_str, m_buf, m_mid, mid;
 DROP TABLE out1, out1_rw, out2, out_buf, out_mid;
 DROP TABLE in1, in2;
 DROP TABLE t, loc;
+DROP TABLE m_d, m_d2, out_d, out_d2, in_d, in_d2, d;
