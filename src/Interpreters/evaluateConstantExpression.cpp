@@ -614,14 +614,18 @@ namespace
 
         const auto & col = value->column->getDataColumnPtr();
         const auto * col_set = typeid_cast<const ColumnSet *>(col.get());
-        if (!col_set || !col_set->getData())
+        if (!col_set)
+            return {};
+
+        const auto future_set = col_set->getData();
+        if (!future_set)
             return {};
 
         SetPtr set = nullptr;
-        if (auto * set_from_tuple = typeid_cast<FutureSetFromTuple *>(col_set->getData().get()))
+        if (auto * set_from_tuple = typeid_cast<FutureSetFromTuple *>(future_set.get()))
             set = set_from_tuple->buildOrderedSetInplace(context);
         else
-            set = col_set->getData().get()->get();
+            set = future_set->get();
 
         if (!set || !set->hasExplicitSetElements())
             return {};

@@ -256,6 +256,7 @@ public:
 
     private:
         StoragePtr storage;
+        std::shared_ptr<MergeTreeData> storage_merge_tree;
 
         /// Special case for *MergeTree.
         MergeTreeData * data = nullptr;

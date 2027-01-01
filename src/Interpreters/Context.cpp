@@ -11068,7 +11068,7 @@ ReadSettings Context::getReadSettings() const
     lock.unlock();
 
     res.page_cache_settings.cache = getPageCache();
-    res.local_fs_settings.mmap_cache = getMMappedFileCache().get();
+    res.local_fs_settings.mmap_cache = getMMappedFileCache();
     res.remote_throttler = getRemoteReadThrottler(remote_bandwidth);
     res.local_throttler = getLocalReadThrottler(local_bandwidth);
 

@@ -1373,7 +1373,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 break;
             }
 
-            const auto * object_info = dynamic_cast<const ObjectStorageQueueObjectInfo *>(reader.getObjectInfo().get());
+            const auto object_info = std::dynamic_pointer_cast<const ObjectStorageQueueObjectInfo>(reader.getObjectInfo());
             file_metadata = object_info->file_metadata;
 
             if (!reserve_before_claim && !reserve_file())

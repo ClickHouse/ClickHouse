@@ -309,7 +309,7 @@ StorageMergeTreeIndex::StorageMergeTreeIndex(
     , with_minmax(with_minmax_)
     , source_metadata_snapshot(source_metadata_snapshot_)
 {
-    const auto * merge_tree = castStorage<MergeTreeData>(source_table, DeferredTable::Load).get();
+    const auto merge_tree = castStorage<const MergeTreeData>(source_table, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeIndex expected MergeTree table, got: {}", source_table->getName());
 

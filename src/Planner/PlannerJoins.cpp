@@ -85,12 +85,12 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
             continue;
 
         const auto & input_name = column_node->getColumnName();
-        const auto * column_source = column_node->getColumnSource().get();
+        const auto column_source = column_node->getColumnSource();
         if (!column_source)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "No source for column {} in {}", input_name, join_node.formatASTForErrorMessage());
 
-        bool is_column_from_left_expr = left_table_expressions.contains(column_source);
-        bool is_column_from_right_expr = right_table_expressions.contains(column_source);
+        bool is_column_from_left_expr = left_table_expressions.contains(column_source.get());
+        bool is_column_from_right_expr = right_table_expressions.contains(column_source.get());
 
         if (!is_column_from_left_expr && !is_column_from_right_expr)
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,

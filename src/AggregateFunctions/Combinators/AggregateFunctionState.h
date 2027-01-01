@@ -203,6 +203,7 @@ public:
     }
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
+    const IAggregateFunction * getNestedFunctionPtr() const { return nested_func.get(); }
 };
 
 }

@@ -684,11 +684,11 @@ std::optional<JoinTableSide> QueryAnalyzer::getColumnSideFromJoinTree(const Quer
     if (!column_node)
         return {};
 
-    const auto * column_src = column_node->getColumnSource().get();
+    const auto column_source = column_node->getColumnSource();
 
-    if (isFromJoinTree(column_src, join_node.getLeftTableExpressionNode().get()))
+    if (isFromJoinTree(column_source.get(), join_node.getLeftTableExpressionNode().get()))
         return JoinTableSide::Left;
-    if (isFromJoinTree(column_src, join_node.getRightTableExpressionNode().get()))
+    if (isFromJoinTree(column_source.get(), join_node.getRightTableExpressionNode().get()))
         return JoinTableSide::Right;
     return {};
 }
@@ -3265,13 +3265,13 @@ static const IQueryTreeNode * findInnermostJoinCombiningTableExpressions(
 /// (`getSubcolumn`, `nested`) over the actual columns, and the column is not necessarily the first argument.
 /// The column source of an array-joined column is the `ArrayJoinNode` itself, while the other columns of the same table
 /// expression keep the wrapped table expression as their source, hence the unwrapping.
-static const IQueryTreeNode * getMatchedColumnSource(const QueryTreeNodePtr & node)
+static QueryTreeNodePtr getMatchedColumnSource(const QueryTreeNodePtr & node)
 {
     if (const auto * column_node = node->as<ColumnNode>())
     {
-        const IQueryTreeNode * column_source = column_node->getColumnSourceOrNull().get();
+        QueryTreeNodePtr column_source = column_node->getColumnSourceOrNull();
         while (const auto * array_join_node = column_source ? column_source->as<ArrayJoinNode>() : nullptr)
-            column_source = array_join_node->getTableExpressionNode().get();
+            column_source = array_join_node->getTableExpressionNode();
         return column_source;
     }
 
@@ -3279,7 +3279,7 @@ static const IQueryTreeNode * getMatchedColumnSource(const QueryTreeNodePtr & no
     {
         for (const auto & argument : function_node->getArguments().getNodes())
         {
-            if (const auto * column_source = getMatchedColumnSource(argument))
+            if (auto column_source = getMatchedColumnSource(argument))
                 return column_source;
         }
     }
@@ -3439,15 +3439,15 @@ void QueryAnalyzer::validateMatchedColumnsFromJoinCanBeQualified(
 
         const auto & first_node = matched_columns[it->second].node;
         const auto & second_node = matched_columns[i].node;
-        const auto * first_column_source = getMatchedColumnSource(first_node);
-        const auto * second_column_source = getMatchedColumnSource(second_node);
+        const auto first_column_source = getMatchedColumnSource(first_node);
+        const auto second_column_source = getMatchedColumnSource(second_node);
         if (first_column_source == second_column_source)
             continue;
 
         /// `PASTE JOIN` concatenates its operands positionally and allows equally named columns of unaliased subqueries (see
         /// IdentifierResolver::getUnaliasedTableExpressionRequiringAlias). Only the join that actually combines these two
         /// columns matters: a `PASTE JOIN` elsewhere in the tree says nothing about them.
-        const auto * combining_join = findInnermostJoinCombiningTableExpressions(join_tree_node, first_column_source, second_column_source);
+        const auto * combining_join = findInnermostJoinCombiningTableExpressions(join_tree_node, first_column_source.get(), second_column_source.get());
         const auto * combining_join_node = combining_join ? combining_join->as<JoinNode>() : nullptr;
 
         auto unaliased_table_expression = IdentifierResolver::getUnaliasedTableExpressionRequiringAlias(

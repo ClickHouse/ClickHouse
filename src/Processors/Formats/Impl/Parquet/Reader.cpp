@@ -646,7 +646,7 @@ std::optional<UnorderedSetWithMemoryTracking<UInt64>> Reader::selectRowGroups(co
 {
     if (!std::holds_alternative<RowGroupByteRange>(row_group_selection))
         return selectRowGroups(*file_footer, row_group_selection, nullptr);
-    if (const auto * row_group_starts = getRowGroupStarts())
+    if (const auto row_group_starts = getRowGroupStarts())
         return selectByteRange(*row_group_starts, std::get<RowGroupByteRange>(row_group_selection));
     ensureColumnChunks({0});
     return selectRowGroups(*file_footer, row_group_selection, column_chunks[0].get());
@@ -783,19 +783,19 @@ std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> Reade
     return shared.row_group_starts;
 }
 
-const VectorWithMemoryTracking<size_t> * Reader::getFirstRows()
+std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::getFirstRows()
 {
     if (!shared_column_chunks)
         return nullptr;
-    return getFirstRows(*file_footer, *shared_column_chunks).get();
+    return getFirstRows(*file_footer, *shared_column_chunks);
 }
 
-const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * Reader::getRowGroupStarts()
+std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> Reader::getRowGroupStarts()
 {
     if (!shared_column_chunks)
         return nullptr;
     ensureColumnChunks({0});
-    return getRowGroupStarts(*file_footer, *shared_column_chunks).get();
+    return getRowGroupStarts(*file_footer, *shared_column_chunks);
 }
 
 /// Only float statistics can hide a value from their own min/max: per parquet.thrift, NaN is
@@ -1721,8 +1721,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     size_t key_condition_column_ranges_bytes = 0;
     const size_t num_row_groups = file_metadata().row_groups.size();
     /// Recording the key condition ranges needs all row groups.
-    const VectorWithMemoryTracking<size_t> * first_rows
-        = row_groups_to_read.has_value() && !record_key_condition_ranges ? getFirstRows() : nullptr;
+    const auto first_rows = row_groups_to_read.has_value() && !record_key_condition_ranges ? getFirstRows() : nullptr;
     VectorWithMemoryTracking<size_t> selected_row_groups;
     if (first_rows)
     {

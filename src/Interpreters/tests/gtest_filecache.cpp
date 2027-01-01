@@ -5997,11 +5997,11 @@ TEST_F(FileCacheTest, EfficiencyShrinkWithinWindow)
 
     /// A hit before the shrink starts the window while the segment is still `S` bytes.
     auto key = FileCacheKey::fromPath("efficiency_shrink_key");
-    const FileSegment * before_shrink = nullptr;
+    uintptr_t before_shrink = 0;
     {
         auto holder = cache.getOrSet(key, 0, S, /*file_size=*/4 * S, {}, 0, user);
         auto segment = get(holder, 0);
-        before_shrink = segment.get();
+        before_shrink = reinterpret_cast<uintptr_t>(segment.get());
         ASSERT_EQ(segment->range().size(), S);
         ASSERT_EQ(segment->getOrSetDownloader(), FileSegment::getCallerId());
         std::string failure_reason;
@@ -6017,7 +6017,7 @@ TEST_F(FileCacheTest, EfficiencyShrinkWithinWindow)
     /// same window counts only the bytes up to the new end.
     auto holder = cache.getOrSet(key, 0, 2 * G + 100, /*file_size=*/4 * S, {}, 0, user);
     auto segment = get(holder, 0);
-    ASSERT_EQ(segment.get(), before_shrink);
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(segment.get()), before_shrink);
     ASSERT_EQ(segment->range().size(), 2 * G + 100);
     segment->markRead(2 * G, 100);
     EXPECT_EQ(FileSegment::getInfo(segment).efficiency->active_bytes, G + 100);
