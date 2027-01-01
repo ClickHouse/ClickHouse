@@ -2235,6 +2235,7 @@ namespace
                         "AggregateFunction state for `{}` has {} trailing byte(s) after deserialization",
                         aggregate_function->getName(),
                         buf.available());
+                checkMemoryLimitAfterReadingState(*aggregate_function);
                 return data;
             }
             catch (...)
