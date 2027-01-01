@@ -1185,8 +1185,8 @@ void optimizeTreeSecondPass(
             stack, root, [&](auto & frame_node) { tryPushHavingPrefilterIntoAggregation(&frame_node, nodes, extra_settings); });
     }
 
-    /// Behind the pass above, whose bound it reads.
-    if (optimization_settings.aggregation_having_count_pruning)
+    /// Behind the pass above and the bucket top-K, whose bounds it reads.
+    if (optimization_settings.aggregation_having_count_pruning && optimization_settings.aggregation_having_prefilter)
     {
         traverseQueryPlan(
             stack, root, [&](auto & frame_node) { tryPushHavingCountBoundIntoReading(&frame_node, nodes, extra_settings); });

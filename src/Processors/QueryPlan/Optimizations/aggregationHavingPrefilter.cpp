@@ -91,6 +91,11 @@ void collectConjuncts(
     out.push_back(node);
 }
 
+bool isCountOfRows(const AggregateDescription & aggregate)
+{
+    return aggregate.function->getName() == "count" && aggregate.argument_names.empty() && aggregate.parameters.empty();
+}
+
 /// A materialized group always has a count of at least one, so these bounds keep every group.
 bool boundKeepsEverything(Op op, UInt64 threshold)
 {
@@ -182,8 +187,7 @@ size_t tryPushHavingPrefilterIntoAggregation(
                 continue;
             /// Only a no-argument `count()` has the bare UInt64 state the conversion reads: `count(x)` can acquire
             /// a nullable adapter and a combinator changes the layout.
-            if (aggregate.function->getName() != "count" || !aggregate.argument_names.empty()
-                || !aggregate.parameters.empty())
+            if (!isCountOfRows(aggregate))
                 break;
 
             aggregating->enableHavingPrefilter(op, threshold, i);
@@ -195,8 +199,8 @@ size_t tryPushHavingPrefilterIntoAggregation(
 }
 
 
-/// The prefilter pass sets a bound only on a final aggregation of its own whole groups, and the expressions and filters
-/// below pass each row on at most once, so a group the read's granules cannot give `min_count` rows is rejected anyway.
+/// The bound is on a final aggregation of its own whole groups, and the expressions and filters below pass each row on at
+/// most once, so a group the read's granules cannot give `min_count` rows is rejected anyway.
 size_t tryPushHavingCountBoundIntoReading(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings)
 {
     if (settings.make_distributed_plan || settings.serialize_query_plan)
@@ -212,6 +216,10 @@ size_t tryPushHavingCountBoundIntoReading(QueryPlan::Node * parent_node, QueryPl
         min_count = hints.having_prefilter_threshold + 1;
     else if (hints.having_prefilter_op == Op::GreaterOrEqual)
         min_count = hints.having_prefilter_threshold;
+    /// A top-K by the same count takes the HAVING bound instead of the prefilter, as the least count it keeps.
+    else if (const auto & top_k = hints.bucket_top_k; top_k.prunes() && top_k.getHavingRank() && !aggregating->getDescription().only_merge
+             && isCountOfRows(aggregating->getAggregateDescriptions()[top_k.getAggregateIndex()]))
+        min_count = *top_k.getHavingRank();
     /// Past `max_rows_to_group_by` the groups depend on the order of the rows, which skipping rows changes.
     if (min_count <= 1 || aggregating->getSettings().max_rows_to_group_by)
         return 0;

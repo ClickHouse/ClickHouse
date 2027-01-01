@@ -53,6 +53,15 @@ SELECT 'gt 50020', count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_h
 SELECT 'gt 70000', count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING count() > 70000) SETTINGS query_plan_aggregation_having_count_pruning = 0;
 SELECT 'gt 70000', count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING count() > 70000) SETTINGS query_plan_aggregation_having_count_pruning = 1;
 
+SELECT 'top-K by the bounded count';
+SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c > 20000 ORDER BY c DESC, k LIMIT 3 SETTINGS query_plan_aggregation_having_count_pruning = 0, query_plan_aggregation_bucket_top_k = 1;
+SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c > 20000 ORDER BY c DESC, k LIMIT 3 SETTINGS query_plan_aggregation_having_count_pruning = 1, query_plan_aggregation_bucket_top_k = 1;
+-- An upper bound on the count, and a bound on another aggregate, say nothing about the least count.
+SELECT count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c < 20001 ORDER BY c LIMIT 1500) SETTINGS query_plan_aggregation_having_count_pruning = 0, query_plan_aggregation_bucket_top_k = 1;
+SELECT count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c < 20001 ORDER BY c LIMIT 1500) SETTINGS query_plan_aggregation_having_count_pruning = 1, query_plan_aggregation_bucket_top_k = 1;
+SELECT count(), sum(k), sum(c) FROM (SELECT k, max(v) AS c FROM t_having_pk GROUP BY k HAVING c > 40000000 ORDER BY c DESC LIMIT 1500) SETTINGS query_plan_aggregation_having_count_pruning = 0, query_plan_aggregation_bucket_top_k = 1;
+SELECT count(), sum(k), sum(c) FROM (SELECT k, max(v) AS c FROM t_having_pk GROUP BY k HAVING c > 40000000 ORDER BY c DESC LIMIT 1500) SETTINGS query_plan_aggregation_having_count_pruning = 1, query_plan_aggregation_bucket_top_k = 1;
+
 SELECT 'exact bound';
 DROP TABLE IF EXISTS t_having_pk_exact;
 CREATE TABLE t_having_pk_exact (k UInt32) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 4096, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
@@ -151,6 +160,8 @@ SELECT count() FROM (SELECT k FROM t_having_pk_desc GROUP BY k HAVING count() > 
 SELECT count() FROM (SELECT k FROM t_having_pk_desc GROUP BY k HAVING count() > 49999) SETTINGS query_plan_aggregation_having_count_pruning = 0, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = '05500_prune_desc_off';
 SELECT count() FROM (SELECT s FROM t_having_pk_lc GROUP BY s HAVING count() > 49999) SETTINGS query_plan_aggregation_having_count_pruning = 1, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = '05500_prune_lc_on';
 SELECT count() FROM (SELECT s FROM t_having_pk_lc GROUP BY s HAVING count() > 49999) SETTINGS query_plan_aggregation_having_count_pruning = 0, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = '05500_prune_lc_off';
+SELECT max(c) FROM (SELECT count() AS c FROM t_having_pk GROUP BY k HAVING c > 49999 ORDER BY c DESC LIMIT 2) SETTINGS query_plan_aggregation_having_count_pruning = 1, query_plan_aggregation_bucket_top_k = 1, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = '05500_prune_topk_on';
+SELECT max(c) FROM (SELECT count() AS c FROM t_having_pk GROUP BY k HAVING c > 49999 ORDER BY c DESC LIMIT 2) SETTINGS query_plan_aggregation_having_count_pruning = 0, query_plan_aggregation_bucket_top_k = 1, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = '05500_prune_topk_off';
 -- Under a row policy the granules' row counts include the hidden rows, so the read is not pruned.
 CREATE ROW POLICY p_having_pk ON t_having_pk FOR SELECT USING v % 2 = 0 TO CURRENT_USER;
 SELECT count() FROM (SELECT k FROM t_having_pk GROUP BY k HAVING count() > 24999) SETTINGS query_plan_aggregation_having_count_pruning = 1, use_query_condition_cache = 0, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = '05500_prune_policy_on';
@@ -193,6 +204,8 @@ SELECT
     sumIf(read_rows, log_comment = '05500_prune_ge_on') = sumIf(read_rows, log_comment = '05500_prune_on'),
     sumIf(read_rows, log_comment = '05500_prune_desc_on') = sumIf(read_rows, log_comment = '05500_prune_desc_off'),
     sumIf(read_rows, log_comment = '05500_prune_lc_on') < sumIf(read_rows, log_comment = '05500_prune_lc_off'),
+    sumIf(read_rows, log_comment = '05500_prune_topk_on') = sumIf(read_rows, log_comment = '05500_prune_on'),
+    sumIf(read_rows, log_comment = '05500_prune_topk_off') = sumIf(read_rows, log_comment = '05500_prune_off'),
     sumIf(read_rows, log_comment = '05500_prune_policy_on') = sumIf(read_rows, log_comment = '05500_prune_policy_off'),
     sumIf(read_rows, log_comment = '05500_prune_view_on') = sumIf(read_rows, log_comment = '05500_prune_view_off'),
     sumIf(read_rows, log_comment = '05500_prune_mv_policy_on') = sumIf(read_rows, log_comment = '05500_prune_mv_policy_off'),
