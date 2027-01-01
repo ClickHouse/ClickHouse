@@ -554,6 +554,10 @@ def send_test_data():
                 {300: 60},
             ),
             (
+                {"__name__": "nan_le_bucket", "le": "NaN"},
+                {300: 1},
+            ),
+            (
                 {"__name__": "rate_bucket", "le": "0.1"},
                 {300: 10, 330: 15, 360: 20},
             ),
@@ -5891,6 +5895,15 @@ def test_histogram_quantile():
         [["{}", "1970-01-01 00:05:00.000", "0.55"]],
         eps=1e-12,
     )
+
+    # A NaN boundary must not create a group, even when phi is out of range.
+    for phi in (0.5, 1.5):
+        do_query_test(
+            f"histogram_quantile({phi}, nan_le_bucket)",
+            300,
+            '{"resultType": "vector", "result": []}',
+            [],
+        )
 
     # Idiomatic `histogram_quantile(phi, rate(bucket[window]))` pattern.
     do_query_test(
