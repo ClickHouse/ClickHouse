@@ -201,13 +201,15 @@ WHERE (`table` = 'tw_weather_data') AND active
 
 ## Sample queries {#sample-queries}
 
+Try these queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To run them on the table you loaded, replace `datasets.tw_weather` with `tw_weather_data`.
+
 ### Q1: Retrieve the highest dew point temperature for each weather station in the specific year {#q1-retrieve-the-highest-dew-point-temperature-for-each-weather-station-in-the-specific-year}
 
 ```sql
 SELECT
     StationId,
     max(Td) AS max_td
-FROM tw_weather_data
+FROM datasets.tw_weather
 WHERE (year(MeasuredDate) = 2023) AND (Td IS NOT NULL)
 GROUP BY StationId
 ```
@@ -264,7 +266,7 @@ SELECT
     WDGust,
     Precp,
     PrecpHour
-FROM tw_weather_data
+FROM datasets.tw_weather
 WHERE (StationId = 'C0UB10') AND (MeasuredDate >= '2023-12-23') AND (MeasuredDate < '2023-12-24')
 ORDER BY MeasuredDate ASC
 LIMIT 10

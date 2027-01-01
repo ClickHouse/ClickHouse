@@ -1457,7 +1457,7 @@ This is shown in the following example which uses the [`PrettyCompact`](/referen
 
 ```sql title="Query"
 SELECT EventDate, count() AS c 
-FROM test.hits 
+FROM datasets.metrica_hits
 GROUP BY EventDate 
 WITH TOTALS 
 ORDER BY EventDate 
