@@ -5,7 +5,8 @@
 # plans are executed.
 # Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
 # `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, and a
-# `Join` step whose strictness does not fit its kind.
+# `Join` step whose strictness or set operation does not fit its kind, whose kind has no condition but gets one, or whose
+# outputs are not what the join can return.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -22,7 +23,7 @@ DATABASE = E("CLICKHOUSE_DATABASE", "default")
 CLIENT = "system one plan deserialization header"
 REVISION = 54482   # pinned, so the revision-gated fields of the handshake are fixed
 VERSION = 21       # DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION, pinned so the byte layout is fixed too
-U8, U16, U64, UNNAMED_TUPLE, NULLABLE = b"\x01", b"\x02", b"\x04", b"\x1f", b"\x23"   # BinaryTypeIndex
+U8, U16, U64, ARRAY, UNNAMED_TUPLE, NULLABLE = b"\x01", b"\x02", b"\x04", b"\x1e", b"\x1f", b"\x23"   # BinaryTypeIndex
 
 
 def vu(x):
@@ -75,7 +76,8 @@ def skip_block(f):
             for _ in range(rows):
                 f.read(rv(f))
         elif rows:
-            f.read(rows * {"UInt8": 1, "Int8": 1, "Enum8": 1, "UInt32": 4, "DateTime": 4, "UInt64": 8, "Int64": 8}[type_])
+            # `Nullable` is only `Nullable(UInt8)`: the null map and the values.
+            f.read(rows * {"UInt8": 1, "Int8": 1, "Enum8": 1, "Nullable": 2, "UInt32": 4, "DateTime": 4, "UInt64": 8, "Int64": 8}[type_])
     return rows
 
 def last_packet(f):
@@ -93,16 +95,19 @@ def last_packet(f):
         else:
             return packet, rows
 
-def run(label, step, payload, columns, children=(), query_kind=1):
-    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none, then the empty block that
-    # ends the external tables of the query, so that the server executes the plan if it accepts it.
-    # `query_kind` 2 declares a secondary query, which any client can do.
+def run(label, step, payload, columns, children=(), step_version=0, query_kind=1):
+    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none.
     plan_children = vu(len(children)) + b"".join(
         vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
         for child_step, child_payload, child_columns in children)
     plan = (vu(VERSION) + vu(0) + b"\x00" + plan_children                 # version, max_threads, concurrency, children
-            + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
+            + sb(step) + vu(step_version) + sb("") + header(columns) + vu(0)   # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
+    send(label, plan, query_kind)
+
+def send(label, plan, query_kind=1):
+    # A query with `plan`, then the empty block that ends the external tables of the query, so that the server executes
+    # the plan if it accepts it. `query_kind` 2 declares a secondary query, which any client can do.
     qid = os.urandom(16).hex()
     info = (bytes([query_kind]) + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
             + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
@@ -159,20 +164,25 @@ def dag(nodes, inputs, outputs):
             + vu(len(outputs)) + b"".join(map(vu, outputs)))
 
 INNER, LEFT, RIGHT, FULL, CROSS, COMMA, PASTE = (bytes([kind]) for kind in range(7))   # JoinKind
-UNSPECIFIED, ALL, ASOF, ANTI = b"\x00", b"\x03", b"\x04", b"\x06"   # JoinStrictness
+UNSPECIFIED, ANY, ALL, ASOF, SEMI, ANTI = b"\x00", b"\x02", b"\x03", b"\x04", b"\x05", b"\x06"   # JoinStrictness
+NO_SET_OPERATION, INTERSECT_DISTINCT, EXCEPT_DISTINCT = b"\x00", b"\x01", b"\x02"   # JoinSetOperation
 
-def join(nodes, inputs, outputs, kind, strictness, keys):
-    # A join, marked as optimized, whose actions after the join are the outputs.
-    payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs)   # no flags, one DAG
+def join(nodes, inputs, outputs, sides=None, kind=CROSS, strictness=UNSPECIFIED, keys=(), optimized=False,
+         after=None, set_operation=NO_SET_OPERATION):
+    # A join whose actions after the join are `after`, by default the outputs. `sides` of the inputs, for the step version
+    # 4 each with a position, and `set_operation` are not in the step version 0.
+    after = outputs if after is None else after
+    payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs) + b"".join(sides or [])   # no flags, one DAG
     payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(0) + kind + strictness + b"\x00"   # no residual filter, default locality
-    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + b"\x01"   # actions after the join, optimizer flags
+    payload += set_operation if sides is not None else b""
+    return payload + vu(len(after)) + b"".join(map(vu, after)) + bytes([optimized])   # actions after the join, optimizer flags
 
 # `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join. The right
 # side has a row, which a `FULL` or a `RIGHT ANTI` join returns as not joined.
 KEY = b"\x04" + sb("equals(a, dummy)") + U8 + vu(2) + vu(0) + vu(1) + b"\x00" + sb("equals")   # a `FUNCTION` node
 def run_join(label, kind, strictness, query_kind=1, keys=()):
     columns = [("a", U8), ("dummy", U8)]
-    payload = join([inp(*column) for column in columns] + [KEY] * len(keys), [0, 1], [0, 1], kind, strictness, keys)
+    payload = join([inp(*column) for column in columns] + [KEY] * len(keys), [0, 1], [0, 1], None, kind, strictness, keys, optimized=True)
     run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", payload, columns,
         [("ReadNothing", b"", columns[:1]), ("ReadFromSystemOne", b"", columns[1:])], query_kind=query_kind)
 
@@ -186,6 +196,88 @@ for query_kind in (1, 2):
     for name, kind in (("Inner", INNER), ("Left", LEFT), ("Right", RIGHT), ("Full", FULL)):
         run_join(f"{name} UNSPECIFIED", kind, UNSPECIFIED, query_kind)
     run_join("Full ANTI with a key", FULL, ANTI, query_kind, keys=[2])
+
+ALIAS, ARRAY_JOIN, FUNCTION = b"\x02", b"\x03", b"\x04"   # ActionsDAG::ActionType
+def expr(action, name, type_, *args):
+    # A node of a DAG over the nodes `args`, with its name and its type.
+    function = sb(name.split("(")[0]) if action == FUNCTION else b""
+    return name, type_, action + sb(name) + type_ + vu(len(args)) + b"".join(map(vu, args)) + b"\x00" + function
+
+A, B, D = ("a", U8), ("b", U8), ("d", U8)
+def join_of(exprs, outputs, left=(A,), right=(B,), version=0, **kwargs):
+    # The payload and the columns of a join. The first nodes of its DAG are the columns of its inputs, `exprs` follow.
+    inputs = [*left, *right]
+    sides = None if version == 0 else [
+        bytes([side]) + (vu(position) if version == 4 else b"")
+        for side, columns in enumerate((left, right)) for position in range(len(columns))]
+    payload = join([inp(*column) for column in inputs] + [e[2] for e in exprs], list(range(len(inputs))), outputs, sides, **kwargs)
+    return payload, [(*inputs, *exprs)[i][:2] for i in outputs]
+
+def check_join(label, exprs=(), outputs=(0, 1), left=(A,), right=(B,), version=0, refused=True, **kwargs):
+    # A refused step is refused also in a secondary query.
+    payload, columns = join_of(exprs, outputs, left, right, version, **kwargs)
+    for query_kind in (1, 2) if refused else (1,):
+        run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", payload, columns,
+            [("ReadNothing", b"", left), ("ReadNothing", b"", right)], version, query_kind)
+
+EQUALS = expr(FUNCTION, "equals(a, b)", U8, 0, 1)
+TO_NULLABLE = expr(FUNCTION, "toNullable(a)", NULLABLE + U8, 0)
+# The outputs are computed from the actions after the join. An action that is an alias returns its argument.
+C = expr(ALIAS, "c", U8, 0)
+INNER_ALL = dict(kind=INNER, strictness=ALL, optimized=True)
+check_join("well-formed version 4", version=4, refused=False)
+for version, actions in ((0, []), (0, [0]), (0, [0, 0]), (2, [0]), (4, [0])):
+    check_join(f"actions [{', '.join('ab'[i] for i in actions)}] version {version}", version=version, after=actions)
+check_join("output expression", [EQUALS], [2], after=[0, 1], refused=False, **INNER_ALL)
+check_join("actions [a AS c, b], outputs [a, b, d]", [C], [0, 2, 1], left=(A, D), after=[3, 2], **INNER_ALL)
+check_join("actions [a AS c, b], outputs [c, a, b]", [C], [2, 0, 1], after=[2, 1], refused=False, **INNER_ALL)
+check_join("actions [a AS c, b], outputs [a, b]", [C], after=[2, 1], refused=False, **INNER_ALL)
+# An action after the join reads one side.
+check_join("action of both sides", [EQUALS], [2], **INNER_ALL)
+check_join("action of both sides not optimized", [EQUALS], [2], kind=INNER, strictness=ALL)
+# An output of a step that is not optimized is an input, as is or with a changed type, and no input is returned twice.
+CROSS_ALL = dict(kind=CROSS, strictness=ALL)   # a join that the optimizer reorders
+check_join("not optimized changed type", [TO_NULLABLE], [2, 1], refused=False, **CROSS_ALL)
+check_join("not optimized output listed twice", outputs=[0, 0, 1], refused=False, **CROSS_ALL)
+check_join("not optimized input and its changed type", [TO_NULLABLE], [2, 0], **CROSS_ALL)
+check_join("not optimized expression of both sides", [EQUALS], [2], after=[0, 1], **CROSS_ALL)
+check_join("not optimized expression of one side", [expr(FUNCTION, "equals(a, a)", U8, 0, 0)], [2], after=[0, 1], **CROSS_ALL)
+check_join("not optimized arrayJoin", [expr(ARRAY_JOIN, "arrayJoin(a)", U8, 0)], [2, 1], left=[("a", ARRAY + U8)], **CROSS_ALL)
+# A `CROSS`, a comma and a `PASTE` join have no condition but an `indexHint`, which the join drops. Only a `LEFT` or a
+# `RIGHT` join is `SEMI` or `ANTI`.
+for name, kind, strictness in (("Cross", CROSS, UNSPECIFIED), ("Comma", COMMA, UNSPECIFIED), ("Paste", PASTE, ALL)):
+    check_join(f"{name} with a key", kind=kind, strictness=strictness, keys=[0], optimized=True)
+    check_join(f"{name} with an index hint", [expr(FUNCTION, "indexHint(a)", U8, 0)], kind=kind, strictness=strictness, keys=[2], optimized=True, refused=False)
+check_join("Left SEMI", kind=LEFT, strictness=SEMI, optimized=True, refused=False)
+check_join("Right ANTI", kind=RIGHT, strictness=ANTI, optimized=True, refused=False)
+check_join("Inner SEMI", kind=INNER, strictness=SEMI, optimized=True)
+check_join("Inner ANTI", kind=INNER, strictness=ANTI, optimized=True)
+check_join("Full SEMI", kind=FULL, strictness=SEMI, optimized=True)
+# `INTERSECT DISTINCT` is an `INNER ANY` join, and `EXCEPT DISTINCT` a `LEFT ANTI` or a `RIGHT ANTI` one.
+SET_KEY = dict(exprs=[expr(FUNCTION, "isNotDistinctFrom(a, b)", U8, 0, 1)], version=2, keys=[2], optimized=True)
+check_join("Inner ANY INTERSECT DISTINCT", outputs=[0], kind=INNER, strictness=ANY, set_operation=INTERSECT_DISTINCT, refused=False, **SET_KEY)
+check_join("Left ANTI EXCEPT DISTINCT", outputs=[0], kind=LEFT, strictness=ANTI, set_operation=EXCEPT_DISTINCT, refused=False, **SET_KEY)
+check_join("Right ANTI EXCEPT DISTINCT", outputs=[1], kind=RIGHT, strictness=ANTI, set_operation=EXCEPT_DISTINCT, refused=False, **SET_KEY)
+check_join("Cross ALL INTERSECT DISTINCT", version=2, strictness=ALL, set_operation=INTERSECT_DISTINCT, optimized=True)
+check_join("Inner ALL EXCEPT DISTINCT", outputs=[0], kind=INNER, strictness=ALL, set_operation=EXCEPT_DISTINCT, **SET_KEY)
+
+def node(step, columns, payload, *children):
+    return vu(len(children)) + b"".join(children) + sb(step) + vu(0) + sb("") + header(columns) + vu(0) + payload
+
+def body(root, sets):
+    return vu(0) + b"\x00" + root + sets   # max_threads, concurrency, the steps, the sets
+
+# The step above a join reads only one of its outputs, and the join still returns what that output is computed from.
+DUMMY = ("dummy", U8)
+for label, e, outputs, actions, read in (
+        ("a changed type of another output", expr(FUNCTION, "toNullable(dummy)", NULLABLE + U8, 0), [0, 2, 1], [0, 1], 1),
+        ("an output listed twice", C, [0, 1, 0], [0, 1], 2),
+        ("the argument of an alias", C, [2, 0, 1], [2, 1], 1),
+        ("the argument of an alias that is also returned", C, [2, 0, 1], [2, 0, 1], 1)):
+    payload, columns = join_of([e], outputs, [DUMMY], [B], after=actions, kind=LEFT, strictness=ALL, optimized=True)
+    root = node("Expression", [columns[read]], dag([inp(*column) for column in columns], [0, 1, 2], [read]),
+                node("Join", columns, payload, node("ReadFromSystemOne", [DUMMY], b""), node("ReadNothing", [B], b"")))
+    send(f"Join under a step that reads {label}", vu(VERSION) + body(root, vu(0)))
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"

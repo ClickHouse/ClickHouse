@@ -43,4 +43,62 @@ Join Left UNSPECIFIED secondary INCORRECT_DATA
 Join Right UNSPECIFIED secondary INCORRECT_DATA
 Join Full UNSPECIFIED secondary INCORRECT_DATA
 Join Full ANTI with a key secondary INCORRECT_DATA
+Join well-formed version 4 executed 0
+Join actions [] version 0 INCORRECT_DATA
+Join actions [] version 0 secondary INCORRECT_DATA
+Join actions [a] version 0 INCORRECT_DATA
+Join actions [a] version 0 secondary INCORRECT_DATA
+Join actions [a, a] version 0 INCORRECT_DATA
+Join actions [a, a] version 0 secondary INCORRECT_DATA
+Join actions [a] version 2 INCORRECT_DATA
+Join actions [a] version 2 secondary INCORRECT_DATA
+Join actions [a] version 4 INCORRECT_DATA
+Join actions [a] version 4 secondary INCORRECT_DATA
+Join output expression executed 0
+Join actions [a AS c, b], outputs [a, b, d] INCORRECT_DATA
+Join actions [a AS c, b], outputs [a, b, d] secondary INCORRECT_DATA
+Join actions [a AS c, b], outputs [c, a, b] executed 0
+Join actions [a AS c, b], outputs [a, b] executed 0
+Join action of both sides INCORRECT_DATA
+Join action of both sides secondary INCORRECT_DATA
+Join action of both sides not optimized INCORRECT_DATA
+Join action of both sides not optimized secondary INCORRECT_DATA
+Join not optimized changed type executed 0
+Join not optimized output listed twice executed 0
+Join not optimized input and its changed type INCORRECT_DATA
+Join not optimized input and its changed type secondary INCORRECT_DATA
+Join not optimized expression of both sides INCORRECT_DATA
+Join not optimized expression of both sides secondary INCORRECT_DATA
+Join not optimized expression of one side INCORRECT_DATA
+Join not optimized expression of one side secondary INCORRECT_DATA
+Join not optimized arrayJoin INCORRECT_DATA
+Join not optimized arrayJoin secondary INCORRECT_DATA
+Join Cross with a key INCORRECT_DATA
+Join Cross with a key secondary INCORRECT_DATA
+Join Cross with an index hint executed 0
+Join Comma with a key INCORRECT_DATA
+Join Comma with a key secondary INCORRECT_DATA
+Join Comma with an index hint executed 0
+Join Paste with a key INCORRECT_DATA
+Join Paste with a key secondary INCORRECT_DATA
+Join Paste with an index hint executed 0
+Join Left SEMI executed 0
+Join Right ANTI executed 0
+Join Inner SEMI INCORRECT_DATA
+Join Inner SEMI secondary INCORRECT_DATA
+Join Inner ANTI INCORRECT_DATA
+Join Inner ANTI secondary INCORRECT_DATA
+Join Full SEMI INCORRECT_DATA
+Join Full SEMI secondary INCORRECT_DATA
+Join Inner ANY INTERSECT DISTINCT executed 0
+Join Left ANTI EXCEPT DISTINCT executed 0
+Join Right ANTI EXCEPT DISTINCT executed 0
+Join Cross ALL INTERSECT DISTINCT INCORRECT_DATA
+Join Cross ALL INTERSECT DISTINCT secondary INCORRECT_DATA
+Join Inner ALL EXCEPT DISTINCT INCORRECT_DATA
+Join Inner ALL EXCEPT DISTINCT secondary INCORRECT_DATA
+Join under a step that reads a changed type of another output executed 1
+Join under a step that reads an output listed twice executed 1
+Join under a step that reads the argument of an alias executed 1
+Join under a step that reads the argument of an alias that is also returned executed 1
 server alive	1

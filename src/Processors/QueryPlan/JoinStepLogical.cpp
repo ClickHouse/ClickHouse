@@ -587,6 +587,16 @@ JoinStepLogical::UnneededInputPositions JoinStepLogical::getUnneededColumns(cons
     return analyzeUnneededColumns(unneeded_output_positions).unneeded_input_positions;
 }
 
+/// The nodes whose values the join returns. An `ALIAS` returns its argument, see `buildPhysicalJoinImpl`.
+static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getReturnedNodes(const ActionsDAG::NodeRawConstPtrs & actions_after_join)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes(actions_after_join.begin(), actions_after_join.end());
+    for (const auto * action : actions_after_join)
+        if (action->type == ActionsDAG::ActionType::ALIAS)
+            nodes.insert(action->children.at(0));
+    return nodes;
+}
+
 JoinStepLogical::RemoveUnusedColumnsResult
 JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs)
 {
@@ -596,7 +606,7 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     auto & dag_outputs = actions_dag.getOutputs();
 
     /// A dropped output goes away, and is erased from `actions_after_join` as well, unless an output that stays is the
-    /// same node. The dropped positions are sorted, so one walk over the outputs finds them.
+    /// same node or is computed from it. The dropped positions are sorted, so one walk over the outputs finds them.
     const auto & dropped_positions = plan.dropped_output_positions;
     ActionsDAG::NodeRawConstPtrs new_actions_after_join = actions_after_join;
     ActionsDAG::NodeRawConstPtrs new_outputs;
@@ -617,10 +627,14 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         new_outputs.push_back(output_node);
     }
 
-    /// Outputs can share a node: a column selected twice whose type `USING` changes.
-    for (const auto * output_node : new_outputs)
-        dropped_nodes.erase(output_node);
-    std::erase_if(new_actions_after_join, [&](const auto * action) { return dropped_nodes.contains(action); });
+    /// The join still returns what a kept output reads: the output itself, or a node that it is computed from.
+    const auto returned_nodes = getReturnedNodes(actions_after_join);
+    const auto read_nodes = findReachableNodes(new_outputs, [&](const auto * node) { return returned_nodes.contains(node); });
+    /// The argument of an `ALIAS` that nothing reads any more is returned itself.
+    for (const auto * & action : new_actions_after_join)
+        if (action->type == ActionsDAG::ActionType::ALIAS && !read_nodes.contains(action) && read_nodes.contains(action->children.at(0)))
+            action = action->children.at(0);
+    std::erase_if(new_actions_after_join, [&](const auto * action) { return dropped_nodes.contains(action) && !read_nodes.contains(action); });
 
     if (plan.adds_dummy_output)
     {
@@ -2696,6 +2710,13 @@ static SharedHeader getRightHeaderOfStorageJoin(
     return std::make_shared<const Block>(std::move(columns));
 }
 
+/// `indexHint` is always 1 and only index analysis reads its argument, which a condition still in `ON` never reaches.
+static bool isIndexHint(const JoinActionRef & condition)
+{
+    const auto * node = condition.getNode();
+    return node->type == ActionsDAG::ActionType::FUNCTION && FunctionIndexHint::tryGet(node->function_base);
+}
+
 static QueryPlanNode buildPhysicalJoinImpl(
     VectorWithMemoryTracking<QueryPlanNode *> children,
     JoinOperator join_operator,
@@ -2738,12 +2759,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
 
     auto & join_expression = join_operator.expression;
 
-    /// `indexHint` is always 1 and only index analysis reads its argument, which a condition still in `ON` never reaches.
-    std::erase_if(join_expression, [](const JoinActionRef & condition)
-    {
-        const auto * node = condition.getNode();
-        return node->type == ActionsDAG::ActionType::FUNCTION && FunctionIndexHint::tryGet(node->function_base);
-    });
+    std::erase_if(join_expression, isIndexHint);
 
     const bool is_join_without_expression = isCrossOrComma(join_operator.kind) || isPaste(join_operator.kind);
 
@@ -4286,6 +4302,21 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
 
+    if ((isCrossOrComma(join_operator.kind) || isPaste(join_operator.kind)) && !std::ranges::all_of(join_operator.expression, isIndexHint))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "A {} join has a condition", toString(join_operator.kind));
+
+    for (const auto * action : actions_after_join)
+        if (JoinActionRef(action, expression_actions).getSourceRelations().count() > 1)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Action {} after a join reads both sides of the join", action->result_name);
+
+    /// The outputs are computed from what the join returns.
+    const auto returned_nodes = getReturnedNodes(actions_after_join);
+    const auto is_returned = [&](const auto * node) { return returned_nodes.contains(node); };
+    for (const auto * node : findReachableNodes(expression_actions.getActionsDAG()->getOutputs(), is_returned))
+        if (node->type == ActionsDAG::ActionType::INPUT && !is_returned(node))
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The outputs of a join read its input {}, which is not in the actions after the join", node->result_name);
+
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);
 
@@ -4306,6 +4337,22 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     readIntBinary(optimizer_flags, ctx.in);
 
     step->optimized = bool(optimizer_flags & 1);
+    /// Until the join order is chosen, an output is a constant or an input, as is or with a changed type, and no input is returned twice.
+    if (!step->optimized)
+    {
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> tracked_outputs;
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> returned_inputs;
+        for (const auto * output : step->getActionsDAG().getOutputs())
+        {
+            /// The same output may be listed many times.
+            if (output->type == ActionsDAG::ActionType::COLUMN || !tracked_outputs.insert(output).second)
+                continue;
+            const auto * input = QueryPlanOptimizations::tryTrackInputColumn(output);
+            if (!input || !returned_inputs.insert(input).second)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Output {} of a join whose order is not chosen is an expression or repeats an input", output->result_name);
+        }
+    }
     step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
     if (optimizer_flags & 4)
         step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;

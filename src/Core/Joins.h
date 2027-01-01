@@ -95,6 +95,14 @@ JoinSetOperation deserializeJoinSetOperation(ReadBuffer & in);
 
 const char * toString(JoinSetOperation set_operation);
 
+/// `INTERSECT DISTINCT` is `INNER ANY`. `EXCEPT DISTINCT` is `LEFT ANTI`, or `RIGHT ANTI` after a swap of the inputs.
+constexpr bool canExecuteSetOperation(JoinKind kind, JoinStrictness strictness, JoinSetOperation set_operation)
+{
+    return set_operation == JoinSetOperation::None
+        || (set_operation == JoinSetOperation::IntersectDistinct && isInner(kind) && strictness == JoinStrictness::Any)
+        || (set_operation == JoinSetOperation::ExceptDistinct && isLeftOrRight(kind) && strictness == JoinStrictness::Anti);
+}
+
 /// ASOF JOIN inequality type
 enum class ASOFJoinInequality : uint8_t
 {
