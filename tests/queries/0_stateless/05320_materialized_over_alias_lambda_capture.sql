@@ -523,3 +523,55 @@ INSERT INTO t_alias_capture_fresh_name (k, arr) SELECT 5, [100];
 ALTER TABLE t_alias_capture_fresh_name UPDATE arr = [200] WHERE 1;
 SELECT 'fresh name', m, arrayMap(k -> k + d, arr) FROM t_alias_capture_fresh_name;
 DROP TABLE t_alias_capture_fresh_name;
+
+-- Two references to an ALIAS expand to the same expression, also when a parameter inside its definition is renamed.
+DROP TABLE IF EXISTS t_alias_capture_twice;
+CREATE TABLE t_alias_capture_twice
+(
+    k UInt32,
+    z UInt32,
+    arr Array(UInt32),
+    d UInt32 ALIAS k + 1,
+    d2 Array(UInt32) ALIAS arrayMap(k -> k + d, arr),
+    m UInt64 MATERIALIZED arraySum(d2) + length(d2),
+    m_lambda Array(UInt64) MATERIALIZED arrayMap(k -> k + arraySum(d2) + length(d2), d2)
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_alias_capture_twice (k, z, arr) VALUES (5, 0, [1, 2]);
+ALTER TABLE t_alias_capture_twice UPDATE z = 1 WHERE 1;
+SELECT 'referenced twice update z', z, m, m_lambda, arraySum(d2) + length(d2), arrayMap(x -> x + arraySum(d2) + length(d2), d2) FROM t_alias_capture_twice;
+ALTER TABLE t_alias_capture_twice UPDATE k = 7 WHERE 1;
+SELECT 'referenced twice update k', m, m_lambda, arraySum(d2) + length(d2), arrayMap(x -> x + arraySum(d2) + length(d2), d2) FROM t_alias_capture_twice;
+DROP TABLE t_alias_capture_twice;
+
+-- A parameter named like an alias that the definition declares and reads.
+DROP TABLE IF EXISTS t_alias_capture_definition_alias;
+CREATE TABLE t_alias_capture_definition_alias
+(
+    k UInt32,
+    arr Array(UInt32),
+    d UInt32 ALIAS ((k + 1) AS x) + x,
+    m Array(UInt32) MATERIALIZED arrayMap(x -> x + d, arr)
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_alias_capture_definition_alias (k, arr) SELECT 5, [100];
+ALTER TABLE t_alias_capture_definition_alias UPDATE arr = [200] WHERE 1;
+SELECT 'definition alias', m, arrayMap(y -> y + d, arr) FROM t_alias_capture_definition_alias;
+DROP TABLE t_alias_capture_definition_alias;
+
+-- The field of a parameter keeps its name inside an ALIAS definition too.
+DROP TABLE IF EXISTS t_alias_capture_definition_field_name;
+CREATE TABLE t_alias_capture_definition_field_name
+(
+    arr_t Array(Tuple(a UInt32)),
+    d Array(String) ALIAS arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t),
+    m Array(String) MATERIALIZED d
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_alias_capture_definition_field_name (arr_t) VALUES ([tuple(100)]);
+ALTER TABLE t_alias_capture_definition_field_name UPDATE arr_t = [tuple(200)] WHERE 1;
+SELECT 'definition field name', m, arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t) FROM t_alias_capture_definition_field_name;
+DROP TABLE t_alias_capture_definition_field_name;

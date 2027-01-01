@@ -2,7 +2,6 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
-#include <Interpreters/replaceSubcolumnsToGetSubcolumnFunctionInQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -57,7 +56,12 @@ void addAlias(std::unordered_map<String, size_t> & aliases, const String & name)
 
 void removeAlias(std::unordered_map<String, size_t> & aliases, const String & name)
 {
-    if (auto it = aliases.find(name); it != aliases.end() && --it->second == 0)
+    auto it = aliases.find(name);
+    if (it == aliases.end())
+        return;
+
+    --it->second;
+    if (it->second == 0)
         aliases.erase(it);
 }
 
@@ -108,18 +112,8 @@ void collectFreeNames(const IAST & ast, const ColumnsDescription & columns, Name
         collectFreeNames(*child, columns, bound, names);
 }
 
-ASTPtr expandedDefinition(const ColumnDescription & column, const ColumnAliasesMatcher::Data & data)
-{
-    auto definition = column.default_desc.expression->clone();
-    /// With no table columns, only the fields of lambda parameters are rewritten.
-    if (data.rename_lambda_parameters)
-        replaceSubcolumnsToGetSubcolumnFunctionInQuery(definition, {});
-    return addTypeConversionToAST(std::move(definition), column.type->getName(), data.columns.getAll(), data.context);
-}
-
 /// The free names the ALIAS definitions reachable from @ast bring along when expanded.
-/// An identifier bound to a lambda parameter or to an alias of an enclosing lambda body is not an ALIAS reference
-/// (a field of a parameter only forces the rename).
+/// An identifier bound to a lambda parameter or to an alias of an enclosing lambda body is not an ALIAS reference.
 void collectReachableAliasNames(
     const IAST & ast, const ColumnAliasesMatcher::Data & data, NameSet & bound, std::unordered_map<String, size_t> & aliases,
     NameSet & names, NameSet & visited, bool lift = true)
@@ -155,31 +149,21 @@ void collectReachableAliasNames(
     if (const auto * identifier = ast.as<ASTIdentifier>())
     {
         const auto & name = identifier->name();
-        if (bound.contains(name) || aliases.contains(name) || !data.columns.has(name))
+        if (bound.contains(name) || aliases.contains(name) || !data.columns.has(name)
+            || (identifier->compound() && bound.contains(identifier->name_parts.front())))
             return;
 
         const auto & column = data.columns.get(name);
-        if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression)
+        if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression || !visited.insert(name).second)
             return;
 
-        if (identifier->compound() && bound.contains(identifier->name_parts.front()))
-        {
-            names.insert(identifier->name_parts.front());
-            return;
-        }
-
-        if (visited.contains(name))
-            return;
-
-        visited.insert(name);
         names.insert(name);
 
-        /// The expanded copy: inlining a SQL UDF while analysing it can add names the stored definition lacks.
-        auto definition = expandedDefinition(column, data);
+        const auto & definition = *column.default_desc.expression;
         NameSet table_scope;
         std::unordered_map<String, size_t> table_aliases;
-        collectFreeNames(*definition, data.columns, table_scope, names);
-        collectReachableAliasNames(*definition, data, table_scope, table_aliases, names, visited);
+        collectFreeNames(definition, data.columns, table_scope, names);
+        collectReachableAliasNames(definition, data, table_scope, table_aliases, names, visited);
         return;
     }
 
@@ -238,7 +222,7 @@ void renameCapturingParameters(ASTFunction & lambda, ColumnAliasesMatcher::Data 
     collectNames(lambda, taken);
     /// The aliases an expanded definition declares end up in the lambda body.
     for (const auto & name : visited)
-        collectNames(*expandedDefinition(data.columns.get(name), data), taken);
+        collectNames(*data.columns.get(name).default_desc.expression, taken);
 
     for (auto & parameter : lambda.arguments->children[0]->as<ASTFunction &>().arguments->children)
     {
@@ -251,11 +235,11 @@ void renameCapturingParameters(ASTFunction & lambda, ColumnAliasesMatcher::Data 
         for (size_t n = 1;; ++n)
         {
             fresh = name + "_" + toString(n);
-            if (!taken.contains(fresh) && !data.generated_names.contains(fresh) && !data.columns.has(fresh))
+            if (!taken.contains(fresh) && !data.columns.has(fresh))
                 break;
         }
 
-        data.generated_names.insert(fresh);
+        taken.insert(fresh);
         renameBoundIdentifiers(body, name, fresh);
         identifier.setShortName(fresh);
     }
@@ -369,11 +353,12 @@ void ColumnAliasesMatcher::visit(ASTIdentifier & node, ASTPtr & ast, Data & data
         if (col.default_desc.kind == ColumnDefaultKind::Alias)
         {
             auto alias = node.tryGetAlias();
-            auto original_column = col.default_desc.expression->getColumnName();
+            auto alias_expr = col.default_desc.expression->clone();
+            auto original_column = alias_expr->getColumnName();
             // If expanded alias is used in array join, avoid expansion, otherwise the column will be mis-array joined
             if (data.array_join_result_columns.contains(original_column) || data.array_join_source_columns.contains(original_column))
                 return;
-            ast = expandedDefinition(col, data);
+            ast = addTypeConversionToAST(std::move(alias_expr), col.type->getName(), data.columns.getAll(), data.context);
             // We need to set back the original column name, or else the process of naming resolution will complain.
             if (!alias.empty())
                 ast->setAlias(alias);
@@ -382,9 +367,17 @@ void ColumnAliasesMatcher::visit(ASTIdentifier & node, ASTPtr & ast, Data & data
 
             data.changed = true;
             // revisit ast to track recursive alias columns
-            /// The definition is written at table scope, where the aliases of the lambda bodies around it are not visible.
+            if (!data.rename_lambda_parameters)
+            {
+                Visitor(data).visit(ast);
+                return;
+            }
+
+            /// The definition is written at table scope, where the parameters and aliases of the lambdas around it are not visible.
+            auto enclosing_parameters = std::exchange(data.private_aliases, {});
             auto enclosing_aliases = std::exchange(data.lambda_aliases, {});
             Visitor(data).visit(ast);
+            data.private_aliases = std::move(enclosing_parameters);
             data.lambda_aliases = std::move(enclosing_aliases);
         }
     }

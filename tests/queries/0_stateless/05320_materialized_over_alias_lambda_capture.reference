@@ -35,3 +35,7 @@ field name update	['{"x.a":200}']	['{"x.a":200}']
 field name on fly	['{"x.a":300}']	['{"x.a":300}']
 field column	[2]-{"x.a":200}	[2]-{"x.a":200}
 fresh name	[212]	[212]
+referenced twice update z	1	17	[24,25]	17	[24,25]
+referenced twice update k	21	[30,31]	21	[30,31]
+definition alias	[212]	[212]
+definition field name	['{"x.a":200}']	['{"x.a":200}']
