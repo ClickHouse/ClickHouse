@@ -12,12 +12,14 @@ definer="definer_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 reader="reader_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 client_with_logs="${CLICKHOUSE_CLIENT/--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}/--send_logs_level=trace} --user $reader"
 
+# The `Remote` database lists no tables. Otherwise a query of another test that lists the tables of all databases
+# gets a warning in its logs when this test drops a table at that moment.
 ${CLICKHOUSE_CLIENT} -m -q "
     CREATE USER $definer, $reader NOT IDENTIFIED;
     CREATE TABLE source (x UInt8) ENGINE = Memory;
-    CREATE TABLE target (x UInt8) ENGINE = MergeTree ORDER BY x;
-    CREATE TABLE target_with_other_column (y UInt8) ENGINE = MergeTree ORDER BY y;
-    CREATE DATABASE $remote ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', '$CLICKHOUSE_DATABASE', 'default', '');
+    CREATE DATABASE $remote;
+    CREATE TABLE $remote.target (x UInt8) ENGINE = Memory;
+    CREATE TABLE $remote.target_with_other_column (y UInt8) ENGINE = Memory;
     GRANT SELECT ON source TO $definer;
     GRANT SELECT, INSERT ON $remote.target, INSERT(y) ON $remote.target_with_other_column TO $definer;
     CREATE MATERIALIZED VIEW view TO $remote.target (x UInt8) DEFINER = $definer SQL SECURITY DEFINER AS SELECT x FROM source;
@@ -25,6 +27,8 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE TABLE merge_of_view (x UInt8) ENGINE = Merge(currentDatabase(), '^view\$');
     GRANT SHOW COLUMNS ON view, INSERT ON view_with_other_column TO $reader;
     GRANT SELECT ON merge_of_view TO $reader;
+    DROP DATABASE $remote;
+    CREATE DATABASE $remote ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', '${remote}_no_such_database', 'default', '');
 "
 
 logs="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.logs"
@@ -61,12 +65,13 @@ done
 echo "-- The definer can only insert into a column that the view does not have"
 query_with_logs "INSERT INTO view_with_other_column SETTINGS async_insert = 1, wait_for_async_insert = 1, async_insert_busy_timeout_max_ms = 50 VALUES (1)"
 
-echo "-- A synchronous insert shows the address of the server that it writes to"
-query_with_logs "INSERT INTO view_with_other_column SETTINGS async_insert = 0 VALUES (1)"
+echo "-- A user who can read the view gets the address"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON view TO $reader"
+query_with_logs "SELECT x FROM view"
 
 rm "$logs"
 ${CLICKHOUSE_CLIENT} -m -q "
-    DROP TABLE merge_of_view, view, view_with_other_column, source, target, target_with_other_column;
+    DROP TABLE merge_of_view, view, view_with_other_column, source;
     DROP DATABASE $remote;
     DROP USER $definer, $reader;
 "
