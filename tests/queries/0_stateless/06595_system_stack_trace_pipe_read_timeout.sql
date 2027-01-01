@@ -52,16 +52,18 @@ SETTINGS storage_system_stack_trace_pipe_read_timeout_ms = 0, max_block_size = 6
     query_profiler_real_time_period_ns = 100000;
 
 -- A timeout of two seconds - long enough that a thread which was merely descheduled under load still
--- answers, while an answer that is discarded is discarded at once. The term is the attribution
--- assertion. A thread stores its query id next to its stack (StorageSystemStackTrace.cpp,
--- signalHandler), and a thread of this query stores this query's id, so wherever this query's id shows
--- up in the result it must be on the row of one of this query's own threads: with max_threads = 1 those
--- are the thread that serves this connection and the one pulling thread. An answer that arrived after
--- its own wait had been given up and was then taken for the answer of the next thread signalled would
--- put this query's id, with the stack of one of its threads, on the row of an unrelated server thread.
--- The term holds whether none, one or both of this query's own threads answered, so it does not depend
--- on the schedule or on an answer surviving the shared latch.
-SELECT countIf(query_id = queryID() AND thread_name NOT IN ('TCPHandler', 'QueryPullPipeEx')) = 0
+-- answers, while an answer that is discarded is discarded at once. The term combines completeness of
+-- the listing with the attribution assertion, on the one thread named above. The signal listener is a
+-- thread of no query: it is started before the server accepts a connection and only waits on the
+-- signal pipe (src/Daemon/BaseDaemon.cpp, src/Common/SignalHandlers.cpp), so its row is listed exactly
+-- once and carries an empty query id, both when it delivers its stack inside the deadline and when it
+-- does not. A thread stores its query id next to its stack (StorageSystemStackTrace.cpp,
+-- signalHandler), so an answer that arrived after its own wait had been given up and was then taken
+-- for the answer of the next thread signalled would put the query id of the thread that sent it on
+-- this row. The term is an invariant for any schedule, and it names no thread of this query and no
+-- thread name of a protocol handler, so it holds over every protocol that a .sql test is run over
+-- (clickhouse-test --protocols, tests/protocol_client.py), not only over the native one.
+SELECT countIf(thread_name = 'SignalListnr' AND query_id = '') = 1
 FROM system.stack_trace
 SETTINGS storage_system_stack_trace_pipe_read_timeout_ms = 2000, max_block_size = 65409, max_threads = 1,
     query_profiler_real_time_period_ns = 100000;
