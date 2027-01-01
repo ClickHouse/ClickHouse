@@ -1,0 +1,57 @@
+-- Comparisons of a `Nullable` column against one value (`IColumn::compareColumn`) in the threshold filter of
+-- ORDER BY ... LIMIT must give the same rows as an oracle that orders by non-Nullable columns.
+-- Each case stores the result of the query and of its oracle; the last query prints whether they are equal.
+
+SET serialize_query_plan = 0;
+SET max_rows_to_group_by = 0;
+SET query_plan_max_limit_for_top_k_optimization = 1000;
+SET optimize_trivial_group_by_limit_query = 0;
+SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+SET use_query_condition_cache = 0;
+
+DROP TABLE IF EXISTS results;
+CREATE TABLE results (name String, side String, r String) ENGINE = Memory;
+
+{% macro check(name, test, oracle, settings, oracle_settings) -%}
+INSERT INTO results SELECT '{{ name }}', 'test', toString(groupArray(r)) FROM ({{ test }}) SETTINGS {{ settings }};
+INSERT INTO results SELECT '{{ name }}', 'oracle', toString(groupArray(r)) FROM ({{ oracle }}) SETTINGS {{ oracle_settings }};
+{% endmacro -%}
+
+{% set keys = [
+    ('s', "if(number % 97 = 3, NULL, concat(if(cityHash64(number) % 2 = 0, 'Key', 'key'), toString(cityHash64(number) % 100)))", "''"),
+    ('u', "if(number % 97 = 3, NULL, toUInt32(cityHash64(number) % 5000))", "0"),
+    ('f', "if(number % 97 = 3, NULL, arrayElement([nan, inf, -inf, 1.5, -2.25, 7.], cityHash64(number) % 6 + 1))", "0"),
+] -%}
+
+{# ORDER BY direction of the test query -> the same order expressed by non-Nullable columns. #}
+{% set directions = [
+    ('ASC NULLS LAST', 'isNull(k), ifNull(k, Z) ASC NULLS LAST'),
+    ('ASC NULLS FIRST', 'isNull(k) DESC, ifNull(k, Z) ASC NULLS FIRST'),
+    ('DESC NULLS FIRST', 'isNull(k) DESC, ifNull(k, Z) DESC NULLS FIRST'),
+    ('DESC NULLS LAST', 'isNull(k), ifNull(k, Z) DESC NULLS LAST'),
+] -%}
+
+{% set sort = 'max_threads = 1, max_block_size = 3000, use_top_k_dynamic_filtering = 0' -%}
+
+-- ORDER BY ... LIMIT >= 1500 without a dynamic filter: the threshold filter of the partial sort.
+{% for key, expr, zero in keys -%}
+{% for dir, oracle_dir in directions -%}
+{% set od = oracle_dir | replace('Z', zero) -%}
+{% set src = "SELECT " ~ expr ~ " AS k, number FROM numbers(12000)" -%}
+{{ check('sort ' ~ key ~ ' ' ~ dir, "SELECT k AS r FROM (" ~ src ~ ") ORDER BY k " ~ dir ~ " LIMIT 1500", "SELECT k AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ " LIMIT 1500", sort, sort) }}
+{{ check('sort ' ~ key ~ ' ' ~ dir ~ ', number', "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY k " ~ dir ~ ", number LIMIT 1500", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ ", number LIMIT 1500", sort, sort) }}
+{% if key == 'u' -%}
+{{ check('sort u number % 8 = 7, ' ~ dir, "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY number % 8 = 7, k " ~ dir ~ ", number LIMIT 1500", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY number % 8 = 7, " ~ od ~ ", number LIMIT 1500", sort, sort) }}
+{% endif -%}
+{% endfor -%}
+{% endfor -%}
+
+-- The same with a NULL threshold: the first two blocks have only NULL keys, the values after them must be kept.
+{% set src = "SELECT if(number < 6000, NULL, number) AS k, number FROM numbers(12000)" -%}
+{% set od = directions[0][1] | replace('Z', '0') -%}
+{{ check('sort null threshold', "SELECT k AS r FROM (" ~ src ~ ") ORDER BY k LIMIT 1500", "SELECT k AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ " LIMIT 1500", sort, sort) }}
+{{ check('sort null threshold, number', "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY k, number LIMIT 1500", "SELECT (k, number) AS r FROM (" ~ src ~ ") ORDER BY " ~ od ~ ", number LIMIT 1500", sort, sort) }}
+
+SELECT name, count() = 2 AND uniqExact(r) = 1 FROM results GROUP BY name ORDER BY name;
+
+DROP TABLE results;

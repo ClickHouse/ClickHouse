@@ -13,7 +13,7 @@
 #include <Access/Quota.h>
 #include <Access/Common/AccessFlags.h>
 #include <base/range.h>
-#include <boost/range/algorithm_ext/push_back.hpp>
+#include <algorithm>
 
 
 namespace DB
@@ -49,9 +49,9 @@ ColumnsDescription StorageSystemQuotaLimits::getColumnsDescription()
 {
     ColumnsDescription result
     {
-        {"quota_name", std::make_shared<DataTypeString>(), "Quota name."},
-        {"duration", std::make_shared<DataTypeUInt32>(), "Length of the time interval for calculating resource consumption, in seconds."},
-        {"is_randomized_interval", std::make_shared<DataTypeUInt8>(),
+        {"quota_name", make_intrusive<DataTypeString>(), "Quota name."},
+        {"duration", make_intrusive<DataTypeUInt32>(), "Length of the time interval for calculating resource consumption, in seconds."},
+        {"is_randomized_interval", make_intrusive<DataTypeUInt8>(),
             "Boolean value. It shows whether the interval is randomized. "
             "Interval always starts at the same time if it is not randomized. "
             "For example, an interval of 1 minute always starts at an integer number of minutes "
@@ -70,14 +70,14 @@ ColumnsDescription StorageSystemQuotaLimits::getColumnsDescription()
         String column_name = "max_" + type_info.name;
         DataTypePtr data_type;
         if (type_info.output_as_float)
-            data_type = std::make_shared<DataTypeFloat64>();
+            data_type = make_intrusive<DataTypeFloat64>();
         else
-            data_type = std::make_shared<DataTypeUInt64>();
+            data_type = make_intrusive<DataTypeUInt64>();
 
-        result.add({column_name, std::make_shared<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
+        result.add({column_name, make_intrusive<DataTypeNullable>(data_type), type_info.max_allowed_usage_description});
     }
 
-    result.add({"max_profile_events", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt64>()),
+    result.add({"max_profile_events", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt64>()),
         "Maximum allowed consumption of each profile event the quota defines a limit over. A value of 0 means the event is only tracked, without a limit."});
 
     return result;
@@ -94,9 +94,12 @@ void StorageSystemQuotaLimits::fillData(MutableColumns & res_columns, ContextPtr
     std::vector<UUID> ids = access_control.findAll<Quota>();
 
     size_t column_index = 0;
-    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_duration = assert_cast<ColumnUInt32 &>(*res_columns[column_index++]).getData();
-    auto & column_is_randomized_interval = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_duration = assert_cast<ColumnUInt32 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_randomized_interval = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
 
     IColumn * column_max[static_cast<size_t>(QuotaType::MAX)];
     NullMap * column_max_null_map[static_cast<size_t>(QuotaType::MAX)];
@@ -104,10 +107,12 @@ void StorageSystemQuotaLimits::fillData(MutableColumns & res_columns, ContextPtr
     {
         auto quota_type_i = static_cast<size_t>(quota_type);
         column_max[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn();
-        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+        ++column_index;
     }
 
-    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index++]);
+    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
 
     auto add_row = [&](const String & quota_name, const Quota::Limits & limits)
     {

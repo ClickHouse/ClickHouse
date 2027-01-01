@@ -3,6 +3,7 @@
 #include <Core/FormatFactorySettings.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsQuirks.h>
 #include <Core/UUID.h>
 #include <Common/Macros.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -18,6 +19,8 @@
 #include <Storages/ObjectStorageQueue/S3Queue_fwd.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StreamingSQLSecurity.h>
+#include <Common/NamedCollections/NamedCollections.h>
 #include <Interpreters/Context.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Databases/IDatabase.h>
@@ -46,7 +49,6 @@ namespace Setting
     extern const SettingsString s3queue_default_zookeeper_path;
     extern const SettingsBool enable_object_storage_queue_hive_partitioning;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
-    extern const SettingsS3UriStyle s3_uri_style;
 }
 
 namespace ObjectStorageQueueSetting
@@ -59,21 +61,9 @@ namespace
 {
 
 #if USE_AWS_S3
-ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configuration & configuration, const ContextPtr & context)
+ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configuration & configuration, const ContextPtr &)
 {
-    /// `S3::URI` keeps the user info in the endpoint or the bucket name, so such a URL is parsed again without it.
-    auto url = configuration.url;
-    if (!url.uri.getUserInfo().empty())
-    {
-        Poco::URI uri = url.uri;
-        uri.setUserInfo("");
-        url = S3::URI(
-            uri.toString(),
-            /*allow_archive_path_syntax*/ false,
-            /*keep_presigned_query_parameters*/ true,
-            /*uri_style*/ context->getSettingsRef()[Setting::s3_uri_style]);
-    }
-    return {configuration.getTypeName(), url.endpoint, url.bucket, configuration.getRawPath().path};
+    return {configuration.getTypeName(), configuration.url.endpoint, configuration.url.bucket, configuration.getRawPath().path};
 }
 #endif
 
@@ -98,14 +88,23 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "External data source must have arguments");
 
     auto configuration = std::make_shared<Configuration>();
+    configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
-    StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        args.engine_args,
+        args.getLocalContext(),
+        false,
+        &args.table_id,
+        args.mode,
+        args.is_restore_from_backup);
 
     // Use format settings from global server context + settings from
     // the SETTINGS clause of the create query. Settings from current
     // session and user are ignored.
     std::optional<FormatSettings> format_settings;
+    SettingsChanges format_settings_changes;
 
     /// A stored definition is not validated again.
     const bool is_attach = !isFreshDefinition(args.mode);
@@ -162,13 +161,24 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
+        /// The legacy `s3queue_` prefix is stripped first, so prefixed format settings reach the parser
+        /// (`loadFromQuery` strips it only on a local copy of the changes).
+        SettingsChanges format_changes = ObjectStorageQueueSettings::normalizeChanges(args.storage_def->settings->changes);
+        /// `Settings` cannot check the valueless form of a queue setting it does not have.
+        std::erase_if(format_changes, [](const SettingChange & change)
+        {
+            return ObjectStorageQueueSettings::hasBuiltin(change.name) && !Settings::hasBuiltin(change.name);
+        });
         Settings settings = args.getContext()->getSettingsCopy();
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
+        doSettingsSanityCheckClamp(settings, getLogger("SettingsSanity"));
         format_settings = getFormatSettings(args.getContext(), settings);
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(settings);
     }
     else
     {
         format_settings = getFormatSettings(args.getContext());
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(args.getContext()->getSettingsRef());
     }
 
     if ((*queue_settings)[ObjectStorageQueueSetting::use_hive_partitioning])
@@ -211,7 +221,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         source.path_pattern.clear();
     }
 
-    source.from_named_collection = configuration->initialized_from_named_collection;
+    source.from_named_collection = !configuration->named_collection_name.empty();
 
     /// The S3 client is built once in the storage constructor and reused by background threads, so the
     /// constructor needs the effective `s3_allow_server_credentials_in_user_queries` value from the CREATE
@@ -222,7 +232,25 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     const bool strict_metadata_check = (args.is_restore_from_backup && !isSecondaryDDLReplay(args.getLocalContext()))
         || !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
 
-    return std::make_shared<StorageObjectStorageQueue>(
+    String definer_key_from_named_collection;
+    const auto named_collection = configuration->named_collection;
+    if (named_collection)
+    {
+#if USE_AWS_S3
+        if constexpr (std::is_same_v<Configuration, StorageS3Configuration>)
+            definer_key_from_named_collection
+                = StreamingSQLSecurity::findKeyFromNamedCollection(*named_collection, *args.storage_def, {"url", "filename", "format"});
+#endif
+#if USE_AZURE_BLOB_STORAGE
+        if constexpr (std::is_same_v<Configuration, StorageAzureConfiguration>)
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection, *args.storage_def, {"connection_string", "storage_account_url", "container", "blob_path", "format"});
+#endif
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+            args.query, args.mode, named_collection->getName(), definer_key_from_named_collection);
+    }
+
+    auto storage = std::make_shared<StorageObjectStorageQueue>(
         std::move(queue_settings),
         std::move(configuration),
         args.table_id,
@@ -232,11 +260,15 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         args.getContext(),
         allow_server_credentials_in_user_queries,
         format_settings,
+        std::move(format_settings_changes),
         args.storage_def,
         args.mode,
         std::move(source),
         strict_metadata_check,
         /* keep_data_in_keeper */ false);
+    if (named_collection)
+        storage->setDefinerKeyFromNamedCollection(named_collection->getName(), definer_key_from_named_collection);
+    return storage;
 }
 
 #if USE_AWS_S3
@@ -255,7 +287,9 @@ void registerStorageS3Queue(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::S3,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getS3QueueMoveDestinationAccess,
         },
@@ -508,6 +542,7 @@ Default value: Number of CPUs or 16.
 
 By default `processing_threads_num` will produce one `INSERT`, so it will only download files and parse in multiple threads.
 But this limits the parallelism, so for better throughput use `parallel_inserts=true`, this will allow to insert data in parallel (but keep in mind that it will result in higher number of generated data parts for MergeTree family).
+In `ordered` mode with `buckets = 1` all files share one processed position, so the files are inserted by one `INSERT`.
 
 <Note>
 `INSERT`s will be spawned with respect to `max_process*_before_commit` settings.
@@ -718,7 +753,7 @@ Constructions with `{}` are similar to the [remote](/reference/functions/table-f
 
 3. Lost rows on a device-level power loss of the ClickHouse node. A consumed file is recorded as processed in Keeper (and its source object removed when `after_processing = 'delete'`) as soon as the insert finishes, but the inserted rows are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). Keeper is force-synced and usually runs on a separate node, so it survives this node's power loss. If the node loses power after the file is committed as processed but before the target part is fsynced, the file is not re-read on restart and its rows are lost (unrecoverable with `after_processing = 'delete'`). A plain process kill does not expose this, because the page cache survives it. For the recommended materialized-view consumption path (the file is committed only after the whole insert pipeline finishes), setting `fsync_after_insert = 1` (and `fsync_part_directory = 1`) on the target `MergeTree` table makes the inserted part durable before the file is committed as processed, which narrows this window substantially. This does not apply to direct `INSERT ... SELECT` with `commit_on_select = 1`, where the file is committed at the end of the read before the destination sink finalizes its last part.
 
-## Introspection {#introspection}
+)DOCS_MD" + StreamingSQLSecurity::documentation("S3Queue(...)") + R"DOCS_MD(## Introspection {#introspection}
 
 For introspection use the `system.s3queue_metadata_cache` and `system.s3_queue_metadata` stateless tables and the `system.s3queue_log` persistent table.
 
@@ -863,7 +898,9 @@ void registerStorageAzureQueue(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::AZURE,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ObjectStorageQueueSettings::hasBuiltin,
             .get_export_access_fn = getAzureQueueMoveDestinationAccess,
         },
@@ -990,7 +1027,7 @@ SELECT * FROM stats ORDER BY key;
 
 For more information about virtual columns see [here](/reference/engines/table-engines/index#table_engines-virtual_columns).
 
-## Introspection {#introspection}
+)DOCS_MD" + StreamingSQLSecurity::documentation("AzureQueue(...)") + R"DOCS_MD(## Introspection {#introspection}
 
 Enable logging for the table via the table setting `enable_logging_to_queue_log=1`.
 

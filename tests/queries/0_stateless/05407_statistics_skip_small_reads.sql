@@ -1,7 +1,7 @@
 -- Statistics are not loaded when the primary key leaves fewer than `min_marks_per_part_to_load_statistics` marks to read
 -- per part whose statistics would be loaded: neither for pruning parts nor for ordering the conditions of `PREWHERE`.
 
-SET enable_analyzer = 1, optimize_move_to_prewhere = 1;
+SET enable_analyzer = 1, optimize_move_to_prewhere = 1, allow_reorder_prewhere_conditions = 1;
 -- Statistics-load counts measure one local planner, without additional parallel-replica candidate plans.
 SET enable_parallel_replicas = 0;
 SET use_query_cache = 0, use_query_condition_cache = 0;

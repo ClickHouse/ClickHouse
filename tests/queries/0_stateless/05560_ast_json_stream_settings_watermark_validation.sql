@@ -18,13 +18,13 @@ SELECT formatQueryFromJSON(replace(
     '{"field_type":"Int64","value":10}',
     '{"field_type":"UInt64","value":9223372036854775808}')); -- { serverError BAD_ARGUMENTS }
 
--- An empty `watermark_column`. `WATERMARK FOR` always names a column.
+-- An empty `event_time_column`. `WATERMARK FOR` always names a column.
 SELECT formatQueryFromJSON(replace(
     parseQueryToJSON('SELECT * FROM t STREAM WATERMARK FOR ts AS ts'),
-    '"watermark_column":"ts"',
-    '"watermark_column":""')); -- { serverError BAD_ARGUMENTS }
+    '"event_time_column":"ts"',
+    '"event_time_column":""')); -- { serverError BAD_ARGUMENTS }
 
--- A `watermark_column` without its expression. `WATERMARK FOR <col> AS <expr>` always produces both.
+-- An `event_time_column` without its expression. `WATERMARK FOR <col> AS <expr>` always produces both.
 SELECT formatQueryFromJSON(replace(
     parseQueryToJSON('SELECT * FROM t STREAM WATERMARK FOR ts AS ts'),
     ',"watermark_expression":{"type":"Identifier","name":"ts"}',
@@ -33,5 +33,5 @@ SELECT formatQueryFromJSON(replace(
 -- A negative idle timeout. `IDLE TIMEOUT INTERVAL` never yields one.
 SELECT formatQueryFromJSON(replace(
     parseQueryToJSON('SELECT * FROM t STREAM WATERMARK FOR ts AS ts'),
-    '"watermark_idle_timeout_ms":0',
-    '"watermark_idle_timeout_ms":-1')); -- { serverError BAD_ARGUMENTS }
+    '"idle_timeout":0',
+    '"idle_timeout":-1')); -- { serverError BAD_ARGUMENTS }

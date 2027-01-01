@@ -1,4 +1,5 @@
 #pragma once
+#include <IO/CompressionMethod.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/StorageFactory.h>
@@ -29,13 +30,18 @@ void resolveSchemaAndFormat(
     std::string & format,
     ObjectStoragePtr object_storage,
     const StorageObjectStorageConfigurationPtr & configuration,
-    std::optional<FormatSettings> format_settings,
+    const std::optional<FormatSettings> & format_settings,
     std::string & sample_path,
     const ContextPtr & context);
 
 void validateSupportedColumns(
     ColumnsDescription & columns,
     const StorageObjectStorageConfiguration & configuration);
+
+/// The raw path as the hive partitioning sample path when no listing is needed for it: every glob is in the file
+/// name and the reader's regexp cannot match '/' there, so every object the reader matches has the directory of the
+/// path, the only part hive partitioning reads. Throws if the reader would refuse the glob. Otherwise std::nullopt.
+std::optional<String> tryGetHivePartitioningSamplePathOfFileNameGlobs(const StorageObjectStorageConfiguration & configuration);
 
 /// Throws `ACCESS_DENIED` if the client of `object_storage` uses the server's own Azure identity or S3 credentials and
 /// the session of `context` may not. For entrypoints that do not refresh the client for the session, e.g. `ALTER` of a data lake.
@@ -67,6 +73,21 @@ using DiskPtr = std::shared_ptr<IDisk>;
 /// learns neither whether it exists nor what its backend is.
 DiskPtr getDiskForDataLake(const String & disk_name, const ContextPtr & context, bool is_replayed_definition);
 
+/// Chooses the compression to apply on top of the read buffer `read_buf` of an object, by its file name and the
+/// `compression_hint`. If the server removes the `gzip` content encoding of the object while serving it (GCS
+/// decompressive transcoding), `gzip` inferred from the file name is applied only if the served bytes start with the
+/// gzip magic number (the file under the content encoding is gzip-compressed too), otherwise `CompressionMethod::None`
+/// is returned. To look at the served bytes, `read_buf` may be replaced with a buffer reading the same stream. The
+/// transcoding is known only from a `HEAD` response, so call it after `createReadBuffer`, which may fetch the metadata.
+/// If the object still has only the `skip_object_metadata` placeholder (cluster functions), its metadata is fetched
+/// here. Metadata from a bucket listing does not have this information.
+CompressionMethod chooseCompressionMethodForRead(
+    RelativePathWithMetadata & object,
+    const IObjectStorage & object_storage,
+    std::unique_ptr<ReadBuffer> & read_buf,
+    const std::string & file_name,
+    const std::string & compression_hint);
+
 /// Fetches the metadata of an object to read (e.g. by an S3 `HEAD` request), when its size and ETag are not
 /// known from listing or table metadata. Every metadata request of the read path must go through these
 /// functions, so that it is accounted in `ObjectStorageMetadataFetchedForRead` and `ObjectStorageMetadataFetchMicroseconds`.
@@ -89,17 +110,17 @@ bool authorizeObjectRead(const IObjectStorage & object_storage, const RelativePa
 /// path as written: on a filesystem-backed storage that separator is what makes a path absolute.
 std::string joinPathUnderPrefix(const std::string & prefix, const std::string & path);
 
-/// Inverse of `joinPathUnderPrefix` under the same prefix. An empty prefix again needs care, for
-/// the opposite reason: `fs::relative` of an absolute path against an empty base is the empty
-/// path, which would lose the value rather than leave it.
-std::string relativizePathUnderPrefix(const std::string & prefix, const std::string & path);
+/// Inverse of `joinPathUnderPrefix` under the same prefix. An empty prefix leaves the path as
+/// written. Returns `std::nullopt` when `path` is not under `prefix`, so no key could produce it.
+std::optional<std::string> relativizePathUnderPrefix(const std::string & prefix, const std::string & path);
 
 std::string formatObjectPath(
     const StorageObjectStorageConfiguration & configuration, const std::string & path, bool include_connection_info);
 /// `joinPathUnderPrefix` is not injective under a non-empty prefix: a key with a leading separator
 /// and the same key without it render to the same `_path` value, so `relativizePathUnderPrefix`
 /// alone cannot tell which of them produced a given value. Returns every key that could have, so
-/// that a caller which needs the original key can see when the answer is not unique.
+/// that a caller which needs the original key can see when the answer is not unique, and nothing
+/// when no key could have.
 Strings candidateKeysUnderPrefix(const std::string & prefix, const std::string & path);
 
 ASTs::iterator getFirstKeyValueArgument(ASTs & args);

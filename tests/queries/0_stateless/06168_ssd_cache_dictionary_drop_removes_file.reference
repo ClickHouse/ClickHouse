@@ -1,0 +1,43 @@
+-- drop
+drop: absent
+drop_complex: absent
+1007	1007
+drop: 65536
+drop_complex: 65536
+drop: absent
+drop_complex: absent
+-- detach
+1007
+detach: 65536
+detach: absent
+1008
+detach: 65536
+detach: absent
+-- reload
+1007
+reload: 65536
+1008
+reload: 65536
+1009
+reload: 65536
+1010
+reload: absent
+reload_moved: 65536
+reload_moved: absent
+-- symlink
+link_target: absent
+1007
+link_target: 65536
+link_target: absent
+symlink kept
+-- same path, the older dictionary is dropped
+0
+shared: 65536
+shared: absent
+-- same path, the newer dictionary is dropped
+0
+shared2: absent
+shared2: absent
+-- failed load
+UNSUPPORTED_METHOD
+null: absent

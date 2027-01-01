@@ -9,7 +9,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/IInterpreterUnionOrSelectQuery.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/TableLockHolder.h>
@@ -27,8 +27,6 @@ class InterpreterSelectWithUnionQuery;
 class Context;
 class QueryPlan;
 
-struct GroupingSetsParams;
-using GroupingSetsParamsList = std::vector<GroupingSetsParams>;
 
 struct TreeRewriterResult;
 using TreeRewriterResultPtr = std::shared_ptr<const TreeRewriterResult>;
@@ -43,11 +41,8 @@ using RowPolicyPtr = std::shared_ptr<const RowPolicy>;
   *
   * A query a user sends is never interpreted this way anymore - the analyzer
   * (`InterpreterSelectQueryAnalyzer`) has been the only query analysis a query is given since v26.9,
-  * and the code that gave it the other one was removed in v26.10. What is left are the
-  * internal callers that compile a synthetic `SELECT` over a source they construct themselves, and do
-  * not go through query analysis at all: the projection machinery (`ProjectionDescription`,
-  * `optimizeUseAggregateProjection`) and the AST-based arms of `EXPLAIN SYNTAX` / `EXPLAIN AST`. Do not
-  * add a new caller; use `InterpreterSelectQueryAnalyzer`.
+  * and the code that gave it the other one was removed in v26.10. No internal caller is left either.
+  * This class does not support table joins. Do not add a new caller; use `InterpreterSelectQueryAnalyzer`.
   */
 class InterpreterSelectQuery : public IInterpreterUnionOrSelectQuery
 {
@@ -108,7 +103,6 @@ public:
     [[nodiscard]] bool ignoreLimits() const override { return options.ignore_limits; }
     [[nodiscard]] bool ignoreQuota() const override { return options.ignore_quota; }
 
-    void ignoreWithTotals() override;
 
     [[nodiscard]] ASTPtr getQuery() const { return query_ptr; }
 
@@ -120,7 +114,6 @@ public:
 
     [[nodiscard]] const Names & getRequiredColumns() const { return required_columns; }
 
-    [[nodiscard]] bool hasAggregation() const { return query_analyzer->hasAggregation(); }
 
     static void addEmptySourceToQueryPlan(
         QueryPlan & query_plan, const Block & source_header, const SelectQueryInfo & query_info);
@@ -190,12 +183,7 @@ private:
     /// Different stages of query execution.
     void executeFetchColumns(QueryProcessingStage::Enum processing_stage, QueryPlan & query_plan);
     void executeWhere(QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression, bool remove_filter);
-    void executeAggregation(QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression, bool overflow_row, bool final);
-    void executeMergeAggregated(QueryPlan & query_plan, bool overflow_row, bool final, bool has_grouping_sets);
-    void executeTotalsAndHaving(QueryPlan & query_plan, bool has_having, const ActionsAndProjectInputsFlagPtr & expression, bool remove_filter, bool overflow_row, bool final);
-    void executeHaving(QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression, bool remove_filter);
     /// FIXME should go through ActionsDAG to behave as a proper function
-    void executeWindow(QueryPlan & query_plan);
     void executeOrder(QueryPlan & query_plan);
     void executeWithFill(QueryPlan & query_plan);
     void executeMergeSorted(QueryPlan & query_plan, const std::string & description);
@@ -204,21 +192,12 @@ private:
     void executeLimit(QueryPlan & query_plan);
     void executeOffset(QueryPlan & query_plan);
     static void executeProjection(QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression);
-    void executeDistinct(QueryPlan & query_plan, bool before_order, Names columns, bool pre_distinct);
+    void executeDistinct(QueryPlan & query_plan, bool before_order, const Names & columns, bool pre_distinct);
     void executeExtremes(QueryPlan & query_plan);
     void executeSubqueriesInSetsAndJoins(QueryPlan & query_plan);
     bool autoFinalOnQuery(ASTSelectQuery & select_query);
-    std::optional<UInt64> getTrivialCount(UInt64 allow_experimental_parallel_reading_from_replicas);
     /// Check if we can limit block size to read based on LIMIT clause
     [[nodiscard]] UInt64 maxBlockSizeByLimit() const;
-
-    enum class Modificator : uint8_t
-    {
-        ROLLUP = 0,
-        CUBE = 1,
-    };
-
-    void executeRollupOrCube(QueryPlan & query_plan, Modificator modificator);
 
     /** If there is a SETTINGS section in the SELECT query, then apply settings from it.
       *

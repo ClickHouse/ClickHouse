@@ -4,7 +4,6 @@ description: 'Documentation for the ORC format'
 input_format: true
 keywords: ['ORC']
 output_format: true
-slug: /interfaces/formats/ORC
 title: 'ORC'
 doc_type: 'reference'
 ---
@@ -35,17 +34,18 @@ The table below compares supported ORC data types and their corresponding ClickH
 | `Date`                                | [Date32](/reference/data-types/date32)                                                             | `Date`                   |
 | `Timestamp`                           | [DateTime64](/reference/data-types/datetime64)                                                     | `Timestamp`              |
 | `String`, `Varchar`, `Binary`         | [String](/reference/data-types/string)                                                             | `String`                 |
-| `Char`                                | [FixedString](/reference/data-types/fixedstring)                                                   | `String`                 |
+| `Char`                                | [String](/reference/data-types/string)                                                             | `String`                 |
 | `List`                                | [Array](/reference/data-types/array)                                                               | `List`                   |
 | `Struct`                              | [Tuple](/reference/data-types/tuple)                                                               | `Struct`                 |
 | `Map`                                 | [Map](/reference/data-types/map)                                                                   | `Map`                    |
 | `Int`                                 | [IPv4](/reference/data-types/int-uint)                                                             | `Int`                    |
 | `Binary`                              | [IPv6](/reference/data-types/ipv6)                                                                 | `Binary`                 |
-| `Binary`                              | [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint)                                    | `Binary`                 |
-| `Binary`                              | [Decimal256](/reference/data-types/decimal)                                                        | `Binary`                 |
+| `Binary`                              | [Int128/UInt128/Int256/UInt256/Int512/UInt512](/reference/data-types/int-uint)                     | `Binary`                 |
+| `Binary`                              | [Decimal256/Decimal512](/reference/data-types/decimal)                                             | `Binary`                 |
 | `Union`                               | [Variant](/reference/data-types/variant)                                                           | `Union`                  |
 
 - Other types are not supported.
+- ORC `Char(n)` counts characters, while ClickHouse [FixedString](/reference/data-types/fixedstring) counts bytes. For compatibility, schema inference keeps `FixedString(n)` anywhere inside a union branch, including nested fields, to distinguish `Char(n)` from `String`. Values longer than `n` bytes cannot be read into that type.
 - An ORC `Union` column is read as a [Variant](/reference/data-types/variant) over the union's branch types, and a `Variant` column is written as an ORC `Union` over its branch types. Note that `Variant` sorts its branch types, so the branch order may differ from the ORC file. Unions with duplicate branch types (e.g. `uniontype<int,int>`) are not supported.
 - An ORC `Struct` of two `Binary` fields named `metadata` and `value`, which is how Iceberg v3 stores a `variant`, is read into a [Dynamic](/reference/data-types/dynamic) or [JSON](/reference/data-types/newjson) column with the [variant binary encoding](https://github.com/apache/parquet-format/blob/master/VariantEncoding.md), the same way as a variant column of the `Parquet` format.
 - An ORC `Binary` column with the attribute `iceberg.binary-type=UUID` (how Apache Iceberg writes `uuid`) is read as [UUID](/reference/data-types/uuid) from 16 big-endian bytes. `UUID` is not supported for output.

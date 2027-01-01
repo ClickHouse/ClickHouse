@@ -1,7 +1,5 @@
 #pragma once
 
-#include "config.h"
-
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -90,7 +88,7 @@ public:
     static XMLDocumentPtr parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser);
 
     /// These configurations will be used if there is no configuration file.
-    static void registerEmbeddedConfig(std::string name, std::string_view content);
+    static void registerEmbeddedConfig(const std::string & name, std::string_view content);
 
 
     /// loadConfig* functions apply processConfig and create Poco::Util::XMLConfiguration.
@@ -124,11 +122,14 @@ public:
     /// If preprocessed_dir is empty - calculate from loaded_config.path + /preprocessed_configs/
     /// If skip_zk_encryption_keys == true, skip loading encryption keys with from_zk directive and decrypting config values,
     /// otherwise load/decrypt all types of keys
-    void savePreprocessedConfig(LoadedConfig & loaded_config, std::string preprocessed_dir
-#if USE_SSL
-        , bool skip_zk_encryption_keys = false
-#endif
-    );
+    void savePreprocessedConfig(LoadedConfig & loaded_config, std::string preprocessed_dir, bool skip_zk_encryption_keys = false);
+
+    /// Loads the encryption keys from `encryption_codecs` of the configuration, if it has them, and decrypts its
+    /// elements with the `encrypted_by` attribute. `savePreprocessedConfig` does it after it has written the file;
+    /// this is for a caller that needs the values and must not write anything, such as a tool that looks at the
+    /// configuration of a server. With `skip_zk_encryption_keys`, nothing is done if the keys are to be taken from
+    /// ZooKeeper.
+    static void decryptConfig(LoadedConfig & loaded_config, bool skip_zk_encryption_keys = false);
 
     /// Set path of main config.xml. It will be cut from all configs placed to preprocessed_configs/
     static void setConfigPath(const std::string & config_path);
@@ -140,13 +141,11 @@ public:
     /// Is the file named as result of config preprocessing, not as original files.
     static bool isPreprocessedFile(const std::string & config_path);
 
-#if USE_SSL
     /// Encrypt text value
     static std::string encryptValue(const std::string & codec_name, const std::string & value);
 
     /// Decrypt value
     static Poco::XML::XMLString decryptValue(std::string_view codec_name, std::string_view value);
-#endif
 
     static inline const auto SUBSTITUTION_ATTRS = {"incl", "from_zk", "from_env"};
 
@@ -167,7 +166,6 @@ private:
 
     using NodePtr = Poco::AutoPtr<Poco::XML::Node>;
 
-#if USE_SSL
     /// Decrypt elements in XML tree recursively starting with config_root
     static void decryptRecursive(Poco::XML::Node * config_root);
     /// Decrypt elements in config with specified encryption attributes and previously loaded encryption keys
@@ -179,7 +177,6 @@ private:
     static bool hasNodeWithNameAndChildNodeWithAttribute(Poco::XML::Node * config_root, std::string_view node_name, const Poco::XML::XMLString & attribute_name);
     /// Determine if there is a node in loaded_config with a given node_name which has a descendant with a given attribute
     static bool hasNodeWithNameAndChildNodeWithAttribute(LoadedConfig & loaded_config, std::string_view node_name, const Poco::XML::XMLString & attribute_name);
-#endif
 
     void hideRecursive(Poco::XML::Node * config_root);
     XMLDocumentPtr hideElements(XMLDocumentPtr xml_tree);
@@ -200,7 +197,8 @@ private:
             Poco::XML::Node * node,
             zkutil::ZooKeeperNodeCache * zk_node_cache,
             const Coordination::EventPtr & zk_changed_event,
-            std::unordered_set<std::string> * contributing_zk_paths);
+            std::unordered_set<std::string> * contributing_zk_paths,
+            size_t depth = 0);
 };
 
 }

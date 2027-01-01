@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
@@ -305,16 +301,16 @@ public:
         if constexpr (is_prefix_preserving)
         {
             if (isIPv4(ip_type))
-                return std::make_shared<DataTypeIPv4>();
+                return make_intrusive<DataTypeIPv4>();
             if (isIPv6(ip_type))
-                return std::make_shared<DataTypeIPv6>();
-            return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeIPv6>();
+            return make_intrusive<DataTypeString>();
         }
         else
         {
             if (isString(ip_type))
-                return std::make_shared<DataTypeString>();
-            return std::make_shared<DataTypeIPv6>();
+                return make_intrusive<DataTypeString>();
+            return make_intrusive<DataTypeIPv6>();
         }
     }
 
@@ -454,7 +450,7 @@ private:
                 std::string_view(src, str_len));
     }
 
-    static ColumnPtr processIPv6(const PaddedPODArray<IPv6> & vec_in, Transform & transform, size_t count)
+    static ColumnPtr processIPv6(PaddedSpan<const IPv6> vec_in, Transform & transform, size_t count)
     {
         auto col_res = ColumnIPv6::create(count);
         auto & vec_res = col_res->getData();
@@ -462,7 +458,7 @@ private:
         return col_res;
     }
 
-    [[nodiscard]] ColumnPtr processIPv4(const PaddedPODArray<IPv4> & vec_in, Transform & transform, size_t count) const
+    [[nodiscard]] ColumnPtr processIPv4(PaddedSpan<const IPv4> vec_in, Transform & transform, size_t count) const
     {
         if constexpr (is_prefix_preserving)
         {
@@ -704,5 +700,3 @@ The return type preserves the input class: IPv4 stays IPv4, IPv6 stays IPv6.
 }
 
 }
-
-#endif

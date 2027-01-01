@@ -10,12 +10,11 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHistory.jsx";
+import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で確認でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-<div id="compile_aggregate_expressions">
-  ## compile_aggregate_expressions
-</div>
+## compile_aggregate_expressions {#compile_aggregate_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -30,9 +29,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 * [min&#95;count&#95;to&#95;compile&#95;aggregate&#95;expression](/ja/reference/settings/session-settings/min-count#min_count_to_compile_aggregate_expression)
 
-<div id="compile_expressions">
-  ## compile_expressions
-</div>
+## compile_expressions {#compile_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -40,9 +37,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 一部のスカラー関数と演算子をネイティブコードへコンパイルします。
 
-<div id="compile_regular_expressions">
-  ## compile_regular_expressions
-</div>
+## compile_regular_expressions {#compile_regular_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -50,9 +45,17 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 `match` や `extract` などの関数で使用される単純な正規表現をネイティブコードにコンパイルします。サポート対象外のパターンは、自動的に汎用エンジンにフォールバックします。
 
-<div id="compile_sort_description">
-  ## compile_sort_description
-</div>
+## compile_regular_expressions_to_bitstreams {#compile_regular_expressions_to_bitstreams}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "正規表現をビットストリームで照合するための新しい実験的設定。"}]}]} />
+
+`match` の正規表現を、Parabix と同様に、カラムのすべての行を 1 回のパスで照合するビット演算にコンパイルします。このマッチャーは選択 (alternation) や繰り返しグループにも対応しており、処理速度はデータに依存しません。`compile_regular_expressions` と併用した場合にのみ機能します。
+
+## compile_sort_description {#compile_sort_description}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

@@ -1,7 +1,8 @@
 #pragma once
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLSubquery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
@@ -13,6 +14,8 @@ class ColumnsDescription;
 
 namespace DB::PrometheusQueryToSQL
 {
+
+class SubtreeReuse;
 
 /// Contains information which is used to convert a prometheus query to SQL.
 struct ConverterContext
@@ -30,6 +33,12 @@ struct ConverterContext
     const ResultType result_type;
     const NodeEvaluationRangeGetter node_range_getter;
     SQLSubqueries subqueries;
+
+    /// Subtrees that occur more than once and are converted once, set by Converter::getSQL().
+    SubtreeReuse * subtree_reuse = nullptr;
+
+    /// Nodes whose result still has the metric name because their parent removes it, see dropMetricNameUnlessParentRemovesIt().
+    UnorderedSetWithMemoryTracking<const Node *> metric_name_left_to_parent;
 
     /// Data types of the result columns `value`, `histogram` and `histograms`, see getResultColumns.
     /// Null if the result doesn't have the column.

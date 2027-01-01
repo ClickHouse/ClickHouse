@@ -41,7 +41,7 @@ public:
         while (isArray(nested_type))
             nested_type = checkAndGetDataType<DataTypeArray>(nested_type.get())->getNestedType();
 
-        return std::make_shared<DataTypeArray>(nested_type);
+        return make_intrusive<DataTypeArray>(nested_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -90,10 +90,10 @@ result: Row 1: [1, 2, 3], Row2: [4]
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} in argument of function 'arrayFlatten'",
                 arguments[0].column->getName());
 
-        const IColumn::Offsets & src_offsets = src_col->getOffsets();
+        IColumn::OffsetsView src_offsets = src_col->getOffsets();
 
         ColumnArray::ColumnOffsets::MutablePtr result_offsets_column;
-        const IColumn::Offsets * prev_offsets = &src_offsets;
+        IColumn::OffsetsView prev_offsets = src_offsets;
         const IColumn * prev_data = &src_col->getData();
 
         while (const ColumnArray * next_col = checkAndGetColumn<ColumnArray>(prev_data))
@@ -103,12 +103,12 @@ result: Row 1: [1, 2, 3], Row2: [4]
 
             IColumn::Offsets & result_offsets = result_offsets_column->getData();
 
-            const IColumn::Offsets * next_offsets = &next_col->getOffsets();
+            IColumn::OffsetsView next_offsets = next_col->getOffsets();
 
             for (size_t i = 0; i < input_rows_count; ++i)
-                result_offsets[i] = (*next_offsets)[static_cast<ssize_t>((*prev_offsets)[i]) - 1];    /// -1 array subscript is Ok, see PaddedPODArray
+                result_offsets[i] = next_offsets[static_cast<ssize_t>(prev_offsets[i]) - 1];    /// -1 array subscript is Ok, see PaddedPODArray
 
-            prev_offsets = &result_offsets;
+            prev_offsets = result_offsets;
             prev_data = &next_col->getData();
         }
 

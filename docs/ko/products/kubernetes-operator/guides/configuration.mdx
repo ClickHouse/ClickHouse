@@ -325,17 +325,17 @@ spec:
     unhealthyPodEvictionPolicy: AlwaysAllow
 ```
 
-<div id="pdb-policies">
-  ### 정책 {#pdb-policies}
-</div>
+### 정책 {#pdb-policies}
 
 `spec.podDisruptionBudget.policy`를 사용하면 연산자가 PDB를 **어느 정도 적극적으로** 관리할지 선택할 수 있습니다.
 
 | Policy              | Behavior                                                                                                    |
 | ------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Enabled` (default) | 연산자는 reconcile할 때마다 PDB를 생성하고 업데이트합니다. 운영 환경에서 안전한 기본 설정입니다.                                                |
+| `Enabled` (default) | 연산자는 조정할 때마다 PDB를 생성하고 업데이트합니다. 운영 환경에서 안전한 기본 설정입니다.                                                |
 | `Disabled`          | 연산자는 PDB를 생성하지 **않고**, 일치하는 레이블이 있는 기존 PDB를 **삭제합니다**. 모든 자발적 중단을 허용해야 하는 개발 클러스터에서 유용합니다.                  |
 | `Ignored`           | 연산자는 PDB를 생성하지도 삭제하지도 않습니다. 기존 PDB는 그대로 유지됩니다. 다른 시스템(예: 정책 admission, GitOps 도구)에서 PDB 관리를 담당하는 경우 사용하십시오. |
+
+`Enabled`로 설정한 경우, 클러스터가 [0으로 스케일링](/ko/products/kubernetes-operator/guides/scaling#scaling-to-zero)되어 있는 동안에는 보호할 파드가 없으므로 연산자가 PDB를 삭제합니다.
 
 예시 — 개발 클러스터에서 PDB 관리를 완전히 비활성화합니다:
 
@@ -885,26 +885,23 @@ spec:
   ## ClickHouse 설정 {#clickhouse-settings}
 </div>
 
-<div id="default-user-password">
-  ### 기본 `default` 사용자 비밀번호 {#default-user-password}
-</div>
+### 기본 `default` 사용자 비밀번호 {#default-user-password}
 
 `spec.settings.defaultUserPassword`는 내장된 `default`
 사용자의 비밀번호를 설정합니다. CR에 직접 인라인으로 지정하지 말고,
-생성한 시크릿(권장) 또는 ConfigMap의 키에 저장된 값을 사용하십시오:
+생성한 Secret의 키에 저장된 값을 사용하십시오:
 
 ```yaml
 spec:
   settings:
     defaultUserPassword:
       passwordType: password   # default; see "Password types" below
-      secret:                  # exactly one of secret or configMap
-        name: clickhouse-password   # name of the Secret/ConfigMap
+      secret:
+        name: clickhouse-password   # name of the Secret
         key: password               # the key inside it, not the password value
 ```
 
-`secret` 또는 `configMap` 중 정확히 하나만 지정하십시오. 선택한 항목에는 `name`(객체 이름)
-및 `key`(비밀번호가 들어 있는 항목)가 모두 포함되어야 합니다.
+`name`(Secret)과 `key`(비밀번호가 들어 있는 항목)를 모두 설정하십시오.
 
 <div id="password-types">
   #### 비밀번호 유형 {#password-types}
@@ -965,13 +962,15 @@ spec:
         key: password
 ```
 
-<div id="using-configmap-for-user-passwords">
-  #### ConfigMap 사용하기 {#using-configmap-for-user-passwords}
-</div>
+#### ConfigMap 사용하기 (사용 중단 권고) {#using-configmap-for-user-passwords}
 
-ConfigMap도 같은 방식으로 작동하지만, 내용은 시크릿처럼 보호되지 않습니다.
-민감하지 않거나 이미 해시된 값에만 사용하십시오. 예를 들어
-`password_sha256_hex` 다이제스트가 있습니다:
+<Warning>
+  `configMap` 소스는 사용 중단 권고 상태이며 `v1alpha2`에서 제거됩니다. ConfigMap은
+  Secret처럼 보호되지 않으며, 솔트가 적용되지 않은 비밀번호 해시는 완전 탐색으로 해독될 수 있습니다.
+  비밀번호는 평문이든 해시된 값이든 Secret에 저장하십시오.
+</Warning>
+
+ConfigMap은 Secret과 같은 방식으로 작동하지만, 내용은 보호되지 않습니다:
 
 ```yaml
 spec:
@@ -985,7 +984,7 @@ spec:
 
 <Note>
   ConfigMap에 평문 비밀번호를 넣지 마십시오. 평문
-  (`passwordType: password`) 값을 사용할 때는 시크릿을 사용하십시오.
+  (`passwordType: password`) 값을 사용할 때는 Secret을 사용하십시오.
 </Note>
 
 ### 구성의 사용자 지정 사용자 {#custom-users-in-configuration}
@@ -1041,9 +1040,7 @@ spec:
         readOnly: true
 ```
 
-<div id="database-sync">
-  ### 데이터베이스 동기화 {#database-sync}
-</div>
+### 데이터베이스 동기화 {#database-sync}
 
 새 레플리카의 데이터베이스 자동 동기화를 활성화합니다:
 
@@ -1055,11 +1052,11 @@ spec:
 
 활성화하면 연산자가 Replicated 및 통합 테이블을 새 레플리카에 동기화합니다.
 
-각 레플리카 파드에는 `clickhouse.com/ReplicaInitialized` readiness 게이트가 적용되므로, 연산자가 초기화를 완료한 후에만 새 레플리카가 공개 헤드리스 Service를 통해 게시됩니다. 초기화 과정에서는 `default` 데이터베이스가 Replicated 엔진으로 변환되고 스키마가 동기화됩니다. 그때까지 연산자와 다른 레플리카는 내부 Service를 통해 해당 레플리카에 연결합니다. `enableDatabaseSync: false`를 사용하면 연산자가 레플리카를 즉시 초기화된 것으로 표시하므로 readiness는 컨테이너 probe만 따릅니다.
+각 레플리카 파드에는 `clickhouse.com/ReplicaInitialized` 준비 상태 게이트가 적용되므로, 연산자가 초기화를 완료한 후에만 새 레플리카가 공개 헤드리스 Service를 통해 게시됩니다. 초기화 과정에서는 `default` 데이터베이스가 Replicated 엔진으로 변환되고 스키마가 동기화됩니다. 그때까지 연산자와 다른 레플리카는 내부 Service를 통해 해당 레플리카에 연결합니다. `enableDatabaseSync: false`를 사용하면 연산자가 레플리카를 즉시 초기화된 것으로 표시하므로 준비 상태는 컨테이너 프로브만 따릅니다.
 
 연산자는 데이터가 채워진 non-Replicated `default` 데이터베이스를 절대 삭제하지 않습니다. 이러한 레플리카도 스키마 준비 후 클라이언트 트래픽 처리를 시작하지만, 해당 데이터베이스 문제를 직접 해결할 때까지 클러스터는 이유가 `DefaultDatabaseNotReplicated`인 `SchemaInSync=False`를 보고합니다.
 
-축소 시 레플리카를 제거하기 전에 연산자는 먼저 해당 레플리카에서 클라이언트 트래픽을 로드 해제하고, 더 이상 게시되지 않을 때까지 기다린 후 남은 데이터를 유지되는 레플리카에 복제한 다음에만 삭제합니다.
+축소 시 레플리카를 제거하기 전에 연산자는 해당 레플리카에서 클라이언트 트래픽을 로드 해제하고, 남은 데이터를 유지되는 레플리카에 복제한 다음에만 삭제합니다. 종료 시 레플리카는 자신만 보유한 데이터 파트를 유지되는 레플리카가 가져갈 때까지 최대 1분간 대기합니다. [0으로 스케일링](/ko/products/kubernetes-operator/guides/scaling#scaling-to-zero)하면 유지되는 레플리카가 남지 않으므로 각 레플리카는 자신의 볼륨에 데이터를 그대로 보존합니다.
 
 ### 서버 로깅 {#server-logging}
 

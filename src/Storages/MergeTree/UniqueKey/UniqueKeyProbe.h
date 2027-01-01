@@ -26,12 +26,12 @@ enum class UniqueKeyProbeImplementation : uint8_t;
 
 /// UNIQUE KEY — write-path probe interface.
 ///
-/// The probe answers, for a batch of keys: "does this key already live in this
-/// partition, and if so, where?" The caller (the sink) supplies an active-parts
-/// snapshot that must stay stable for the duration of the call.
+/// The probe answers, for a batch of keys: "does this key already live in the
+/// given parts, and if so, where?" The caller (the sink) supplies the parts,
+/// which can be merged away during the call.
 ///
-/// Three outcomes per key, keyed by "newest-first among active parts":
-///   `NOT_FOUND`       — no active part contains the key (caller inserts fresh).
+/// Three outcomes per key, keyed by "newest-first among the given parts":
+///   `NOT_FOUND`       — none of the given parts contains the key.
 ///   `FOUND_LIVE`      — a part has the key with a live bitmap bit; `part` /
 ///                       `row_number` point to the newest such row.
 ///   `FOUND_ALL_DEAD`  — the key exists but every occurrence is bitmap-dead.
@@ -55,6 +55,17 @@ struct ProbeResult
     UInt64 row_number = 0;
 };
 
+/// A probe batch's encoded keys with their smallest and largest key in byte order, so a target can test
+/// the whole batch against its key range at once. The bounds are empty for an empty batch.
+struct EncodedKeyBatch
+{
+    explicit EncodedKeyBatch(std::vector<std::string_view> keys_);
+
+    std::vector<std::string_view> keys;
+    std::string_view min_key;
+    std::string_view max_key;
+};
+
 /// Minimal abstraction over "a part that might own the key". The probe driver
 /// encodes the key batch once (via `UniqueKeyEncoding`) and hands each target
 /// the encoded keys; the target never re-encodes. The driver traverses a
@@ -65,11 +76,11 @@ class IProbeTargetPart
 public:
     virtual ~IProbeTargetPart() = default;
 
-    /// For each `encoded_keys[i]`, set `out[i]` to the `_part_offset` of a
+    /// For each `encoded_keys.keys[i]`, set `out[i]` to the `_part_offset` of a
     /// matching row in this part, or `std::nullopt` if absent. `out` is resized
-    /// to `encoded_keys.size()`. The driver then checks the live bitmap.
+    /// to `encoded_keys.keys.size()`. The driver then checks the live bitmap.
     virtual void findRowIndexBatch(
-        const std::vector<std::string_view> & encoded_keys,
+        const EncodedKeyBatch & encoded_keys,
         std::vector<std::optional<UInt64>> & out) const = 0;
 
     /// Whether the row at `row_number` is bitmap-dead in this part.

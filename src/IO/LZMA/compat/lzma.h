@@ -1,7 +1,7 @@
 #pragma once
 
 /** A subset of the API of liblzma (XZ Utils) on top of the implementation in `IO/LZMA`.
-  * It exists only for the third-party libraries that can use liblzma: `libarchive` and `minizip-ng`, written in C, and `avro`.
+  * It exists only for the third-party libraries that can use liblzma: `libarchive`, written in C, and `avro`.
   * The code of ClickHouse uses `IO/LZMA/LZMA.h` instead.
   *
   * Only what these libraries need is here. The names, the values of the constants and the behaviour

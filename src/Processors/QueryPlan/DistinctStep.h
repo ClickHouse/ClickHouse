@@ -1,5 +1,7 @@
 #pragma once
+#include <Core/ColumnNumbers.h>
 #include <Core/Defines.h>
+#include <Core/SortDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 
@@ -31,8 +33,9 @@ public:
         UInt64 max_bytes_before_external_distinct = 0;
         double max_bytes_ratio_before_external_distinct = 0.;
 
-        /// Internal steps serialize these settings through `updatePlanSettings` even when spilling is
-        /// disabled. Defaults match the query settings, including the required nonzero buffer size.
+        /// Internal steps serialize these settings even when spilling is disabled. Defaults match the
+        /// query settings, including the required nonzero buffer size.
+        size_t max_external_merge_fan_in = 64;
         size_t min_free_disk_space = 0;
         String temporary_files_codec = "LZ4";
         UInt64 temporary_files_buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
@@ -58,7 +61,10 @@ public:
         bool pre_distinct_);
 
     [[nodiscard]] String getName() const override { return "Distinct"; }
-    [[nodiscard]] const Names & getColumnNames() const { return columns; }
+
+    /// Positions of the `DISTINCT` columns in the input header, and their names there. Empty means all columns.
+    [[nodiscard]] const ColumnNumbers & getColumnPositions() const { return columns; }
+    [[nodiscard]] Names getColumnNames() const;
 
     [[nodiscard]] String getSerializationName() const override { return pre_distinct ? "PreDistinct" : "Distinct"; }
 
@@ -84,8 +90,9 @@ public:
 
     [[nodiscard]] const Settings & getSettings() const { return settings; }
 
-    void applyOrder(SortDescription sort_desc) { distinct_sort_desc = std::move(sort_desc); }
-    [[nodiscard]] const SortDescription & getSortDescription() const override { return distinct_sort_desc; }
+    void applyOrder(const SortDescription & sort_desc);
+    [[nodiscard]] SortDescription getSortDescription() const override;
+    [[nodiscard]] const PositionalSortDescription & getPositionalSortDescription() const { return distinct_sort_desc; }
 
     /// Each input stream contains a disjoint set of the DISTINCT key values (e.g. because each stream
     /// corresponds to a separate partition and the partition key is a function of the DISTINCT columns).
@@ -130,15 +137,12 @@ private:
 
     Settings settings;
     UInt64 limit_hint;
-    const Names columns;
+    ColumnNumbers columns;
     bool pre_distinct;
-    SortDescription distinct_sort_desc;
+    PositionalSortDescription distinct_sort_desc;
     bool skip_stream_merging = false;
     bool parallel_distinct = false;
     bool preserve_input_order = false;
-    /// The step was read at step version 0, which predates `preserve_input_order`, so its unset flag does
-    /// not show that the order has no meaning. See `transformPipeline`.
-    bool input_order_unknown = false;
     bool coalesce_output = false;
     bool skip_deduplication = false;
     bool deduplicates_except_join = false;

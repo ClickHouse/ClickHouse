@@ -10,7 +10,7 @@ Une application cliente permettant d’interagir avec ClickHouse Keeper via son 
 
 ## Options {#clickhouse-keeper-client}
 
-* `-q QUERY`, `--query=QUERY` — Requête à exécuter. Si ce paramètre n&#39;est pas fourni, `clickhouse-keeper-client` démarrera en mode interactif.
+* `-q QUERY`, `--query=QUERY` — Requête à exécuter. La requête peut également être fournie sous forme d&#39;argument positionnel. Si ce paramètre n&#39;est pas fourni, `clickhouse-keeper-client` démarrera en mode interactif.
 * `-h HOST`, `--host=HOST` — Hôte du serveur. Valeur par défaut : `localhost`.
 * `-p N`, `--port=N` — Port du serveur. Valeur par défaut : 9181
 * `-c FILE_PATH`, `--config-file=FILE_PATH` — Définit le chemin du fichier de configuration à utiliser pour récupérer la chaîne de connexion. Par défaut, le premier fichier existant parmi `config.xml`, `config.yaml` et `config.yml` dans le répertoire courant est utilisé.
@@ -77,24 +77,34 @@ keeper foo bar
 2
 ```
 
+## Maintenir un nœud éphémère actif {#clickhouse-keeper-client-ephemeral-node}
+
+Un nœud éphémère n&#39;existe que tant que la session qui l&#39;a créé est active. Pour en maintenir un actif depuis un script shell, terminez la requête par `watch`, qui reste bloquant jusqu&#39;au déclenchement du watch. Le nœud est supprimé une fois le processus terminé et la session expirée :
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 --query "create /my_lock 'owner' EPHEMERAL; exists /my_lock w; watch w"
+```
+
+Le watch se déclenche si un autre client modifie ou supprime le nœud, ce qui met également fin à la commande.
+
 ## Commandes {#clickhouse-keeper-client-commands}
 
-* `ls '[path]' [watch_id]` -- Liste les nœuds du chemin indiqué (par défaut : cwd). Définit éventuellement un watch sur les enfants identifié par `watch_id`
+* `ls '[path]' [watch_id]` -- Liste les nœuds du chemin indiqué (par défaut : cwd). Définit éventuellement un watch sur les enfants identifié par `watch_id`
 * `cd '[path]'` -- Change le chemin courant (par défaut `.`)
 * `cp '<src>' '<dest>'`  -- Copie le nœud &#39;src&#39; vers le chemin &#39;dest&#39;
 * `cpr '<src>' '<dest>'`  -- Copie le sous-arbre du nœud &#39;src&#39; vers le chemin &#39;dest&#39;
 * `mv '<src>' '<dest>'`  -- Déplace le nœud &#39;src&#39; vers le chemin &#39;dest&#39;
 * `mvr '<src>' '<dest>'`  -- Déplace le sous-arbre du nœud &#39;src&#39; vers le chemin &#39;dest&#39;
 * `exists '<path>' [watch_id]` -- Renvoie `1` si le nœud existe, `0` sinon. Définit éventuellement un watch identifié par `watch_id`
-* `set '<path>' <value> [version]` -- Met à jour la valeur du nœud. Effectue la mise à jour uniquement si la version correspond (par défaut : -1)
+* `set '<path>' <value> [version]` -- Met à jour la valeur du nœud. Effectue la mise à jour uniquement si la version correspond (par défaut : -1)
 * `create '<path>' <value> [mode]` -- Crée un nouveau nœud avec la valeur définie
 * `touch '<path>'` -- Crée un nouveau nœud avec une chaîne vide comme valeur. Ne lève pas d&#39;exception si le nœud existe déjà
 * `get '<path>' [watch_id]` -- Renvoie la valeur du nœud. Définit éventuellement un watch sur les données identifié par `watch_id`
 * `watch <watch_id> [timeout_seconds]` -- Attend l&#39;événement de watch identifié par `watch_id` et affiche le type d&#39;événement et le chemin. Si `timeout_seconds` est spécifié, renvoie une erreur après le délai indiqué
-* `rm '<path>' [version]` -- Supprime le nœud uniquement si la version correspond (par défaut : -1)
+* `rm '<path>' [version]` -- Supprime le nœud uniquement si la version correspond (par défaut : -1)
 * `rmr '<path>' [limit]` -- Supprime récursivement le chemin si la taille du sous-arbre est inférieure à la limite. Confirmation requise (limite par défaut = 100)
 * `flwc <command>` -- Exécute une commande à quatre lettres
-* `help` -- Affiche ce message
+* `help [command]` -- Affiche ce message, ou l&#39;aide de la commande indiquée
 * `get_direct_children_number '[path]'` -- Renvoie le nombre de nœuds enfants directs sous un chemin donné
 * `get_all_children_number '[path]'` -- Renvoie le nombre total de nœuds enfants sous un chemin donné
 * `get_stat '[path]'` -- Renvoie les statistiques du nœud (par défaut `.`)

@@ -89,19 +89,30 @@ static void checkNoSSLPaths(const Poco::Util::AbstractConfiguration & config, co
                 key, contents_key);
     }
 }
+
+/// For `localhost`, `socket` makes the connection go to a Unix socket of the query's choosing instead of
+/// `host`:`port`, which is all `remote_url_allow_hosts` checks.
+static void checkNoSocket(const Poco::Util::AbstractConfiguration & config, const std::string & prefix)
+{
+    if (config.has(prefix + ".socket"))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "`socket` cannot be specified in a dictionary created with a DDL query. "
+            "It is only accepted in a dictionary defined in a server configuration file");
+}
 #endif
 
 void registerDictionarySourceMysql(DictionarySourceFactory & factory);
 void registerDictionarySourceMysql(DictionarySourceFactory & factory)
 {
     auto create_table_source = [=](const String & /*name*/,
-                                   [[maybe_unused]] const DictionaryStructure & dict_struct,
-                                   [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
-                                   [[maybe_unused]] const std::string & config_prefix,
-                                   [[maybe_unused]] Block & sample_block,
-                                   [[maybe_unused]] ContextPtr global_context,
+                                   const DictionaryStructure & dict_struct,
+                                   const Poco::Util::AbstractConfiguration & config,
+                                   const std::string & config_prefix,
+                                   Block & sample_block,
+                                   ContextPtr global_context,
                                    const std::string & /* default_database */,
-                                   [[maybe_unused]] bool created_from_ddl) -> DictionarySourcePtr {
+                                   bool created_from_ddl) -> DictionarySourcePtr {
 #if USE_MYSQL
         MySQLStreamSettings mysql_input_stream_settings(
             global_context->getSettingsRef(),
@@ -116,7 +127,10 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
         /// Every key here comes from the `CREATE DICTIONARY` query, including the keys that override a
         /// named collection, so this covers both of the branches below.
         if (created_from_ddl)
+        {
             checkNoSSLPaths(config, settings_config_prefix);
+            checkNoSocket(config, settings_config_prefix);
+        }
 
         std::optional<MySQLDictionarySource::Configuration> dictionary_configuration;
         auto named_collection = created_from_ddl ? tryGetNamedCollectionWithOverrides(config, settings_config_prefix, global_context) : nullptr;
@@ -201,6 +215,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                         {
                             const auto replica_prefix = settings_config_prefix + "." + replica_key;
                             checkNoSSLPaths(config, replica_prefix);
+                            checkNoSocket(config, replica_prefix);
                             /// Resolve the port the same way mysqlxx::Pool does, so the checked port
                             /// always matches the port the connection actually dials.
                             global_context->getRemoteHostFilter().checkHostAndPort(
@@ -218,8 +233,13 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 }
             }
 
-            pool = std::make_shared<mysqlxx::PoolWithFailover>(
-                mysqlxx::PoolFactory::instance().get(config, settings_config_prefix));
+            pool = std::make_shared<mysqlxx::PoolWithFailover>(mysqlxx::PoolFactory::instance().get(
+                config,
+                settings_config_prefix,
+                MYSQLXX_POOL_WITH_FAILOVER_DEFAULT_START_CONNECTIONS,
+                MYSQLXX_POOL_WITH_FAILOVER_DEFAULT_MAX_CONNECTIONS,
+                MYSQLXX_POOL_WITH_FAILOVER_DEFAULT_MAX_TRIES,
+                created_from_ddl));
         }
 
         if (dictionary_configuration->query.empty() && dictionary_configuration->table.empty())
@@ -227,12 +247,13 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
 
         return std::make_unique<MySQLDictionarySource>(dict_struct, *dictionary_configuration, std::move(pool), sample_block, mysql_input_stream_settings);
 #else
+        UNUSED(dict_struct, config, config_prefix, sample_block, global_context, created_from_ddl);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `mysql` is disabled because ClickHouse was built without mysql support.");
 #endif
     };
 
-    factory.registerSource("mysql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase"}}, Documentation{
+    factory.registerSource("mysql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase"}, .destination_keys = {"host", "port"}, .data_keys = {"db", "database", "table", "query", "where"}}, Documentation{
         .description = R"DOCS_MD(
 # MySQL dictionary source
 
@@ -329,31 +350,10 @@ There is no explicit parameter `secure`. When establishing an SSL-connection sec
 MySQL can be connected to on a local host via sockets. To do this, set `host` to `localhost` and `socket`. For any other `host`, `socket` is ignored and the connection goes over TCP. Without `socket`, the connection goes over TCP to `port`, also for `localhost`.
 
 <Note>
-`remote_url_allow_hosts` checks only `host` and `port`: the path in `socket` is not checked.
+`remote_url_allow_hosts` checks only `host` and `port`, not the path in `socket`, so `socket` is only accepted for a dictionary defined in a server configuration file. A `CREATE DICTIONARY` query that sets it, at the source or at one of its `<replica>` entries, is rejected with `BAD_ARGUMENTS`.
 </Note>
 
 Example of settings:
-
-<Tabs>
-<Tab title="DDL">
-
-```sql
-SOURCE(MYSQL(
-    host 'localhost'
-    socket '/path/to/socket/file.sock'
-    user 'clickhouse'
-    password 'qwerty'
-    db 'db_name'
-    table 'table_name'
-    where 'id=10'
-    invalidate_query 'SQL_QUERY'
-    fail_on_connection_loss 'true'
-    query 'SELECT id, value_1, value_2 FROM db_name.table_name'
-))
-```
-
-</Tab>
-<Tab title="Configuration file">
 
 ```xml
 <source>
@@ -371,9 +371,6 @@ SOURCE(MYSQL(
   </mysql>
 </source>
 ```
-
-</Tab>
-</Tabs>
 )DOCS_MD"
 #if !USE_MYSQL
             "\n\nCurrently unavailable, because this ClickHouse build does not include MySQL support."
@@ -544,7 +541,7 @@ std::string MySQLDictionarySource::doInvalidateQuery(const std::string & request
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
 
     QueryPipeline pipeline(std::make_unique<MySQLSource>(pool->get(), request, invalidate_sample_block, settings));
     return readInvalidateQuery(pipeline);

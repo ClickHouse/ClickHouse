@@ -271,9 +271,9 @@ GEO_REQUIRED_SCHEMA = [
     f("g", "GEOGRAPHY", "REQUIRED"),
 ]
 
-# GEOMETRYCOLLECTION is a valid GEOGRAPHY shape that the ClickHouse `Geometry` type cannot represent,
-# so reading such a value must raise an error instead of coercing it to another shape.
-GEO_UNSUPPORTED_SCHEMA = [
+# GEOMETRYCOLLECTION is a GEOGRAPHY shape that is read into the `GeometryCollection` alternative of
+# the ClickHouse `Geometry` type.
+GEO_COLLECTION_SCHEMA = [
     f("i", "INTEGER", "REQUIRED"),
     f("g", "GEOGRAPHY"),
 ]
@@ -387,6 +387,36 @@ BAD_MODE_SCHEMA = [
     f("s", "STRING", "OPTIONAL"),
 ]
 
+# DATETIME at the top level, in an array and in a record (a NULL record too), with the local times that
+# America/New_York skips (2024-03-10 02:30) and repeats (2024-11-03 01:30).
+DATETIME_SCHEMA = [
+    f("i", "INTEGER", "REQUIRED"),
+    f("dt", "DATETIME"),
+    f("dts", "DATETIME", "REPEATED"),
+    f(
+        "rec",
+        "RECORD",
+        "NULLABLE",
+        fields=[f("dt", "DATETIME"), f("req", "DATETIME", "REQUIRED")],
+    ),
+]
+
+DATETIME_ROWS = [
+    row(
+        "1",
+        "2024-03-10T02:30:00.250000",
+        [v("2024-11-03T01:30:00"), v("1960-06-15T12:00:00.500000")],
+        {"f": [v("2024-01-01T05:00:00.000065"), v("2024-03-10T03:30:00")]},
+    ),
+    row("2", "2024-11-03T01:30:00", None, None),
+    row(
+        "3",
+        None,
+        [v("2024-01-01T00:00:00")],
+        {"f": [v(None), v("2024-11-03T02:00:00")]},
+    ),
+]
+
 TABLES = {}
 
 
@@ -437,7 +467,7 @@ def reset_tables():
         },
         "test_geo_collection": {
             "type": "TABLE",
-            "schema": GEO_UNSUPPORTED_SCHEMA,
+            "schema": GEO_COLLECTION_SCHEMA,
             "rows": [json.loads(json.dumps(r)) for r in GEO_COLLECTION_ROWS],
         },
         "test_wide": {
@@ -469,6 +499,11 @@ def reset_tables():
             "type": "TABLE",
             "schema": BAD_MODE_SCHEMA,
             "rows": [],
+        },
+        "test_datetime": {
+            "type": "TABLE",
+            "schema": DATETIME_SCHEMA,
+            "rows": [json.loads(json.dumps(r)) for r in DATETIME_ROWS],
         },
     }
 

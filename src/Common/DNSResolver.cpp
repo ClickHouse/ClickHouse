@@ -18,7 +18,6 @@
 #include <Common/MultiVersion.h>
 #include <unordered_set>
 #include <Common/DNSPTRResolverProvider.h>
-#include <Common/Silk/FiberMutex.h>
 #include <Common/Silk/FiberScheduler.h>
 
 #include "config.h"
@@ -83,7 +82,10 @@ void splitHostAndPortImpl(const std::string & host_and_port, std::string & out_h
     {
         ++it;
         while (it != end && *it != ']')
-            out_host += *it++;
+        {
+            out_host += *it;
+            ++it;
+        }
         if (it == end)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Malformed IPv6 address");
         ++it;
@@ -91,14 +93,20 @@ void splitHostAndPortImpl(const std::string & host_and_port, std::string & out_h
     else /// Case '<IPv4 or domain name or something else>:<port>'
     {
         while (it != end && *it != ':')
-            out_host += *it++;
+        {
+            out_host += *it;
+            ++it;
+        }
     }
 
     if (it != end && *it == ':')
     {
         ++it;
         while (it != end)
-            port_str += *it++;
+        {
+            port_str += *it;
+            ++it;
+        }
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing port number");
@@ -231,7 +239,7 @@ struct DNSResolver::Impl
     using HostWithConsecutiveFailures = std::unordered_map<String, UInt32>;
     using AddressWithConsecutiveFailures = std::unordered_map<Poco::Net::IPAddress, UInt32>;
 
-    CacheBase<std::string, DNSResolver::CacheEntry, std::hash<std::string>, EqualWeightFunction<DNSResolver::CacheEntry>, Silk::FiberMutex> cache_host{CurrentMetrics::DNSHostsCacheBytes, CurrentMetrics::DNSHostsCacheSize, 1024};
+    CacheBase<std::string, DNSResolver::CacheEntry> cache_host{CurrentMetrics::DNSHostsCacheBytes, CurrentMetrics::DNSHostsCacheSize, 1024};
     CacheBase<Poco::Net::IPAddress, std::unordered_set<std::string>> cache_address{CurrentMetrics::DNSAddressesCacheBytes, CurrentMetrics::DNSAddressesCacheSize, 1024};
 
     std::mutex drop_mutex;

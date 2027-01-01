@@ -104,6 +104,9 @@ void registerAggregateFunctionDistinctJSONPathsAndTypes(AggregateFunctionFactory
 void registerAggregateFunctionMergedJSONPatch(AggregateFunctionFactory & factory);
 
 void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory);
+void registerAggregateFunctionGroupPolygonUnion(AggregateFunctionFactory & factory);
+void registerAggregateFunctionGroupPolygonIntersection(AggregateFunctionFactory & factory);
+void registerAggregateFunctionGroupConvexHull(AggregateFunctionFactory & factory);
 
 class AggregateFunctionCombinatorFactory;
 void registerAggregateFunctionCombinatorIf(AggregateFunctionCombinatorFactory &);
@@ -220,6 +223,9 @@ void registerAggregateFunctions()
         registerAggregateFunctionDistinctJSONPathsAndTypes(factory);
         registerAggregateFunctionMergedJSONPatch(factory);
         registerAggregateFunctionTimeseries(factory);
+        registerAggregateFunctionGroupPolygonUnion(factory);
+        registerAggregateFunctionGroupPolygonIntersection(factory);
+        registerAggregateFunctionGroupConvexHull(factory);
     }
 
     {

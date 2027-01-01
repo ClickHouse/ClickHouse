@@ -1,3 +1,8 @@
+/// Injects scheduling noise by interposing pthread primitives and delivering signals, to shake
+/// out races in testing. Both halves are POSIX-specific, and this is a test aid rather than
+/// something the client needs.
+#if !defined(OS_WINDOWS)
+
 // NOLINTBEGIN(readability-inconsistent-declaration-parameter-name,readability-else-after-return)
 
 #include <csignal>
@@ -10,6 +15,7 @@
 #include <mutex>
 #include <random>
 
+#include <base/clickhouseGetEnv.h>
 #include <base/sleep.h>
 
 #include <IO/ReadHelpers.h>
@@ -24,6 +30,10 @@
 #include <Common/thread_local_rng.h>
 
 #include "config.h" // USE_JEMALLOC
+
+#if USE_SILK
+#include <StdMutexHooks.h>
+#endif
 
 
 /// We will also wrap some thread synchronization functions to inject sleep/migration before or after.
@@ -62,17 +72,22 @@ namespace ErrorCodes
 }
 
 
+static void installStdMutexHooks();
+
 ThreadFuzzer::ThreadFuzzer()
 {
     initConfiguration();
     if (isEffective())
+    {
         started.store(true, std::memory_order_relaxed);
+        installStdMutexHooks();
+    }
 }
 
 template <typename T>
 static void initFromEnv(T & what, const char * name)
 {
-    const char * env = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env = clickhouseGetEnv(name);
     if (!env)
         return;
     what = parse<T>(env);
@@ -81,7 +96,7 @@ static void initFromEnv(T & what, const char * name)
 template <typename T>
 static void initFromEnv(std::atomic<T> & what, const char * name)
 {
-    const char * env = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env = clickhouseGetEnv(name);
     if (!env)
         return;
     what.store(parse<T>(env), std::memory_order_relaxed);
@@ -472,8 +487,48 @@ FOR_EACH_WRAPPED_FUNCTION(MAKE_WRAPPER_USING_INTERNAL_SYMBOLS)
 #endif
 
 #endif
+
+#if THREAD_FUZZER_WRAP_PTHREAD && USE_SILK
+static void beforeStdMutexLock()
+{
+    INJECTION_BEFORE(pthread_mutex_lock)
+}
+
+static void afterStdMutexLock()
+{
+    INJECTION_AFTER(pthread_mutex_lock)
+}
+
+static void beforeStdMutexUnlock()
+{
+    INJECTION_BEFORE(pthread_mutex_unlock)
+}
+
+static void afterStdMutexUnlock()
+{
+    INJECTION_AFTER(pthread_mutex_unlock)
+}
+
+static constexpr StdMutexHooks std_mutex_hooks{
+    .before_lock = beforeStdMutexLock,
+    .after_lock = afterStdMutexLock,
+    .before_unlock = beforeStdMutexUnlock,
+    .after_unlock = afterStdMutexUnlock,
+};
+
+static void installStdMutexHooks()
+{
+    setStdMutexHooks(&std_mutex_hooks);
+}
+#else
+static void installStdMutexHooks()
+{
+}
+#endif
 }
 
 #pragma clang diagnostic pop
 
 // NOLINTEND(readability-inconsistent-declaration-parameter-name,readability-else-after-return)
+
+#endif

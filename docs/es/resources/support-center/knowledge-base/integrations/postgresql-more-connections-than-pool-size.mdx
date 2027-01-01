@@ -1,0 +1,120 @@
+---
+title: '¿Por qué PostgreSQL muestra más conexiones desde ClickHouse que el valor de postgresql_connection_pool_size?'
+sidebarTitle: 'Conexiones de PostgreSQL por encima del tamaño del grupo'
+slug: /resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size
+description: 'El tamaño de grupo de 16 se aplica a un solo grupo, y cada tabla de PostgreSQL, base de datos, diccionario y réplica de ClickHouse tiene su propio grupo. Cómo contar los grupos y reducir las conexiones.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Sources', 'Settings', 'Troubleshooting']
+keywords: ['PostgreSQL', 'postgresql_connection_pool_size', 'grupo de conexiones', 'demasiadas conexiones', 'pg_stat_activity']
+---
+
+[`postgresql_connection_pool_size`](/es/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_size) (valor predeterminado: `16`) limita las conexiones de un solo grupo, no las de todo el servidor de ClickHouse.
+ClickHouse crea un grupo independiente para cada tabla, base de datos y diccionario que apunta a PostgreSQL, y cada servidor de ClickHouse tiene su propio conjunto de grupos.
+PostgreSQL ve la suma de todos ellos.
+
+## Qué tiene su propio grupo {#what-has-its-own-pool}
+
+| Objeto en ClickHouse                      | Grupos                                                 |
+| ----------------------------------------- | ------------------------------------------------------ |
+| Tabla con `ENGINE = PostgreSQL`           | Uno por tabla                                          |
+| Base de datos con `ENGINE = PostgreSQL`   | Uno por base de datos, compartido por todas sus tablas |
+| Diccionario con `SOURCE(POSTGRESQL(...))` | Uno por diccionario                                    |
+| Función de tabla `postgresql`             | Uno nuevo en cada llamada                              |
+
+Hay otros dos factores que multiplican esta cifra:
+
+* **Direcciones de PostgreSQL.** Si un objeto especifica varios hosts de PostgreSQL (`host1|host2` en la dirección, o varias entradas `replica` en un origen del diccionario), mantiene un grupo de `postgresql_connection_pool_size` conexiones por cada dirección.
+* **Réplicas de ClickHouse.** Cada servidor de ClickHouse mantiene sus propios grupos. En un cluster, y en un servicio de ClickHouse Cloud con varias réplicas, cada réplica que ejecuta consultas contra PostgreSQL abre sus propias conexiones.
+
+Por lo tanto, la cota superior es `pool size x pools x PostgreSQL addresses x ClickHouse replicas`.
+Por ejemplo, cinco tablas `PostgreSQL` con el tamaño de grupo predeterminado en tres réplicas pueden llegar a mantener 5 x 16 x 3 = 240 conexiones.
+
+## Cómo un grupo abre y mantiene conexiones {#how-a-pool-opens-and-keeps-connections}
+
+* Un grupo empieza vacío. Una consulta toma una conexión por cada tabla de PostgreSQL de la que lee o en la que inserta datos. Solo se abre una nueva conexión cuando todas las conexiones del grupo están en uso.
+* Cuando la consulta termina, la conexión vuelve al grupo y permanece abierta para la siguiente consulta. El grupo no cierra las conexiones inactivas, por lo que mantiene tantas conexiones como el número máximo de consultas que lo han usado simultáneamente, hasta el tamaño del grupo. Estas conexiones aparecen como sesiones inactivas en PostgreSQL.
+* Cuando todas las conexiones de un grupo están en uso, la consulta espera a que quede una libre: [`postgresql_connection_pool_wait_timeout`](/es/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_wait_timeout) milisegundos (valor predeterminado: `5000`) por intento, y realiza [`postgresql_connection_pool_retries`](/es/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_retries) intentos (valor predeterminado: `2`) antes de fallar.
+* Si ClickHouse detecta que una conexión de un pool está cerrada o rota, abre una nueva en su lugar. Si la conexión anterior se perdió en la red sin que PostgreSQL recibiera ninguna notificación, PostgreSQL puede seguir mostrando la sesión anterior hasta que sus propios mecanismos de keepalive o tiempos de espera de sesión la eliminen.
+
+## Contar los grupos y las conexiones {#count-the-pools-and-the-connections}
+
+La siguiente consulta muestra las tablas y los diccionarios que tienen un grupo en el servidor donde se ejecuta.
+En este ejemplo, el servidor tiene dos tablas `PostgreSQL` y un diccionario con una fuente de PostgreSQL:
+
+```sql
+SELECT
+    database,
+    name,
+    engine
+FROM system.tables
+WHERE (engine = 'PostgreSQL'
+        AND database NOT IN (SELECT name FROM system.databases WHERE engine = 'PostgreSQL'))
+    OR (engine = 'Dictionary' AND create_table_query ILIKE '%SOURCE(POSTGRESQL(%')
+ORDER BY database, name;
+```
+
+```text
+   ┌─database─┬─name─────────────┬─engine─────┐
+1. │ default  │ pg_customers     │ PostgreSQL │
+2. │ default  │ pg_orders        │ PostgreSQL │
+3. │ default  │ pg_products_dict │ Dictionary │
+   └──────────┴──────────────────┴────────────┘
+```
+
+La subconsulta excluye las tablas de las bases de datos con el motor `PostgreSQL`. Estas tablas también reportan el motor de tabla `PostgreSQL`, pero comparten el único grupo de su base de datos. Cuente cada una de estas bases de datos una sola vez; puede obtenerlas con `SELECT name FROM system.databases WHERE engine = 'PostgreSQL'`.
+
+En PostgreSQL, cuente las sesiones del usuario con el que se conecta ClickHouse, agrupadas por dirección del cliente y estado:
+
+```sql
+SELECT client_addr, state, count(*) AS connections
+FROM pg_stat_activity
+WHERE usename = 'pg_user'
+GROUP BY client_addr, state
+ORDER BY connections DESC;
+```
+
+## Reducir el número de conexiones {#reduce-the-number-of-connections}
+
+**Reduzca el tamaño del grupo de una tabla.** Desde ClickHouse 26.7, el motor de tabla `PostgreSQL` acepta los ajustes del grupo en una cláusula `SETTINGS`. Este motor no admite `ALTER TABLE ... MODIFY SETTING`, por lo que debe volver a crear la tabla existente:
+
+```sql
+CREATE OR REPLACE TABLE pg_orders
+(
+    id Int32,
+    amount Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', 'pg_password')
+SETTINGS
+    postgresql_connection_pool_size = 4,
+    postgresql_connection_pool_auto_close_connection = 1;
+
+SHOW CREATE TABLE pg_orders;
+```
+
+```text
+CREATE TABLE default.pg_orders
+(
+    `id` Int32,
+    `amount` Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', '[HIDDEN]')
+SETTINGS postgresql_connection_pool_size = 4, postgresql_connection_pool_auto_close_connection = 1
+```
+
+La función de tabla `postgresql` acepta los mismos ajustes como último argumento, por ejemplo, `SETTINGS postgresql_connection_pool_size = 2`.
+Una tabla creada sin esta cláusula toma los ajustes de consulta `postgresql_connection_pool_*` vigentes en el momento de su creación.
+
+Una base de datos `PostgreSQL` y un diccionario no almacenan los ajustes del grupo en sus definiciones. Cuando el servidor los carga tras un reinicio, toman los ajustes de consulta de su perfil de configuración predeterminado, así que es ahí donde debe cambiar el tamaño del grupo. En el caso de una tabla o una base de datos creada a partir de una [colección con nombre](/es/concepts/features/configuration/server-config/named-collections#named-collections-for-accessing-postgresql-database), la colección también puede incluir los ajustes del grupo.
+
+**Cierre las conexiones inactivas.** Si [`postgresql_connection_pool_auto_close_connection`](/es/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_auto_close_connection) se establece en `1`, la conexión se cierra cuando la consulta la devuelve al grupo, de modo que no quedan sesiones inactivas abiertas en PostgreSQL. A cambio, cada consulta abre una nueva conexión a PostgreSQL.
+
+**Use menos grupos.** Todas las tablas de una [base de datos `PostgreSQL`](/es/reference/engines/database-engines/postgresql) comparten el grupo de la base de datos, por lo que usar una sola base de datos en lugar de muchas tablas `PostgreSQL` independientes requiere un único grupo en lugar de muchos.
+
+Con un grupo más pequeño, las consultas concurrentes sobre el mismo objeto tienen que esperarse entre sí, así que dimensiónelo según el número de consultas que leen de PostgreSQL simultáneamente.
+
+## Páginas relacionadas {#related-pages}
+
+* [Motor de tabla `PostgreSQL`](/es/reference/engines/table-engines/integrations/postgresql#settings): los ajustes del grupo y sus valores predeterminados
+* [Función de tabla `postgresql`](/es/reference/functions/table-functions/postgresql)
+* [Origen del diccionario de PostgreSQL](/es/reference/statements/create/dictionary/sources/postgresql)

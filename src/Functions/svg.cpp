@@ -44,14 +44,39 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    /// The arity and the second argument's type are the signature's business; the geometry kind of
+    /// the first argument is not expressible there, so it is checked in `getReturnTypeImpl`.
     [[nodiscard]] String getSignatureString() const override
     {
         return "(Any, [String]) -> String";
     }
 
+    /// Both overloads run the base implementation, which checks the call against the signature above,
+    /// and then add the geometry-domain check the signature cannot express.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        /// `svg` is variadic, so `checkNumberOfArguments` lets any arity through and the base
+        /// implementation is the only thing that checks the call against the signature. Run it first,
+        /// so that `svg()` reports `NUMBER_OF_ARGUMENTS_DOESNT_MATCH` instead of reaching the
+        /// first argument's type of an empty vector.
+        auto return_type = IFunction::getReturnTypeImpl(arguments);
+
+        checkGeometryArgumentIsGeometry(arguments[0].type);
+        return return_type;
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        /// Same as above: the signature check guards `arguments[0]` and validates the optional style.
+        auto return_type = IFunction::getReturnTypeImpl(arguments);
+
+        checkGeometryArgumentIsGeometry(arguments[0]);
+        return return_type;
+    }
+
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override

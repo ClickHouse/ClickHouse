@@ -31,7 +31,7 @@ public:
     {
         for (size_t i = 0; i < nested_arguments.size(); ++i)
             if (!converted_nested_arguments[i]->equals(*nested_arguments[i]))
-                arguments[i] = std::make_shared<DataTypeArray>(converted_nested_arguments[i]);
+                arguments[i] = make_intrusive<DataTypeArray>(converted_nested_arguments[i]);
     }
 
     [[nodiscard]] DataTypes transformArguments(const DataTypes & arguments) const override

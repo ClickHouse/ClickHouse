@@ -1,0 +1,16 @@
+pk TabSeparatedWithNames, spelling	1
+pk TabSeparatedWithNames, same expression	1
+pk TabSeparatedWithNames, same type	1
+pk RowBinary, Nullable	1
+pk RowBinary, Nullable, IN	1
+pk key column	1
+pk large array	1
+set	1
+minmax	1
+bloom_filter	1
+projection	x\ttoUInt8(1)\n0\t1	1
+lambda minmax	1
+lambda set	1
+pk named tuple in query	1
+pk unnamed tuple in query	1
+pk RowBinary	1

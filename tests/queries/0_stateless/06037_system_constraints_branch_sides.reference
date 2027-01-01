@@ -1,0 +1,12 @@
+one row per constraint of the database, in blocks of one row
+c_a
+c_b
+c_x
+their number, unchanged by a block that holds them all
+3
+the two temporary tables of this session, each once, with an empty database
+1	tmp_one	c_y	CHECK
+1	tmp_two	c_z	ASSUME
+a user that may see t_one but not t_two sees the constraints of t_one only
+t_one	c_a	CHECK
+t_one	c_b	ASSUME

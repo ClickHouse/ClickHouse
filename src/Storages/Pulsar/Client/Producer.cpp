@@ -333,7 +333,8 @@ void ProducerImpl::send(std::string_view payload, std::optional<std::string_view
         pending.emplace();
         pending->payload = payload;
         pending->ordering_key = ordering_key;
-        pending->sequence_id = (*next_sequence_id)++;
+        pending->sequence_id = *next_sequence_id;
+        ++*next_sequence_id;
         pending->publish_time = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
 

@@ -20,6 +20,7 @@
 #include <base/Decimal.h>
 #include <base/sort.h>
 #include <base/types.h>
+#include <Common/CacheLine.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/RadixSort.h>
@@ -66,6 +67,7 @@ void callWithType(TypeIndex type, F && f)
     DISPATCH(Decimal64)
     DISPATCH(Decimal128)
     DISPATCH(Decimal256)
+    DISPATCH(Decimal512)
     DISPATCH(DateTime64)
 #undef DISPATCH
 
@@ -165,6 +167,14 @@ public:
         return low;
     }
 
+    void prefetchSearch() const override
+    {
+        __builtin_prefetch(entries.data() + entries.size() / 2, 0, 3);
+        /// Only the search knows which `RowRef` matches, so prefetch the start only for short arrays.
+        if (row_refs.size() <= CH_CACHE_LINE_SIZE / sizeof(RowRef))
+            __builtin_prefetch(row_refs.data(), 0, 3);
+    }
+
     const RowRef * findAsof(const IColumn & asof_column, size_t row_num) override
     {
         sort();
@@ -254,14 +264,8 @@ private:
 
 }
 
-StoredBlock::StoredBlock(Columns columns_, RowDataStorePtr row_store_)
-    : columns(std::move(columns_)), row_store(std::move(row_store_))
-{
-    rebuildReplicatedColumns();
-}
-
-StoredBlock::StoredBlock(Columns columns_, detail::Selector selector_, RowDataStorePtr row_store_)
-    : columns(std::move(columns_)), selector(std::move(selector_)), row_store(std::move(row_store_))
+StoredBlock::StoredBlock(Columns columns_, size_t rows_, RowDataStorePtr row_store_)
+    : columns(std::move(columns_)), rows(rows_), row_store(std::move(row_store_))
 {
     rebuildReplicatedColumns();
 }
@@ -292,10 +296,13 @@ size_t StoredBlock::allocatedBytes() const
     if (hasRowStore())
         allocated_bytes = row_store->allocatedBytes();
 
-    for (const auto & column : columns)
-        allocated_bytes += column->allocatedBytes();
+    /// Aliases can retain the same column at several positions. Avoid allocating a set here:
+    /// `HashJoin` also recomputes this size when shrinking a block fails under memory pressure.
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+        if (std::find(columns.begin(), it, *it) == it)
+            allocated_bytes += (*it)->allocatedBytes();
 
-    return allocated_bytes * selector.size() / row_nums;
+    return allocated_bytes * rows / row_nums;
 }
 
 void throwRowRefPointerTooLarge()
@@ -478,15 +485,15 @@ void StoredColumnsIndex::resolveEmitColumns(
         {
             auto emit_column = std::make_unique<EmitColumn>();
             emit_column->request_type = request.type;
-            /// The share of the bytes held by the rows the block's selector keeps, as `StoredBlock::allocatedBytes` counts.
+            /// The share of the bytes held by `StoredBlock::rows`, as `StoredBlock::allocatedBytes` counts.
             auto add_live_rows_bytes = [&](const StoredBlock & block, EmitByteSize size)
             {
                 const size_t block_rows = block.blockRows();
                 if (block_rows == 0)
                     return;
-                emit_column->emit_bytes += size.rows * block.selector.size() / block_rows;
-                emit_column->emit_dictionary_values_bytes += size.dictionary_values * block.selector.size() / block_rows;
-                emit_column->emit_rows += block.selector.size();
+                emit_column->emit_bytes += size.rows * block.rows / block_rows;
+                emit_column->emit_dictionary_values_bytes += size.dictionary_values * block.rows / block_rows;
+                emit_column->emit_rows += block.rows;
             };
             /// A shared dictionary is one dictionary for all the blocks pointing to it.
             UnorderedMapWithMemoryTracking<const IColumnUnique *, size_t> dictionary_indexes;
@@ -620,6 +627,7 @@ std::optional<TypeIndex> SortedLookupVectorBase::getTypeSize(const IColumn & aso
     DISPATCH(Decimal64)
     DISPATCH(Decimal128)
     DISPATCH(Decimal256)
+    DISPATCH(Decimal512)
     DISPATCH(DateTime64)
 #undef DISPATCH
 

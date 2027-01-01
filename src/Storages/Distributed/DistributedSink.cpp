@@ -1,3 +1,5 @@
+#include <base/pathToString.h>
+#include <Client/Connection.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Storages/Distributed/DistributedSink.h>
 #include <Storages/Distributed/DistributedAsyncInsertDirectoryQueue.h>
@@ -36,6 +38,8 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
+#include <Common/Scheduler/CurrentCPULease.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
@@ -137,7 +141,7 @@ bool shouldSkipShardOnInsert(const Settings & settings, int exception_code)
 
 }
 
-static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log)
+static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log, const ContextPtr & context)
 {
     if (blocksHaveEqualStructure(header, block))
         return block;
@@ -150,7 +154,7 @@ static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log
         block.cloneEmpty().getColumnsWithTypeAndName(),
         header.getColumnsWithTypeAndName(),
         ActionsDAG::MatchColumnsMode::Name,
-        nullptr);
+        context);
 
     auto converting_actions = std::make_shared<ExpressionActions>(std::move(converting_dag));
     Block converted = block;
@@ -165,9 +169,10 @@ static void writeBlockConvert(
     const Block & block,
     size_t repeats,
     LoggerPtr log,
+    const ContextPtr & context,
     const std::function<void()> & check_before_push = {})
 {
-    Block adopted_block = adoptBlock(executor.getHeader(), block, log);
+    Block adopted_block = adoptBlock(executor.getHeader(), block, log, context);
     for (size_t i = 0; i < repeats; ++i)
     {
         if (check_before_push)
@@ -211,6 +216,10 @@ DistributedSink::DistributedSink(
     , columns_to_send(columns_to_send_.begin(), columns_to_send_.end())
     , log(getLogger("DistributedSink"))
 {
+    /// A `Distributed` write starts a separate forwarded `INSERT`. Remote shards do not receive
+    /// `insert_source`, so clear it for local shards as well to keep attribution independent of locality.
+    context->setInsertSource(std::nullopt);
+
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::max_distributed_depth] && context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
         throw Exception(ErrorCodes::TOO_LARGE_DISTRIBUTED_DEPTH, "Maximum distributed depth exceeded");
@@ -358,9 +367,16 @@ void DistributedSink::initWritingJobs(const Block & first_block, size_t start, s
 }
 
 
+void DistributedSink::waitForPool()
+{
+    CPULeaseParkGuard cpu_park;
+    pool->wait();
+}
+
+
 void DistributedSink::waitForJobs()
 {
-    pool->wait();
+    waitForPool();
 
     /// Neither the elapsed-time verdict below nor the job count says anything useful about an insert
     /// that is being cancelled.
@@ -400,6 +416,14 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
+
+        /// The executor keeps its CPU slot between the blocks, so park it when the job ends.
+        if (job.executor)
+            job.executor->unparkCPUSlot();
+        SCOPE_EXIT({
+            if (job.executor)
+                job.executor->parkCPUSlot();
+        });
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -529,7 +553,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
             CurrentMetrics::Increment metric_increment{CurrentMetrics::DistributedSend};
 
-            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log);
+            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log, context);
             FailPointInjection::pauseFailPoint(FailPoints::distributed_sink_pause_before_push);
             throwIfCancelled();
             job.executor->push(adopted_shard_block);
@@ -563,7 +587,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                 job.executor->start();
             }
 
-            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, [this] { throwIfCancelled(); });
+            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, context, [this] { throwIfCancelled(); });
         }
 
         job.blocks_written += 1;
@@ -651,7 +675,7 @@ void DistributedSink::writeSync(const Block & block)
     }
     catch (...)
     {
-        pool->wait();
+        waitForPool();
         throw;
     }
 
@@ -707,13 +731,13 @@ void DistributedSink::onFinish()
         }
         catch (...)
         {
-            pool->wait();
+            waitForPool();
             throw;
         }
 
         try
         {
-            pool->wait();
+            waitForPool();
             log_performance();
         }
         catch (Exception & exception)
@@ -881,7 +905,7 @@ void DistributedSink::writeToLocal(const Cluster::ShardInfo & shard_info, const 
         PushingPipelineExecutor executor(block_io.pipeline);
 
         executor.start();
-        writeBlockConvert(executor, block, repeats, log);
+        writeBlockConvert(executor, block, repeats, log, context);
         executor.finish();
     }
     catch (...)
@@ -896,6 +920,10 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
 {
     OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
     span.addAttribute("clickhouse.shard_num", shard_info.shard_num);
+
+    /// The queue does not keep `ClientInfo::is_restricted_replay`, so a replay is refused before it is queued.
+    if (!cluster->getSecret().empty())
+        Connection::checkCanSendOverClusterSecret(context->getClientInfo());
 
     const auto & settings = context->getSettingsRef();
     const auto & distributed_settings = storage.getDistributedSettingsRef();
@@ -951,8 +979,8 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
         const std::string path(disk_path + data_path + *it);
         const std::string tmp_path(path + "/tmp/");
 
-        fs::create_directory(path);
-        fs::create_directory(tmp_path);
+        fs::create_directory(pathFromString(path));
+        fs::create_directory(pathFromString(tmp_path));
 
         const std::string file_name(toString(storage.file_names_increment.get()) + ".bin");
 
@@ -1032,7 +1060,13 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             /// query. Kept out of the embedded `ClientInfo` above for the same layout-compatibility reason
             /// as `client_agent`.
             writeStringBinary(context->getClientInfo().http_handler_name, header_buf);
-            writeStringBinary(context->getClientInfo().http_request_url, header_buf);
+            writeStringBinary(maskSensitiveQueryParametersInURI(context->getClientInfo().http_request_url), header_buf);
+
+            /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI
+            /// extension of the initiating query. Kept out of the embedded `ClientInfo` above for the same
+            /// layout-compatibility reason as `client_agent`.
+            writeStringBinary(context->getClientInfo().http_host, header_buf);
+            writeStringBinary(context->getClientInfo().tls_sni, header_buf);
 
             /// Add new fields here, for example:
             /// writeVarUInt(my_new_data, header_buf);
@@ -1042,7 +1076,11 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             const std::string_view header = header_buf.stringView();
             writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
             writeStringBinary(header, out);
-            writePODBinary(CityHash_v1_0_2::CityHash128(header.data(), header.size()), out);
+            /// The checksum is two little-endian numbers, as the checksum of a compressed block:
+            /// the file may be read on a platform with another byte order.
+            const auto header_checksum = CityHash_v1_0_2::CityHash128(header.data(), header.size());
+            writeBinaryLittleEndian(header_checksum.low64, out);
+            writeBinaryLittleEndian(header_checksum.high64, out);
 
             stream.write(block);
 
@@ -1052,10 +1090,10 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
                 out.sync();
         }
 
-        file_size = fs::file_size(first_file_tmp_path);
+        file_size = fs::file_size(pathFromString(first_file_tmp_path));
 
         // Create hardlink here to reuse increment number
-        auto bin_file = (fs::path(path) / file_name).string();
+        auto bin_file = pathToGenericString(pathFromString(path) / file_name);
         auto directory_queue = storage.getDirectoryQueue(disk, *it);
         {
             createHardLink(first_file_tmp_path, bin_file);
@@ -1068,10 +1106,10 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
     /// Make hardlinks
     for (; it != dir_names.end(); ++it)
     {
-        const std::string path(fs::path(disk_path) / (data_path + *it));
-        fs::create_directory(path);
+        const std::string path(pathToGenericString(pathFromString(disk_path) / pathFromString(data_path + *it)));
+        fs::create_directory(pathFromString(path));
 
-        auto bin_file = (fs::path(path) / (toString(storage.file_names_increment.get()) + ".bin")).string();
+        auto bin_file = pathToGenericString(pathFromString(path) / (toString(storage.file_names_increment.get()) + ".bin"));
         auto directory_queue = storage.getDirectoryQueue(disk, *it);
         {
             createHardLink(first_file_tmp_path, bin_file);
@@ -1082,7 +1120,7 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
 
     /// remove the temporary file, enabling the OS to reclaim inode after all threads
     /// have removed their corresponding files
-    fs::remove(first_file_tmp_path);
+    fs::remove(pathFromString(first_file_tmp_path));
 }
 
 }

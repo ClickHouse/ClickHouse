@@ -71,3 +71,16 @@ FROM numbers(1000);
 
 SELECT arrayMap(a -> round(a, 2), (quantilesDDMerge(0.001, 0.9)(sketch)))
 FROM `02919_ddsketch_quantile`;
+
+SELECT '10'; -- empty Date and DateTime input gives the default value, as in the other quantile functions
+SELECT quantileDD(0.01, 0.5)(toDate(number)) FROM numbers(0);
+SELECT quantileDD(0.01, 0.5)(toDateTime(number, 'UTC')) FROM numbers(0);
+SELECT quantilesDD(0.01, 0.1, 0.9)(toDate(number)) FROM numbers(0);
+SELECT quantileDDIf(0.01, 0.5)(toDateTime(number, 'UTC'), number > 10) FROM numbers(10);
+
+SELECT '11'; -- the bin of a value at the top of the Date and DateTime range is above the range
+SELECT quantileDD(0.001, 0.5)(toDate('2149-06-06'));
+SELECT quantilesDD(0.001, 0.5)(toDate('2149-06-06'));
+SELECT quantileDD(0.001, 0.5)(toDateTime(4294967295, 'UTC'));
+SELECT quantileDD(0.001, 0.5)(d) >= toDate('2149-01-01') FROM (SELECT arrayJoin([toDate('2149-06-04'), toDate('2149-06-05'), toDate('2149-06-06')]) AS d);
+SELECT arrayMap(x -> x >= toDate('2147-01-01'), quantilesDD(0.02, 0.1, 0.5, 0.9)(d)) FROM (SELECT arrayJoin([toDate('2149-06-04'), toDate('2149-06-05'), toDate('2149-06-06')]) AS d);

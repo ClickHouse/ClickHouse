@@ -30,6 +30,7 @@ void registerStorageLoop(StorageFactory & factory);
 void registerStorageFuzzQuery(StorageFactory & factory);
 void registerStorageTimeSeries(StorageFactory & factory);
 void registerStorageElasticsearch(StorageFactory & factory);
+void registerStorageMSSQL(StorageFactory & factory);
 void registerStorageAlias(StorageFactory & factory);
 
 #if USE_ARROWFLIGHT
@@ -75,15 +76,13 @@ void registerStorageMySQL(StorageFactory & factory);
 #if USE_MONGODB
 void registerStorageMongoDB(StorageFactory & factory);
 #endif
-#if USE_YTSAURUS
-void registerStorageYTsaurus(StorageFactory & factory);
-#endif
 
+void registerStorageYTsaurus(StorageFactory & factory);
 void registerStorageRedis(StorageFactory & factory);
 void registerStorageBigQuery(StorageFactory & factory);
 
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
@@ -120,6 +119,8 @@ void registerStorageKeeperMap(StorageFactory & factory);
 
 void registerStorageObjectStorage(StorageFactory & factory);
 
+void registerStorageOracle(StorageFactory & factory);
+
 void registerStorages()
 {
     auto & factory = StorageFactory::instance();
@@ -148,6 +149,7 @@ void registerStorages()
     registerStorageFuzzQuery(factory);
     registerStorageTimeSeries(factory);
     registerStorageElasticsearch(factory);
+    registerStorageMSSQL(factory);
     registerStorageAlias(factory);
 
 #if USE_ARROWFLIGHT
@@ -197,7 +199,7 @@ void registerStorages()
     registerStorageRedis(factory);
     registerStorageBigQuery(factory);
 
-#if USE_RDKAFKA
+#if USE_KAFKA
     registerStorageKafka(factory);
 #endif
 
@@ -233,6 +235,8 @@ void registerStorages()
     registerStorageKeeperMap(factory);
 
     registerStorageObjectStorage(factory);
+
+    registerStorageOracle(factory);
 }
 
 }

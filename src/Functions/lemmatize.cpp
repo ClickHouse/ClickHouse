@@ -15,7 +15,7 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_nlp_functions;
+    extern const SettingsBool allow_nlp_functions;
 }
 
 namespace ErrorCodes
@@ -30,8 +30,8 @@ namespace
 struct LemmatizeImpl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         const Lemmatizer & lemmatizer)
@@ -60,10 +60,10 @@ public:
     static constexpr auto name = "lemmatize";
     static FunctionPtr create(ContextPtr context)
     {
-        if (!context->getSettingsRef()[Setting::allow_experimental_nlp_functions])
+        if (!context->getSettingsRef()[Setting::allow_nlp_functions])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Natural language processing function '{}' is experimental. "
-                            "Set `allow_experimental_nlp_functions` setting to enable it", name);
+                            "Natural language processing function '{}' is in Beta. "
+                            "Set `allow_nlp_functions` setting to enable it", name);
 
         return std::make_shared<FunctionLemmatize>(context->getLemmatizers());
     }
@@ -119,13 +119,13 @@ public:
 REGISTER_FUNCTION(Lemmatize)
 {
     FunctionDocumentation::Description description = R"(
-<ExperimentalBadge/>
+<BetaBadge/>
 <CloudNotSupportedBadge/>
 
-<Warning>
-This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
-Set `allow_experimental_nlp_functions = 1` to enable it.
-</Warning>
+<Note>
+This function is in Beta.
+Set `allow_nlp_functions = 1` to enable it.
+</Note>
 
 Performs lemmatization on a given word.
 The English model (`en`) is built in. It is the English LemmaGen model of [lemmagen3](https://github.com/vpodpecan/lemmagen3) by Vid Podpečan,
@@ -151,7 +151,7 @@ and specified in the server configuration, which also overrides the built-in mod
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the lemmatized form of the word", {"String"}};
     FunctionDocumentation::Examples examples = {
-        {"English lemmatization", "SET allow_experimental_nlp_functions = 1;\nSELECT lemmatize('en', 'wolves')", "wolf"}
+        {"English lemmatization", "SET allow_nlp_functions = 1;\nSELECT lemmatize('en', 'wolves')", "wolf"}
     };
     FunctionDocumentation::IntroducedIn introduced_in = {21, 9};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::NLP;

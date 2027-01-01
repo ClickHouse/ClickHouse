@@ -68,6 +68,7 @@ namespace DB::ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 extern const int LIMIT_EXCEEDED;
+extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
@@ -131,9 +132,9 @@ static Block getPositionDeleteFileSampleBlock()
 {
     ColumnsWithTypeAndName delete_file_columns_desc;
     delete_file_columns_desc.push_back(
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), IcebergPositionDeleteTransform::data_file_path_column_name));
+        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), IcebergPositionDeleteTransform::data_file_path_column_name));
     delete_file_columns_desc.push_back(
-        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), IcebergPositionDeleteTransform::positions_column_name));
+        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), IcebergPositionDeleteTransform::positions_column_name));
 
     return Block(delete_file_columns_desc);
 }
@@ -329,7 +330,7 @@ static Poco::JSON::Object::Ptr addRowLineageFields(const Poco::JSON::Object::Ptr
 
 static void addRowLineageColumns(Block & data_block, const Block & source_block)
 {
-    const auto lineage_type = makeNullable(std::make_shared<DataTypeInt64>());
+    const auto lineage_type = makeNullable(make_intrusive<DataTypeInt64>());
     const auto & source_row_ids = source_block.getByName(row_id_column).column;
     auto row_ids = lineage_type->createColumn();
     row_ids->reserve(source_row_ids->size());
@@ -351,8 +352,8 @@ static void addRowLineageColumns(Block & data_block, const Block & source_block)
 static SharedHeader addRowLineageColumns(const SharedHeader & sample_block)
 {
     Block result = *sample_block;
-    result.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), row_id_column));
-    result.insert(ColumnWithTypeAndName(makeNullable(std::make_shared<DataTypeInt64>()), last_updated_sequence_number_column));
+    result.insert(ColumnWithTypeAndName(makeNullable(make_intrusive<DataTypeInt64>()), row_id_column));
+    result.insert(ColumnWithTypeAndName(makeNullable(make_intrusive<DataTypeInt64>()), last_updated_sequence_number_column));
     return std::make_shared<const Block>(std::move(result));
 }
 
@@ -365,7 +366,8 @@ static void addMatchedRowPositions(const Block & block, std::map<String, roaring
     auto positions = block.getByName(block_row_number).column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(positions.get()))
     {
-        if (std::ranges::any_of(nullable->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+        auto null_map = nullable->tryGetNullMapData();
+        if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
         positions = nullable->getNestedColumnPtr();
     }
@@ -598,8 +600,8 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
             ColumnPtr row_numbers = partition_chunk.getColumns()[col_position_index];
             if (const ColumnNullable * nullable = typeid_cast<const ColumnNullable *>(row_numbers.get()))
             {
-                const auto & null_map = nullable->getNullMapData();
-                if (std::any_of(null_map.begin(), null_map.end(), [](UInt8 x) { return x != 0; }))
+                auto null_map = nullable->tryGetNullMapData();
+                if (null_map && std::any_of(null_map->begin(), null_map->end(), [](UInt8 x) { return x != 0; }))
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected null _row_number");
                 row_numbers = nullable->getNestedColumnPtr();
             }
@@ -729,9 +731,8 @@ static std::optional<IcebergPathFromMetadata> getCurrentManifestListPath(const P
     for (size_t i = 0; i < snapshots->size(); ++i)
     {
         auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id
-            && snapshot->has(f_manifest_list))
-            return IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+        if (snapshot->has(f_metadata_snapshot_id) && snapshot->getValue<Int64>(f_metadata_snapshot_id) == current_snapshot_id)
+            return IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(snapshot));
     }
     return std::nullopt;
 }
@@ -783,7 +784,9 @@ static DeletionVectorPlan planDeletionVectors(
     for (size_t manifest_index = 0; manifest_index < manifest_list.size(); ++manifest_index)
     {
         const auto & manifest = manifest_list[manifest_index];
-        auto files_handle = getManifestFileEntriesHandle(object_storage, persistent_table_components, context, log, manifest, current_schema_id);
+        auto files_handle = getManifestFileEntriesHandle(
+            object_storage, persistent_table_components, context, log, manifest, current_schema_id,
+            metadata->getValue<Int32>(f_format_version), tryGetPartitionSpecs(metadata));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -829,7 +832,7 @@ static DeletionVectorPlan planDeletionVectors(
 
         auto object_info = std::make_shared<IcebergDataObjectInfo>(
             matched_file.entry, path_resolver.resolve(data_file_path), current_schema_id,
-            std::vector<std::pair<String, Field>>{});
+            PartitionColumnValues{});
         auto add_position_delete = [&](const ProcessedManifestFileEntryPtr & position_delete, PositionDeleteScope scope)
         {
             const auto & delete_entry = *position_delete->parsed_entry;
@@ -1034,7 +1037,7 @@ static bool writeMetadataFiles(
     const DataLakeStorageSettings & data_lake_settings,
     String write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    StorageID table_id,
+    const StorageID & table_id,
     Poco::JSON::Object::Ptr metadata,
     const String & base_catalog_metadata_location,
     Poco::JSON::Object::Ptr partititon_spec,
@@ -1048,7 +1051,7 @@ static bool writeMetadataFiles(
 
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
     Int64 parent_snapshot = -1;
-    if (metadata->has(Iceberg::f_current_snapshot_id))
+    if (metadata->has(Iceberg::f_current_snapshot_id) && !metadata->isNull(Iceberg::f_current_snapshot_id))
         parent_snapshot = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
 
     auto sum_files = [](const DataFileWriteResultWithStats & set) -> std::tuple<Int64, Int64, Int64>
@@ -1165,7 +1168,7 @@ static bool writeMetadataFiles(
                 Iceberg::ManifestPartitioning{
                     .spec_id = partition_spec_id,
                     .spec = partititon_spec,
-                    .columns = chunk_partitioner ? chunk_partitioner->getColumns() : std::vector<String>{},
+                    .columns = chunk_partitioner ? chunk_partitioner->getPartitionFieldNames() : std::vector<String>{},
                     .types = chunk_partitioner ? chunk_partitioner->getResultTypes() : DataTypes{}},
                 write_format,
                 sample_block,
@@ -1237,7 +1240,7 @@ static bool writeMetadataFiles(
                 persistent_table_components.metadata_compression_method,
                 /* ignore_metadata_pointer_overrides */ true);
             return getMetadataJSONObject(
-                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), latest.compression_method, std::nullopt);
+                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), std::nullopt);
         };
 
         if (!commitMetadataFile(
@@ -1311,7 +1314,8 @@ void validateSnapshotForMutation(
     Int32 current_schema_id,
     bool allow_deletion_vectors,
     const Poco::JSON::Object::Ptr & partition_spec,
-    RecordedTruncateValues & recorded_truncate_values)
+    RecordedTruncateValues & recorded_truncate_values,
+    Int64 default_spec_id)
 {
     if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
         return;
@@ -1351,9 +1355,27 @@ void validateSnapshotForMutation(
     for (const auto & manifest_list_entry : manifest_list_entries)
     {
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_table_components, context, log, manifest_list_entry, current_schema_id);
+            object_storage,
+            persistent_table_components,
+            context,
+            log,
+            manifest_list_entry,
+            current_schema_id,
+            metadata->getValue<Int32>(f_format_version),
+            tryGetPartitionSpecs(metadata));
+        const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
-        for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
+        /// Position deletes carry the default spec id, and readers apply them only to data files of the
+        /// same spec id, even when another spec id has an identical layout. Deletion vectors are written
+        /// under the spec id of their data file, so they are not affected.
+        if (!allow_deletion_vectors && manifest_list_entry.partition_spec_id != default_spec_id && !data_files.empty())
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot mutate an Iceberg table whose data was written under a partition spec other "
+                "than the current default-spec-id {}: partition-spec evolution is not supported for mutations",
+                default_spec_id);
+
+        for (const auto & file_entry : data_files)
         {
             const String & file_format = file_entry->parsed_entry->file_format;
             if (Poco::toLower(file_format) != "parquet")
@@ -1420,7 +1442,7 @@ void mutate(
     ContextPtr context,
     StoragePtr storage_ptr,
     StorageMetadataPtr storage_metadata,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
@@ -1434,9 +1456,8 @@ void mutate(
     if (!common_path.starts_with('/'))
         common_path = "/" + common_path;
 
-    const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
     int max_retries = MAX_TRANSACTION_RETRIES;
-    while (--max_retries > 0)
+    for (--max_retries; max_retries > 0; --max_retries)
     {
         auto log = getLogger("IcebergMutations");
 
@@ -1460,7 +1481,9 @@ void mutate(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
+        const bool write_statistics
+            = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 
         const auto format_version = metadata->getValue<Int32>(f_format_version);
         if (format_version < 2)
@@ -1490,9 +1513,22 @@ void mutate(
             }
         }
 
+        /// Reject a malformed table for every mutation kind before dereferencing current_schema.
+        if (!current_schema)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no schema matching current-schema-id {}",
+                current_schema_id);
+
+        /// partititon_spec is dereferenced below for every mutation kind (UPDATE and DELETE).
+        if (!partititon_spec)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no partition spec matching default-spec-id {}",
+                partition_spec_id);
+
         /// The validation resolves source types in this schema, which a concurrent commit may have just added.
-        if (current_schema)
-            persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
+        persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
 
         /// Validate against the freshly-fetched snapshot. Bound to this exact
         /// metadata version, so a concurrent writer that commits non-Parquet
@@ -1507,13 +1543,14 @@ void mutate(
             static_cast<Int32>(current_schema_id),
             /* allow_deletion_vectors */ format_version >= 3,
             partititon_spec,
-            recorded_truncate_values);
+            recorded_truncate_values,
+            partition_spec_id);
 
         TableStateSnapshot current_iceberg_snapshot;
         current_iceberg_snapshot.metadata_file_path = metadata_path;
         current_iceberg_snapshot.metadata_version = last_version;
         current_iceberg_snapshot.schema_id = static_cast<Int32>(current_schema_id);
-        if (metadata->has(Iceberg::f_current_snapshot_id))
+        if (metadata->has(Iceberg::f_current_snapshot_id) && !metadata->isNull(Iceberg::f_current_snapshot_id))
         {
             Int64 snapshot_id_val = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
             if (snapshot_id_val >= 0)
@@ -1523,6 +1560,17 @@ void mutate(
         fresh_storage_metadata->setDataLakeTableState(DataLakeTableStateSnapshot{current_iceberg_snapshot});
 
         const auto sample_block = std::make_shared<const Block>(fresh_storage_metadata->getSampleBlock());
+
+        /// UPDATE writes data files through the positional INSERT-sink mapping, and both UPDATE and
+        /// DELETE build ChunkPartitioner from the current schema against this (possibly stale) header,
+        /// so guard every mutation against stale-schema drift.
+        validateInputSchemaMatchesCurrentIcebergSchema(
+            persistent_table_components.schema_processor,
+            current_schema,
+            static_cast<Int32>(current_schema_id),
+            sample_block->getNamesAndTypesList(),
+            /*allow_missing_fields=*/false);
+
         std::optional<ChunkPartitioner> chunk_partitioner;
         if (partititon_spec->has(Iceberg::f_fields) && partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
             chunk_partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, sample_block);
@@ -1705,7 +1753,7 @@ static std::optional<String> findFieldWithoutSourceColumn(const Poco::JSON::Obje
 void alter(
     const AlterCommands & params,
     ContextPtr context,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
@@ -1740,7 +1788,7 @@ void alter(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
 
         /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
         const auto & command = params[0];

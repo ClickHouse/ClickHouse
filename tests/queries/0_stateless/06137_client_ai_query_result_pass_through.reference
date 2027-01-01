@@ -1,0 +1,4 @@
+raw_same_as_typed: yes
+pretty_same_as_typed: yes
+raw_has_sequences_of_data: yes
+pretty_has_colors_of_data: yes

@@ -29,35 +29,35 @@ ColumnsDescription StorageSystemRowPolicies::getColumnsDescription()
 {
     ColumnsDescription description
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of a row policy."},
-        {"short_name", std::make_shared<DataTypeString>(),
+        {"name", make_intrusive<DataTypeString>(), "Name of a row policy."},
+        {"short_name", make_intrusive<DataTypeString>(),
             "Short name of a row policy. Names of row policies are compound, for example: myfilter ON mydb.mytable. "
             "Here 'myfilter ON mydb.mytable' is the name of the row policy, 'myfilter' is it's short name."
         },
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name. Empty if policy for database."},
-        {"id", std::make_shared<DataTypeUUID>(), "Row policy ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Name of the directory where the row policy is stored."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name. Empty if policy for database."},
+        {"id", make_intrusive<DataTypeUUID>(), "Row policy ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Name of the directory where the row policy is stored."},
     };
 
     for (auto filter_type : collections::range(RowPolicyFilterType::MAX))
     {
         const auto & filter_type_info = RowPolicyFilterTypeInfo::get(filter_type);
-        description.add({filter_type_info.name, std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), filter_type_info.description});
+        description.add({filter_type_info.name, make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), filter_type_info.description});
     }
 
-    description.add({"is_restrictive", std::make_shared<DataTypeUInt8>(),
+    description.add({"is_restrictive", make_intrusive<DataTypeUInt8>(),
         "Shows whether the row policy restricts access to rows. Value: "
         "• 0 — The row policy is defined with `AS PERMISSIVE` clause, "
         "• 1 — The row policy is defined with AS RESTRICTIVE clause."
     });
-    description.add({"apply_to_all", std::make_shared<DataTypeUInt8>(),
+    description.add({"apply_to_all", make_intrusive<DataTypeUInt8>(),
         "Shows that the row policies set for all roles and/or users."
     });
-    description.add({"apply_to_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+    description.add({"apply_to_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
         "List of the roles and/or users to which the row policies is applied."
     });
-    description.add({"apply_to_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+    description.add({"apply_to_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
         "The row policies is applied to all roles and/or users excepting of the listed ones."
     });
 
@@ -83,12 +83,18 @@ void StorageSystemRowPolicies::fillData(MutableColumns & res_columns, ContextPtr
         all_columns.push_back(column.type->createColumn());
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_short_name = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_database = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_table = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_id = assert_cast<ColumnUUID &>(*all_columns[column_index++]).getData();
-    auto & column_storage = assert_cast<ColumnString &>(*all_columns[column_index++]);
+    auto & column_name = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_short_name = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_database = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_table = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_id = assert_cast<ColumnUUID &>(*all_columns[column_index]).getData();
+    ++column_index;
+    auto & column_storage = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
 
     ColumnString * column_filter[static_cast<size_t>(RowPolicyFilterType::MAX)];
     NullMap * column_filter_null_map[static_cast<size_t>(RowPolicyFilterType::MAX)];
@@ -98,15 +104,20 @@ void StorageSystemRowPolicies::fillData(MutableColumns & res_columns, ContextPtr
         auto filter_type_i = static_cast<size_t>(filter_type);
         is_filter_queried[filter_type_i] = columns_mask[column_index];
         column_filter[filter_type_i] = &assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*all_columns[column_index]).getNestedColumn());
-        column_filter_null_map[filter_type_i] = &assert_cast<ColumnNullable &>(*all_columns[column_index++]).getNullMapData();
+        column_filter_null_map[filter_type_i] = &assert_cast<ColumnNullable &>(*all_columns[column_index]).getNullMapData();
+        ++column_index;
     }
 
-    auto & column_is_restrictive = assert_cast<ColumnUInt8 &>(*all_columns[column_index++]).getData();
-    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*all_columns[column_index++]).getData();
+    auto & column_is_restrictive = assert_cast<ColumnUInt8 &>(*all_columns[column_index]).getData();
+    ++column_index;
+    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*all_columns[column_index]).getData();
+    ++column_index;
     auto & column_apply_to_list = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*all_columns[column_index]).getData());
-    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*all_columns[column_index++]).getOffsets();
+    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*all_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_apply_to_except = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*all_columns[column_index]).getData());
-    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*all_columns[column_index++]).getOffsets();
+    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*all_columns[column_index]).getOffsets();
+    ++column_index;
 
     auto add_row = [&](const String & name,
                        const RowPolicyName & full_name,
@@ -177,7 +188,10 @@ void StorageSystemRowPolicies::fillData(MutableColumns & res_columns, ContextPtr
     size_t res_index = 0;
     for (size_t i = 0; i < all_columns.size(); ++i)
         if (columns_mask[i])
-            res_columns[res_index++] = std::move(all_columns[i]);
+        {
+            res_columns[res_index] = std::move(all_columns[i]);
+            ++res_index;
+        }
 }
 
 void StorageSystemRowPolicies::backupData(
