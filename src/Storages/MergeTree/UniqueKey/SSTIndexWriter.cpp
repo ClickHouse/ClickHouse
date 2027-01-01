@@ -417,6 +417,9 @@ SSTIndexWriter::SSTIndexWriter(IDataPartStorage & part_storage_, ContextPtr cont
 {
 #if USE_ROCKSDB
     impl->write_settings = context->getWriteSettings();
+    /// Later writes read the file, so it is cached whatever this query's setting is. The disk's
+    /// `cache_on_write_operations` still decides.
+    impl->write_settings.enable_filesystem_cache_on_write_operations = true;
     if (expected_keys > std::numeric_limits<UInt32>::max())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "SSTIndexWriter got {} expected keys, but SST row numbers are UInt32", expected_keys);

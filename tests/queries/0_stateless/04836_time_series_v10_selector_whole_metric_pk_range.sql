@@ -85,9 +85,9 @@ SELECT count() FROM timeSeriesSelector(ts_clustered, 'no_such_metric', min_time 
 
 SELECT '-- full PromQL evaluations over whole-metric and partial selectors';
 
-SELECT * FROM prometheusQuery(ts_clustered, 'sum(foo)', 250) ORDER BY ALL;
-SELECT * FROM prometheusQueryRange(ts_clustered, 'sum by (env) (foo)', 100, 300, 100) ORDER BY ALL;
-SELECT * FROM prometheusQueryRange(ts_clustered, 'foo{env="dev"} or bar', 100, 300, 100) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_clustered, 'sum(foo)', time = 250) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_clustered, 'sum by (env) (foo)', start_time = 100, end_time = 300, step = 100) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts_clustered, 'foo{env="dev"} or bar', start_time = 100, end_time = 300, step = 100) ORDER BY ALL;
 
 SELECT '-- the id set stays in the row-level filter: series of another metric are never returned';
 
