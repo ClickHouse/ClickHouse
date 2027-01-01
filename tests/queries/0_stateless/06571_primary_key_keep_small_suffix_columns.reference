@@ -13,3 +13,7 @@ limit 0
 0	0
 0	0
 fewer rows are read when the columns are kept	1
+FINAL layers, kept	4
+10000	10100
+FINAL layers, skipped	2
+10000	10100

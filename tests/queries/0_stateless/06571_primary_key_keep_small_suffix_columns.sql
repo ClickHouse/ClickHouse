@@ -59,3 +59,25 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('kept', 'skipped');
 
 DROP TABLE t_in_order;
+
+-- `a` changes rarely in the large part, so `FINAL` needs `b` of all the parts to read the rows with one `a` in several layers.
+DROP TABLE IF EXISTS t_final;
+CREATE TABLE t_final (a UInt64, b UInt64, v UInt64) ENGINE = ReplacingMergeTree(v) ORDER BY (a, b)
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+SYSTEM STOP MERGES t_final;
+INSERT INTO t_final SELECT intDiv(number, 10000), number % 10000, 1 FROM numbers(100000);
+INSERT INTO t_final SELECT intDiv(number, 100), number % 100 * 100, 2 FROM numbers(3000);
+
+SET max_threads = 4, max_final_threads = 4, max_threads_min_free_memory_per_thread = 0, make_distributed_plan = 0,
+    split_intersecting_parts_ranges_into_layers_final = 1;
+
+SELECT 'FINAL layers, kept', count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5;
+
+ALTER TABLE t_final MODIFY SETTING primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+SYSTEM UNLOAD PRIMARY KEY t_final;
+SELECT 'FINAL layers, skipped', count() FROM (EXPLAIN PIPELINE SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5;
+
+DROP TABLE t_final;

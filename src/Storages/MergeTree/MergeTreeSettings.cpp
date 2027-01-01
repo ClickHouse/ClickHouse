@@ -3175,6 +3175,9 @@ Possible values:
 - 0 - All these columns are skipped.
 - Any positive integer.
 
+A new value applies to a data part when its primary key is loaded into memory the next time. With
+[`use_primary_key_cache`](#use_primary_key_cache), run `SYSTEM DROP PRIMARY INDEX CACHE` first.
+
 Since version 27.1.
 )", 0, \
         {"27.1", 0, 4096, "New setting. Keep the primary key columns that `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns` skips in memory when they are small in the data part"}) \
