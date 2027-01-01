@@ -59,15 +59,15 @@ std::optional<String> matchBareCount(const AggregatingStep & aggregating)
     if (!aggregating.canUseProjection())
         return {};
 
-    const auto & params = aggregating.getParams();
-    if (!params.keys.empty() || params.aggregates.size() != 1)
+    const auto & description = aggregating.getDescription();
+    if (!description.keys.empty() || description.aggregates.size() != 1)
         return {};
 
     /// Also set for constant `GROUP BY` keys; the count source would emit a `0` row instead of no row.
-    if (params.empty_result_for_aggregation_by_empty_set)
+    if (aggregating.getSettings().empty_result_for_aggregation_by_empty_set)
         return {};
 
-    const auto & desc = params.aggregates.front();
+    const AggregateDescription desc = aggregating.getAggregateDescriptions().front();
 
     /// count(col) counts non-nulls of a column; only argument-less count() qualifies.
     if (!desc.argument_names.empty())

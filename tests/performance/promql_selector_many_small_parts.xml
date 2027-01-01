@@ -1,0 +1,58 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+        <max_threads>4</max_threads>
+        <!-- Under steady inserts most of the parts read by a selector are new to the cache. -->
+        <use_query_condition_cache>0</use_query_condition_cache>
+    </settings>
+
+    <!--
+        PromQL selectors over a recent samples table with many small parts, as steady inserts leave it: a selector reads a few granules
+        of each part.
+    -->
+
+    <!-- Fixed UUIDs give the inner tables known names, so merges are stopped only on them. UUIDs need an Atomic database. -->
+    <create_query>CREATE DATABASE IF NOT EXISTS promql_small_parts_db ENGINE = Atomic</create_query>
+    <!-- The TTL keeps the fixed timestamps below in the recent samples table. -->
+    <create_query>CREATE TABLE promql_small_parts_db.ts UUID '7e5a0000-0000-4000-8000-000000000003' ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 2207520000</create_query>
+    <create_query>SYSTEM STOP MERGES promql_small_parts_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000003`</create_query>
+    <create_query>SYSTEM STOP MERGES promql_small_parts_db.`.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000003`</create_query>
+    <create_query>SYSTEM STOP MERGES promql_small_parts_db.`.inner_id.tags.7e5a0000-0000-4000-8000-000000000003`</create_query>
+    <!-- STOP MERGES ignores a missing table, so fail if an inner table that takes inserts is not in the list above. -->
+    <create_query>
+        SELECT throwIf(3 > count() OR countIf(name NOT IN (
+            '.inner_id.samples.7e5a0000-0000-4000-8000-000000000003',
+            '.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000003',
+            '.inner_id.tags.7e5a0000-0000-4000-8000-000000000003')) != 0,
+            'promql_selector_many_small_parts: an inner table name changed, so merges are not stopped on it')
+        FROM system.tables
+        WHERE database = 'promql_small_parts_db' AND name LIKE '.inner_id.%' AND name NOT LIKE '.inner_id.metric%'
+    </create_query>
+
+    <!-- 150000 series of 150 metrics, a scrape every 15 seconds for 5 minutes: 3M rows in parts of 11000 rows. -->
+    <fill_query>
+        INSERT INTO promql_small_parts_db.ts (metric_name, tags, samples)
+        WITH number % 150000 AS i, intDiv(i, 150) AS s, intDiv(number, 150000) AS scrape
+        SELECT
+            'http_requests_' || toString(i % 150) || '_total',
+            map('namespace', 'ns-' || toString(s % 40), 'pod', 'pod-' || toString(s % 250), 'job', 'apiserver',
+                'code', ['200', '404', '500', '503'][1 + s % 4], 'handler', '/api/v1/h' || toString(s)),
+            [(toDateTime64(1700000100 - 300 + scrape * 15 + i / 10000, 3), toFloat64(scrape * (i % 7)))]
+        FROM numbers(3000000)
+        SETTINGS max_block_size = 11000, min_insert_block_size_rows = 11000, min_insert_block_size_bytes = 0, max_insert_threads = 1
+    </fill_query>
+    <fill_query>
+        SELECT throwIf(200 > count(), 'promql_selector_many_small_parts: the recent samples table has too few parts')
+        FROM system.parts
+        WHERE active AND database = 'promql_small_parts_db' AND table = '.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000003'
+    </fill_query>
+
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) (rate(http_requests_7_total{{job="apiserver"}}[5m]))', 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) (rate(http_requests_7_total{{code=~"5.."}}[5m])) / sum by (namespace) (rate(http_requests_7_total[5m]))', 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'rate(http_requests_7_total{{pod="pod-17"}}[5m])', 1700000100) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) ({{__name__=~"http_requests_(1|2|3|4|5|6|7|8|9|10)_total"}})', 1700000100) FORMAT Null</query>
+    <!-- Few series in many granules: most of the rows read are of other series. -->
+    <query>SELECT * FROM prometheusQuery(promql_small_parts_db.ts, 'sum by (namespace) ({{pod="pod-17"}})', 1700000100) FORMAT Null</query>
+
+    <drop_query>DROP DATABASE IF EXISTS promql_small_parts_db SYNC</drop_query>
+</test>
