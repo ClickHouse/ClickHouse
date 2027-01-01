@@ -22,7 +22,7 @@ DROP TABLE IF EXISTS rf_stats_fact, rf_stats_cold, rf_stats_dim, rf_stats_comp_p
 -- 10 parts on non-PK `k`, no skip index.
 CREATE TABLE rf_stats_fact (p UInt8, id UInt64, k UInt64, v UInt64)
 ENGINE = MergeTree PARTITION BY p ORDER BY id
-SETTINGS index_granularity = 16, auto_statistics_types = 'basic', prewarm_statistics_cache = 0;
+SETTINGS index_granularity = 16, add_minmax_index_for_numeric_columns = 0, auto_statistics_types = 'basic', prewarm_statistics_cache = 0;
 
 INSERT INTO rf_stats_fact
 SELECT intDiv(number, 1000), number, number, number FROM numbers(10000);
@@ -69,7 +69,7 @@ SETTINGS use_indexes_refiner_in_read_pools = 0, log_comment = 'rf_stats_05876_re
 -- Cold start. `use_statistics = 0` keeps planning from loading estimates into memory.
 CREATE TABLE rf_stats_cold (p UInt8, id UInt64, k UInt64, v UInt64)
 ENGINE = MergeTree PARTITION BY p ORDER BY id
-SETTINGS index_granularity = 16, auto_statistics_types = 'basic', prewarm_statistics_cache = 0;
+SETTINGS index_granularity = 16, add_minmax_index_for_numeric_columns = 0, auto_statistics_types = 'basic', prewarm_statistics_cache = 0;
 
 INSERT INTO rf_stats_cold
 SELECT intDiv(number, 1000), number, number, number FROM numbers(5000);
@@ -88,7 +88,7 @@ SETTINGS use_statistics = 0, min_marks_per_part_to_load_statistics = 0, log_comm
 -- Non-leading PK column `k` of `ORDER BY (a, k)`.
 CREATE TABLE rf_stats_comp_pk (p UInt8, a UInt64, k UInt64, v UInt64)
 ENGINE = MergeTree PARTITION BY p ORDER BY (a, k)
-SETTINGS index_granularity = 16, auto_statistics_types = 'basic';
+SETTINGS index_granularity = 16, add_minmax_index_for_numeric_columns = 0, auto_statistics_types = 'basic';
 
 INSERT INTO rf_stats_comp_pk
 SELECT intDiv(number, 1000), number % 100, number, number FROM numbers(10000);
@@ -101,7 +101,7 @@ SETTINGS log_comment = 'rf_stats_05876_comp_pk';
 -- The primary key drops the whole part before statistics on the non-leading key are loaded.
 CREATE TABLE rf_stats_pk_before_stats (a UInt64, k UInt64, v UInt64)
 ENGINE = MergeTree ORDER BY (a, k)
-SETTINGS index_granularity = 16, auto_statistics_types = 'basic', prewarm_statistics_cache = 0;
+SETTINGS index_granularity = 16, add_minmax_index_for_numeric_columns = 0, auto_statistics_types = 'basic', prewarm_statistics_cache = 0;
 
 INSERT INTO rf_stats_pk_before_stats SELECT number, number, number FROM numbers(10000);
 
