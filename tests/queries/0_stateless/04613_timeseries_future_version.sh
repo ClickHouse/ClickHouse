@@ -33,9 +33,9 @@ $CLICKHOUSE_LOCAL --param_metadata="${CLICKHOUSE_TMP:?}/04613_data/metadata/defa
 local_query -q "SELECT engine, position(create_table_query, 'version = 999, future_setting = 1') > 0 FROM system.tables WHERE database = currentDatabase() AND name = 'ts_future_version'"
 
 echo '--- every PromQL entry point rejects it ---'
-local_query -q "SELECT * FROM prometheusQuery(ts_future_version, 'up', 1000)" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
-local_query -q "SELECT * FROM prometheusQueryRange(ts_future_version, 'up', 1000, 2000, 60)" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
-local_query -q "SELECT * FROM timeSeriesSelector(ts_future_version, 'up', min_time = 1000, max_time = 2000, return_columns = 'samples')" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
+local_query -q "SELECT * FROM prometheusQuery(ts_future_version, 'up', time = 1000)" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
+local_query -q "SELECT * FROM prometheusQuery(ts_future_version, 'up', start_time = 1000, end_time = 2000, step = 60)" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
+local_query -q "SELECT * FROM timeSeriesSelector(ts_future_version, 'up', min_time = 1000, max_time = 2000, return_columns = 'id_samples')" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
 local_query --allow_experimental_time_series_table=1 --dialect=promql --promql_table=ts_future_version -q "up" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
 
 echo '--- reads, writes, alters and maintenance are rejected too ---'
@@ -47,7 +47,7 @@ local_query -q "SYSTEM CLEAR TIME SERIES CACHES ts_future_version" 2>&1 | grep -
 local_query -q "OPTIMIZE TABLE ts_future_version" 2>&1 | grep -o "INCOMPATIBLE_SCHEMA" | head -1
 
 echo '--- the error is instructive ---'
-local_query -q "SELECT * FROM prometheusQuery(ts_future_version, 'up', 1000)" 2>&1 \
+local_query -q "SELECT * FROM prometheusQuery(ts_future_version, 'up', time = 1000)" 2>&1 \
     | grep -o "newer than the latest version" | head -1
 
 rm -rf "${CLICKHOUSE_TMP:?}/04613_data" "${CLICKHOUSE_TMP:?}/04613_data.sql"

@@ -7,7 +7,6 @@
 #include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/Context.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
@@ -213,7 +212,9 @@ static void setLazyExecutionInfo(
     const ActionsDAGReverseInfo::NodeInfo & node_info = reverse_info.nodes_info[reverse_info.reverse_index.at(node)];
 
     /// If node is used in result or it doesn't have parents, we can't enable lazy execution.
-    if (node_info.used_in_result || node_info.parents.empty() || (node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ALIAS))
+    /// arrayJoin is never lazy: a mask cannot go through a change of the number of rows
+    if (node_info.used_in_result || node_info.parents.empty() || node->isArrayJoin()
+        || (node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ALIAS))
     {
         lazy_execution_info.can_be_lazy_executed = false;
         return;
@@ -371,7 +372,8 @@ static bool isCheapForShortCircuitEvaluation(const ActionsDAG::Node * node, std:
             res = isCheapForShortCircuitEvaluation(node->children.front(), cache);
             break;
         case ActionsDAG::ActionType::FUNCTION:
-            res = !node->function_base->isSuitableForShortCircuitArgumentsExecution(getDataTypesWithConstInfoFromNodes(node->children))
+            res = !node->isArrayJoin()
+                && !node->function_base->isSuitableForShortCircuitArgumentsExecution(getDataTypesWithConstInfoFromNodes(node->children))
                 && std::ranges::all_of(node->children, [&](const auto * child) { return isCheapForShortCircuitEvaluation(child, cache); });
             break;
         default:
@@ -391,7 +393,7 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * node, std::unord
         return it->second;
 
     bool res = false;
-    if (node->type == ActionsDAG::ActionType::FUNCTION
+    if (node->type == ActionsDAG::ActionType::FUNCTION && !node->isArrayJoin()
         && (node->function_base->isStateful()
             || node->function_base->hasObservableSideEffects()
             || !node->function_base->isDeterministicInScopeOfQuery()))
@@ -588,7 +590,7 @@ static bool canBeExecutedOnMoreRows(
             break;
         case ActionsDAG::ActionType::FUNCTION:
             if (!lazy_executed_nodes.contains(node))
-                res = true;
+                res = !node->isArrayJoin();
             else
                 res = !node->function_base->isStateful()
                     && !node->function_base->hasObservableSideEffects()
@@ -1321,6 +1323,37 @@ VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(const Blo
     return inputs_pos;
 }
 
+VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(
+    const Block & header, const ActionsDAG::InputPositions & bound_positions) const
+{
+    /// `required_columns` are the inputs of the DAG, in their order.
+    if (bound_positions.size() != required_columns.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "There are {} positions for the {} inputs of the expression", bound_positions.size(), required_columns.size());
+
+    /// The execution moves a column to the input that reads it, so two inputs cannot read one column.
+    VectorWithMemoryTracking<bool> is_read(header.columns(), false);
+    VectorWithMemoryTracking<ssize_t> inputs_pos;
+    inputs_pos.reserve(bound_positions.size());
+    auto required_column = required_columns.begin();
+    for (const auto & position : bound_positions)
+    {
+        if (position)
+        {
+            if (*position >= header.columns() || is_read[*position])
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Input {} of the expression cannot read position {} of the header [{}]",
+                    required_column->name, *position, header.dumpNames());
+            is_read[*position] = true;
+        }
+
+        inputs_pos.push_back(position ? static_cast<ssize_t>(*position) : -1);
+        ++required_column;
+    }
+
+    return inputs_pos;
+}
+
 Columns ExpressionActions::executeOnColumns(
     Columns columns,
     const Block & header,
@@ -1584,7 +1617,7 @@ JSONBuilder::ItemPtr ExpressionActions::toTree() const
 }
 
 
-void ExpressionActionsChain::addStep(NameSet non_constant_inputs)
+void ExpressionActionsChain::addStep(const NameSet & non_constant_inputs)
 {
     if (steps.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot add action to empty ExpressionActionsChain");
@@ -1700,56 +1733,6 @@ void ExpressionActionsChainSteps::ArrayJoinStep::finalize(const NameSet & requir
     {
         if (array_join_columns.contains(column.name) || required_output_.contains(column.name))
             new_required_columns.emplace_back(column);
-    }
-
-    std::swap(required_columns, new_required_columns);
-    std::swap(result_columns, new_result_columns);
-}
-
-ExpressionActionsChainSteps::JoinStep::JoinStep(
-    std::shared_ptr<TableJoin> analyzed_join_,
-    JoinPtr join_,
-    const ColumnsWithTypeAndName & required_columns_)
-    : Step({})
-    , analyzed_join(std::move(analyzed_join_))
-    , join(std::move(join_))
-{
-    for (const auto & column : required_columns_)
-        required_columns.emplace_back(column.name, column.type);
-
-    result_columns = required_columns_;
-    analyzed_join->addJoinedColumnsAndCorrectTypes(result_columns, true);
-}
-
-void ExpressionActionsChainSteps::JoinStep::finalize(const NameSet & required_output_)
-{
-    /// We need to update required and result columns by removing unused ones.
-    NamesAndTypesList new_required_columns;
-    ColumnsWithTypeAndName new_result_columns;
-
-    /// That's an input columns we need.
-    NameSet required_names = required_output_;
-    for (const auto & name : analyzed_join->getAllNames(JoinTableSide::Left))
-        required_names.emplace(name);
-
-    for (const auto & onexpr : analyzed_join->getClauses())
-        if (const auto & cond_name = onexpr.condColumnNames().first; !cond_name.empty())
-            required_names.emplace(cond_name);
-
-    for (const auto & column : required_columns)
-    {
-        if (required_names.contains(column.name))
-            new_required_columns.emplace_back(column);
-    }
-
-    /// Result will also contain joined columns.
-    for (const auto & column : analyzed_join->columnsAddedByJoin())
-        required_names.emplace(column.name);
-
-    for (const auto & column : result_columns)
-    {
-        if (required_names.contains(column.name))
-            new_result_columns.emplace_back(column);
     }
 
     std::swap(required_columns, new_required_columns);

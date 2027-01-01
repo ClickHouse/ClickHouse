@@ -74,7 +74,8 @@ String escapeNonPrintableCharacters(String value)
         res += "\\x";
         res += hexDigitUppercase(static_cast<UInt8>(value[pos]) / 16);
         res += hexDigitUppercase(static_cast<UInt8>(value[pos]) % 16);
-        copied = ++pos;
+        ++pos;
+        copied = pos;
     }
 
     /// Fast path, usually there is nothing to escape.

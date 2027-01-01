@@ -49,12 +49,15 @@ namespace Setting
 /// The serialized plan may come from a client, and the deserialization is recursive.
 static constexpr size_t MAX_SUBQUERY_PLAN_NESTING_DEPTH = 1000;
 
+namespace
+{
 enum class SetSerializationKind : UInt8
 {
     StorageSet = 1,
     TupleValues = 2,
     SubqueryPlan = 3,
 };
+}
 
 QueryPlanAndSets::QueryPlanAndSets() = default;
 QueryPlanAndSets::~QueryPlanAndSets() = default;
@@ -258,6 +261,10 @@ QueryPlanAndSets QueryPlan::deserializeSets(
         }
         else if (kind == UInt8(SetSerializationKind::SubqueryPlan))
         {
+            if (flags.sets_must_be_ready)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Serialized set {}_{} must be ready, but it is a subquery plan",
+                    hash.low64, hash.high64);
+
             auto nested_flags = flags;
             ++nested_flags.subquery_nesting_depth;
             if (nested_flags.subquery_nesting_depth > MAX_SUBQUERY_PLAN_NESTING_DEPTH)
@@ -357,7 +364,9 @@ void QueryPlan::serializeReadySets(SerializedSetsRegistry & registry, WriteBuffe
 
 void QueryPlan::deserializeAndMakeSets(DeserializedSetsRegistry & registry, ReadBuffer & in, const ContextPtr & context)
 {
-    makeSets(deserializeSets(QueryPlan{}, registry, in, SerializationFlags{}, context, 0), context);
+    SerializationFlags flags;
+    flags.sets_must_be_ready = true;
+    makeSets(deserializeSets(QueryPlan{}, registry, in, flags, context, 0), context);
 }
 
 QueryPlan QueryPlan::makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context)

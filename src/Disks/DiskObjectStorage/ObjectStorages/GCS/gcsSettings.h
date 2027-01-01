@@ -148,7 +148,7 @@ struct GCSObjectStorageSettings
     bool for_disk = false;
     bool read_only = false;
     /// The disk was created from user SQL by a session allowed to use server-managed credentials, and its
-    /// configuration relies on them (e.g. Application Default Credentials):
+    /// resolved configuration relies on them (e.g. Application Default Credentials):
     /// the `_server_credentials_allowed` marker of its stored definition. A restricted session must not reuse
     /// such a disk behind a wrapper, see `validateResolvedGCSDiskCredentials`.
     bool server_credentials_allowed = false;
@@ -201,6 +201,9 @@ bool isGCSRequestURLAllowed(const RemoteHostFilter & filter, const Poco::URI & u
 /// Whether `endpoint` is the exact default GCS endpoint. A canonical host alone is not enough:
 /// callers can intentionally use `http` or a custom port for a proxy or an emulator.
 bool isDefaultGCSEndpoint(const String & endpoint);
+
+/// The REST endpoint a client with this endpoint override (empty for none) sends the storage requests to.
+String resolveGCSEndpoint(const String & endpoint_override);
 
 /// Split a GCS endpoint into bucket, key prefix and an optional REST endpoint override.
 /// Accepts `gs://bucket/prefix`, `https://storage.googleapis.com/bucket/prefix`, and
