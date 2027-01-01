@@ -22,6 +22,7 @@
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
@@ -101,14 +102,14 @@ namespace ErrorCodes
 static bool memoryBoundMergingWillBeUsed(
     bool should_produce_results_in_order_of_bucket_number,
     bool memory_bound_merging_of_aggregation_results_enabled,
-    const SortDescription & sort_description_for_merging)
+    bool in_order)
 {
-    return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && !sort_description_for_merging.empty();
+    return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && in_order;
 }
 
 static bool spillKeepsSingleLevel(const Aggregator::Params & params, bool final)
 {
-    return !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
+    return !final && params.settings.group_by_two_level_threshold == 0 && params.settings.group_by_two_level_threshold_bytes == 0;
 }
 
 static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_of_bucket_number)
@@ -133,16 +134,19 @@ template <typename IsMethod>
 static bool keysCanChooseMethod(const Block & header, const Names & keys, IsMethod && is_method)
 {
     bool has_nullable_key = false;
+    DataTypes key_types;
+    key_types.reserve(keys.size());
     for (const auto & key : keys)
     {
         const auto * column = header.findByName(key);
         if (!column)
             return true;
+        key_types.push_back(column->type);
         has_nullable_key |= isNullableOrLowCardinalityNullable(column->type);
     }
 
     Sizes key_sizes;
-    return is_method(AggregatedDataVariants::chooseMethod(header, keys, key_sizes), has_nullable_key);
+    return is_method(AggregatedDataVariants::chooseMethod(key_types, key_sizes), has_nullable_key);
 }
 
 template <typename IsMethod>
@@ -183,63 +187,6 @@ bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
         { return has_nullable_key && AggregatedDataVariants::isKeysAndPackedString(type); });
 }
 
-AggregationMethods aggregationMethodsOf(const Aggregator::Params & params)
-{
-    return {
-        .hash_version = params.hash_version,
-        .enable_packed_string_keys = params.enable_packed_string_keys,
-        .enable_fixed_and_packed_string_keys = params.enable_fixed_and_packed_string_keys,
-    };
-}
-
-void serializeAggregationMethods(const AggregationMethods & methods, WriteBuffer & out)
-{
-    /// A reader at the gate of this format knows every hash version up to `AggregationHashVersion::Latest` of this
-    /// binary. A later hash version needs a gate of its own, and the writer must write a lower version to an older peer.
-    writeVarUInt(static_cast<UInt64>(methods.hash_version), out);
-
-    /// Bit layout: 1=enable_packed_string_keys, 2=enable_fixed_and_packed_string_keys.
-    UInt8 flags = 0;
-    if (methods.enable_packed_string_keys)
-        flags |= 1;
-    if (methods.enable_fixed_and_packed_string_keys)
-        flags |= 2;
-    writeIntBinary(flags, out);
-}
-
-AggregationMethods deserializeAggregationMethods(ReadBuffer & in)
-{
-    UInt64 hash_version = 0;
-    readVarUInt(hash_version, in);
-    if (hash_version > static_cast<UInt64>(AggregationHashVersion::Latest))
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "The aggregation hash version {} in a serialized query plan is above the latest known version {}",
-            hash_version, static_cast<UInt64>(AggregationHashVersion::Latest));
-
-    UInt8 flags = 0;
-    readIntBinary(flags, in);
-    if (flags & ~UInt8(3))
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Unknown bits in the aggregation methods of a serialized query plan: {}", static_cast<UInt32>(flags));
-
-    return {
-        .hash_version = static_cast<AggregationHashVersion>(hash_version),
-        .enable_packed_string_keys = bool(flags & 1),
-        .enable_fixed_and_packed_string_keys = bool(flags & 2),
-    };
-}
-
-AggregationMethods aggregationMethodsFromSettings(const QueryPlanSerializationSettings & settings)
-{
-    return {
-        .hash_version = settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation]
-            ? AggregationHashVersion::NullableKeysAndPackedString
-            : AggregationHashVersion::Initial,
-        .enable_packed_string_keys = settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
-        .enable_fixed_and_packed_string_keys = settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation],
-    };
-}
-
 bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
 {
     return aggregationCanChooseMethod(
@@ -274,76 +221,104 @@ Block appendGroupingSetColumn(Block header)
     return res;
 }
 
-static inline void convertToNullable(Block & header, const Names & keys)
+/// Changes `keys_size` columns from `first_key`.
+static inline void convertKeysToNullable(Block & header, size_t first_key, size_t keys_size)
 {
-    for (const auto & key : keys)
+    for (size_t i = 0; i < keys_size; ++i)
     {
-        auto & column = header.getByName(key);
+        auto & column = header.getByPosition(first_key + i);
 
         column.type = makeNullableOrLowCardinalityNullableSafe(column.type);
         column.column = makeNullableOrLowCardinalityNullableSafe(column.column);
     }
 }
 
-Block generateOutputHeader(const Block & input_header, const Names & keys, bool use_nulls)
+Block generateOutputHeader(const Block & aggregated_header, size_t keys_size, bool use_nulls)
 {
-    auto header = appendGroupingSetColumn(input_header);
+    auto header = appendGroupingSetColumn(aggregated_header);
     if (use_nulls)
-        convertToNullable(header, keys);
+        convertKeysToNullable(header, /*first_key=*/1, keys_size);
     return header;
 }
 
 
-Block AggregatingStep::appendGroupingColumn(const Block & block, const Names & keys, bool has_grouping, bool use_nulls)
+Block AggregatingStep::appendGroupingColumn(const Block & aggregated_header, size_t keys_size, bool has_grouping, bool use_nulls)
 {
     if (!has_grouping)
-        return block;
+        return aggregated_header;
 
-    return generateOutputHeader(block, keys, use_nulls);
+    return generateOutputHeader(aggregated_header, keys_size, use_nulls);
 }
 
 AggregatingStep::AggregatingStep(
-    const SharedHeader & input_header_,
-    Aggregator::Params params_,
-    GroupingSetsParamsList grouping_sets_params_,
-    bool final_,
-    size_t max_block_size_,
+    AggregationDescription description_,
+    AggregationSettings aggregation_settings_,
     size_t aggregation_in_order_max_block_bytes_,
     size_t merge_threads_,
     size_t temporary_data_merge_threads_,
     bool storage_has_evenly_distributed_read_,
-    bool group_by_use_nulls_,
-    SortDescription sort_description_for_merging_,
-    SortDescription group_by_sort_description_,
+    const SortDescription & sort_description_for_merging,
+    const SortDescription & group_by_sort_description,
     bool should_produce_results_in_order_of_bucket_number_,
     bool memory_bound_merging_of_aggregation_results_enabled_,
-    bool explicit_sorting_required_for_aggregation_in_order_)
+    bool explicit_sorting_required_for_aggregation_in_order_,
+    AggregationHints hints_)
     : ITransformingStep(
-        input_header_,
-        std::make_shared<const Block>(appendGroupingColumn(params_.getHeader(*input_header_, final_), params_.keys, !grouping_sets_params_.empty(), group_by_use_nulls_)),
+        description_.input_header,
+        /*output_header=*/nullptr, /// Made from the description below.
         getTraits(should_produce_results_in_order_of_bucket_number_),
         false)
-    , params(std::move(params_))
-    , grouping_sets_params(std::move(grouping_sets_params_))
-    , final(final_)
-    , max_block_size(max_block_size_)
+    , description(std::move(description_))
+    , aggregation_settings(std::move(aggregation_settings_))
+    , hints(std::move(hints_))
+    , explicit_sorting_required_for_aggregation_in_order(explicit_sorting_required_for_aggregation_in_order_)
     , aggregation_in_order_max_block_bytes(aggregation_in_order_max_block_bytes_)
+    , should_produce_results_in_order_of_bucket_number(should_produce_results_in_order_of_bucket_number_)
+    , memory_bound_merging_of_aggregation_results_enabled(memory_bound_merging_of_aggregation_results_enabled_)
     , merge_threads(merge_threads_)
     , temporary_data_merge_threads(temporary_data_merge_threads_)
     , storage_has_evenly_distributed_read(storage_has_evenly_distributed_read_)
-    , group_by_use_nulls(group_by_use_nulls_)
-    , sort_description_for_merging(std::move(sort_description_for_merging_))
-    , group_by_sort_description(std::move(group_by_sort_description_))
-    , should_produce_results_in_order_of_bucket_number(should_produce_results_in_order_of_bucket_number_)
-    , memory_bound_merging_of_aggregation_results_enabled(memory_bound_merging_of_aggregation_results_enabled_)
-    , explicit_sorting_required_for_aggregation_in_order(explicit_sorting_required_for_aggregation_in_order_)
 {
+    output_header = makeOutputHeader();
+    setKeyOrder(sort_description_for_merging, group_by_sort_description);
 }
 
-void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, SortDescription group_by_sort_description_)
+void AggregatingStep::setKeyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description)
 {
-    sort_description_for_merging = std::move(sort_description_for_merging_);
-    group_by_sort_description = std::move(group_by_sort_description_);
+    if (sort_description_for_merging.size() > group_by_sort_description.size()
+        || !std::equal(sort_description_for_merging.begin(), sort_description_for_merging.end(), group_by_sort_description.begin()))
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The order of the input of an aggregation in order ({}) must be a prefix of the order of the keys ({})",
+            dumpSortDescription(sort_description_for_merging), dumpSortDescription(group_by_sort_description));
+
+    key_order = description.bindKeyOrder(group_by_sort_description);
+    sorted_input_columns = sort_description_for_merging.size();
+}
+
+PositionalSortDescription AggregatingStep::getInputSortDescription() const
+{
+    PositionalSortDescription result = key_order;
+    result.resize(sorted_input_columns);
+    for (auto & column : result)
+        column.column_number = description.keys[column.column_number];
+    return result;
+}
+
+SortDescription AggregatingStep::getNamedInputSortDescription() const
+{
+    return getNamedSortDescription(getInputSortDescription(), *input_headers.front());
+}
+
+PositionalSortDescription AggregatingStep::getUniqExactSortDescription() const
+{
+    PositionalSortDescription result;
+    result.emplace_back(hints.uniq_exact_in_order->order, description.aggregates[0].arguments[0]);
+    return result;
+}
+
+void AggregatingStep::applyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description)
+{
+    setKeyOrder(sort_description_for_merging, group_by_sort_description);
     explicit_sorting_required_for_aggregation_in_order = false;
     /// The in-order executors (`FinalizeAggregatedTransform`, `MergingAggregatedBucketTransform`)
     /// never reach `Aggregator::mergeAndConvertOneBucketToChunk` or
@@ -354,29 +329,39 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
     /// which the GROUP BY top-K heap breaks by skipping rows.
-    params.top_k.reset();
+    description.top_k.reset();
+    hints.top_k_threshold_tracker = nullptr;
 }
 
 bool AggregatingStep::supportsDataflowStatisticsCollection() const
 {
     /// `recordAggregationStateSizes` refuses to measure the single state of an aggregation without keys that owns
     /// memory (`uniqExact`), so such a query never gets statistics. Refuse it before the plan with parallel replicas is built.
-    if (params.keys.empty()
-        && std::ranges::any_of(params.aggregates, [](const auto & aggregate) { return !aggregate.function->hasTrivialDestructor(); }))
+    if (description.keys.empty()
+        && std::ranges::any_of(description.aggregates, [](const auto & aggregate) { return !aggregate.function->hasTrivialDestructor(); }))
         return false;
-    return grouping_sets_params.empty();
+    return description.grouping_sets.empty();
 }
 
 void AggregatingStep::applyTopKOptimization(Aggregator::Params::TopKParams top_k)
 {
-    params.top_k = std::move(top_k);
+    hints.top_k_threshold_tracker = std::move(top_k.threshold_tracker);
+    top_k.threshold_tracker = nullptr;
+    description.top_k = std::move(top_k);
 }
 
 void AggregatingStep::setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker)
 {
-    if (!params.top_k)
+    if (!description.top_k)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot set a top-K threshold tracker on an aggregation without the top-K optimization");
-    params.top_k->threshold_tracker = std::move(threshold_tracker);
+    hints.top_k_threshold_tracker = std::move(threshold_tracker);
+}
+
+void AggregatingStep::setUniqExactInOrderDisjointStreams()
+{
+    if (!hints.uniq_exact_in_order)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot mark the streams of `uniqExact` as disjoint when it is not computed in order");
+    hints.uniq_exact_in_order->disjoint_streams = true;
 }
 
 VectorWithMemoryTracking<size_t> AggregatingStep::getStepGroups() const
@@ -449,7 +434,7 @@ StepAnalyzer AggregatingStep::makeAnalyzer() const
 SortDescription AggregatingStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed())
-        return group_by_sort_description;
+        return getGroupBySortDescription();
 
     return IQueryPlanStep::getSortDescription();
 }
@@ -469,14 +454,15 @@ static void updateThreadsValues(
     if (new_temporary_data_merge_threads == 0)
         new_temporary_data_merge_threads = new_merge_threads;
 
-    if (params.max_threads == 0)
-        params.max_threads = settings.max_threads;
+    if (params.settings.max_threads == 0)
+        params.settings.max_threads = settings.max_threads;
 }
 
 ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
     const Block & in_header,
     const Block & out_header,
-    const GroupingSetsParamsList & grouping_sets_params,
+    size_t keys_size,
+    const GroupingSetsKeys & grouping_sets,
     UInt64 group,
     bool group_by_use_nulls)
 {
@@ -492,18 +478,20 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.push_back(grouping_node);
 
-    const auto & missing_columns = grouping_sets_params[group].missing_keys;
-    const auto & used_keys = grouping_sets_params[group].used_keys;
+    const auto & used_keys = grouping_sets[group];
 
     auto to_nullable_function = FunctionFactory::instance().get("toNullable", nullptr);
     for (size_t i = 0; i < out_header.columns(); ++i)
     {
         const auto & col = out_header.getByPosition(i);
-        const auto missing_it = std::find_if(
-            missing_columns.begin(), missing_columns.end(), [&](const auto & missing_col) { return missing_col == col.name; });
-        const auto used_it = std::find_if(
-            used_keys.begin(), used_keys.end(), [&](const auto & used_col) { return used_col == col.name; });
-        if (missing_it != missing_columns.end())
+        if (i >= keys_size)
+        {
+            outputs.push_back(dag.getOutputs()[used_keys.size() + i - keys_size]);
+            continue;
+        }
+
+        const auto used_it = std::ranges::find(used_keys, i);
+        if (used_it == used_keys.end())
         {
             auto column_with_default = col.column->cloneEmpty();
             col.type->insertDefaultInto(*column_with_default);
@@ -516,8 +504,8 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
         }
         else
         {
-            const auto * column_node = dag.getOutputs()[in_header.getPositionByName(col.name)];
-            if (used_it != used_keys.end() && group_by_use_nulls && removeLowCardinality(column_node->result_type)->canBeInsideNullable())
+            const auto * column_node = dag.getOutputs()[used_it - used_keys.begin()];
+            if (group_by_use_nulls && removeLowCardinality(column_node->result_type)->canBeInsideNullable())
                 outputs.push_back(&dag.addFunction(to_nullable_function, { column_node }, col.name));
             else
                 outputs.push_back(column_node);
@@ -528,9 +516,10 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
     return dag;
 }
 
-const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipelineBuilder & pipeline) const
+const char * AggregatingStep::adaptiveAggregatorRejectionReason(
+    const Aggregator::Params & params, const QueryPipelineBuilder & pipeline) const
 {
-    if (!params.enable_adaptive_aggregator)
+    if (!params.settings.enable_adaptive_aggregator)
         return "disabled by the setting";
 
     if (params.only_merge)
@@ -538,7 +527,7 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
 
 
     /// TODO (nihalzp): Support the break and any overflow modes and the overflow row.
-    if (params.max_rows_to_group_by != 0 && params.group_by_overflow_mode != OverflowMode::THROW)
+    if (params.settings.max_rows_to_group_by != 0 && params.settings.group_by_overflow_mode != OverflowMode::THROW)
         return "a dropping group-by limit mode is set";
 
     if (params.overflow_row)
@@ -558,30 +547,34 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
             return "an aggregate function needs the rows of each state in order";
     }
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
         return "the aggregation is in order";
 
-    if (!grouping_sets_params.empty())
+    if (!description.grouping_sets.empty())
         return "grouping sets are used";
 
     if (should_produce_results_in_order_of_bucket_number)
         return "the output must be bucket-ordered";
 
-    if (skip_merging)
+    if (hints.skip_merging)
         return "the merge phase is skipped";
 
-    if (!final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0)
+    if (!description.final && params.settings.group_by_two_level_threshold == 0 && params.settings.group_by_two_level_threshold_bytes == 0)
         return "two-level aggregation is disabled for a partial aggregation";
 
     /// TODO (nihalzp): Support LowCardinality keys.
-    for (const auto & key : params.keys)
+    DataTypes key_types;
+    key_types.reserve(params.keys_size);
+    for (const size_t key : params.keys)
     {
-        if (pipeline.getHeader().getByName(key).type->lowCardinality())
+        const auto & type = pipeline.getHeader().getByPosition(key).type;
+        if (type->lowCardinality())
             return "a key is LowCardinality";
+        key_types.push_back(type);
     }
 
     Sizes key_sizes;
-    const auto method = AggregatedDataVariants::chooseMethod(pipeline.getHeader(), params.keys, key_sizes);
+    const auto method = AggregatedDataVariants::chooseMethod(key_types, key_sizes);
     if (!AggregatedDataVariants::isConvertibleToTwoLevel(method))
         return "the aggregation method has no two-level form";
 
@@ -590,17 +583,17 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
 
 bool AggregatingStep::canUseRadixUniqExact() const
 {
-    if (!final || !grouping_sets_params.empty() || !sort_description_for_merging.empty() || skip_merging || params.only_merge
-        || params.overflow_row || !params.keys.empty() || params.aggregates.size() != 1)
+    if (!description.final || !description.grouping_sets.empty() || inOrder() || hints.skip_merging
+        || description.only_merge || description.overflow_row || !description.keys.empty() || description.aggregates.size() != 1)
         return false;
 
-    const auto & aggregate = params.aggregates[0];
+    const auto & aggregate = description.aggregates[0];
     const bool has_internal_nulls = std::any_of(
         aggregate.function->getArgumentTypes().begin(),
         aggregate.function->getArgumentTypes().end(),
         [](const auto & type) { return canContainNull(*type) && !type->isNullable(); });
     return !has_internal_nulls
-        && aggregate.function->getName() == "uniqExact" && aggregate.parameters.empty() && aggregate.argument_names.size() == 1
+        && aggregate.function->getName() == "uniqExact" && aggregate.parameters.empty() && aggregate.arguments.size() == 1
         && WhichDataType(aggregate.function->getResultType()).isUInt64();
 }
 
@@ -613,11 +606,11 @@ void AggregatingStep::buildRadixUniqExact(
     bool spill_on_request) const
 {
     const auto & aggregator_params = transform_params->params;
-    const auto & aggregate = aggregator_params.aggregates[0];
     const auto & output_header = transform_params->getHeader();
 
     const auto & input_header = pipeline.getHeader();
-    const auto & argument = input_header.getByName(aggregate.argument_names[0]);
+    const size_t key_position = description.aggregates[0].arguments[0];
+    const auto & argument = input_header.getByPosition(key_position);
     const size_t num_streams = pipeline.getNumStreams();
     /// The keys spill with the same settings as the ordinary aggregation, for consistency. Currently the ordinary
     /// aggregation never spills this query: without `GROUP BY` it has no two-level form, which spilling needs. Keep it in
@@ -626,13 +619,12 @@ void AggregatingStep::buildRadixUniqExact(
         *argument.type,
         num_streams,
         stats_collecting_params,
-        {.max_bytes = aggregator_params.max_bytes_before_external_group_by,
-         .min_bytes = aggregator_params.min_bytes_before_external_group_by,
-         .min_free_disk_space = aggregator_params.min_free_disk_space,
-         .tmp_data_scope = aggregator_params.tmp_data_scope,
+        {.max_bytes = aggregator_params.settings.max_bytes_before_external_group_by,
+         .min_bytes = aggregator_params.settings.min_bytes_before_external_group_by,
+         .min_free_disk_space = aggregator_params.settings.min_free_disk_space,
+         .tmp_data_scope = aggregator_params.settings.tmp_data_scope,
          .spill_on_request = spill_on_request});
 
-    const size_t key_position = input_header.getPositionByName(argument.name);
     auto result_header = std::make_shared<const Block>(output_header);
 
     size_t stream = 0;
@@ -646,7 +638,7 @@ void AggregatingStep::buildRadixUniqExact(
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
     /// aggregation merges its temporary data with.
     size_t num_builders = std::min(max_threads, state->numBuckets());
-    if ((aggregator_params.max_bytes_before_external_group_by || spill_on_request) && aggregator_params.tmp_data_scope)
+    if ((aggregator_params.settings.max_bytes_before_external_group_by || spill_on_request) && aggregator_params.settings.tmp_data_scope)
         num_builders = std::min(num_builders, std::max<size_t>(new_temporary_data_merge_threads, 1));
     pipeline.transform([&](OutputPortRawPtrs ports)
     {
@@ -671,7 +663,7 @@ void AggregatingStep::buildRadixUniqExact(
 
     pipeline.resize(1);
     pipeline.addTransform(std::make_shared<RadixUniqExactSumTransform>(
-        result_header, state, aggregator_params.empty_result_for_aggregation_by_empty_set));
+        result_header, state, aggregator_params.settings.empty_result_for_aggregation_by_empty_set));
 }
 
 namespace
@@ -717,7 +709,8 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// combine them with its own buckets of the same numbers, and return a group once per numbering. So the numbers
     /// are dropped from the result of a partial aggregation, and the server that merges it splits the blocks into
     /// buckets itself.
-    const bool forget_buckets = !final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0;
+    const bool forget_buckets = !description.final && aggregation_settings.group_by_two_level_threshold == 0
+        && aggregation_settings.group_by_two_level_threshold_bytes == 0;
 
     transformPipelineImpl(pipeline, settings);
 
@@ -734,6 +727,20 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
 
 void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    if (!description.only_merge)
+        checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before AggregatingStep");
+    /// `requestOnlyMergeForAggregateProjection` gives the types of the output to the columns of the input header.
+    else if (pipeline.getHeader().getNames() != input_headers.front()->getNames())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The pipeline before AggregatingStep has the columns {}, expected {}",
+            pipeline.getHeader().dumpNames(), input_headers.front()->dumpNames());
+
+    /// The parameters of this execution: the values below are derived from the pipeline and are not a part of the plan.
+    Aggregator::Params params = makeAggregatorParams();
+    const bool final = description.final;
+    const bool skip_merging = hints.skip_merging;
+    const size_t max_block_size = aggregation_settings.max_block_size;
+
     size_t new_merge_threads = merge_threads;
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;
     updateThreadsValues(new_merge_threads, new_temporary_data_merge_threads, params, settings);
@@ -741,10 +748,10 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     /// If the read step deliberately reduced the stream count (e.g. ReadFromMergeTree
     /// chose fewer streams because data is small), don't expand beyond what was produced.
     /// This avoids overhead from mostly-empty streams in subsequent steps.
-    /// Note: must be computed after updateThreadsValues, which resolves params.max_threads from 0 to settings.max_threads.
+    /// Note: must be computed after updateThreadsValues, which resolves params.settings.max_threads from 0 to settings.max_threads.
     const size_t max_threads = pipeline.getReadStreamCountWasReduced()
-        ? std::min(params.max_threads, pipeline.getNumStreams())
-        : params.max_threads;
+        ? std::min(params.settings.max_threads, pipeline.getNumStreams())
+        : params.settings.max_threads;
 
     /// Clear after use so it does not leak into downstream JOIN/UNION pipeline compositions.
     pipeline.setReadStreamCountWasReduced(false);
@@ -754,16 +761,16 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     /// Forget about current totals and extremes. They will be calculated again after aggregation if needed.
     pipeline.dropTotalsAndExtremes();
 
-    bool allow_to_use_two_level_group_by = pipeline.getNumStreams() > 1 || params.max_bytes_before_external_group_by != 0;
+    bool allow_to_use_two_level_group_by = pipeline.getNumStreams() > 1 || params.settings.max_bytes_before_external_group_by != 0;
 
     /// optimize_aggregation_in_order
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
         /// two-level aggregation is not supported anyway for in order aggregation.
         allow_to_use_two_level_group_by = false;
 
         /// It is incorrect for in order aggregation.
-        params.stats_collecting_params.disable();
+        params.settings.stats_collecting_params.disable();
 
         /// Aggregation in order rebuilds the aggregation-method state for every run of equal
         /// order-key values, so the whole-block `prealloc_serialized` method would make it
@@ -775,15 +782,15 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     params.spill_keeps_single_level = spillKeepsSingleLevel(params, final);
     if (!allow_to_use_two_level_group_by)
     {
-        params.group_by_two_level_threshold = 0;
-        params.group_by_two_level_threshold_bytes = 0;
+        params.settings.group_by_two_level_threshold = 0;
+        params.settings.group_by_two_level_threshold_bytes = 0;
     }
 
-    const char * adaptive_rejection = adaptiveAggregatorRejectionReason(pipeline);
+    const char * adaptive_rejection = adaptiveAggregatorRejectionReason(params, pipeline);
     const bool use_adaptive_aggregator = adaptive_rejection == nullptr;
-    if (!use_adaptive_aggregator && params.enable_adaptive_aggregator)
+    if (!use_adaptive_aggregator && params.settings.enable_adaptive_aggregator)
         LOG_TRACE(getLogger("AggregatingStep"), "Adaptive aggregation is not engaged: {}", adaptive_rejection);
-    params.enable_adaptive_aggregator = use_adaptive_aggregator;
+    params.settings.enable_adaptive_aggregator = use_adaptive_aggregator;
 
     /** Two-level aggregation is useful in two cases:
       * 1. Parallel aggregation is done, and the results should be merged in parallel.
@@ -792,36 +799,37 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     /// The kept-keys cutoff and external aggregation are mutually exclusive at runtime,
     /// arbitrated through this control shared by every stream and every branch below
     /// (see `Aggregator::Params::SharedKeptKeysControl`).
-    if (params.shared_kept_keys_for_overflow_any)
+    if (params.settings.shared_kept_keys_for_overflow_any)
         params.shared_kept_keys_control = std::make_shared<Aggregator::Params::SharedKeptKeysControl>();
 
     /// A copy of the step can become partial after the plan optimization.
-    const bool use_uniq_exact_in_order = !uniq_exact_in_order.empty() && canUseRadixUniqExact();
+    const bool use_uniq_exact_in_order = hints.uniq_exact_in_order && canUseRadixUniqExact();
     const bool use_radix_uniq_exact = settings.optimize_uniq_exact_radix_partitioning && canUseRadixUniqExact();
 
     /// Of the aggregations without keys, only the radix partitioned `uniqExact` uses the statistics.
-    const StatsCollectingParams radix_uniq_exact_stats_params = params.stats_collecting_params;
+    const StatsCollectingParams radix_uniq_exact_stats_params = params.settings.stats_collecting_params;
     if (params.keys.empty())
-        params.stats_collecting_params.disable();
+        params.settings.stats_collecting_params.disable();
 
     /// The planner can add a top-K heap after `setAggregationHashTableCacheKeys`. A heap or a zero
     /// freeze threshold prevents relearning, so keep their thaw verdicts separate from runs that
     /// can learn a new set of frequent keys.
-    if (params.adaptiveMayRelearn() && params.stats_collecting_params.isCollectionAndUseEnabled())
-        params.stats_collecting_params.setKey(sipHash64(params.stats_collecting_params.key));
+    if (params.adaptiveMayRelearn() && params.settings.stats_collecting_params.isCollectionAndUseEnabled())
+        params.settings.stats_collecting_params.setKey(sipHash64(params.settings.stats_collecting_params.key));
 
     const auto & src_header = pipeline.getSharedHeader();
     /// Only a final aggregation carries the bucket-local Top-K (see `setFinal`): the adaptive merge prunes by the
     /// counts of the final conversion, so a partial aggregation with it would drop groups.
     chassert(final || !params.bucket_top_k.getLimit());
-    auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, std::move(params), final);
+    auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, params, final);
 
     if (use_uniq_exact_in_order)
     {
+        const auto uniq_exact_sort_desc = getUniqExactSortDescription();
+        const auto & order = uniq_exact_sort_desc[0];
         const auto & aggregator_params = transform_params->params;
-        const size_t key_position = pipeline.getHeader().getPositionByName(aggregator_params.aggregates[0].argument_names[0]);
         auto result_header = std::make_shared<const Block>(transform_params->getHeader());
-        if (uniq_exact_in_order_disjoint_streams)
+        if (hints.uniq_exact_in_order->disjoint_streams)
         {
             /// Each stream is sorted, and no value is in two streams: count them in parallel and add up the counts.
             pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -829,15 +837,15 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 return std::make_shared<UniqExactInOrderTransform>(
                     header,
                     result_header,
-                    key_position,
-                    uniq_exact_in_order[0].direction,
-                    uniq_exact_in_order[0].nulls_direction,
+                    order.column_number,
+                    order.direction,
+                    order.nulls_direction,
                     aggregator_params.aggregates[0].function,
                     /*empty_result_for_empty_set=*/true);
             });
             pipeline.resize(1);
             pipeline.addTransform(
-                std::make_shared<UniqExactInOrderSumTransform>(result_header, aggregator_params.empty_result_for_aggregation_by_empty_set));
+                std::make_shared<UniqExactInOrderSumTransform>(result_header, aggregator_params.settings.empty_result_for_aggregation_by_empty_set));
             aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
             return;
         }
@@ -847,7 +855,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             pipeline.addTransform(std::make_shared<MergingSortedTransform>(
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
-                bindSortDescription(uniq_exact_in_order, pipeline.getHeader()),
+                uniq_exact_sort_desc,
                 max_block_size,
                 /*max_block_size_bytes=*/0,
                 /*max_dynamic_subcolumns*/ std::nullopt,
@@ -856,11 +864,11 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         pipeline.addTransform(std::make_shared<UniqExactInOrderTransform>(
             pipeline.getSharedHeader(),
             result_header,
-            key_position,
-            uniq_exact_in_order[0].direction,
-            uniq_exact_in_order[0].nulls_direction,
+            order.column_number,
+            order.direction,
+            order.nulls_direction,
             aggregator_params.aggregates[0].function,
-            aggregator_params.empty_result_for_aggregation_by_empty_set));
+            aggregator_params.settings.empty_result_for_aggregation_by_empty_set));
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
         return;
     }
@@ -874,9 +882,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         return;
     }
 
-    if (!grouping_sets_params.empty())
+    if (!description.grouping_sets.empty())
     {
-        const size_t grouping_sets_size = grouping_sets_params.size();
+        const size_t grouping_sets_size = description.grouping_sets.size();
 
         const size_t streams = pipeline.getNumStreams();
 
@@ -901,7 +909,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
         /// The per-set results are spread over `max_threads` streams below, so split a small single-level
         /// result of each set for that width as for an ordinary aggregation.
-        const size_t grouping_sets_output_streams = should_produce_results_in_order_of_bucket_number ? 1 : params.max_threads;
+        const size_t grouping_sets_output_streams = should_produce_results_in_order_of_bucket_number ? 1 : params.settings.max_threads;
 
         pipeline.transform([&](OutputPortRawPtrs ports)
         {
@@ -909,7 +917,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             Processors processors;
             for (size_t i = 0; i < grouping_sets_size; ++i)
             {
-                Aggregator::Params params_for_set = transform_params->params.cloneWithKeys(grouping_sets_params[i].used_keys, false);
+                Aggregator::Params params_for_set = transform_params->params.forGroupingSet(description.grouping_sets[i]);
                 auto transform_params_for_set = std::make_shared<AggregatingTransformParams>(src_header, std::move(params_for_set), final);
 
                 if (streams > 1)
@@ -967,14 +975,15 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
             chassert(ports.size() == grouping_sets_size);
             auto output_header = transform_params->getHeader();
-            if (group_by_use_nulls)
-                convertToNullable(output_header, params.keys);
+            if (description.group_by_use_nulls)
+                convertKeysToNullable(output_header, /*first_key=*/0, params.keys_size);
 
             for (size_t set_counter = 0; set_counter < grouping_sets_size; ++set_counter)
             {
                 const auto & header = ports[set_counter]->getSharedHeader();
 
-                auto dag = makeCreatingMissingKeysForGroupingSetDAG(*header, output_header, grouping_sets_params, set_counter, group_by_use_nulls);
+                auto dag = makeCreatingMissingKeysForGroupingSetDAG(
+                    *header, output_header, params.keys_size, description.grouping_sets, set_counter, description.group_by_use_nulls);
                 auto expression = std::make_shared<ExpressionActions>(std::move(dag), settings.getActionsSettings());
                 auto transform = std::make_shared<ExpressionTransform>(header, expression);
 
@@ -988,17 +997,17 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         /// After grouping sets aggregation, the stream count equals grouping_sets_size (typically 2-3),
         /// which is artificially low and unrelated to data volume. Always expand to the full max_threads
         /// (ignoring the read-stream-reduced cap) so downstream steps can process the result in parallel.
-        pipeline.resize(params.max_threads);
+        pipeline.resize(params.settings.max_threads);
 
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
         return;
     }
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
-        const auto merging_sort_desc = bindSortDescription(sort_description_for_merging, pipeline.getHeader());
+        const auto merging_sort_desc = getInputSortDescription();
         /// The keys are the first columns of the aggregated data, so they have the same positions before and after the finalization.
-        const auto keys_sort_desc = bindSortDescription(group_by_sort_description, transform_params->getHeader());
+        const auto & keys_sort_desc = key_order;
 
         /// We don't rely here on input_stream.sort_description because it is not correctly propagated for now in all cases
         /// see https://github.com/ClickHouse/ClickHouse/pull/45892#discussion_r1094503048
@@ -1006,7 +1015,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         {
             /// We don't really care about optimality of this sorting, because it's required only in fairly marginal cases.
             SortingStep::fullSortStreams(
-                pipeline, SortingStep::Settings(params.max_block_size), merging_sort_desc, 0 /* limit */);
+                pipeline, SortingStep::Settings(max_block_size), merging_sort_desc, 0 /* limit */);
         }
 
         if (pipeline.getNumStreams() > 1)
@@ -1036,8 +1045,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
                     current_variant,
-                    limit_hint,
-                    limit_hint_prefix_columns,
+                    hints.limit,
+                    hints.limit_prefix_columns,
                     /// With `skip_merging` the `MergingAggregatedBucketTransform` below is never created,
                     /// so these transforms are the last producers of this step's output and have to record
                     /// it themselves. Otherwise the merging transform records it, and recording here too
@@ -1063,7 +1072,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 keys_sort_desc,
                 max_block_size,
                 aggregation_in_order_max_block_bytes,
-                limit_hint);
+                hints.limit);
 
             pipeline.addTransform(std::move(transform));
 
@@ -1097,8 +1106,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     header, transform_params,
                     merging_sort_desc, keys_sort_desc,
                     max_block_size, aggregation_in_order_max_block_bytes,
-                    limit_hint,
-                    limit_hint_prefix_columns,
+                    hints.limit,
+                    hints.limit_prefix_columns,
                     dataflow_cache_updater);
             });
 
@@ -1135,10 +1144,10 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         /// With `skip_merging` the streams hold disjoint key sets (data is partitioned by the
         /// grouping key), so the per-stream cutoff is already exact: all rows of a key are in one
         /// stream. The same holds for the sharded and single-stream branches below.
-        if (transform_params->params.shared_kept_keys_for_overflow_any && !skip_merging)
+        if (transform_params->params.settings.shared_kept_keys_for_overflow_any && !skip_merging)
         {
-            chassert(transform_params->params.max_rows_to_group_by
-                && transform_params->params.group_by_overflow_mode == OverflowMode::ANY
+            chassert(transform_params->params.settings.max_rows_to_group_by
+                && transform_params->params.settings.group_by_overflow_mode == OverflowMode::ANY
                 && !transform_params->params.overflow_row);
             many_data->enableSharedKeptKeys();
         }
@@ -1200,25 +1209,25 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
 
-    params.explain(settings);
+    description.explain(settings);
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
         settings.out << prefix << "Order: ";
-        dumpSortDescription(sort_description_for_merging, settings);
+        dumpSortDescription(getNamedInputSortDescription(), settings);
         settings.out << '\n';
     }
-    if (!uniq_exact_in_order.empty())
+    if (hints.uniq_exact_in_order)
     {
         settings.out << prefix << "Uniq exact in order: ";
-        dumpSortDescription(uniq_exact_in_order, settings);
-        if (uniq_exact_in_order_disjoint_streams)
+        dumpSortDescription(getNamedSortDescription(getUniqExactSortDescription(), *input_headers.front()), settings);
+        if (hints.uniq_exact_in_order->disjoint_streams)
             settings.out << " (in layers)";
         settings.out << '\n';
     }
-    settings.out << prefix << "Skip merging: " << skip_merging << '\n';
+    settings.out << prefix << "Skip merging: " << hints.skip_merging << '\n';
 
-    const auto & top_k = params.bucket_top_k;
+    const auto & top_k = hints.bucket_top_k;
     const auto * order = top_k.getDirection() > 0 ? " ascending" : " descending";
     const auto * ties = top_k.keepsTies() ? ", keeps ties" : "";
     if (top_k.hasRank())
@@ -1229,30 +1238,30 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
     if (const auto & having = top_k.getHavingBound())
         settings.out << prefix << "Top-K HAVING bound: " << (having->strict ? "exclusive" : "inclusive") << '\n';
 
-    if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
-        settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(params.having_prefilter_op) << ' '
-                     << params.having_prefilter_threshold << '\n';
+    if (hints.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
+        settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(hints.having_prefilter_op) << ' '
+                     << hints.having_prefilter_threshold << '\n';
 }
 
 void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    params.explain(map);
-    if (!sort_description_for_merging.empty())
-        map.add("Order", dumpSortDescription(sort_description_for_merging));
-    if (!uniq_exact_in_order.empty())
+    description.explain(map);
+    if (inOrder())
+        map.add("Order", dumpSortDescription(getNamedInputSortDescription()));
+    if (hints.uniq_exact_in_order)
     {
-        map.add("Uniq exact in order", dumpSortDescription(uniq_exact_in_order));
-        map.add("Uniq exact in layers", uniq_exact_in_order_disjoint_streams);
+        map.add("Uniq exact in order", dumpSortDescription(getNamedSortDescription(getUniqExactSortDescription(), *input_headers.front())));
+        map.add("Uniq exact in layers", hints.uniq_exact_in_order->disjoint_streams);
     }
-    const auto & top_k = params.bucket_top_k;
+    const auto & top_k = hints.bucket_top_k;
     const auto describe_top_k = [&]
     {
-        auto description = std::make_unique<JSONBuilder::JSONMap>();
-        description->add("Limit", top_k.getLimit());
-        description->add("Ascending", top_k.getDirection() > 0);
+        auto top_k_map = std::make_unique<JSONBuilder::JSONMap>();
+        top_k_map->add("Limit", top_k.getLimit());
+        top_k_map->add("Ascending", top_k.getDirection() > 0);
         if (top_k.keepsTies())
-            description->add("Keeps Ties", true);
-        return description;
+            top_k_map->add("Keeps Ties", true);
+        return top_k_map;
     };
     if (top_k.hasRank())
         map.add("Bucket Top-K", describe_top_k());
@@ -1260,14 +1269,14 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Bucket Top-K By Result", describe_top_k());
     if (const auto & having = top_k.getHavingBound())
         map.add("Top-K HAVING Bound", having->strict ? "exclusive" : "inclusive");
-    if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
+    if (hints.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
     {
         auto having_prefilter_map = std::make_unique<JSONBuilder::JSONMap>();
-        having_prefilter_map->add("Operator", havingPrefilterOpToString(params.having_prefilter_op));
-        having_prefilter_map->add("Threshold", params.having_prefilter_threshold);
+        having_prefilter_map->add("Operator", havingPrefilterOpToString(hints.having_prefilter_op));
+        having_prefilter_map->add("Threshold", hints.having_prefilter_threshold);
         map.add("HAVING Pre-filter", std::move(having_prefilter_map));
     }
-    map.add("Skip merging", skip_merging);
+    map.add("Skip merging", hints.skip_merging);
 }
 
 void AggregatingStep::describePipeline(FormatSettings & settings) const
@@ -1289,7 +1298,7 @@ bool AggregatingStep::canUseProjection() const
     /// For now, grouping sets are not supported.
     /// Aggregation in order should be applied after projection optimization if projection is full.
     /// Skip it here just in case.
-    return grouping_sets_params.empty() && sort_description_for_merging.empty();
+    return description.grouping_sets.empty() && !inOrder();
 }
 
 void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader & input_header)
@@ -1303,9 +1312,18 @@ void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader 
     /// (e.g., extending an Enum). We need to adapt the input header to match the expected output types.
     /// See https://github.com/ClickHouse/ClickHouse/issues/56334
     auto adapted_header = std::make_shared<Block>();
+    const NameSet aggregate_names = [&]
+    {
+        NameSet names;
+        for (const auto & aggregate : description.aggregates)
+            names.insert(aggregate.column_name);
+        return names;
+    }();
     for (const auto & column : *input_header)
     {
-        if (output_header->has(column.name))
+        /// The output of a final aggregation has the results under the names of the states, so its types are not for them.
+        const bool is_state_of_result = description.final && aggregate_names.contains(column.name);
+        if (output_header->has(column.name) && !is_state_of_result)
         {
             /// Use the type from expected output header for columns that exist in output
             const auto & expected_column = output_header->getByName(column.name);
@@ -1313,13 +1331,15 @@ void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader 
         }
         else
         {
-            /// Keep original for columns not in output (e.g., intermediate aggregate states)
+            /// Keep original for the aggregate states and the columns not in output
             adapted_header->insert(column.cloneEmpty());
         }
     }
 
     input_headers.front() = adapted_header;
-    params.only_merge = true;
+    /// The input has no argument of `uniqExact` any more, so it can not be counted in order.
+    clearUniqExactInOrder();
+    description.rebindToStates(input_headers.front());
     updateOutputHeader();
     assertBlocksHaveEqualStructure(*output_header, *getOutputHeader(), "AggregatingStep");
 }
@@ -1332,13 +1352,14 @@ std::unique_ptr<AggregatingProjectionStep> AggregatingStep::convertToAggregating
     /// The projection pipeline never runs the adaptive admission and never creates the
     /// adaptive shared state, so the flag it receives must not claim otherwise: its aggregators
     /// would only prepare record formats that nothing stages.
-    auto params_without_adaptive = params;
-    params_without_adaptive.enable_adaptive_aggregator = false;
+    AggregationSettings settings_without_adaptive = aggregation_settings;
+    settings_without_adaptive.enable_adaptive_aggregator = false;
 
     auto aggregating_projection = std::make_unique<AggregatingProjectionStep>(
-        SharedHeaders{input_headers.front(), input_header},
-        params_without_adaptive,
-        final,
+        description,
+        input_header,
+        std::move(settings_without_adaptive),
+        hints.forAnotherInput(),
         merge_threads,
         temporary_data_merge_threads
     );
@@ -1349,27 +1370,41 @@ std::unique_ptr<AggregatingProjectionStep> AggregatingStep::convertToAggregating
 
 void AggregatingStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(appendGroupingColumn(params.getHeader(*input_headers.front(), final), params.keys, !grouping_sets_params.empty(), group_by_use_nulls));
+    description.rebind(input_headers.front());
+    output_header = makeOutputHeader();
+}
+
+SharedHeader AggregatingStep::makeOutputHeader() const
+{
+    return std::make_shared<const Block>(appendGroupingColumn(
+        description.getAggregatedHeader(),
+        description.keys.size(),
+        !description.grouping_sets.empty(),
+        description.group_by_use_nulls));
 }
 
 bool AggregatingStep::memoryBoundMergingWillBeUsed() const
 {
     return DB::memoryBoundMergingWillBeUsed(
-        should_produce_results_in_order_of_bucket_number, memory_bound_merging_of_aggregation_results_enabled, sort_description_for_merging);
+        should_produce_results_in_order_of_bucket_number, memory_bound_merging_of_aggregation_results_enabled, inOrder());
 }
 
 AggregatingProjectionStep::AggregatingProjectionStep(
-    SharedHeaders input_headers_,
-    Aggregator::Params params_,
-    bool final_,
+    AggregationDescription description_,
+    SharedHeader projection_header,
+    AggregationSettings aggregation_settings_,
+    AggregationHints hints_,
     size_t merge_threads_,
     size_t temporary_data_merge_threads_)
-    : params(std::move(params_))
-    , final(final_)
+    : description(std::move(description_))
+    , projection_description(description)
+    , aggregation_settings(std::move(aggregation_settings_))
+    , hints(std::move(hints_))
     , merge_threads(merge_threads_)
     , temporary_data_merge_threads(temporary_data_merge_threads_)
 {
-    updateInputHeaders(std::move(input_headers_));
+    projection_description.rebindToStates(projection_header);
+    updateInputHeaders({description.input_header, std::move(projection_header)});
 }
 
 VectorWithMemoryTracking<size_t> AggregatingProjectionStep::getStepGroups() const
@@ -1405,10 +1440,11 @@ void AggregatingProjectionStep::updateOutputHeader()
             "AggregatingProjectionStep is expected to have two input streams, got {}",
             input_headers.size());
 
-    auto normal_parts_header = params.getHeader(*input_headers.front(), final);
-    params.only_merge = true;
-    auto projection_parts_header = params.getHeader(*input_headers.back(), final);
-    params.only_merge = false;
+    description.rebind(input_headers.front());
+    projection_description.rebind(input_headers.back());
+
+    auto normal_parts_header = description.getAggregatedHeader();
+    auto projection_parts_header = projection_description.getAggregatedHeader();
 
     assertBlocksHaveEqualStructure(normal_parts_header, projection_parts_header, "AggregatingProjectionStep");
     output_header = std::make_shared<const Block>(std::move(normal_parts_header));
@@ -1418,6 +1454,12 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     QueryPipelineBuilders pipelines,
     const BuildQueryPipelineSettings & settings)
 {
+    checkHeaderLayout(pipelines.front()->getHeader(), *input_headers.front(), "the first pipeline before AggregatingProjectionStep");
+    checkHeaderLayout(pipelines.back()->getHeader(), *input_headers.back(), "the second pipeline before AggregatingProjectionStep");
+
+    auto params = DB::makeAggregatorParams(description, aggregation_settings, hints);
+    const auto projection_params = DB::makeAggregatorParams(projection_description, aggregation_settings, hints);
+    const bool final = description.final;
     size_t new_merge_threads = merge_threads;
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;
     updateThreadsValues(new_merge_threads, new_temporary_data_merge_threads, params, settings);
@@ -1443,7 +1485,7 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     /// into one result, so the kept-keys cutoff must be shared between them (both the streams
     /// aggregating the raw parts and the streams merging the pre-aggregated projection parts),
     /// and both aggregators must arbitrate spilling through one shared control.
-    if (params.shared_kept_keys_for_overflow_any)
+    if (params.settings.shared_kept_keys_for_overflow_any)
     {
         params.shared_kept_keys_control = std::make_shared<Aggregator::Params::SharedKeptKeysControl>();
         many_data->enableSharedKeptKeys();
@@ -1456,9 +1498,15 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     /// TODO apply optimize_aggregation_in_order here somehow
     auto build_aggregate_pipeline = [&](QueryPipelineBuilder & pipeline, bool projection)
     {
+        /// The parameters differ only in the columns of the input.
         auto params_copy = params;
         if (projection)
-            params_copy.only_merge = true;
+        {
+            params_copy.keys = projection_params.keys;
+            params_copy.aggregates = projection_params.aggregates;
+            params_copy.states_header = projection_params.states_header;
+            params_copy.only_merge = projection_params.only_merge;
+        }
 
         AggregatingTransformParamsPtr transform_params = std::make_shared<AggregatingTransformParams>(
             pipeline.getHeader(), std::move(params_copy), aggregator_list_ptr, final);
@@ -1490,7 +1538,7 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
 
 void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
+    settings[QueryPlanSerializationSetting::max_block_size] = aggregation_settings.max_block_size;
     settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes] = aggregation_in_order_max_block_bytes;
 
     settings[QueryPlanSerializationSetting::aggregation_sort_result_by_bucket_number] = should_produce_results_in_order_of_bucket_number;
@@ -1501,56 +1549,56 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     /// to the exact, unoptimized aggregation instead of the per-stream cutoff, which would be
     /// unsound with aggregate functions in the projection.
     settings[QueryPlanSerializationSetting::max_rows_to_group_by]
-        = params.shared_kept_keys_for_overflow_any ? 0 : params.max_rows_to_group_by;
-    settings[QueryPlanSerializationSetting::group_by_overflow_mode] = params.group_by_overflow_mode;
+        = aggregation_settings.shared_kept_keys_for_overflow_any ? 0 : aggregation_settings.max_rows_to_group_by;
+    settings[QueryPlanSerializationSetting::group_by_overflow_mode] = aggregation_settings.group_by_overflow_mode;
 
-    settings[QueryPlanSerializationSetting::group_by_two_level_threshold] = params.group_by_two_level_threshold;
-    settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes] = params.group_by_two_level_threshold_bytes;
+    settings[QueryPlanSerializationSetting::group_by_two_level_threshold] = aggregation_settings.group_by_two_level_threshold;
+    settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes] = aggregation_settings.group_by_two_level_threshold_bytes;
 
-    settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by] = params.max_bytes_before_external_group_by;
-    settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set] = params.empty_result_for_aggregation_by_empty_set;
+    settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by] = aggregation_settings.max_bytes_before_external_group_by;
+    settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set] = aggregation_settings.empty_result_for_aggregation_by_empty_set;
 
-    settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data] = params.min_free_disk_space;
+    settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data] = aggregation_settings.min_free_disk_space;
 
-    settings[QueryPlanSerializationSetting::compile_aggregate_expressions] = params.compile_aggregate_expressions;
-    settings[QueryPlanSerializationSetting::min_count_to_compile_aggregate_expression] = params.min_count_to_compile_aggregate_expression;
+    settings[QueryPlanSerializationSetting::compile_aggregate_expressions] = aggregation_settings.compile_aggregate_expressions;
+    settings[QueryPlanSerializationSetting::min_count_to_compile_aggregate_expression] = aggregation_settings.min_count_to_compile_aggregate_expression;
 
-    settings[QueryPlanSerializationSetting::enable_software_prefetch_in_aggregation] = params.enable_prefetch;
-    settings[QueryPlanSerializationSetting::optimize_group_by_constant_keys] = params.optimize_group_by_constant_keys;
-    settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = params.min_hit_rate_to_use_consecutive_keys_optimization;
+    settings[QueryPlanSerializationSetting::enable_software_prefetch_in_aggregation] = aggregation_settings.enable_prefetch;
+    settings[QueryPlanSerializationSetting::optimize_group_by_constant_keys] = aggregation_settings.optimize_group_by_constant_keys;
+    settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = aggregation_settings.min_hit_rate_to_use_consecutive_keys_optimization;
 
-    settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation] = params.stats_collecting_params.isCollectionAndUseEnabled();
-    settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = params.stats_collecting_params.max_entries_for_hash_table_stats;
-    settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation] = params.stats_collecting_params.max_size_to_preallocate;
+    settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation] = aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled();
+    settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = aggregation_settings.stats_collecting_params.max_entries_for_hash_table_stats;
+    settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation] = aggregation_settings.stats_collecting_params.max_size_to_preallocate;
 
-    settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation] = params.enable_producing_buckets_out_of_order_in_aggregation;
-    settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge] = params.enable_parallel_single_level_merge;
+    settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation] = aggregation_settings.enable_producing_buckets_out_of_order_in_aggregation;
+    settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge] = aggregation_settings.enable_parallel_single_level_merge;
 
-    settings[QueryPlanSerializationSetting::enable_adaptive_aggregator] = params.enable_adaptive_aggregator;
-    settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold] = params.adaptive_aggregator_freeze_threshold;
-    settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes] = params.adaptive_aggregator_freeze_threshold_bytes;
+    settings[QueryPlanSerializationSetting::enable_adaptive_aggregator] = aggregation_settings.enable_adaptive_aggregator;
+    settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold] = aggregation_settings.adaptive_aggregator_freeze_threshold;
+    settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes] = aggregation_settings.adaptive_aggregator_freeze_threshold_bytes;
 
     /// A peer that predates the name thaws as it always did, and a thaw changes
     /// only the speed and the memory of the aggregation, not its result.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_DISABLE_THAW)
-        settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw] = params.adaptive_aggregator_disable_thaw;
+        settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw] = aggregation_settings.adaptive_aggregator_disable_thaw;
 
     /// The same for a name of a later version. A peer that predates it merges as it always did, and the
     /// choice changes only the speed and the memory of the merge, not its result.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_SINGLE_LEVEL_MERGE_BY_INDEX)
         settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index]
-            = params.enable_parallel_single_level_merge_by_index;
+            = aggregation_settings.enable_parallel_single_level_merge_by_index;
 
     /// The same for a name of a later version. A peer that predates it stages every missed row, which changes
     /// only the speed and the memory of the aggregation.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS)
         settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows]
-            = params.adaptive_aggregator_combine_rows;
+            = aggregation_settings.adaptive_aggregator_combine_rows;
 
-    settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker] = params.use_aggregation_memory_tracker;
+    settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker] = aggregation_settings.use_aggregation_memory_tracker;
 
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
-        settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
+        settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = aggregation_settings.min_bytes_before_external_group_by;
 
     /// From this version the step carries the hash version and the choice of the methods in its bytes (see
     /// `serializeAggregationMethods`), and the settings below are not needed.
@@ -1565,23 +1613,23 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
 
     /// Every supported peer knows the name, so the value is written whenever the legacy method is requested, and the
     /// setting always takes effect on remote aggregation under `serialize_query_plan = 1`.
-    if (!params.enable_packed_string_keys)
+    if (!description.methods.enable_packed_string_keys)
         settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = false;
 
     /// The plan default of `enable_fixed_and_packed_string_keys_in_aggregation` is `false`: the serialized method,
     /// which an initiator predating the setting uses for these keys. Every supported peer knows the name, so it
     /// receives `true` whenever this step can choose the method, and aggregates as the initiator does.
-    if (params.enable_fixed_and_packed_string_keys
-        && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
+    if (description.methods.enable_fixed_and_packed_string_keys
+        && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), description.getKeyNames(), description.getGroupingSetsParams()))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
 
     /// A peer below this version has `AggregationHashVersion::Initial`: it takes a serialized method for nullable keys,
     /// which this server takes the methods of fixed-width keys and one `String` key for, and numbers the two-level
     /// buckets differently. With both thresholds at `0` the peer produces only single-level blocks, and the server that
     /// merges them splits them into buckets itself.
-    if (!final && params.hash_version >= AggregationHashVersion::NullableKeysAndPackedString
-        && params.enable_fixed_and_packed_string_keys
-        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, grouping_sets_params))
+    if (!description.final && description.methods.hash_version >= AggregationHashVersion::NullableKeysAndPackedString
+        && description.methods.enable_fixed_and_packed_string_keys
+        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), description.getKeyNames(), description.getGroupingSetsParams()))
     {
         settings[QueryPlanSerializationSetting::group_by_two_level_threshold] = 0;
         settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes] = 0;
@@ -1595,17 +1643,17 @@ void AggregatingStep::serialize(Serialization & ctx) const
     ///             16=stats_key, 32=in_order_aggregation, 64=explicit_sorting_required,
     ///             128=only_merge.
     UInt8 flags = 0;
-    if (final && !ctx.for_cache_key)
+    if (description.final && !ctx.for_cache_key)
         flags |= 1;
-    if (params.overflow_row)
+    if (description.overflow_row)
         flags |= 2;
-    if (group_by_use_nulls)
+    if (description.group_by_use_nulls)
         flags |= 4;
-    if (!grouping_sets_params.empty())
+    if (!description.grouping_sets.empty())
         flags |= 8;
-    if (params.stats_collecting_params.isCollectionAndUseEnabled())
+    if (aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled())
         flags |= 16;
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
         flags |= 32;
     if (explicit_sorting_required_for_aggregation_in_order)
         flags |= 64;
@@ -1613,25 +1661,25 @@ void AggregatingStep::serialize(Serialization & ctx) const
     /// interpreted (state columns vs argument columns). Unlike `final`, stripping it is not
     /// needed for the parallel-replicas hash matching: that path never builds a merge-only
     /// `AggregatingStep`.
-    if (params.only_merge)
+    if (description.only_merge)
         flags |= 128;
 
     writeIntBinary(flags, ctx.out);
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
-        serializeSortDescription(sort_description_for_merging, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
-        serializeSortDescription(group_by_sort_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(getNamedInputSortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(getGroupBySortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
     }
 
-    writeVarUInt(params.keys.size(), ctx.out);
-    for (const auto & key : params.keys)
+    writeVarUInt(description.keys.size(), ctx.out);
+    for (const auto & key : description.getKeyNames())
         ctx.writeColumnName(key);
 
-    if (!grouping_sets_params.empty())
+    if (!description.grouping_sets.empty())
     {
-        writeVarUInt(grouping_sets_params.size(), ctx.out);
-        for (const auto & grouping_set : grouping_sets_params)
+        writeVarUInt(description.grouping_sets.size(), ctx.out);
+        for (const auto & grouping_set : description.getGroupingSetsParams())
         {
             /// Only used keys are needed.
             writeVarUInt(grouping_set.used_keys.size(), ctx.out);
@@ -1640,15 +1688,16 @@ void AggregatingStep::serialize(Serialization & ctx) const
         }
     }
 
-    serializeAggregateDescriptions(params.aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptions(
+        description.getAggregateDescriptions(), ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 
-    if (params.stats_collecting_params.isCollectionAndUseEnabled() && !ctx.for_cache_key)
-        writeIntBinary(params.stats_collecting_params.key, ctx.out);
+    if (aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled() && !ctx.for_cache_key)
+        writeIntBinary(aggregation_settings.stats_collecting_params.key, ctx.out);
 
-    writeBinary(params.top_k.has_value(), ctx.out);
-    if (params.top_k)
+    writeBinary(description.top_k.has_value(), ctx.out);
+    if (description.top_k)
     {
-        const auto & top_k = *params.top_k;
+        const auto & top_k = *description.top_k;
         writeVarUInt(top_k.k, ctx.out);
         writeVarUInt(top_k.key_columns, ctx.out);
         writeVarUInt(top_k.observation_rows, ctx.out);
@@ -1661,7 +1710,7 @@ void AggregatingStep::serialize(Serialization & ctx) const
     }
 
     if (ctx.step_version >= 2)
-        serializeAggregationMethods(aggregationMethodsOf(params), ctx.out);
+        serializeAggregationMethods(description.methods, ctx.out);
 }
 
 QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
@@ -1718,6 +1767,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
+            for (const auto & used_key : grouping_set.used_keys)
+                if (!std::ranges::contains(keys, used_key))
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "Column {} of a grouping set in a serialized query plan is not a key of the aggregation", used_key);
             if (num_keys > num_used_keys)
                 grouping_set.missing_keys.reserve(num_keys - num_used_keys);
             for (const auto & key : keys)
@@ -1846,100 +1899,89 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         group_by_two_level_threshold_bytes = 0;
     }
 
-    Aggregator::Params params{
+    AggregationDescription description(
+        ctx.input_headers.front(),
         keys,
         aggregates,
-        overflow_row,
-        ctx.settings[QueryPlanSerializationSetting::max_rows_to_group_by],
-        ctx.settings[QueryPlanSerializationSetting::group_by_overflow_mode],
-        group_by_two_level_threshold,
-        group_by_two_level_threshold_bytes,
-        ctx.settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by],
-        ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY
+        grouping_sets_params,
+        {.final = final, .only_merge = only_merge, .overflow_row = overflow_row, .group_by_use_nulls = group_by_use_nulls},
+        methods);
+    description.top_k = std::move(top_k);
+
+    /// `max_threads` stays zero: this server takes its own value in `transformPipeline`.
+    AggregationSettings settings{
+        .max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size],
+        .max_rows_to_group_by = ctx.settings[QueryPlanSerializationSetting::max_rows_to_group_by],
+        .group_by_overflow_mode = ctx.settings[QueryPlanSerializationSetting::group_by_overflow_mode],
+        .group_by_two_level_threshold = group_by_two_level_threshold,
+        .group_by_two_level_threshold_bytes = group_by_two_level_threshold_bytes,
+        .max_bytes_before_external_group_by = ctx.settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by],
+        .min_bytes_before_external_group_by
+        = ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY
             ? size_t(ctx.settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by])
             : size_t(ctx.context->getSettingsRef()[Setting::min_bytes_before_external_group_by]),
-        ctx.settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set],
-        Context::getGlobalContextInstance()->getTempDataOnDisk(),
-        0, //settings[QueryPlanSerializationSetting::max_threads],
-        ctx.settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data],
-        ctx.settings[QueryPlanSerializationSetting::compile_aggregate_expressions],
-        ctx.settings[QueryPlanSerializationSetting::min_count_to_compile_aggregate_expression],
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
-        ctx.settings[QueryPlanSerializationSetting::enable_software_prefetch_in_aggregation],
-        only_merge,
-        ctx.settings[QueryPlanSerializationSetting::optimize_group_by_constant_keys],
-        ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        stats_collecting_params,
-        ctx.settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation],
-        ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge],
-        ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index],
-        methods.enable_packed_string_keys,
-        methods.enable_fixed_and_packed_string_keys,
-        ctx.settings[QueryPlanSerializationSetting::enable_adaptive_aggregator],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
-        ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker]};
+        .min_free_disk_space = ctx.settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data],
+        .empty_result_for_aggregation_by_empty_set = ctx.settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set],
+        .compile_aggregate_expressions = ctx.settings[QueryPlanSerializationSetting::compile_aggregate_expressions],
+        .min_count_to_compile_aggregate_expression = ctx.settings[QueryPlanSerializationSetting::min_count_to_compile_aggregate_expression],
+        .enable_prefetch = ctx.settings[QueryPlanSerializationSetting::enable_software_prefetch_in_aggregation],
+        .optimize_group_by_constant_keys = ctx.settings[QueryPlanSerializationSetting::optimize_group_by_constant_keys],
+        .min_hit_rate_to_use_consecutive_keys_optimization
+        = ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .stats_collecting_params = stats_collecting_params,
+        .enable_producing_buckets_out_of_order_in_aggregation
+        = ctx.settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation],
+        .enable_parallel_single_level_merge = ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge],
+        .enable_parallel_single_level_merge_by_index
+        = ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index],
+        .enable_adaptive_aggregator = ctx.settings[QueryPlanSerializationSetting::enable_adaptive_aggregator],
+        .adaptive_aggregator_freeze_threshold = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
+        .adaptive_aggregator_freeze_threshold_bytes
+        = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
+        .adaptive_aggregator_disable_thaw = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
+        .adaptive_aggregator_combine_rows = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
+        .use_aggregation_memory_tracker = ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
+        .tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk(),
+    };
 
-    params.top_k = std::move(top_k);
-    params.hash_version = methods.hash_version;
-
-    auto aggregating_step = std::make_unique<AggregatingStep>(
-        ctx.input_headers.front(),
-        std::move(params),
-        std::move(grouping_sets_params),
-        final,
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
+    return std::make_unique<AggregatingStep>(
+        std::move(description),
+        std::move(settings),
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes],
         0, //merge_threads,
         0, //temporary_data_merge_threads,
         false, // storage_has_evenly_distributed_read, TODO: later
-        group_by_use_nulls,
-        std::move(sort_description_for_merging),
-        std::move(group_by_sort_description),
+        sort_description_for_merging,
+        group_by_sort_description,
         ctx.settings[QueryPlanSerializationSetting::aggregation_sort_result_by_bucket_number],
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_memory_bound_merging],
         explicit_sorting_required);
-
-    return aggregating_step;
 }
 
 QueryPlanStepPtr AggregatingStep::clone() const
 {
-    auto step = std::make_unique<AggregatingStep>(
-        input_headers.front(),
-        params,
-        grouping_sets_params,
-        final,
-        max_block_size,
-        aggregation_in_order_max_block_bytes,
-        merge_threads,
-        temporary_data_merge_threads,
-        storage_has_evenly_distributed_read,
-        group_by_use_nulls,
-        sort_description_for_merging,
-        group_by_sort_description,
-        should_produce_results_in_order_of_bucket_number,
-        memory_bound_merging_of_aggregation_results_enabled,
-        explicit_sorting_required_for_aggregation_in_order
-    );
-    step->uniq_exact_in_order = uniq_exact_in_order;
-    step->uniq_exact_in_order_layer_prefix = uniq_exact_in_order_layer_prefix;
-    step->uniq_exact_in_order_disjoint_streams = uniq_exact_in_order_disjoint_streams;
-    step->order_decided_before_projections = order_decided_before_projections;
+    auto step = std::make_unique<AggregatingStep>(*this);
+    /// The caller describes the copy itself, and the statistics are collected for one step of the plan.
+    step->step_description = {};
+    step->dataflow_cache_updater = nullptr;
+    /// These hints depend on the streams of the input and on the limit above the aggregation, and the plan that gets
+    /// the copy can have others.
+    step->hints.skip_merging = false;
+    step->hints.limit = 0;
+    step->hints.limit_prefix_columns = 0;
     return step;
 }
 
 Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const
 {
+    const auto params = makeAggregatorParams();
     /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
-    const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
-    if (!final || !can_have_buckets || params.bucket_top_k.keepsTies())
+    const bool can_have_buckets = params.settings.max_threads != 1 || params.settings.max_bytes_before_external_group_by != 0;
+    if (!description.final || !can_have_buckets || params.bucket_top_k.keepsTies())
         return groups;
 
     /// Each thread has its own hash table. In the worst case, no group is in two of them.
-    const Float64 groups_of_table = groups / Float64(std::max<size_t>(params.max_threads, 1));
+    const Float64 groups_of_table = groups / Float64(std::max<size_t>(params.settings.max_threads, 1));
     if (!params.reachesTwoLevelThreshold(
             QueryPlanOptimizations::toUInt64Saturating(groups_of_table),
             QueryPlanOptimizations::toUInt64Saturating(groups * bytes_per_group)))
@@ -1953,34 +1995,32 @@ Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per
 
 void AggregatingStep::setFinal(bool new_value)
 {
-    if (new_value == final)
+    if (new_value == description.final)
         return;
 
-    final = new_value;
+    description.final = new_value;
 
     /// A partial aggregation has no final conversion to produce the ranks that the merge prunes by.
-    if (!final)
+    if (!description.final)
         disableBucketTopK();
 
     /// Output header is different for partial and final result, so it needs to be updated when we switch between them.
     updateOutputHeader();
 }
 
-void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names)
+void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names)
 {
-    params.aggregates[aggregate].function = std::move(function);
-    params.aggregates[aggregate].argument_names = std::move(argument_names);
+    description.replaceAggregateFunction(aggregate, std::move(function), argument_names);
     updateOutputHeader();
 }
 
-void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys)
+void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, const Names & new_keys)
 {
-    /// The sort descriptions are not rebased and could name dropped keys; the only caller
+    /// The order of the keys is not rebased and could have dropped keys; the only caller
     /// (`AggregationPushdown`) rejects in-order aggregation in `checkPattern`.
-    chassert(sort_description_for_merging.empty() && group_by_sort_description.empty()
+    chassert(!inOrder() && key_order.empty()
         && !explicit_sorting_required_for_aggregation_in_order);
-    params.keys = std::move(new_keys);
-    params.keys_size = params.keys.size();
+    description.rebind(new_input_header, new_keys);
     updateInputHeader(new_input_header);
 }
 

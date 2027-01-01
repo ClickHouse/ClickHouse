@@ -1,6 +1,9 @@
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnsNumber.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Formats/NativeWriter.h>
 #include <Formats/formatBlock.h>
+#include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -21,8 +24,6 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
-#include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 
 #include <fmt/format.h>
@@ -47,7 +48,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int FAULT_INJECTED;
-    extern const int LIMIT_EXCEEDED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int SET_SIZE_LIMIT_EXCEEDED;
@@ -256,9 +256,15 @@ public:
         return right_file.getReadStream(part.position, part.end);
     }
 
-    AccumulatedChunkReader getLeftTableReader(size_t min_chunk_rows, size_t min_chunk_bytes)
+    /// `num_workers` threads share the reader. A read merges at most the share of one of them, or one would probe a small bucket alone.
+    AccumulatedChunkReader getLeftTableReader(size_t min_chunk_rows, size_t min_chunk_bytes, size_t num_workers)
     {
         ensureState(State::JOINING_BLOCKS);
+        if (min_chunk_rows || min_chunk_bytes)
+        {
+            const size_t share = std::max<size_t>(1, left_file.finishWriting().uncompressed_size / num_workers);
+            min_chunk_bytes = min_chunk_bytes ? std::min(min_chunk_bytes, share) : share;
+        }
         return AccumulatedChunkReader(
             left_file.getReadStream(), left_file_mutex, min_chunk_rows, min_chunk_bytes, /*inject_read_failure_=*/true);
     }
@@ -382,17 +388,17 @@ GraceHashJoin::GraceHashJoin(
     SharedHeader right_sample_block_,
     TemporaryDataOnDiskScopePtr tmp_data_,
     bool any_take_last_row_,
-    size_t external_join_threshold_,
+    JoinSpillBudgetPtr spill_budget_,
     size_t max_threads_)
     : log{getLogger("GraceHashJoin")}
     , parameters{std::move(parameters_)}
     , left_sample_block{std::move(left_sample_block_)}
     , right_sample_block{std::move(right_sample_block_)}
     , any_take_last_row{any_take_last_row_}
-    , initial_num_buckets(initial_num_buckets_)
+    , initial_num_buckets(roundUpToPowerOfTwoOrZero(std::clamp<size_t>(initial_num_buckets_, 1, max_num_buckets_)))
     , max_num_buckets(max_num_buckets_)
-    , external_join_threshold(external_join_threshold_)
     , max_threads(std::max<size_t>(1, max_threads_))
+    , spill_budget(std::move(spill_budget_))
     , tmp_data(tmp_data_->childScope({
             .current_metric = CurrentMetrics::TemporaryFilesForJoin,
             .bytes_compressed = ProfileEvents::ExternalJoinCompressedBytes,
@@ -401,8 +407,8 @@ GraceHashJoin::GraceHashJoin(
             .spilled_to_disk_operator = "join",
         }, parameters->settings.temporary_files_buffer_size, parameters->settings.temporary_files_codec))
     , hash_join(makeInMemoryJoin("grace0"))
-    , hash_join_sample_block(hash_join->savedBlockSample())
-    , hash_join_sample_positions(hash_join->savedColumnsPositions())
+    , empty_join_bytes(hash_join->getEmptyJoinBytes())
+    , hash_join_sample_block(std::make_shared<const Block>(hash_join->savedBlockSample()))
 {
     if (!GraceHashJoin::isSupported(*parameters->spec))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
@@ -413,15 +419,14 @@ GraceHashJoin::GraceHashJoin(
             "The left header [{}] of GraceHashJoin does not have the columns of the join specification [{}]",
             left_sample_block->dumpNames(), join_spec->left_header->dumpNames());
 
-    const auto & clause = join_spec->clauses.front();
-    for (const auto & key : clause.keys)
+    for (const auto & key : join_spec->clauses.front().keys)
     {
         left_key_positions.push_back(key.left);
-        right_key_positions.push_back(hash_join->getSavedPosition(key.right));
+        right_key_positions.push_back(key.right);
     }
 
     /// In legacy mode the size limits still drive spilling, so there is nothing to require here.
-    if (external_join_threshold == 0 && !parameters->settings.legacy_join_size_limits_trigger_spilling)
+    if (spill_budget->isUnlimited() && !parameters->settings.legacy_join_size_limits_trigger_spilling)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "join_algorithm = 'grace_hash' is external from the first block and needs a spill threshold, but neither "
@@ -438,10 +443,7 @@ void GraceHashJoin::initBuckets()
     if (!buckets.empty())
         return;
 
-    size_t initial_rounded_num_buckets = roundUpToPowerOfTwoOrZero(
-        std::clamp<size_t>(initial_num_buckets, 1, max_num_buckets));
-
-    addBuckets(initial_rounded_num_buckets);
+    addBuckets(initial_num_buckets);
 
     if (buckets.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No buckets created");
@@ -464,7 +466,7 @@ bool GraceHashJoin::addChunk(Chunk chunk, JoinBuildContext context)
     if (current_bucket == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "GraceHashJoin is not initialized");
 
-    /// Another thread already latched the stop below, so the bucket must stay exactly as it was then:
+    /// Another thread already latched the stop, so the bucket must stay exactly as it was then:
     /// a repartition here would move half of it into buckets `getDelayedChunks` is about to drop.
     if (stop_after_current_bucket)
         return false;
@@ -477,24 +479,10 @@ bool GraceHashJoin::addChunk(Chunk chunk, JoinBuildContext context)
     materializeChunk(chunk);
     if (join_bloom_filter)
         join_bloom_filter->insert(chunk.getColumns());
-    const size_t num_rows = chunk.getNumRows();
-    chunk.setColumns(
-        HashJoin::prepareRightColumns(chunk.detachColumns(), right_header, hash_join_sample_block, hash_join_sample_positions), num_rows);
-    addChunkImpl(std::move(chunk), context);
-
-    /// In legacy mode these limits make us spill instead (see `hasMemoryOverflow`), so don't fail on them.
-    if (!context.joinChecksLimits() || parameters->settings.legacy_join_size_limits_trigger_spilling)
-        return true;
-
-    /// Spilling does not earn a query the right to go over the limits.
-    if (checkSizeLimits())
-        return true;
-
-    /// `join_overflow_mode = 'break'`: the caller stops feeding this side, but the buckets already on disk
-    /// would still be joined in `getDelayedChunks` - well past the cap. Latch the stop here as well, so
-    /// the join ends with the bucket in memory, the way `HashJoin` ends with the block that crossed the cap.
-    stop_after_current_bucket = true;
-    return false;
+    /// In legacy mode the limits spill instead.
+    const bool check_limits = parameters->getSizeLimits().hasLimits() && !parameters->settings.legacy_join_size_limits_trigger_spilling;
+    addChunkImpl(std::move(chunk), check_limits ? context : context.callerChecksLimits());
+    return !stop_after_current_bucket;
 }
 
 bool GraceHashJoin::checkSizeLimits() const
@@ -510,26 +498,22 @@ bool GraceHashJoin::checkSizeLimits() const
         ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
-bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) const
+bool GraceHashJoin::hasMemoryOverflow() const
 {
-    /// A split that moves no row would repeat on every block.
-    if (!bucketCanSplit())
+    const bool legacy = parameters->settings.legacy_join_size_limits_trigger_spilling;
+    const bool exhausted = spill_budget->exhausted();
+    if (!legacy && !exhausted)
         return false;
-    /// Only the threshold decides when to spill, the size limits are caps checked in `addChunk`.
-    /// Half of it, because the hash table doubles in power-of-two steps and briefly holds 3x while resizing.
-    bool has_overflow = external_join_threshold > 0 && total_bytes * 2 >= external_join_threshold;
 
-    /// Legacy mode: the size limits spill as well. Standalone `grace_hash` is built with no threshold
-    /// then, `SpillingHashJoin` still passes one, so whichever comes first wins for the adaptive path.
-    if (!has_overflow && parameters->settings.legacy_join_size_limits_trigger_spilling)
-        has_overflow = !parameters->getSizeLimits().softCheck(total_rows, total_bytes);
+    const size_t rows = hash_join->getKeyCountEstimate();
+    const size_t bytes = hash_join->getByteCountEstimate();
+    if ((!exhausted && parameters->getSizeLimits().softCheck(rows, bytes)) || planSplit().check == HashJoin::SpillCheck::CountOnly)
+        return false;
 
-    if (has_overflow)
-        LOG_TRACE(log, "Memory overflow at {} in {} rows (spill threshold {}, max_bytes_in_join {}, max_rows_in_join {})",
-            ReadableSize(total_bytes), total_rows, ReadableSize(external_join_threshold),
-            ReadableSize(parameters->getSizeLimits().max_bytes), parameters->getSizeLimits().max_rows);
-
-    return has_overflow;
+    LOG_TRACE(log, "Memory overflow at {} in {} rows (spill threshold {}, max_bytes_in_join {}, max_rows_in_join {})",
+        ReadableSize(bytes), rows, ReadableSize(spill_budget->getLimit()),
+        ReadableSize(parameters->getSizeLimits().max_bytes), parameters->getSizeLimits().max_rows);
+    return true;
 }
 
 GraceHashJoin::Buckets GraceHashJoin::rehashBuckets()
@@ -542,16 +526,8 @@ GraceHashJoin::Buckets GraceHashJoin::rehashBuckets()
     const size_t to_size = buckets.size() * 2;
     size_t current_size = buckets.size();
 
-    if (to_size > max_num_buckets)
-    {
-        throw Exception(
-            ErrorCodes::LIMIT_EXCEEDED,
-            "Too many grace hash join buckets ({} > {}). Raise grace_hash_join_max_buckets, or raise the spill "
-            "threshold max_bytes_before_external_join / max_bytes_ratio_before_external_join: a threshold below "
-            "the size of an empty hash table can never be reached, so the buckets keep splitting",
-            to_size,
-            max_num_buckets);
-    }
+    /// `planSplit` allows no split past the limit.
+    chassert(to_size <= max_num_buckets);
 
     LOG_TRACE(log, "Rehashing from {} to {}", current_size, to_size);
 
@@ -576,7 +552,7 @@ void GraceHashJoin::addBuckets(const size_t bucket_count)
         try
         {
             TemporaryBlockStreamHolder left_file(left_sample_block, tmp_data);
-            TemporaryBlockStreamHolder right_file(std::make_shared<const Block>(hash_join_sample_block.cloneEmpty()), tmp_data);
+            TemporaryBlockStreamHolder right_file(hash_join_sample_block, tmp_data);
 
             BucketPtr new_bucket = std::make_shared<FileBucket>(current_size + i, std::move(left_file), std::move(right_file), log);
             tmp_buckets.emplace_back(std::move(new_bucket));
@@ -603,13 +579,6 @@ JoinResultPtr GraceHashJoin::joinChunk(Chunk chunk)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "A left chunk of a grace hash join has {} columns for the header [{}]", chunk.getNumColumns(), left_header.dumpNames());
 
-    /// Check if hash join post build optimizations could be performed.
-    if (hash_join && getNumBuckets() <= 1)
-    {
-        std::lock_guard lock(hash_join_mutex);
-        hash_join->runPostBuildPhase();
-    }
-
     if (!chunk.hasRows())
         return hash_join->joinChunk(std::move(chunk));
 
@@ -617,8 +586,10 @@ JoinResultPtr GraceHashJoin::joinChunk(Chunk chunk)
 
     /// number of buckets doesn't change after right table is split to buckets, i.e. read-only access to buckets
     /// so, no need to copy buckets here
-    size_t num_buckets = getNumBuckets();
-    Chunks chunks = JoinCommon::scatterChunkByHash(left_key_positions, chunk, num_buckets);
+    const size_t num_buckets = getNumBuckets();
+    if (num_buckets == 1)
+        return hash_join->joinChunk(std::move(chunk));
+    Chunks chunks = JoinCommon::scatterChunkByHash(left_key_positions, std::move(chunk), num_buckets);
 
     chunk = std::move(chunks[current_bucket->idx]);
     flushChunksToBuckets<JoinTableSide::Left>(chunks, buckets);
@@ -634,23 +605,10 @@ VectorWithMemoryTracking<JoinColumnSource> GraceHashJoin::getResultSources() con
     return hash_join->getResultSources();
 }
 
-void GraceHashJoin::setTotals(Chunk chunk)
-{
-    std::lock_guard lock(totals_mutex);
-    IJoin::setTotals(std::move(chunk));
-}
-
-const std::optional<Chunk> & GraceHashJoin::getTotals() const
-{
-    std::lock_guard lock(totals_mutex);
-    return IJoin::getTotals();
-}
-
 size_t GraceHashJoin::getTotalRowCount() const
 {
     std::lock_guard lock(hash_join_mutex);
-    /// A failed rehash leaves no in-memory join until the next `addChunkImpl` rebuilds one,
-    /// and the spill scheduler reads these counts from another thread meanwhile.
+    /// A failed split leaves no in-memory join, and the spill scheduler may still read these counts from another thread.
     if (!hash_join)
         return 0;
     return hash_join->getTotalRowCount();
@@ -765,11 +723,12 @@ public:
         InMemoryJoinPtr hash_join_,
         const VectorWithMemoryTracking<size_t> & left_key_positions_,
         size_t min_chunk_rows,
-        size_t min_chunk_bytes)
+        size_t min_chunk_bytes,
+        size_t num_workers)
         : current_bucket(current_bucket_)
         , buckets(std::move(buckets_))
         , hash_join(std::move(hash_join_))
-        , left_reader(buckets[current_bucket]->getLeftTableReader(min_chunk_rows, min_chunk_bytes))
+        , left_reader(buckets[current_bucket]->getLeftTableReader(min_chunk_rows, min_chunk_bytes, num_workers))
         , left_key_positions(left_key_positions_)
     {
     }
@@ -831,7 +790,7 @@ public:
             }
 
             // chunk comes from left_reader, need to join with right table to get the result.
-            Chunks chunks = JoinCommon::scatterChunkByHash(left_key_positions, chunk, num_buckets);
+            Chunks chunks = JoinCommon::scatterChunkByHash(left_key_positions, std::move(chunk), num_buckets);
             chunk = std::move(chunks[current_idx]);
 
             /*
@@ -882,8 +841,8 @@ public:
 
 /// The load of a bucket's right side from disk into the hash table of the bucket, for several streams of the
 /// pipeline to do together. A stream takes the next part of the right file that no stream has taken, and every
-/// step reads one block of the part and inserts it. The hash table is two-level, with a build stream for each of
-/// the streams that load.
+/// step reads one block of the part and adds it to the join of the bucket, which may store it and insert its keys only
+/// in a later round. The hash table is two-level, with a build stream for each of the streams that load.
 ///
 /// The steps are called from `DelayedJoinedBlocksWorkerTransform::work`, so the load runs on the threads that the
 /// executor of the pipeline gives to these processors, and stops between two blocks when the query is cancelled.
@@ -941,7 +900,9 @@ public:
 
         num_rows.fetch_add(chunk.getNumRows(), std::memory_order_relaxed);
         join.addChunkImpl(
-            std::move(chunk), JoinBuildContext::forStream(*stream.build_stream, num_build_streams), /*parallel_load=*/ true);
+            std::move(chunk),
+            JoinBuildContext::forStream(*stream.build_stream, num_build_streams).callerChecksLimits(),
+            /*parallel_load=*/true);
 
         --stream.blocks_left;
         if (stream.blocks_left == 0)
@@ -953,8 +914,20 @@ public:
     }
 
     [[nodiscard]] size_t getNumRows() const { return num_rows.load(std::memory_order_relaxed); }
-    [[nodiscard]] size_t getNumParts() const { return parts.size(); }
-    [[nodiscard]] size_t getNumLoadedParts() const { return num_loaded_parts.load(std::memory_order_relaxed); }
+
+    void checkComplete() const
+    {
+        /// A part is taken by one stream, which reads it to the end, and the caller has let every stream do all
+        /// its steps: no part can be left.
+        const size_t loaded = num_loaded_parts.load(std::memory_order_relaxed);
+        if (loaded != parts.size())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Only {} of {} parts of grace hash join bucket {} are loaded",
+                loaded,
+                parts.size(),
+                bucket->idx);
+    }
 
 private:
     /// What one stream of the pipeline is doing. Only that stream reads and writes it.
@@ -981,6 +954,26 @@ private:
     std::atomic<size_t> num_rows = 0;
 };
 
+/// A build step of the last round of a bucket that several streams loaded: each stream inserts the blocks of the round that it
+/// claims from their shared index, until none is left. `HashJoin` takes no more streams than the round has workers.
+class GraceHashJoin::BucketBuildStep final : public IDelayedBlocksBuild
+{
+public:
+    explicit BucketBuildStep(GraceHashJoin & join_)
+        : join(join_)
+    {
+    }
+
+    bool step(size_t stream_index) override
+    {
+        join.hash_join->runBuildStep(stream_index);
+        return false;
+    }
+
+private:
+    GraceHashJoin & join;
+};
+
 bool GraceHashJoin::startNextBucket(size_t num_streams)
 {
     if (current_bucket == nullptr)
@@ -1002,12 +995,6 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
         return false;
     }
 
-    size_t prev_keys_num = 0;
-    if (hash_join && buckets.size() > 1)
-    {
-        prev_keys_num = hash_join->getTotalRowCount();
-    }
-
     for (bucket_idx = bucket_idx + 1; bucket_idx < buckets.size(); ++bucket_idx)
     {
         current_bucket = buckets[bucket_idx].get();
@@ -1025,13 +1012,13 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
         bool parallel = load_streams > 1 && !parameters->settings.legacy_join_size_limits_trigger_spilling && parameters->getSizeLimits().max_bytes == 0
             && parameters->settings.hash_join_layout == HashJoinLayout::PARALLEL
             && parameters->canUseParallelLayout();
-        hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel ? load_streams : 0);
-        bucket_destination.store(no_destination, std::memory_order_relaxed);
-        /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
-        if (parallel && external_join_threshold > 0 && hash_join->getTotalByteCount() * 4 > external_join_threshold)
+        std::lock_guard lock(hash_join_mutex);
+        startInMemoryJoin(bucket_idx, parallel ? load_streams : 0);
+        /// An empty two-level table that took more than a quarter of the threshold would leave too little of it for the rows.
+        if (parallel && hash_join->getTotalByteCount() * 4 > spill_budget->getLimit())
         {
             parallel = false;
-            hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num);
+            startInMemoryJoin(bucket_idx);
         }
 
         if (parallel)
@@ -1054,14 +1041,17 @@ DelayedBlocksBuildPtr GraceHashJoin::getDelayedBlocksBuild(size_t num_streams)
 {
     std::lock_guard current_bucket_lock(current_bucket_mutex);
 
-    if (bucket_started)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Grace hash join bucket {} was started and not finished", current_bucket->idx);
-
     /// Without a bucket, or with a bucket that one stream loads, there is nothing to share:
     /// `getDelayedChunks` ends the join or loads the bucket.
-    if (!startNextBucket(num_streams))
+    if (!bucket_started)
+        return startNextBucket(num_streams) ? bucket_load : nullptr;
+    if (!bucket_load)
         return nullptr;
-    return bucket_load;
+
+    bucket_load->checkComplete();
+    if (beginNextBucketBuildStep())
+        return std::make_shared<BucketBuildStep>(*this);
+    return nullptr;
 }
 
 ChunksStreamPtr GraceHashJoin::getDelayedChunks()
@@ -1078,60 +1068,74 @@ ChunksStreamPtr GraceHashJoin::getDelayedChunks()
     size_t num_rows = 0; /// count rows that were written and rehashed
     if (auto load = std::exchange(bucket_load, nullptr))
     {
-        /// A part is taken by one stream, which reads it to the end, and the caller has let every stream do all
-        /// its steps: no part can be left.
-        if (load->getNumLoadedParts() != load->getNumParts())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Only {} of {} parts of grace hash join bucket {} are loaded",
-                load->getNumLoadedParts(), load->getNumParts(), bucket_idx);
         num_rows = load->getNumRows();
     }
     else
     {
         /// An ALL join stores every right chunk it is given. The ANY, SEMI and ANTI maps of a LEFT or INNER join
         /// drop a chunk that adds no new key, and a merged read would keep the rows of the parts they drop.
-        const bool merge_right_reads = parameters->spec->strictness == JoinStrictness::All;
+        /// Merging `LowCardinality` columns rebuilds the dictionary, which can cost more than the small chunks do.
+        const bool merge_right_reads = parameters->spec->strictness == JoinStrictness::All
+            && !hasLowCardinalityTypes(right_sample_block->getColumnsWithTypeAndName());
         auto right_reader = current_bucket->getRightTableReader(
             merge_right_reads ? min_chunk_rows : 0, merge_right_reads ? min_chunk_bytes : 0);
         for (Chunk chunk = right_reader.read(); !chunk.empty(); chunk = right_reader.read())
         {
             num_rows += chunk.getNumRows();
-            addChunkImpl(std::move(chunk), JoinBuildContext::serial());
+            /// The limits are checked when the bucket is sealed.
+            addChunkImpl(std::move(chunk), JoinBuildContext::serial().callerChecksLimits());
         }
     }
-    hash_join->onBuildPhaseFinish();
-
-    /// The same hard cap as during the build phase, now that this bucket's hash table is complete.
-    /// `join_overflow_mode = 'break'` keeps this bucket, the way `HashJoin` keeps the block that crossed
-    /// the cap, and stops before the next one.
-    if (!parameters->settings.legacy_join_size_limits_trigger_spilling && !checkSizeLimits())
-        stop_after_current_bucket = true;
+    onBuildPhaseFinish();
 
     LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
         bucket_idx, hash_join->getTotalRowCount(), num_rows, ReadableSize(hash_join->getTotalByteCount()));
 
     return std::make_unique<DelayedBlocks>(
-        bucket_idx, buckets, hash_join, left_key_positions, min_chunk_rows, min_chunk_bytes);
+        bucket_idx, buckets, hash_join, left_key_positions, min_chunk_rows, min_chunk_bytes, max_threads);
 }
 
-GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t reserve_num, size_t parallel_streams)
+GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bucket_id, size_t parallel_streams)
 {
     /// One bucket unless several streams load the bucket together: an empty two-level table counts against
     /// `max_bytes_before_external_join`. A one-bucket join still gets `max_threads` build streams, one per caller.
-    auto join = std::make_unique<HashJoin>(
-        parameters, right_sample_block, any_take_last_row, reserve_num, bucket_id,
-        parallel_streams > 0 ? HashJoinBuildLayout::twoLevel(parallel_streams) : HashJoinBuildLayout::oneBucket(max_threads));
-    /// A bucket that outgrows memory is rebucketed, which reads its right blocks back out - and that
-    /// can happen at any point, so these blocks are never dropped.
-    join->keepRightBlocksForAnotherAlgorithm();
-    return join;
+    return std::make_unique<HashJoin>(
+        parameters, right_sample_block, any_take_last_row, bucket_id,
+        parallel_streams > 0 ? HashJoinBuildLayout::twoLevel(parallel_streams) : HashJoinBuildLayout::oneBucket(max_threads),
+        HashJoinStatsCollectingParams{},
+        HashJoinBuildPolicy{.owner = HashJoinBuildPolicy::Owner::Grace, .budget = spill_budget});
 }
 
-void GraceHashJoin::noteBucketChunk(const Chunk & chunk)
+void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_streams)
 {
-    UInt64 state = bucket_destination.load(std::memory_order_relaxed);
-    if (!chunk.hasRows() || state == mixed_destinations)
+    /// The empty tables of the new join count against the spill budget, so release the old join first.
+    hash_join.reset();
+    hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), parallel_streams);
+    empty_join_bytes = hash_join->getEmptyJoinBytes();
+    bucket_destination.store(no_destination, std::memory_order_relaxed);
+    split_scratch.store(0, std::memory_order_relaxed);
+    bucket_build_step_open = false;
+    bucket_sealed = false;
+}
+
+void GraceHashJoin::noteBucketChunk(const Chunk & chunk, const std::optional<size_t> * destination)
+{
+    if (!chunk.hasRows())
         return;
-    const UInt64 chunk_state = JoinCommon::singleScatterBucket(right_key_positions, chunk, max_num_buckets).value_or(mixed_destinations);
+
+    /// A split copies columns one chunk at a time. Allow for the destination buffers
+    /// doubling while a previous allocation is still live.
+    const size_t bytes = chunk.allocatedBytes() + chunk.bytes() * 2;
+    size_t largest = split_scratch.load(std::memory_order_relaxed);
+    while (largest < bytes && !split_scratch.compare_exchange_weak(largest, bytes, std::memory_order_relaxed))
+    {
+    }
+
+    UInt64 state = bucket_destination.load(std::memory_order_relaxed);
+    if (state == mixed_destinations)
+        return;
+    const UInt64 chunk_state
+        = (destination ? *destination : JoinCommon::singleScatterBucket(right_key_positions, chunk, max_num_buckets)).value_or(mixed_destinations);
     while (state != chunk_state && state != mixed_destinations
            && !bucket_destination.compare_exchange_weak(
                state, state == no_destination ? chunk_state : mixed_destinations, std::memory_order_relaxed))
@@ -1139,192 +1143,301 @@ void GraceHashJoin::noteBucketChunk(const Chunk & chunk)
     }
 }
 
-bool GraceHashJoin::canForceRepartition() const
+GraceHashJoin::SplitPlan GraceHashJoin::planSplit(bool before_round) const
 {
-    /// A forced split must not fail the query, so skip it once the bucket count is at the limit. Nor
-    /// after `join_overflow_mode = 'break'` latched: the halves it would flush are about to be dropped.
-    return hash_join && !stop_after_current_bucket && bucketCanSplit()
-        && getNumBuckets() * 2 <= max_num_buckets;
+    if (bucket_destination.load(std::memory_order_relaxed) != mixed_destinations)
+        return {};
+    const size_t count = getNumBuckets();
+    if (count > max_num_buckets / 2)
+        return {};
+
+    /// Half the rows move to disk on average. Each new bucket needs a file for each side.
+    const size_t bytes = hash_join->getByteCountEstimate();
+    const size_t moved = bytes > empty_join_bytes ? (bytes - empty_join_bytes) / 2 : 0;
+    const size_t file_buffers = getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size);
+    const size_t added = count * 2 * file_buffers;
+    /// Keep the bucket when the split itself would need more space than the build
+    /// and the query cannot afford the extra buffers.
+    const size_t scatter = split_scratch.load(std::memory_order_relaxed);
+    if (!before_round && scatter > bytes && scatter + added > HashJoin::getQueryRoom())
+        return {};
+    if (moved > added)
+        return {HashJoin::SpillCheck::RefuseIfNoRoom, moved - added};
+
+    /// A split starts the join of the bucket again with the same empty tables, such as the whole table of `UInt16` keys.
+    const size_t max_bytes = parameters->getSizeLimits().max_bytes;
+    const bool fits = empty_join_bytes < spill_budget->getLimit()
+        && (!parameters->settings.legacy_join_size_limits_trigger_spilling || !max_bytes || empty_join_bytes < max_bytes);
+    return {fits ? HashJoin::SpillCheck::BudgetOnly : HashJoin::SpillCheck::CountOnly, 0};
 }
 
-/// Split the bucket held in memory: `rehashBuckets` doubles the bucket count, so about half of its rows
-/// move to the new bucket on disk. Caller holds `hash_join_mutex`; `leftover` is not in the table yet.
-void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Chunk leftover, JoinBuildContext context)
+size_t GraceHashJoin::spillableBytes() const
 {
-    const size_t bucket_index = current_bucket->idx;
-    // Must use the latest buckets snapshot in case that it has been rehashed by other threads.
-    Buckets buckets_snapshot = rehashBuckets();
-    /// The replacement table reserves only ~half, so capture the peak before the rehash splits it away.
-    stats.peak_in_memory_bytes = std::max(stats.peak_in_memory_bytes, hash_join->getPeakBuildBytes());
-    /// `releaseJoinedChunks` resets the join's data before it finishes allocating, so detach
-    /// first: a throw must not leave `hash_join` pointing at a join whose data is gone.
-    auto released_join = std::move(hash_join);
-    auto right_chunks = released_join->releaseJoinedChunks(/* restructure */ false);
-    const size_t parallel_streams = released_join->supportParallelJoin() ? released_join->getMaxBuildThreads() : 0;
-    released_join.reset();
+    if (!hash_join || bucket_sealed || bucket_build_step_open || stop_after_current_bucket)
+        return 0;
+    return planSplit().freed;
+}
 
+bool GraceHashJoin::addToInMemoryJoin(const Chunk & chunk, JoinBuildContext context, HashJoin::CheckChunk check_chunk)
+{
+    const bool refused = hash_join->tryAddChunk(chunk, context, check_chunk) == HashJoin::AddChunkResult::Refused;
+    if (hash_join->limitReached())
+        stop_after_current_bucket = true;
+    return refused;
+}
+
+/// Rebuilds the shared dictionaries that the rows of `chunk` hardly use. A scattered `LowCardinality` column keeps the whole
+/// dictionary of its chunk, so without this a split would free little memory, and the join would split again and again.
+static void compactSharedDictionaries(Chunk & chunk)
+{
+    const auto compact = [](IColumn & column)
     {
-        Chunks leftovers;
-        leftovers.reserve(right_chunks.size() + 1);
-
-        const auto keep_current_bucket = [&](const Chunk & chunk)
+        auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(&column);
+        if (!low_cardinality || !low_cardinality->isSharedDictionary())
+            return;
+        /// Worth it when less than half of the values are used: a compacted dictionary also has a lookup index.
+        const size_t values = std::as_const(*low_cardinality).getDictionary().size();
+        if (values <= 2 * column.size())
         {
-            Chunks chunks = JoinCommon::scatterChunkByHash(right_key_positions, chunk, buckets_snapshot.size());
+            const auto rows_of_value = low_cardinality->countKeys();
+            const size_t unused = std::ranges::count(assert_cast<const ColumnUInt64 &>(*rows_of_value).getData(), 0);
+            if (unused <= values / 2)
+                return;
+        }
+        low_cardinality->compactDictionaryInplace();
+    };
+    const size_t num_rows = chunk.getNumRows();
+    auto columns = chunk.mutateColumns();
+    for (auto & column : columns)
+    {
+        compact(*column);
+        column->forEachMutableSubcolumnRecursively(compact);
+    }
+    chunk.setColumns(std::move(columns), num_rows);
+}
+
+void GraceHashJoin::repartitionCurrentBucket(Chunk leftover, JoinBuildContext context)
+{
+    try
+    {
+        const size_t bucket_index = current_bucket->idx;
+        // Must use the latest buckets snapshot in case that it has been rehashed by other threads.
+        Buckets buckets_snapshot = rehashBuckets();
+        /// The split replaces this join, so keep its peak.
+        stats.peak_in_memory_bytes = std::max(stats.peak_in_memory_bytes, hash_join->getPeakBuildBytes());
+        /// Detached first: a throw must not leave `hash_join` pointing at a join whose maps are gone.
+        auto released_join = std::move(hash_join);
+        const size_t parallel_streams = released_join->supportParallelJoin() ? released_join->getMaxBuildThreads() : 0;
+
+        /// The stored rows go back as the bucket took them: unchecked by the limits if every block came unchecked.
+        const JoinBuildContext stored_context = released_join->checksJoinSizeLimits()
+            ? JoinBuildContext::forStream(context.getStream(), context.getNumStreams())
+            : context.callerChecksLimits();
+        released_join->releaseJoinMaps();
+
+        /// The shares are concatenated until they reach the rows of the largest chunk split, so that `LowCardinality` values that
+        /// repeat in several chunks stay in memory once per concatenated share.
+        Chunks kept_shares;
+        Chunks group;
+        size_t group_rows = 0;
+        size_t max_chunk_rows = 0;
+        auto flush_group = [&]
+        {
+            if (group.empty())
+                return;
+            Chunk & kept = kept_shares.emplace_back(concatenateChunks(std::exchange(group, {})));
+            compactSharedDictionaries(kept);
+            group_rows = 0;
+        };
+        auto scatter_share = [&](Chunk && chunk)
+        {
+            if (!chunk.hasRows())
+                return false;
+            max_chunk_rows = std::max<size_t>(max_chunk_rows, chunk.getNumRows());
+            Chunks chunks = JoinCommon::scatterChunkByHash(right_key_positions, std::move(chunk), buckets_snapshot.size());
             flushChunksToBuckets<JoinTableSide::Right>(chunks, buckets_snapshot, bucket_index);
-            leftovers.emplace_back(std::move(chunks[bucket_index]));
+            if (!chunks[bucket_index].hasRows())
+                return false;
+            group_rows += chunks[bucket_index].getNumRows();
+            group.emplace_back(std::move(chunks[bucket_index]));
+            if (group_rows >= max_chunk_rows)
+                flush_group();
+            return true;
         };
 
-        if (leftover.hasRows())
-            keep_current_bucket(leftover);
-        for (const auto & right_chunk : right_chunks)
-            keep_current_bucket(right_chunk);
+        /// The rows keep their order: `ANY` takes the first or the last row of a key, and a `break` limit must cut the newest rows.
+        /// A block stays charged to the spill budget until it is scattered.
+        while (auto taken_block = released_join->takeStoredBlock())
+            scatter_share(std::move(taken_block.chunk));
+        const bool kept_leftover = scatter_share(std::move(leftover));
+        /// Freed before `startInMemoryJoin` makes the tables of the new join.
+        released_join.reset();
+        flush_group();
 
-        leftover = concatenateChunks(std::move(leftovers));
+        startInMemoryJoin(bucket_index, parallel_streams);
+        for (auto & share : kept_shares)
+        {
+            /// After its one split a chunk goes in whatever its size.
+            const bool has_leftover = kept_leftover && &share == &kept_shares.back();
+            const Chunk kept = std::move(share);
+            noteBucketChunk(kept);
+            addToInMemoryJoin(kept, has_leftover && context.joinChecksLimits() ? context : stored_context, HashJoin::countOnly);
+        }
     }
-
-    bucket_destination.store(no_destination, std::memory_order_relaxed);
-    noteBucketChunk(leftover);
-
-    /// `rehashBuckets` doubles the bucket count from N to 2N. Of the `prev_keys_num` rows that
-    /// were in this bucket, about half map to bucket `i` and half to bucket `i + N` under the
-    /// new modulus, so ~half stay here and the rest are flushed to disk. Reserving for the
-    /// full `prev_keys_num` would allocate a power-of-two buffer for the pre-rehash size and
-    /// immediately blow past `max_bytes_before_external_join`.
-    hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), prev_keys_num / 2, parallel_streams);
-
-    if (leftover.hasRows())
-        hash_join->addSavedChunk(std::move(leftover), context.callerChecksLimits());
+    catch (...)
+    {
+        /// Does not allocate, so a failure at the memory limit is saved as well.
+        failure = std::current_exception();
+        throw;
+    }
 }
 
 ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
 {
     std::lock_guard lock(hash_join_mutex);
-    /// Offer nothing once this bucket cannot be split any further, so that the scheduler moves on to a
-    /// join that can still free memory instead of asking this one again.
-    if (!canForceRepartition())
+    const size_t freed = spillableBytes();
+    if (!freed)
         return {};
 
     ProcessorMemoryStats res;
-    const auto bytes = hash_join->getTotalByteCount();
-    /// One split moves about half of the in-memory bucket to disk.
-    res.spillable_memory_bytes = bytes / 2;
+    res.spillable_memory_bytes = freed;
     /// Reserve for hash-table growth using the full bucket size.
-    res.need_reserved_memory_bytes = bytes * 3;
+    res.need_reserved_memory_bytes = hash_join->getByteCountEstimate() * 3;
     return res;
 }
 
 size_t GraceHashJoin::spill(size_t at_least_bytes)
 {
+    if (!at_least_bytes)
+        return 0;
+
     std::lock_guard load_lock(load_mutex);
     std::lock_guard lock(hash_join_mutex);
-    if (!at_least_bytes || !canForceRepartition())
+    throwIfFailed();
+    if (!spillableBytes())
         return 0;
 
     /// Let the scheduler check the remaining estimate before requesting another split.
     const size_t before = hash_join->getTotalByteCount();
     /// The bucket's inner `HashJoin` is exclusively held by `hash_join_mutex`.
-    repartitionCurrentBucket(hash_join->getTotalRowCount(), {}, JoinBuildContext::serial());
+    repartitionCurrentBucket({}, JoinBuildContext::serial());
     const size_t after = hash_join->getTotalByteCount();
     return before > after ? before - after : 0;
 }
 
-void GraceHashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool parallel_load)
+void GraceHashJoin::addTakenBlock(HashJoin::TakenStoredBlock taken_block, JoinBuildContext context)
 {
-    Buckets buckets_snapshot = getCurrentBuckets();
-    size_t bucket_index = current_bucket->idx;
-    Chunk current_chunk;
+    if (join_bloom_filter)
+        join_bloom_filter->insert(taken_block.chunk.getColumns());
+    addChunkImpl(std::move(taken_block.chunk), context, /*parallel_load=*/false, std::move(taken_block.budget_charge));
+}
 
+void GraceHashJoin::throwIfFailed() const
+{
+    if (failure)
+        throw Exception(
+            getExceptionErrorCode(failure),
+            "Building the bucket in memory failed: {}",
+            getExceptionMessage(failure, /*with_stacktrace=*/false));
+}
+
+void GraceHashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool parallel_load, scope_guard previous_charge)
+{
+    const size_t num_rows = chunk.getNumRows();
+    chunk.setColumns(
+        JoinCommon::materializeRightColumns(chunk.detachColumns(), *parameters->spec->right_header, *hash_join_sample_block), num_rows);
+    const size_t bucket_index = current_bucket->idx;
+    Buckets buckets_snapshot = getCurrentBuckets();
+    Chunk current_chunk;
+    /// The destination of the rows of `current_chunk`, set by the scatter that made it.
+    std::optional<JoinCommon::ShardDestination> scattered;
+    const auto scatter = [&](Chunk && from, const Buckets & to)
     {
-        Chunks chunks = JoinCommon::scatterChunkByHash(right_key_positions, chunk, buckets_snapshot.size());
-        flushChunksToBuckets<JoinTableSide::Right>(chunks, buckets_snapshot, bucket_index);
-        current_chunk = std::move(chunks[bucket_index]);
-    }
+        scattered.reset();
+        if (bucket_destination.load(std::memory_order_relaxed) != mixed_destinations)
+            scattered.emplace(JoinCommon::ShardDestination{.shard = bucket_index, .max_buckets = max_num_buckets, .bucket = {}});
+        Chunks chunks = JoinCommon::scatterChunkByHash(right_key_positions, std::move(from), to.size(), scattered ? &*scattered : nullptr);
+        flushChunksToBuckets<JoinTableSide::Right>(chunks, to, bucket_index);
+        compactSharedDictionaries(chunks[bucket_index]);
+        return std::move(chunks[bucket_index]);
+    };
+
+    /// The chunks of a bucket other than 0 come from its file. While the bucket count is still the initial one, every row in the
+    /// file was scattered there by this count, so all rows of the chunk stay in the bucket. A split after the snapshot reroutes
+    /// the chunk below, under the lock.
+    if (buckets_snapshot.size() == 1 || (bucket_index != 0 && buckets_snapshot.size() == initial_num_buckets))
+        current_chunk = std::move(chunk);
+    else
+        current_chunk = scatter(std::move(chunk), buckets_snapshot);
 
     if (!current_chunk.hasRows())
         return;
+
+    const auto check_chunk = [&](const Chunk & retained)
+    {
+        /// The known-key filter can drop rows of `current_chunk`. The rows left share a destination if all of them did.
+        const bool known = scattered && (scattered->bucket || retained.getNumRows() == current_chunk.getNumRows());
+        noteBucketChunk(retained, known ? &scattered->bucket : nullptr);
+        return planSplit(/*before_round=*/retained.hasRows()).check;
+    };
 
     bool block_added = false;
     if (parallel_load)
     {
         std::shared_lock load_lock(load_mutex);
-        if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
-            && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
+        /// A split that failed meanwhile may have left no join.
+        throwIfFailed();
+        if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets() && !hasMemoryOverflow())
         {
-            noteBucketChunk(current_chunk);
-            hash_join->addSavedChunk(current_chunk.clone(), context.callerChecksLimits());
-            if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
-                return;
-            block_added = true;
+            const auto result = hash_join->tryAddChunk(current_chunk, context, check_chunk);
+            if (result != HashJoin::AddChunkResult::Refused)
+            {
+                if (!hasMemoryOverflow())
+                    return;
+                block_added = true;
+            }
         }
     }
 
-    // Add block to the in-memory join
+    // Add chunk to the in-memory join
     {
         std::unique_lock load_lock(load_mutex, std::defer_lock);
         if (parallel_load)
             load_lock.lock();
         std::lock_guard lock(hash_join_mutex);
-        if (!hash_join)
-        {
-            hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index));
-            bucket_destination.store(no_destination, std::memory_order_relaxed);
-        }
+        /// A split on another stream may have failed while this one scattered its chunk.
+        throwIfFailed();
+        /// Or reached a `break` limit, and then the bucket stays as it is.
+        if (stop_after_current_bucket)
+            return;
 
-        // buckets size has been changed in other threads. Need to scatter current_chunk again.
-        // rehash could only happen under hash_join_mutex's scope.
-        auto current_buckets = getCurrentBuckets();
-        if (buckets_snapshot.size() != current_buckets.size())
+        /// Only a split can invalidate the snapshot. The join lock prevents a second split.
+        if (buckets_snapshot.size() != getNumBuckets())
         {
-            /// The split that changed the count took this block with the rest of the bucket.
+            /// The split that changed the count took this chunk with the rest of the bucket.
             if (block_added)
                 return;
-            LOG_TRACE(log, "mismatch buckets size. previous:{}, current:{}", buckets_snapshot.size(), getCurrentBuckets().size());
-            Chunks chunks = JoinCommon::scatterChunkByHash(right_key_positions, current_chunk, current_buckets.size());
-            flushChunksToBuckets<JoinTableSide::Right>(chunks, current_buckets, bucket_index);
-            current_chunk = std::move(chunks[bucket_index]);
-            if (!current_chunk.hasRows())
-                return;
+            buckets_snapshot = getCurrentBuckets();
+            current_chunk = scatter(std::move(current_chunk), buckets_snapshot);
         }
-        auto prev_keys_num = hash_join->getTotalRowCount();
-        size_t pre_total_bytes = hash_join->getTotalByteCount();
 
-        /// Pre-check: rehash when the in-memory bucket alone is already past half of the
-        /// owner-supplied auto-spill cap. The inner `HashJoin::addChunk` grows its
-        /// hash buffer in power-of-two steps. Doubling from X to 2X transiently holds 3X
-        /// (old buffer + new buffer being filled), so a post-add check can race with that
-        /// doubling and observe the OOM only as an allocator exception.
-        ///
-        /// We trigger the rehash on the existing table size and deliberately do NOT factor
-        /// in the incoming block: `block.allocatedBytes()` is a misleading lower bound on
-        /// the actual hash-table cost (cell overhead, load-factor padding, resize peaks),
-        /// so a tiny block could leave a near-full bucket bypassing the pre-check and OOM
-        /// during the resize. Mirrors `SpillingHashJoin::addChunk`.
-        ///
-        /// Skip it for a bucket that no split can separate, as `hasMemoryOverflow` does: every split would move the whole
-        /// bucket and double the bucket count again.
-        noteBucketChunk(current_chunk);
-        const bool pre_threshold_overflow
-            = bucketCanSplit() && external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
-
-        if (!block_added && !pre_threshold_overflow)
-        {
-            hash_join->addSavedChunk(std::exchange(current_chunk, {}), context.callerChecksLimits());
-            block_added = true;
-            size_t hash_join_total_keys = hash_join->getTotalRowCount();
-            size_t hash_join_total_bytes = hash_join->getTotalByteCount();
-            if (!hasMemoryOverflow(hash_join_total_keys, hash_join_total_bytes))
-                return;
-        }
+        previous_charge.reset();
+        if (!current_chunk.hasRows())
+            return;
 
         if (block_added)
-            current_chunk = {};
-        /// else: we did not add the block, so we must include it when re-scattering after rehash.
+        {
+            if (hasMemoryOverflow())
+                repartitionCurrentBucket({}, context);
+            return;
+        }
 
-        repartitionCurrentBucket(prev_keys_num, std::move(current_chunk), context);
-
-        /// One split per block, so a bucket can end the build phase above the threshold - a single huge block,
-        /// or one whose rows nearly all belong here. The threshold says when to start spilling, it is not a
-        /// ceiling on the bucket: splitting until it fits would fail outright on data one key cannot split.
+        bool refused = addToInMemoryJoin(current_chunk, context, check_chunk);
+        /// The round made no room, and the query cannot afford the split.
+        if (refused && !hash_join->roundRefused() && planSplit().check == HashJoin::SpillCheck::CountOnly)
+            refused = addToInMemoryJoin(current_chunk, context, HashJoin::countOnly);
+        if (!stop_after_current_bucket && (refused || hasMemoryOverflow()))
+            repartitionCurrentBucket(refused ? std::move(current_chunk) : Chunk{}, context);
     }
 }
 
@@ -1346,10 +1459,61 @@ void GraceHashJoin::onBuildPhaseFinish()
     if (auto filter = std::exchange(join_bloom_filter, nullptr))
         filter->publish();
 
-    if (!hash_join)
-        return;
+    /// `insertRoundBlocks` takes blocks until none is left, so one call inserts the whole build step.
+    while (beginNextBucketBuildStep())
+        hash_join->runBuildStep(/*stream=*/0);
+}
 
+size_t GraceHashJoin::beginNextBucketBuildStep()
+{
+    std::unique_lock lock(hash_join_mutex);
+    throwIfFailed();
+    if (bucket_sealed)
+        return 0;
+    chassert(hash_join);
+
+    /// A split replaces the join of the bucket, and the rows that it keeps wait for another last round.
+    const bool legacy = parameters->settings.legacy_join_size_limits_trigger_spilling;
+    while (true)
+    {
+        const auto check = stop_after_current_bucket ? HashJoin::SpillCheck::CountOnly : planSplit().check;
+        /// Stays set if the round throws, so that `spill` does not split a failed join.
+        bucket_build_step_open = true;
+        if (const size_t workers = hash_join->beginNextBuildStep(check))
+            return workers;
+        bucket_build_step_open = false;
+        if (hash_join->limitReached())
+            stop_after_current_bucket = true;
+        /// A join whose round was refused inserts nothing more, so only a split rebuilds the maps.
+        if (hash_join->roundRefused() || (legacy && !stop_after_current_bucket && hasMemoryOverflow()))
+        {
+            repartitionCurrentBucket({}, JoinBuildContext::serial());
+            continue;
+        }
+
+        if (spill_budget->isUnlimited())
+            break;
+        /// Freeing memory may split the bucket again. Only seal it after the tracker has synced.
+        lock.unlock();
+        HashJoin::syncAndSpillBeforeSeal(&spillable);
+        lock.lock();
+        throwIfFailed();
+        if (!hash_join->hasWaitingRows())
+            break;
+    }
+
+    bucket_sealed = true;
     hash_join->onBuildPhaseFinish();
+    if (getNumBuckets() <= 1)
+        hash_join->runPostBuildPhase();
+    lock.unlock();
+
+    /// The same hard cap as during the build phase, now that this bucket's hash table is complete.
+    /// `join_overflow_mode = 'break'` keeps this bucket, the way `HashJoin` keeps the round that crossed
+    /// the cap, and stops before the next one.
+    if (!parameters->settings.legacy_join_size_limits_trigger_spilling && !checkSizeLimits())
+        stop_after_current_bucket = true;
+    return 0;
 }
 
 void GraceHashJoin::takeOverJoinBloomFilters()
@@ -1366,7 +1530,7 @@ void GraceHashJoin::prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFil
         return;
     /// A standalone `grace_hash` join in legacy mode has no threshold. Its cap is `max_bytes_in_join`, and zero does not
     /// mean unlimited here: the filter starts at the stream filter's size.
-    const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : parameters->getSizeLimits().max_bytes;
+    const size_t max_filter_bytes = spill_budget->isUnlimited() ? parameters->getSizeLimits().max_bytes : spill_budget->getLimit() / 2;
     join_bloom_filter
         = std::make_unique<GraceJoinBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(candidates), max_filter_bytes);
 }
