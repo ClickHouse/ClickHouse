@@ -191,11 +191,20 @@ bool getSortKeyLevels(
     std::string * parts[4] = {&levels.primary};
     size_t num_parts = 1;
     if (secondary)
-        parts[num_parts++] = &levels.secondary;
+    {
+        parts[num_parts] = &levels.secondary;
+        ++num_parts;
+    }
     if (case_level)
-        parts[num_parts++] = &levels.case_level;
+    {
+        parts[num_parts] = &levels.case_level;
+        ++num_parts;
+    }
     if (tertiary)
-        parts[num_parts++] = &levels.tertiary;
+    {
+        parts[num_parts] = &levels.tertiary;
+        ++num_parts;
+    }
     size_t level = 0;
     for (int32_t i = 0; i < key_length && sort_key[i] != 0 && level < num_parts; ++i)
     {
