@@ -29,7 +29,9 @@ SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx_single, 'a_t
 -- The primary key checks run without parallel replicas: they are about the plan of this server, not of a remote replica.
 SELECT '-- a metric name regex with such groups reads the tags table by its primary key';
 SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(a|b)(_)(total)()"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(a|b)(_)(total)()"}', min_time = 0, max_time = 2000, return_columns = 'tags') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(c)(?:_total)"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(c)(?:_total)"}', min_time = 0, max_time = 2000, return_columns = 'tags') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 
 SELECT '-- many groups with a single string after a long list of long strings';
 SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b)_total', repeat('()', 2000), '"}'), min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;

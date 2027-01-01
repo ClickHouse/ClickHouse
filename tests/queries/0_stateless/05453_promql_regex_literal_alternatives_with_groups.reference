@@ -8,7 +8,9 @@
 [1,2]
 -- a metric name regex with groups reads the tags table by its primary key
 6
+2
 7
+3
 -- too many combinations of groups keep the regex
 7
 7
