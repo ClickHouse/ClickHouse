@@ -358,7 +358,7 @@ static bool hasStatefulDefaultOfMissingColumn(
     }
     if (expression_info.is_stateful_function
         || (or_sensitive_to_evaluation_count
-            && (!expression_info.is_deterministic_function || expression_info.has_observable_side_effects)))
+            && (!expression_info.is_deterministic_function || expression_info.depends_on_evaluated_rows)))
         return true;
 
     IdentifierNameSet identifiers;

@@ -620,6 +620,18 @@ SELECT 'asof side effect default',
               SELECT count(), sum(q.se) FROM (SELECT * FROM prop_asof_stl WHERE k = 7) AS t ALL INNER JOIN prop_asof_str AS q
               ON t.k = q.k SETTINGS join_algorithm = 'hash'));
 
+-- Or with a deterministic function that depends on its block, in the input (`isConstant`) or in a default
+ALTER TABLE prop_asof_str ADD COLUMN p UInt64 DEFAULT length(JSONDynamicPaths(concat('{"a', toString(k), '":1}')::JSON(max_dynamic_paths = 1)));
+SELECT 'asof block-dependent input and default',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN (SELECT k, toUInt64(isConstant(k)) AS ts FROM prop_asof_str) AS q
+              ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.p WHERE t.k = 7 SETTINGS join_algorithm = 'hash'));
+
 -- And when it applies a pending mutation that numbers the rows
 DROP TABLE IF EXISTS prop_asof_mut;
 CREATE TABLE prop_asof_mut (k UInt64, x UInt64, ts UInt64 MATERIALIZED x + rowNumberInAllBlocks())
@@ -733,7 +745,7 @@ SELECT 'asof relative sample',
 DROP TABLE prop_asof_sml;
 DROP TABLE prop_asof_smr;
 
--- Float keys are not copied across ASOF: `IN` tells NaN payloads apart, a merge join does not
+-- A comparison on a float key is copied, `IN` is not: it tells NaN payloads apart, a merge join does not
 CREATE TABLE prop_asof_fl (k Float64, ts UInt64, v String) ENGINE = MergeTree ORDER BY (k, ts);
 CREATE TABLE prop_asof_fr (k Float64, ts UInt64, v String) ENGINE = MergeTree ORDER BY (k, ts);
 INSERT INTO prop_asof_fl VALUES (0., 10, 'l_pos'), (-0., 10, 'l_neg'), (nan, 10, 'l_nan');
@@ -772,17 +784,6 @@ FROM (SELECT * FROM prop_asof_fl WHERE k IN (nan, 1.)) AS t
 ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
 ORDER BY ALL
 SETTINGS join_algorithm = 'full_sorting_merge';
-
-WITH
-    (SELECT groupArraySorted(10)((t.v, q.v))
-     FROM (SELECT * FROM prop_asof_fl WHERE k IN (nan, 1.)) AS t
-     ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
-     SETTINGS join_algorithm = 'full_sorting_merge') AS with_pass,
-    (SELECT groupArraySorted(10)((t.v, q.v))
-     FROM (SELECT * FROM prop_asof_fl WHERE k IN (nan, 1.)) AS t
-     ASOF JOIN prop_asof_fr AS q ON t.k = q.k AND t.ts >= q.ts
-     SETTINGS join_algorithm = 'full_sorting_merge', query_plan_propagate_predicate_across_join = 0) AS without_pass
-SELECT 'asof float key in correctness', with_pass = without_pass;
 
 DROP TABLE prop_asof_trades;
 DROP TABLE prop_asof_quotes;

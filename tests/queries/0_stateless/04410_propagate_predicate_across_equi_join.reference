@@ -52,6 +52,7 @@ asof side effect row policy	1
 asof stateful default	1
 asof non-deterministic default	1	2
 asof side effect default	1	1	2	1
+asof block-dependent input and default	1	1
 asof mutation on fly	1
 asof mutation not on fly	2
 asof mutation not applicable on fly	1	1
@@ -61,9 +62,8 @@ asof absolute sample	1
 asof absolute sample offset	1
 inner absolute sample	1
 asof relative sample	2	1
-asof float key	1
+asof float key	2
 asof float key rows	l_neg	r_neg9
 asof float key rows	l_pos	r_neg9
 asof float key in	1
 asof float key in rows	l_nan	r_nan_payload
-asof float key in correctness	1

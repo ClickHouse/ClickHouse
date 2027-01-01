@@ -28,7 +28,7 @@ std::optional<FunctionProperties> getFunctionPropertiesImpl(
             .is_deterministic = *is_deterministic,
             .is_deterministic_in_scope_of_query = *is_deterministic,
             .is_stateful = false,
-            .has_observable_side_effects = false};
+            .depends_on_evaluated_rows = false};
 
     const auto function = can_be_user_defined_sql_function_call
         ? tryGetOrdinaryFunction(function_name, context)
@@ -46,7 +46,7 @@ std::optional<FunctionProperties> getFunctionPropertiesImpl(
         .is_deterministic = function->isDeterministic(),
         .is_deterministic_in_scope_of_query = function->isDeterministicInScopeOfQuery(),
         .is_stateful = function->isStateful(),
-        .has_observable_side_effects = function->hasObservableSideEffects()};
+        .depends_on_evaluated_rows = function->isBlockDependent({}) || function->hasObservableSideEffects()};
 }
 
 }

@@ -58,8 +58,8 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
             if (properties->is_stateful)
                 data.is_stateful_function = true;
 
-            if (properties->has_observable_side_effects)
-                data.has_observable_side_effects = true;
+            if (properties->depends_on_evaluated_rows)
+                data.depends_on_evaluated_rows = true;
 
             if (!properties->is_deterministic_in_scope_of_query)
                 data.is_deterministic_function = false;
