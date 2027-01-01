@@ -1080,7 +1080,9 @@ private:
         UInt64 limit,
         /// Index of this split when reading in-order with parallel replicas; nullopt means
         /// a single pool reads the whole table (no splitting).
-        std::optional<size_t> split_index = std::nullopt);
+        std::optional<size_t> split_index = std::nullopt,
+        /// The virtual rows of `parts_with_ranges`, empty if `readInOrder` has to build them.
+        VectorWithMemoryTracking<std::optional<Block>> virtual_rows = {});
 
     /// Whether the `FINAL` merges of this read can be followed by a virtual row (see `spreadMarkRangesAmongStreamsFinal`).
     bool canUseVirtualRowWithFinal() const;

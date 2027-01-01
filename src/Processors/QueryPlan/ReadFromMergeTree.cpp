@@ -33,7 +33,6 @@
 #include <Functions/indexHint.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
-#include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
@@ -93,7 +92,7 @@
 #include <Storages/MergeTree/MergeTreeReadPoolProjectionIndex.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeSource.h>
-#include <Storages/MergeTree/PrimaryIndexCache.h>
+#include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/QueryConditionCacheReadRangesRefiner.h>
 #include <Storages/MergeTree/RuntimeFilterReadRangesRefiner.h>
 #include <Storages/MergeTree/SealGatedReadTransform.h>
@@ -115,11 +114,11 @@
 #include <Common/checkStackSize.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
-#include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
 #include <Common/DateLUTImpl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -1308,52 +1307,11 @@ Pipe ReadFromMergeTree::readFromPool(
     return pipe;
 }
 
-static bool canHaveVirtualRowBound(const IMergeTreeDataPart & part, bool read_in_reverse)
-{
-    return !read_in_reverse || part.index_granularity->hasFinalMark();
-}
-
-static void loadIndexesForVirtualRows(const DataPartsVector & parts, bool read_in_reverse)
-{
-    DataPartsVector parts_to_load;
-    for (const auto & part : parts)
-        if (canHaveVirtualRowBound(*part, read_in_reverse) && !part->isIndexInMemory())
-            parts_to_load.push_back(part);
-
-    if (parts_to_load.size() < 2)
-        return;
-
-    /// An index evicted from the cache before its virtual row is built would be loaded twice.
-    /// By default new entries can use only half of a full cache.
-    if (auto index_cache = parts_to_load.front()->storage.getPrimaryIndexCache())
-    {
-        size_t index_bytes = 0;
-        for (const auto & part : parts_to_load)
-            index_bytes += PrimaryIndexWeightFunction::PRIMARY_INDEX_CACHE_OVERHEAD + part->getIndexSizeFromFile().data_uncompressed;
-        if (index_bytes > index_cache->maxSizeInBytes() / 2)
-            return;
-    }
-
-    ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::MERGETREE_INDEX);
-    for (const auto & part : parts_to_load)
-        runner.enqueueAndKeepTrack([part] { part->getIndex(); });
-    runner.waitForAllToFinishAndRethrowFirstError();
-}
-
-static void loadIndexesForVirtualRows(const RangesInDataParts & parts_with_ranges, bool read_in_reverse)
-{
-    DataPartsVector parts;
-    parts.reserve(parts_with_ranges.size());
-    for (const auto & part_with_ranges : parts_with_ranges)
-        parts.push_back(part_with_ranges.data_part);
-    loadIndexesForVirtualRows(parts, read_in_reverse);
-}
-
 /// The index of `part` if it has the first `num_key_columns` PK columns, `nullptr` otherwise.
 /// `optimizeIndexColumns` may drop trailing PK columns, and a reverse read needs the final mark.
 static IMergeTreeDataPart::IndexPtr indexWithVirtualRowBound(const IMergeTreeDataPart & part, size_t num_key_columns, bool read_in_reverse)
 {
-    if (!canHaveVirtualRowBound(part, read_in_reverse))
+    if (read_in_reverse && !part.index_granularity->hasFinalMark())
         return nullptr;
     auto index = part.getIndex();
     if (index->size() < num_key_columns)
@@ -1407,14 +1365,26 @@ static bool virtualRowPrecedes(const Block & lhs, const Block & rhs, const std::
 static std::optional<Block> getFinalMergeVirtualRow(
     const RangesInDataParts & parts, const Block & pk_header, const std::vector<bool> & reverse_flags, bool read_in_reverse) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `KeyDescription::reverse_flags` is std::vector
 {
-    std::optional<Block> bound;
-    for (const auto & part : parts)
+    if (parts.empty())
+        return std::nullopt;
+
+    /// Parts usually drop the same trailing key columns, so check one before loading the indexes of all.
+    auto bound = getVirtualRowBound(parts.front(), pk_header, read_in_reverse);
+    if (!bound)
+        return std::nullopt;
+
+    VectorWithMemoryTracking<std::optional<Block>> part_bounds(parts.size());
+    PrimaryIndexTaskRunner runner;
+    for (size_t i = 1; i < parts.size(); ++i)
+        runner.run(*parts[i].data_part, [&, i] { part_bounds[i] = getVirtualRowBound(parts[i], pk_header, read_in_reverse); });
+    runner.wait();
+
+    for (size_t i = 1; i < parts.size(); ++i)
     {
-        auto part_bound = getVirtualRowBound(part, pk_header, read_in_reverse);
-        if (!part_bound)
+        if (!part_bounds[i])
             return std::nullopt;
-        if (!bound || virtualRowPrecedes(*part_bound, *bound, reverse_flags, read_in_reverse))
-            bound = std::move(part_bound);
+        if (virtualRowPrecedes(*part_bounds[i], *bound, reverse_flags, read_in_reverse))
+            bound = std::move(part_bounds[i]);
     }
     return bound;
 }
@@ -1451,7 +1421,8 @@ Pipe ReadFromMergeTree::readInOrder(
     PoolSettings pool_settings,
     ReadType read_type,
     UInt64 read_limit,
-    std::optional<size_t> split_index)
+    std::optional<size_t> split_index,
+    VectorWithMemoryTracking<std::optional<Block>> virtual_rows)
 {
     /// For reading in order it makes sense to read only
     /// one range per task to reduce number of read rows.
@@ -1615,13 +1586,18 @@ Pipe ReadFromMergeTree::readInOrder(
         return it == initiator_selected_parts->end() ? nullptr : it->second;
     };
 
-    if (use_virtual_row)
+    if (use_virtual_row && virtual_rows.empty())
     {
-        DataPartsVector parts_to_read;
-        for (const auto & part_with_ranges : parts_with_ranges)
-            if (get_selected_ranges(part_with_ranges))
-                parts_to_read.push_back(part_with_ranges.data_part);
-        loadIndexesForVirtualRows(parts_to_read, read_type == ReadType::InReverseOrder);
+        virtual_rows.resize(parts_with_ranges.size());
+        PrimaryIndexTaskRunner runner;
+        for (size_t i = 0; i < parts_with_ranges.size(); ++i)
+            if (const MarkRanges * ranges = get_selected_ranges(parts_with_ranges[i]))
+                runner.run(*parts_with_ranges[i].data_part, [&, i, ranges]
+                {
+                    virtual_rows[i] = getVirtualRowBound(
+                        *parts_with_ranges[i].data_part, *ranges, pk_header, read_type == ReadType::InReverseOrder);
+                });
+        runner.wait();
     }
 
     Pipes pipes;
@@ -1693,15 +1669,12 @@ Pipe ReadFromMergeTree::readInOrder(
             pipe = Pipe(std::move(source));
         }
 
-        if (use_virtual_row)
+        if (use_virtual_row && virtual_rows[i])
         {
-            if (auto pk_block = getVirtualRowBound(*part_with_ranges.data_part, *selected_ranges, pk_header, read_type == ReadType::InReverseOrder))
+            pipe.addSimpleTransform([&](const SharedHeader & header)
             {
-                pipe.addSimpleTransform([&](const SharedHeader & header)
-                {
-                    return std::make_shared<VirtualRowTransform>(header, *pk_block, virtual_row_conversion);
-                });
-            }
+                return std::make_shared<VirtualRowTransform>(header, *virtual_rows[i], virtual_row_conversion);
+            });
         }
 
         pipes.emplace_back(std::move(pipe));
@@ -2846,10 +2819,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     /// since the initiator is the authority on split topology.
     const bool need_split = is_local_plan_initiator || !is_parallel_reading_from_replicas;
 
-    /// A follower does not know its parts yet.
-    if (virtual_row_conversion && need_split)
-        loadIndexesForVirtualRows(parts_with_ranges, read_type == ReadType::InReverseOrder);
-
     /// Only the local-plan follower path needs all parts replicated across per-split pools
     /// (each split reads from a copy and filters down to its assigned subset). The legacy
     /// single-pool path (`parallel_replicas_local_plan=0`) consumes `parts_with_ranges` exactly
@@ -2942,6 +2911,25 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         }
     }
 
+    /// Build the virtual rows of all splits together, so that the indexes are loaded in parallel.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<std::optional<Block>>> split_virtual_rows(split_parts_and_ranges.size());
+    if (virtual_row_conversion)
+    {
+        const Block pk_header = makeVirtualRowHeader();
+        PrimaryIndexTaskRunner runner;
+        for (size_t i = 0; i < split_parts_and_ranges.size(); ++i)
+        {
+            split_virtual_rows[i].resize(split_parts_and_ranges[i].size());
+            for (size_t j = 0; j < split_parts_and_ranges[i].size(); ++j)
+                runner.run(*split_parts_and_ranges[i][j].data_part, [&, i, j]
+                {
+                    split_virtual_rows[i][j]
+                        = getVirtualRowBound(split_parts_and_ranges[i][j], pk_header, read_type == ReadType::InReverseOrder);
+                });
+        }
+        runner.wait();
+    }
+
     Pipes pipes;
     /// Each split runs as an independent pool. If we pass the top-level `.threads = num_streams`
     /// to every pool, `min_marks_per_request = min_marks_per_task * threads` is inflated by
@@ -2967,7 +2955,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         {
             pipes.emplace_back(readInOrder(
                 std::move(split_parts_and_ranges[i]), index_build_context, column_names, per_split_pool_settings, read_type,
-                input_order_info->limit, /*split_index=*/i));
+                input_order_info->limit, /*split_index=*/i, std::move(split_virtual_rows[i])));
         }
     }
     else if (is_local_plan_follower)
@@ -3002,10 +2990,11 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         /// `.threads = num_streams`). The per-split divider only exists to keep the new
         /// parallel-replicas split topology from inflating `min_marks_per_request` across the
         /// per-split pools — local reads have no such concern.
-        for (auto && item : split_parts_and_ranges)
+        for (size_t i = 0; i < split_parts_and_ranges.size(); ++i)
         {
             pipes.emplace_back(readInOrder(
-                std::move(item), index_build_context, column_names, pool_settings, read_type, input_order_info->limit));
+                std::move(split_parts_and_ranges[i]), index_build_context, column_names, pool_settings, read_type,
+                input_order_info->limit, /*split_index=*/std::nullopt, std::move(split_virtual_rows[i])));
         }
     }
 
@@ -3338,9 +3327,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
             block_size.max_block_size_rows, enable_vertical_final, context, out_projection,
             read_lane_in_order, read_non_intersecting);
     }
-
-    if (use_virtual_row)
-        loadIndexesForVirtualRows(parts_with_ranges, read_in_reverse);
 
     for (size_t range_index = 0; range_index < parts_to_merge_ranges.size() - 1; ++range_index)
     {
@@ -5507,12 +5493,20 @@ bool ReadFromMergeTree::everyPartHasVirtualRowBound(bool read_in_reverse) const
     if (parts.empty())
         return true;
 
-    /// Parts usually drop the same trailing key columns.
+    /// Parts usually drop the same trailing key columns, so check one before loading the indexes of all.
     if (!has_bound(parts.front()))
         return false;
 
-    loadIndexesForVirtualRows(parts, read_in_reverse);
-    return std::all_of(std::next(parts.begin()), parts.end(), has_bound);
+    std::atomic<bool> all_have_bound = true;
+    PrimaryIndexTaskRunner runner;
+    for (size_t i = 1; i < parts.size(); ++i)
+        runner.run(*parts[i].data_part, [&, i]
+        {
+            if (all_have_bound && !has_bound(parts[i]))
+                all_have_bound = false;
+        });
+    runner.wait();
+    return all_have_bound;
 }
 
 Block ReadFromMergeTree::makeVirtualRowHeader() const

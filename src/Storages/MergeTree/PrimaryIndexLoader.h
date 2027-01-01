@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <base/types.h>
 
 #include <functional>
@@ -9,6 +10,7 @@ namespace DB
 {
 
 class IDataPartStorage;
+class IMergeTreeDataPart;
 struct KeyDescription;
 struct ReadSettings;
 
@@ -30,5 +32,22 @@ Columns loadPrimaryIndexFromStorage(
     size_t marks_count,
     const ReadSettings & read_settings,
     const std::function<void(MutableColumns &)> & optimize_columns);
+
+/// Runs tasks that use the primary indexes of parts, so that the indexes that are not in memory are loaded in parallel.
+class PrimaryIndexTaskRunner
+{
+public:
+    PrimaryIndexTaskRunner();
+
+    /// Runs `task` at once if the index of `part` is in memory, in the IO thread pool otherwise.
+    /// The task should take all it needs from the index: the primary index cache may evict the index right after that.
+    void run(const IMergeTreeDataPart & part, std::function<void()> task);
+
+    /// Rethrows the first exception of the tasks.
+    void wait();
+
+private:
+    ThreadPoolCallbackRunnerLocal<void> runner;
+};
 
 }
