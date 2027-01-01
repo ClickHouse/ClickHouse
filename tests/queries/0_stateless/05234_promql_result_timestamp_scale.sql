@@ -23,20 +23,20 @@ INSERT INTO ts_dt64_4 (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [
 INSERT INTO ts_dt64_9 (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [(toDateTime64('1970-01-01 00:16:40.000000001', 9, 'UTC'), 0.1), (toDateTime64(1015, 9, 'UTC'), 0.2), (toDateTime64(1030, 9, 'UTC'), 0.3)]);
 
 SELECT '-- DateTime64(1) timestamps are returned as DateTime64(3), sub-second evaluation times and offsets keep the tenths of a second';
-SELECT * FROM prometheusQuery(ts_dt64_1, 'up[1m]', 1030) FORMAT TSVWithNamesAndTypes;
-SELECT * FROM prometheusQuery(ts_dt64_1, 'up', 1015.5) FORMAT TSVWithNamesAndTypes;
-SELECT * FROM prometheusQuery(ts_dt64_1, 'up[1m] offset 500ms', 1030.5) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt64_1, 'up[1m]', time = 1030) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt64_1, 'up', time = 1015.5) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt64_1, 'up[1m] offset 500ms', time = 1030.5) FORMAT TSVWithNamesAndTypes;
 
 SELECT '-- Offsets keep the scale of DateTime64(4)';
-SELECT * FROM prometheusQuery(ts_dt64_4, 'up[1m] offset 1ms', 1030.001) FORMAT TSVWithNamesAndTypes;
-DESCRIBE prometheusQuery(ts_dt64_4, 'last_over_time(up[1m] offset 1ms)', 1030.001);
+SELECT * FROM prometheusQuery(ts_dt64_4, 'up[1m] offset 1ms', time = 1030.001) FORMAT TSVWithNamesAndTypes;
+DESCRIBE prometheusQuery(ts_dt64_4, 'last_over_time(up[1m] offset 1ms)', time = 1030.001);
 
 SELECT '-- DateTime64(9) keeps nanoseconds in the results and in the evaluation time';
-SELECT * FROM prometheusQuery(ts_dt64_9, 'up[1m]', 1030) FORMAT TSVWithNamesAndTypes;
-SELECT * FROM prometheusQuery(ts_dt64_9, 'up[1m] offset 1ms', 1030.001) FORMAT TSVWithNamesAndTypes;
-DESCRIBE prometheusQuery(ts_dt64_9, 'rate(up[1m])', 1030);
-DESCRIBE prometheusQuery(ts_dt64_9, 'time()', 1030.25);
-SELECT * FROM prometheusQueryRange(ts_dt64_9, 'up', 1000, 1030, 15) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt64_9, 'up[1m]', time = 1030) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt64_9, 'up[1m] offset 1ms', time = 1030.001) FORMAT TSVWithNamesAndTypes;
+DESCRIBE prometheusQuery(ts_dt64_9, 'rate(up[1m])', time = 1030);
+DESCRIBE prometheusQuery(ts_dt64_9, 'time()', time = 1030.25);
+SELECT * FROM prometheusQuery(ts_dt64_9, 'up', start_time = 1000, end_time = 1030, step = 15) FORMAT TSVWithNamesAndTypes;
 
 DROP TABLE ts_dt64_1;
 DROP TABLE ts_dt64_4;

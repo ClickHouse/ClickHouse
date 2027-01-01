@@ -972,12 +972,17 @@ def main():
             stages.remove(JobStages.COLLECT_LOGS)
         if JobStages.COLLECT_COVERAGE in stages:
             stages.remove(JobStages.COLLECT_COVERAGE)
+    # The merge queue skips the diagnostics too: they rerun every failed test for up to
+    # two minutes before the job reports, and the culprit removal of the queue starts
+    # only when the job ends, so every broken entry would stay in the queue longer. The
+    # queue does not use the diagnosis, and the PR CI of the entry keeps it.
     if (
         is_flaky_check
         or is_per_test_coverage
         or is_bugfix_validation
         or is_targeted_check
         or info.is_local_run
+        or info.is_merge_queue_event
     ):
         stages.remove(JobStages.DIAGNOSTICS)
 
@@ -1480,9 +1485,10 @@ def main():
             )
 
         elif is_targeted_check:
-            # The merge-queue run gets the same budget as the PR run, equal to the one
-            # of the merge-queue integration targeted check: its reduced rerun_count
-            # usually ends the run earlier anyway. Reaching the limit is not a failure
+            # The merge-queue run gets the same budget as the PR run: its reduced
+            # rerun_count usually ends the run earlier anyway (the merge-queue
+            # integration targeted check has a tighter one, see
+            # `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT`). Reaching the limit is not a failure
             # (see `GLOBAL_TIME_LIMIT_EXIT_CODE` in `FTResultsProcessor`).
             TARGETED_CHECK_TIME_LIMIT = 30 * 60
             global_time_limit = max(
@@ -2094,7 +2100,10 @@ def main():
                     # The job's goal is only to collect coverage: once the
                     # profile of a completed run is published, failed tests do
                     # not make the job fail. They stay visible in sub-results.
-                    reset_success = True
+                    # Except in a pull request, where a shard can be the only run of its
+                    # configuration: there failed tests must fail the merge check.
+                    if info.pr_number <= 0:
+                        reset_success = True
                 else:
                     print(f"ERROR: coverage merge produced no profile:\n{merge_output}")
 

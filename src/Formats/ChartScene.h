@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
+#include <limits>
 #include <optional>
 
 
@@ -144,6 +145,17 @@ struct ChartScene
         VectorWithMemoryTracking<Point> points;
     };
 
+    /// The area between a line and a horizontal baseline. The bands of a horizon chart
+    /// are drawn on top of each other, from the lightest to the most intense.
+    struct Band
+    {
+        std::optional<size_t> series; /// Empty for a sample in the key.
+        bool negative = false;
+        size_t level = 0;
+        Float64 base = 0;
+        VectorWithMemoryTracking<Point> points;
+    };
+
     /// A bar from the base line to the tip. A horizontal bar occupies [band_begin, band_end) along Y
     /// and [base, tip] along X; a vertical one - the other way around. The tip can be on either side of the base.
     struct Bar
@@ -214,10 +226,15 @@ struct ChartScene
     String title; /// Also present in `texts`; kept separately as the description of the whole image.
     size_t num_series = 0;
     size_t num_visible_dots = 0;
+    /// The average distance along X between the adjacent points of the densest line, in the units of the device,
+    /// before the points that make no difference are left out. The gaps, across which a line is not drawn, do not count.
+    /// Infinite if there are no lines.
+    Float64 line_point_spacing = std::numeric_limits<Float64>::infinity();
 
     VectorWithMemoryTracking<Axis> axes;
     VectorWithMemoryTracking<Bar> bars;
     VectorWithMemoryTracking<Polyline> polylines;
+    VectorWithMemoryTracking<Band> bands;
     VectorWithMemoryTracking<Dot> dots;
     VectorWithMemoryTracking<Tiles> tiles;
     VectorWithMemoryTracking<Ramp> ramps;

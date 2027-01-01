@@ -11,6 +11,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <bit>
 #include <map>
 #include <optional>
 #include <vector>
@@ -133,6 +134,8 @@ struct ArrowSchema
     ArrowFields fields;
     KeyValueMetadata custom_metadata;
     bool little_endian = true;
+
+    [[nodiscard]] bool isNativeEndian() const { return little_endian == (std::endian::native == std::endian::little); }
 };
 
 /// Parses the IPC Schema FlatBuffer into the Arrow-free description above. `version` is the metadata

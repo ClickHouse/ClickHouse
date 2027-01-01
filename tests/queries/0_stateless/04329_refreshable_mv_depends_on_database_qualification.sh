@@ -48,24 +48,26 @@ report_refresh_state() {
         FROM system.view_refreshes WHERE database = '$DB2' AND view = '$view' FORMAT TSV"
 }
 
-# 1. A temporary table shadowing the dependency name must not crash the refresh scheduler.
-#    The temporary table and the MV must be created in the SAME client session, so the temporary
-#    table is visible while the CREATE is interpreted and AddDefaultDatabaseVisitor leaves the
-#    bare `t` unqualified. The dependency must not be left with an empty database (which crashed
-#    scheduling); it must settle at MissingDependencies.
+# 1. A temporary table shadowing the dependency name is rejected in a new definition, so the view
+#    is created with the qualified name. It must settle at MissingDependencies.
 ${CLICKHOUSE_CLIENT} --multiquery -q "
     CREATE TEMPORARY TABLE t (a UInt64) ENGINE = Memory;
     CREATE MATERIALIZED VIEW \`$DB2\`.mv_tmp REFRESH EVERY 1 SECOND DEPENDS ON t
+        TO \`$DB2\`.dst1 AS SELECT a FROM \`$DB2\`.t; -- { serverError BAD_ARGUMENTS }
+    CREATE MATERIALIZED VIEW \`$DB2\`.mv_tmp REFRESH EVERY 1 SECOND DEPENDS ON \`$DB2\`.t
         TO \`$DB2\`.dst1 AS SELECT a FROM \`$DB2\`.t;
 "
 echo "1. temporary-table-named dependency, settled status and empty exception:"
 report_refresh_state mv_tmp
 
 # 2. The persisted definition must survive a server restart without crash-looping. Detaching and
-#    re-attaching the view replays the attach-from-metadata code path (no session), where the
-#    empty-database dependency previously aborted the server on the first scheduling pass.
+#    re-attaching the view replays the attach-from-metadata code path, which a temporary table of
+#    the same name as the dependency does not reject.
 ${CLICKHOUSE_CLIENT} -q "DETACH TABLE \`$DB2\`.mv_tmp"
-${CLICKHOUSE_CLIENT} -q "ATTACH TABLE \`$DB2\`.mv_tmp"
+${CLICKHOUSE_CLIENT} --multiquery -q "
+    CREATE TEMPORARY TABLE t (a UInt64) ENGINE = Memory;
+    ATTACH TABLE \`$DB2\`.mv_tmp;
+"
 echo "2. same view after detach/attach (attach-from-metadata path), settled status and empty exception:"
 report_refresh_state mv_tmp
 

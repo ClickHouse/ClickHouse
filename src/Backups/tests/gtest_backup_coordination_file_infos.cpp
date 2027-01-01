@@ -38,7 +38,7 @@ BackupFileInfo makeReference(const String & name, const String & target)
 {
     BackupFileInfo info;
     info.file_name = name;
-    info.reference_target = target;
+    info.setReferenceTarget(target);
     return info;
 }
 

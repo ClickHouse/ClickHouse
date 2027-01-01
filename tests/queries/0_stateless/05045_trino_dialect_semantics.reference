@@ -12,6 +12,9 @@ Nullable(Float64)
 20
 -- ... a non-integer operand keeps the fractional quotient
 3.5	3.5	3.5	3
+-- ... to_unixtime returns DOUBLE, so its quotient keeps the fraction
+1.5
+1.5
 -- ... a NULL operand gives NULL, a zero divisor fails
 \N
 -- ... a view keeps the integer division of its definition
