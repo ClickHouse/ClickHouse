@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <optional>
+
 #include <IO/ReadHelpers.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <Interpreters/Context.h>
@@ -155,9 +158,8 @@ private:
 
     const Configuration & config;
 
-    std::mutex cache_mutex;
-    std::optional<IdentifierQuotingStyle> quote_style;
-    std::optional<bool> is_schema_allowed;
+    std::atomic<std::optional<IdentifierQuotingStyle>> quote_style{std::nullopt};
+    std::atomic<std::optional<bool>> is_schema_allowed{std::nullopt};
 
     Poco::Net::HTTPBasicCredentials credentials{};
 
