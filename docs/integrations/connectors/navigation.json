@@ -82,6 +82,7 @@
           "pages": [
             "integrations/connectors/data-visualization/community-integrations/arcodash-and-clickhouse",
             "integrations/connectors/data-visualization/community-integrations/astrato-and-clickhouse",
+            "integrations/connectors/data-visualization/community-integrations/biscuit-and-clickhouse",
             "integrations/connectors/data-visualization/community-integrations/chartbrew-and-clickhouse",
             "integrations/connectors/data-visualization/community-integrations/databrain-and-clickhouse",
             "integrations/connectors/data-visualization/community-integrations/deepnote",

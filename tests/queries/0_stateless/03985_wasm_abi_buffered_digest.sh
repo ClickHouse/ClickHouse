@@ -49,6 +49,7 @@ INSERT INTO test_data SELECT
 FROM numbers(1_000_00);
 
 SELECT sum(digest_csv(s, n, arr)) FROM test_data;
+SELECT * FROM (SELECT sum(digest_csv(s, n, arr)) FROM test_data SETTINGS output_format_write_utf8_bom = 1);
 SELECT groupArray(digest_tsv(s, n, arr)) FROM (SELECT * FROM test_data ORDER BY n LIMIT 5);
 SELECT sum(arraySum(digest_json(s, n, arr))) FROM test_data;
 SELECT digest_json(s, n, arr) FROM (SELECT * FROM test_data ORDER BY n LIMIT 2);

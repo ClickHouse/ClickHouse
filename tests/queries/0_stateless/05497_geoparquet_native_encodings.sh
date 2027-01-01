@@ -45,10 +45,9 @@ $CLICKHOUSE_LOCAL -q "SELECT id, variantType(point), point, variantType(polygon)
 echo "--- Arrow: case-insensitive column matching"
 $CLICKHOUSE_LOCAL -q "SELECT ID, variantType(POINT), POINT, POLYGON FROM file('$ARROW', Arrow, 'ID Int32, POINT Geometry, POLYGON Polygon') ORDER BY ID SETTINGS input_format_arrow_case_insensitive_column_matching = 1"
 
-# The row with NULLs is excluded, because an empty `Polygon` is written as WKB of a polygon with one empty ring.
 echo "--- Round trip through Parquet with WKB"
 $CLICKHOUSE_LOCAL -q "
-    SELECT * FROM file('$PARQUET') WHERE id != 2 ORDER BY id INTO OUTFILE '${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_wkb.parquet' TRUNCATE FORMAT Parquet;
+    SELECT * FROM file('$PARQUET') ORDER BY id INTO OUTFILE '${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_wkb.parquet' TRUNCATE FORMAT Parquet;
     SELECT count() FROM (
         SELECT * FROM file('${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_wkb.parquet')
         EXCEPT
