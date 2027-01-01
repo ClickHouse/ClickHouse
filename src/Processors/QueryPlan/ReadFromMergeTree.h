@@ -158,9 +158,11 @@ namespace QueryPlanOptimizations
 /// the executed read writes its entries under it.
 PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_prewhere_info, const TopKFilterInfo & top_k_filter_info);
 
-/// True if the actions depend on the block they run on, which the threshold filter shrinks: a stateful
-/// function, or one not deterministic within a query (`blockSize`, `rand`, but not `today`), also inside the
-/// body of a lambda (`arrayMap(x -> rowNumberInBlock(), arr)`).
+/// True if the actions depend on the block they run on, which the threshold filter shrinks: they have a
+/// block-dependent function (`blockSize`, `rowNumberInBlock`, see `ActionsDAG::hasBlockDependentFunctions`),
+/// also inside the body of a lambda (`arrayMap(x -> rowNumberInBlock(), arr)`).
+/// This check is broader than the property: a function that is not deterministic within a query
+/// (`rand`, but not `today`) counts as well, although it is not block-dependent.
 bool dependsOnItsBlock(const ActionsDAG & actions);
 }
 
@@ -387,13 +389,14 @@ public:
     }
 
     /// What the JOIN runtime filters of a read prune at read time, in the form `MergeTreeSkipIndexReader` takes: the
-    /// granules by the primary key, by the `minmax`, `set` and `bloom_filter` skip indexes on the join keys, and by the
-    /// global row index.
+    /// parts by column statistics and granules by the primary key, the `minmax`, `set` and `bloom_filter` skip
+    /// indexes on the join keys, and the global row index.
     struct RuntimeFilterPruning
     {
-        /// The predicate on the join keys, for the primary key and the skip indexes.
+        /// The predicate on the join keys, for the primary key, column statistics and skip indexes.
         std::function<const ActionsDAG::Node *(ActionsDAG &)> key_predicate_builder;
         bool prune_primary_key = false;
+        bool prune_statistics = false;
         MergeTreeIndices skip_indexes;
         std::function<bool(const IMergeTreeIndex &)> skip_index_filter;
         /// The predicate on the global row index, for `MergeTreeSkipIndexReader::setGlobalRowIndexPruning`. Unset if
@@ -405,7 +408,7 @@ public:
 
         [[nodiscard]] bool prunesAnything() const
         {
-            return prune_primary_key || !skip_indexes.empty() || global_row_index_predicate_builder;
+            return prune_primary_key || prune_statistics || !skip_indexes.empty() || global_row_index_predicate_builder;
         }
     };
 
@@ -419,7 +422,8 @@ public:
         const MergeTreeSettings & storage_settings,
         bool use_skip_indexes,
         bool part_starting_offsets_known,
-        const ContextPtr & local_context);
+        const ContextPtr & local_context,
+        bool use_statistics = false);
 
     /// A new parameter that comes from the read, not from the table, the parts or the settings, has to be compared in
     /// `differenceInAnalysisInputs`, or automatic parallel replicas may hand the result to a read it does not fit.
@@ -657,6 +661,9 @@ public:
         is_parallel_reading_from_replicas = true;
         query_info.parallel_replicas_coordinated_under_storage_name = true;
     }
+
+    /// Coordinate the read as its own stream: the name of the table with `#read_<read_number>`.
+    void setParallelReplicasReadSuffix(size_t read_number);
 
     bool supportsDataflowStatisticsCollection() const override { return !isQueryWithFinal(); }
 

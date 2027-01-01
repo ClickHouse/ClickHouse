@@ -23,10 +23,10 @@
         ARRAY JOIN ['up', 'load'] AS metric
     </fill_query>
 
-    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values("value", up)', 100, 1290, 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values by (namespace) ("value", up)', 100, 1290, 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values("value", load)', 100, 1290, 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values("value", up)', 100, 1290, 2) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_count_values_ts', 'count_values("value", up)', start_time = 100, end_time = 1290, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_count_values_ts', 'count_values by (namespace) ("value", up)', start_time = 100, end_time = 1290, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_count_values_ts', 'count_values("value", load)', start_time = 100, end_time = 1290, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_count_values_ts', 'count_values("value", up)', start_time = 100, end_time = 1290, step = 2) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_count_values_ts</drop_query>
 </test>
