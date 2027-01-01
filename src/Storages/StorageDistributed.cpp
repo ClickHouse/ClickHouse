@@ -2576,11 +2576,11 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
 
 void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
 {
-    /// Only reached when nothing else uses the table: `ATTACH ... FROM` and the recovery of a Replicated
-    /// database under the exclusive table lock, or the Ordinary-to-Atomic conversion (see
-    /// checkTableCanBeRenamed). The queues were created from the old directory, and their pending files
-    /// are absolute paths into it, so stop them before the move (the files stay on disk) and recreate
-    /// them from the new directory afterwards, instead of repointing them.
+    /// Only reached when nothing else uses the table: `ATTACH ... FROM` or Replicated database recovery under the
+    /// exclusive table lock, or the Ordinary-to-Atomic conversion (see checkTableCanBeRenamed). The queues
+    /// were created from the old directory, and their pending files are absolute paths into it,
+    /// so stop them before the move (the files stay on disk) and recreate them from the new
+    /// directory afterwards, instead of repointing them.
     const auto disks = data_volume->getDisks();
     {
         std::lock_guard lock(cluster_nodes_mutex);
