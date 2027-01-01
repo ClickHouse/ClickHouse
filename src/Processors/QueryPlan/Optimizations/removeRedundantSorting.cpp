@@ -3,6 +3,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -34,7 +35,7 @@ namespace DB::QueryPlanOptimizations
 {
 bool aggregationDependsOnInputOrder(const AggregatingStep & aggregating)
 {
-    for (const auto & aggregate : aggregating.getParams().aggregates)
+    for (const auto & aggregate : aggregating.getDescription().aggregates)
     {
         auto action = NullsAction::EMPTY;
         auto aggregate_function_properties
@@ -234,14 +235,22 @@ private:
                 if (filter->getExpression().hasStatefulFunctions())
                     return false;
             }
-            else
+            else if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step); logical_join)
             {
-                const auto * trans = dynamic_cast<const ITransformingStep *>(step);
-                if (!trans)
-                    break;
-
-                if (!trans->getDataStreamTraits().preserves_sorting)
-                    break;
+                if (logical_join->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            /// The optimization runs again when the joins are already physical, see `optimizeTreeSecondPass`
+            else if (const auto * join = typeid_cast<const JoinStep *>(step); join)
+            {
+                const auto & condition = join->getJoin()->getJoinSpec().mixed;
+                if (condition && condition->actions->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            else if (const auto * nested_loop_join = typeid_cast<const BlockNestedLoopJoinStep *>(step); nested_loop_join)
+            {
+                if (nested_loop_join->getCondition().hasStatefulFunctions())
+                    return false;
             }
         }
 

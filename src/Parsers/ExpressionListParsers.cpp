@@ -33,6 +33,7 @@
 #include <Common/StringUtils.h>
 
 #include <Parsers/ParserSelectWithUnionQuery.h>
+#include <Parsers/ParserQueryWithOutput.h>
 
 #include <Common/logger_useful.h>
 #include <Parsers/CommonParsers.h>
@@ -3237,6 +3238,11 @@ private:
     bool if_permitted;
 };
 
+struct FailedEvalQueryReadings
+{
+    UnorderedSetWithMemoryTracking<const char *> positions;
+};
+
 /// Layer for table function `eval`, which accepts either a usual expression argument
 /// or a bare `SELECT` query argument. The query argument is wrapped into a subquery,
 /// so `eval(SELECT ...)` is just syntactic sugar for `eval((SELECT ...))`.
@@ -3249,27 +3255,36 @@ public:
         {
             state = 1;
 
-            ASTPtr query;
-            auto select_pos = pos;
-            auto select_expected = expected;
-            /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
-            select_expected.failed_keyword_readings = nullptr;
-            select_expected.failed_subquery_readings = nullptr;
-            select_expected.failed_literal_readings = nullptr;
-            select_expected.failed_data_type_readings = nullptr;
+            /// The reading as a query depends only on where the argument starts, and a failed one changes neither `pos` nor `expected`.
+            if (!expected.failed_eval_query_readings)
+                expected.failed_eval_query_readings = std::make_shared<FailedEvalQueryReadings>();
+            const auto failed_readings = expected.failed_eval_query_readings;
 
-            if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
-                && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+            if (!failed_readings->positions.contains(pos->begin))
             {
-                pos = select_pos;
-                select_expected.failed_keyword_readings = expected.failed_keyword_readings;
-                select_expected.failed_subquery_readings = expected.failed_subquery_readings;
-                select_expected.failed_literal_readings = expected.failed_literal_readings;
-                select_expected.failed_data_type_readings = expected.failed_data_type_readings;
-                expected = select_expected;
-                elements = {make_intrusive<ASTSubquery>(std::move(query))};
-                finished = true;
-                return true;
+                ASTPtr query;
+                auto select_pos = pos;
+                auto select_expected = expected;
+                /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
+                select_expected.failed_keyword_readings = nullptr;
+                select_expected.failed_subquery_readings = nullptr;
+                select_expected.failed_literal_readings = nullptr;
+                select_expected.failed_data_type_readings = nullptr;
+
+                if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
+                    && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+                {
+                    pos = select_pos;
+                    select_expected.failed_keyword_readings = expected.failed_keyword_readings;
+                    select_expected.failed_subquery_readings = expected.failed_subquery_readings;
+                    select_expected.failed_literal_readings = expected.failed_literal_readings;
+                    select_expected.failed_data_type_readings = expected.failed_data_type_readings;
+                    expected = select_expected;
+                    elements = {make_intrusive<ASTSubquery>(std::move(query))};
+                    finished = true;
+                    return true;
+                }
+                failed_readings->positions.insert(pos->begin);
             }
         }
 
@@ -3299,6 +3314,170 @@ protected:
         node = makeASTFunction("eval", std::move(elements));
         return true;
     }
+};
+
+/// Layer for the function `body`, which is the request body argument of the `url` table function.
+/// In addition to the usual function arguments, it accepts a `SELECT` query with output options, as `ParserQueryWithOutput`
+/// parses them, either bare or in parentheses: `body(SELECT ... FORMAT f)` and `body((SELECT ... FORMAT f))` are
+/// syntactic sugar for `body((SELECT ...), 'f')`, and `body(SELECT ...)` for `body((SELECT ...))`.
+/// `SETTINGS` after `FORMAT` are moved into the query, because a subquery has no output options.
+/// `INTO OUTFILE` is not supported.
+class BodyLayer : public FunctionLayer
+{
+public:
+    explicit BodyLayer(bool allow_function_parameters_) : FunctionLayer("body", allow_function_parameters_) {}
+
+    bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
+    {
+        if (state == 0 && !tried_query)
+        {
+            tried_query = true;
+
+            /// The query is parsed at `pos` itself, and not at its copy, so that the backtracks of an unsuccessful
+            /// attempt are counted against `max_parser_backtracks` when the position is restored.
+            const auto begin = pos;
+            auto query_expected = expected;
+            ASTs arguments;
+
+            switch (parseQueryArgument(pos, query_expected, arguments))
+            {
+                case QueryArgument::None:
+                {
+                    pos = begin;
+                    break;
+                }
+                case QueryArgument::Operand:
+                {
+                    /// The subquery is already parsed: continue with the usual parsing right after it instead of
+                    /// parsing it again. Otherwise every level of nested `body((SELECT ...))` doubles the work.
+                    expected = query_expected;
+                    pushOperand(std::move(arguments.front()));
+                    action = Action::OPERATOR;
+                    state = 1;
+                    break;
+                }
+                case QueryArgument::AllArguments:
+                {
+                    expected = query_expected;
+                    elements = std::move(arguments);
+                    /// Arguments are parsed, create the function.
+                    state = 2;
+                    break;
+                }
+            }
+        }
+
+        return FunctionLayer::parse(pos, expected, action);
+    }
+
+private:
+    enum class QueryArgument : uint8_t
+    {
+        /// It is not a query: use the usual parsing of the function arguments.
+        None,
+        /// A parenthesized query without output options: it is a usual subquery operand,
+        /// and the position is right after its closing bracket.
+        Operand,
+        /// The query is the complete list of arguments, and the closing bracket of the function is parsed.
+        AllArguments,
+    };
+
+    static QueryArgument parseQueryArgument(IParser::Pos & pos, Expected & expected, ASTs & arguments)
+    {
+        const bool in_parentheses = ParserToken(TokenType::OpeningRoundBracket).ignore(pos, expected);
+
+        /// A query in parentheses can itself start with a parenthesized operand of a set operation. This is how a query
+        /// with the settings of the whole query is formatted: `body(((SELECT 1) UNION ALL (SELECT 2 UNION ALL SELECT 3) SETTINGS ...))`.
+        if (!ParserKeyword(Keyword::SELECT).checkWithoutMoving(pos, expected) && !ParserKeyword(Keyword::WITH).checkWithoutMoving(pos, expected)
+            && !(in_parentheses && pos->type == TokenType::OpeningRoundBracket))
+            return QueryArgument::None;
+
+        ASTPtr query;
+        if (!ParserQueryWithOutput(pos->end).parse(pos, query, expected))
+            return QueryArgument::None;
+
+        if (in_parentheses && !ParserToken(TokenType::ClosingRoundBracket).ignore(pos, expected))
+            return QueryArgument::None;
+
+        auto * select = query->as<ASTSelectWithUnionQuery>();
+        if (!select || select->out_file)
+            return QueryArgument::None;
+
+        /// Without output options, a parenthesized query is a usual subquery argument.
+        if (in_parentheses && !select->format_ast && !select->settings_ast)
+        {
+            arguments = {make_intrusive<ASTSubquery>(std::move(query))};
+            return QueryArgument::Operand;
+        }
+
+        ASTPtr format;
+        if (select->format_ast)
+        {
+            format = make_intrusive<ASTLiteral>(getIdentifierName(select->format_ast));
+        }
+        else if (in_parentheses && ParserToken(TokenType::Comma).ignore(pos, expected))
+        {
+            /// `body((SELECT ... SETTINGS ...), 'format')` is how the settings of the whole query are formatted
+            /// when they cannot be moved into its last `SELECT`, see `moveSettingsIntoQuery`.
+            if (!ParserStringLiteral().parse(pos, format, expected))
+                return QueryArgument::None;
+        }
+
+        if (!ParserToken(TokenType::ClosingRoundBracket).ignore(pos, expected))
+            return QueryArgument::None;
+
+        ASTPtr settings = select->settings_ast;
+        ASTQueryWithOutput::resetOutputASTIfExist(*select);
+
+        if (settings)
+            moveSettingsIntoQuery(query, std::move(settings));
+
+        arguments = {make_intrusive<ASTSubquery>(std::move(query))};
+        if (format)
+            arguments.push_back(std::move(format));
+        return QueryArgument::AllArguments;
+    }
+
+    /// Makes `settings`, which are the output option of `query`, a part of the query, keeping them at the scope of the whole query.
+    static void moveSettingsIntoQuery(ASTPtr & query, ASTPtr settings)
+    {
+        /// Parentheses around the whole query do not change the scope.
+        while (true)
+        {
+            const auto & selects = query->as<ASTSelectWithUnionQuery &>().list_of_selects->children;
+            if (selects.size() != 1 || !selects.front()->as<ASTSelectWithUnionQuery>())
+                break;
+            query = ASTPtr(selects.front());
+        }
+
+        auto & select_with_union = query->as<ASTSelectWithUnionQuery &>();
+
+        /// The query tree applies the `SETTINGS` clause of the last `SELECT` to the whole query, also to a `UNION`.
+        if (auto * last_select = select_with_union.list_of_selects->children.back()->as<ASTSelectQuery>())
+        {
+            if (auto own_settings = last_select->settings())
+            {
+                auto & target = own_settings->as<ASTSetQuery &>();
+                const auto & source = settings->as<const ASTSetQuery &>();
+                target.changes.insert(target.changes.end(), source.changes.begin(), source.changes.end());
+                target.default_settings.insert(target.default_settings.end(), source.default_settings.begin(), source.default_settings.end());
+                target.query_parameters.insert(target.query_parameters.end(), source.query_parameters.begin(), source.query_parameters.end());
+            }
+            else
+            {
+                last_select->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
+            }
+            return;
+        }
+
+        /// The last operand is a set operation in parentheses, e.g. `SELECT 1 UNION ALL (SELECT 2 UNION ALL SELECT 3)`.
+        /// Its own `SETTINGS` clause would apply to that operand only, so the settings stay at the whole query,
+        /// which the query tree applies to every operand.
+        select_with_union.settings_ast = std::move(settings);
+        select_with_union.children.push_back(select_with_union.settings_ast);
+    }
+
+    bool tried_query = false;
 };
 
 /// We use Layers to parse elements consisting of other elements.
@@ -3355,6 +3534,9 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
 
     if (function_name == "tuple")
         return std::make_unique<TupleLayer>();
+
+    if (function_name == "body" && !identifier->as<ASTIdentifier>()->compound())
+        return std::make_unique<BodyLayer>(allow_function_parameters_);
 
     if (function_name_lowercase == "cast")
         return std::make_unique<CastLayer>();
@@ -4521,7 +4703,16 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         layers.push_back(std::make_unique<ArrayElementLayer>());
 
     if (op.type == OperatorType::StartBetween || op.type == OperatorType::StartNotBetween)
+    {
+        /// The subject of `BETWEEN` is in the AST twice, and the AST is walked as a tree, so nested `BETWEEN` double its size.
+        ASTPtr subject;
+        if (!layers.back()->popOperand(subject))
+            return Action::NONE;
+        pos.addBacktracks(subject->checkSize(std::numeric_limits<size_t>::max()));
+        layers.back()->pushOperand(std::move(subject));
+
         ++layers.back()->between_counter;
+    }
 
     return Action::OPERAND;
 }
@@ -4629,10 +4820,10 @@ SELECT
     avg(UserID IN
     (
         SELECT UserID
-        FROM test.hits
+        FROM datasets.metrica_hits
         WHERE EventDate = toDate('2014-03-17')
     )) AS ratio
-FROM test.hits
+FROM datasets.metrica_hits
 GROUP BY EventDate
 ORDER BY EventDate ASC
 ```

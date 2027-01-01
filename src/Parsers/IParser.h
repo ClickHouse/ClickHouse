@@ -23,6 +23,7 @@ struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
 struct FailedDataTypeReadings;
+struct FailedEvalQueryReadings;
 
 namespace ErrorCodes
 {
@@ -107,6 +108,9 @@ struct Expected
 
     /// Positions where reading a data type for a cast failed in this parse; copies share it.
     std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
+
+    /// Positions where the table function `eval` failed to read its argument as a query in this parse; copies share it, also during that reading.
+    std::shared_ptr<FailedEvalQueryReadings> failed_eval_query_readings;
 
     /// What `parenthesesHoldExpressionOverColumnNamedFrom` parses with, kept for its next calls in this parse; copies share it.
     std::shared_ptr<Expected> column_named_from_lookahead;
@@ -221,6 +225,9 @@ public:
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Logical error in parser: incorrect calculation of parse depth");
             --depth;
         }
+
+        /// Count work that is not proportional to the query text. Throws if there is too much of it in the whole parse.
+        void addBacktracks(size_t count);
 
         Pos(const Pos & rhs) = default;
 
