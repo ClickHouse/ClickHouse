@@ -64,18 +64,16 @@ SELECT count(), sum(cityHash64(*)) FROM
 ) SETTINGS compile_aggregate_expressions = 0;
 
 SELECT '-- memory-bound merging';
+-- Not in a subquery: the local plan of a subquery has one more step, and the merge is not memory-bound then.
 SET group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1, distributed_aggregation_memory_efficient = 1,
-    enable_memory_bound_merging_of_aggregation_results = 1, optimize_aggregation_in_order = 1, optimize_read_in_order = 1;
-SELECT count(), sum(cityHash64(*)) FROM
-(
-    SELECT k, count(), sum(x), avg(x), min(x), max(f), sumIf(x, g > 3), avgIf(n, g < 5), sum(n), avg(d), uniqExact(x)
-    FROM remote('127.0.0.{1,2}', currentDatabase(), t_jit_merge) GROUP BY k
-) SETTINGS compile_aggregate_expressions = 1;
-SELECT count(), sum(cityHash64(*)) FROM
-(
-    SELECT k, count(), sum(x), avg(x), min(x), max(f), sumIf(x, g > 3), avgIf(n, g < 5), sum(n), avg(d), uniqExact(x)
-    FROM remote('127.0.0.{1,2}', currentDatabase(), t_jit_merge) GROUP BY k
-) SETTINGS compile_aggregate_expressions = 0;
+    enable_memory_bound_merging_of_aggregation_results = 1, optimize_aggregation_in_order = 1, optimize_read_in_order = 1,
+    prefer_localhost_replica = 1;
+SELECT k, count(), sum(x), avg(x), min(x), max(f), sumIf(x, g > 3), avgIf(n, g < 5), sum(n), avg(d), uniqExact(x)
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_jit_merge) GROUP BY k ORDER BY k LIMIT 3 OFFSET 2000
+SETTINGS compile_aggregate_expressions = 1;
+SELECT k, count(), sum(x), avg(x), min(x), max(f), sumIf(x, g > 3), avgIf(n, g < 5), sum(n), avg(d), uniqExact(x)
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_jit_merge) GROUP BY k ORDER BY k LIMIT 3 OFFSET 2000
+SETTINGS compile_aggregate_expressions = 0;
 
 SELECT '-- query-based parallel replicas';
 SET optimize_aggregation_in_order = 0;
