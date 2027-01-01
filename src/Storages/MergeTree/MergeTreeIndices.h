@@ -442,7 +442,7 @@ struct IMergeTreeIndex
 
     StorageMetadataPtr metadata_snapshot;
     const IndexDescription & index;
-    const Names columns_read_under_null;
+    Names columns_read_under_null;
 };
 
 using MergeTreeIndexPtr = std::shared_ptr<const IMergeTreeIndex>;

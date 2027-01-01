@@ -4,6 +4,12 @@ minmax	100
 bloom_filter	100
 tuple element	100
 text	50
+text preprocessor	50
+text after a merge	Default
+text after a merge	50
+text preprocessor after a merge	50
+text after a merge	Granules: 0/15
+text preprocessor after a merge	Granules: 0/15
 -- an element was added to the Tuple after the part was written
 mutations	0
 at the end	1

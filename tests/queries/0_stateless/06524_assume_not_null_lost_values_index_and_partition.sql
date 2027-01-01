@@ -27,12 +27,34 @@ SELECT 'bloom_filter', count() FROM t_index WHERE assumeNotNull(k) = 0 SETTINGS 
 SELECT 'tuple element', count() FROM t_index WHERE assumeNotNull(t.a) = 0;
 DROP TABLE t_index;
 
-CREATE TABLE t_text (n UInt64, s Nullable(String), INDEX i assumeNotNull(s) TYPE text(tokenizer = splitByNonAlpha))
+CREATE TABLE t_text
+(
+    n UInt64,
+    s Nullable(String),
+    INDEX i assumeNotNull(s) TYPE text(tokenizer = splitByNonAlpha),
+    INDEX i_preprocessor s TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(assumeNotNull(s)))
+)
 ENGINE = MergeTree ORDER BY n
-SETTINGS index_granularity = 10, skip_empty_columns_on_insert = 0,
+SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi', skip_empty_columns_on_insert = 0,
     serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0;
+-- The count comes from the index and not from the column.
+SET query_plan_direct_read_from_text_index = 1;
 INSERT INTO t_text SELECT number, nullIf(materialize('foo'), if(number % 3, 'foo', 'bar')) FROM numbers(150);
 SELECT 'text', count() FROM t_text WHERE hasAnyTokens(assumeNotNull(s), ['foo']);
+SELECT 'text preprocessor', count() FROM t_text WHERE hasAnyTokens(s, ['foo']);
+-- A merge to a dense column calculates the text indexes again. It does not merge the index files of the sparse part.
+ALTER TABLE t_text MODIFY SETTING nullable_serialization_version = 'basic';
+OPTIMIZE TABLE t_text FINAL;
+SELECT 'text after a merge', serialization_kind FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_text' AND active AND column = 's';
+SELECT 'text after a merge', count() FROM t_text WHERE hasAnyTokens(assumeNotNull(s), ['foo']);
+SELECT 'text preprocessor after a merge', count() FROM t_text WHERE hasAnyTokens(s, ['foo']);
+SELECT 'text after a merge', trimLeft(explain)
+FROM (EXPLAIN indexes = 1 SELECT count() FROM t_text WHERE hasAnyTokens(assumeNotNull(s), ['absent']) SETTINGS enable_parallel_replicas = 0)
+WHERE explain ILIKE '%Granules: 0/%';
+SELECT 'text preprocessor after a merge', trimLeft(explain)
+FROM (EXPLAIN indexes = 1 SELECT count() FROM t_text WHERE hasAnyTokens(s, ['absent']) SETTINGS enable_parallel_replicas = 0)
+WHERE explain ILIKE '%Granules: 0/%';
 DROP TABLE t_text;
 
 SELECT '-- an element was added to the Tuple after the part was written';

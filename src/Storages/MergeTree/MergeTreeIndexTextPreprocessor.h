@@ -31,6 +31,9 @@ public:
     /// The preprocessor expression over an input column `col_name` of type `col_type`, to merge into a larger DAG.
     [[nodiscard]] ActionsDAG getActionsDAGForColumn(const String & col_name, const DataTypePtr & col_type) const;
 
+    /// The index expression and the preprocessor expression over the columns of the table. Empty if there is no preprocessor.
+    [[nodiscard]] const ActionsDAG & getActionsDAG() const { return original_actions.getActionsDAG(); }
+
     [[nodiscard]] bool isASCIILowerOrUpper() const { return is_ascii_lower_or_upper; }
 
     /// Copy of the index expression; for an `Array` index the analysis that builds `original_actions` rewrites it in place.
