@@ -83,13 +83,17 @@ Keep the double quotes, because the header has a space. Don't write the space as
 
 You can also turn the exports on with flags or in the agent's configuration file, `buildkite-agent.cfg`: `opentelemetry-tracing=true`, `opentelemetry-metrics=true`, and `job-logs-otlp=true` on v4, or `tracing-backend=opentelemetry` and `job-logs-otlp=true` on v3. The endpoint, protocol, and key are environment variables either way.
 
-### Hide the key from job logs {#redact-key}
+### Protect the key {#redact-key}
 
-Jobs inherit the agent's environment, so a job that prints its environment shows your API key in its log. To redact it, add `OTEL_EXPORTER_OTLP_HEADERS` to the agent's list of redacted variables. The setting replaces the default list, so this example repeats the defaults:
+Jobs inherit the agent's environment. A job that prints its environment shows your API key in its log, and any code that a job runs can read the key.
+
+To hide the key in job logs, add `OTEL_EXPORTER_OTLP_HEADERS` to the agent's list of redacted variables. The setting replaces the default list, so this example repeats the defaults:
 
 ```shell
 export BUILDKITE_REDACTED_VARS='*_PASSWORD,*_SECRET,*_TOKEN,*_PRIVATE_KEY,*_SSH_KEY,*_ACCESS_KEY,*_SECRET_KEY,*_CONNECTION_STRING,*_API_KEY,OTEL_EXPORTER_OTLP_HEADERS'
 ```
+
+Redacting doesn't stop a job from reading the key. If your agents run code that you don't trust, such as pull requests from forks, keep the key off their machines. Run an [OpenTelemetry Collector](/clickstack/observability/ingesting-data/opentelemetry#forward-from-a-collector) elsewhere that holds the key, set `OTEL_EXPORTER_OTLP_ENDPOINT` on the agents to that collector's address, and leave out `OTEL_EXPORTER_OTLP_HEADERS`.
 
 ### Job output {#job-output}
 
