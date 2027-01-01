@@ -43,7 +43,7 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The step is only used to test plan optimizations");
     }
 
-    [[nodiscard]] const SortDescription & getSortDescription() const override { return sort_description; }
+    [[nodiscard]] SortDescription getSortDescription() const override { return sort_description; }
 
 private:
     SortDescription sort_description;
@@ -51,7 +51,7 @@ private:
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({
         ColumnWithTypeAndName(type->createColumn(), type, "k"),
         ColumnWithTypeAndName(type->createColumn(), type, "v")}));

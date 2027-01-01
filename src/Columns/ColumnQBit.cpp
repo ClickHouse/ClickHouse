@@ -98,22 +98,22 @@ void ColumnQBit::get(size_t n, Field & res) const
     tuple->get(n, res);
 }
 
-ColumnPtr ColumnQBit::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnQBit::filter(FilterView filt, ssize_t result_size_hint) const
 {
     return ColumnQBit::create(tuple->filter(filt, result_size_hint), dimension, stride);
 }
 
-void ColumnQBit::filter(const Filter & filt)
+void ColumnQBit::filter(FilterView filt)
 {
     tuple->filter(filt);
 }
 
-void ColumnQBit::expand(const Filter & mask, bool inverted)
+void ColumnQBit::expand(FilterView mask, bool inverted)
 {
     tuple->expand(mask, inverted);
 }
 
-ColumnPtr ColumnQBit::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnQBit::permute(PermutationView perm, size_t limit) const
 {
     return ColumnQBit::create(tuple->permute(perm, limit), dimension, stride);
 }
@@ -123,7 +123,7 @@ ColumnPtr ColumnQBit::index(const IColumn & indexes, size_t limit) const
     return ColumnQBit::create(tuple->index(indexes, limit), dimension, stride);
 }
 
-ColumnPtr ColumnQBit::replicate(const Offsets & offsets) const
+ColumnPtr ColumnQBit::replicate(OffsetsView offsets) const
 {
     return ColumnQBit::create(tuple->replicate(offsets), dimension, stride);
 }

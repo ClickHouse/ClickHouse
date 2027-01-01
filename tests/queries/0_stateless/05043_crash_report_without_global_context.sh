@@ -129,6 +129,15 @@ report_checks() {
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done
+
+    # The handler logs the signal before it sends the report, but the line is written by another thread,
+    # the one of the log. With debug info, symbolization gives that thread more time than it needs. In a
+    # build without it the report arrives at once, so wait for the line too, or the kill below wins.
+    for i in {1..600}; do
+        grep -qh 'Received signal' "$err" "$log" 2>/dev/null && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
     kill -9 "$pid" 2>/dev/null
 
     # Says the handler ran, rather than merely that the signal was delivered.

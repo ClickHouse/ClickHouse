@@ -1,0 +1,6 @@
+Cannot parse query parameter {p:FixedString(4)}
+Cannot parse query parameter {p:UInt64}
+Cannot parse query parameter {p:IPv4}
+Cannot parse query parameter {p:Tuple(UInt8)}
+Cannot parse query parameter {p:Variant(QBit(Float32, 4), UInt64)}
+0

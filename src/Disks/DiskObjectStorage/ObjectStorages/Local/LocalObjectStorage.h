@@ -6,6 +6,8 @@
 
 #include <shared_mutex>
 
+#include <filesystem>
+
 
 namespace Poco
 {
@@ -18,7 +20,7 @@ namespace DB
 struct LocalObjectStorageSettings
 {
     LocalObjectStorageSettings(String disk_name_, String key_prefix_, bool read_only_)
-        : disk_name(disk_name_), key_prefix(key_prefix_), read_only(read_only_)
+        : disk_name(std::move(disk_name_)), key_prefix(std::move(key_prefix_)), read_only(read_only_)
     {
     }
 
@@ -42,6 +44,8 @@ public:
     std::string getCommonKeyPrefix() const override { return settings.key_prefix; }
 
     std::string getDescription() const override { return description; }
+
+    std::string getDataLocation() const override { return "/"; }
 
     bool isReadOnly() const override { return settings.read_only; }
 
@@ -99,8 +103,16 @@ public:
 
     bool isRemote() const override { return false; }
 
+    /// Read with the permissions of the server.
+    std::optional<String> getCredentialsIdentityForCacheKey() const override { return String{}; }
+
     /// With `object_storage_write_atomically` the data is written to a temporary file which is then renamed.
+    /// Not on Windows, where `writeObject` refuses atomic and conditional writes.
+#if defined(OS_WINDOWS)
+    bool supportsAtomicWrite() const override { return false; }
+#else
     bool supportsAtomicWrite() const override { return true; }
+#endif
 
     ReadSettings patchSettings(const ReadSettings & read_settings) const override;
 
@@ -111,7 +123,7 @@ private:
     void removeObjects(const StoredObjects &  objects) const;
 
     void throwIfReadonly() const;
-    String resolvePathRelativelyToKeyPrefix(const String & path) const;
+    std::filesystem::path resolvePathRelativelyToKeyPrefix(const String & path) const;
 
     LocalObjectStorageSettings settings;
     LoggerPtr log;
@@ -124,5 +136,5 @@ private:
     mutable SharedMutex directories_mutex;
 };
 
-String resolvePathRelativelyToBase(const String & path, const String & base_path);
+std::filesystem::path resolvePathRelativelyToBase(const String & path, const String & base_path);
 }

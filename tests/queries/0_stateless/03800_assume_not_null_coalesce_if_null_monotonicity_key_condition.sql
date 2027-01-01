@@ -1,6 +1,8 @@
 -- Tags: no-replicated-database, no-parallel-replicas
 -- no-replicated-database: EXPLAIN output differs for replicated database.
 -- no-parallel-replicas: EXPLAIN output differs for parallel replicas.
+-- Disable force_primary_key_reverse_order: tests EXPLAIN monotonicity key conditions sensitive to key direction
+SET force_primary_key_reverse_order = 0;
 -- Disable implicit `basic` statistics: this test asserts key-condition pruning, not statistics pruning.
 
 SET explain_query_plan_default = 'legacy';
@@ -214,7 +216,7 @@ CREATE TABLE test_null_rev
 )
 ENGINE = MergeTree()
 ORDER BY (ts DESC)
-SETTINGS index_granularity = 1, allow_nullable_key = 1, allow_experimental_reverse_key = 1, auto_statistics_types = '';
+SETTINGS index_granularity = 1, allow_nullable_key = 1, auto_statistics_types = '';
 
 INSERT INTO test_null_rev VALUES
     (toDateTime64('2026-01-01 00:00:00', 3)),

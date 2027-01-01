@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Random settings limits: max_bytes_before_external_group_by=(0, 0); max_bytes_ratio_before_external_group_by=(0, 0)
+# - the spill threshold is compared against the memory of the whole query, so a small random value makes
+#   the aggregations below write to disk again and again (600 s timeout under MSan)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

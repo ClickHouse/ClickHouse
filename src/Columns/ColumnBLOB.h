@@ -45,7 +45,7 @@ private:
     using FromBLOB = std::function<ColumnPtr(const BLOB &)>;
 
     ColumnBLOB(
-        ColumnWithTypeAndName wrapped_column_, CompressionCodecPtr codec, UInt64 client_revision, const FormatSettings & format_settings)
+        const ColumnWithTypeAndName & wrapped_column_, CompressionCodecPtr codec, UInt64 client_revision, const FormatSettings & format_settings)
         : rows(wrapped_column_.column->size())
         , wrapped_column(wrapped_column_.column)
     {
@@ -147,20 +147,22 @@ public:
     {
         ReadBufferFromMemory rbuf(blob.data(), blob.size());
         CompressedReadBuffer decompressed_buffer(rbuf);
+        /// The blob is received from another server, which compresses it with a network codec, see `toBLOB`.
+        decompressed_buffer.refuseGatedCodecs();
         chassert(nested->empty());
         NativeReader::readData(*nested_serialization, *nested, decompressed_buffer, format_settings, rows, nullptr, nullptr);
         return nested;
     }
 
-    void addCast(DataTypePtr from, DataTypePtr to)
+    void addCast(DataTypePtr from, DataTypePtr to, const ContextPtr & context)
     {
         chassert(from_blob_task);
-        from_blob_task = [from_task = std::move(from_blob_task), from, to](const BLOB & blob_arg)
+        from_blob_task = [from_task = std::move(from_blob_task), from, to, context](const BLOB & blob_arg)
         {
             ColumnWithTypeAndName col;
             col.column = from_task(blob_arg);
             col.type = from;
-            return castColumn(col, to);
+            return castColumn(col, to, context);
         };
     }
 
@@ -191,10 +193,10 @@ public:
     void computeHashInto(size_t, size_t, UInt32 *, bool) const override { throwInapplicable(); }
     void updateHashFast(SipHash &) const override { throwInapplicable(); }
 
-    ColumnPtr filter(const Filter &, ssize_t) const override { throwInapplicable(); }
-    void filter(const Filter &) override { throwInapplicable(); }
-    void expand(const Filter &, bool) override { throwInapplicable(); }
-    ColumnPtr permute(const Permutation &, size_t) const override { throwInapplicable(); }
+    ColumnPtr filter(FilterView, ssize_t) const override { throwInapplicable(); }
+    void filter(FilterView) override { throwInapplicable(); }
+    void expand(FilterView, bool) override { throwInapplicable(); }
+    ColumnPtr permute(PermutationView, size_t) const override { throwInapplicable(); }
     ColumnPtr index(const IColumn &, size_t) const override { throwInapplicable(); }
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t, size_t, const IColumn &, int) const override { throwInapplicable(); }
@@ -215,8 +217,8 @@ public:
     {
         throwInapplicable();
     }
-    ColumnPtr replicate(const Offsets &) const override { throwInapplicable(); }
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, const Selector &) const override { throwInapplicable(); }
+    ColumnPtr replicate(OffsetsView) const override { throwInapplicable(); }
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, SelectorView) const override { throwInapplicable(); }
     void gather(ColumnGathererStream &) override { throwInapplicable(); }
     void getExtremes(Field &, Field &, size_t, size_t) const override { throwInapplicable(); }
     size_t byteSizeAt(size_t) const override { throwInapplicable(); }

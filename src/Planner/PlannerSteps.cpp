@@ -13,6 +13,7 @@
 #include <Planner/PlannerJoins.h>
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerSorting.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Utils.h>
@@ -51,6 +52,7 @@
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/RollupStep.h>
@@ -77,10 +79,12 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
 
 #include <Columns/IColumn.h>
 
@@ -90,6 +94,7 @@
 
 #include <Common/Exception.h>
 #include <Common/FieldVisitors.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
@@ -102,6 +107,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool optimize_constant_columns_after_filter;
+    extern const SettingsBool rewrite_in_to_join;
+    extern const SettingsBool parallel_replicas_for_queries_with_multiple_tables;
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
     extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
     extern const SettingsBool distributed_aggregation_memory_efficient;
@@ -131,7 +139,6 @@ namespace Setting
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
     extern const SettingsBool make_distributed_plan;
     extern const SettingsUInt64 query_plan_max_limit_for_top_k_optimization;
 }
@@ -166,7 +173,7 @@ namespace
   * 4. Extract filters from ReadFromDummy query plan steps from query plan leaf nodes.
   */
 
-FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & query_tree, const TableExpressionNodes & table_nodes, const ContextPtr & query_context, const ActionsDAG * post_filter)
+FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & query_tree, const TableExpressionNodes & table_nodes, const ContextPtr & query_context, const SelectQueryOptions & select_query_options, const ActionsDAG * post_filter)
 {
     bool collect_filters = false;
 
@@ -271,8 +278,11 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
         dummy_storage_to_table.emplace(dummy_storage, from_table_expression);
     }
 
-    SelectQueryOptions select_query_options;
-    Planner planner(updated_query_tree, select_query_options);
+    /// At the caller's depth, so the analysis of a subquery does not apply `additional_result_filter` either.
+    SelectQueryOptions dummy_query_options;
+    dummy_query_options.is_subquery = select_query_options.is_subquery;
+    dummy_query_options.subquery_depth = select_query_options.subquery_depth;
+    Planner planner(updated_query_tree, dummy_query_options);
     planner.buildQueryPlanIfNeeded();
 
     auto & result_query_plan = planner.getQueryPlan();
@@ -301,7 +311,6 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
         if (all_inputs_present)
         {
             auto filter_dag = post_filter->clone();
-            // filter_dag.appendInputsForUnusedColumns(header);
             String filter_column_name = filter_dag.getOutputs().at(0)->result_name;
             auto filter_step = std::make_unique<FilterStep>(
                 result_query_plan.getCurrentHeader(),
@@ -317,6 +326,8 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
     optimization_settings.materialize_ctes = false; // no need to materialize CTEs to collect filters
     /// This plan collects pushed-down filters and is never executed
     optimization_settings.make_distributed_plan = false;
+    /// Choosing a physical join reads the right table's storage, which the dummy tables above replaced.
+    optimization_settings.keep_logical_steps = true;
     result_query_plan.optimize(optimization_settings);
 
     FiltersForTableExpressionMap res;
@@ -420,46 +431,33 @@ LimitRangeConditions buildLimitRangeConditions(
     return {std::move(actions), std::move(start_column_name), std::move(end_column_name)};
 }
 
-Aggregator::Params getAggregatorParams(const PlannerContextPtr & planner_context,
+AggregationSettings getAggregationSettings(
+    const PlannerContextPtr & planner_context,
     const AggregationAnalysisResult & aggregation_analysis_result,
-    const QueryAnalysisResult & query_analysis_result,
-    const Settings & settings,
-    bool aggregate_descriptions_remove_arguments = false,
     std::optional<UInt64> trivial_group_by_limit = {})
 {
-    auto aggregate_descriptions = aggregation_analysis_result.aggregate_descriptions;
-    if (aggregate_descriptions_remove_arguments)
-    {
-        for (auto & aggregate_description : aggregate_descriptions)
-            aggregate_description.argument_names.clear();
-    }
+    const auto & query_context = planner_context->getQueryContext();
+    auto aggregation_settings = getAggregationSettings(query_context);
 
     /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET` keys.
     /// With aggregate functions, enable the shared kept-keys cutoff, which keeps the values of the kept keys
-    /// exact under parallel aggregation (see `Aggregator::Params::shared_kept_keys_for_overflow_any`).
+    /// exact under parallel aggregation (see `AggregationSettings::shared_kept_keys_for_overflow_any`).
     /// External aggregation stays configured as usual: before the kept keys are frozen a spill
     /// abandons the cutoff, and after the freeze a table already rebuilt to the kept keys still
     /// spills and is re-seeded with them (see `Aggregator::Params::SharedKeptKeysControl`), so a
     /// query that needs to spill keeps spilling exactly as without the optimization.
-    auto aggregator_params = getAggregatorParams(
-        planner_context->getQueryContext(),
-        aggregation_analysis_result.aggregation_keys,
-        aggregate_descriptions,
-        query_analysis_result.aggregate_overflow_row);
-
     if (trivial_group_by_limit)
     {
-        aggregator_params.max_rows_to_group_by = *trivial_group_by_limit;
-        aggregator_params.group_by_overflow_mode = OverflowMode::ANY;
+        aggregation_settings.max_rows_to_group_by = *trivial_group_by_limit;
+        aggregation_settings.group_by_overflow_mode = OverflowMode::ANY;
+        aggregation_settings.shared_kept_keys_for_overflow_any = !aggregation_analysis_result.aggregate_descriptions.empty();
     }
 
-    if (settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]
+    if (query_context->getSettingsRef()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]
         && aggregation_analysis_result.aggregation_keys.empty() && aggregation_analysis_result.group_by_with_constant_keys)
-        aggregator_params.empty_result_for_aggregation_by_empty_set = true;
+        aggregation_settings.empty_result_for_aggregation_by_empty_set = true;
 
-    aggregator_params.shared_kept_keys_for_overflow_any = trivial_group_by_limit.has_value() && !aggregate_descriptions.empty();
-
-    return aggregator_params;
+    return aggregation_settings;
 }
 
 SortDescription getSortDescriptionFromNames(const Names & names)
@@ -531,8 +529,9 @@ void applyTopKPushdownToPartialAggregation(
     if (expression_analysis_result.hasSort() && expression_analysis_result.getSort().before_order_by_actions->dag.hasArrayJoin())
         return;
 
-    const auto & params = aggregating_step.getParams();
-    if (aggregating_step.isGroupingSets() || params.overflow_row || params.max_rows_to_group_by > 0 || params.keys.empty())
+    const Names keys = aggregating_step.getKeyNames();
+    if (aggregating_step.isGroupingSets() || aggregating_step.getDescription().overflow_row
+        || aggregating_step.getSettings().max_rows_to_group_by > 0 || keys.empty())
         return;
 
     if (aggregating_step.inOrder())
@@ -543,7 +542,7 @@ void applyTopKPushdownToPartialAggregation(
     /// the same expression; anything else (a function of a key, a projection
     /// alias reusing the name) produces a different action name and is rejected.
     const auto & sort_description = query_analysis_result.sort_description;
-    if (sort_description.empty() || sort_description.size() > params.keys.size())
+    if (sort_description.empty() || sort_description.size() > keys.size())
         return;
 
     /// The heap ranks the keys as the aggregation produced them, while the sort runs above the projection and the
@@ -559,13 +558,13 @@ void applyTopKPushdownToPartialAggregation(
 
     for (size_t i = 0; i < sort_description.size(); ++i)
     {
-        if (sort_description[i].column_name != params.keys[i])
+        if (sort_description[i].column_name != keys[i])
             return;
 
-        if (projection_actions && !isSortKeyPassThrough(projection_actions->dag, params.keys[i]))
+        if (projection_actions && !isSortKeyPassThrough(projection_actions->dag, keys[i]))
             return;
 
-        if (before_order_by_dag && !isSortKeyPassThrough(*before_order_by_dag, params.keys[i]))
+        if (before_order_by_dag && !isSortKeyPassThrough(*before_order_by_dag, keys[i]))
             return;
 
         if (sort_description[i].collator || sort_description[i].with_fill)
@@ -686,6 +685,100 @@ void addPreliminaryLimitStep(
     }
 }
 
+void addInToJoinStepsIfPossible(
+    const PlannerContextPtr & planner_context,
+    QueryPlan & query_plan,
+    ActionsDAG & actions,
+    const SelectQueryOptions & select_query_options,
+    UsefulSets & useful_sets)
+{
+    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
+
+    /// The checks below walk the whole plan, so they run only for a step with an `IN` subquery.
+    if (!settings[Setting::rewrite_in_to_join] || !findInnermostUncorrelatedInSubquery(actions, /*skipped=*/ {}))
+        return;
+
+    /// Parallel replicas should have been disabled for a query whose steps may evaluate an `IN` with a join. If they were not,
+    /// the `IN`s keep their sets, because with parallel replicas the query must not join.
+    if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+        && settings[Setting::allow_experimental_parallel_reading_from_replicas])
+        return;
+
+    /// A set checks the totals row of the stream against the subquery like any other row, and a join does not.
+    /// Decorrelation does not support a join above a step that reads a correlated column.
+    if (QueryPlanOptimizations::canProduceTotals(*query_plan.getRootNode()) || planHasCorrelatedExpressions(query_plan))
+        return;
+
+    const auto names_without_joins = actions.updateHeader(*query_plan.getCurrentHeader()).getNameSet();
+
+    NameSet kept_sets;
+    while (auto in_subquery = findInnermostUncorrelatedInSubquery(actions, kept_sets))
+    {
+        if (!canRewriteInToJoin(*in_subquery->in_node, in_subquery->subquery))
+        {
+            kept_sets.insert(in_subquery->in_node->result_name);
+            continue;
+        }
+
+        /// A set ignores the totals of its subquery, so the join must too.
+        auto subquery = in_subquery->subquery->clone();
+        for (const auto & table_expression : extractTableExpressions(
+                 std::static_pointer_cast<ITableExpressionNode>(subquery), /*add_array_join=*/ false, /*recursive=*/ true))
+        {
+            if (auto * query_node = table_expression->as<QueryNode>())
+                query_node->setIsGroupByWithTotals(false);
+        }
+
+        auto subquery_options = select_query_options.subquery();
+        subquery_options.forceMaterializeCTE();
+        subquery_options.ignore_limits = false;
+        Planner subquery_planner(subquery, subquery_options, std::make_shared<GlobalPlannerContext>(
+            nullptr, nullptr, nullptr, collectFiltersForAnalysis(subquery, subquery_options, /*post_filter=*/ nullptr)));
+        subquery_planner.buildQueryPlanIfNeeded();
+        auto subquery_plan = std::move(subquery_planner).extractQueryPlan();
+
+        /// A view or a remote table may still produce totals, which a set ignores and a join does not.
+        if (QueryPlanOptimizations::canProduceTotals(*subquery_plan.getRootNode()))
+        {
+            kept_sets.insert(in_subquery->in_node->result_name);
+            continue;
+        }
+
+        /// A distributed plan cannot take in a subquery plan that could not be distributed on its own.
+        const auto & context = planner_context->getQueryContext();
+        const bool may_be_distributed = settings[Setting::make_distributed_plan]
+            || (context->hasQueryContext() && context->getQueryContext()->getSettingsRef()[Setting::make_distributed_plan]);
+        if (may_be_distributed
+            && QueryPlanOptimizations::getReasonPlanCannotBeDistributed(
+                *subquery_plan.getRootNode(), QueryPlanOptimizationSettings(context)))
+        {
+            kept_sets.insert(in_subquery->in_node->result_name);
+            continue;
+        }
+
+        /// The part of the actions the `IN` reads is computed below the join, and the rest reads the `IN` as an input.
+        auto split = actions.split(
+            {in_subquery->in_node}, /*create_split_nodes_mapping=*/ true, /*avoid_duplicate_inputs=*/ true);
+        in_subquery->in_node = split.split_nodes_mapping.at(in_subquery->in_node);
+        in_subquery->actions = std::move(split.first);
+
+        buildQueryPlanForUncorrelatedInSubquery(planner_context, query_plan, std::move(*in_subquery), std::move(subquery_plan), useful_sets);
+
+        actions = std::move(split.second);
+    }
+
+    /// Drop the extra columns the joins output, such as the key of the `IN`.
+    NameSet input_names;
+    for (const auto * input : actions.getInputs())
+        input_names.insert(input->result_name);
+
+    for (const auto & column : *query_plan.getCurrentHeader())
+        if (!names_without_joins.contains(column.name) && !input_names.contains(column.name))
+            actions.addInput(column);
+
+    chassert(actions.updateHeader(*query_plan.getCurrentHeader()).getNameSet() == names_without_joins);
+}
+
 }
 
 FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & query_tree_node, const SelectQueryOptions & select_query_options, const ActionsDAG * post_filter)
@@ -706,7 +799,7 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
     auto table_expressions_nodes
         = extractTableExpressions(static_pointer_cast<ITableExpressionNode>(query_tree_node), false /* add_array_join */, true /* recursive */);
 
-    return collectFiltersForAnalysis(query_tree_node, table_expressions_nodes, context, post_filter);
+    return collectFiltersForAnalysis(query_tree_node, table_expressions_nodes, context, select_query_options, post_filter);
 }
 
 void addExpressionStep(
@@ -716,7 +809,8 @@ void addExpressionStep(
     const CorrelatedSubtrees & correlated_subtrees,
     const SelectQueryOptions & select_query_options,
     std::string_view step_description,
-    UsefulSets & useful_sets)
+    UsefulSets & useful_sets,
+    bool allow_in_to_join)
 {
     NameSet input_columns_set;
     for (const auto & column : query_plan.getCurrentHeader()->getColumnsWithTypeAndName())
@@ -739,6 +833,9 @@ void addExpressionStep(
     if (expression_actions->project_input)
         actions.appendInputsForUnusedColumns(*query_plan.getCurrentHeader());
 
+    if (allow_in_to_join)
+        addInToJoinStepsIfPossible(planner_context, query_plan, actions, select_query_options, useful_sets);
+
     auto expression_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(actions));
     appendSetsFromActionsDAG(expression_step->getExpression(), useful_sets);
     expression_step->setStepDescription(String(step_description), step_description.size());
@@ -751,7 +848,8 @@ void addFilterStep(
     FilterAnalysisResult & filter_analysis_result,
     const SelectQueryOptions & select_query_options,
     std::string_view step_description,
-    UsefulSets & useful_sets)
+    UsefulSets & useful_sets,
+    bool allow_in_to_join)
 {
     for (const auto & correlated_subquery : filter_analysis_result.correlated_subtrees.subqueries)
     {
@@ -761,6 +859,9 @@ void addFilterStep(
     auto actions = std::move(filter_analysis_result.filter_actions->dag);
     if (filter_analysis_result.filter_actions->project_input)
         actions.appendInputsForUnusedColumns(*query_plan.getCurrentHeader());
+
+    if (allow_in_to_join)
+        addInToJoinStepsIfPossible(planner_context, query_plan, actions, select_query_options, useful_sets);
 
     auto where_step = std::make_unique<FilterStep>(query_plan.getCurrentHeader(),
         std::move(actions),
@@ -782,14 +883,6 @@ void addAggregationStep(QueryPlan & query_plan,
     std::optional<UInt64> trivial_group_by_limit)
 {
     auto aggregation_analysis_result = expression_analysis_result.getAggregation();
-    auto aggregator_params = getAggregatorParams(
-        planner_context,
-        aggregation_analysis_result,
-        query_analysis_result,
-        settings,
-        /*aggregate_descriptions_remove_arguments=*/false,
-        trivial_group_by_limit);
-
     SortDescription sort_description_for_merging;
     SortDescription group_by_sort_description;
 
@@ -797,8 +890,9 @@ void addAggregationStep(QueryPlan & query_plan,
     /// before any `AggregatingInOrderTransform` is built, so in-order state here only misleads later
     /// steps: with `enable_memory_bound_merging_of_aggregation_results` a distributed query would take
     /// `MergingAggregatedStep::applyOrder` and then fail in `MergingAggregatedStep::transformPipeline`.
-    const bool force_aggregation_in_order
-        = settings[Setting::force_aggregation_in_order] && aggregation_analysis_result.grouping_sets_parameters_list.empty();
+    /// Aggregation in order does not produce the overflow row, so it cannot serve a query that needs one.
+    const bool force_aggregation_in_order = settings[Setting::force_aggregation_in_order]
+        && aggregation_analysis_result.grouping_sets_parameters_list.empty() && !query_analysis_result.aggregate_overflow_row;
 
     if (force_aggregation_in_order)
     {
@@ -826,18 +920,22 @@ void addAggregationStep(QueryPlan & query_plan,
     }
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
-        query_plan.getCurrentHeader(),
-        aggregator_params,
-        aggregation_analysis_result.grouping_sets_parameters_list,
-        query_analysis_result.aggregate_final,
-        settings[Setting::max_block_size],
+        AggregationDescription(
+            query_plan.getCurrentHeader(),
+            aggregation_analysis_result.aggregation_keys,
+            aggregation_analysis_result.aggregate_descriptions,
+            aggregation_analysis_result.grouping_sets_parameters_list,
+            {.final = query_analysis_result.aggregate_final,
+             .overflow_row = query_analysis_result.aggregate_overflow_row,
+             .group_by_use_nulls = settings[Setting::group_by_use_nulls]},
+            getAggregationMethods(settings)),
+        getAggregationSettings(planner_context, aggregation_analysis_result, trivial_group_by_limit),
         settings[Setting::aggregation_in_order_max_block_bytes],
         merge_threads,
         temporary_data_merge_threads,
         storage_has_evenly_distributed_read,
-        settings[Setting::group_by_use_nulls],
-        std::move(sort_description_for_merging),
-        std::move(group_by_sort_description),
+        sort_description_for_merging,
+        group_by_sort_description,
         query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number,
         settings[Setting::enable_memory_bound_merging_of_aggregation_results],
         force_aggregation_in_order);
@@ -968,39 +1066,39 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         && aggregation_analysis_result.grouping_sets_parameters_list.empty())
         max_threads = 1;
 
-    Aggregator::Params params(
+    AggregationDescription description(
+        query_plan.getCurrentHeader(),
         keys,
         aggregation_analysis_result.aggregate_descriptions,
-        query_analysis_result.aggregate_overflow_row,
-        max_threads,
-        settings[Setting::max_block_size],
-        settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        settings[Setting::serialize_string_in_memory_with_zero_byte],
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
+        aggregation_analysis_result.grouping_sets_parameters_list,
+        {.final = query_analysis_result.aggregate_final,
+         .only_merge = true,
+         .overflow_row = query_analysis_result.aggregate_overflow_row},
+        getAggregationMethods(settings));
 
-    bool is_remote_storage = false;
-    bool parallel_replicas_from_merge_tree = false;
+    /// Only the settings that matter during the merge.
+    AggregationSettings aggregation_settings{
+        .max_block_size = settings[Setting::max_block_size],
+        .min_hit_rate_to_use_consecutive_keys_optimization = settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .max_threads = max_threads,
+    };
 
+    bool produces_mergeable_state = false;
+
+    /// Walk every entry rather than gating on size() == 1: ARRAY JOIN / JOIN / subqueries
+    /// each add an entry, but only TableNode/TableFunctionNode entries set producesMergeableState.
     const auto & table_expression_node_to_data = planner_context->getTableExpressionNodeToData();
-    if (table_expression_node_to_data.size() == 1)
-    {
-        auto it = table_expression_node_to_data.begin();
-        is_remote_storage = it->second.isRemote();
-        parallel_replicas_from_merge_tree = it->second.isMergeTree() && query_context->canUseParallelReplicasOnInitiator();
-    }
+    for (const auto & [_, table_expression_data] : table_expression_node_to_data)
+        produces_mergeable_state |= table_expression_data.producesMergeableState();
 
     auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
-        query_plan.getCurrentHeader(),
-        params,
-        aggregation_analysis_result.grouping_sets_parameters_list,
-        query_analysis_result.aggregate_final,
+        std::move(description),
+        std::move(aggregation_settings),
         /// Grouping sets don't work with distributed_aggregation_memory_efficient enabled (#43989)
-        settings[Setting::distributed_aggregation_memory_efficient] && (is_remote_storage || parallel_replicas_from_merge_tree)
+        settings[Setting::distributed_aggregation_memory_efficient] && produces_mergeable_state
             && !query_analysis_result.aggregation_with_rollup_or_cube_or_grouping_sets,
         settings[Setting::aggregation_memory_efficient_merge_threads],
         query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number,
-        settings[Setting::max_block_size],
         settings[Setting::aggregation_in_order_max_block_bytes],
         settings[Setting::enable_memory_bound_merging_of_aggregation_results]);
     query_plan.addStep(std::move(merging_aggregated));
@@ -1059,6 +1157,40 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         reconstruct_step->setStepDescription("Reconstruct collapsed duplicate-ALIAS GROUP BY keys");
         query_plan.addStep(std::move(reconstruct_step));
     }
+}
+
+/// With group_by_use_nulls and WITH TOTALS, GROUP BY keys are analyzed as Nullable (see
+/// PlannerExpressionAnalysis), but the aggregation step emits them non-nullable. Convert here, before
+/// TotalsHaving, so the data matches the analyzed type and the TOTALS row (filled from default values)
+/// reports the keys as NULL. Runs for CUBE/ROLLUP WITH TOTALS too: their own nullable conversion happens
+/// after TotalsHaving and would otherwise leave the TOTALS row non-NULL. Already-nullable keys are skipped.
+void addConvertGroupByKeysToNullableStep(QueryPlan & query_plan,
+    const AggregationAnalysisResult & aggregation_analysis_result)
+{
+    const auto & keys = aggregation_analysis_result.aggregation_keys;
+    if (keys.empty())
+        return;
+
+    ActionsDAG dag(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+    auto to_nullable = FunctionFactory::instance().get("toNullable", nullptr);
+
+    bool any_converted = false;
+    for (const auto & key : keys)
+    {
+        const auto * node = dag.tryFindInOutputs(key);
+        if (node && removeLowCardinality(node->result_type)->canBeInsideNullable())
+        {
+            dag.addOrReplaceInOutputs(dag.addFunction(to_nullable, {node}, key));
+            any_converted = true;
+        }
+    }
+
+    if (!any_converted)
+        return;
+
+    auto expression_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
+    expression_step->setStepDescription("Convert GROUP BY keys to Nullable for WITH TOTALS");
+    query_plan.addStep(std::move(expression_step));
 }
 
 void addTotalsHavingStep(QueryPlan & query_plan,
@@ -1126,22 +1258,31 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
     const auto & query_context = planner_context->getQueryContext();
     const auto & settings = query_context->getSettingsRef();
 
-    auto aggregator_params = getAggregatorParams(planner_context,
-        aggregation_analysis_result,
-        query_analysis_result,
-        settings,
-        true /*aggregate_descriptions_remove_arguments*/);
+    /// The input has the states of the aggregates, not their arguments.
+    auto aggregate_descriptions = aggregation_analysis_result.aggregate_descriptions;
+    for (auto & aggregate_description : aggregate_descriptions)
+        aggregate_description.argument_names.clear();
+
+    AggregationDescription description(
+        query_plan.getCurrentHeader(),
+        aggregation_analysis_result.aggregation_keys,
+        aggregate_descriptions,
+        /*grouping_sets_=*/{},
+        {.final = true,
+         .only_merge = true,
+         .overflow_row = query_analysis_result.aggregate_overflow_row,
+         .group_by_use_nulls = settings[Setting::group_by_use_nulls]},
+        getAggregationMethods(settings));
+    auto aggregation_settings = getAggregationSettings(planner_context, aggregation_analysis_result);
 
     if (query_node.isGroupByWithRollup())
     {
-        auto rollup_step = std::make_unique<RollupStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+        auto rollup_step = std::make_unique<RollupStep>(std::move(description), std::move(aggregation_settings));
         query_plan.addStep(std::move(rollup_step));
     }
     else if (query_node.isGroupByWithCube())
     {
-        auto cube_step = std::make_unique<CubeStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+        auto cube_step = std::make_unique<CubeStep>(std::move(description), std::move(aggregation_settings));
         query_plan.addStep(std::move(cube_step));
     }
 }
@@ -1336,7 +1477,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
     if (query_node.hasInterpolate())
     {
         auto & before_interpolate_actions = sort_analysis_result.before_interpolate_actions;
-        addExpressionStep(planner_context, query_plan, before_interpolate_actions, CorrelatedSubtrees(), select_query_options, "Before INTERPOLATE", useful_sets);
+        addExpressionStep(planner_context, query_plan, before_interpolate_actions, CorrelatedSubtrees(), select_query_options, "Before INTERPOLATE", useful_sets, /*allow_in_to_join=*/ false);
 
         ActionsDAG interpolate_actions_dag;
         auto query_plan_columns = query_plan.getCurrentHeader()->getColumnsWithTypeAndName();
@@ -1391,7 +1532,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
                     replaceColumns(interpolate_expression_node, interpolate_node, {{interpolate_node_typed.getExpressionName(), target_column_node}});
                 }
 
-                ColumnNodePtrWithHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor planner_actions_visitor(planner_context, empty_correlated_columns_set);
                 auto [expression_to_interpolate_expression_nodes, expression_to_interpolate_correlated_subtrees] = planner_actions_visitor.visit(interpolate_actions_dag,
                     interpolate_node_typed.getExpression());
@@ -1473,12 +1614,24 @@ void addLimitByStep(
 
     const auto & column_names = limit_by_analysis_result.limit_by_column_names;
 
+    auto make_limit_by_step = [&](UInt64 length, UInt64 offset)
+    {
+        auto step = std::make_unique<LimitByStep>(
+            query_plan.getCurrentHeader(), LimitByStep::Settings(settings), length, offset, column_names, always_read_till_end);
+        /// `LIMIT BY` sits above the `ORDER BY` sorting or the `SHUFFLE` in the plan: their order has to survive it up
+        /// to the result (see `LimitByStep::preserveInputOrder`).
+        if (query_node.hasOrderBy() || query_node.isShuffle())
+            step->preserveInputOrder(query_analysis_result.sort_description);
+        return step;
+    };
+
+    /// Only `LimitByStep` can spill to disk. `NegativeLimitByStep` keeps its rows in memory, so a negative
+    /// limit or offset never spills; a form that also has a positive limit or offset spills only in its
+    /// `LimitByStep`.
     if (!is_limit_negative && !is_offset_negative) [[likely]]
     {
         /// LIMIT N [OFFSET M] BY cols - standard positive case
-        auto step = std::make_unique<LimitByStep>(
-            query_plan.getCurrentHeader(), limit_by_length, limit_by_offset, column_names, always_read_till_end);
-        query_plan.addStep(std::move(step));
+        query_plan.addStep(make_limit_by_step(limit_by_length, limit_by_offset));
     }
     else if (is_limit_negative && is_offset_negative)
     {
@@ -1492,11 +1645,7 @@ void addLimitByStep(
         ///   1. LimitByStep(limit=MAX, offset=M) - skip first M per group (only if M > 0)
         ///   2. NegativeLimitByStep(limit=N, offset=0) - take last N from remainder
         if (limit_by_offset > 0)
-        {
-            auto step1 = std::make_unique<LimitByStep>(
-                query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_by_offset, column_names, always_read_till_end);
-            query_plan.addStep(std::move(step1));
-        }
+            query_plan.addStep(make_limit_by_step(std::numeric_limits<UInt64>::max(), limit_by_offset));
         auto step2 = std::make_unique<NegativeLimitByStep>(query_plan.getCurrentHeader(), limit_by_length, 0, column_names);
         query_plan.addStep(std::move(step2));
     }
@@ -1509,9 +1658,7 @@ void addLimitByStep(
         auto step1 = std::make_unique<NegativeLimitByStep>(
             query_plan.getCurrentHeader(), std::numeric_limits<UInt64>::max(), limit_by_offset, column_names);
         query_plan.addStep(std::move(step1));
-        auto step2 = std::make_unique<LimitByStep>(
-            query_plan.getCurrentHeader(), limit_by_length, 0, column_names, always_read_till_end);
-        query_plan.addStep(std::move(step2));
+        query_plan.addStep(make_limit_by_step(limit_by_length, 0));
     }
 }
 
@@ -1684,7 +1831,8 @@ void addPreliminarySortOrDistinctOrLimitStepsIfNeeded(
             {},
             select_query_options,
             "Before LIMIT BY",
-            useful_sets);
+            useful_sets,
+            /*allow_in_to_join=*/ limitByAllowsInToJoin(query_node));
         /// We don't apply LIMIT BY on remote nodes at all in the old infrastructure.
         /// https://github.com/ClickHouse/ClickHouse/blob/67c1e89d90ef576e62f8b1c68269742a3c6f9b1e/src/Interpreters/InterpreterSelectQuery.cpp#L1697-L1705
         /// Let's be optimistic and only don't skip offset (it will be skipped on the initiator).
@@ -1709,6 +1857,9 @@ void addPreliminarySortOrDistinctOrLimitStepsIfNeeded(
         return;
     }
 
+    /// The second-stage DISTINCT needs all distinct rows of each shard for an exact `rows_before_limit_at_least`.
+    if (query_node.isDistinct() && settings[Setting::exact_rows_before_limit])
+        return;
 
     /// Note: Preliminary Limits mustn't be added if there is a fractional limit/offset
     /// because in order to correctly calculate the number of rows to be produced
@@ -1742,6 +1893,25 @@ void addWindowSteps(QueryPlan & query_plan,
 
     size_t window_descriptions_size = window_descriptions.size();
 
+    const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
+
+    /// With several threads the streams are partitioned for window `i - 1`, so another partitioning needs a new sort.
+    auto reuses_previous_sorting = [&](size_t i)
+    {
+        const auto & current = window_descriptions[i];
+        const auto & previous = window_descriptions[i - 1];
+        return sortDescriptionIsPrefix(current.full_sort_description, previous.full_sort_description)
+            && (effective_max_threads == 1 || current.partition_by.size() == previous.partition_by.size());
+    };
+
+    /// Reusing a sorting with another partitioning needs one stream, but the pipeline can get more
+    /// threads than planned here, so then the window sortings merge their streams instead of scattering.
+    bool merge_window_streams = false;
+    for (size_t i = 1; i < window_descriptions_size; ++i)
+        if (!window_descriptions[i].full_sort_description.empty() && reuses_previous_sorting(i)
+            && window_descriptions[i].partition_by.size() != window_descriptions[i - 1].partition_by.size())
+            merge_window_streams = true;
+
     for (size_t i = 0; i < window_descriptions_size; ++i)
     {
         const auto & window_description = window_descriptions[i];
@@ -1756,11 +1926,7 @@ void addWindowSteps(QueryPlan & query_plan,
 
         bool need_sort = !window_description.full_sort_description.empty();
         if (need_sort && i != 0)
-        {
-            const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
-            need_sort = !sortDescriptionIsPrefix(window_description.full_sort_description, window_descriptions[i - 1].full_sort_description)
-                || (effective_max_threads != 1 && window_description.partition_by.size() != window_descriptions[i - 1].partition_by.size());
-        }
+            need_sort = !reuses_previous_sorting(i);
         SortingStep::Settings sort_settings(query_context->getSettingsRef());
 
         /// Window functions require fully sorted input. Applying sort_overflow_mode = 'break'
@@ -1773,7 +1939,7 @@ void addWindowSteps(QueryPlan & query_plan,
             /// but `WindowTransform` finds partition boundaries with `compareAt`. For key types where
             /// the two disagree the scatter would split one logical partition across threads, so such
             /// windows sort in a single merged stream instead.
-            SortDescription scatter_partition_by = window_description.partition_by;
+            SortDescription scatter_partition_by = merge_window_streams ? SortDescription{} : window_description.partition_by;
             const auto & sort_input_header = query_plan.getCurrentHeader();
             for (const auto & partition_column : window_description.partition_by)
             {
@@ -1802,7 +1968,7 @@ void addWindowSteps(QueryPlan & query_plan,
             = settings[Setting::query_plan_enable_multithreading_after_window_functions] && ((i + 1) == window_descriptions_size);
 
         auto window_step
-            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings);
+            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings), query_context);
         window_step->setStepDescription("Window step for window '" + window_description.window_name + "'", max_step_description_length);
         query_plan.addStep(std::move(window_step));
     }
@@ -2065,7 +2231,10 @@ void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
     UsefulSets & useful_sets
 )
 {
-    if (select_query_options.subquery_depth != 0)
+    /// A plan united into a parent plan (a local shard, a `Merge` or `Buffer` child) leaves the filter to the parent,
+    /// and a header-only plan (`only_analyze`) has no rows to filter.
+    if (select_query_options.subquery_depth != 0 || select_query_options.is_local_plan_for_distributed_query
+        || select_query_options.only_analyze)
         return;
 
     const auto & query_context = planner_context->getQueryContext();
@@ -2077,8 +2246,17 @@ void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
 
     ColumnsDescription fake_column_descriptions;
     NameSet fake_name_set;
-    for (const auto & column : query_node.getProjectionColumns())
+    const auto & projection_nodes = query_node.getProjection().getNodes();
+    const auto & projection_columns = query_node.getProjectionColumns();
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> first_position_of_name;
+    for (size_t i = 0; i < projection_columns.size(); ++i)
     {
+        const auto & column = projection_columns[i];
+        /// A repeated column (`SELECT x, x`) is one input of the filter; a name shared by different expressions stays ambiguous.
+        auto [it, inserted] = first_position_of_name.emplace(column.name, i);
+        if (!inserted && projection_nodes[it->second]->isEqual(*projection_nodes[i]))
+            continue;
+
         fake_column_descriptions.add(ColumnDescription(column.name, column.type));
         fake_name_set.emplace(column.name);
     }
@@ -2114,6 +2292,10 @@ void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
     auto filter_info = buildFilterInfo(additional_result_filter_ast, fake_table_expression, planner_context, std::move(fake_name_set));
     if (!query_plan.isInitialized())
         return;
+
+    /// The filter must not reorder the result columns.
+    const auto * filter_node = &filter_info.actions.findInOutputs(filter_info.column_name);
+    filter_info.do_remove_column = makeFilterKeepHeader(filter_info.actions, *query_plan.getCurrentHeader(), filter_node, filter_info.column_name);
 
     auto filter_step = std::make_unique<FilterStep>(query_plan.getCurrentHeader(),
         std::move(filter_info.actions),
@@ -2155,7 +2337,7 @@ void addRowCountMarkerStepIfNeeded(QueryPlan & query_plan, const PlannerContextP
     }
 
     ActionsDAG marker_dag(header->getNamesAndTypesList());
-    auto marker_type = std::make_shared<DataTypeUInt8>();
+    auto marker_type = make_intrusive<DataTypeUInt8>();
     marker_dag.getOutputs()
         = {&marker_dag.materializeNode(marker_dag.addColumn(marker_type->createColumnConst(0, 0u), marker_type, "__row_count_marker"))};
 

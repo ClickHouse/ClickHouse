@@ -1,0 +1,17 @@
+Shuffle steps and key columns of the plans sent to the shards
+1	0
+2	2
+All rows, in a random order
+300	300	44850	1
+A sample of the rows
+17	17	1
+300
+3
+44	11
+No rows
+0
+0
+Two shards: the decoded shuffle carries the appended key column
+600	300	89700
+23	1
+0

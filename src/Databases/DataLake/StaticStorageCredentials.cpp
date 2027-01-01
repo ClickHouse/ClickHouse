@@ -13,21 +13,22 @@ namespace DataLake
 
 namespace
 {
-std::shared_ptr<IStorageCredentials> tryMakeStaticS3Credentials(const String & access_key_id, std::string_view secret_access_key)
+std::optional<DB::StorageCredentials> tryMakeStaticS3Credentials(const String & access_key_id, std::string_view secret_access_key)
 {
     if (access_key_id.empty() || secret_access_key.empty())
-        return nullptr;
+        return std::nullopt;
 
-    return std::make_shared<S3Credentials>(access_key_id, secret_access_key, /* session_token */ "");
+    return DB::StorageCredentials{
+        DB::AWSKeys{.access_key_id = access_key_id, .secret_access_key = DB::SecretString(secret_access_key), .session_token = {}}};
 }
 }
 
-std::shared_ptr<IStorageCredentials> tryGetStaticStorageCredentials(
+std::optional<DB::StorageCredentials> tryGetStaticStorageCredentials(
     DB::DatabaseDataLakeStorageType storage_type,
     const DB::DatabaseDataLakeSettings & settings)
 {
     if (storage_type != DB::DatabaseDataLakeStorageType::S3)
-        return nullptr;
+        return std::nullopt;
 
     if (auto credentials = tryMakeStaticS3Credentials(
             settings[DB::DatabaseDataLakeSetting::aws_access_key_id].value,
@@ -40,6 +41,12 @@ std::shared_ptr<IStorageCredentials> tryGetStaticStorageCredentials(
     return tryMakeStaticS3Credentials(
         settings[DB::DatabaseDataLakeSetting::storage_aws_access_key_id].value,
         settings[DB::DatabaseDataLakeSetting::storage_aws_secret_access_key].value);
+}
+
+bool isOldStaticCredentialsSetting(std::string_view name)
+{
+    return name == DB::DatabaseDataLakeSettings::getSettingName(DB::DatabaseDataLakeSetting::storage_aws_access_key_id)
+        || name == DB::DatabaseDataLakeSettings::getSettingName(DB::DatabaseDataLakeSetting::storage_aws_secret_access_key);
 }
 
 }

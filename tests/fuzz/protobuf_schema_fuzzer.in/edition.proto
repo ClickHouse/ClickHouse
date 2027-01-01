@@ -1,0 +1,6 @@
+edition = "2023";
+message E {
+  int32 a = 1 [features.field_presence = IMPLICIT];
+  repeated string tags = 2;
+  E self = 3;
+}

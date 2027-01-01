@@ -47,4 +47,4 @@ echo "--- stored"
 $CLICKHOUSE_CLIENT -q "SELECT query FROM system.handlers WHERE name IN ('ho_${DB}', 'ht_${DB}') ORDER BY name FORMAT TSVRaw"
 
 echo "--- http"
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "SELECT 1 UNION DISTINCT SELECT 2 INTO OUTFILE '${DB}.tsv'" | grep -o INTO_OUTFILE_NOT_ALLOWED | sort -u
+${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}" --data-binary "SELECT 1 UNION DISTINCT SELECT 2 INTO OUTFILE '${DB}.tsv'" | grep -c "filename=\"${DB}.tsv\""

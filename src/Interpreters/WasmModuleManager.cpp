@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/WasmModuleManager.h>
 #include <Interpreters/WebAssembly/HostApi.h>
 #include <Interpreters/WebAssembly/WasmTimeRuntime.h>
@@ -36,7 +37,6 @@ namespace ErrorCodes
     extern const int RESOURCE_NOT_FOUND;
     extern const int FILE_ALREADY_EXISTS;
     extern const int CANNOT_DROP_FUNCTION;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int INCORRECT_DATA;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
 }
@@ -69,15 +69,11 @@ static String trimAndEscape(std::string_view name, size_t max_length = 128)
     return escapeForFileName(name);
 }
 
-static UInt256 calculateHash(std::string_view data [[maybe_unused]])
+static UInt256 calculateHash(std::string_view data)
 {
-#if USE_SSL
     UInt256 hash;
     encodeSHA256(data, reinterpret_cast<unsigned char *>(hash.items));
     return hash;
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SHA256 hash support is disabled, because ClickHouse was built without SSL library");
-#endif
 }
 
 static std::string hashToHex(const UInt256 & hash)
@@ -156,7 +152,7 @@ WasmModuleManager::WasmModuleManager(DiskPtr user_scripts_disk_, std::filesystem
     , user_scripts_path(std::move(user_scripts_path_))
     , engine(createEngine(engine_name))
 {
-    user_scripts_disk->createDirectories(user_scripts_path);
+    user_scripts_disk->createDirectories(pathToGenericString(user_scripts_path));
     registerExistingModules();
 }
 
@@ -342,7 +338,7 @@ void WasmModuleManager::registerExistingModules()
     UniqueLock lock(modules_mutex);
     LOG_DEBUG(log, "Loading WASM modules from '{}/{}' at disk '{}'", user_scripts_disk->getPath(), user_scripts_path, user_scripts_disk->getName());
 
-    auto files_it = user_scripts_disk->iterateDirectory(user_scripts_path);
+    auto files_it = user_scripts_disk->iterateDirectory(pathToGenericString(user_scripts_path));
     for (; files_it->isValid(); files_it->next())
     {
         const auto & file_path = files_it->path();
@@ -367,7 +363,7 @@ void WasmModuleManager::registerExistingModules()
 
 std::string WasmModuleManager::getFilePath(std::string_view module_name) const
 {
-    return user_scripts_path / fmt::format("{}{}", module_name, FILE_EXTENSION);
+    return pathToGenericString(user_scripts_path / fmt::format("{}{}", module_name, FILE_EXTENSION));
 }
 
 std::vector<std::pair<std::string, UInt256>> WasmModuleManager::getModulesList() const

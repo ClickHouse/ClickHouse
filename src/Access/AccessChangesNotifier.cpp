@@ -79,15 +79,6 @@ scope_guard AccessChangesNotifier::subscribeForChanges(const UUID & id, const On
     };
 }
 
-
-scope_guard AccessChangesNotifier::subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler)
-{
-    scope_guard subscriptions;
-    for (const auto & id : ids)
-        subscriptions.join(subscribeForChanges(id, handler));
-    return subscriptions;
-}
-
 void AccessChangesNotifier::sendNotifications()
 {
     /// Only one thread can send notifications at any time.

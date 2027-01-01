@@ -1,0 +1,125 @@
+---
+title: 'Comment augmenter la taille des fragments de query_arrow_stream dans clickhouse-connect'
+sidebarTitle: 'Taille des fragments de query_arrow_stream'
+slug: /resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size
+description: 'Chaque fragment de query_arrow_stream correspond à un lot d’enregistrements Arrow écrit par le serveur. Découvrez quels paramètres ClickHouse permettent d’obtenir des batchs plus volumineux pour les tables et pour les fichiers Parquet.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Language Clients', 'Settings', 'Performance and Optimizations']
+keywords: ['clickhouse-connect', 'Python', 'query_arrow_stream', 'ArrowStream', 'record batch', 'max_block_size', 'output_format_arrow_record_batch_size']
+---
+
+La méthode `query_arrow_stream` de [ClickHouse Connect](/fr/integrations/language-clients/python/advanced-querying#streaming-queries) renvoie un `RecordBatch` PyArrow à chaque itération.
+Ce n’est pas le client qui détermine la taille de ces batchs : ClickHouse écrit un lot d’enregistrements pour chaque bloc du résultat de la requête, si bien que des blocs de petite taille produisent des fragments de petite taille.
+
+Pour obtenir des fragments plus volumineux, passez [`output_format_arrow_record_batch_size`](/fr/reference/settings/formats/output-format#output_format_arrow_record_batch_size) dans les `settings` de la requête. Le serveur regroupe alors les petits blocs en batchs d’environ ce nombre de lignes. Ce paramètre est disponible depuis ClickHouse 26.9 (ainsi que dans la version 26.8 à partir de la 26.8.7). Sur les serveurs plus anciens, augmentez les paramètres qui limitent la taille des blocs, décrits ci-dessous.
+
+## Exemple {#example}
+
+Créez une table avec une colonne `String` volumineuse :
+
+```sql
+CREATE TABLE page_views
+(
+    id UInt64,
+    user_id UInt32,
+    url String,
+    payload String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO page_views
+SELECT
+    number AS id,
+    number % 1000 AS user_id,
+    concat('https://example.com/page/', toString(number % 500)) AS url,
+    repeat('x', 1000) AS payload
+FROM numbers(200000);
+```
+
+Comptez les lignes de chaque batch, avec et sans le paramètre :
+
+```python
+import clickhouse_connect
+
+client = clickhouse_connect.get_client(host='localhost', username='default', password='password')
+
+
+def batch_sizes(query, settings=None):
+    with client.query_arrow_stream(query, settings=settings) as stream:
+        return [batch.num_rows for batch in stream]
+
+
+query = 'SELECT * FROM page_views'
+print(batch_sizes(query)[:3])
+print(batch_sizes(query, {'output_format_arrow_record_batch_size': 100_000}))
+```
+
+Le tableau suivant indique le nombre de lignes par batch mesuré sur la sortie `ArrowStream` de ClickHouse 26.12 pour cette table (le dernier batch d&#39;un ensemble de résultats peut être plus petit) :
+
+| Requête                                                     | Paramètres                                       | Batchs | Lignes par batch  |
+| ----------------------------------------------------------- | ------------------------------------------------ | ------ | ----------------- |
+| `SELECT * FROM page_views`                                  | valeurs par défaut                               | 25     | 8192              |
+| `SELECT * FROM page_views`                                  | `output_format_arrow_record_batch_size = 100000` | 2      | 106496 et 93504   |
+| `SELECT * FROM page_views`                                  | `preferred_block_size_bytes = 0`                 | 4 à 6  | jusqu&#39;à 65409 |
+| `SELECT id, user_id, url FROM page_views WHERE user_id = 7` | valeurs par défaut                               | 12     | 16 à 19           |
+| `SELECT id, user_id, url FROM page_views WHERE user_id = 7` | `output_format_arrow_record_batch_size = 65409`  | 1      | 200               |
+
+## Combiner les blocs dans la sortie Arrow {#combine-blocks-in-the-arrow-output}
+
+`output_format_arrow_record_batch_size` définit un nombre cible de lignes par lot d’enregistrements, et [`output_format_arrow_record_batch_size_bytes`](/fr/reference/settings/formats/output-format#output_format_arrow_record_batch_size_bytes) une taille cible en octets. Tous deux valent `0` par défaut, ce qui correspond à un lot d’enregistrements par bloc. Lorsqu’une cible est définie :
+
+* Les blocs sont accumulés jusqu’à ce que l’une des cibles soit atteinte, puis écrits sous la forme d’un seul batch.
+* Les cibles ne divisent jamais un bloc. Avec une cible en lignes, un batch combiné contient moins de deux fois ce nombre de lignes.
+* Un batch n’est divisé que par [`output_format_arrow_max_record_batch_size_bytes`](/fr/reference/settings/formats/output-format#output_format_arrow_max_record_batch_size_bytes), une limite portant sur les données `String`, binaires et `Array` d’un batch. Sa valeur par défaut, `2147483646`, correspond au plus grand tampon qu’Arrow peut adresser ; elle n’a donc d’incidence que pour les batchs contenant environ 2 Gio de telles données, ou si vous l’abaissez.
+* Le serveur met les blocs en tampon : il consomme donc davantage de mémoire et le premier batch arrive plus tard. Un ensemble de résultats qui n’atteint jamais la cible est renvoyé sous la forme d’un seul batch à la fin de la requête.
+
+Ce paramètre est particulièrement utile lorsqu’une clause `WHERE` sélective ne laisse que quelques lignes dans chaque bloc, comme dans les deux dernières lignes du tableau ci-dessus : les paramètres de taille de bloc décrits ci-dessous ne fusionnent pas de tels blocs.
+
+## Paramètres qui limitent la taille d&#39;un bloc {#settings-that-limit-the-size-of-a-block}
+
+Pour une requête qui lit une table `MergeTree` :
+
+* [`max_block_size`](/fr/reference/settings/session-settings/max#max_block_size) (valeur par défaut : `65409`) définit le nombre maximum de lignes dans un bloc.
+* [`preferred_block_size_bytes`](/fr/reference/settings/session-settings/preferred#preferred_block_size_bytes) (valeur par défaut : `1000000`) réduit le nombre de lignes lorsque celles-ci sont larges, sans toutefois descendre en dessous d&#39;un granule. C&#39;est pourquoi l&#39;exemple renvoie par défaut des batchs de 8192 lignes. Définissez-le à `0` pour désactiver cette limite.
+* Un filter supprime des lignes dans chaque bloc, et les petits blocs restants ne sont pas fusionnés avant la sortie.
+
+Pour une requête qui lit des fichiers Parquet avec la fonction de table `s3`, `url` ou `file`, le lecteur Parquet dispose de ses propres paramètres, et `max_block_size` n&#39;est pas pris en compte :
+
+* [`input_format_parquet_max_block_size`](/fr/reference/settings/formats/input-format#input_format_parquet_max_block_size) (valeur par défaut : `65409`) définit le nombre maximum de lignes.
+* [`input_format_parquet_prefer_block_bytes`](/fr/reference/settings/formats/input-format#input_format_parquet_prefer_block_bytes) (valeur par défaut : `16744704`) définit la taille préférée d&#39;un bloc, en octets. Sur un serveur doté d&#39;une limite de mémoire, ClickHouse la plafonne en outre à une petite fraction de cette limite : des valeurs très élevées restent donc sans effet supplémentaire.
+* Un bloc ne contient jamais de lignes issues de plusieurs groupes de lignes du fichier.
+
+Mesures effectuées sur un fichier Parquet de 1,000,000 lignes réparties dans un seul groupe de lignes, créé par le premier statement et lu par le second :
+
+```sql
+INSERT INTO FUNCTION file('reviews.parquet')
+SELECT
+    number AS id,
+    concat('product-', toString(number % 1000)) AS product,
+    repeat('r', 200) AS review
+FROM numbers(1000000);
+
+SELECT * FROM file('reviews.parquet');
+```
+
+| Paramètres                                                                                             | Lignes par batch                                             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| valeurs par défaut                                                                                     | 65409                                                        |
+| `max_block_size = 500000`                                                                              | 65409                                                        |
+| `input_format_parquet_max_block_size = 500000`                                                         | 76498 (limité par `input_format_parquet_prefer_block_bytes`) |
+| `input_format_parquet_max_block_size = 500000`, `input_format_parquet_prefer_block_bytes = 1000000000` | 500000                                                       |
+| `output_format_arrow_record_batch_size = 500000`                                                       | 523272 et 476728                                             |
+
+## Points à garder à l’esprit {#things-to-keep-in-mind}
+
+* Transmettez les paramètres via l’argument `settings` de la méthode de requête ou de `get_client` (voir [Argument de configuration](/fr/integrations/language-clients/python/driver-api#settings-argument-1)). L’utilisateur doit être autorisé à les modifier : pour un paramètre que le serveur définit en lecture seule pour cet utilisateur, par exemple avec `readonly = 1`, ClickHouse Connect lève `ProgrammingError`, sauf si son option `invalid_setting_action` est définie sur `drop` ou `send` (voir [Options supplémentaires](/fr/integrations/language-clients/python/additional-options)).
+* `query_df_arrow_stream` convertit ces mêmes batchs Arrow en DataFrames ; les mêmes paramètres déterminent donc la taille de ses fragments.
+* La taille d’un bloc n’est pas garantie. Considérez les paramètres comme des limites et des valeurs cibles, et concevez l’application de sorte qu’elle accepte des batchs de toute taille.
+* Plus les batchs sont volumineux, plus chacun d’eux consomme de mémoire, côté serveur comme côté client.
+
+## Pages connexes {#related-pages}
+
+* [Requêtes en streaming dans ClickHouse Connect](/fr/integrations/language-clients/python/advanced-querying#streaming-queries)
+* [Format `ArrowStream`](/fr/reference/formats/Arrow/ArrowStream)

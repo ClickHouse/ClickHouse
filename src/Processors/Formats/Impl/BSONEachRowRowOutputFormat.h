@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/NamesAndTypes.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/BSONTypes.h>
 #include <Formats/FormatSettings.h>
@@ -33,8 +34,10 @@ class Block;
  * Decimal64               | \x12 int64
  * Decimal128              | \x05 binary, \x00 binary subtype, size = 16
  * Decimal256              | \x05 binary, \x00 binary subtype, size = 32
+ * Decimal512              | \x05 binary, \x00 binary subtype, size = 64
  * Int128/UInt128          | \x05 binary, \x00 binary subtype, size = 16
  * Int256/UInt256          | \x05 binary, \x00 binary subtype, size = 32
+ * Int512/UInt512          | \x05 binary, \x00 binary subtype, size = 64
  * String/FixedString      | \x05 binary, \x00 binary subtype or \x02 string if setting output_format_bson_string_as_string is enabled
  * UUID                    | \x05 binary, \x04 uuid subtype, size = 16
  * Array                   | \x04 array
@@ -72,6 +75,8 @@ private:
         size_t row_num,
         const String & name);
 
+    const ISerialization & getMapKeySerialization(const DataTypePtr & key_type);
+
     NamesAndTypes fields;
     FormatSettings settings;
 
@@ -79,6 +84,9 @@ private:
     /// `countBSONFieldSize` fills them, `serializeField` consumes them.
     VectorWithMemoryTracking<size_t> nested_document_sizes;
     size_t next_nested_document = 0;
+
+    /// Default serializations of the `Map` key types, so that they are not looked up for every key.
+    UnorderedMapWithMemoryTracking<DataTypePtr, SerializationPtr> map_key_serializations;
 };
 
 }

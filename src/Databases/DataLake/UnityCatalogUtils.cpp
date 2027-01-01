@@ -2,14 +2,17 @@
 
 #if USE_PARQUET
 
-#include <sstream>
 #include <Common/Exception.h>
+#include <Databases/DataLake/Common.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <IO/WriteHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
+#include <Poco/String.h>
 
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int DATALAKE_DATABASE_ERROR;
 }
 
 namespace DataLake
@@ -82,9 +85,7 @@ Poco::JSON::Array::Ptr buildUnityColumnsFromDeltaSchema(const Poco::JSON::Array:
             /// Wrap so the read path's `getFieldType(parsed, "type")` sees the descriptor under `type`.
             Poco::JSON::Object::Ptr wrapper = new Poco::JSON::Object;
             wrapper->set("type", descriptor);
-            std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            wrapper->stringify(oss);
-            type_json = oss.str();
+            type_json = wrapper->stringify();
         }
 
         column->set("type_name", type_name);
@@ -121,6 +122,50 @@ bool hasValueAndItsNotNone(const std::string & value, const Poco::JSON::Object::
     return object->has(value) && !object->isNull(value) && !object->get(value).isEmpty();
 }
 
+std::optional<DB::StorageCredentials> parseUnityStorageCredentials(const Poco::JSON::Object::Ptr & response, StorageType storage_type)
+{
+    const auto expires_at = tryGetExpirationTime(*response, "expiration_time");
+
+    if (storage_type == StorageType::S3 && hasValueAndItsNotNone("aws_temp_credentials", response))
+    {
+        const auto credentials = response->getObject("aws_temp_credentials");
+        return DB::StorageCredentials{
+            .value = DB::AWSKeys{
+                .access_key_id = credentials->get("access_key_id").extract<String>(),
+                .secret_access_key = DB::SecretString(credentials->get("secret_access_key").extract<String>()),
+                .session_token = DB::SecretString(credentials->get("session_token").extract<String>())},
+            .expires_at = expires_at};
+    }
+
+    if (storage_type == StorageType::Azure && hasValueAndItsNotNone("azure_user_delegation_sas", response))
+    {
+        const auto credentials = response->getObject("azure_user_delegation_sas");
+        return DB::StorageCredentials{
+            .value = DB::AzureSASToken{DB::SecretString(credentials->get("sas_token").extract<String>())}, .expires_at = expires_at};
+    }
+
+    return std::nullopt;
+}
+
+String getUnityTableID(const DB::StorageID & storage_id)
+{
+    if (storage_id.uuid == DB::UUIDHelpers::Nil)
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS, "Cannot request Unity credentials for `{}`: the table has no UUID", storage_id.getNameForLogs());
+    return DB::toString(storage_id.uuid);
+}
+
+DB::StorageCredentialsProviderPtr createUnityWriteCredentialsProvider(DB::CredentialsSourcePtr source, const DB::StorageID & storage_id)
+{
+    auto credentials = source->fetch();
+    if (!credentials || isEmpty(*credentials))
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "The catalog did not vend storage credentials for writing into table {}",
+            storage_id.getNameForLogs());
+    return std::make_shared<DB::StorageCredentialsProvider>(std::move(*credentials), std::move(source));
+}
+
 bool isUnityDeltaTable(const Poco::JSON::Object::Ptr & table_json)
 {
     const bool has_securable_kind = hasValueAndItsNotNone("securable_kind", table_json);
@@ -133,6 +178,19 @@ bool isUnityDeltaTable(const Poco::JSON::Object::Ptr & table_json)
         return false;
 
     return has_securable_kind || has_data_source_format;
+}
+
+bool isUnitySchemaOfCatalog(const Poco::JSON::Object::Ptr & schema_info, const String & catalog_name)
+{
+    return hasValueAndItsNotNone("catalog_name", schema_info)
+        && Poco::icompare(schema_info->get("catalog_name").extract<String>(), catalog_name) == 0;
+}
+
+void checkUnityPageTokenIsNew(std::unordered_set<String> & seen_tokens, const String & token, const String & listing)
+{
+    if (!seen_tokens.insert(token).second)
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Unity catalog returned `next_page_token` `{}` twice while listing {}", token, listing);
 }
 
 }

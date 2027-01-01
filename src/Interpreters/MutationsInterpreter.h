@@ -7,6 +7,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <IO/Progress.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -19,6 +20,9 @@ class QueryPlan;
 
 class QueryPipelineBuilder;
 using QueryPipelineBuilderPtr = std::unique_ptr<QueryPipelineBuilder>;
+
+class AffectedRowsCounter;
+using AffectedRowsCounterPtr = std::shared_ptr<AffectedRowsCounter>;
 
 struct IsStorageTouched
 {
@@ -49,6 +53,17 @@ IsStorageTouched isStorageTouchedByMutations(
     std::function<void(const Progress & value)> check_operation_is_not_cancelled,
     std::function<void()> on_exception
 );
+
+/// Counts the rows deleted by each command, for a part whose rows are all deleted. A row is counted for the first command
+/// that deletes it. Returns nothing if the rows cannot be counted: a condition is nondeterministic, or the count fails
+/// (the exception is logged). A cancellation and a logical error are still thrown.
+std::optional<VectorWithMemoryTracking<UInt64>> tryCountDeletedRowsOfFullyDeletedPart(
+    MergeTreeData::DataPartPtr source_part,
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
+    const AlterConversions & alter_conversions,
+    const std::vector<MutationCommand> & commands,
+    ContextPtr context,
+    const std::function<void(const Progress & value)> & check_operation_is_not_cancelled);
 
 /// Build the WHERE-style filter for a mutation command. The parsed
 /// `ASTAlterCommand` is passed in so the caller can reuse the same parse for
@@ -149,6 +164,9 @@ public:
         const MutationCommands & commands,
         ContextPtr context);
 
+    /// Throws if a `SETTINGS` clause inside the commands names `enable_case_insensitive_syntax`: a mutation is read as written.
+    static void validateNoCaseInsensitiveSyntaxSetting(const MutationCommands & commands);
+
     /// Returns the name of a virtual column whose value may differ between replicas (`_table`, `_database`,
     /// `_disk_name`, ...), if the `UPDATE` or `DELETE` commands read it, directly or through `ALIAS` columns,
     /// or if a projection that the mutation may rebuild reads it. The mutation is checked against
@@ -166,6 +184,9 @@ public:
     [[nodiscard]] Block getUpdatedHeader() const;
 
     [[nodiscard]] const ColumnDependencies & getColumnDependencies() const;
+
+    /// Columns whose values the commands change, including the `MATERIALIZED` columns recomputed from them.
+    [[nodiscard]] const NameSet & getColumnsChangedByCommands() const { return columns_changed_by_commands; }
 
     /// Latest mutation stage affects all columns in storage
     [[nodiscard]] bool isAffectingAllColumns() const;
@@ -196,6 +217,10 @@ public:
     /// applied to block to execute mutation commands.
     [[nodiscard]] std::vector<MutationActions> getMutationActions() const;
 
+    /// The number of rows affected by each delete and update command. A row is counted for the
+    /// first command that deletes it, and for each command that updates it.
+    [[nodiscard]] AffectedRowsByMutationCommandsMap getAffectedRows() const;
+
     /// Internal class which represents a data part for MergeTree
     /// or just storage for other storages.
     /// The main idea is to create a dedicated reading from MergeTree part.
@@ -215,6 +240,7 @@ public:
         [[nodiscard]] bool hasSecondaryIndex(const String & name, StorageMetadataPtr metadata) const;
         [[nodiscard]] bool hasProjection(const String & name) const;
         [[nodiscard]] bool hasBrokenProjection(const String & name) const;
+        [[nodiscard]] bool shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
         [[nodiscard]] bool hasUnloadedProjection(const String & name) const;
         [[nodiscard]] bool isCompactPart() const;
 
@@ -254,6 +280,10 @@ private:
     QueryPipelineBuilder addStreamsForLaterStages(const std::vector<Stage> & prepared_stages, QueryPlan & plan) const;
     [[nodiscard]] std::optional<SortDescription> getStorageSortDescriptionIfPossible(const Block & header) const;
     static std::optional<ActionsDAG> createFilterDAGForStage(const Stage & stage);
+
+    /// The condition of the rows counted as updated by the update command of the stage: the condition of the command,
+    /// without the rows already deleted by a lightweight delete. Returns null if the stage counts no update command.
+    [[nodiscard]] ASTPtr getCountedUpdateCondition(const Stage & stage) const;
 
     ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const;
@@ -298,6 +328,8 @@ private:
 
         ASTs filters;
         std::unordered_map<String, ASTPtr> column_to_updated;
+        /// `column_to_updated` holds the assignments of `UPDATE` commands, not default expressions.
+        bool has_command_assignments = false;
 
         /// Contains columns that are changed by this stage, columns changed by
         /// the previous stages and also columns needed by the next stages.
@@ -310,6 +342,57 @@ private:
         PreparedSetsPtr new_prepared_sets;
 
         Names filter_column_names;
+
+        /// Counting of the rows affected by the commands of the stage (see `affected_rows` in `system.mutations`).
+        /// The counted commands get 1-based indexes, and the stage is executed as:
+        ///
+        ///   ExpressionStep          deleting_command_index = multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)
+        ///         |
+        ///   CountAffectedRowsStep   ++rows[deleting_command_index]
+        ///         |
+        ///   FilterStep              deleting_command_index = 0
+        ///         |
+        ///   ExpressionStep          the update command and updating_command_index = if(condition, N, 0)
+        ///         |
+        ///   CountAffectedRowsStep   ++rows[updating_command_index]
+        struct AffectedRowsCounting
+        {
+            /// The counted commands of the stage: any number of delete commands, then at most one update command.
+            VectorWithMemoryTracking<MutationCommandIdentifier> command_identifiers;
+
+            /// The condition of the counted update command: the rows that satisfy it are counted as updated.
+            ASTPtr update_condition;
+
+            /// The names of the temporary columns with the indexes of the diagram above.
+            String deleting_command_index_column_name;
+            String updating_command_index_column_name;
+
+            /// The rows counted for each command, shared by the counting steps of the stage.
+            AffectedRowsCounterPtr counter;
+
+            void addDeleteCommand(const MutationCommandIdentifier & command_identifier)
+            {
+                chassert(!update_condition, "A stage has no DELETE command after its UPDATE command");
+                command_identifiers.push_back(command_identifier);
+            }
+
+            void addUpdateCommand(const MutationCommandIdentifier & command_identifier, ASTPtr condition)
+            {
+                chassert(condition && !update_condition, "A stage has at most one UPDATE command, and it has a condition");
+                command_identifiers.push_back(command_identifier);
+                update_condition = std::move(condition);
+            }
+
+            [[nodiscard]] bool needToCount() const { return !command_identifiers.empty(); }
+            [[nodiscard]] bool needToCountUpdatedRows() const { return update_condition != nullptr; }
+            [[nodiscard]] size_t getNumDeleteCommands() const { return command_identifiers.size() - (needToCountUpdatedRows() ? 1 : 0); }
+            [[nodiscard]] bool needToCountDeletedRows() const { return getNumDeleteCommands() > 0; }
+
+            /// Adds the rows counted for each command of the stage to the given totals.
+            void addAffectedRowsTo(AffectedRowsByMutationCommandsMap & affected_rows) const;
+        };
+
+        AffectedRowsCounting affected_rows_counting;
 
         bool affects_all_columns = false;
         std::optional<UInt64> mutation_version;
@@ -339,6 +422,8 @@ private:
 
     /// Columns, that we need to read for calculation of skip indices, projections or TTL expressions.
     ColumnDependencies dependencies;
+
+    NameSet columns_changed_by_commands;
 };
 
 }

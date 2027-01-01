@@ -1,0 +1,6 @@
+-- CREATE reports the old leader
+SUPPORT_IS_DISABLED
+-- SYSTEM RESTART REPLICA returns, and the table is readonly
+1
+-- ATTACH returns, and the table is readonly
+1

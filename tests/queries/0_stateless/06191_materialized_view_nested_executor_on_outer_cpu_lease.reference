@@ -1,0 +1,10 @@
+A lease that can be parked
+INSERT SELECT
+asynchronous INSERT
+2000000
+10
+A lease that cannot be parked
+INSERT SELECT
+asynchronous INSERT
+2000000
+10
