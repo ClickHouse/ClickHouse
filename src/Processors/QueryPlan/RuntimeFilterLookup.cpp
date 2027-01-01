@@ -1710,6 +1710,11 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
 
     const auto target_type = filter.getFilterColumnTargetType();
 
+    /// A key of a type with a dynamic structure (e.g. a `Dynamic` common type of the join keys) cannot be an argument
+    /// of `in`, and the indexes cannot use it either.
+    if (target_type->hasDynamicStructure())
+        return nullptr;
+
     /// A cast that keeps the values (e.g. a `DateTime` time zone change) is left out, so the indexes can use the key.
     const auto * key = &descriptor.getKeyNode();
     if (isCast(*key) && isIdentityCast(key->children.front()->result_type, key->result_type))
