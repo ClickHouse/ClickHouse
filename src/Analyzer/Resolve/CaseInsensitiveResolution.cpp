@@ -228,32 +228,10 @@ std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolu
 
     auto written_name = joinParts(*written_parts, qualifier_parts, parts.size());
 
-    /// A static subcolumn of one column, found ignoring case, beats a dynamic path of another one.
-    auto has_static_subcolumn = [&](const auto & column_and_subcolumn)
-    {
-        auto [column_name, subcolumn_name] = column_and_subcolumn;
-        auto column_node_it = column_node_map.find(column_name);
-        if (column_node_it == column_node_map.end() || !table_expression_data.isSubcolumnClaimant(column_node_it->second))
-            return false;
-
-        const auto & column_type = column_node_it->second->getResultType();
-        auto written_subcolumn_name = std::string_view(written_name).substr(column_name.size() + 1);
-        return !respellDynamicSubcolumnPath(column_type, subcolumn_name, written_subcolumn_name)
-            && !collectSubcolumnCandidates(column_type, subcolumn_name).empty();
-    };
-    if (std::ranges::any_of(column_and_subcolumn_pairs, has_static_subcolumn))
-        return {};
-
-    /// The spelling of a path does not change the column that the name belongs to.
-    auto exact_subcolumn = table_expression_data.tryGetSubcolumnInfo(name);
-
     for (auto [column_name, subcolumn_name] : column_and_subcolumn_pairs)
     {
         auto column_node_it = column_node_map.find(column_name);
         if (column_node_it == column_node_map.end())
-            continue;
-
-        if (exact_subcolumn && exact_subcolumn->column_node != column_node_it->second)
             continue;
 
         const auto & column_type = column_node_it->second->getResultType();
@@ -261,7 +239,13 @@ std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolu
         if (auto subcolumn = respellDynamicSubcolumnPath(column_type, subcolumn_name, written_subcolumn_name))
         {
             if (subcolumn->ambiguous_spellings.empty())
-                subcolumn->name = String(column_name) + "." + subcolumn->name;
+            {
+                /// Now that the real name is known, another column can claim the same one.
+                subcolumn->name = column_node_it->second->getColumnName() + "." + subcolumn->name;
+                subcolumn->column_node = table_expression_data.tryGetColumnOfSubcolumn(subcolumn->name);
+                if (!subcolumn->column_node)
+                    subcolumn->column_node = table_expression_data.tryGetColumnNode(column_name);
+            }
             for (auto & spelling : subcolumn->ambiguous_spellings)
                 spelling = column_node_it->second->getColumnName() + "." + spelling;
             return subcolumn;

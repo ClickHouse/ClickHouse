@@ -76,6 +76,8 @@ struct CaseInsensitiveResolution
         String name{};
         /// The size of that dynamic path at the end of `name`.
         size_t dynamic_path_size = 0;
+        /// The column that has the subcolumn. Null if the prefix is ambiguous.
+        ColumnNodePtr column_node{};
         /// The static prefixes that collide, if several are equal to the looked up one ignoring case.
         Names ambiguous_spellings{};
     };

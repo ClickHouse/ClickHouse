@@ -938,13 +938,13 @@ QueryTreeNodePtr makeSubcolumnNode(
 }
 
 /// The column or the subcolumn of the table expression that an identifier names as `name`.
-/// The last `written_path_size` characters of `name` are a dynamic path, which is compared as the query spells it.
+/// `dynamic_subcolumn` is set if the name ends with a dynamic path, which is compared as the query spells it.
 ColumnOrSubcolumn tryGetColumnOrSubcolumn(
     const String & name,
     const AnalysisTableExpressionData & table_expression_data,
     const IdentifierLookup & identifier_lookup,
     const IdentifierResolveScope & scope,
-    size_t written_path_size = 0)
+    const CaseInsensitiveResolution::DynamicSubcolumn * dynamic_subcolumn = nullptr)
 {
     auto make_exact_subcolumn = [&]() -> QueryTreeNodePtr
     {
@@ -977,16 +977,20 @@ ColumnOrSubcolumn tryGetColumnOrSubcolumn(
         CaseInsensitiveResolution::throwAmbiguousIdentifier(identifier_lookup.identifier.getFullName(), std::move(spellings), scope);
     };
 
-    if (written_path_size)
+    if (dynamic_subcolumn)
     {
+        const auto & real_name = dynamic_subcolumn->name;
+
         /// A typed path is a column of the table: take it only if the query spells the path so.
-        auto written_path = std::string_view(name).substr(name.size() - written_path_size);
-        auto column_node = table_expression_data.tryGetColumnNode(toLowerCopyASCII(name));
+        auto written_path = std::string_view(real_name).substr(real_name.size() - dynamic_subcolumn->dynamic_path_size);
+        auto column_node = table_expression_data.tryGetColumnNode(toLowerCopyASCII(real_name));
         if (column_node && column_node->getColumnName().ends_with(written_path))
             return {.node = std::move(column_node)};
 
-        if (auto subcolumn_node = make_exact_subcolumn())
-            return {.node = std::move(subcolumn_node)};
+        const auto & owner = dynamic_subcolumn->column_node;
+        auto subcolumn_name = std::string_view(real_name).substr(owner->getColumnName().size() + 1);
+        if (auto subcolumn_type = owner->getResultType()->tryGetSubcolumnType(subcolumn_name))
+            return {.node = makeSubcolumnNode(owner, subcolumn_name, subcolumn_type, real_name, table_expression_data, scope.context)};
     }
     else
     {
@@ -1283,10 +1287,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
         CaseInsensitiveResolution::throwAmbiguousIdentifier(identifier.getFullName(), std::move(dynamic_subcolumn->ambiguous_spellings), scope);
     }
 
-    const auto & subcolumn_full_name = dynamic_subcolumn ? dynamic_subcolumn->name : identifier_full_name;
-
     auto column_or_subcolumn = tryGetColumnOrSubcolumn(
-        subcolumn_full_name, table_expression_data, identifier_lookup, scope, dynamic_subcolumn ? dynamic_subcolumn->dynamic_path_size : 0);
+        identifier_full_name, table_expression_data, identifier_lookup, scope, dynamic_subcolumn ? &*dynamic_subcolumn : nullptr);
     if (column_or_subcolumn.ambiguous)
         return IdentifierResolveResult::ambiguousInJoinTree();
 

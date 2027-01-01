@@ -235,10 +235,11 @@ SELECT 'where', count() FROM t_typed_path_column WHERE a.b.key_x = 'value';
 DROP TABLE t_typed_path_column;
 DROP TABLE t_typed_path_column_map_first;
 
-SELECT '-- ignoring case, the same column whatever the spelling';
--- A replica resolves the query text ignoring case too, so `j.b.x` and `J.B.X` of one query collide there.
+SELECT '-- ignoring case: what follows a JSON column is read as written, and the real name decides which column has it';
+-- A replica resolves the query text ignoring case too, so `h.b.X` and `h.B.X` of one query collide there.
 SET enable_parallel_replicas = 0;
 DROP TABLE IF EXISTS t_case;
+DROP TABLE IF EXISTS t_case_collision;
 CREATE TABLE t_case
 (
     a JSON, `a.b` Tuple(x UInt64),
@@ -247,9 +248,18 @@ CREATE TABLE t_case
     d JSON, `d.b` Tuple(X UInt64),
     e Tuple(`B.X` UInt64) ALIAS tuple(13), `e.b` JSON,
     f Tuple(B Array(UInt64)), `f.B` Tuple(size0 UInt64),
-    g Tuple(b Tuple(X UInt64)) ALIAS tuple(tuple(16)), `g.b` Tuple(X UInt64)
+    g Tuple(b Tuple(X UInt64)) ALIAS tuple(tuple(16)), `g.b` Tuple(X UInt64),
+    h JSON(`B.X` UInt64), `h.b` JSON,
+    i JSON(`b.x` UInt64), `i.B` Tuple(x UInt64)
 ) ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
-INSERT INTO t_case VALUES ('{"b":{"x":1},"B":{"X":2}}', tuple(3), '{"b":{"x":4},"B":{"X":5}}', '{"x":6,"X":7}', tuple([1, 2]), tuple(8), '{"b":{"X":9},"B":{"X":10}}', tuple(11), '{"x":12}', tuple([1, 2]), tuple(14), tuple(15));
-SELECT 'select', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x, f.B.size0, f.b.size0, g.b.X, g.b.x FROM t_case SETTINGS enable_case_insensitive_syntax = 1;
-SELECT 'subquery', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x, f.B.size0, f.b.size0, g.b.X, g.b.x FROM (SELECT * FROM t_case) SETTINGS enable_case_insensitive_syntax = 1;
+CREATE TABLE t_case_collision (k JSON, `k.b` Tuple(x UInt64), `k.B` Tuple(x UInt64)) ENGINE = Memory;
+INSERT INTO t_case VALUES ('{"b":{"x":1},"B":{"X":2}}', tuple(3), '{"b":{"x":4},"B":{"x":5}}', '{"x":6,"X":7}', tuple([1, 2]), tuple(8), '{"b":{"X":9},"B":{"X":10}}', tuple(11), '{"x":12}', tuple([1, 2]), tuple(14), tuple(15), '{"B":{"X":17}}', '{"X":18}', '{"b":{"x":19}}', tuple(20));
+INSERT INTO t_case_collision VALUES ('{"b":{"x":21},"B":{"x":22}}', tuple(23), tuple(24));
+SELECT 'select', a.b.x, A.B.X, j.b.x, J.b.X, J.B.x, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x, f.B.size0, f.b.size0, g.b.X, g.b.x FROM t_case SETTINGS enable_case_insensitive_syntax = 1;
+SELECT 'subquery', a.b.x, A.B.X, j.b.x, J.b.X, J.B.x, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x, f.B.size0, f.b.size0, g.b.X, g.b.x FROM (SELECT * FROM t_case) SETTINGS enable_case_insensitive_syntax = 1;
+SELECT 'select', h.B.X, H.B.X, h.b.X, i.b.x, I.B.x, toTypeName((h.B.X, i.b.x, i.B.x)) FROM t_case SETTINGS enable_case_insensitive_syntax = 1;
+SELECT 'subquery', h.B.X, H.B.X, h.b.X, i.b.x, I.B.x, toTypeName((h.B.X, i.b.x, i.B.x)) FROM (SELECT * FROM t_case) SETTINGS enable_case_insensitive_syntax = 1;
+SELECT 'select', k.b.x, K.B.x, toTypeName((k.b.x, k.B.x)) FROM t_case_collision SETTINGS enable_case_insensitive_syntax = 1;
+SELECT 'subquery', k.b.x, K.B.x, toTypeName((k.b.x, k.B.x)) FROM (SELECT * FROM t_case_collision) SETTINGS enable_case_insensitive_syntax = 1;
 DROP TABLE t_case;
+DROP TABLE t_case_collision;

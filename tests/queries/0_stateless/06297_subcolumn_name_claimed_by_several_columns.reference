@@ -60,6 +60,10 @@ select	value	String	value
 select	value	String
 subquery	value	String
 where	1
--- ignoring case, the same column whatever the spelling
-select	3	3	6	6	7	8	8	11	11	12	12	14	14	15	15
-subquery	3	3	6	6	7	8	8	11	11	12	12	14	14	15	15
+-- ignoring case: what follows a JSON column is read as written, and the real name decides which column has it
+select	3	2	6	7	5	8	8	11	10	12	12	14	14	15	15
+subquery	3	2	6	7	5	8	8	11	10	12	12	14	14	15	15
+select	17	17	18	19	20	Tuple(UInt64, UInt64, UInt64)
+subquery	17	17	18	19	20	Tuple(UInt64, UInt64, UInt64)
+select	23	24	Tuple(UInt64, UInt64)
+subquery	23	24	Tuple(UInt64, UInt64)

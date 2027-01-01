@@ -158,26 +158,37 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressio
 
 ColumnNodePtr AnalysisTableExpressionData::tryGetColumnOfSubcolumn(std::string_view real_name) const
 {
+    /// The name is exact, so a column that differs from another one only in case can have it.
+    auto find_column_node = [&](const String & column_name) -> ColumnNodePtr
+    {
+        auto key = lower_case_column_keys ? toLowerCopyASCII(column_name) : column_name;
+        if (auto it = getColumnNodeMap().find(key); it != getColumnNodeMap().end())
+            return it->second;
+        if (const auto * nodes = tryGetAmbiguousColumns(key))
+            if (auto it = std::ranges::find(*nodes, column_name, [](const auto & node) { return node->getColumnName(); }); it != nodes->end())
+                return *it;
+        return nullptr;
+    };
+
     NamesAndTypes claimants;
+    std::vector<ColumnNodePtr> claimant_nodes;
     for (const auto & column : column_names_and_types)
     {
         if (real_name.size() <= column.name.size() || !real_name.starts_with(column.name) || real_name[column.name.size()] != '.')
             continue;
 
-        auto it = getColumnNodeMap().find(lower_case_column_keys ? toLowerCopyASCII(column.name) : column.name);
-        if (it != getColumnNodeMap().end() && isSubcolumnClaimant(it->second))
+        if (auto column_node = find_column_node(column.name); column_node && isSubcolumnClaimant(column_node))
+        {
             claimants.push_back(column);
+            claimant_nodes.push_back(std::move(column_node));
+        }
     }
 
     auto position = SubcolumnResolution::findColumnOfSubcolumn(real_name, claimants);
-    if (!position)
+    if (!position || !claimants[*position].type->hasSubcolumn(real_name.substr(claimants[*position].name.size() + 1)))
         return nullptr;
 
-    const auto & column_name = claimants[*position].name;
-    if (!claimants[*position].type->hasSubcolumn(real_name.substr(column_name.size() + 1)))
-        return nullptr;
-
-    return tryGetColumnNode(lower_case_column_keys ? toLowerCopyASCII(column_name) : column_name);
+    return claimant_nodes[*position];
 }
 
 bool AnalysisTableExpressionData::isSubcolumnClaimant(const ColumnNodePtr & column_node) const

@@ -164,10 +164,10 @@ struct AnalysisTableExpressionData
     /// The column that has the subcolumn `real_name`, which is spelled as in the table. ALIAS columns are not considered.
     ColumnNodePtr tryGetColumnOfSubcolumn(std::string_view real_name) const;
 
+private:
     /// Whether the column competes for the names of its subcolumns: it is neither a subcolumn nor an ALIAS column.
     bool isSubcolumnClaimant(const ColumnNodePtr & column_node) const;
 
-private:
     /// Resolves the expression of an ALIAS column on its first request.
     void resolveAliasColumnIfNeeded(const ColumnNodePtr & column_node) const;
 
