@@ -187,9 +187,9 @@ SQLQueryPiece applyLimitAggregationOperator(
 
         if (operator_node->by || operator_node->without)
         {
-            bool metric_name_dropped_from_group = vector_arg.metric_name_dropped;
+            MetricNameCount metric_name_count_in_group = vector_arg.metric_name_count;
             ASTPtr by_tags_expr = transformGroupASTForAggregationOperator(
-                operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, metric_name_dropped_from_group);
+                operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), metric_name_count_in_group, /*drop_metric_name=*/ true);
             builder.group_by.push_back(std::move(by_tags_expr));
         }
 

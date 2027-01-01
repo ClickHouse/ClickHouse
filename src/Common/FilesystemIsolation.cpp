@@ -1,4 +1,5 @@
 #include <Common/FilesystemIsolation.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/FilesystemIsolationSupervisor.h>
 #include <Common/Exception.h>
 #include <Common/filesystemHelpers.h>
@@ -232,22 +233,29 @@ void checkNoOpenDirectories()
     SCOPE_EXIT({ ::closedir(dir); });
 
     const int own_fd = ::dirfd(dir);
+    if (own_fd < 0)
+        throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot get the file descriptor of /proc/self/fd");
+    /// The names are kernel descriptors, see KernelFileDescriptor.h.
+    const int own_kernel_fd = toKernelFileDescriptor(own_fd);
     while (const dirent * entry = ::readdir(dir)) /// NOLINT(concurrency-mt-unsafe): the directory stream is not shared.
     {
         if (entry->d_name[0] == '.')
             continue;
-        const int fd = std::stoi(entry->d_name);
-        if (fd == own_fd)
+        const int kernel_fd = std::stoi(entry->d_name);
+        if (kernel_fd == own_kernel_fd)
             continue;
+        /// The file is examined through its link in the directory and not through a descriptor of the program,
+        /// which an inherited descriptor may not have: no descriptor must be skipped here.
         struct stat st{};
-        if (0 != ::fstat(fd, &st))
+        if (0 != ::fstatat(own_fd, entry->d_name, &st, 0))
             continue; /// Closed in the meantime.
         if (S_ISDIR(st.st_mode))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Cannot isolate the filesystem, because the file descriptor {} refers to a directory, which would let the "
-                "process reach outside the isolated filesystem. It was most likely inherited from the parent process",
-                fd);
+                "Cannot isolate the filesystem, because the file descriptor {} (as listed in /proc/self/fd) refers to a "
+                "directory, which would let the process reach outside the isolated filesystem. "
+                "It was most likely inherited from the parent process",
+                kernel_fd);
     }
 }
 
@@ -319,7 +327,8 @@ std::optional<std::string> resolvePath(const std::string & path, Traversal & tra
             continue;
         }
 
-        if (++links_followed > 40)
+        ++links_followed;
+        if (links_followed > 40)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many levels of symbolic links in {}", path);
 
         std::string target(PATH_MAX, '\0');
@@ -456,7 +465,7 @@ std::optional<uint64_t> getMountIdOfPath(const std::string & path)
         throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot open {}", path);
     }
     SCOPE_EXIT(closeDescriptor(fd));
-    const std::string fd_info = readFile(fmt::format("/proc/self/fdinfo/{}", fd));
+    const std::string fd_info = readFile(fmt::format("/proc/self/fdinfo/{}", toKernelFileDescriptor(fd)));
     constexpr std::string_view key = "mnt_id:";
     for (size_t line_begin = 0; line_begin < fd_info.size();)
     {
@@ -883,7 +892,7 @@ DynamicEntries getDynamicEntries(const std::string & path)
     };
 
     DynamicEntries entries;
-    for (const char * entry_pos = dynamic->begin(); entry_pos + sizeof(ElfDyn) <= dynamic->end(); entry_pos += sizeof(ElfDyn))
+    for (const char * entry_pos = dynamic->begin(); static_cast<size_t>(dynamic->end() - entry_pos) >= sizeof(ElfDyn); entry_pos += sizeof(ElfDyn))
     {
         ElfDyn entry{};
         memcpy(&entry, entry_pos, sizeof(entry));
@@ -905,6 +914,27 @@ DynamicEntries getDynamicEntries(const std::string & path)
     if (!entries.runpath.empty())
         entries.rpath.clear();
     return entries;
+}
+
+/// Whether the file is an ELF file of the class, the byte order and the architecture of the server. The dynamic loader
+/// skips a library that is not, such as a 32-bit one in `/lib/i386-linux-gnu`, and looks in the next directory.
+bool isLibraryForThisArchitecture(const std::string & path)
+{
+    ElfW(Ehdr) header{};
+    std::ifstream in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char *>(&header), sizeof(header)) || memcmp(header.e_ident, ELFMAG, SELFMAG) != 0)
+        return false;
+
+    static const ElfW(Ehdr) server_header = []
+    {
+        ElfW(Ehdr) result{};
+        std::ifstream executable("/proc/self/exe", std::ios::binary);
+        executable.read(reinterpret_cast<char *>(&result), sizeof(result));
+        return result;
+    }();
+    return header.e_ident[EI_CLASS] == server_header.e_ident[EI_CLASS]
+        && header.e_ident[EI_DATA] == server_header.e_ident[EI_DATA]
+        && header.e_machine == server_header.e_machine;
 }
 
 /// The directories where the dynamic loader finds the shared libraries: the directories of the mapped libraries,
@@ -1012,7 +1042,7 @@ std::vector<std::string> findLibraries(
         for (const auto & path : candidates)
         {
             std::error_code error;
-            if (!fs::exists(path, error))
+            if (!fs::exists(path, error) || !isLibraryForThisArchitecture(path))
                 continue;
             if (!seen.insert(path).second)
                 break;
@@ -1186,7 +1216,30 @@ std::optional<std::string> getInterpreter()
 
 std::string describeAccess(FilesystemIsolationPath::Access access)
 {
-    return access == FilesystemIsolationPath::Access::ReadWrite ? "read-write" : "read-only";
+    switch (access)
+    {
+        case FilesystemIsolationPath::Access::ReadOnly:
+            return "read-only";
+        case FilesystemIsolationPath::Access::ReadWrite:
+            return "read-write";
+        case FilesystemIsolationPath::Access::ReadWriteExecutable:
+            return "read-write, executable";
+    }
+}
+
+/// For equal paths, the one that allows more wins: a read-write path is needed for writing, while a read-only one is
+/// only kept executable, and a path declared read-write and executable is both.
+int accessRank(FilesystemIsolationPath::Access access)
+{
+    switch (access)
+    {
+        case FilesystemIsolationPath::Access::ReadOnly:
+            return 0;
+        case FilesystemIsolationPath::Access::ReadWrite:
+            return 1;
+        case FilesystemIsolationPath::Access::ReadWriteExecutable:
+            return 2;
+    }
 }
 
 /// Resolves the paths, drops the missing ones, and the ones that a mount of a containing directory with the same
@@ -1201,7 +1254,7 @@ std::vector<Mount> planMounts(const std::vector<FilesystemIsolationPath> & paths
 
         /// The server would create it anyway, and there is no way to do it from inside. An existing path, which can be
         /// a file, such as a device for a log, is left as it is.
-        if (std::error_code error; path.access == FilesystemIsolationPath::Access::ReadWrite && !fs::exists(path.path, error))
+        if (std::error_code error; FilesystemIsolationPath::isWritable(path.access) && !fs::exists(path.path, error))
         {
             fs::create_directories(path.path, error);
             if (error)
@@ -1236,13 +1289,12 @@ std::vector<Mount> planMounts(const std::vector<FilesystemIsolationPath> & paths
         resolved.push_back({std::move(*real_path), path.access, path.source});
     }
 
-    /// For equal paths, the read-write one goes first and wins: a read-write path is needed for writing, while a
-    /// read-only one is only kept executable.
+    /// For equal paths, the one that allows more goes first and wins (see `accessRank`).
     std::sort(resolved.begin(), resolved.end(), [](const Mount & lhs, const Mount & rhs)
     {
         if (lhs.path != rhs.path)
             return lhs.path < rhs.path;
-        return lhs.access == FilesystemIsolationPath::Access::ReadWrite && rhs.access != FilesystemIsolationPath::Access::ReadWrite;
+        return accessRank(lhs.access) > accessRank(rhs.access);
     });
 
     std::vector<Mount> mounts;
@@ -1356,7 +1408,8 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
         {
             /// Only root can replace a link owned by root in a directory owned by root that nobody else can write.
             struct stat directory{};
-            if (remaining.empty() || ++links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
+            ++links;
+            if (remaining.empty() || links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
                 || directory.st_uid != 0 || (directory.st_mode & (S_IWGRP | S_IWOTH)))
                 return fmt::format(
                     "the pid file {} has the symbolic link {} on its way, which code inside could change if the directory "
@@ -1411,7 +1464,7 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
     };
     for (const auto & mount : mounts)
     {
-        if (mount.access != FilesystemIsolationPath::Access::ReadWrite)
+        if (!FilesystemIsolationPath::isWritable(mount.access))
             continue;
         if (auto location = getFilesystemLocation(mount.path, mount_info))
             add_writable_location(mount, std::move(*location));
@@ -1428,7 +1481,7 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
         const Mount * writable = nullptr;
         for (const auto & mount : mounts)
         {
-            if (mount.access == FilesystemIsolationPath::Access::ReadWrite && isSameOrInside(entry.string(), mount.path))
+            if (FilesystemIsolationPath::isWritable(mount.access) && isSameOrInside(entry.string(), mount.path))
                 writable = &mount;
         }
         const auto location = writable ? std::nullopt : getFilesystemLocation(entry.string(), mount_info);
@@ -1674,8 +1727,11 @@ FilesystemIsolationStatus isolateFilesystem(
 
     for (const auto & mount : mounts)
     {
-        const bool read_write = mount.access == FilesystemIsolationPath::Access::ReadWrite;
-        unsigned long flags = read_write ? (MS_NOSUID | MS_NOEXEC) : (MS_RDONLY | MS_NOSUID); // NOLINT(google-runtime-int)
+        unsigned long flags = MS_NOSUID; // NOLINT(google-runtime-int)
+        if (mount.access == FilesystemIsolationPath::Access::ReadOnly)
+            flags |= MS_RDONLY;
+        else if (mount.access == FilesystemIsolationPath::Access::ReadWrite)
+            flags |= MS_NOEXEC;
         /// A device stays usable only if it is explicitly listed.
         if (!isSameOrInside(mount.path, "/dev"))
             flags |= MS_NODEV;

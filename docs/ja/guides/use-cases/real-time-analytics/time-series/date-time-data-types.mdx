@@ -70,7 +70,7 @@ very_precise_datetime: 2025-03-12 11:39:07.196724000
 日付の部分を含まない時刻の値を保存する必要がある場合、ClickHouse では [`Time`](/ja/reference/data-types/time) 型と [`Time64`](/ja/reference/data-types/time64) 型を使用できます。これらはバージョン 25.6 で導入されました。繰り返し実行されるスケジュール、日次パターン、あるいは日付と時刻の部分を分けて扱うのが適切なケースの表現に役立ちます。
 
 <Note>
-  `Time` と `Time64` はバージョン 25.12 以降、デフォルトで有効になっています。バージョン 25.6 から 25.11 では、`SET enable_time_time64_type = 1;` で有効にしてください。
+  `Time` と `Time64` はバージョン 25.12 以降、デフォルトで有効になっています。バージョン 25.6 から 25.11 を使用している場合、または [`compatibility`](/ja/reference/settings/session-settings/compatibility#compatibility) 設定で 25.12 より古いバージョンを指定している場合は、`SET enable_time_time64_type = 1;` で有効にしてください。
 </Note>
 
 `Time` 型は、時・分・秒を秒精度で格納します。内部的には符号付き 32 ビット整数として保存され、`[-999:59:59, 999:59:59]` の範囲をサポートするため、24 時間を超える値も扱えます。これは、経過時間を追跡する場合や、1 日の範囲を超える値になる算術演算を行う場合に便利です。
@@ -82,8 +82,6 @@ very_precise_datetime: 2025-03-12 11:39:07.196724000
 時刻カラムを持つテーブルを作成してみましょう:
 
 ```sql
-SET enable_time_time64_type = 1;
-
 CREATE TABLE time_examples
 (
     `event_id` UInt8,

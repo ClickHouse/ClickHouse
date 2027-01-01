@@ -352,6 +352,12 @@ bool SQLBase::isNotTruncableEngine() const
         || isGenerateRandomEngine() || isMaterializedPostgreSQLEngine() || isFileLogEngine();
 }
 
+bool SQLBase::isNotWritableEngine() const
+{
+    return isFileLogEngine() || isMergeEngine() || isDictionaryEngine() || isGenerateRandomEngine() || isHudiEngine()
+        || isMaterializedPostgreSQLEngine();
+}
+
 bool SQLBase::isEngineReplaceable() const
 {
     return isMySQLEngine() || isPostgreSQLEngine() || isSQLiteEngine() || isAnyLakeEngine() || isAnyS3Engine() || isAnyAzureEngine()
@@ -397,7 +403,18 @@ bool SQLBase::isAttached() const
 
 bool SQLBase::isDettached() const
 {
-    return (db && db->attached != DetachStatus::ATTACHED) || attached != DetachStatus::ATTACHED;
+    /// Only the object itself: it can't be attached while its database is detached
+    return (!db || db->isAttached()) && attached != DetachStatus::ATTACHED;
+}
+
+bool SQLBase::isKnownToDolorByCurrentName() const
+{
+    if (!isAnyLakeEngine() && !isDataFileEngine())
+    {
+        return true;
+    }
+    return dolor_database_name.has_value() && dolor_table_name.has_value() && dolor_database_name.value() == getDatabaseName()
+        && dolor_table_name.value() == getBaseName(false);
 }
 
 String SQLBase::getDatabaseName() const
@@ -639,19 +656,19 @@ void SQLBase::setTablePath(RandomGenerator & rg, const FuzzConfig & fc, const bo
     if (isAnyIcebergEngine() && rg.nextMediumNumber() < 91)
     {
         /// Iceberg supports 3 formats
-        static const DB::Strings formats = {"ORC", "Avro", "Parquet"};
+        static const DB::Strings formats = {"Avro", "ORC", "Parquet", "Vortex"};
 
-        file_format = rg.nextMediumNumber() < 91 ? rg.pickRandomly(formats) : rg.pickRandomly(fc.in_out_formats);
+        file_format = rg.nextMediumNumber() < 96 ? rg.pickRandomly(formats) : rg.pickRandomly(fc.in_out_formats);
     }
     else if (isAnyDeltaLakeEngine() && rg.nextMediumNumber() < 91)
     {
         /// What Delta Lake supports
-        file_format = rg.nextMediumNumber() < 91 ? "Parquet" : rg.pickRandomly(fc.in_out_formats);
+        file_format = rg.nextMediumNumber() < 96 ? "Parquet" : rg.pickRandomly(fc.in_out_formats);
     }
     else if (isAnyPaimonEngine() && rg.nextMediumNumber() < 91)
     {
-        static const DB::Strings formats = {"ORC", "Parquet"};
-        file_format = rg.nextMediumNumber() < 91 ? rg.pickRandomly(formats) : rg.pickRandomly(fc.in_out_formats);
+        static const DB::Strings formats = {"Avro", "ORC", "Parquet"};
+        file_format = rg.nextMediumNumber() < 96 ? rg.pickRandomly(formats) : rg.pickRandomly(fc.in_out_formats);
     }
     else if (dolor_file)
     {
@@ -685,7 +702,10 @@ void SQLBase::setTablePath(RandomGenerator & rg, const FuzzConfig & fc, const bo
     {
         file_format = fc.pickFormat(rg, fc.in_out_formats);
     }
-    if ((isAnyLakeEngine() || isAnyS3Engine() || isAnyAzureEngine() || isFileEngine() || isURLEngine()) && rg.nextMediumNumber() < 41)
+    /// Spark writes the data files of a lake table created on it without a whole-file compression
+    if (((isAnyLakeEngine() && integration != IntegrationCall::Dolor) || isAnyS3Engine() || isAnyAzureEngine() || isFileEngine()
+         || isURLEngine())
+        && rg.nextMediumNumber() < 11)
     {
         if (dolor_file)
         {

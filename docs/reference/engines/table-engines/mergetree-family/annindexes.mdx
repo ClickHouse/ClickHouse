@@ -2,7 +2,6 @@
 description: 'Documentation for Exact and Approximate Vector Search'
 keywords: ['vector similarity search', 'ann', 'knn', 'hnsw', 'indices', 'index', 'nearest neighbor', 'vector search']
 sidebarTitle: 'Exact and Approximate Vector Search'
-slug: /engines/table-engines/mergetree-family/annindexes
 title: 'Exact and Approximate Vector Search'
 doc_type: 'guide'
 ---
@@ -479,6 +478,8 @@ Therefore, please make sure to calculate the vector index size (based on the for
 
 _We reiterate that verifying and, if necessary, increasing the vector index cache should be the first step when investigating slow vector search queries._
 
+To load an index before the first search, use [`SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE`](/reference/statements/system).
+
 The current size of the vector similarity index cache is shown in [system.metrics](/reference/system-tables/metrics):
 
 ```sql
@@ -714,7 +715,7 @@ Each quantization method has different size/accuracy trade-offs.
 The `dimensions` argument is the vector length.
 
 - `Quantized('rabitq', dimensions)` — one sign bit per coordinate plus an unbiased cosine-correction factor (`dimensions/8 + 4` bytes). A small, `popcount`-cheap, strong default. Estimates the cosine distance only, see below for `L2Distance`.
-- `Quantized('turboquant', dimensions)` — two bits per coordinate (a 1-bit MSE code and a 1-bit residual code) for higher-fidelity candidates (`dimensions/4 + 4` bytes). Estimates the cosine distance only, see below for `L2Distance`.
+- `Quantized('turboquant', dimensions)` — two bits per coordinate: the 2-bit Lloyd-Max code of each randomly rotated coordinate, plus an unbiased cosine-correction factor (`dimensions/4 + 4` bytes). Higher recall than `rabitq` at twice the size. Estimates the cosine distance only, see below for `L2Distance`.
 - `Quantized('int8', dimensions)` — one `Int8` code per coordinate plus the vector norm (`dimensions + 4` bytes); the largest but most faithful flat code. Supports `L2Distance` and `cosineDistance`.
 - `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka: keeps only the `leading_dimensions` leading coordinates, as `Int8` (with a per-vector scale) or `BFloat16`. Tiny codes for embeddings trained with Matryoshka Representation Learning. Supports `L2Distance` and `cosineDistance`.
 - `Quantized('product', dimensions, nbits, m)` — Product Quantization: a per-part codebook trained with k-means; each vector becomes `m` codes of `nbits` bits (so `dimensions` must be a multiple of `m`). The most compact option and highest recall per byte, at the cost of a training step during insert. Supports `L2Distance` and `cosineDistance`.
@@ -749,6 +750,15 @@ The returned distances are exact, but the recall depends on how much the vector 
 Setting `vector_search_index_fetch_multiplier` specifies how many candidates are shortlisted relative to the query's `LIMIT`.
 Larger multipliers improve recall at the cost of more rescoring.
 The default is `1` (no oversampling), raising it (for example to `10`) is usually needed for good recall.
+
+Setting `vector_search_quantized_codes_with_rescoring = 0` skips the rescoring.
+The rows are then ranked by the approximate distance from the codes.
+The original vectors are not read, unless the query uses them otherwise.
+A selected `L2Distance` or `cosineDistance` returns the approximate distance.
+For method `prefix`, it is the distance over the stored leading dimensions.
+Setting `vector_search_index_fetch_multiplier` has no effect.
+Methods `rabitq` and `turboquant` cannot estimate `L2Distance`, nor `cosineDistance` over an `Array(UInt8)` column.
+Such queries throw an exception without rescoring.
 
 ### Quantized Bit (QBit) {#approximate-nearest-neighbor-search-qbit}
 
@@ -851,6 +861,10 @@ The performance benefit of `QBit` comes from reduced I/O operations, as less dat
 - **Lower precision**: Faster queries with approximate results, reduced memory usage
 
 ### References {#references}
+
+- Try nearest-neighbor search on images and text in the [Embeddings Explorer](https://embeddings.info/).
+- View the presentation [What to do with vectors?](https://presentations.clickhouse.com/2026-embeddings/) for a comparison of search methods and their recall.
+- [Measure recall on DBpedia embeddings](/guides/use-cases/ai-ml/vector-search#measure-recall) with `QBit` and an exact scan.
 
 Blogs:
 - [Vector Search with ClickHouse - Part 1](https://clickhouse.com/blog/vector-search-clickhouse-p1)

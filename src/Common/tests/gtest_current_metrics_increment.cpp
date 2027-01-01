@@ -43,7 +43,12 @@ TEST(CurrentMetricsIncrement, EraseFromVector)
 
         /// Erasing from the front move-assigns the remaining elements over the erased ones.
         size_t index = 0;
-        std::erase_if(increments, [&](const CurrentMetrics::Increment &) { return index++ < 4; });
+        std::erase_if(increments, [&](const CurrentMetrics::Increment &)
+        {
+            const size_t old_index = index;
+            ++index;
+            return old_index < 4;
+        });
         EXPECT_EQ(increments.size(), 6u);
         EXPECT_EQ(CurrentMetrics::get(metric), before + 6);
     }

@@ -376,7 +376,7 @@ ColumnPtr FunctionGenerateRandomStructure::executeImpl(const ColumnsWithTypeAndN
 
     if (!arguments.empty() && !arguments[0].column->onlyNull())
     {
-        number_of_columns = arguments[0].column->getUInt(0);
+        number_of_columns = clampUnsignedIntegerColumnToUInt64(arguments[0].column)->getUInt(0);
         if (number_of_columns > MAX_NUMBER_OF_COLUMNS)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,

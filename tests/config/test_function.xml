@@ -16,6 +16,22 @@
     </function>
     <function>
         <type>executable</type>
+        <name>test_function_deterministic</name>
+        <return_type>UInt64</return_type>
+        <argument>
+            <type>UInt64</type>
+        </argument>
+        <argument>
+            <type>UInt64</type>
+        </argument>
+        <format>TabSeparated</format>
+        <command>awk -F'\t' '{print $1 + $2}'</command>
+        <command_read_timeout>60000</command_read_timeout>
+        <execute_direct>0</execute_direct>
+        <deterministic>true</deterministic>
+    </function>
+    <function>
+        <type>executable</type>
         <name>test_function_with_parameter</name>
         <return_type>UInt64</return_type>
         <argument>

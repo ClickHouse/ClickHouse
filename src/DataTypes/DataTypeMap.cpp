@@ -1,3 +1,4 @@
+#include <bit>
 #include <Common/StringUtils.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnArray.h>
@@ -15,12 +16,14 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
+#include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <Parsers/IAST.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/Operators.h>
+#include <DataTypes/Serializations/SerializationArray.h>
 
 
 namespace DB
@@ -74,14 +77,14 @@ DataTypeMap::DataTypeMap(const DataTypes & elems_)
 
     assertKeyType();
 
-    nested = std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeTuple>(DataTypes{key_type, value_type}, Names{"keys", "values"}));
+    nested = make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeTuple>(DataTypes{key_type, value_type}, Names{"keys", "values"}));
 }
 
 DataTypeMap::DataTypeMap(const DataTypePtr & key_type_, const DataTypePtr & value_type_)
     : key_type(key_type_), value_type(value_type_)
-    , nested(std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeTuple>(DataTypes{key_type_, value_type_}, Names{"keys", "values"})))
+    , nested(make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeTuple>(DataTypes{key_type_, value_type_}, Names{"keys", "values"})))
 {
     assertKeyType();
 }
@@ -143,7 +146,7 @@ SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings
 
 bool DataTypeMap::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const DataTypeMap & rhs_map = static_cast<const DataTypeMap &>(rhs);
@@ -159,7 +162,7 @@ DataTypePtr DataTypeMap::getNestedTypeWithUnnamedTuple() const
 {
     const auto & from_array = assert_cast<const DataTypeArray &>(*nested);
     const auto & from_tuple = assert_cast<const DataTypeTuple &>(*from_array.getNestedType());
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(from_tuple.getElements()));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(from_tuple.getElements()));
 }
 
 DataTypePtr DataTypeMap::getNestedDataType() const
@@ -175,7 +178,31 @@ void DataTypeMap::updateHashImpl(SipHash & hash) const
 
 DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeMap>(new_children[0], new_children[1]);
+    return make_intrusive<DataTypeMap>(new_children[0], new_children[1]);
+}
+
+MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
+{
+    if (!subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
+        return nullptr;
+
+    auto key_column = key_type->createColumn();
+    ReadBufferFromString buf(subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size()));
+    try
+    {
+        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
+    }
+    catch (...) // Ok: the name simply does not denote a key of this map
+    {
+        return nullptr;
+    }
+
+    return key_column;
+}
+
+bool DataTypeMap::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
+{
+    return tryParseSubcolumnKey(subcolumn_name) != nullptr;
 }
 
 /// Resolves a dynamic subcolumn like `map['key']` by parsing the key from the subcolumn name,
@@ -185,23 +212,8 @@ DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) con
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t /*initial_array_level*/, bool throw_if_null) const
 {
     /// Only subcolumns of the form "key_<serialized_key>" are supported.
-    if (!subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
-    {
-        if (throw_if_null)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type {} doesn't have subcolumn {}", getName(), subcolumn_name);
-        return nullptr;
-    }
-
-    /// Parse the key value from the subcolumn name.
-    std::string_view key_string = subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size());
-    auto key_column = key_type->createColumn();
-    auto key_serialization = key_type->getDefaultSerialization();
-    ReadBufferFromString buf(key_string);
-    try
-    {
-        key_serialization->deserializeWholeText(*key_column, buf, FormatSettings{});
-    }
-    catch (...)
+    auto key_column = tryParseSubcolumnKey(subcolumn_name);
+    if (!key_column)
     {
         if (throw_if_null)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type {} doesn't have subcolumn {}", getName(), subcolumn_name);
@@ -210,14 +222,25 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
 
     /// Create a serialization that reads the bucket containing the requested key.
     auto map_serialization_ptr = removeNamedSerialization(data.serialization);
-    const auto & map_serialization = assert_cast<const SerializationMap &>(*map_serialization_ptr);
+    const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
 
     /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
-    /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`
-    /// or in a path of a `JSON`, reads the whole Map. So does a key with a `JSON` or `Dynamic` value:
-    /// older versions put such keys into buckets by another hash of them.
+    /// so the other zero may be in another bucket. NaNs with different bits may also match each other.
+    /// A key with a float zero or NaN at any depth, e.g. in a `Tuple` or in a path of a `JSON`, reads the whole Map.
+    /// So does a key with a `JSON` or `Dynamic` value: older versions put such keys into buckets by another hash of them.
+    /// On big-endian hosts, older writers hashed the length of a `String` in native order and reversed `IPv6` bytes.
+    /// There is no hash version in the part, so check all buckets for such keys, including nested ones.
+    const auto may_have_another_bucket = [](const Field & field)
+    {
+        if constexpr (std::endian::native == std::endian::big)
+        {
+            if (field.getType() == Field::Types::String || field.getType() == Field::Types::IPv6)
+                return true;
+        }
+        return isFloatZeroField(field) || isNaNField(field);
+    };
     bool read_whole_map = map_serialization.getMapSerializationVersion() == MergeTreeMapSerializationVersion::WITH_BUCKETS
-        && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], isFloatZeroField));
+        && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], may_have_another_bucket));
 
     auto key_value_serialization = SerializationMapKeyValue::create(
         map_serialization.getValueSerialization(),
@@ -255,7 +278,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     for (const ASTPtr & child : arguments->children)
         nested_types.emplace_back(DataTypeFactory::instance().get(child));
 
-    return std::make_shared<DataTypeMap>(nested_types);
+    return make_intrusive<DataTypeMap>(nested_types);
 }
 
 

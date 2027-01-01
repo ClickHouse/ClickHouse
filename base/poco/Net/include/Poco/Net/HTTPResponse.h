@@ -145,6 +145,17 @@ namespace Net
         HTTPStatus getStatus() const;
         /// Returns the HTTP status code.
 
+        bool isInterim() const;
+        /// Whether the response is an interim `1xx` response, which a client skips to wait for the
+        /// final response to the same request (RFC 9110, section 15.2), as `100 Continue`,
+        /// `102 Processing` and `103 Early Hints`. `101 Switching Protocols` is not interim: it is
+        /// the last HTTP response on the connection.
+
+        static constexpr int MAX_INTERIM_RESPONSES = 100;
+        /// How many interim responses a client skips before the final one. A server that keeps
+        /// sending them would otherwise hold the client forever, because the receive timeout
+        /// applies to every read, not to the whole header.
+
         void setStatus(const std::string & status);
         /// Sets the HTTP status code.
         ///
@@ -183,14 +194,6 @@ namespace Net
         /// Set-Cookie header.
 
         void getHeaders(std::map<std::string, std::string> & headers) const;
-
-        void write(std::ostream & ostr) const;
-        /// Writes the HTTP response to the given
-        /// output stream.
-
-        void beginWrite(std::ostream & ostr) const;
-        /// Writes the HTTP response to the given
-        /// output stream, but do not finish with \r\n delimiter.
 
 #    pragma clang diagnostic push
 #    pragma clang diagnostic ignored "-Woverloaded-virtual"

@@ -1,0 +1,127 @@
+---
+title: 'Cómo analizar una cadena que contiene un array y convertirla en una columna de tipo Array'
+sidebarTitle: 'Analizar una cadena como array'
+slug: /resources/support-center/knowledge-base/queries-sql/parse-string-as-array
+description: 'Cómo convertir un String que contiene un array de estilo JSON en Array(String) con JSONExtract, por qué un CAST simple no funciona en este caso y cómo se gestionan los valores NULL.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Data Formats']
+keywords: ['Array', 'String to Array', 'JSONExtract', 'CAST', 'CANNOT_PARSE_QUOTED_STRING', 'parse array', 'Nullable']
+---
+
+Si una columna `String` contiene un array escrito en estilo JSON, como `["0x0000000a","0x0000000b"]`, conviértalo con [`JSONExtract`](/es/reference/functions/regular-functions/json-functions#JSONExtract): `JSONExtract(s, 'Array(String)')`. Un simple `CAST(s AS Array(String))` falla con esta entrada, ya que `CAST` espera que los elementos de tipo cadena estén entre comillas simples.
+
+## Ejemplo {#example}
+
+```sql
+CREATE TABLE raw_events
+(
+    id UInt32,
+    tags Nullable(String)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO raw_events VALUES
+    (1, '["0x0000000a","0x0000000b","0x0000000c"]'),
+    (2, '["it\'s"]'),
+    (3, '[]'),
+    (4, NULL);
+```
+
+```sql
+SELECT
+    id,
+    JSONExtract(tags, 'Array(String)') AS tags_array,
+    toTypeName(tags_array) AS type
+FROM raw_events
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┬─type──────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │ Array(String) │
+2. │  2 │ ['it\'s']                                │ Array(String) │
+3. │  3 │ []                                       │ Array(String) │
+4. │  4 │ []                                       │ Array(String) │
+   └────┴──────────────────────────────────────────┴───────────────┘
+```
+
+`JSONExtract` devuelve una matriz vacía para `NULL`, para una cadena vacía y para una cadena que no es una matriz JSON válida, por lo que no es necesario envolver el argumento con `ifNull`. Si necesita distinguir esas filas de las matrices vacías reales, compruebe la cadena con `JSONType(tags) = 'Array'`.
+
+El segundo argumento indica el tipo que se devuelve, por lo que la misma función también analiza matrices de otros tipos:
+
+```sql
+SELECT
+    JSONExtract('[1, 2, 3]', 'Array(UInt32)') AS numbers,
+    JSONExtract('["a", null, "b"]', 'Array(Nullable(String))') AS nullable_strings,
+    JSONExtract('[1, "a", null, 2.5]', 'Array(String)') AS mixed;
+```
+
+```text
+   ┌─numbers─┬─nullable_strings─┬─mixed──────────────┐
+1. │ [1,2,3] │ ['a',NULL,'b']   │ ['1','a','','2.5'] │
+   └─────────┴──────────────────┴────────────────────┘
+```
+
+Para conservar la matriz analizada en la table, añada una columna calculada a partir de la cadena:
+
+```sql
+ALTER TABLE raw_events
+    ADD COLUMN tags_array Array(String) MATERIALIZED JSONExtract(tags, 'Array(String)');
+```
+
+## Por qué CAST no funciona {#why-cast-does-not-work}
+
+[`CAST`](/es/reference/functions/regular-functions/type-conversion-functions#CAST) de `String` a `Array` analiza la representación textual que el propio ClickHouse utiliza para las matrices, en la que las cadenas van entre comillas simples: `['a','b']`. Las comillas dobles no se aceptan:
+
+```sql
+SELECT CAST('["0x0000000a","0x0000000b"]' AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse quoted string: expected opening quote ''', got '"': In scope SELECT CAST('["0x0000000a","0x0000000b"]', 'Array(String)') AS tags_array. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+`CAST` tampoco acepta `NULL` cuando el tipo de destino no es `Nullable`. Con un valor `NULL`, falla con el error `Cannot convert NULL value to non-Nullable type` (`CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`).
+
+Las matrices de números no llevan comillas, así que `CAST('[1, 2, 3]' AS Array(UInt32))` funciona correctamente.
+
+## La solución alternativa con replaceAll y sus limitaciones {#the-replaceall-workaround-and-its-limits}
+
+Puede adaptar la cadena para que `CAST` la acepte reemplazando las comillas dobles por comillas simples y `NULL` por un array vacío:
+
+```sql
+SELECT
+    id,
+    CAST(replaceAll(ifNull(tags, '[]'), '"', '\'') AS Array(String)) AS tags_array
+FROM raw_events
+WHERE id != 2
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │
+2. │  3 │ []                                       │
+3. │  4 │ []                                       │
+   └────┴──────────────────────────────────────────┘
+```
+
+Esto solo funciona mientras los valores no contengan comillas. La fila con `id = 2` queda excluida en el ejemplo anterior porque su valor contiene un apóstrofo, que cierra la cadena antes de tiempo tras el reemplazo:
+
+```sql
+SELECT CAST(replaceAll('["it\'s"]', '"', '\'') AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 130. DB::Exception: Cannot read array from text, expected comma or end of array, found 's': In scope SELECT CAST(replaceAll('["it\'s"]', '"', '\''), 'Array(String)') AS tags_array. (CANNOT_READ_ARRAY_FROM_TEXT)
+```
+
+`JSONExtract` analiza la cadena como JSON, incluidos los caracteres escapados, por lo que es preferible al reemplazo de texto.
+
+## Páginas relacionadas {#related-pages}
+
+* [Funciones JSON](/es/reference/functions/regular-functions/json-functions)
+* [Tipo de datos `Array(T)`](/es/reference/data-types/array)
+* [Funciones de conversión de tipos](/es/reference/functions/regular-functions/type-conversion-functions)

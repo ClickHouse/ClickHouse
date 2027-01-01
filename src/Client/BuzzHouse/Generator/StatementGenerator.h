@@ -6,6 +6,7 @@
 #include <Client/BuzzHouse/Generator/RandomSettings.h>
 #include <Client/BuzzHouse/Generator/SQLCatalog.h>
 #include <Client/BuzzHouse/Generator/SQLFuncs.h>
+#include <Common/isValidUTF8.h>
 
 namespace BuzzHouse
 {
@@ -108,6 +109,14 @@ public:
         : level(n)
     {
     }
+};
+
+/// The recursive CTE that a query is the body of
+struct RecursiveCTE
+{
+    String name;
+    /// Has USING KEY
+    bool keyed = false;
 };
 
 const constexpr uint32_t allow_set = (1 << 0), allow_cte = (1 << 1), allow_distinct = (1 << 2), allow_from = (1 << 3),
@@ -642,6 +651,7 @@ private:
     void getNextPeerTableDatabase(RandomGenerator & rg, SQLBase & b);
 
     void generateNextRefreshableView(RandomGenerator & rg, bool allow_incremental, RefreshableView * rv);
+    static void setSQLSecurity(RandomGenerator & rg, bool allow_invoker, bool allow_none, SQLSecurityClause * ssc);
     void generateNextCreateView(RandomGenerator & rg, CreateView * cv);
     void generateNextCreateDictionary(RandomGenerator & rg, CreateDictionary * cd);
     void generateNextCreatePolicy(RandomGenerator & rg, bool row, CreatePolicy * crp);
@@ -810,20 +820,22 @@ private:
         uint32_t allowed_clauses,
         uint32_t ncols,
         bool backup,
-        std::optional<String> recursive,
+        const std::optional<RecursiveCTE> & recursive,
         Select * sel);
     /* Returns the number of from elements generated */
     uint32_t generateFromStatement(RandomGenerator & rg, uint32_t allowed_clauses, FromStatement * ft);
     void addCTEs(RandomGenerator & rg, uint32_t allowed_clauses, CTEs * qctes);
     void addWindowDefs(RandomGenerator & rg, SelectStatementCore * ssc);
     bool generateStarSelect(RandomGenerator & rg, uint32_t ncols, uint32_t allowed_clauses, Select * sel);
+    /// Sets `additional_result_filter` to a random predicate over `rel`, the result columns of the statement
+    void addResultFilter(RandomGenerator & rg, std::optional<SQLRelation> rel, SettingValues * svs);
     void generateSelect(
         RandomGenerator & rg,
         bool top,
         bool force_global_agg,
         uint32_t ncols,
         uint32_t allowed_clauses,
-        std::optional<String> recursive,
+        const std::optional<RecursiveCTE> & recursive,
         Select * sel);
     void generateExprIn(RandomGenerator & rg, bool allow_empty, ExprInType * expr);
 
@@ -838,7 +850,7 @@ private:
     std::unique_ptr<SQLType> randomIntOrDateType(RandomGenerator & rg, uint64_t allowed_types, BottomTypeName * tp);
     std::unique_ptr<SQLType> randomTimeType(RandomGenerator & rg, uint64_t allowed_types, TimeTp * dt) const;
     std::unique_ptr<SQLType> randomDateTimeType(RandomGenerator & rg, uint64_t allowed_types, DateTimeTp * dt) const;
-    std::unique_ptr<SQLType> randomDecimalType(RandomGenerator & rg, uint64_t allowed_types, BottomTypeName * tp) const;
+    std::unique_ptr<SQLType> randomDecimalType(RandomGenerator & rg, BottomTypeName * tp) const;
     std::unique_ptr<SQLType> randomAggregateType(RandomGenerator & rg, bool simple, BottomTypeName * tp);
     std::unique_ptr<SQLType> bottomType(RandomGenerator & rg, uint64_t allowed_types, bool low_card, BottomTypeName * tp);
     std::vector<EnumValue> setRandomEnumValues(RandomGenerator & rg, bool bits16, EnumDef * edef);
@@ -853,6 +865,7 @@ private:
     void maybeSinglePartition(RandomGenerator & rg, const SQLTable & t, T * stmt);
 
     void setBackupOut(RandomGenerator & rg, BackupOut * bout);
+    void maybeUsePackedBackup(RandomGenerator & rg, BackupRestore * br);
     void generateNextBackup(RandomGenerator & rg, BackupRestore * br);
     void generateNextRestore(RandomGenerator & rg, BackupRestore * br);
     void generateNextBackupOrRestore(RandomGenerator & rg, BackupRestore * br);
@@ -878,11 +891,14 @@ private:
         uint32_t added_partition_columns_in_data_file = 0;
         uint32_t added_structure = 0;
         uint32_t added_storage_class_name = 0;
+        uint32_t added_no_sign_request = 0;
+        uint32_t added_delete_checksum = 0;
+        uint32_t added_blob_metadata = 0;
         const uint32_t toadd_path = 1;
         const uint32_t toadd_format = (b.file_format.has_value() && !this->allow_not_deterministic)
             || (this->allow_not_deterministic && rg.nextMediumNumber() < 91);
         const uint32_t toadd_compression
-            = (b.file_comp.has_value() && !this->allow_not_deterministic) || (this->allow_not_deterministic && rg.nextMediumNumber() < 51);
+            = (b.file_comp.has_value() && !this->allow_not_deterministic) || (this->allow_not_deterministic && rg.nextMediumNumber() < 16);
         const uint32_t toadd_partition_strategy = (b.partition_strategy.has_value() && !this->allow_not_deterministic)
             || ((b.isS3Engine() || b.isAzureEngine()) && this->allow_not_deterministic && rg.nextMediumNumber() < 21);
         const uint32_t toadd_partition_columns_in_data_file
@@ -890,9 +906,13 @@ private:
             || ((b.isS3Engine() || b.isAzureEngine()) && this->allow_not_deterministic && rg.nextMediumNumber() < 21);
         const uint32_t toadd_storage_class_name = (b.storage_class_name.has_value() && !this->allow_not_deterministic)
             || (b.isS3Engine() && this->allow_not_deterministic && rg.nextMediumNumber() < 21);
+        const uint32_t toadd_no_sign_request = b.isOnS3() && this->allow_not_deterministic && rg.nextMediumNumber() < 4;
+        const uint32_t toadd_delete_checksum = b.isOnS3() && rg.nextMediumNumber() < 11;
+        const uint32_t toadd_blob_metadata = b.isOnAzure() && rg.nextMediumNumber() < 11;
         const uint32_t toadd_structure = !std::is_same_v<U, TableEngine> && (!this->allow_not_deterministic || rg.nextMediumNumber() < 91);
         const uint32_t total_to_add = toadd_path + toadd_format + toadd_compression + toadd_partition_strategy
-            + toadd_partition_columns_in_data_file + toadd_storage_class_name + toadd_structure;
+            + toadd_partition_columns_in_data_file + toadd_storage_class_name + toadd_no_sign_request + toadd_delete_checksum
+            + toadd_blob_metadata + toadd_structure;
         /// Picked first, so the structure can declare the partition keys of a hive path
         const String path = b.getTablePath(rg, this->allow_not_deterministic);
 
@@ -906,6 +926,9 @@ private:
             const uint32_t add_partition_columns_in_data_file
                 = 2 * static_cast<uint32_t>(added_partition_columns_in_data_file < toadd_partition_columns_in_data_file);
             const uint32_t add_storage_class_name = 2 * static_cast<uint32_t>(added_storage_class_name < toadd_storage_class_name);
+            const uint32_t add_no_sign_request = 2 * static_cast<uint32_t>(added_no_sign_request < toadd_no_sign_request);
+            const uint32_t add_delete_checksum = 2 * static_cast<uint32_t>(added_delete_checksum < toadd_delete_checksum);
+            const uint32_t add_blob_metadata = 2 * static_cast<uint32_t>(added_blob_metadata < toadd_blob_metadata);
             const uint32_t add_structure = 4 * static_cast<uint32_t>(added_structure < toadd_structure);
 
             if constexpr (std::is_same_v<U, TableEngine>)
@@ -932,7 +955,7 @@ private:
                   {
                       /// Format
                       const String next_format
-                          = (b.file_format.has_value() && (!this->allow_not_deterministic || rg.nextMediumNumber() < 81))
+                          = (b.file_format.has_value() && (!this->allow_not_deterministic || rg.nextMediumNumber() < 91))
                           ? b.file_format.value()
                           : rg.pickRandomly(fc.in_out_formats);
 
@@ -992,6 +1015,32 @@ private:
                       next->set_value(next_scn);
                       added_storage_class_name++;
                   }},
+                 {add_no_sign_request,
+                  [&]
+                  {
+                      /// Anonymous access, `NOSIGN` for named collections
+                      next->set_key("no_sign_request");
+                      next->set_value("1");
+                      added_no_sign_request++;
+                  }},
+                 {add_delete_checksum,
+                  [&]
+                  {
+                      /// Checksum of S3 batch deletes, there is no session setting for it
+                      static const DB::Strings choices = {"CRC32", "MD5", "SHA256"};
+
+                      next->set_key("delete_checksum_algorithm");
+                      next->set_value(rg.pickRandomly(choices));
+                      added_delete_checksum++;
+                  }},
+                 {add_blob_metadata,
+                  [&]
+                  {
+                      /// User-defined metadata of the written Azure blobs
+                      next->set_key("metadata.c" + std::to_string(rg.randomInt<uint32_t>(0, 4)));
+                      next->set_value(std::to_string(rg.nextMediumNumber()));
+                      added_blob_metadata++;
+                  }},
                  {add_structure,
                   [&]
                   {
@@ -1020,6 +1069,8 @@ public:
     const std::function<bool(const std::shared_ptr<SQLDatabase> &)> attached_databases
         = [](const std::shared_ptr<SQLDatabase> & d) { return d->isAttached(); };
     const std::function<bool(const SQLTable &)> attached_tables = [](const SQLTable & t) { return t.isAttached(); };
+    const std::function<bool(const SQLTable &)> insertable_tables
+        = [](const SQLTable & t) { return t.isAttached() && !t.isNotWritableEngine(); };
     const std::function<bool(const SQLView &)> attached_views = [](const SQLView & v) { return v.isAttached(); };
     const std::function<bool(const SQLDictionary &)> attached_dictionaries = [](const SQLDictionary & d) { return d.isAttached(); };
     const std::function<bool(const SQLTable &)> has_mergeable_tables
@@ -1078,8 +1129,17 @@ public:
         = [](const SQLTable & t) { return t.isAttached() && !t.isNotTruncableEngine() && t.isDeterministic(); };
     const std::function<bool(const SQLTable &)> attached_tables_for_clickhouse_table_peer_oracle
         = [](const SQLTable & t) { return t.isAttached() && !t.isNotTruncableEngine() && t.hasClickHousePeer(); };
-    const std::function<bool(const SQLTable &)> attached_tables_for_external_call
-        = [](const SQLTable & t) { return t.isAttached() && t.integration == IntegrationCall::Dolor; };
+    /// The names are sent in a JSON body to the harness, which only accepts valid UTF-8. A table can get
+    /// a nasty identifier with invalid UTF-8 after a `RENAME`, so skip it instead of failing the external call.
+    /// The harness also doesn't follow a `RENAME` or an `EXCHANGE`: it fails to find a lake or a file table
+    /// under a name other than the one the table was registered with, so skip such a table as well.
+    const std::function<bool(const SQLTable &)> attached_tables_for_external_call = [](const SQLTable & t)
+    {
+        const auto is_valid_utf8
+            = [](const String & s) { return DB::UTF8::isValidUTF8(reinterpret_cast<const ::UInt8 *>(s.data()), s.size()) != 0; };
+        return t.isAttached() && t.integration == IntegrationCall::Dolor && is_valid_utf8(t.getBaseName(false))
+            && is_valid_utf8(t.getDatabaseName()) && t.isKnownToDolorByCurrentName();
+    };
     const std::function<bool(const SQLDictionary &)> attached_dictionaries_to_compare_content
         = [](const SQLDictionary & d) { return d.isAttached() && d.isDeterministic(); };
     const std::function<bool(const SQLView &)> attached_views_to_compare_content
@@ -1113,6 +1173,7 @@ public:
     void generateNextCreateTable(RandomGenerator & rg, bool in_parallel, CreateTable * ct);
     void generateNextCreateDatabase(RandomGenerator & rg, CreateDatabase * cd);
     void generateNextStatement(RandomGenerator & rg, SQLQuery & sq);
+    String getNextHTTPPrefix(RandomGenerator & rg);
 
     void updateGenerator(const SQLQuery & sq, ExternalIntegrations & ei, bool success);
     void setInTransaction(const bool value) { in_transaction = value; }

@@ -3,6 +3,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -55,8 +56,20 @@ bool parseDropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected, cons
     bool sync = false;
     bool permanently = false;
 
-    if (s_all.checkWithoutMoving(pos, expected))
-        has_all = true;
+    /// `all` and `tables` begin `TRUNCATE [ALL] TABLES FROM db` only when the whole prefix follows,
+    /// otherwise they are the name of the table (the TABLE keyword is optional for TRUNCATE).
+    auto parse_truncate_tables_from = [&]
+    {
+        if (kind != ASTDropQuery::Kind::Truncate)
+            return false;
+        auto begin = pos;
+        has_all = s_all.ignore(pos, expected);
+        if (s_tables.ignore(pos, expected) && s_from.ignore(pos, expected))
+            return true;
+        pos = begin;
+        has_all = false;
+        return false;
+    };
 
     if (s_database.ignore(pos, expected))
     {
@@ -69,12 +82,10 @@ bool parseDropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected, cons
         if (!name_p.parse(pos, database, expected))
             return false;
     }
-    else if ((s_tables.ignore(pos, expected) || (s_all.ignore(pos, expected) && s_tables.ignore(pos, expected))) && kind == ASTDropQuery::Kind::Truncate)
+    else if (parse_truncate_tables_from())
     {
         /// Either 'TRUNCATE TABLES FROM ..' or 'TRUNCATE ALL TABLES FROM ..'
         has_tables = true;
-        if (!s_from.ignore(pos, expected))
-            return false;
 
         if (s_if_exists.ignore(pos, expected))
             if_exists = true;
@@ -203,9 +214,9 @@ bool ParserDropQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return false;
 }
 
-std::map<String, Documentation> ParserDropQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserDropQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["DROP"] =
     {
@@ -460,10 +471,10 @@ DETACH TABLE|VIEW|DICTIONARY|DATABASE [IF EXISTS] [db.]name [ON CLUSTER cluster]
 
 Detaching does not delete the data or metadata of a table, a materialized view, a dictionary or a database. If an entity was not detached `PERMANENTLY`, on the next server launch the server will read the metadata and recall the table/view/dictionary/database again. If an entity was detached `PERMANENTLY`, there will be no automatic recall.
 
-Whether a table, a dictionary or a database was detached permanently or not, in both cases you can reattach them using the [ATTACH](/reference/statements/attach) query.
+Whether a table, a view, a dictionary or a database was detached permanently or not, in both cases you can reattach them using the [ATTACH](/reference/statements/attach) query.
 System log tables can be also attached back (e.g. `query_log`, `text_log`, etc.). Other system tables can't be reattached. On the next server launch the server will recall those tables again.
 
-`ATTACH MATERIALIZED VIEW` does not work with short syntax (without `SELECT`), but you can attach it using the `ATTACH TABLE` query.
+A detached view can be reattached with `ATTACH VIEW` (since version 27.1) or with `ATTACH TABLE`.
 
 Note that you can not detach permanently the table which is already detached (temporary). But you can attach it back and then detach permanently again.
 

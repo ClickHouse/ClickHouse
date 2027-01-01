@@ -38,6 +38,12 @@ ClickHouse Cloud 备份由“全量备份”和“增量备份”共同组成，
 
 更多详情，请参阅[&quot;查看和恢复备份&quot;](/zh/products/cloud/guides/backups/review-and-restore-backups)。
 
+### 备份与服务删除 {#backups-and-service-deletion}
+
+存储在 ClickHouse Cloud 托管存储中的备份与其源服务相关联。服务删除后，将无法再通过常规恢复工作流使用这些备份。即使配置了备份保留期，也无法保证服务删除后仍可恢复。请勿依赖这些备份来恢复已删除的服务。
+
+如需独立于服务保留备份，请在删除服务之前[将备份导出到您自己的存储桶](#byob) (如已支持) 。存储桶中备份对象的生命周期由您自行管理。完整且可访问的备份可恢复到新的兼容 ClickHouse Cloud 服务中。
+
 ## 可配置备份 {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True" />
@@ -80,7 +86,7 @@ ClickHouse Cloud 允许将备份导出到您自己的云服务提供商 (CSP) �
 <Warning>
   **无法将备份导出到自有存储桶的服务**
 
-  使用 **HIPAA 合规** 或 **符合 PCI 标准** 区域类型创建的服务 (受监管服务) ，以及使用 [透明数据加密 (TDE)](/zh/products/cloud/guides/security/cmek#transparent-data-encryption-tde) 的服务，均不支持将备份导出到您自己的存储桶。
+  使用 **HIPAA** 或 **PCI** 合规类型创建的服务 (受监管服务) ，以及使用 [透明数据加密 (TDE)](/zh/products/cloud/guides/security/cmek#transparent-data-encryption-tde) 的服务，均不支持将备份导出到您自己的存储桶。
 
   对于受监管服务，这是受监管环境的一项安全管控措施，而非可调整的设置：控制台中的 **Set up 外部备份** 选项已禁用，且不会授予 `BACKUP` 特权，因此也无法通过 `BACKUP ... TO` 将备份写入外部存储桶。由 ClickHouse 管理的备份、可配置的备份计划，以及恢复到同一区域中新服务的功能仍然可用。请参阅 [HIPAA 引导指南](/zh/products/cloud/guides/security/compliance/hipaa-onboarding#backups) 和 [PCI 引导指南](/zh/products/cloud/guides/security/compliance/pci-onboarding#backups)。
 </Warning>

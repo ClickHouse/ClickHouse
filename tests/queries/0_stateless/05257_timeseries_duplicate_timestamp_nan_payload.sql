@@ -15,8 +15,8 @@ INSERT INTO ts_marker_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), reinterpretAsFloat64(0x7ff0000000000002)), (toDateTime64(95, 3), nan)]);
 INSERT INTO ts_nan_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), nan), (toDateTime64(95, 3), reinterpretAsFloat64(0x7ff0000000000002))]);
-SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_marker_first, 'm', 100);
-SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_nan_first, 'm', 100);
+SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_marker_first, 'm', time = 100);
+SELECT count(), countIf(isNaN(value)) FROM prometheusQuery(ts_nan_first, 'm', time = 100);
 DROP TABLE ts_marker_first;
 DROP TABLE ts_nan_first;
 
@@ -30,8 +30,8 @@ INSERT INTO ts_minus_zero_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), -0.), (toDateTime64(95, 3), 0.)]);
 INSERT INTO ts_plus_zero_first (metric_name, tags, samples) VALUES
     ('m', map(), [(toDateTime64(95, 3), 0.), (toDateTime64(95, 3), -0.)]);
-SELECT 1 / value FROM prometheusQuery(ts_minus_zero_first, 'm', 100);
-SELECT 1 / value FROM prometheusQuery(ts_plus_zero_first, 'm', 100);
+SELECT 1 / value FROM prometheusQuery(ts_minus_zero_first, 'm', time = 100);
+SELECT 1 / value FROM prometheusQuery(ts_plus_zero_first, 'm', time = 100);
 DROP TABLE ts_minus_zero_first;
 DROP TABLE ts_plus_zero_first;
 
@@ -51,9 +51,11 @@ INSERT INTO ts_f32_quiet_first (metric_name, tags, samples) SELECT 'm', map(),
     [(toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7fc00001)))), (toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7f800001))))];
 INSERT INTO ts_f32_separate (metric_name, tags, samples) SELECT 'm', map(), [(toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7f800001))))];
 INSERT INTO ts_f32_separate (metric_name, tags, samples) SELECT 'm', map(), [(toDateTime64(95, 3), reinterpretAsFloat32(materialize(toUInt32(0x7fc00001))))];
-SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_signaling_first));
-SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_quiet_first));
-SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_separate) FINAL);
+-- Parallel replicas are disabled for these queries: the initiator sends the argument of `timeSeriesSamples` to the
+-- replicas unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_signaling_first)) SETTINGS enable_parallel_replicas = 0;
+SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_quiet_first)) SETTINGS enable_parallel_replicas = 0;
+SELECT hex(reinterpretAsUInt32(s.2)) FROM (SELECT arrayJoin(samples) AS s FROM timeSeriesSamples(ts_f32_separate) FINAL) SETTINGS enable_parallel_replicas = 0;
 DROP TABLE ts_f32_signaling_first;
 DROP TABLE ts_f32_quiet_first;
 DROP TABLE ts_f32_separate;

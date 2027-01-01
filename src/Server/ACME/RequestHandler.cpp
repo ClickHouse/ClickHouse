@@ -1,13 +1,9 @@
 #include <Server/ACME/RequestHandler.h>
 
-#if USE_SSL
-
 #include <IO/HTTPCommon.h>
 #include <IO/Operators.h>
 #include <Server/ACME/Client.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
-
-#include <Poco/Net/HTTPServerResponse.h>
 
 
 namespace DB
@@ -33,5 +29,3 @@ void ACMERequestHandler::handleRequest(HTTPServerRequest & request, HTTPServerRe
 
 
 }
-
-#endif

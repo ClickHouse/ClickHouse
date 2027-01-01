@@ -39,6 +39,9 @@ public:
     /// serialize is implemented only for StorageSystemOne.
     [[nodiscard]] bool isSerializable() const override;
 
+    /// Implemented only for StorageSystemOne, whose single row is made again: the pipe can be read only once.
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
+
     static std::unique_ptr<IQueryPlanStep> deserialize(Deserialization & ctx);
 
 private:
@@ -47,5 +50,8 @@ private:
     ContextPtr context;
     SelectQueryInfo query_info;
 };
+
+/// Throws INCORRECT_DATA unless `header` is a single UInt8 column, the only column a `system.one` source produces.
+void checkSystemOneHeader(const Block & header, std::string_view step_name);
 
 }

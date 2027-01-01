@@ -1,0 +1,201 @@
+---
+title: 'قيمة غير متوقعة في enum (UNKNOWN_ELEMENT_OF_ENUM) بعد تغيير قيم Enum باستخدام ALTER'
+sidebarTitle: 'قيمة غير متوقعة في enum بعد ALTER'
+slug: /resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum
+description: 'سبب فشل قراءة عمود Enum بالخطأ 691 بعد أن يغيّر أمر ALTER رقم قيمة موجودة، وكيفية إعادة البيانات إلى حالة قابلة للقراءة، وكيفية إعادة الترقيم بأمان.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Data Modelling']
+keywords: ['Enum', 'UNKNOWN_ELEMENT_OF_ENUM', 'Unexpected value in enum', 'ALTER TABLE MODIFY COLUMN', 'ADD ENUM VALUES']
+---
+
+يعني الخطأ `Unexpected value N in enum` (الرمز 691، `UNKNOWN_ELEMENT_OF_ENUM`) أن العمود يحتوي على الرقم `N` دون أن يتضمن تعريف `Enum` الحالي اسمًا مقابلًا له. ويعود ذلك عادةً إلى أمر `ALTER TABLE ... MODIFY COLUMN` غيّر رقم عضو موجود أو أزال عضوًا قيد الاستخدام. فعمود `Enum` يخزّن الأرقام، وأمر `ALTER` كهذا يغيّر التعريف دون تحويل الأرقام المخزَّنة. ولا تُفقد أي بيانات: يكفي أن تعيد تعيين اسم لكل رقم مخزَّن ليصبح العمود قابلًا للقراءة مجددًا.
+
+## مثال {#example}
+
+```sql
+CREATE TABLE orders
+(
+    id UInt32,
+    status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders VALUES (1, 'new'), (2, 'shipped'), (3, 'cancelled');
+
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3);
+```
+
+يُقبَل أمر `ALTER`، لكن لم يعد بالإمكان عرض الصف المخزَّن بالرقم 1:
+
+```sql
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+Code: 691. DB::Exception: Unexpected value 1 in enum. (UNKNOWN_ELEMENT_OF_ENUM)
+```
+
+لا تزال عدة فحوصات تُظهر حالة سليمة، لذا قد تمر المشكلة دون أن يلاحظها أحد:
+
+```sql
+SELECT count() FROM orders;
+
+SELECT command, is_done, latest_fail_reason
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'orders';
+```
+
+```text
+   ┌─count()─┐
+1. │       3 │
+   └─────────┘
+   ┌─command───────────────────────────────────────────────────────────────────┬─is_done─┬─latest_fail_reason─┐
+1. │ (MODIFY COLUMN `status` Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3)) │       1 │                    │
+   └───────────────────────────────────────────────────────────────────────────┴─────────┴────────────────────┘
+```
+
+تعمل الاستعلامات التي لا تقرأ الـ column، ويُبلَّغ عن اكتمال التعديل الذي بدأته عبارة `ALTER`، أما عامل التصفية بالاسم المُعاد ترقيمه فلا يُعيد أي صفوف بدلًا من أن يفشل: إذ يُعيد `SELECT id FROM orders WHERE status = 'new'` نتيجة فارغة هنا.
+
+<Note>
+  يرفض ClickHouse بعض هذه العبارات بالخطأ `CANNOT_CONVERT_TYPE` ورسالة مثل `Enum conversion changes value for element 'shipped' from 2 to 20`، لكن الفحص لا يرصد جميع الحالات، كما يتضح من المثال. تجري متابعة هذه المشكلة في [التذكرة #116182](https://github.com/ClickHouse/ClickHouse/issues/116182). لا تعتمد على هذا الفحص.
+</Note>
+
+## معرفة الأرقام المخزَّنة {#find-out-which-numbers-are-stored}
+
+يمكن تحويل العمود إلى نوعه العددي حتى عندما يتعذّر تحديد الأسماء. استخدم `toInt8` مع `Enum8` و`toInt16` مع `Enum16`:
+
+```sql
+SELECT
+    toInt8(status) AS stored_value,
+    count() AS rows
+FROM orders
+GROUP BY stored_value
+ORDER BY stored_value;
+
+SELECT type
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'orders' AND name = 'status';
+```
+
+```text
+   ┌─stored_value─┬─rows─┐
+1. │            1 │    1 │
+2. │            2 │    1 │
+3. │            3 │    1 │
+   └──────────────┴──────┘
+   ┌─type─────────────────────────────────────────────┐
+1. │ Enum8('shipped' = 2, 'cancelled' = 3, 'new' = 9) │
+   └──────────────────────────────────────────────────┘
+```
+
+كل رقم مخزَّن غير موجود في النوع يفشل عند القراءة.
+
+## إعادة العمود إلى حالة قابلة للقراءة {#make-the-column-readable-again}
+
+إذا لم تُدرَج أي صفوف بعد التغيير، فاستعِد التعريف السابق:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3);
+
+SELECT * FROM orders ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status────┐
+1. │  1 │ new       │
+2. │  2 │ shipped   │
+3. │  3 │ cancelled │
+   └────┴───────────┘
+```
+
+تُخزَّن الصفوف المُدرَجة بعد التغيير بالرقم الجديد، ولذلك يجعل التعريف السابق تلك الصفوف غير قابلة للقراءة. وفي هذه الحالة، يعرض الاستعلام أعلاه كلا الرقمين (1 و9 في هذا المثال). استخدم تعريفًا يتضمّن كلا الرقمين، ثم ادمجهما:
+
+```sql
+ALTER TABLE orders
+    MODIFY COLUMN status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3, 'new_renumbered' = 9);
+
+ALTER TABLE orders UPDATE status = 'new' WHERE status = 'new_renumbered';
+```
+
+بعد اكتمال تعديل `UPDATE` وعدم استخدام أي صف للاسم المؤقت، يمكنك إزالته من التعريف.
+
+وكما في التغيير الأصلي، تبدأ كل عبارة من عبارات `ALTER TABLE ... MODIFY COLUMN` هذه تعديلًا يُعيد كتابة العمود في أجزاء البيانات الموجودة.
+
+إذا رُفضت عبارة `ALTER` كهذه مع الخطأ `CANNOT_CONVERT_TYPE`، فلا يزال بإمكانك قراءة البيانات بقيمها الرقمية ونسخها إلى جدول جديد. إذ يعمل تحويل الرقم المخزَّن بواسطة CAST إلى تعريف يُسمّي كل الأرقام ضمن عبارة `SELECT`:
+
+```sql
+SELECT
+    id,
+    toInt8(status)::Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3, 'new_renumbered' = 9) AS status
+FROM orders;
+```
+
+## تغيير الرقم المرتبط بعضو Enum بأمان {#change-the-number-of-a-member-safely}
+
+أجرِ التحويل عبر الاسم لا عبر الرقم. ومن الطرق الممكنة لذلك تغيير نوع العمود إلى `String` ثم إعادته إلى نوعه الأصلي. وكلتا الخطوتين عمليتا تعديل تُعيدان كتابة العمود:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status String;
+ALTER TABLE orders MODIFY COLUMN status Enum8('new' = 9, 'shipped' = 2, 'cancelled' = 3);
+
+SELECT
+    id,
+    status,
+    toInt8(status) AS stored_value
+FROM orders
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─status────┬─stored_value─┐
+1. │  1 │ new       │            9 │
+2. │  2 │ shipped   │            2 │
+3. │  3 │ cancelled │            3 │
+   └────┴───────────┴──────────────┘
+```
+
+الطريقة الأخرى هي نسخ البيانات إلى جدول جديد ثم تبديل الجداول. تُعيد الدالة `toString` اسم قيمة `Enum`، ويُحدَّد هذا الاسم استنادًا إلى تعريف العمود المستهدف. وهذه هي الطريقة الوحيدة المتاحة عندما يكون العمود جزءًا من مفتاح الفرز، إذ لا يمكن تحويل مثل هذا العمود إلى `String` في موضعه (حيث يفشل `ALTER` بالخطأ `ALTER_OF_COLUMN_IS_FORBIDDEN`):
+
+```sql
+CREATE TABLE orders_new
+(
+    id UInt32,
+    status Enum8('new' = 1, 'shipped' = 20, 'cancelled' = 3)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO orders_new
+SELECT
+    id,
+    toString(status)
+FROM orders;
+
+EXCHANGE TABLES orders AND orders_new;
+```
+
+أوقِف عمليات الكتابة إلى الجدول قبل النسخ، ثم استأنفها بعد `EXCHANGE TABLES`. فعملية النسخ لا ترى إلا الصفوف الموجودة لحظة بدئها، والتبديل لا ينقل الصفوف التي تُضاف لاحقًا: أي صف مُدرَج في الفترة الفاصلة ينتهي به المطاف في الجدول القديم وحده، وهو الجدول الذي يحمل الآن الاسم `orders_new`.
+
+## التغييرات الآمنة {#which-changes-are-safe}
+
+| التغيير على عمود `Enum`                          | النتيجة                                                                    |
+| ------------------------------------------------ | -------------------------------------------------------------------------- |
+| إضافة عضو جديد                                   | آمن. يتغير تعريف الجدول فقط، ولا تُعاد كتابة أجزاء البيانات.               |
+| إزالة عضو لم يُكتب قط                            | آمن. يُنفِّذ عملية تعديل.                                                  |
+| إزالة عضو موجود في البيانات                      | يُقبَل، لكن قراءة تلك الصفوف تفشل لاحقًا بالخطأ `UNKNOWN_ELEMENT_OF_ENUM`. |
+| تغيير رقم عضو موجود                              | يُرفَض بالخطأ `CANNOT_CONVERT_TYPE`، أو يُقبَل مع النتيجة الموضحة أعلاه.   |
+| من `Enum8` إلى `Enum16` أو العكس، بالأرقام نفسها | آمن. يُنفِّذ عملية تعديل تُعيد كتابة العمود.                               |
+
+القاعدة العملية هي ألا تُجري على `Enum` في جدول يحتوي على بيانات سوى إضافة أعضاء جدد. بدءًا من ClickHouse 26.6، يمكنك إضافة أعضاء دون تكرار التعريف بالكامل. الرقم اختياري، وقيمته الافتراضية هي الرقم المتاح التالي، ولذلك يحصل `'returned'` هنا على الرقم 22:
+
+```sql
+ALTER TABLE orders MODIFY COLUMN status ADD ENUM VALUES ('refunded' = 21, 'returned');
+```
+
+## صفحات ذات صلة {#related-pages}
+
+* [نوع البيانات `Enum`](/ar/reference/data-types/enum)
+* [`MODIFY COLUMN ADD ENUM VALUES`](/ar/reference/statements/alter/column#modify-column-add-enum-values)
+* [`system.mutations`](/ar/reference/system-tables/mutations)
