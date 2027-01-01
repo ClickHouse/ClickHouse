@@ -1376,8 +1376,9 @@ function legendAsTooltipPlugin({ className, style = { background: "var(--legend-
     function update(u) {
         let { left, top } = u.cursor;
         /// The cursor is synchronized between the charts, so show the balloon on every chart that has it,
-        /// not only on the hovered one. A negative position means there is no cursor on this chart.
-        if (left < 0) {
+        /// not only on the hovered one. A position outside of the chart means that there is no cursor on it:
+        /// either the mouse has left, or the hovered time is outside of the time range of this chart.
+        if (left < 0 || left > u.over.clientWidth) {
             legendEl.style.display = "none";
             return;
         }
