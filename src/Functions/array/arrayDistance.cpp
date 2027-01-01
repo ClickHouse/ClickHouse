@@ -11,6 +11,7 @@
 #include <base/simd.h>
 
 #include <cmath>
+#include <limits>
 
 #if USE_X86_64_MULTITARGET_CODE
 #include <immintrin.h>
@@ -372,7 +373,18 @@ struct CosineDistance
     template <typename ResultType>
     static ResultType finalize(const State<ResultType> & state, const ConstParams &)
     {
-        return ResultType{1} - state.dot_prod / std::sqrt(state.x_squared * state.y_squared);
+        /// Even finite squared norms can have an infinite, zero or subnormal product.
+        /// Keep the original rounding for normal products.
+        using Limits = std::numeric_limits<ResultType>;
+        const auto product = state.x_squared * state.y_squared;
+        if (product >= Limits::min() && product <= Limits::max())
+            return ResultType{1} - state.dot_prod / std::sqrt(product);
+
+        /// Avoid rounding sqrt(s) twice for equal norms, so identical vectors still have distance zero.
+        const auto denominator = state.x_squared == state.y_squared
+            ? state.x_squared
+            : std::sqrt(state.x_squared) * std::sqrt(state.y_squared);
+        return ResultType{1} - state.dot_prod / denominator;
     }
 };
 

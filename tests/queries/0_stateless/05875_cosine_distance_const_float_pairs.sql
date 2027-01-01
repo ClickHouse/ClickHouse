@@ -134,3 +134,24 @@ SELECT
     cosineDistance(CAST(arrayMap(i -> -i, range(1, 10)) AS Array(BFloat16)), materialize(CAST(range(1, 10) AS Array(Float32)))) = 2;
 
 DROP TABLE cosine_const;
+
+-- Squared norms can be finite even when their product overflows or underflows.
+WITH
+    [1e10, 2e10]::Array(Float32) AS big,
+    [1e-12, 2e-12]::Array(Float32) AS tiny,
+    [1e-11]::Array(Float32) AS subnormal_product
+SELECT
+    cosineDistance(big, materialize(big)) = 0,
+    cosineDistance(tiny, materialize(tiny)) = 0,
+    cosineDistance(subnormal_product, materialize(subnormal_product)) = 0,
+    abs(cosineDistance(materialize(big), materialize([-1e10, -2e10]::Array(Float32))) - 2) < 1e-6,
+    cosineDistance(big::Array(BFloat16), materialize(big::Array(BFloat16))) = 0,
+    cosineDistance([1e100]::Array(Float64), materialize([1e100]::Array(Float64))) = 0,
+    abs(cosineDistance([0, 1e10]::Array(Float32), materialize([3e10, 4e10]::Array(Float32))) - 0.2) < 1e-6,
+    abs(cosineDistance([0, 1e-12]::Array(Float32), materialize([3e-12, 4e-12]::Array(Float32))) - 0.2) < 1e-6;
+
+-- The orthogonal vector must not win a tie caused by an infinite denominator.
+SELECT id
+FROM values('id UInt8, v Array(Float32)', (1, [-2e10, 1e10]), (2, [1e10, 2e10]))
+ORDER BY cosineDistance(v, [1e10, 2e10]::Array(Float32)), id
+LIMIT 1;
