@@ -1,6 +1,5 @@
 ---
 title: 'Migrating from BigQuery to ClickHouse Cloud'
-slug: /migrations/bigquery/migrating-to-clickhouse-cloud
 description: 'How to migrate your data from BigQuery to ClickHouse Cloud'
 keywords: ['BigQuery']
 show_related_blogs: true
@@ -437,6 +436,8 @@ We recommend using projections when:
 
 ## Rewriting BigQuery queries in ClickHouse {#rewriting-bigquery-queries-in-clickhouse}
 
+The ClickHouse examples use `datasets.stackoverflow_posts` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To use your local table, replace it with `stackoverflow.posts`.
+
 The following provides example queries comparing BigQuery to ClickHouse. This list aims to demonstrate how to exploit ClickHouse features to significantly simplify queries. The examples here use the full Stack Overflow dataset (up to April 2024).
 
 **Users (with more than 10 questions) which receive the most views:**
@@ -459,7 +460,7 @@ _ClickHouse_
 SELECT
     OwnerDisplayName,
     sum(ViewCount) AS total_views
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE (PostTypeId = 'Question') AND (OwnerDisplayName != '')
 GROUP BY OwnerDisplayName
 HAVING count() > 10
@@ -503,7 +504,7 @@ _ClickHouse_
 SELECT
     arrayJoin(arrayFilter(t -> (t != ''), splitByChar('|', Tags))) AS tags,
     sum(ViewCount) AS views
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 GROUP BY tags
 ORDER BY views DESC
 LIMIT 5
@@ -556,7 +557,7 @@ SELECT
     toYear(CreationDate) AS Year,
     argMax(Title, ViewCount) AS MostViewedQuestionTitle,
     max(ViewCount) AS MaxViewCount
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE PostTypeId = 'Question'
 GROUP BY Year
 ORDER BY Year ASC
@@ -618,7 +619,7 @@ SELECT
     countIf(toYear(CreationDate) = 2023) AS count_2023,
     countIf(toYear(CreationDate) = 2022) AS count_2022,
     ((count_2023 - count_2022) / count_2022) * 100 AS percent_change
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE toYear(CreationDate) IN (2022, 2023)
 GROUP BY tag
 HAVING (count_2022 > 10000) AND (count_2023 > 10000)

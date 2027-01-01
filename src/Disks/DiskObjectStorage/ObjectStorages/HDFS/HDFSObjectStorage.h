@@ -69,6 +69,8 @@ public:
 
     std::string getDescription() const override { return url; }
 
+    std::string getDataLocation() const override { return url; }
+
     ObjectStorageType getType() const override { return ObjectStorageType::HDFS; }
 
     bool exists(const StoredObject & object) const override;

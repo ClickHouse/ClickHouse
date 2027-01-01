@@ -418,7 +418,15 @@ Possible values:
 - basic — Use the standard serialization for `Nullable(T)`.
 
 - allow_sparse — Permit `Nullable(T)` to use sparse encoding.
+
+- compact_null_map — The same as `allow_sparse`, and the null map is written in the compact form:
+  a granule without NULLs (or with only NULLs) takes a few bytes in the null map stream instead of a byte per row,
+  and it is read without creating the null map in memory. The parts written with this version cannot be read by
+  older versions of ClickHouse.
+
+This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
 )", 0, \
+        {"27.1", "basic", "basic", "New value `compact_null_map`"}, \
         {"25.12", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeObjectSerializationVersion, object_serialization_version, "v3", R"(
 Serialization version for JSON data type. Required for compatibility.
@@ -506,8 +514,29 @@ Applies to Wide parts, and to Compact parts that do not store their `SHARED` pat
 
 Possible values:
 - `v1` - for each granule the data of every `SHARED` path in path order, with the start of every path's data recorded in a marks stream, so that a read of some paths decodes only them.
+- `v2` - `v1`, and in Wide parts also the regions: the data of each substream of every `SHARED` path stored apart for the whole part, with its own marks, so that a read of some paths reads only their bytes. The regions are written at the end of the part write; the data is buffered until then in memory up to `serialization_spill_max_bytes_to_buffer` and spilled to temporary files beyond it. Compact parts are written as `v1`.
 )", 0, \
         {"26.11", "v1", "v1", "New setting"}) \
+    DECLARE(UInt64, serialization_spill_max_bytes_to_buffer, 134217728, R"(
+The memory a part write uses to buffer serialized data of all its columns together before spilling it to temporary files. The data a part write buffers is the regions of the `SHARED` typed paths of JSON columns written with `object_typed_shared_data_serialization_version = 'v2'`. 0 means no limit (everything is buffered in memory).
+)", 0, \
+        {"27.1", "134217728", "134217728", "New setting"}) \
+    DECLARE(UInt64, serialization_spill_max_temporary_data_size, 0, R"(
+The maximum compressed bytes of serialized data that a part write spills to the server's temporary storage. Data that does not fit is spilled to the part's disk. 0 means no limit of its own. The limit is within the server's limit for all part writes together (`max_temporary_data_on_disk_size_for_serialization_spills`, or `max_temporary_data_on_disk_ratio_for_serialization_spills` of the temporary storage) and within `max_temporary_data_on_disk_size`.
+)", 0, \
+        {"27.1", "0", "0", "New setting"}) \
+    DECLARE(MergeTreeSerializationSpillErrorMode, serialization_spill_error_mode, "throw", R"(
+What a part write does when an error loses serialized data already spilled to the server's temporary storage.
+
+Possible values:
+- `throw` - the part write fails.
+- `skip` - the part is written without what the serialization built from the spilled data: for JSON columns, without the regions of the `SHARED` typed paths, which are then read from the plain layout. Data lost while the regions are written leaves the regions written before it in the part, unread until the part is merged: up to the size of the `SHARED` typed paths' data.
+)", 0, \
+        {"27.1", "throw", "throw", "New setting"}) \
+    DECLARE(Bool, serialization_spill_to_part_disk_only, false, R"(
+Spill serialized data of a part write to the part's disk from the start, into a temporary directory of the table, without using the server's temporary storage. It is done regardless of this setting when the server's temporary storage is the distributed cache.
+)", 0, \
+        {"27.1", "false", "false", "New setting"}) \
     DECLARE(UInt64, max_shared_typed_paths_to_store_separately_in_compact_parts, 256, R"(
 In Compact parts, the typed paths declared `SHARED` in a JSON type are stored like ordinary typed paths, each in substreams of its own, if the type has at most this many of them; otherwise they are stored together as in Wide parts. A Compact part has a single data file, so separate substreams cost no files, but every substream adds marks and an entry to the list of the part's substreams. A narrow read then decompresses only its paths.
 
@@ -1697,6 +1726,11 @@ High-cardinality primary keys, e.g. involving timestamp columns of type
 Allow to use adaptive writer buffers during writing dynamic subcolumns to
 reduce memory usage
 )", 0) \
+    DECLARE(Bool, use_adaptive_write_buffer_for_skip_indexes, true, R"(
+Allow to use adaptive write buffers when writing skip index streams to
+reduce memory usage
+)", 0, \
+        {"27.1", false, true, "New setting. Adaptive write buffers for skip index streams"}) \
     DECLARE(Bool, optimize_row_order_if_no_order_by, false, R"(
 Controls whether row order optimization (see `optimize_row_order`) is applied
 automatically on insert for tables with an empty sorting key, i.e. tables
@@ -2435,6 +2469,8 @@ Reject primary/secondary indexes and sorting keys with identical expressions, an
     DECLARE(Bool, allow_minmax_index_for_json, false, R"(
 Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default because the minmax
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
+
+A JSON column of such an index is never used to skip granules: its bounds may not cover all the values of a granule.
     )", 0, \
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_tuple_element_aggregation, false, R"(
@@ -3001,7 +3037,8 @@ Background merge and mutation reads use the filesystem cache as a temporary buff
         {"26.11", false, false, "New experimental setting."}) \
     DECLARE(Bool, force_read_through_cache_for_merges, false, R"(
 Controls how background merge and mutation reads handle cache misses. When disabled, existing cached ranges are used, but missing ranges are read directly from the underlying storage without populating the cache. When enabled, missing ranges are read through and stored in the filesystem cache, and in the distributed cache when enabled. This can warm data for later reads, but also consumes cache capacity.
-)", EXPERIMENTAL) \
+)", 0, \
+        {"27.1", false, false, "The setting is production-ready. The default is unchanged."}) \
     DECLARE(Bool, cache_populated_by_fetch, false, R"(
 <Note>
 This setting applies only to ClickHouse Cloud.
@@ -3229,6 +3266,12 @@ Compression codec selecting order for a column:
 The codec combinator `FirstApplicable` selects a codec for the data type of every column (and every stream of it),
 e.g. `FirstApplicable(PCO, ZSTD(3))` compresses numbers with `PCO` and other data with `ZSTD(3)`. At least one of its
 alternatives must be applicable to any data type, and lossy codecs are not allowed among them.
+
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is
+rejected here unless it is inside `FirstApplicable`, because the other columns could not be compressed with it.
+`Delta` and `Gorilla` are accepted: without a data type they compress values of one byte.
+Enabling `allow_suspicious_codecs` skips this check.
+
 Default value: an empty string (not defined).
 )", 0, \
         {"25.4", "", "", "New setting"}) \
@@ -4012,11 +4055,16 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
     {
         const auto & setting_name = setting.getName();
         size_t col = 0;
-        res_columns[col++]->insert(setting_name);
-        res_columns[col++]->insert(setting.getValueString(/* show_secrets */ true));
-        res_columns[col++]->insert(setting.getDefaultValueString(/* show_secrets */ true));
-        res_columns[col++]->insert(setting.isValueChanged());
-        res_columns[col++]->insert(setting.getDescription());
+        res_columns[col]->insert(setting_name);
+        ++col;
+        res_columns[col]->insert(setting.getValueString(/* show_secrets */ true));
+        ++col;
+        res_columns[col]->insert(setting.getDefaultValueString(/* show_secrets */ true));
+        ++col;
+        res_columns[col]->insert(setting.isValueChanged());
+        ++col;
+        res_columns[col]->insert(setting.getDescription());
+        ++col;
         Field min;
         Field max;
         VectorWithMemoryTracking<Field> disallowed_values;
@@ -4037,13 +4085,20 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         for (const auto & value : disallowed_values)
                 disallowed_array.emplace_back(MergeTreeSettings::valueToStringUtil(setting_name, value));
 
-        res_columns[col++]->insert(min);
-        res_columns[col++]->insert(max);
-        res_columns[col++]->insert(disallowed_array);
-        res_columns[col++]->insert(writability == SettingConstraintWritability::CONST);
-        res_columns[col++]->insert(setting.getTypeName());
-        res_columns[col++]->insert(setting.getTier() == SettingsTierType::OBSOLETE);
-        res_columns[col++]->insert(setting.getTier());
+        res_columns[col]->insert(min);
+        ++col;
+        res_columns[col]->insert(max);
+        ++col;
+        res_columns[col]->insert(disallowed_array);
+        ++col;
+        res_columns[col]->insert(writability == SettingConstraintWritability::CONST);
+        ++col;
+        res_columns[col]->insert(setting.getTypeName());
+        ++col;
+        res_columns[col]->insert(setting.getTier() == SettingsTierType::OBSOLETE);
+        ++col;
+        res_columns[col]->insert(setting.getTier());
+        ++col;
     }
 }
 

@@ -203,7 +203,7 @@ void StorageGCSConfiguration::fromAST(ASTs & args, ContextPtr context, bool with
 }
 
 ObjectStoragePtr StorageGCSConfiguration::createObjectStorage(
-    ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback /* refresh_credentials_callback */)
+    ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr /* credentials_provider */)
 {
     assertInitialized();
 
