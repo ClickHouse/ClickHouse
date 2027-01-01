@@ -148,10 +148,6 @@ struct PositionalWindowDescription
     [[nodiscard]] bool hasSortDescription() const { return !partition_by.empty() || !order_by.columns.empty(); }
 };
 
-using WindowFunctionDescriptions = VectorWithMemoryTracking<WindowFunctionDescription>;
-
 void validateWindowFunctions(const WindowDescription & window);
-
-using WindowDescriptions = std::unordered_map<std::string, WindowDescription>;
 
 }

@@ -7,7 +7,6 @@
 #include <Access/AccessControl.h>
 
 #include <Core/Block.h>
-#include <DataTypes/DataTypeInterval.h>
 
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -15,7 +14,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTOrderByElement.h>
-#include <Parsers/ASTInterpolateElement.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
@@ -44,7 +42,6 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/ExpressionAnalyzer.h>
-#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/JoinedTables.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
@@ -61,7 +58,6 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ExtremesStep.h>
-#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitRangeStep.h>
@@ -160,7 +156,6 @@ namespace Setting
     extern const SettingsUInt64 parallel_replica_offset;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
     extern const SettingsBool use_concurrency_control;
-    extern const SettingsBool use_with_fill_by_sorting_prefix;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
@@ -182,9 +177,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int PARAMETER_OUT_OF_BOUND;
     extern const int INVALID_LIMIT_EXPRESSION;
-    extern const int INVALID_WITH_FILL_EXPRESSION;
     extern const int ACCESS_DENIED;
-    extern const int UNKNOWN_IDENTIFIER;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
 }
@@ -1203,54 +1196,6 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
 }
 
 
-static std::pair<Field, DataTypePtr> getWithFillFieldValue(const ASTPtr & node, ContextPtr context)
-{
-    auto field_type = evaluateConstantExpression(node, context);
-
-    if (!isColumnedAsNumber(field_type.second))
-        throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                        "Illegal type {} of WITH FILL expression, must be numeric type", field_type.second->getName());
-
-    return field_type;
-}
-
-static std::pair<Field, std::optional<IntervalKind>> getWithFillValueWithIntervalKind(const ASTPtr & node, const ContextPtr & context)
-{
-    auto [field, type] = evaluateConstantExpression(node, context);
-
-    if (const auto * type_interval = typeid_cast<const DataTypeInterval *>(type.get()))
-        return std::make_pair(std::move(field), type_interval->getKind());
-
-    if (isColumnedAsNumber(type))
-        return std::make_pair(std::move(field), std::nullopt);
-
-    throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                    "Illegal type {} of WITH FILL expression, must be numeric type", type->getName());
-}
-
-static FillColumnDescription getWithFillDescription(const ASTOrderByElement & order_by_elem, const ContextPtr & context)
-{
-    FillColumnDescription descr;
-
-    if (order_by_elem.getFillFrom())
-        std::tie(descr.fill_from, descr.fill_from_type) = getWithFillFieldValue(order_by_elem.getFillFrom(), context);
-    if (order_by_elem.getFillTo())
-        std::tie(descr.fill_to, descr.fill_to_type) = getWithFillFieldValue(order_by_elem.getFillTo(), context);
-
-    if (order_by_elem.getFillStep())
-        std::tie(descr.fill_step, descr.step_kind) = getWithFillValueWithIntervalKind(order_by_elem.getFillStep(), context);
-    else
-        descr.fill_step = order_by_elem.direction;
-
-    if (order_by_elem.getFillStaleness())
-        std::tie(descr.fill_staleness, descr.staleness_kind) = getWithFillValueWithIntervalKind(order_by_elem.getFillStaleness(), context);
-
-    if (const auto reason = checkFillDescription(descr, order_by_elem.direction); !reason.empty())
-        throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION, "{}", reason);
-
-    return descr;
-}
-
 SortDescription InterpreterSelectQuery::getSortDescription(const ASTSelectQuery & query, const ContextPtr & context_)
 {
     SortDescription order_descr;
@@ -1270,97 +1215,15 @@ SortDescription InterpreterSelectQuery::getSortDescription(const ASTSelectQuery 
             alias = identifier->name();
 
         if (order_by_elem.with_fill)
-        {
-            FillColumnDescription fill_desc = getWithFillDescription(order_by_elem, context_);
-            order_descr.emplace_back(alias, column_name, order_by_elem.direction, order_by_elem.nulls_direction, collator, true, fill_desc);
-        }
-        else
-            order_descr.emplace_back(alias, column_name, order_by_elem.direction, order_by_elem.nulls_direction, collator);
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "`WITH FILL` of the old query analysis is removed, but the query has one");
+
+        order_descr.emplace_back(alias, column_name, order_by_elem.direction, order_by_elem.nulls_direction, collator);
     }
 
     order_descr.compile_sort_description = context_->getSettingsRef()[Setting::compile_sort_description];
     order_descr.min_count_to_compile_sort_description = context_->getSettingsRef()[Setting::min_count_to_compile_sort_description];
 
     return order_descr;
-}
-
-static InterpolateDescriptionPtr getInterpolateDescription(
-    const ASTSelectQuery & query, const Block & source_block, const Block & result_block, const Aliases & aliases, ContextPtr context)
-{
-    InterpolateDescriptionPtr interpolate_descr;
-    if (query.interpolate())
-    {
-        NamesAndTypesList source_columns;
-        ColumnsWithTypeAndName result_columns;
-        ASTPtr exprs = make_intrusive<ASTExpressionList>();
-
-        if (query.interpolate()->children.empty())
-        {
-            std::unordered_map<String, DataTypePtr> column_names;
-            for (const auto & column : result_block.getColumnsWithTypeAndName())
-                column_names[column.name] = column.type;
-            NameSet order_by_names;
-            for (const auto & elem : query.orderBy()->children)
-            {
-                auto name = elem->as<ASTOrderByElement>()->children.front()->getColumnName();
-                order_by_names.insert(name);
-                column_names.erase(name);
-            }
-            std::erase_if(column_names, [&](const auto & pair)
-            {
-                if (auto it = aliases.find(pair.first); it != aliases.end())
-                    return order_by_names.contains(it->second->getColumnName());
-                return false;
-            });
-            for (const auto & [name, type] : column_names)
-            {
-                source_columns.emplace_back(name, type);
-                result_columns.emplace_back(type, name);
-                exprs->children.emplace_back(make_intrusive<ASTIdentifier>(name));
-            }
-        }
-        else
-        {
-            NameSet col_set;
-            for (const auto & elem : query.interpolate()->children)
-            {
-                const auto & interpolate = elem->as<ASTInterpolateElement &>();
-
-                if (const ColumnWithTypeAndName *result_block_column = result_block.findByName(interpolate.column))
-                {
-                    if (!col_set.insert(result_block_column->name).second)
-                        throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                            "Duplicate INTERPOLATE column '{}'", interpolate.column);
-
-                    result_columns.emplace_back(result_block_column->type, result_block_column->name);
-                }
-                else
-                    throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
-                        "Missing column '{}' as an INTERPOLATE expression target", interpolate.column);
-
-                exprs->children.emplace_back(interpolate.expr->clone());
-            }
-
-            col_set.clear();
-            for (const auto & column : result_block)
-            {
-                source_columns.emplace_back(column.name, column.type);
-                col_set.insert(column.name);
-            }
-            for (const auto & column : source_block)
-                if (!col_set.contains(column.name))
-                    source_columns.emplace_back(column.name, column.type);
-        }
-
-        ActionsDAG actions = analyzeExpressionToActionsDAG(exprs, source_columns, context, true);
-        ActionsDAG conv_dag = ActionsDAG::makeConvertingActions(actions.getResultColumns(),
-            result_columns, ActionsDAG::MatchColumnsMode::Position, context, true);
-        ActionsDAG merge_dag = ActionsDAG::merge(std::move(actions), std::move(conv_dag));
-
-        interpolate_descr = std::make_shared<InterpolateDescription>(std::move(merge_dag), aliases);
-    }
-
-    return interpolate_descr;
 }
 
 /// The LIMIT/OFFSET expression value can be either UInt64 or Float64, negative or positive.
@@ -1795,11 +1658,6 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                 executeExpression(query_plan, expressions.before_limit_by, "Before LIMIT BY");
                 executeLimitBy(query_plan);
             }
-
-            /// WITH FILL / INTERPOLATE must run only on the finalizing node (to_stage == Complete),
-            /// over the merged stream, not per shard - otherwise fill rows are duplicated after the merge.
-            if (options.to_stage == QueryProcessingStage::Complete)
-                executeWithFill(query_plan);
 
             const bool has_limit_range = query.limitAfter() || query.limitUntil();
 
@@ -2522,33 +2380,6 @@ void InterpreterSelectQuery::executeLimitBy(QueryPlan & query_plan)
         query_plan.addStep(make_limit_by_step(limit_length, 0));
     }
 }
-
-void InterpreterSelectQuery::executeWithFill(QueryPlan & query_plan)
-{
-    auto & query = getSelectQuery();
-    if (query.orderBy())
-    {
-        SortDescription sort_description = getSortDescription(query, context);
-        /// `FillingStep` derives the columns to fill from the sort description.
-        const bool has_fill = std::any_of(
-            sort_description.begin(), sort_description.end(), [](const auto & desc) { return desc.with_fill; });
-
-        if (!has_fill)
-            return;
-
-        InterpolateDescriptionPtr interpolate_descr =
-            getInterpolateDescription(query, *source_header, *result_header, syntax_analyzer_result->aliases, context);
-
-        const Settings & settings = context->getSettingsRef();
-        auto filling_step = std::make_unique<FillingStep>(
-            query_plan.getCurrentHeader(),
-            std::move(sort_description),
-            interpolate_descr,
-            settings[Setting::use_with_fill_by_sorting_prefix]);
-        query_plan.addStep(std::move(filling_step));
-    }
-}
-
 
 void InterpreterSelectQuery::executeLimit(QueryPlan & query_plan)
 {
