@@ -69,12 +69,15 @@ namespace ErrorCodes
 namespace
 {
 
-void syncLocalPath(const fs::path & path, int open_flags, bool is_directory)
+void syncLocalPath(const fs::path & fs_path, bool is_directory)
 {
+    const String path = pathToGenericString(fs_path);
+    const char * kind = is_directory ? "directory" : "file";
+
     /// `O_CLOEXEC` keeps the descriptor from leaking into processes spawned concurrently, which would pin unlinked files.
-    int fd = ::open(path.c_str(), open_flags | O_CLOEXEC);
+    int fd = is_directory ? platformOpenDirectory(path) : platformOpenFile(path, O_RDONLY | O_CLOEXEC);
     if (fd == -1)
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open {} {}", is_directory ? "directory" : "file", path);
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open {} {}", kind, path);
 
     SCOPE_EXIT({
         if (fd != -1)
@@ -85,21 +88,17 @@ void syncLocalPath(const fs::path & path, int open_flags, bool is_directory)
     });
 
     const int sync_result =
-#if defined(OS_DARWIN)
-        ::fsync(fd);
+#if defined(OS_LINUX) || defined(OS_FREEBSD)
+        /// The entries of a directory are its metadata, which `fdatasync` does not have to write.
+        is_directory ? ::fsync(fd) : platformFDataSync(fd);
 #else
-        is_directory ? ::fsync(fd) : ::fdatasync(fd);
+        platformFDataSync(fd);
 #endif
     if (sync_result == -1)
-        ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_FSYNC,
-            path,
-            "Cannot synchronize {} {}",
-            is_directory ? "directory" : "file",
-            path);
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, path, "Cannot synchronize {} {}", kind, path);
 
     if (::close(std::exchange(fd, -1)) == -1)
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_CLOSE_FILE, path, "Cannot close {} {}", is_directory ? "directory" : "file", path);
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_CLOSE_FILE, path, "Cannot close {} {}", kind, path);
 }
 
 std::atomic<UInt64> unsettled_file_reads{0};
@@ -724,17 +723,12 @@ SyncGuardPtr DiskLocal::getDirectorySyncGuard(const String & path) const
 
 void DiskLocal::syncFile(const String & path) const
 {
-    syncLocalPath(fs::path(disk_path) / path, O_RDONLY, /*is_directory=*/false);
+    syncLocalPath(absolutePath(path), /*is_directory=*/false);
 }
 
 void DiskLocal::syncDirectory(const String & path) const
 {
-#ifdef O_DIRECTORY
-    constexpr int directory_flags = O_RDONLY | O_DIRECTORY;
-#else
-    constexpr int directory_flags = O_RDONLY;
-#endif
-    syncLocalPath(fs::path(disk_path) / path, directory_flags, /*is_directory=*/true);
+    syncLocalPath(absolutePath(path), /*is_directory=*/true);
 }
 
 
