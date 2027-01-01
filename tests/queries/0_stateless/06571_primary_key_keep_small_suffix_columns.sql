@@ -82,6 +82,23 @@ SELECT count(), sum(v) FROM t_final FINAL WHERE a = 5;
 
 DROP TABLE t_final;
 
+-- The whole key is in memory without the limit, so `FINAL` uses `b`, although `a` changes in more than 90% of the marks of the two parts.
+DROP TABLE IF EXISTS t_full_key;
+CREATE TABLE t_full_key (a UInt64, b UInt64, s String) ENGINE = ReplacingMergeTree ORDER BY (a, b)
+SETTINGS index_granularity = 1000, index_granularity_bytes = 30000, use_primary_key_cache = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0;
+SYSTEM STOP MERGES t_full_key;
+INSERT INTO t_full_key SELECT 2000, number, '' FROM numbers(20000);
+INSERT INTO t_full_key SELECT number, 0, repeat('x', 3000) FROM numbers(4000);
+
+SELECT 'the small part has more marks', argMin(marks, rows) > 10 * argMax(marks, rows) FROM system.parts
+WHERE database = currentDatabase() AND table = 't_full_key' AND active;
+SELECT 'FINAL layers, full key', count() FROM (EXPLAIN PIPELINE SELECT count() FROM t_full_key FINAL
+    SETTINGS split_parts_ranges_into_intersecting_and_non_intersecting_final = 0) WHERE explain LIKE '%ReplacingSorted%';
+SELECT count() FROM t_full_key FINAL;
+
+DROP TABLE t_full_key;
+
 -- A condition skips the same granules with and without the small columns in memory. With `b` it would select 2 granules.
 DROP TABLE IF EXISTS t_filter;
 CREATE TABLE t_filter (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)

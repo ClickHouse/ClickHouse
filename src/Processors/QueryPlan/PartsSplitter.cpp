@@ -266,8 +266,16 @@ public:
 
     /// Ignores the columns after the first one that changes between at least 90% of the neighbouring marks to read:
     /// they hardly move the borders of the layers, but the filters of the layers compare them for every row.
+    /// Only columns that are in memory because they are small can be ignored.
     void ignoreColumnsAfterSelectiveOne()
     {
+        size_t min_columns = loaded_columns;
+        for (const auto & index : indices)
+            min_columns = std::min(min_columns, index->filter_columns);
+
+        if (min_columns == loaded_columns)
+            return;
+
         for (size_t i = 0; i + 1 < loaded_columns; ++i)
         {
             size_t pairs = 0;
@@ -292,7 +300,7 @@ public:
 
             if (pairs && changes * 10 >= pairs * 9)
             {
-                loaded_columns = i + 1;
+                loaded_columns = std::max(i + 1, min_columns);
                 return;
             }
         }
