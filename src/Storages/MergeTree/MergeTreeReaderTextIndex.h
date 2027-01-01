@@ -123,12 +123,15 @@ private:
     struct ResolvedSearch
     {
         std::vector<PostingListCursor *> cursors;
+        std::vector<ScoreCursor> score_cursors; /// Only for a score column. Empty for other columns.
         TextSearchMode mode = TextSearchMode::Any;
         TextIndexPostingsIntersectionAlgorithm intersection_algorithm = TextIndexPostingsIntersectionAlgorithm::Leapfrog;
     };
 
     /// Also creates the cursors of the column in `lazy_cursors`.
     ResolvedSearch resolveSearch(size_t column_idx);
+    /// The same for a score column, which has no cursors in `lazy_cursors`.
+    ResolvedSearch resolveScoreSearch(size_t column_idx);
 
     /// Evaluates a virtual column for an abandoned pattern query from the virtual column's
     /// default expression (the original search predicate) on the physical columns, for all rows of the block.
@@ -137,25 +140,11 @@ private:
 
     PostingListCursorPtr makeLazyCursor(std::string_view token, const TokenPostingsInfo & token_info);
 
-    /// Scoring state of one scoring predicate of the query.
-    struct ScoreLeaf
-    {
-        /// Positions in `columns_to_read` of the BM25 score column of the predicate and of its match column.
-        size_t score_column = 0;
-        size_t match_column = 0;
-        /// `hasAllTokens` uses the intersection scorer, `hasToken` / `hasAnyTokens` the union scorer.
-        bool intersect = false;
-        /// Built per granule by `initializeScoreLeaves`: one cursor per distinct token of the predicate present
-        /// in this part, sorted by ascending cardinality. Empty when the predicate matches no row: the columns stay 0.
-        std::vector<ScoreCursor> cursors;
-    };
-
-    /// Fills the score column and the match column of `leaf` for rows [row_offset, row_offset + num_rows)
+    /// Whether the column is a score column or the match column of one, so the posting-list paths skip it.
+    [[nodiscard]] bool isFilledByScoringCursors(size_t column_idx) const;
+    /// Fills the score column `column_idx` and the match column of the same predicate for rows [row_offset, row_offset + num_rows)
     /// of `from_mark` in one pass over the scoring cursors.
-    void fillColumnScores(MutableColumns & res_columns, ScoreLeaf & leaf, size_t from_mark, size_t row_offset, size_t num_rows);
-
-    /// Builds the scoring cursors of every leaf of `score_leaves`.
-    void initializeScoreLeaves();
+    void fillColumnScores(MutableColumns & res_columns, size_t column_idx, size_t from_mark, size_t row_offset, size_t num_rows);
     std::shared_ptr<PostingListBM25ScoringCursor> makeScoringCursor(const String & token, const TokenPostingsInfo & token_info);
 
     /// Fills a phrase virtual column from positional data (.pos), matching only the rows of the window.
@@ -234,11 +223,8 @@ private:
     /// Counters of the lazy intersections, added to the profile events when the reader is destroyed.
     LazyPostingsStats lazy_postings_stats;
 
-    /// One leaf per score column, paired with the match column of the same predicate in the constructor.
-    std::vector<ScoreLeaf> score_leaves;
-    bool score_leaves_initialized = false;
-    /// Per column: true for the score and match columns of `score_leaves`, so the posting-list paths skip them.
-    std::vector<bool> filled_with_score;
+    /// Per column: for a score column, the position of the match column of the same predicate, which is filled along with it.
+    VectorWithMemoryTracking<std::optional<size_t>> scoring_filter_columns;
     /// Reads the part's `.dl` document lengths for the rows of the current read step.
     std::unique_ptr<TextIndexDocLengthsReader> score_doc_lengths;
 };

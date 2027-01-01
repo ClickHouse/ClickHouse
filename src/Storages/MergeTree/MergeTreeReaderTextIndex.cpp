@@ -116,7 +116,7 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     /// score column: a row matches exactly when it receives a score contribution (any token for the union
     /// scorer, all tokens for the intersection scorer), so the postings are decoded once for both columns.
     /// The planner reads the score column only along with the match column of the same predicate.
-    filled_with_score.resize(columns_to_read.size(), false);
+    scoring_filter_columns.resize(columns_to_read.size());
 
     for (size_t score_idx = 0; score_idx < columns_to_read.size(); ++score_idx)
     {
@@ -124,7 +124,7 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
             continue;
 
         const auto & score_query = *search_queries[score_idx];
-        std::optional<size_t> match_idx;
+        auto & match_idx = scoring_filter_columns[score_idx];
 
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
@@ -138,17 +138,6 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
                 "Score column {} of the text index '{}' is read without the match column of its predicate {}",
                 columns_to_read[score_idx].name, index_read_task.index.index->index.name, score_query.getFunctionName());
         }
-
-        score_leaves.push_back(ScoreLeaf
-        {
-            .score_column = score_idx,
-            .match_column = *match_idx,
-            .intersect = score_query.getSearchMode() == TextSearchMode::All,
-            .cursors = {},
-        });
-
-        filled_with_score[score_idx] = true;
-        filled_with_score[*match_idx] = true;
     }
 
     auto data_part = getDataPart();
@@ -396,19 +385,15 @@ void MergeTreeReaderTextIndex::initializeColumnSources()
                 ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
         }
 
-        column_sources.push_back(source);
-    }
-
-    /// The scoring cursors fill the match column only where the match is resolved from the postings.
-    for (const auto & leaf : score_leaves)
-    {
-        const auto source = column_sources[leaf.match_column];
-        if (source == TextIndexColumnSource::AlwaysTrue || source == TextIndexColumnSource::Predicate)
+        /// The scoring cursors fill a match column only where the match is resolved from the postings.
+        if (isFilledByScoringCursors(i) && (source == TextIndexColumnSource::AlwaysTrue || source == TextIndexColumnSource::Predicate))
         {
             throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Match column {} of the scoring predicate {} of the text index '{}' cannot be filled from the scoring cursors",
-                columns_to_read[leaf.match_column].name, search_queries[leaf.match_column]->getFunctionName(), index_read_task.index.index->index.name);
+                "Column {} of the scoring predicate {} of the text index '{}' cannot be filled from the scoring cursors",
+                column_name, search_query->getFunctionName(), index_read_task.index.index->index.name);
         }
+
+        column_sources.push_back(source);
     }
 }
 
@@ -459,16 +444,16 @@ std::shared_ptr<PostingListBM25ScoringCursor> MergeTreeReaderTextIndex::makeScor
         *stream_it->second, token_info, score_doc_lengths.get(), condition_text->postingsCache().get(), granule->getIndexIdForCaches());
 }
 
-void MergeTreeReaderTextIndex::initializeScoreLeaves()
+MergeTreeReaderTextIndex::ResolvedSearch MergeTreeReaderTextIndex::resolveScoreSearch(size_t column_idx)
 {
-    score_leaves_initialized = true;
+    ResolvedSearch resolved;
 
     chassert(granule && index_read_task.bm25_score_state);
     const auto & analyzer = granule->getAnalyzer();
 
     /// The whole filter is false in this part: no row of the part is observable, so all scores stay zero.
     if (analyzer.alwaysFalse())
-        return;
+        return resolved;
 
     const auto & scoring_stats = granule->getTextIndexScoringStats();
 
@@ -507,88 +492,82 @@ void MergeTreeReaderTextIndex::initializeScoreLeaves()
     for (const auto & scoring_token : index_read_task.bm25_score_state->tokens)
         scoring_tokens.emplace(scoring_token.token, &scoring_token);
 
-    for (auto & leaf : score_leaves)
+    /// The analysis decodes the postings only of the tokens of the queries that can still match,
+    /// so the tokens are taken from the state of the query, not from all token infos of the granule.
+    const auto & search_query = *search_queries[column_idx];
+    const auto & query_builder = analyzer.getQueryBuilder(search_query);
+    const auto & token_infos = query_builder.tokens;
+
+    /// The predicate matches no row of the part: its columns stay 0.
+    if (query_builder.is_failed)
+        return resolved;
+
+    resolved.mode = search_query.getSearchMode();
+
+    /// The tokens are sorted; a repeated token must contribute once.
+    const String * previous_token = nullptr;
+
+    for (const auto & token : search_query.getTokens())
     {
-        const auto & search_query = *search_queries[leaf.score_column];
-
-        /// The analysis decodes the postings only of the tokens of the queries that can still match,
-        /// so a leaf takes the tokens from the state of its query, not from all token infos of the granule.
-        const auto & query_builder = analyzer.getQueryBuilder(search_query);
-        const auto & token_infos = query_builder.tokens;
-
-        /// The predicate matches no row of the part: its columns stay 0.
-        if (query_builder.is_failed)
+        if (previous_token && *previous_token == token)
             continue;
+        previous_token = &token;
 
-        bool can_match = true;
-
-        /// The tokens are sorted; a repeated token must contribute once.
-        const String * previous_token = nullptr;
-
-        for (const auto & token : search_query.getTokens())
+        auto scoring_token_it = scoring_tokens.find(token);
+        if (scoring_token_it == scoring_tokens.end())
         {
-            if (previous_token && *previous_token == token)
-                continue;
-            previous_token = &token;
-
-            auto scoring_token_it = scoring_tokens.find(token);
-            if (scoring_token_it == scoring_tokens.end())
-            {
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Token '{}' of the scoring predicate {} has no BM25 weight", token, columns_to_read[leaf.score_column].name);
-            }
-
-            auto info_it = token_infos.find(token);
-            std::shared_ptr<PostingListBM25ScoringCursor> cursor;
-            if (info_it != token_infos.end() && info_it->second)
-                cursor = makeScoringCursor(token, *info_it->second);
-
-            /// The token is absent from the readable rows of this part: the predicate never matches
-            /// when it requires the token, otherwise the token contributes 0 to every row.
-            if (!cursor)
-            {
-                if (leaf.intersect)
-                {
-                    can_match = false;
-                    break;
-                }
-
-                continue;
-            }
-
-            leaf.cursors.push_back(ScoreCursor
-            {
-                .cursor = std::move(cursor),
-                .weight = &scoring_token_it->second->weight,
-                .cardinality = info_it->second->cardinality,
-            });
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Token '{}' of the scoring predicate {} has no BM25 weight", token, columns_to_read[column_idx].name);
         }
 
-        if (!can_match)
+        auto info_it = token_infos.find(token);
+        std::shared_ptr<PostingListBM25ScoringCursor> cursor;
+        if (info_it != token_infos.end() && info_it->second)
+            cursor = makeScoringCursor(token, *info_it->second);
+
+        /// The token is absent from the readable rows of this part: the predicate never matches
+        /// when it requires the token, otherwise the token contributes 0 to every row.
+        if (!cursor)
         {
-            leaf.cursors.clear();
+            if (resolved.mode == TextSearchMode::All)
+                return {};
+
             continue;
         }
 
-        /// The conjunction scorer leads with the sparsest cursor.
-        std::ranges::sort(leaf.cursors, {}, &ScoreCursor::cardinality);
+        resolved.score_cursors.push_back(ScoreCursor
+        {
+            .cursor = std::move(cursor),
+            .weight = &scoring_token_it->second->weight,
+            .cardinality = info_it->second->cardinality,
+        });
     }
+
+    /// The conjunction scorer leads with the sparsest cursor.
+    std::ranges::sort(resolved.score_cursors, {}, &ScoreCursor::cardinality);
+    return resolved;
 }
 
-void MergeTreeReaderTextIndex::fillColumnScores(MutableColumns & res_columns, ScoreLeaf & leaf, size_t from_mark, size_t row_offset, size_t num_rows)
+bool MergeTreeReaderTextIndex::isFilledByScoringCursors(size_t column_idx) const
 {
-    auto & score_data = assert_cast<ColumnFloat32 &>(*res_columns[leaf.score_column]).getData();
+    return scoring_filter_columns[column_idx] || std::ranges::contains(scoring_filter_columns, std::make_optional(column_idx));
+}
+
+void MergeTreeReaderTextIndex::fillColumnScores(MutableColumns & res_columns, size_t column_idx, size_t from_mark, size_t row_offset, size_t num_rows)
+{
+    auto & score_data = assert_cast<ColumnFloat32 &>(*res_columns[column_idx]).getData();
     size_t old_size = score_data.size();
     score_data.resize_fill(old_size + num_rows);
 
-    auto & match_column_data = assert_cast<ColumnUInt8 &>(*res_columns[leaf.match_column]).getData();
+    auto & match_column_data = assert_cast<ColumnUInt8 &>(*res_columns[*scoring_filter_columns[column_idx]]).getData();
     chassert(match_column_data.size() == old_size);
     match_column_data.resize_fill(old_size + num_rows, 0);
 
-    if (!score_leaves_initialized)
-        initializeScoreLeaves();
+    auto & resolved = resolved_searches[column_idx];
+    if (!resolved.has_value())
+        resolved = resolveScoreSearch(column_idx);
 
-    if (leaf.cursors.empty())
+    if (resolved->score_cursors.empty())
         return;
 
     requireRowOffsetRepresentable(row_offset);
@@ -597,10 +576,10 @@ void MergeTreeReaderTextIndex::fillColumnScores(MutableColumns & res_columns, Sc
     Float32 * score_ptr = score_data.data() + old_size;
     UInt8 * match_ptr = match_column_data.data() + old_size;
 
-    if (leaf.intersect)
-        scoreCursorsIntersection(score_ptr, match_ptr, leaf.cursors, row_offset, num_rows);
+    if (resolved->mode == TextSearchMode::All)
+        scoreCursorsIntersection(score_ptr, match_ptr, resolved->score_cursors, row_offset, num_rows);
     else
-        scoreCursorsUnion(score_ptr, match_ptr, leaf.cursors, row_offset, num_rows);
+        scoreCursorsUnion(score_ptr, match_ptr, resolved->score_cursors, row_offset, num_rows);
 }
 
 void MergeTreeReaderTextIndex::initializePositionsFile()
@@ -720,9 +699,6 @@ size_t MergeTreeReaderTextIndex::readRows(
         if (!use_lazy_mode)
             mark_postings = buildPostingsForMark(from_mark, RowsRange(from_row, from_row + rows_to_read - 1));
 
-        for (auto & leaf : score_leaves)
-            fillColumnScores(res_columns, leaf, from_mark, from_row, rows_to_read);
-
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             /// Filled once for all rows read, after the loop.
@@ -732,9 +708,13 @@ size_t MergeTreeReaderTextIndex::readRows(
             auto & column_mutable = *res_columns[i];
             const auto & search_query = search_queries[i];
 
-            if (filled_with_score[i])
+            if (isScoreColumn(columns_to_read[i]))
             {
-                /// Filled from the scoring cursors above.
+                fillColumnScores(res_columns, i, from_mark, from_row, rows_to_read);
+            }
+            else if (isFilledByScoringCursors(i))
+            {
+                /// A match column, filled along with its score column.
                 continue;
             }
             else if (column_sources[i] == TextIndexColumnSource::AlwaysTrue)
@@ -915,7 +895,7 @@ std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t m
 
     for (size_t i = 0; i < columns_to_read.size(); ++i)
     {
-        if (column_sources[i] != TextIndexColumnSource::Postings || filled_with_score[i])
+        if (column_sources[i] != TextIndexColumnSource::Postings || isFilledByScoringCursors(i))
             continue;
 
         const auto & search_query = search_queries[i];
@@ -1026,11 +1006,6 @@ void MergeTreeReaderTextIndex::resetCursors()
     for (auto & stream : phrase_streams)
         stream.reset();
     phrase_chunks.assign(phrase_chunks.size(), {});
-
-    for (auto & leaf : score_leaves)
-        leaf.cursors.clear();
-
-    score_leaves_initialized = false;
 }
 
 void MergeTreeReaderTextIndex::cleanupPostingsBlocks(const RowsRange & range)
@@ -1079,7 +1054,10 @@ void MergeTreeReaderTextIndex::fillColumn(IColumn & column, const PostingList & 
 const PostingList * MergeTreeReaderTextIndex::getFoldedPostings(size_t column_idx) const
 {
     const auto source = column_sources[column_idx];
-    if (use_lazy_mode || source == TextIndexColumnSource::AlwaysTrue || source == TextIndexColumnSource::Predicate || filled_with_score[column_idx])
+    if (use_lazy_mode || source == TextIndexColumnSource::AlwaysTrue || source == TextIndexColumnSource::Predicate)
+        return nullptr;
+
+    if (isFilledByScoringCursors(column_idx))
         return nullptr;
 
     const auto & search_query = search_queries[column_idx];
