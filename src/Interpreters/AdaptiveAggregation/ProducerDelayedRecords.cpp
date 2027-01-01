@@ -185,13 +185,9 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     size_t key_bytes = 0;
     size_t record_bytes = 0;
 
-    /// Appends the records [begin, end) of keys of fixed-width values and a string in a loop without calls (see
-    /// `PartitionedRecordBuffer::appendBatch`), which reads its inputs through copies instead of the variables that
-    /// the lambdas above capture by reference. `bytes_of(format, i, key_size)` gives the size of a record, and
-    /// `write_fields(format, i, record, hash, key_size, bytes)` writes what precedes its key and returns where the key
-    /// goes. Both take the loop's own copy of the format. The records differ in size, so a pass before the loop adds
-    /// up the sizes. Returns false, and appends nothing, when the state does not expose the buffers of the keys or the
-    /// batch has a constant key.
+    /// Appends the records [begin, end) with `PartitionedRecordBuffer::appendBatch`, whose callbacks here capture copies.
+    /// `write_fields` writes what precedes the key and returns where the key goes. Returns false, and appends nothing,
+    /// when the state does not expose the buffers of the keys or the batch has a constant key.
     const auto append_keys_and_packed_strings
         = [&]<typename Record>(
               [[maybe_unused]] const Record & format,
@@ -413,8 +409,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             const size_t batch_end = std::min(total, batch_begin + argument_rows.size());
             size_t batch_diverged = 0;
 
-            /// The gather below writes the fixed-size arguments. A record with other arguments or slot fields takes the
-            /// loop after this one.
+            /// The gather below writes the fixed-size arguments. Other arguments and slot fields need the loop after this.
             bool batch_appended = false;
             [[maybe_unused]] char ** const batch_records = argument_rows.data();
             if constexpr (is_keys_and_packed_string<RecordKey> && !Record::may_diverge)

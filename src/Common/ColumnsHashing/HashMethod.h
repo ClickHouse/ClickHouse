@@ -541,8 +541,7 @@ struct HashMethodKeysAndPackedString : public columns_hashing_impl::HashMethodBa
         return {getFixedKeys(row), stringOfRow(row, stringPositionOf(row))};
     }
 
-    /// The buffers that `getKeyParts` reads, for a loop over many rows that reads them through copies:
-    /// the packed fixed-width values of every row, null flags included, and the padded buffers of the strings.
+    /// The packed fixed-width values of every row, null flags included, and the padded buffers of the strings.
     struct KeyBuffers
     {
         const Keys * keys;
