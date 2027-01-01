@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 
+set -e
+set -o pipefail
+
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
@@ -30,16 +33,32 @@ CREATE ROW POLICY low_visibility ON policy_low USING visible = 1 TO CURRENT_USER
 CREATE ROW POLICY high_visibility ON policy_high USING visible = 1 TO CURRENT_USER;
 SQL
 
-# The visible rows are identical; only hidden x values differ. Pruning must not expose them.
-${CLICKHOUSE_CLIENT} --multiquery <<'SQL' | jq -cs 'map({data, rows_read: .statistics.rows_read})'
+# Hidden values must not affect the visible result or the client-visible read count.
+${CLICKHOUSE_CLIENT} --multiquery <<'SQL' | jq -cs -r '.[] | [(.data[0] | to_entries[0].value), .data[0].x, .statistics.rows_read] | @tsv'
 SELECT 'statistics low', x FROM policy_low ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 1 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SELECT 'statistics high', x FROM policy_high ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 1 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SELECT 'statistics control low', x FROM policy_low ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 0 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SELECT 'statistics control high', x FROM policy_high ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 0 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SQL
 
 ${CLICKHOUSE_CLIENT} --multiquery <<'SQL'
@@ -64,15 +83,31 @@ CREATE ROW POLICY low_visibility_mm ON policy_low_mm USING visible = 1 TO CURREN
 CREATE ROW POLICY high_visibility_mm ON policy_high_mm USING visible = 1 TO CURRENT_USER;
 SQL
 
-${CLICKHOUSE_CLIENT} --multiquery <<'SQL' | jq -cs 'map({data, rows_read: .statistics.rows_read})'
+${CLICKHOUSE_CLIENT} --multiquery <<'SQL' | jq -cs -r '.[] | [(.data[0] | to_entries[0].value), .data[0].x, .statistics.rows_read] | @tsv'
 SELECT 'minmax low', x FROM policy_low_mm ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 1 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SELECT 'minmax high', x FROM policy_high_mm ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 1 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SELECT 'minmax control low', x FROM policy_low_mm ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 0 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SELECT 'minmax control high', x FROM policy_high_mm ORDER BY x DESC LIMIT 1
-SETTINGS max_threads = 1, use_statistics_for_top_k = 0 FORMAT JSON;
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0,
+         use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0,
+         enable_parallel_replicas = 0, serialize_query_plan = 0,
+         allow_prefetched_read_pool_for_local_filesystem = 0,
+         allow_prefetched_read_pool_for_remote_filesystem = 0 FORMAT JSON;
 SQL
 
 ${CLICKHOUSE_CLIENT} --multiquery <<'SQL'

@@ -1,0 +1,8 @@
+statistics low	1000	2000
+statistics high	1000	2000
+statistics control low	1000	2000
+statistics control high	1000	2000
+minmax low	1000	2000
+minmax high	1000	2000
+minmax control low	1000	2000
+minmax control high	1000	2000
