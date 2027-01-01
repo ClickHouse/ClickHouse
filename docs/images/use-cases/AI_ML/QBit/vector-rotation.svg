@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="884" height="356" viewBox="0 0 884 356" font-family="Arial, sans-serif" fill="#182335">
+  <title>The same two unit vectors before and after rotating both by 45 degrees</title>
+  <rect width="884" height="356" fill="white"/>
+  <text x="214" y="35" font-size="23" text-anchor="middle" font-weight="700" fill="#182335">Original coordinates</text>
+  <path d="M69 60V302h252" stroke="#9ba8b9" stroke-width="1.8" fill="none"/>
+  <path d="M69 84a218 218 0 0 1 218 218" stroke="#d4dce5" stroke-width="2" fill="none" stroke-dasharray="5 5"/>
+  <text x="49" y="90" font-size="18" text-anchor="middle" font-weight="400" fill="#49576c">1</text>
+  <text x="287" y="329" font-size="18" text-anchor="middle" font-weight="400" fill="#49576c">1</text>
+  <text x="56" y="325" font-size="18" text-anchor="middle" font-weight="400" fill="#49576c">0</text>
+  <path d="M69 302L135.0 302.0A66 66 0 0 0 121.8 262.4Z" fill="#ffe87a"/>
+  <path d="M69 302L272.0 302.0" stroke="#007563" stroke-width="4"/>
+  <path d="M287.0 302.0L272.0 295.0L272.0 309.0Z" fill="#007563"/>
+  <text x="303" y="290" font-size="20" text-anchor="start" font-weight="700" fill="#007563">A (1, 0)</text>
+  <path d="M69 171.2H243.4V302" stroke="#6143bc" stroke-dasharray="4 5" opacity="0.5" fill="none"/>
+  <path d="M69 302L231.4 180.2" stroke="#6143bc" stroke-width="4"/>
+  <path d="M243.4 171.2L227.2 174.6L235.6 185.8Z" fill="#6143bc"/>
+  <text x="246" y="157" font-size="20" text-anchor="start" font-weight="700" fill="#6143bc">B (0.8, 0.6)</text>
+  <text x="167" y="275" font-size="18" text-anchor="middle" font-weight="700" fill="#182335">37°</text>
+  <text x="641" y="35" font-size="23" text-anchor="middle" font-weight="700" fill="#182335">After a 45° rotation</text>
+  <path d="M496 60V302h252" stroke="#9ba8b9" stroke-width="1.8" fill="none"/>
+  <path d="M496 84a218 218 0 0 1 218 218" stroke="#d4dce5" stroke-width="2" fill="none" stroke-dasharray="5 5"/>
+  <text x="476" y="90" font-size="18" text-anchor="middle" font-weight="400" fill="#49576c">1</text>
+  <text x="714" y="329" font-size="18" text-anchor="middle" font-weight="400" fill="#49576c">1</text>
+  <text x="483" y="325" font-size="18" text-anchor="middle" font-weight="400" fill="#49576c">0</text>
+  <path d="M496 302L542.7 255.3A66 66 0 0 0 505.3 236.7Z" fill="#ffe87a"/>
+  <path d="M496 147.9H650.1V302" stroke="#007563" stroke-dasharray="4 5" opacity="0.5" fill="none"/>
+  <path d="M496 302L639.5 158.5" stroke="#007563" stroke-width="4"/>
+  <path d="M650.1 147.9L634.6 153.5L644.5 163.4Z" fill="#007563"/>
+  <text x="662" y="141" font-size="20" text-anchor="start" font-weight="700" fill="#007563">A (0.71, 0.71)</text>
+  <path d="M496 86.2H526.8V302" stroke="#6143bc" stroke-dasharray="4 5" opacity="0.5" fill="none"/>
+  <path d="M496 302L524.7 101.0" stroke="#6143bc" stroke-width="4"/>
+  <path d="M526.8 86.2L517.8 100.1L531.6 102.0Z" fill="#6143bc"/>
+  <text x="540" y="81" font-size="20" text-anchor="start" font-weight="700" fill="#6143bc">B (0.14, 0.99)</text>
+  <text x="542" y="216" font-size="18" text-anchor="middle" font-weight="700" fill="#182335">37°</text>
+</svg>
