@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: needs Tensor Engine
+-- no-fasttest: needs the tensor library
 
 -- Products of vectors and constant matrices of the rows that the filter keeps, aggregated without leaving the GPU.
 -- Every query runs on the GPU and then on the CPU, with the same results in the reference.

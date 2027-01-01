@@ -43,7 +43,7 @@ Expression parse(std::string_view text)
         else if (c == ')')
         {
             if (lists.size() < 2)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unbalanced parentheses in a graph of Tensor Engine");
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unbalanced parentheses in a graph of tensors");
             Expression list = std::move(lists.back());
             lists.pop_back();
             lists.back().items.push_back(std::move(list));
@@ -59,7 +59,7 @@ Expression parse(std::string_view text)
         }
     }
     if (lists.size() != 1 || lists[0].items.size() != 1)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A graph of Tensor Engine must be one expression");
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A graph of tensors must be one expression");
     return std::move(lists[0].items[0]);
 }
 

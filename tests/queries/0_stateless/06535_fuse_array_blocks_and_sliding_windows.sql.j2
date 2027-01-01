@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: needs Tensor Engine
+-- no-fasttest: needs the tensor library
 
 SET allow_experimental_fixed_array_type = 1, enable_analyzer = 1, fuse_tensor_functions_of_arrays = 1;
 
@@ -32,7 +32,7 @@ FROM numbers(100);
 
 SELECT 'Whether it is a graph, the type, and the largest difference from the separate functions';
 {% for name, expression in expressions -%}
-SELECT '{{ name }}', (SELECT countIf(explain LIKE '%Tensor Engine%') FROM (EXPLAIN SELECT {{ expression }} FROM images SETTINGS fuse_tensor_functions = 1)) AS is_graph,
+SELECT '{{ name }}', (SELECT countIf(explain LIKE '%Tensor graph%') FROM (EXPLAIN SELECT {{ expression }} FROM images SETTINGS fuse_tensor_functions = 1)) AS is_graph,
     any(toTypeName(l.r)), max(arrayMax(arrayMap((x, y) -> abs(x - y), arrayFlatten([l.r]), arrayFlatten([s.r])))) < 2e-6 AS is_close
 FROM (SELECT id, {{ expression }} AS r FROM images SETTINGS fuse_tensor_functions = 1) AS l
 INNER JOIN (SELECT id, {{ expression }} AS r FROM images SETTINGS fuse_tensor_functions = 0) AS s ON l.id = s.id;

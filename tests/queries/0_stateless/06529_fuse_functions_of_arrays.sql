@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: needs Tensor Engine
+-- no-fasttest: needs the tensor library
 
 -- With `fuse_tensor_functions_of_arrays`, functions of columns of `Array` are one graph if all rows of a block have arrays of the same size.
 
@@ -26,8 +26,8 @@ SELECT arraySum(arrayMap((x, y) -> x - y, arrayMap(x -> x * 2, a), arrayPushBack
 
 SELECT 'number of graphs';
 SET fuse_tensor_functions_of_arrays = 0;
-SELECT countIf(explain LIKE '%Tensor Engine%') FROM (EXPLAIN SELECT arraySum(arrayMap(x -> x * 2, a)) FROM arrays);
+SELECT countIf(explain LIKE '%Tensor graph%') FROM (EXPLAIN SELECT arraySum(arrayMap(x -> x * 2, a)) FROM arrays);
 SET fuse_tensor_functions_of_arrays = 1;
-SELECT countIf(explain LIKE '%Tensor Engine%') FROM (EXPLAIN SELECT arraySum(arrayMap(x -> x * 2, a)) FROM arrays);
+SELECT countIf(explain LIKE '%Tensor graph%') FROM (EXPLAIN SELECT arraySum(arrayMap(x -> x * 2, a)) FROM arrays);
 
 DROP TABLE arrays;

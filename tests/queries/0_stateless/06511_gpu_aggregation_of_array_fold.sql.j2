@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: needs Tensor Engine
+-- no-fasttest: needs the tensor library
 
 -- `arrayFold` of tensors on the rows that the filter keeps, aggregated without leaving the GPU.
 -- Every query runs on the GPU and then on the CPU, with the same rounded results in the reference.

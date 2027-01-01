@@ -35,7 +35,7 @@ inline void checkVersion()
 {
     if (te_abi_version() != TE_ABI_VERSION)
         throw Exception(
-            ErrorCodes::LOGICAL_ERROR, "Unexpected version of the ABI of Tensor Engine: {}, expected {}", te_abi_version(), TE_ABI_VERSION);
+            ErrorCodes::LOGICAL_ERROR, "Unexpected version of the ABI of the tensor library: {}, expected {}", te_abi_version(), TE_ABI_VERSION);
 }
 
 inline uint32_t getDType(TypeIndex element_type)
@@ -70,7 +70,7 @@ inline TypeIndex getElementType(uint32_t dtype)
         case TE_UINT16: return TypeIndex::UInt16;
         case TE_UINT32: return TypeIndex::UInt32;
         case TE_UINT64: return TypeIndex::UInt64;
-        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of the elements from Tensor Engine: {}", dtype);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of the elements from the tensor library: {}", dtype);
     }
 }
 
@@ -115,7 +115,7 @@ inline void forgetConstant(const uint8_t * identity)
 {
     te_error error{};
     if (te_forget_constant(identity, &error) != TE_OK)
-        LOG_WARNING(getLogger("TensorEngine"), "Cannot drop a constant from the GPU: {}", std::string_view(error.message));
+        LOG_WARNING(getLogger("TensorGraph"), "Cannot drop a constant from the GPU: {}", std::string_view(error.message));
     updateGPUWeightBytes();
 }
 
@@ -130,7 +130,7 @@ inline void useGPUStream(void * cu_stream)
         uses_gpu = true;
         return;
     }
-    LOG_WARNING(getLogger("TensorEngine"), "Cannot use the GPU stream, the products with constant inputs run on the CPU: {}", std::string_view(error.message));
+    LOG_WARNING(getLogger("TensorGraph"), "Cannot use the GPU stream, the products with constant inputs run on the CPU: {}", std::string_view(error.message));
 }
 
 /// Stops the use of the GPU: the products run on the CPU, and the device, with its cached weights, is dropped.
@@ -152,7 +152,7 @@ inline void useGPU(int32_t index)
         uses_gpu = true;
         return;
     }
-    LOG_WARNING(getLogger("TensorEngine"), "Cannot use the GPU, the products with constant inputs run on the CPU: {}", std::string_view(error.message));
+    LOG_WARNING(getLogger("TensorGraph"), "Cannot use the GPU, the products with constant inputs run on the CPU: {}", std::string_view(error.message));
 }
 
 /// `mismatch_error_code` is for the arguments whose element types or shapes do not fit.

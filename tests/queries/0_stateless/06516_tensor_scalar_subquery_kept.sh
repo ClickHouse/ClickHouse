@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# no-fasttest: needs Tensor Engine
+# no-fasttest: needs the tensor library
 
 # A scalar subquery that reads one tensor leaves it for the next query, and a loop on a GPU leaves its model.
 # The next query must not see tensors that it could not read from the table itself.

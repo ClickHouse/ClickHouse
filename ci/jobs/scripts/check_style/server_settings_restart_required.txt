@@ -5,7 +5,7 @@
 # New entries need a concrete reason (what is bound at startup / why it cannot be re-applied).
 # Checked by check_server_settings_reloadability.py (Style stage).
 
-enable_tensor_engine_gpu	Tensor Engine takes the CUDA device once, at the start of the server, before any query.
+enable_tensor_gpu	The tensor library takes the CUDA device once, at the start of the server, before any query.
 path	Data root directory; all storages, the catalog and disks are initialized from it at startup, so changing it at runtime is equivalent to re-creating the instance.
 seccomp	The seccomp filter is installed once early at startup (TSYNC covers existing threads); the kernel does not allow removing or relaxing an installed filter afterwards.
 filesystem_isolation	The filesystem is isolated once at startup before any thread is created and cannot be changed afterwards.

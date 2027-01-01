@@ -1,8 +1,8 @@
 -- Tags: no-fasttest
--- no-fasttest: needs Tensor Engine
+-- no-fasttest: needs the tensor library
 
 -- `arrayFold` of a tensor over constant arrays is one graph with the steps one after another.
--- `arrayFold` with a tuple as the accumulator is a loop of Tensor Engine: arrays grow, and tokens select rows of tensors.
+-- `arrayFold` with a tuple as the accumulator is a loop of Tensor graph: arrays grow, and tokens select rows of tensors.
 
 SET allow_experimental_fixed_array_type = 1;
 

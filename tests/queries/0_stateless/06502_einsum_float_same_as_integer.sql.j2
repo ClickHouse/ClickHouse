@@ -1,7 +1,7 @@
 -- Tags: no-fasttest
--- no-fasttest: needs Tensor Engine
+-- no-fasttest: needs the tensor library
 
--- `einsum` calculates `Float32` and `Float64` with Tensor Engine, and integers by itself. The results are the same: the values are
+-- `einsum` calculates `Float32` and `Float64` with the tensor library, and integers by itself. The results are the same: the values are
 -- small enough to be exact.
 
 SET allow_experimental_fixed_array_type = 1;

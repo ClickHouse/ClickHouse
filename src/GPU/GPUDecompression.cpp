@@ -334,7 +334,7 @@ void DecompressionBatch::State::launchTensorEngine([[maybe_unused]] Decompressio
                 stream.get(),
                 &error)
             != TE_OK)
-            throw Exception(ErrorCodes::GPU_ERROR, "Tensor Engine cannot expand blocks: {}", error.message);
+            throw Exception(ErrorCodes::GPU_ERROR, "The tensor library cannot expand blocks: {}", error.message);
         appendFromDevice(statuses.tensor_engine_failures, failures, failures_bytes, stream);
     });
 #endif

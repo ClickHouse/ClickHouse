@@ -5747,7 +5747,7 @@ void * Context::takeGPUStreamForTensorEngine() const
 {
     shared->tensor_engine_stream = getGPU().nextStream();
     if (!shared->tensor_engine_stream || !*shared->tensor_engine_stream)
-        throw Exception(ErrorCodes::GPU_ERROR, "The GPU device has no stream for Tensor Engine");
+        throw Exception(ErrorCodes::GPU_ERROR, "The GPU device has no stream for the tensor library");
     return shared->tensor_engine_stream->get();
 }
 

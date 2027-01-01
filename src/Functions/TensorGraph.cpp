@@ -916,7 +916,7 @@ TensorGraphOnGPU::tryCreate(const TensorOperations & operations, const ColumnsWi
     te_error error;
     if (te_model_check_on_device(impl->model.model, descriptors.data(), descriptors.size(), &error) != TE_OK)
     {
-        LOG_DEBUG(getLogger("TensorEngine"), "A graph is not computed on the GPU: {}: {}", std::string_view(error.message), impl->model.text);
+        LOG_DEBUG(getLogger("TensorGraph"), "A graph is not computed on the GPU: {}: {}", std::string_view(error.message), impl->model.text);
         return nullptr;
     }
     return std::shared_ptr<const TensorGraphOnGPU>(new TensorGraphOnGPU(std::move(impl)));

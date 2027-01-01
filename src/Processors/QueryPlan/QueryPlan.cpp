@@ -449,7 +449,7 @@ static void explainStep(const IQueryPlanStep & step, JSONBuilder::JSONMap & map,
                 call_map->add("Operators", call.operators);
                 array->add(std::move(call_map));
             }
-            map.add("Tensor Engine", std::move(array));
+            map.add("Tensor Graphs", std::move(array));
         }
 #endif
     }
@@ -717,7 +717,7 @@ void explainStepDetails(
                     maskExplainText(name);
                 name = name.substr(0, UTF8::computeBytesBeforeWidth(reinterpret_cast<const UInt8 *>(name.data()), name.size(), 0, max_name_length)) + "...";
             }
-            settings.out << prefix << "Tensor Engine: " << name << '\n';
+            settings.out << prefix << "Tensor graph: " << name << '\n';
             settings.out << prefix << "  " << call.operators << '\n';
         }
 #endif

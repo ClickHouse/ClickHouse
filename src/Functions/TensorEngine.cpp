@@ -12,14 +12,14 @@
 
 namespace CurrentMetrics
 {
-    extern const Metric TensorEngineGPUWeightBytes;
+    extern const Metric TensorGraphGPUWeightBytes;
 }
 
 namespace ProfileEvents
 {
-    extern const Event TensorEngineCalls;
-    extern const Event TensorEnginePeakHostBytes;
-    extern const Event TensorEnginePeakGPUBytes;
+    extern const Event TensorGraphCalls;
+    extern const Event TensorGraphPeakHostBytes;
+    extern const Event TensorGraphPeakGPUBytes;
 }
 
 namespace DB::TensorEngine
@@ -44,12 +44,12 @@ void updateGPUWeightBytes()
 {
     /// Under the lock, a value that was read earlier cannot replace a later one.
     const std::lock_guard lock(memory_mutex);
-    CurrentMetrics::set(CurrentMetrics::TensorEngineGPUWeightBytes, te_device_constant_bytes());
+    CurrentMetrics::set(CurrentMetrics::TensorGraphGPUWeightBytes, te_device_constant_bytes());
 }
 
 int32_t recordMemory(int32_t code)
 {
-    ProfileEvents::increment(ProfileEvents::TensorEngineCalls);
+    ProfileEvents::increment(ProfileEvents::TensorGraphCalls);
     const te_memory memory = te_last_call_memory();
     if (auto group = CurrentThread::getGroup())
     {
@@ -57,8 +57,8 @@ int32_t recordMemory(int32_t code)
         while (auto parent = group->getParent())
             group = parent;
         const std::lock_guard lock(memory_mutex);
-        raiseTo(group->performance_counters, ProfileEvents::TensorEnginePeakHostBytes, memory.host_bytes);
-        raiseTo(group->performance_counters, ProfileEvents::TensorEnginePeakGPUBytes, memory.device_bytes);
+        raiseTo(group->performance_counters, ProfileEvents::TensorGraphPeakHostBytes, memory.host_bytes);
+        raiseTo(group->performance_counters, ProfileEvents::TensorGraphPeakGPUBytes, memory.device_bytes);
     }
     updateGPUWeightBytes();
     return code;
