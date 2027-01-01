@@ -11,6 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # 127.0.0.2 is not a local address for the dictionary source, so the invalidate query of `dict_remote` is sent
 # through `RemoteQueryExecutor`, like for a source on another server.
 
+# A local source runs the invalidate query in the default database of its user, not in `DB`, so the table is qualified.
 $CLICKHOUSE_CLIENT --query "
 CREATE TABLE dict_src (id UInt64, val String, tag String, pair Tuple(String, UInt64))
 ENGINE = MergeTree ORDER BY id SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5;
@@ -22,13 +23,13 @@ WHERE database = currentDatabase() AND table = 'dict_src' AND active AND column 
 
 CREATE DICTIONARY dict_local (id UInt64, val String)
 PRIMARY KEY id
-SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'dict_src' INVALIDATE_QUERY 'SELECT tag FROM dict_src LIMIT 1'))
+SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'dict_src' INVALIDATE_QUERY 'SELECT tag FROM $CLICKHOUSE_DATABASE.dict_src LIMIT 1'))
 LAYOUT(FLAT())
 LIFETIME(1);
 
 CREATE DICTIONARY dict_local_tuple (id UInt64, val String)
 PRIMARY KEY id
-SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'dict_src' INVALIDATE_QUERY 'SELECT pair FROM dict_src LIMIT 1'))
+SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'dict_src' INVALIDATE_QUERY 'SELECT pair FROM $CLICKHOUSE_DATABASE.dict_src LIMIT 1'))
 LAYOUT(FLAT())
 LIFETIME(1);
 
