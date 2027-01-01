@@ -9,6 +9,8 @@
 namespace DB
 {
 
+struct CancellationBudget;
+
 /// Compares every element of an array with one element: `equal[i] = lhs[i] == *rhs`.
 using LevenshteinCompareRowFunc = void (*)(const void * lhs, size_t lhs_size, const void * rhs, UInt8 * equal);
 
@@ -51,6 +53,9 @@ struct LevenshteinArrays
     LevenshteinCompareRowFunc compare_row = nullptr;
     LevenshteinCompareOneFunc compare_one = nullptr;
 
+    /// The cost of comparing two elements, in the units of `CancellationBudget`.
+    size_t units_per_comparison = 1;
+
     template <class Element>
     static LevenshteinArrays comparedByRows(std::span<const Element> lhs, std::span<const Element> rhs)
     {
@@ -80,7 +85,11 @@ template <class Accumulator>
 class LevenshteinDistanceWeighted
 {
 public:
-    Float64 calculate(LevenshteinArrays arrays, std::span<const Accumulator> lhs_weights, std::span<const Accumulator> rhs_weights);
+    Float64 calculate(
+        LevenshteinArrays arrays,
+        std::span<const Accumulator> lhs_weights,
+        std::span<const Accumulator> rhs_weights,
+        CancellationBudget & budget);
 
 private:
     PODArray<Accumulator> row;
