@@ -27,6 +27,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/PlannerProjection.h>
 #include <Planner/PlannerProjectionAnalysis.h>
@@ -55,6 +56,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <algorithm>
 #include <ranges>
@@ -681,6 +683,10 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         std::ranges::sort(result.source_column_types);
     }
 
+    /// A stored definition is not checked, so that the table still loads.
+    if (check_settings_of_query)
+        validateAggregateAndWindowFunctionArguments(collectAggregateFunctionNodes(query_tree));
+
     {
         ConvertToASTOptions ast_options;
         ast_options.fully_qualified_identifiers = false;
@@ -814,6 +820,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
+    setPartColumnCodecs(metadata_columns, columns);
     metadata.setColumns(std::move(metadata_columns));
     /// `partition_key` is the parent's, and a read through this projection materializes the parent's
     /// partition values, so the produced key is derived from the parent's columns.

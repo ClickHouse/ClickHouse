@@ -34,8 +34,8 @@ $CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --session_timezone U
     SELECT 'computed_table', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector('${DOTTED_DATABASE}', concat('t', 's'), 'm', min_time = 0, max_time = 10, return_columns = 'id_samples');
 
     -- The same holds for the calls of the table function generated for a PromQL query.
-    SELECT 'promql_dotted_db', value FROM prometheusQuery('${DOTTED_DATABASE}', 'ts', 'm', 1);
-    SELECT 'promql_dotted_table', value FROM prometheusQuery('${DOTTED_DATABASE}', 'metrics.ts', 'm', 1);
+    SELECT 'promql_dotted_db', value FROM prometheusQuery('${DOTTED_DATABASE}', 'ts', 'm', time = 1);
+    SELECT 'promql_dotted_table', value FROM prometheusQuery('${DOTTED_DATABASE}', 'metrics.ts', 'm', time = 1);
 
     DROP DATABASE \`${DOTTED_DATABASE}\`;
 "

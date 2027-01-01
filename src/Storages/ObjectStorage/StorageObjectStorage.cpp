@@ -49,6 +49,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/Common.h>
@@ -1660,7 +1661,7 @@ void StorageObjectStorage::alterSettings(const StorageInMemoryMetadata & new_met
 
     /// The background jobs of the table (the compaction of an Iceberg table) belong to its metadata object and take
     /// the settings from it, so they are stopped before it is replaced and started again if the table has them with
-    /// the new settings. This is how switching `allow_experimental_iceberg_compaction` stops or starts the compaction.
+    /// the new settings. This is how switching `allow_iceberg_compaction` stops or starts the compaction.
     if (configuration->isBackgroundExecutable())
     {
         configuration->finishAllBackgroundJobs();

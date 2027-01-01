@@ -332,6 +332,13 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
     for (const auto * conjunct : conjuncts_list)
     {
+        /// A moved conjunct is replaced by a constant 1, which a type that holds only NULL cannot represent.
+        if (conjunct->result_type->onlyNull())
+        {
+            rejected_conjuncts.push_back(conjunct);
+            continue;
+        }
+
         bool is_equality = conjunct->type == ActionsDAG::ActionType::FUNCTION && conjunct->function_base->getName() == "equals";
         if (is_equality)
         {
