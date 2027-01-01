@@ -1,7 +1,5 @@
 #pragma once
 
-#include "config.h"
-
 #include <base/MemorySanitizer.h>
 #include <base/sanitizer_defs.h>
 #include <Columns/ColumnNullable.h>
@@ -10,7 +8,6 @@
 #include <Common/OpenSSLHelpers.h>
 #include <Common/safe_cast.h>
 
-#if USE_SSL
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
@@ -575,8 +572,8 @@ private:
         size_t input_rows_count,
         const ColumnPtr & input_column,
         const ColumnPtr & key_column,
-        [[maybe_unused]] const ColumnPtr & iv_column,
-        [[maybe_unused]] const ColumnPtr & aad_column)
+        const ColumnPtr & iv_column,
+        const ColumnPtr & aad_column)
     {
         using namespace OpenSSLDetails;
 
@@ -1051,8 +1048,8 @@ private:
         size_t input_rows_count,
         const ColumnPtr & input_column,
         const ColumnPtr & key_column,
-        [[maybe_unused]] const ColumnPtr & iv_column,
-        [[maybe_unused]] const ColumnPtr & aad_column)
+        const ColumnPtr & iv_column,
+        const ColumnPtr & aad_column)
     {
         using namespace OpenSSLDetails;
 
@@ -1311,6 +1308,3 @@ inline SecretArgumentsSpec encryptionFunctionSecretArguments()
 }
 
 }
-
-
-#endif

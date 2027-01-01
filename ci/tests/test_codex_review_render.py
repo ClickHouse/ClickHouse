@@ -38,7 +38,10 @@ def ci_job(changed_files):
     CiJob.changed_files = changed_files
 
 
+# status_badge (relocated into codex_review_job) resolves changed files via its
+# own Info import, so patch that reference, not just the praktika gh one.
 gh.Info = CiJob
+job.Info = CiJob
 
 CHANGES_REQUESTED = """\
 ##### Summary
@@ -128,18 +131,22 @@ def test_ci_summary_table():
     from ci.praktika.result import Result
 
     summary = GH.ResultSummaryForGH
-    build = summary(name="Build (arm_tidy)", status="FAIL", failed_results=[summary(name="Build ClickHouse", status="FAIL", info="[cidb](x)")], not_shown=3)
+    build = summary(name="Build (arm_tidy)", status="FAIL", failed_results=[summary(name="Build ClickHouse", status="FAIL", info="[cidb](x)")])
     fast = summary(name="Fast test", status="ERROR")
     dropped = summary(name="Build (amd_debug)", status="DROPPED")
     long_name = "test_prometheus_protocols/test_evaluation.py::test_range_functions_with_varying_scalar_on_float32_table"
     integration = summary(name="Integration tests", status="FAIL", failed_results=[summary(name=long_name, status="FAIL")])
     text = summary(name="PR", status=Result.Status.FAIL, failed_results=[build, fast, integration, dropped]).to_markdown(1, "abc", "PR", "")
-    assert " · 3 failed · 1 skipped\n" in text
-    assert f'|<span title="{long_name}">test_prometheus_protocols…_scalar_on_float32_table</span>|' in text
-    assert "|Job|Test|Details|" in text and "|Build ClickHouse|[cidb](x)|" in text
-    assert "|[+3 more](" in text
-    assert "|[Fast test](" in text and "|`ERROR`||" in text
-    assert "<details><summary>Skipped · 1</summary>\n\nBuild (amd_debug)\n" in text and "DROPPED" not in text
+    assert text.startswith("**Summary:** ❌\n")
+    assert "|job_name|test_name|status|info|comment|\n|:--|:--|:-:|:--|:--|\n" in text
+    # Each job is a row linking to its report; its failed test cases are nested rows.
+    assert "|[Build (arm_tidy)](" in text and "name_1=Build%20%28arm_tidy%29" in text
+    assert "||Build ClickHouse|FAIL|[cidb](x)||\n" in text
+    assert "|[Fast test](" in text and "||ERROR|||\n" in text
+    # Long test names are shown in full (no truncation span).
+    assert f"||{long_name}|FAIL|||\n" in text
+    # DROPPED jobs appear in the same table, not a separate "skipped" section.
+    assert "|[Build (amd_debug)](" in text and "||DROPPED|||\n" in text
 
 
 def test_ci_summary_counts_and_job_notes():
@@ -152,14 +159,18 @@ def test_ci_summary_counts_and_job_notes():
     skipped = summary(name="Targeted tests", status="SKIPPED", comment="CIDB timeout")
     dropped = [summary(name=f"Dropped {i}", status="DROPPED") for i in range(12)]
     text = summary(name="PR", status=Result.Status.FAIL, failed_results=[errored, *failed, skipped, *dropped]).to_markdown(1, "abc", "PR", "")
-    assert " · 12 failed · 12 skipped\n" in text
-    assert "|[Integration tests](" in text and ") `ERROR`||ISSUE EXISTS|\n||test_x||\n" in text
-    assert "|+3 more jobs|||" in text
+    # 25 job rows, capped at 15 with an overflow note.
+    assert "*15 failures out of 25 shown*:\n" in text
+    assert "|[Integration tests](" in text and "||ERROR||ISSUE EXISTS|\n||test_x|FAIL|||\n" in text
+    # Only the first 15 rows render (errored + Job 0-10 + Targeted + Dropped 0-1).
+    assert "|[Dropped 1](" in text and "Dropped 2" not in text
     skip_only = summary(name="PR", status=Result.Status.OK, failed_results=[skipped]).to_markdown(1, "abc", "PR", "")
+    assert skip_only.startswith("**Summary:** ✅\n")
     assert "failed" not in skip_only and "CIDB timeout" in skip_only
+    # Table cells escape `|` and `#`; other characters (quotes, brackets) stay literal.
     quoted = "test.py::test_alter[ALTER TABLE t ON CLUSTER 'cluster' MODIFY SETTING x = 1, more words here]"
     text = summary(name="PR", status=Result.Status.FAIL, failed_results=[summary(name="I", status="FAIL", failed_results=[summary(name=quoted, status="FAIL")])]).to_markdown(1, "abc", "PR", "")
-    assert "&#x27;cluster&#x27;" in text and "&\\#" not in text
+    assert f"||{quoted}|FAIL|||\n" in text and "&#x27;" not in text
 
 
 def test_fenced_lines_are_literal():
@@ -230,5 +241,5 @@ def test_approval_ignores_quoted_code_and_needs_an_unconditional_verdict():
 def test_badges_of_a_pr_that_changes_them_come_from_its_commit():
     for changed, ref in ((["ci/assets/badges/nit.svg"], INFO.sha), (["src/a.cpp"], "master")):
         ci_job(changed)
-        assert f"/ClickHouse/ClickHouse/{ref}/ci/assets/badges/nit.svg" in gh.status_badge("nit", "Nit")
+        assert f"/ClickHouse/ClickHouse/{ref}/ci/assets/badges/nit.svg" in job.status_badge("nit", "Nit")
     ci_job([])
