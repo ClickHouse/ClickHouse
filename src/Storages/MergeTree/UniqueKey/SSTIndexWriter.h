@@ -51,7 +51,7 @@ public:
     /// Bloom filter bits-per-key. 10 → ~1% FPR.
     static constexpr double BLOOM_BITS_PER_KEY = 10.0;
 
-    /// The static entry points below write the complete SST in one step:
+    /// The static entry points below, except `writeDenseIndexOnInsert`, write the complete SST in one step:
     /// they feed every row via `addEncoded` and then commit it - close the
     /// RocksDB writer, record the checksum in `out_checksums`, finalize and
     /// (when `fsync`) fsync the part-storage file. The SST is thus durable
@@ -91,9 +91,10 @@ public:
         UInt64 max_encoded_size,
         UniqueKeyConflictAction action);
 
-    /// INSERT-path wrapper: validates storage type, then writes `keys` as `write` does.
+    /// INSERT-path wrapper: validates storage type, then writes `keys` as `write` does, but only up to `finishAsync`:
+    /// the caller calls `waitFinished`. Null if `keys` is empty.
     /// The caller (`MergeTreeDataWriter`) must check `hasUniqueKey()` before calling.
-    static UInt64 writeDenseIndexOnInsert(
+    static std::unique_ptr<SSTIndexWriter> writeDenseIndexOnInsert(
         IDataPartStorage & storage,
         const SortedKeys & keys,
         MergeTreeDataPartChecksums & out_checksums,
@@ -148,6 +149,11 @@ public:
     /// then finalize and (when `fsync`) fsync the file. If nothing was added,
     /// records nothing and produces no file; returns the entry count.
     UInt64 finish(MergeTreeDataPartChecksums & out_checksums, bool fsync);
+
+    /// `finish` in two steps, so that the caller can write other files during the upload: `finishAsync` does everything
+    /// up to the finalize, `waitFinished` the rest. A writer dropped between them removes the file.
+    void finishAsync(MergeTreeDataPartChecksums & out_checksums, bool fsync);
+    void waitFinished();
 
 private:
 #if USE_ROCKSDB

@@ -77,7 +77,7 @@ ObjectStoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_l
     if (!object_storage || (object_storage_is_readonly && !create_readonly))
     {
         configuration->belongs_to_table = creates_table;
-        object_storage = configuration->createObjectStorage(context, create_readonly, std::nullopt);
+        object_storage = configuration->createObjectStorage(context, create_readonly, /* credentials_provider */ nullptr);
         object_storage_is_readonly = create_readonly;
     }
     return object_storage;
@@ -274,7 +274,11 @@ VectorWithMemoryTracking<size_t> TableFunctionObjectStorage<Definition, Configur
     /// positional and named arguments (see `S3SecretArguments` and the S3/Azure `Configuration` parsers), so their
     /// nested `key = value` arguments (e.g. `role_arn = ...`) are skipped with them.
     VectorWithMemoryTracking<size_t> result;
-    appendNamedArgumentIndexes(query_node_table_function, result, {"headers", "extra_credentials"});
+    /// `body` is skipped together with `headers` so that the shared URL/S3 argument parser
+    /// sees it as an AST function and can reject it with a clear message (it is supported only
+    /// by the `url` table function). Otherwise the analyzer fails earlier with a confusing
+    /// `UNKNOWN_FUNCTION` error for `body`.
+    appendNamedArgumentIndexes(query_node_table_function, result, {"headers", "extra_credentials", "body"});
     return result;
 }
 
@@ -1898,18 +1902,22 @@ Provides a table-like interface to Apache [Iceberg](https://iceberg.apache.org/)
 ## Syntax {#syntax}
 
 ```sql
-icebergS3(url [, NOSIGN | access_key_id, secret_access_key, [session_token]] [,format] [,compression_method] [,extra_credentials])
+icebergS3(url [, NOSIGN | access_key_id, secret_access_key, [session_token]] [,format] [,extra_credentials])
 icebergS3(named_collection[, option=value [,..]])
 
-icebergAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format] [,compression_method])
+icebergAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
 icebergAzure(named_collection[, option=value [,..]])
 
-icebergHDFS(path_to_table, [,format] [,compression_method])
+icebergHDFS(path_to_table, [,format])
 icebergHDFS(named_collection[, option=value [,..]])
 
-icebergLocal(path_to_table, [,format] [,compression_method])
+icebergLocal(path_to_table, [,format])
 icebergLocal(named_collection[, option=value [,..]])
 ```
+
+`format` accepts only `Parquet`, `ORC`, `Avro` or `Vortex`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+The `compression_method` / `compression` argument is not supported by data lake table functions: the underlying data file format carries its own internal codec. Only `auto` (the default), `none` or an empty string is accepted, which is the same as omitting the argument. To configure the codec used when writing, use the format-specific server setting such as `output_format_parquet_compression_method`.
 
 ## Arguments {#arguments}
 
@@ -2409,7 +2417,7 @@ ClickHouse supports compaction iceberg table. Currently, it can merge position d
 How to use it:
 
 ```sql
-SET allow_experimental_iceberg_compaction = 1
+SET allow_iceberg_compaction = 1
 
 OPTIMIZE TABLE iceberg_writes_example;
 
@@ -2688,16 +2696,20 @@ Provides a read-only table-like interface to Apache [Paimon](https://paimon.apac
 ## Syntax {#syntax}
 
 ```sql
-paimon(url [,access_key_id, secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
+paimon(url [,access_key_id, secret_access_key] [,format] [,structure] [,extra_credentials])
 
-paimonS3(url [,access_key_id, secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
+paimonS3(url [,access_key_id, secret_access_key] [,format] [,structure] [,extra_credentials])
 
-paimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format] [,compression_method])
+paimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
 
-paimonHDFS(path_to_table, [,format] [,compression_method])
+paimonHDFS(path_to_table, [,format])
 
-paimonLocal(path_to_table, [,format] [,compression_method])
+paimonLocal(path_to_table, [,format])
 ```
+
+`format` accepts only `Parquet`, `ORC` or `Avro`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+The `compression_method` / `compression` argument is not supported by data lake table functions: the underlying data file format carries its own internal codec. Only `auto` (the default), `none` or an empty string is accepted, which is the same as omitting the argument. To configure the codec used when writing, use the format-specific server setting such as `output_format_parquet_compression_method`.
 
 ## Arguments {#arguments}
 
@@ -2785,7 +2797,7 @@ Table function `paimon` is an alias to `paimonS3` now.
 |TIME(p),TIME     |Int64      |
 |TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
 |TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
-|CHAR(n)     |FixedString(n)      |
+|CHAR(n)     |String      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2862,15 +2874,19 @@ Provides a table-like interface to [Delta Lake](https://github.com/delta-io/delt
 `deltaLake` is an alias of `deltaLakeS3` which is supported for compatibility.
 
 ```sql
-deltaLake(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
+deltaLake(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,extra_credentials])
 
-deltaLakeS3(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
+deltaLakeS3(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,extra_credentials])
 
-deltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format] [,compression_method])
-deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format] [,compression_method])
+deltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
+deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format])
 
 deltaLakeLocal(path, [,format])
 ```
+
+`format` accepts only `Parquet`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+The `compression_method` / `compression` argument is not supported by data lake table functions: the underlying data file format carries its own internal codec. Only `auto` (the default), `none` or an empty string is accepted, which is the same as omitting the argument. To configure the codec used when writing, use the format-specific server setting such as `output_format_parquet_compression_method`.
 
 ## Arguments {#arguments}
 
@@ -2974,8 +2990,8 @@ Query id: 65032944-bed6-4d45-86b3-a71205a2b659
 #if USE_AZURE_BLOB_STORAGE
     factory.registerFunction<TableFunctionDeltaLakeAzure>(
          {.description = R"(The table function can be used to read and write the DeltaLake table stored on Azure object store (writes from version 26.9).)",
-            .syntax = "deltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, structure])\n"
-                      "deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format] [,compression] [,structure])",
+            .syntax = "deltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format])\n"
+                      "deltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [,format])",
             .category = FunctionDocumentation::Category::TableFunction},
          DataLake::withSecretSettings(azureTableFunctionSecretArguments(false)),
          {.allow_readonly = false, .named_collection_argument = 0});
@@ -3001,8 +3017,12 @@ Provides a read-only table-like interface to Apache [Hudi](https://hudi.apache.o
 ## Syntax {#syntax}
 
 ```sql
-hudi(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
+hudi(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,extra_credentials])
 ```
+
+`format` accepts only `Parquet` or `ORC`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+The `compression_method` / `compression` argument is not supported by data lake table functions: the underlying data file format carries its own internal codec. Only `auto` (the default), `none` or an empty string is accepted, which is the same as omitting the argument. To configure the codec used when writing, use the format-specific server setting such as `output_format_parquet_compression_method`.
 
 ## Arguments {#arguments}
 
@@ -3012,7 +3032,6 @@ hudi(url [,aws_access_key_id, aws_secret_access_key] [,format] [,structure] [,co
 | `aws_access_key_id`, `aws_secret_access_key` | Long-term credentials for the [AWS](https://aws.amazon.com/) account user.  You can use these to authenticate your requests. These parameters are optional. If credentials are not specified, they are used from the ClickHouse configuration. For more information see [Using S3 for Data Storage](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-s3).  |
 | `format`                                     | The [format](/reference/formats/index) of the file.                                                                                                                                                                                                                                                                                                                                         |
 | `structure`                                  | Structure of the table. Format `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                                                          |
-| `compression`                                | Parameter is optional. Supported values: `none`, `gzip/gz`, `deflate`, `brotli/br`, `xz/LZMA`, `zstd/zst`, `lz4`, `bz2`, `snappy`. By default, compression will be autodetected by the file extension. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).                           |
 | `extra_credentials`                          | Parameter is optional. Used to pass a `role_arn` for role-based access in ClickHouse Cloud. See [Secure S3](/products/cloud/guides/data-sources/accessing-s3-data-securely) for configuration steps.                                                                                                                                                                                                                    |
 
 ## Returned value {#returned-value}

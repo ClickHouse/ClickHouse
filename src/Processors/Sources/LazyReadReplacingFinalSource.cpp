@@ -267,39 +267,30 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             query_context->getServerSettings()[ServerSetting::max_entries_for_hash_table_stats],
             settings[Setting::max_size_to_preallocate_for_aggregation]);
 
-        Aggregator::Params params(
-            sorting_key.column_names,
-            aggregates,
-            /*overflow_row_=*/false,
-            /*max_rows_to_group_by_=*/0,
-            /*group_by_overflow_mode_=*/OverflowMode::THROW,
-            /*group_by_two_level_threshold_=*/settings[Setting::group_by_two_level_threshold],
-            /*group_by_two_level_threshold_bytes_=*/settings[Setting::group_by_two_level_threshold_bytes],
-            /*max_bytes_before_external_group_by_=*/0,
-            /*min_bytes_before_external_group_by_=*/0,
-            /*empty_result_for_aggregation_by_empty_set_=*/true,
-            /*tmp_data_scope_=*/nullptr,
-            /*max_threads_=*/settings[Setting::max_threads],
-            /*min_free_disk_space_=*/0,
-            /*compile_aggregate_expressions_=*/false,
-            /*min_count_to_compile_aggregate_expression_=*/0,
-            /*max_block_size_=*/settings[Setting::max_block_size],
-            /*enable_prefetch_=*/settings[Setting::enable_software_prefetch_in_aggregation],
-            /*only_merge_=*/false,
-            /*optimize_group_by_constant_keys_=*/false,
-            /*min_hit_rate_to_use_consecutive_keys_optimization_=*/settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-            stats_collecting_params,
-            /*enable_producing_buckets_out_of_order_in_aggregation_=*/false,
-            /*enable_parallel_single_level_merge_=*/settings[Setting::enable_parallel_single_level_merge],
-            /*enable_parallel_single_level_merge_by_index_=*/settings[Setting::enable_parallel_single_level_merge_by_index],
-            /*enable_packed_string_keys_=*/settings[Setting::enable_packed_string_keys_in_aggregation],
-            /*enable_fixed_and_packed_string_keys_=*/settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
-            /*enable_adaptive_aggregator_=*/settings[Setting::enable_adaptive_aggregator],
-            /*adaptive_aggregator_freeze_threshold_=*/settings[Setting::adaptive_aggregator_freeze_threshold],
-            /*adaptive_aggregator_freeze_threshold_bytes_=*/settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
-            /*adaptive_aggregator_disable_thaw_=*/settings[Setting::adaptive_aggregator_disable_thaw],
-            /*adaptive_aggregator_combine_rows_=*/settings[Setting::adaptive_aggregator_combine_rows],
-            /*use_aggregation_memory_tracker_=*/settings[Setting::use_aggregation_memory_tracker]);
+        const AggregationMethods methods{
+            .enable_packed_string_keys = settings[Setting::enable_packed_string_keys_in_aggregation],
+            .enable_fixed_and_packed_string_keys = settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
+        };
+
+        AggregationSettings aggregation_settings{
+            .max_block_size = settings[Setting::max_block_size],
+            .group_by_two_level_threshold = settings[Setting::group_by_two_level_threshold],
+            .group_by_two_level_threshold_bytes = settings[Setting::group_by_two_level_threshold_bytes],
+            .empty_result_for_aggregation_by_empty_set = true,
+            .enable_prefetch = settings[Setting::enable_software_prefetch_in_aggregation],
+            .min_hit_rate_to_use_consecutive_keys_optimization = settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
+            .stats_collecting_params = stats_collecting_params,
+            .enable_producing_buckets_out_of_order_in_aggregation = false,
+            .enable_parallel_single_level_merge = settings[Setting::enable_parallel_single_level_merge],
+            .enable_parallel_single_level_merge_by_index = settings[Setting::enable_parallel_single_level_merge_by_index],
+            .enable_adaptive_aggregator = settings[Setting::enable_adaptive_aggregator],
+            .adaptive_aggregator_freeze_threshold = settings[Setting::adaptive_aggregator_freeze_threshold],
+            .adaptive_aggregator_freeze_threshold_bytes = settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
+            .adaptive_aggregator_disable_thaw = settings[Setting::adaptive_aggregator_disable_thaw],
+            .adaptive_aggregator_combine_rows = settings[Setting::adaptive_aggregator_combine_rows],
+            .use_aggregation_memory_tracker = settings[Setting::use_aggregation_memory_tracker],
+            .max_threads = settings[Setting::max_threads],
+        };
 
         auto merge_threads = settings[Setting::max_threads];
         auto temporary_data_merge_threads = settings[Setting::aggregation_memory_efficient_merge_threads]
@@ -307,16 +298,13 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             : static_cast<size_t>(settings[Setting::max_threads]);
 
         auto aggregating_step = std::make_unique<AggregatingStep>(
-            plan.getCurrentHeader(),
-            std::move(params),
-            /*grouping_sets_params_=*/GroupingSetsParamsList{},
-            /*final_=*/true,
-            /*max_block_size_=*/settings[Setting::max_block_size],
+            AggregationDescription(
+                plan.getCurrentHeader(), sorting_key.column_names, aggregates, /*grouping_sets_=*/{}, {.final = true}, methods),
+            std::move(aggregation_settings),
             /*aggregation_in_order_max_block_bytes_=*/settings[Setting::aggregation_in_order_max_block_bytes],
             /*merge_threads_=*/merge_threads,
             /*temporary_data_merge_threads_=*/temporary_data_merge_threads,
             /*storage_has_evenly_distributed_read_=*/false,
-            /*group_by_use_nulls_=*/false,
             /*sort_description_for_merging_=*/SortDescription{},
             /*group_by_sort_description_=*/SortDescription{},
             /*should_produce_results_in_order_of_bucket_number_=*/false,
