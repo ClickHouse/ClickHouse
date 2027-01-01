@@ -3,6 +3,7 @@
 #include <span>
 #include <type_traits>
 
+#include <base/constexpr_helpers.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
@@ -36,6 +37,158 @@ namespace
             chassert(key.size() == size);
             memcpy(staged, key.data(), size);
             keyHolderDiscardKey(key_holder);
+        }
+    }
+
+    /// One loop for key-only, count and fixed-argument records. The partition buffer numbers
+    /// records within this batch, while the key, multiplicity and tail arrays index all misses.
+    /// Keep the loop out of the per-state writer and capture its inputs by value (see
+    /// `PartitionedRecordBuffer::appendFixed`).
+    template <typename Key, bool with_positions, size_t static_stride = 0, typename Record, typename WriteArgument>
+    size_t NO_INLINE appendFixedRecords(
+        AdaptiveAggregationProducer & adaptive,
+        const Record & format,
+        char ** positions,
+        size_t begin,
+        size_t count,
+        WriteArgument write_argument)
+    {
+        const auto & misses = adaptive.misses;
+        const auto * hashes = misses.getHashes().data() + begin;
+        const char * keys = misses.getKeys().data() + begin * sizeof(Key);
+        chassert(!Record::with_count || misses.hasMultiplicities());
+        const auto * counts = misses.hasMultiplicities() ? misses.getMultiplicities().data() + begin : nullptr;
+        const AdaptivePartitionLayout layout = adaptive.session->layout;
+
+        const size_t bytes = static_stride ? static_stride : format.stride;
+        chassert(bytes == format.stride);
+
+        const auto write_record = [=](size_t i, char * record, UInt32 rows = 1) ALWAYS_INLINE
+        {
+            char * key;
+            if constexpr (Record::with_arguments)
+            {
+                write_argument(i, record);
+                if constexpr (Record::with_multiplicity)
+                    format.writeMultiplicity(record, counts ? counts[i] : 1);
+                key = format.writeHeader(record, 0, 0, bytes);
+            }
+            else
+                key = Record::writeHeader(record, 0, 0, rows);
+
+            /// A packed key can extend into the next record or chunk padding, as in `write_key`.
+            memcpy(key, keys + i * sizeof(Key), sizeof(Key));
+            chassert(format.readKey(record, 0) == unalignedLoad<Key>(keys + i * sizeof(Key)));
+            chassert(format.bytes(record) == bytes);
+            if constexpr (with_positions)
+                positions[begin + i] = record;
+        };
+
+        auto & partitions = *adaptive.partitions;
+        const auto partition_of = [hashes, layout](size_t i) ALWAYS_INLINE { return layout.partitionOf(hashes[i]); };
+        if constexpr (Record::with_count)
+        {
+            /// Counts are positive. A vectorizable reduction detects a batch of single rows
+            /// so that its random writes need neither a count load nor an overflow check.
+            UInt32 combined = 0;
+            for (size_t i = 0; i < count; ++i)
+            {
+                chassert(counts[i] > 0);
+                combined |= counts[i];
+            }
+            if (combined != 1)
+            {
+                size_t extra_records = 0;
+                partitions.appendFixed(
+                    count,
+                    bytes,
+                    adaptive_append_prefetch_distance,
+                    partition_of,
+                    [=](size_t i, char * record) ALWAYS_INLINE { write_record(i, record, counts[i]); },
+                    [counts](size_t i) ALWAYS_INLINE { return counts[i] > Record::max_count; },
+                    [&](size_t i, size_t partition)
+                    {
+                        /// A large count continues in further records. The tail keeps the last one's position.
+                        UInt32 rest = counts[i];
+                        while (rest > Record::max_count)
+                        {
+                            write_record(i, partitions.append(partition, bytes), Record::max_count);
+                            rest -= Record::max_count;
+                            ++extra_records;
+                        }
+                        write_record(i, partitions.append(partition, bytes), rest);
+                    });
+                return count + extra_records;
+            }
+        }
+
+        partitions.appendFixed(
+            count,
+            bytes,
+            adaptive_append_prefetch_distance,
+            partition_of,
+            write_record,
+            [](size_t) { return false; },
+            [](size_t, size_t) {});
+        return count;
+    }
+
+    void gatherFixedArguments(
+        const AdaptiveArgumentLayout & layout,
+        std::span<const StagedArgumentSource> arguments,
+        size_t begin,
+        std::span<char * const> records)
+    {
+        for (const auto & field : layout.fixed_fields)
+        {
+            const auto & [column, rows] = arguments[field.position];
+            column->gatherSelectedIntoRows({rows + begin, records.size()}, records, field.offset, /*null_map=*/ nullptr);
+        }
+    }
+
+    template <typename Key, bool with_positions, typename Record>
+    void NO_INLINE appendFixedArguments(
+        AdaptiveAggregationProducer & adaptive,
+        const Record & format,
+        const AdaptiveArgumentLayout & layout,
+        std::span<const StagedArgumentSource> arguments,
+        char ** positions)
+    {
+        const size_t total = adaptive.misses.size();
+
+        /// Fuse the gather with the append for a single contiguous field of a common width.
+        if (layout.fixed_fields.size() == 1)
+        {
+            const auto & field = layout.fixed_fields.front();
+            const auto [column, rows] = arguments[field.position];
+            if (column->isFixedAndContiguous())
+            {
+                chassert(column->sizeOfValueIfFixed() == field.size);
+                const char * values = column->getRawData().data();
+                const auto append_width = [&](auto power)
+                {
+                    constexpr size_t width = size_t{1} << power;
+                    if (field.size != width)
+                        return false;
+                    const auto write_argument = [=, offset = field.offset](size_t i, char * record) ALWAYS_INLINE
+                    {
+                        memcpy(record + offset, values + rows[i] * width, width);
+                    };
+                    appendFixedRecords<Key, with_positions>(adaptive, format, positions, 0, total, write_argument);
+                    return true;
+                };
+                if (static_for<0, 6>(append_width)) /// 1, 2, 4, 8, 16 or 32 bytes
+                    return;
+            }
+        }
+
+        std::array<char *, adaptive_argument_staging_batch_rows> records;
+        for (size_t begin = 0; begin < total; begin += records.size())
+        {
+            const size_t count = std::min(total - begin, records.size());
+            appendFixedRecords<Key, with_positions>(
+                adaptive, format, positions, begin, count, [&](size_t i, char * record) ALWAYS_INLINE { records[i] = record; });
+            gatherFixedArguments(layout, arguments, begin, {records.data(), count});
         }
     }
 
@@ -188,66 +341,12 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     {
         if constexpr (std::is_same_v<Record, StagedFixedKeyRecord<RecordKey, Record::with_count>>)
         {
-            /// A count or key-only record of a fixed-width key has one size for the query. The loop reads its inputs
-            /// through copies that it keeps in registers (see `PartitionedRecordBuffer::appendFixed`), instead of the
-            /// variables that the lambdas above capture by reference, which it would load again after every record.
-            /// A count past `max_count` continues in further records of the key, as in the loop below.
-            const size_t bytes = format.bytesForKey(0, 0);
-            const UInt64 * const record_hashes = hashes;
-            const char * const record_keys = staged_keys;
-            const AdaptivePartitionLayout record_layout = layout;
-            char ** const positions = record_positions;
-            const UInt32 * const counts = Record::with_count ? misses.getMultiplicities().data() : nullptr;
-            size_t extra_records = 0;
-            partitions.appendFixed(
-                total,
-                bytes,
-                adaptive_append_prefetch_distance,
-                [record_hashes, record_layout](size_t i) ALWAYS_INLINE { return record_layout.partitionOf(record_hashes[i]); },
-                [=](size_t i, char * record) ALWAYS_INLINE
-                {
-                    UInt32 count = 0;
-                    if constexpr (Record::with_count)
-                        count = counts[i];
-                    else
-                        (void)counts;
-                    memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
-                    chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
-                    chassert(format.bytes(record) == bytes);
-                    if constexpr (with_positions)
-                        positions[i] = record;
-                    else
-                        (void)positions;
-                },
-                [counts](size_t i) ALWAYS_INLINE
-                {
-                    if constexpr (Record::with_count)
-                        return counts[i] > Record::max_count;
-                    else
-                        return (void)counts, (void)i, false;
-                },
-                [&](size_t i, size_t partition)
-                {
-                    if constexpr (Record::with_count)
-                    {
-                        char * record = nullptr;
-                        for (UInt32 rest = counts[i]; rest;)
-                        {
-                            const UInt32 count = std::min(rest, Record::max_count);
-                            record = partitions.append(partition, bytes);
-                            memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
-                            chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
-                            chassert(format.bytes(record) == bytes);
-                            rest -= count;
-                            if (rest)
-                                ++extra_records;
-                        }
-                        if constexpr (with_positions)
-                            positions[i] = record;
-                    }
-                });
-            key_bytes += (total + extra_records) * format.keyBytes(0);
-            record_bytes += (total + extra_records) * bytes;
+            /// Only packed keys can store fewer bytes than the key type (see `stagedFixedKeyBytes`).
+            constexpr size_t stride = requires { Method::has_nullable_keys; } ? 0 : Record::key_offset + sizeof(RecordKey);
+            const size_t records = appendFixedRecords<RecordKey, with_positions, stride>(
+                adaptive, format, record_positions, 0, total, nullptr);
+            key_bytes += records * format.keyBytes(0);
+            record_bytes += records * format.bytesForKey(0, 0);
             return;
         }
 
@@ -312,6 +411,15 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         const auto columns = argumentColumnsByPosition(aggregates_positions, aggregate_instructions);
         const StagedArgumentSources sources(argument_layout, misses, columns);
         const std::span<const StagedArgumentSource> arguments = sources.byPosition();
+
+        if constexpr (Record::fixed_width_key && !Record::with_variable_arguments && !Record::may_diverge)
+        {
+            appendFixedArguments<RecordKey, with_positions>(adaptive, format, argument_layout, arguments, record_positions);
+            key_bytes += total * format.keyBytes(0);
+            record_bytes += total * format.bytesFor(0, 0);
+            return;
+        }
+
         StagedVariableArgumentsWriter variable_arguments(argument_layout, arguments);
         /// The divergence byte of each record, which names the sharing slots whose slot fields the record
         /// carries (see `AdaptiveArgumentLayout`), or null when no record carries any.
@@ -379,15 +487,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             }
 
             const size_t batch_rows = batch_end - batch_begin;
-            for (const auto & field : argument_layout.fixed_fields)
-            {
-                const auto & [column, rows] = arguments[field.position];
-                column->gatherSelectedIntoRows(
-                    {rows + batch_begin, batch_rows},
-                    {argument_rows.data(), batch_rows},
-                    field.offset,
-                    /*null_map=*/ nullptr);
-            }
+            gatherFixedArguments(argument_layout, arguments, batch_begin, {argument_rows.data(), batch_rows});
             if constexpr (Record::may_diverge)
             {
                 if (batch_diverged)

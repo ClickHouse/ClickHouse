@@ -1,0 +1,11 @@
+<test>
+    <!-- Keep the hash table small and frozen so nearly every row stages a `UInt32` key and
+         one `UInt64` argument for `sum`. Repeat keys to limit the cost of producing the result. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <adaptive_aggregator_freeze_threshold>128</adaptive_aggregator_freeze_threshold>
+        <adaptive_aggregator_disable_thaw>1</adaptive_aggregator_disable_thaw>
+        <collect_hash_table_stats_during_aggregation>0</collect_hash_table_stats_during_aggregation>
+    </settings>
+    <query>SELECT toUInt32(number % 250000) AS k, sum(number) FROM numbers(10000000) GROUP BY k FORMAT Null</query>
+</test>
