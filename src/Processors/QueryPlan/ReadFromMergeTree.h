@@ -162,8 +162,7 @@ PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_
 /// block-dependent function (`blockSize`, `rowNumberInBlock`, see `ActionsDAG::hasBlockDependentFunctions`),
 /// also inside the body of a lambda (`arrayMap(x -> rowNumberInBlock(), arr)`).
 /// This check is broader than the property: a function that is not deterministic within a query
-/// (`rand`, but not `today`), a stateful one, or one with observable side effects (`sleepEachRow`)
-/// counts as well, although it is not block-dependent.
+/// (`rand`, but not `today`) counts as well, although it is not block-dependent.
 bool dependsOnItsBlock(const ActionsDAG & actions);
 }
 

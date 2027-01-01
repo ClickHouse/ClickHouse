@@ -91,9 +91,15 @@ static bool canObserveOnlyTopKRows(const ActionsDAG & dag)
 
 bool dependsOnItsBlock(const ActionsDAG & actions)
 {
-    /// Functions with observable side effects (`sleepEachRow`, ...) count as well: the threshold filter
-    /// changes the set of rows they are evaluated on.
-    return actions.hasBlockDependentFunctions() || isSensitiveToEvaluationCount(actions);
+    return actions.hasBlockDependentFunctions() || actions.hasNonDeterministicOrStatefulFunctions();
+}
+
+/// `dependsOnItsBlock`, and also functions with observable side effects (`sleepEachRow`, ...): the top-K
+/// threshold filter changes the set of rows they are evaluated on. Kept separate from `dependsOnItsBlock`,
+/// which the filter push-down uses as well, where such a conjunct may still move below an aggregation.
+static bool isSensitiveToTopKFilter(const ActionsDAG & actions)
+{
+    return dependsOnItsBlock(actions) || isSensitiveToEvaluationCount(actions);
 }
 
 /// A deterministic hash of the planning-time parameters of a TopK. The query condition cache keys
@@ -261,8 +267,8 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
     /// sort see them, so a function sensitive to the evaluation count (`sleepEachRow`, `rowNumberInAllBlocks`, ...)
     /// there would be evaluated on a different set of rows. Refused before stamping: `applyParallelReplicas` keeps
     /// a stamped read local even if no filter is added later. `installTopKDynamicFilter` sees only the PREWHERE.
-    if (steps_depend_on_block || (facts.prewhere_info && dependsOnItsBlock(facts.prewhere_info->prewhere_actions))
-        || (facts.row_level_filter && dependsOnItsBlock(facts.row_level_filter->actions)))
+    if (steps_depend_on_block || (facts.prewhere_info && isSensitiveToTopKFilter(facts.prewhere_info->prewhere_actions))
+        || (facts.row_level_filter && isSensitiveToTopKFilter(facts.row_level_filter->actions)))
         return {};
 
     /// The skip-index top-k path ranks granules via raw Field comparison
@@ -500,8 +506,8 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
     const ColumnWithTypeAndName read_sort_column{sort_column.type, sort_column_name};
 
     /// The steps between the sort and the read. The filters of the read itself are checked with the read.
-    const bool steps_depend_on_block = (filter_step && dependsOnItsBlock(filter_step->getExpression()))
-        || (expression_step && dependsOnItsBlock(expression_step->getExpression()));
+    const bool steps_depend_on_block = (filter_step && isSensitiveToTopKFilter(filter_step->getExpression()))
+        || (expression_step && isSensitiveToTopKFilter(expression_step->getExpression()));
 
     if (!read_from_mergetree_step)
     {
@@ -511,8 +517,8 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
         const auto * source_step = dynamic_cast<const SourceStepWithFilterBase *>(node->step.get());
         const auto prewhere_info = source_step ? source_step->getPrewhereInfo() : nullptr;
         const auto row_level_filter = source_step ? source_step->getRowLevelFilter() : nullptr;
-        if (steps_depend_on_block || (prewhere_info && dependsOnItsBlock(prewhere_info->prewhere_actions))
-            || (row_level_filter && dependsOnItsBlock(row_level_filter->actions)))
+        if (steps_depend_on_block || (prewhere_info && isSensitiveToTopKFilter(prewhere_info->prewhere_actions))
+            || (row_level_filter && isSensitiveToTopKFilter(row_level_filter->actions)))
             return 0;
         return tryTopKForFormatSource(
             node->step.get(), sorting_step, sort_column, sort_column_name, sort_col_desc, num_sort_columns, n, settings);
@@ -571,7 +577,7 @@ PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_
     if (existing_prewhere_info)
     {
         /// A PREWHERE promoted after the read was stamped reaches this point unchecked.
-        if (dependsOnItsBlock(existing_prewhere_info->prewhere_actions))
+        if (isSensitiveToTopKFilter(existing_prewhere_info->prewhere_actions))
             return nullptr;
 
         ActionsDAG combined = existing_prewhere_info->prewhere_actions.clone();
