@@ -11,6 +11,10 @@ CREATE TABLE t_collision (c Tuple(`a.values` Array(LowCardinality(String)), a Ma
 CREATE TABLE t_collision (`c.a` UInt64, c Tuple(a UInt64)) ENGINE = TinyLog; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_collision (`c.a` UInt64, c Tuple(a UInt64)) ENGINE = Log; -- { serverError BAD_ARGUMENTS }
 
+-- The sizes of a Map next to an array with the same prefix: only arrays share their sizes.
+CREATE TABLE t_collision (`n.a` Map(String, UInt64), `n.b` Array(UInt64)) ENGINE = TinyLog; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_collision (`n.a` Map(String, UInt64), `n.b` Array(UInt64)) ENGINE = Log; -- { serverError BAD_ARGUMENTS }
+
 -- The array sizes shared by a Nested group are one stream.
 CREATE TABLE t_collision (n Nested(a UInt64, b String), `m.a` Array(UInt64), `m.b` Array(String)) ENGINE = TinyLog;
 INSERT INTO t_collision VALUES ([1, 2], ['x', 'y'], [3], ['z']);
