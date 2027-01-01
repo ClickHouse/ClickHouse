@@ -4,9 +4,11 @@
 #include <cstdint>
 
 
-/// A fuzzer continues after a LOGICAL_ERROR: an input that no user can send, e.g. a forged packet, often ends in one.
-/// Each different error is printed once, with its input, for `tests/fuzz/runner.py`.
-/// Everything else (`chassert`, a sanitizer report, a timeout) still stops the fuzzer.
+/// A LOGICAL_ERROR is a finding in every fuzzer, also on a malformed input. By default it stops the fuzzer.
+/// With `FUZZER_CONTINUE_AFTER_LOGICAL_ERROR` in the environment, each different one is printed once, with its input,
+/// and the fuzzer continues, so that one error does not hide the others: `tests/fuzz/runner.py` sets the variable
+/// and collects the errors, and the job fails.
+/// Everything else (`chassert`, a sanitizer report, a timeout) always stops the fuzzer.
 namespace DB::LogicalErrorReporter
 {
 

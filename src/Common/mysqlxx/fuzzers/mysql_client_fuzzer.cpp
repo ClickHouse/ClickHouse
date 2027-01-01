@@ -282,7 +282,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     }
     catch (const DB::Exception &) // NOLINT(bugprone-empty-catch)
     {
-        /// Ok: malformed packets are rejected with exceptions.
+        /// Ok: malformed packets are rejected with exceptions. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
     catch (const Poco::Exception &) // NOLINT(bugprone-empty-catch)
     {

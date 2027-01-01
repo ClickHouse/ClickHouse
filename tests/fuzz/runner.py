@@ -473,6 +473,8 @@ def run_fuzzer(fuzzer: str, timeout: int):
 
     env_common = {
         "UBSAN_OPTIONS": ":".join(filter(None, [DEFAULT_UBSAN_OPTIONS, os.environ.get("UBSAN_OPTIONS", "")])),
+        # One LOGICAL_ERROR does not hide the others. The job fails for each of them.
+        "FUZZER_CONTINUE_AFTER_LOGICAL_ERROR": "1",
     }
 
     path = Path(options_file)

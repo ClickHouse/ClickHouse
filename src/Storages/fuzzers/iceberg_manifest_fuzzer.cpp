@@ -180,7 +180,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     }
     catch (...)
     {
-        /// Ok: malformed metadata is rejected with an exception.
+        /// Ok: malformed metadata is rejected with an exception. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
 
     return 0;

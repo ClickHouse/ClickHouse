@@ -14,7 +14,7 @@
 /// every read and write outside of them.
 /// The decoder rejects a stream with the `CANNOT_DECOMPRESS` exception and with nothing else:
 /// the memory that it allocates is far below the limit that is set here, so any other exception is a finding.
-/// Only a `LOGICAL_ERROR` does not stop the fuzzer: it is reported where it is thrown (`LogicalErrorReporter.h`).
+/// A `LOGICAL_ERROR` is not rethrown: it is reported where it is thrown (`LogicalErrorReporter.h`).
 
 using namespace DB;
 

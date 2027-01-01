@@ -34,7 +34,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     }
     catch (const Exception &) // NOLINT(bugprone-empty-catch)
     {
-        /// Ok: malformed documents are rejected with exceptions.
+        /// Ok: malformed documents are rejected with exceptions. A `LOGICAL_ERROR` is a finding, see `LogicalErrorReporter.h`.
     }
 
     return 0;
