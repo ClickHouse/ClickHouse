@@ -24,8 +24,10 @@ def receive_packet(connection):
 if __name__ == "__main__":
     client = Client(CLICKHOUSE_HOST, port=CLICKHOUSE_PORT_TCP, database=CLICKHOUSE_DATABASE)
     client.execute("DROP TABLE IF EXISTS t_progress_pk_analysis")
+    # A compact part would compress each of these one-row granules separately, which takes minutes under the thread fuzzer.
     client.execute(
-        "CREATE TABLE t_progress_pk_analysis (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY (k, v) SETTINGS index_granularity = 1"
+        "CREATE TABLE t_progress_pk_analysis (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY (k, v) "
+        "SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0"
     )
     client.execute("INSERT INTO t_progress_pk_analysis SELECT number, number FROM numbers(100000) SETTINGS max_insert_threads = 1")
 
