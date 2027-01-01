@@ -9,6 +9,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./mergetree_mutations.lib
 . "$CURDIR"/mergetree_mutations.lib
 
+# `COMMIT` waits until a new transaction on this replica can see its changes.
+TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
+
 # test deadlock1
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
 $CLICKHOUSE_CLIENT -q "insert into mt values (1)"

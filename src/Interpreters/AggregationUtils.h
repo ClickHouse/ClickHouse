@@ -20,7 +20,7 @@ OutputBlockColumns prepareOutputBlockColumns(
     const Aggregator::AggregateFunctionsPlainPtrs & aggregate_functions,
     const DataTypes & key_types,
     const DataTypes & aggregate_state_types,
-    Arenas & aggregates_pools,
+    const Arenas & aggregates_pools,
     bool final,
     size_t rows);
 

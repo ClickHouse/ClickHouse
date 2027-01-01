@@ -291,18 +291,24 @@ inline UInt8 * writeBMPCodePoint(UInt32 code_point, UInt8 * dst)
 {
     if (code_point < 0x80)
     {
-        *dst++ = static_cast<UInt8>(code_point);
+        *dst = static_cast<UInt8>(code_point);
+        ++dst;
     }
     else if (code_point < 0x800)
     {
-        *dst++ = static_cast<UInt8>(0xC0 | (code_point >> 6));
-        *dst++ = static_cast<UInt8>(0x80 | (code_point & 0x3F));
+        *dst = static_cast<UInt8>(0xC0 | (code_point >> 6));
+        ++dst;
+        *dst = static_cast<UInt8>(0x80 | (code_point & 0x3F));
+        ++dst;
     }
     else
     {
-        *dst++ = static_cast<UInt8>(0xE0 | (code_point >> 12));
-        *dst++ = static_cast<UInt8>(0x80 | ((code_point >> 6) & 0x3F));
-        *dst++ = static_cast<UInt8>(0x80 | (code_point & 0x3F));
+        *dst = static_cast<UInt8>(0xE0 | (code_point >> 12));
+        ++dst;
+        *dst = static_cast<UInt8>(0x80 | ((code_point >> 6) & 0x3F));
+        ++dst;
+        *dst = static_cast<UInt8>(0x80 | (code_point & 0x3F));
+        ++dst;
     }
     return dst;
 }
@@ -414,7 +420,10 @@ void CodePageDecoder::append(const char * data, size_t size, ColumnString::Chars
         {
             const UInt8 c = static_cast<UInt8>(data[i]);
             if (c < 0x80)
-                *dst++ = c;
+            {
+                *dst = c;
+                ++dst;
+            }
             else
                 dst = writeBMPCodePoint(single_byte_table[c - 0x80], dst);
         }
@@ -522,7 +531,8 @@ void appendUTF16AsUTF8(const char * data, size_t size_in_bytes, ColumnString::Ch
         UInt32 unit = unalignedLoadLittleEndian<UInt16>(data + 2 * i);
         if (unit < 0x80)
         {
-            *dst++ = static_cast<UInt8>(unit);
+            *dst = static_cast<UInt8>(unit);
+            ++dst;
         }
         else if (unit < 0xD800 || unit >= 0xE000)
         {
@@ -534,10 +544,14 @@ void appendUTF16AsUTF8(const char * data, size_t size_in_bytes, ColumnString::Ch
             if (next >= 0xDC00 && next < 0xE000)
             {
                 UInt32 code_point = 0x10000 + ((unit - 0xD800) << 10) + (next - 0xDC00);
-                *dst++ = static_cast<UInt8>(0xF0 | (code_point >> 18));
-                *dst++ = static_cast<UInt8>(0x80 | ((code_point >> 12) & 0x3F));
-                *dst++ = static_cast<UInt8>(0x80 | ((code_point >> 6) & 0x3F));
-                *dst++ = static_cast<UInt8>(0x80 | (code_point & 0x3F));
+                *dst = static_cast<UInt8>(0xF0 | (code_point >> 18));
+                ++dst;
+                *dst = static_cast<UInt8>(0x80 | ((code_point >> 12) & 0x3F));
+                ++dst;
+                *dst = static_cast<UInt8>(0x80 | ((code_point >> 6) & 0x3F));
+                ++dst;
+                *dst = static_cast<UInt8>(0x80 | (code_point & 0x3F));
+                ++dst;
                 ++i;
             }
             else

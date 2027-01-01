@@ -15,6 +15,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnObject.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Deflate/Checksums.h>
 #include <IO/DeflateOneShot.h>
@@ -822,16 +823,30 @@ struct ConverterNumberAsFixedString
     using Statistics = StatisticsFixedStringCopy<sizeof(T), /*SIGNED=*/ false>;
 
     const ColumnVector<T> & column;
-    PODArray<FixedLenByteArray> buf;
+    PODArray<uint8_t> data_buf;
+    PODArray<FixedLenByteArray> ptr_buf;
 
     explicit ConverterNumberAsFixedString(const ColumnPtr & c) : column(assert_cast<const ColumnVector<T> &>(*c)) {}
 
     const FixedLenByteArray * getBatch(size_t offset, size_t count)
     {
-        buf.resize(count);
-        for (size_t i = 0; i < count; ++i)
-            buf[i].ptr = reinterpret_cast<const uint8_t *>(column.getData().data() + offset + i);
-        return buf.data();
+        ptr_buf.resize(count);
+        /// `IPv6` is an array of bytes.
+        if constexpr (std::endian::native == std::endian::little || std::is_same_v<T, IPv6>)
+        {
+            for (size_t i = 0; i < count; ++i)
+                ptr_buf[i].ptr = reinterpret_cast<const uint8_t *>(column.getData().data() + offset + i);
+        }
+        else
+        {
+            data_buf.resize(count * sizeof(T));
+            for (size_t i = 0; i < count; ++i)
+            {
+                unalignedStoreLittleEndian<T>(data_buf.data() + i * sizeof(T), column.getData()[offset + i]);
+                ptr_buf[i].ptr = data_buf.data() + i * sizeof(T);
+            }
+        }
+        return ptr_buf.data();
     }
 
     size_t fixedStringSize() { return sizeof(T); }
@@ -2764,7 +2779,7 @@ static void flushBloomFilters(FileWriteState & file, WriteBuffer & out)
 
             size_t header_size = serializeThriftStruct(indexes.bloom_filter_header, out);
             size_t data_size = indexes.bloom_filter_data.size() * sizeof(indexes.bloom_filter_data[0]);
-            out.write(indexes.bloom_filter_data.raw_data(), data_size);
+            writeArrayLittleEndian(indexes.bloom_filter_data.data(), indexes.bloom_filter_data.size(), out);
 
             column.meta_data.__set_bloom_filter_length(Int32(header_size + data_size));
             file.offset += column.meta_data.bloom_filter_length;
@@ -2896,7 +2911,8 @@ void writeFileFooter(FileWriteState & file,
                 type->getCustomName()->getName() == WKBLineStringTransform::name ||
                 type->getCustomName()->getName() == WKBPolygonTransform::name ||
                 type->getCustomName()->getName() == WKBMultiLineStringTransform::name ||
-                type->getCustomName()->getName() == WKBMultiPolygonTransform::name))
+                type->getCustomName()->getName() == WKBMultiPolygonTransform::name ||
+                type->getCustomName()->getName() == WKBGeometryCollectionTransform::name))
             {
                 Poco::JSON::Object::Ptr geom_meta = new Poco::JSON::Object;
                 geom_meta->set("encoding", "WKB");
@@ -2956,7 +2972,7 @@ void writeFileFooter(FileWriteState & file,
     if (footer_size > INT32_MAX)
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Parquet file metadata too big: {}", footer_size);
 
-    writeIntBinary(static_cast<int>(footer_size), out);
+    writeBinaryLittleEndian(static_cast<Int32>(footer_size), out);
     out.write("PAR1", 4);
     file.offset += footer_size + 8;
 }
