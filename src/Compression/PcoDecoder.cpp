@@ -957,7 +957,7 @@ void decodeLookback(LatentVar<L> & var, const DeltaEncoding & delta, const UInt3
     L * __restrict window = var.delta_state.data();
     L * __restrict latents = var.latents;
     const size_t window_size = var.window_size;
-    /// A window of 2^32 does not fit, and no lookback is in it: the reference implementation does the same.
+    /// A window of 2^32 does not fit, and no lookback is in it.
     const UInt32 max_lookback = static_cast<UInt32>(1ULL << delta.window_size_log);
 
     size_t pos = var.window_pos;

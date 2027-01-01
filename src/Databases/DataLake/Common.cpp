@@ -22,6 +22,9 @@
 #include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 
 #include <Common/checkStackSize.h>
+#include <Common/logger_useful.h>
+
+#include <IO/ReadHelpers.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -248,6 +251,25 @@ std::pair<std::string, std::string> parseTableName(const std::string & name)
     if (!result)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table cannot have empty namespace: {}", name);
     return *result;
+}
+
+std::optional<std::chrono::system_clock::time_point> tryGetExpirationTime(const Poco::JSON::Object & object, const String & name)
+{
+    using namespace std::chrono;
+
+    if (object.isNull(name))
+        return std::nullopt;
+
+    /// A string in Iceberg REST catalogs, a number in Unity.
+    const auto value = object.get(name).convert<String>();
+    static constexpr Int64 max_milliseconds = duration_cast<milliseconds>(system_clock::duration::max()).count();
+    Int64 milliseconds_since_epoch = 0;
+    if (!DB::tryParse(milliseconds_since_epoch, value) || milliseconds_since_epoch <= 0 || milliseconds_since_epoch > max_milliseconds)
+    {
+        LOG_WARNING(getLogger("DataLakeCatalog"), "Ignoring the invalid expiration time of the credentials `{}`: '{}'", name, value);
+        return std::nullopt;
+    }
+    return system_clock::time_point(milliseconds(milliseconds_since_epoch));
 }
 
 void rewriteS3CredentialArguments(DB::ASTs & engine_args)
