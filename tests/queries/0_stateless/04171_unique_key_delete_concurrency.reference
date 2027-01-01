@@ -13,6 +13,12 @@ truncate_rows	0
 truncate_active_parts	0
 upsert_delete_ok 1
 upsert_rows	2	a
+waiting_delete_wrote_early 1
+waiting_delete_ok 1
+waiting_rows	2	a
+waiting_truncate_delete_wrote_early 1
+waiting_truncate_delete_ok 1
+waiting_truncate_active_parts	1
 merge_commits_parts	[('all_1_1_0',0),('all_1_1_1',1)]
 merge_commits_delete_waited 1
 merge_commits_delete_lost 1
@@ -20,3 +26,8 @@ merge_commits_ok 1
 merge_commits_delete_ok 1
 merge_commits_rows	2	a
 merge_commits_rows	3	b
+merge_rolls_back_parts	[('all_1_1_0',0),('all_1_1_1',1)]
+merge_rolls_back_delete_waited 1
+merge_rolls_back_ok 0
+merge_rolls_back_delete_ok 1
+merge_rolls_back_rows	2	a

@@ -452,7 +452,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         "s3_allow_server_credentials_in_user_queries",
         allow_server_credentials_in_user_queries_);
 
-    object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, std::nullopt);
+    object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, /* credentials_provider */ nullptr);
     FormatFactory::instance().checkFormatName(configuration->format);
     configuration->check(context_);
 
