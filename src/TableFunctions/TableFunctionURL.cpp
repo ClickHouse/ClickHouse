@@ -242,7 +242,9 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
     delegate_ast->arguments = args_list;
     delegate_ast->children.push_back(args_list);
 
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context, /* is_replayed_definition = */ false, creates_table);
+    /// The arguments of the delegate come from the same definition. A stored one must load as with the delegate itself:
+    /// e.g. an S3 URL with user information from an older version is ignored, not rejected.
+    delegate = TableFunctionFactory::instance().get(delegate_ast, context, arguments_from_stored_definition, creates_table);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate
@@ -274,6 +276,7 @@ StoragePtr TableFunctionURL::executeImpl(
 
         /// The delegate creates the storage, so it needs the `PARTITION BY` expression to write partitions.
         delegate->setPartitionBy(partition_by);
+        delegate->setReplaysNewDefinition(replays_new_definition);
         return delegate->execute(
             ast_function,
             delegate_context,
@@ -347,7 +350,7 @@ void TableFunctionURL::checkCallerGrantAppliesOnWorkers(const ContextPtr & conte
 
 StoragePtr TableFunctionURL::getStorage(
     const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr context,
-    const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const
+    const std::string & table_name, const String & compression_method_, bool is_insert_query, const ColumnsDescription & cached_columns) const
 {
     const auto & settings = context->getSettingsRef();
     const auto is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
@@ -389,7 +392,7 @@ StoragePtr TableFunctionURL::getStorage(
         auto engine_args = makeWebObjectStorageEngineArgs(source, format_, structure, compression_method_, configuration.headers);
         StorageObjectStorageConfiguration::initialize(*object_storage_configuration, engine_args, context, /* with_table_structure */ true);
 
-        ObjectStoragePtr object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, std::nullopt);
+        ObjectStoragePtr object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, /* credentials_provider */ nullptr);
 
         return std::make_shared<StorageObjectStorage>(
             object_storage_configuration,
@@ -429,7 +432,8 @@ StoragePtr TableFunctionURL::getStorage(
         /*distributed_processing=*/ false,
         globCaller(),
         /*is_replayed_definition=*/ arguments_from_stored_definition,
-        /*check_redirect_access=*/ !is_table_definition);
+        /*check_redirect_access=*/ !isTableDefinition(cached_columns),
+        mayKeepFormatUnresolved(cached_columns, columns));
 }
 
 ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context, bool is_insert_query) const
@@ -452,7 +456,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
             StorageObjectStorageConfiguration::initialize(*object_storage_configuration, engine_args, context, /* with_table_structure */ true);
             object_storage_configuration->check(context);
 
-            auto object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, std::nullopt);
+            auto object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, /* credentials_provider */ nullptr);
             if (format == "auto")
             {
                 auto schema_and_format = StorageObjectStorage::resolveSchemaAndFormatFromData(

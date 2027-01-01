@@ -22,7 +22,9 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 
+#include <ranges>
 #include <stack>
+#include <fmt/ranges.h>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB::ErrorCodes
@@ -215,7 +217,9 @@ static bool constantsMatch(
     if (typeid_cast<const ColumnFunction *>(&inner) || typeid_cast<const ColumnFunction *>(&outer))
         return foldedLambdasMatch(inner, outer, max_set_size);
 
-    return inner[0] == outer[0];
+    /// Not `Field` equality: it is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, e.g. `toUInt8(1)` and
+    /// `toUInt64(1)`. A function can give other results for them, e.g. `cityHash64`.
+    return isSameValue(inner, inner_type, 0, outer, outer_type, 0);
 }
 
 MatchedTrees::Matches matchTrees(
@@ -939,35 +943,33 @@ ColumnsWithTypeAndName getFunctionArgumentColumns(const ActionsDAG::Node & node)
     return arguments;
 }
 
-HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
+std::optional<HeaderColumnsToInputs> tryMapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
 {
-    /// Input positions are pushed in reverse so that the front-most one is taken first, which pairs the
-    /// n-th input of a name with the n-th header column of that name.
-    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> name_to_inputs;
-    for (size_t position = inputs.size(); position != 0; --position)
-        name_to_inputs[inputs[position - 1]->result_name].push_back(position - 1);
+    const auto input_positions = ActionsDAG::bindInputsByNames(inputs, header);
 
     HeaderColumnsToInputs result;
     result.read_by.resize(header.columns(), HeaderColumnsToInputs::passes_through);
-
-    size_t read_columns = 0;
-    for (size_t position = 0; position < header.columns(); ++position)
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        auto it = name_to_inputs.find(header.getByPosition(position).name);
-        if (it == name_to_inputs.end() || it->second.empty())
-            continue;
+        if (!input_positions[index])
+            return {};
 
-        result.read_by[position] = it->second.back();
-        it->second.pop_back();
-        ++read_columns;
+        result.read_by[*input_positions[index]] = index;
     }
 
-    if (read_columns != inputs.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The header [{}] has a column for only {} of the DAG's {} inputs",
-            header.dumpNames(), read_columns, inputs.size());
-
     return result;
+}
+
+HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
+{
+    auto result = tryMapHeaderColumnsToInputs(inputs, header);
+    if (!result)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The header [{}] has no column for some of the DAG's inputs [{}]",
+            header.dumpNames(),
+            fmt::join(inputs | std::views::transform([](const auto * input) -> const String & { return input->result_name; }), ", "));
+
+    return std::move(*result);
 }
 
 bool isInjectiveFunction(const ActionsDAG::Node * node)
@@ -1058,9 +1060,7 @@ bool allOutputsDependsOnlyOnAllowedNodes(
                 res = allOutputsDependsOnlyOnAllowedNodes(irreducible_nodes, matches, node->children.at(0), visited);
                 break;
             case ActionsDAG::ActionType::ARRAY_JOIN:
-                /// An exploded array element is not a per-row function of its source row, so the key
-                /// value it feeds is not determined by the allowed nodes.
-                break;
+                UNREACHABLE();
             case ActionsDAG::ActionType::COLUMN:
                 /// Constants doesn't matter, so let's always consider them matched.
                 res = true;
