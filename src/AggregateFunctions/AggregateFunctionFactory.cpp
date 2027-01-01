@@ -921,6 +921,10 @@ bool AggregateFunctionFactory::isAggregateFunctionName(const String & name_) con
 
 std::optional<String> AggregateFunctionFactory::tryGetNameWithCombinatorsIgnoringCase(const String & name) const
 {
+    /// The function recurses once per combinator suffix, and not every caller checks the length of the name before.
+    if (name.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
+        return {};
+
     if (auto registered = tryGetNameIgnoringCase(name))
         return registered;
 

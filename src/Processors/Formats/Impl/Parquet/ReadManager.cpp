@@ -103,9 +103,13 @@ void ReadManager::init(
 
     row_groups_to_read = std::move(row_groups_to_read_);
     reader.prefilterAndInitRowGroups(row_groups_to_read);
-    reader.preparePrewhere();
-    reader.initColumnsCacheAndPrefetches();
-    reader.prepareStringValueFilters();
+    /// Plan cache writes after `PREWHERE` steps and before string filters, only for files we will read.
+    if (!reader.row_groups.empty())
+    {
+        reader.preparePrewhere();
+        reader.initColumnsCacheAndPrefetches();
+        reader.prepareStringValueFilters();
+    }
 
     /// The row groups of other buckets of a split file are neither read nor pruned by this reader. Otherwise,
     /// the row groups not in the bucket count as pruned, e.g. the ones the query condition cache knows to
