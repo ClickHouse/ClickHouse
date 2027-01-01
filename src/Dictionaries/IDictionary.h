@@ -193,11 +193,11 @@ public:
     using RefFilter = std::reference_wrapper<IColumn::Filter>;
     using DefaultOrFilter = std::variant<RefDefault, RefFilter>;
     virtual ColumnPtr getColumn(
-        const std::string & attribute_name [[maybe_unused]],
-        const DataTypePtr & attribute_type [[maybe_unused]],
-        const Columns & key_columns [[maybe_unused]],
-        const DataTypes & key_types [[maybe_unused]],
-        DefaultOrFilter default_or_filter [[maybe_unused]]) const = 0;
+        const std::string & attribute_name,
+        const DataTypePtr & attribute_type,
+        const Columns & key_columns,
+        const DataTypes & key_types,
+        DefaultOrFilter default_or_filter) const = 0;
 
     /** Get multiple columns from dictionary.
       *
@@ -343,7 +343,7 @@ public:
     virtual Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const = 0;
 
     /// The header that the step reading the dictionary declares. `read` returns at least its columns.
-    /// A layout whose `read` does not return the requested columns gives the header of its own rows.
+    /// A layout whose `read` ignores the requested columns gives the header of its own rows, without a requested column of another type.
     virtual Block getReadHeader(Block requested_header) const { return requested_header; }
 
     /// False if the rows returned by `read` are not keys with their attributes, so `dictGetKeys` cannot scan them.

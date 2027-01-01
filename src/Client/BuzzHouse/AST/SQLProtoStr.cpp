@@ -2674,6 +2674,17 @@ CONV_FN(SetQuery, setq)
 CONV_FN(CTEquery, cteq)
 {
     SQLIdentifierToString(ret, cteq.table());
+    if (cteq.key_columns_size())
+    {
+        ret += " USING KEY (";
+        for (int i = 0; i < cteq.key_columns_size(); i++)
+        {
+            ret += i == 0 ? "`" : ", `";
+            ColumnToString(ret, 1, cteq.key_columns(i));
+            ret += "`";
+        }
+        ret += ")";
+    }
     ret += " AS ";
     if (cteq.is_materialized())
     {
@@ -3314,6 +3325,20 @@ CONV_FN(CreateTableSelect, create_table)
     ret += create_table.paren() ? ")" : "";
 }
 
+CONV_FN(SQLSecurityClause, ssc)
+{
+    if (ssc.has_definer() || !ssc.has_security())
+    {
+        ret += " DEFINER = ";
+        ret += ssc.has_definer() ? ssc.definer() : "CURRENT_USER";
+    }
+    if (ssc.has_security())
+    {
+        ret += " SQL SECURITY ";
+        ret += SQLSecurityClause_SQLSecurityType_Name(ssc.security());
+    }
+}
+
 void CreateTableToString(String & ret, const CreateTable & create_table)
 {
     if (create_table.is_attach())
@@ -3351,6 +3376,10 @@ void CreateTableToString(String & ret, const CreateTable & create_table)
         CreateTableAsToString(ret, create_table.table_as());
     }
     TableEngineToString(ret, create_table.engine());
+    if (create_table.has_sql_security())
+    {
+        SQLSecurityClauseToString(ret, create_table.sql_security());
+    }
     if (create_table.has_table_def() && create_table.has_as_select_stmt())
     {
         CreateTableSelectToString(ret, create_table.as_select_stmt());
@@ -3906,6 +3935,10 @@ CONV_FN(CreateView, create_view)
             ret += " EMPTY";
         }
     }
+    if (create_view.has_sql_security())
+    {
+        SQLSecurityClauseToString(ret, create_view.sql_security());
+    }
     ret += " AS ";
     SelectParenToString(ret, create_view.select());
     if (create_view.has_comment())
@@ -4126,6 +4159,10 @@ CONV_FN(CreateDictionary, create_dictionary)
         ret += " SETTINGS(";
         SettingValuesToString(ret, create_dictionary.setting_values());
         ret += ")";
+    }
+    if (create_dictionary.has_sql_security())
+    {
+        SQLSecurityClauseToString(ret, create_dictionary.sql_security());
     }
     if (create_dictionary.has_comment())
     {
@@ -4519,6 +4556,10 @@ CONV_FN(AlterItem, alter)
             ret += "DROP DETACHED ";
             SinglePartitionExprToString(ret, alter.drop_detached_partition());
             break;
+        case AlterType::kDropDetachedPartLike:
+            ret += "DROP DETACHED PART LIKE ";
+            appendSQLStringLiteral(ret, alter.drop_detached_part_like());
+            break;
         case AlterType::kAttachPartition:
             ret += "ATTACH ";
             SinglePartitionExprToString(ret, alter.attach_partition());
@@ -4612,22 +4653,10 @@ CONV_FN(AlterItem, alter)
             ret += "MATERIALIZE TTL";
             appendInPartition(ret, alter.materialize_ttl());
             break;
-        case AlterType::kModifySqlSecurity: {
-            const SQLSecurityClause & ssc = alter.modify_sql_security();
-
+        case AlterType::kModifySqlSecurity:
             ret += "MODIFY";
-            if (ssc.has_definer() || !ssc.has_security())
-            {
-                ret += " DEFINER = ";
-                ret += ssc.has_definer() ? ssc.definer() : "CURRENT_USER";
-            }
-            if (ssc.has_security())
-            {
-                ret += " SQL SECURITY ";
-                ret += SQLSecurityClause_SQLSecurityType_Name(ssc.security());
-            }
-        }
-        break;
+            SQLSecurityClauseToString(ret, alter.modify_sql_security());
+            break;
         case AlterType::kModifyQuery:
             ret += "MODIFY QUERY ";
             SelectParenToString(ret, alter.modify_query());
@@ -4833,6 +4862,7 @@ CONV_FN(SystemCommand, cmd)
         {CmdType::kDropPointInPolygonCache, {"DROP POINT IN POLYGON CACHE", true}},
         {CmdType::kDropAvroSchemaCache, {"DROP AVRO SCHEMA CACHE", true}},
         {CmdType::kDropAiCallResultCache, {"DROP AI CALL RESULT CACHE", true}},
+        {CmdType::kDropAutomaticParallelReplicasCaches, {"DROP AUTOMATIC PARALLEL REPLICAS CACHES", true}},
         {CmdType::kDisableAllFailpoints, {"DISABLE ALL FAILPOINTS", false}},
         {CmdType::kStopAllBackground, {"STOP ALL BACKGROUND", false}},
         {CmdType::kStartAllBackground, {"START ALL BACKGROUND", false}},
@@ -4968,6 +4998,17 @@ CONV_FN(SystemCommand, cmd)
             break;
         case CmdType::kPrewarmPrimaryIndexCache:
             SystemCommandOnCluster(ret, "PREWARM PRIMARY INDEX CACHE", cmd, cmd.prewarm_primary_index_cache());
+            break;
+        case CmdType::kPrewarmVectorSimilarityIndexCache:
+            ret += "PREWARM VECTOR SIMILARITY INDEX CACHE";
+            ClusterToString(ret, true, cmd.cluster());
+            ret += " FOR TABLE ";
+            ExprSchemaTableToString(ret, cmd.prewarm_vector_similarity_index_cache().est());
+            if (cmd.prewarm_vector_similarity_index_cache().has_idx())
+            {
+                ret += " INDEX ";
+                SQLIdentifierToString(ret, cmd.prewarm_vector_similarity_index_cache().idx());
+            }
             break;
         case CmdType::kReloadDictionary: SystemCommandOnCluster(ret, "RELOAD DICTIONARY", cmd, cmd.reload_dictionary()); break;
         case CmdType::kUnloadDictionary: SystemCommandOnCluster(ret, "UNLOAD DICTIONARY", cmd, cmd.unload_dictionary()); break;
@@ -5305,6 +5346,18 @@ CONV_FN(ShowDictionaries, sh)
     }
 }
 
+CONV_FN(ShowViews, sh)
+{
+    ret += sh.full() ? "FULL " : "";
+    ret += sh.materialized() ? "MATERIALIZED " : "";
+    ret += "VIEWS";
+    if (sh.has_database())
+    {
+        ret += " FROM ";
+        SQLIdentifierToString(ret, sh.database());
+    }
+}
+
 CONV_FN(ShowColumns, sh)
 {
     if (sh.extended())
@@ -5395,6 +5448,7 @@ CONV_FN(ShowStatement, sh)
         case ShowType::kEngines: ret += "ENGINES"; break;
         case ShowType::kFunctions: ret += "FUNCTIONS"; break;
         case ShowType::kMerges: ret += "MERGES"; break;
+        case ShowType::kViews: ShowViewsToString(ret, sh.views()); break;
         default: ret += "DATABASES";
     }
     appendSettings(ret, sh);
