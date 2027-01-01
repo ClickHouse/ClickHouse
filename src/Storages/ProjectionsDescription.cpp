@@ -24,6 +24,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Planner/PlannerProjection.h>
 #include <Planner/PlannerProjectionAnalysis.h>
@@ -543,6 +544,10 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const auto & query_node = query_tree->as<QueryNode &>();
 
     bool is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
+
+    /// Such a projection would make every `INSERT` fail. A stored definition is not checked, so that the table still loads.
+    if (check_settings_of_query)
+        validateAggregateAndWindowFunctionArguments(collectAggregateFunctionNodes(query_tree));
 
     {
         ConvertToASTOptions ast_options;

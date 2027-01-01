@@ -17,6 +17,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -437,6 +438,44 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
         query_node_typed.isGroupByWithGroupingSets();
     if (!has_aggregation && (query_node_typed.isGroupByWithTotals() || aggregation_with_rollup_or_cube_or_grouping_sets))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS, ROLLUP, CUBE or GROUPING SETS are not supported without aggregation");
+}
+
+void validateAggregateAndWindowFunctionArguments(const std::vector<QueryTreeNodePtr> & function_nodes)
+{
+    for (const auto & function_node : function_nodes)
+    {
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
+        VectorWithMemoryTracking<const ColumnNode *> columns_of_expressions;
+
+        traverseQueryTree(function_node,
+            [&](const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) { return visited_nodes.insert(child_node.get()).second; },
+            [&](const QueryTreeNodePtr & node)
+            {
+                const auto * column_node = node->as<ColumnNode>();
+                auto column_source = column_node ? column_node->getColumnSourceOrNull() : nullptr;
+                if (column_source
+                    && (column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS
+                        || column_source->getNodeType() == QueryTreeNodeType::INTERPOLATE))
+                    columns_of_expressions.push_back(column_node);
+            });
+
+        for (const auto * column_node : columns_of_expressions)
+        {
+            /// A lambda inside of the function is calculated together with the function.
+            auto column_source = column_node->getColumnSource();
+            if (visited_nodes.contains(column_source.get()))
+                continue;
+
+            bool is_lambda_argument = column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS;
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Reading {} {} from {} function {} is not supported, because the function is calculated before {}",
+                is_lambda_argument ? "lambda argument" : "INTERPOLATE column",
+                backQuote(column_node->getColumnName()),
+                function_node->as<FunctionNode &>().isWindowCall() ? "window" : "aggregate",
+                function_node->formatASTForErrorMessage(),
+                is_lambda_argument ? "the lambda" : "INTERPOLATE");
+        }
+    }
 }
 
 namespace

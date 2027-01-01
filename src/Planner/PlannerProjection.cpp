@@ -7,6 +7,7 @@
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -306,6 +307,8 @@ Block ProjectionPlanner::getHeaderOfNormalProjection()
 
 QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
 {
+    validateAggregateAndWindowFunctionArguments(collectAggregateFunctionNodes(query_tree));
+
     auto plan = buildPlanForSource(std::move(source));
 
     plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), buildKeysAndArgumentsActions()));

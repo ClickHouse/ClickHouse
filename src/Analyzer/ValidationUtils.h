@@ -33,6 +33,12 @@ struct AggregatesValidationParams
   */
 void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidationParams params);
 
+/** Validate that aggregate and window functions do not read an argument of a lambda around them or a column of `INTERPOLATE`.
+  * They are calculated before the expression around them, when such a column does not exist yet.
+  * Passes can remove such a read, so call it after them.
+  */
+void validateAggregateAndWindowFunctionArguments(const std::vector<QueryTreeNodePtr> & function_nodes);
+
 /** Assert that there are no function nodes with specified function name in node children.
   * Do not visit subqueries.
   */
