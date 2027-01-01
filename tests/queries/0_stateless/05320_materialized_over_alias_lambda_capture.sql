@@ -575,3 +575,49 @@ INSERT INTO t_alias_capture_definition_field_name (arr_t) VALUES ([tuple(100)]);
 ALTER TABLE t_alias_capture_definition_field_name UPDATE arr_t = [tuple(200)] WHERE 1;
 SELECT 'definition field name', m, arrayMap(x -> formatRowNoNewline('JSONEachRow', x.a), arr_t) FROM t_alias_capture_definition_field_name;
 DROP TABLE t_alias_capture_definition_field_name;
+
+-- A quoted `k.a` reads the Tuple column `k`, also inside a lambda whose parameter is `k`.
+DROP TABLE IF EXISTS t_alias_capture_quoted_subcolumn;
+CREATE TABLE t_alias_capture_quoted_subcolumn
+(
+    k Tuple(a UInt32),
+    arr_t Array(Tuple(a UInt32)),
+    d UInt32 ALIAS `k.a` + 1,
+    m_alias Array(UInt32) MATERIALIZED arrayMap(k -> k.a + d, arr_t),
+    m_direct Array(UInt32) MATERIALIZED arrayMap(k -> k.a + `k.a`, arr_t)
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_alias_capture_quoted_subcolumn (k, arr_t) VALUES (tuple(5), [tuple(100)]);
+ALTER TABLE t_alias_capture_quoted_subcolumn UPDATE arr_t = [tuple(200)] WHERE 1;
+SELECT 'quoted subcolumn update arr_t', m_alias, m_direct,
+    arrayMap(k -> k.a + d, arr_t), arrayMap(k -> k.a + `k.a`, arr_t) FROM t_alias_capture_quoted_subcolumn;
+ALTER TABLE t_alias_capture_quoted_subcolumn UPDATE k = tuple(7) WHERE 1;
+SELECT 'quoted subcolumn update k', m_alias, m_direct,
+    arrayMap(k -> k.a + d, arr_t), arrayMap(k -> k.a + `k.a`, arr_t) FROM t_alias_capture_quoted_subcolumn;
+DROP TABLE t_alias_capture_quoted_subcolumn;
+
+-- `p.x` is the parameter of that name, before it is the field `x` of the parameter `p`.
+DROP TABLE IF EXISTS t_alias_capture_dotted_parameter;
+CREATE TABLE t_alias_capture_dotted_parameter
+(
+    p UInt32,
+    `n.x` Array(UInt32),
+    arr Array(UInt32),
+    arr_t Array(Tuple(x UInt32)),
+    d UInt32 ALIAS p + 1,
+    e UInt32 ALIAS `n.x`[1],
+    m_nested Array(UInt32) MATERIALIZED arrayMap(p -> arrayMap(`p.x` -> p.x + d, arr)[1] + p.x, arr_t),
+    m_sibling Array(UInt32) MATERIALIZED arrayMap((p, `p.x`) -> p.x + d, arr_t, arr),
+    m_whole Array(UInt32) MATERIALIZED arrayMap(`n.x` -> n.x + e, arr)
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_alias_capture_dotted_parameter (p, `n.x`, arr, arr_t) VALUES (5, [10], [100], [tuple(1)]);
+ALTER TABLE t_alias_capture_dotted_parameter UPDATE arr = [200], arr_t = [tuple(2)] WHERE 1;
+SELECT 'dotted parameter', m_nested, m_sibling, m_whole,
+    arrayMap(p -> arrayMap(`p.x` -> p.x + d, arr)[1] + p.x, arr_t),
+    arrayMap((p, `p.x`) -> p.x + d, arr_t, arr),
+    arrayMap(`n.x` -> n.x + e, arr)
+FROM t_alias_capture_dotted_parameter;
+DROP TABLE t_alias_capture_dotted_parameter;

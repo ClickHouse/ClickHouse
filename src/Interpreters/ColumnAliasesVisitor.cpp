@@ -2,6 +2,7 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <DataTypes/NestedUtils.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -77,6 +78,12 @@ void addScopeAliases(const IAST & body, std::unordered_map<String, size_t> & ali
     }
 }
 
+/// A quoted `k.a` is never a field of a lambda parameter `k`, but it becomes `getSubcolumn(k, 'a')` later.
+String quotedSubcolumnParent(const String & name)
+{
+    return Nested::splitName(name).first;
+}
+
 /// The names @ast reads from its enclosing scope; names bound to its own lambda parameters are left out.
 void collectFreeNames(const IAST & ast, const ColumnsDescription & columns, NameSet & bound, NameSet & names)
 {
@@ -97,14 +104,15 @@ void collectFreeNames(const IAST & ast, const ColumnsDescription & columns, Name
     if (const auto * identifier = ast.as<ASTIdentifier>())
     {
         const auto & name = identifier->name();
-        const auto & root = identifier->compound() ? identifier->name_parts.front() : name;
-        if (!bound.contains(name) && !bound.contains(root))
+        if (!bound.contains(name) && !(identifier->compound() && bound.contains(identifier->name_parts.front())))
         {
             names.insert(name);
             /// An ALIAS named `p.f` is expanded, so it does not read `p`.
             const auto * column = columns.tryGet(name);
-            if (!identifier->compound() || !column || column->default_desc.kind != ColumnDefaultKind::Alias)
-                names.insert(root);
+            if (identifier->compound() && (!column || column->default_desc.kind != ColumnDefaultKind::Alias))
+                names.insert(identifier->name_parts.front());
+            else if (!column)
+                names.insert(quotedSubcolumnParent(name));
         }
     }
 
@@ -112,7 +120,7 @@ void collectFreeNames(const IAST & ast, const ColumnsDescription & columns, Name
         collectFreeNames(*child, columns, bound, names);
 }
 
-/// The free names the ALIAS definitions reachable from @ast bring along when expanded.
+/// The free names the ALIAS definitions reachable from @ast bring along when expanded, and the columns of its quoted subcolumns.
 /// An identifier bound to a lambda parameter or to an alias of an enclosing lambda body is not an ALIAS reference.
 void collectReachableAliasNames(
     const IAST & ast, const ColumnAliasesMatcher::Data & data, NameSet & bound, std::unordered_map<String, size_t> & aliases,
@@ -149,9 +157,16 @@ void collectReachableAliasNames(
     if (const auto * identifier = ast.as<ASTIdentifier>())
     {
         const auto & name = identifier->name();
-        if (bound.contains(name) || aliases.contains(name) || !data.columns.has(name)
+        if (bound.contains(name) || aliases.contains(name)
             || (identifier->compound() && bound.contains(identifier->name_parts.front())))
             return;
+
+        if (!data.columns.has(name))
+        {
+            if (!identifier->compound())
+                names.insert(quotedSubcolumnParent(name));
+            return;
+        }
 
         const auto & column = data.columns.get(name);
         if (column.default_desc.kind != ColumnDefaultKind::Alias || !column.default_desc.expression || !visited.insert(name).second)
@@ -171,37 +186,40 @@ void collectReachableAliasNames(
         collectReachableAliasNames(*child, data, bound, aliases, names, visited);
 }
 
-void renameBoundIdentifiers(ASTPtr & ast, const String & from, const String & to)
+/// Renames the references to the lambda parameter @from.
+/// `p.x` is the parameter of that whole name, if @parameters has one, before it is the field `x` of `p`.
+void renameBoundIdentifiers(ASTPtr & ast, const String & from, const String & to, const NameSet & parameters)
 {
     if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
     {
-        auto parameters = RequiredSourceColumnsMatcher::extractNamesFromLambda(*function);
-        if (std::ranges::find(parameters, from) != parameters.end())
+        auto nested = RequiredSourceColumnsMatcher::extractNamesFromLambda(*function);
+        if (std::ranges::find(nested, from) != nested.end())
             return;
+
+        NameSet visible = parameters;
+        visible.insert(nested.begin(), nested.end());
+        renameBoundIdentifiers(function->arguments->children[1], from, to, visible);
+        return;
     }
 
-    if (auto * identifier = ast->as<ASTIdentifier>())
+    if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (identifier->name_parts.empty() || identifier->name_parts.front() != from)
+        auto parts = identifier->name_parts;
+        if (identifier->name() == from)
+            parts = {to};
+        else if (!parts.empty() && parts.front() == from && !parameters.contains(identifier->name()))
+            parts.front() = to;
+        else
             return;
 
-        if (identifier->isShort())
-        {
-            identifier->setShortName(to);
-        }
-        else
-        {
-            auto parts = identifier->name_parts;
-            parts.front() = to;
-            auto renamed = make_intrusive<ASTIdentifier>(std::move(parts));
-            renamed->setAlias(identifier->tryGetAlias());
-            ast = std::move(renamed);
-        }
+        auto renamed = make_intrusive<ASTIdentifier>(std::move(parts));
+        renamed->setAlias(identifier->tryGetAlias());
+        ast = std::move(renamed);
         return;
     }
 
     for (auto & child : ast->children)
-        renameBoundIdentifiers(child, from, to);
+        renameBoundIdentifiers(child, from, to, parameters);
 }
 
 void renameCapturingParameters(ASTFunction & lambda, ColumnAliasesMatcher::Data & data)
@@ -240,7 +258,7 @@ void renameCapturingParameters(ASTFunction & lambda, ColumnAliasesMatcher::Data 
         }
 
         taken.insert(fresh);
-        renameBoundIdentifiers(body, name, fresh);
+        renameBoundIdentifiers(body, name, fresh, {parameters.begin(), parameters.end()});
         identifier.setShortName(fresh);
     }
 }
