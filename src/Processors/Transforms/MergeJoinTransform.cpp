@@ -537,65 +537,37 @@ void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
         values.resize_fill(values.size() + num, value);
 }
 
-/// A cheap check whether a run of at least three matching unique keys can start at two equal keys with one row each: the
-/// next two keys must match too and differ from each other. The last key column changes most often and is compared first.
-class UniqueRunProbe
+/// Decides at which matching keys to search for a run of unique keys. A search that finds a short run costs more than it
+/// saves, so each of those doubles the number of keys to skip before the next search. The number starts over after the
+/// maximum, because searches at a fixed distance could all hit the last key of runs of the same length.
+class UniqueRunSearchSchedule
 {
 public:
-    UniqueRunProbe(const FullMergeJoinCursor & left_cursor_, const FullMergeJoinCursor & right_cursor_)
-        : left_cursor(left_cursor_)
-        , right_cursor(right_cursor_)
+    explicit UniqueRunSearchSchedule(bool enabled)
+        : keys_to_skip(enabled ? 0 : std::numeric_limits<size_t>::max())
     {
-        if (!left_cursor.canCompareByBytes(right_cursor) || left_cursor.rows <= rows_ahead || right_cursor.rows <= rows_ahead)
-            return;
-        num_other_keys = left_cursor.fixed_keys.size() - 1;
-        value_size = left_cursor.fixed_keys.back().value_size;
-        left_ahead = left_cursor.fixed_keys.back().data + rows_ahead * value_size;
-        right_ahead = right_cursor.fixed_keys.back().data + rows_ahead * value_size;
-        left_end = left_cursor.rows - rows_ahead;
-        right_end = right_cursor.rows - rows_ahead;
     }
 
-    [[nodiscard]] bool ALWAYS_INLINE mayStartAt(size_t lpos, size_t rpos) const
+    [[nodiscard]] bool ALWAYS_INLINE isDue()
     {
-        if (lpos >= left_end || rpos >= right_end)
-            return false;
-        const char * left = left_ahead + lpos * value_size;
-        const char * right = right_ahead + rpos * value_size;
-        if (!valuesEqual(left, right, value_size) || !valuesEqual(left - value_size, right - value_size, value_size))
-            return false;
-        if (num_other_keys != 0
-            && (!otherKeysEqual(left_cursor, lpos + rows_ahead, right_cursor, rpos + rows_ahead)
-                || !otherKeysEqual(left_cursor, lpos + 1, right_cursor, rpos + 1)))
-            return false;
-        return !valuesEqual(left, left - value_size, value_size)
-            || (num_other_keys != 0 && !otherKeysEqual(left_cursor, lpos + rows_ahead, left_cursor, lpos + 1));
+        if (keys_to_skip == 0)
+            return true;
+        --keys_to_skip;
+        return false;
+    }
+
+    void update(size_t rows_gained)
+    {
+        last_skip = rows_gained < min_rows_gained && last_skip < max_skip ? last_skip * 2 + 1 : 0;
+        keys_to_skip = last_skip;
     }
 
 private:
-    [[nodiscard]] bool otherKeysEqual(const FullMergeJoinCursor & lhs, size_t lhs_row, const FullMergeJoinCursor & rhs, size_t rhs_row) const
-    {
-        for (size_t k = 0; k < num_other_keys; ++k)
-        {
-            const auto & lhs_key = lhs.fixed_keys[k];
-            const auto & rhs_key = rhs.fixed_keys[k];
-            if (!valuesEqual(lhs_key.data + lhs_row * lhs_key.value_size, rhs_key.data + rhs_row * rhs_key.value_size, lhs_key.value_size))
-                return false;
-        }
-        return true;
-    }
+    static constexpr size_t min_rows_gained = 3;
+    static constexpr size_t max_skip = 255;
 
-    /// To find a run of two keys costs more than it saves.
-    static constexpr size_t rows_ahead = 2;
-
-    const FullMergeJoinCursor & left_cursor;
-    const FullMergeJoinCursor & right_cursor;
-    size_t num_other_keys = 0;
-    size_t value_size = 0;
-    const char * left_ahead = nullptr;
-    const char * right_ahead = nullptr;
-    size_t left_end = 0;
-    size_t right_end = 0;
+    size_t last_skip = 0;
+    size_t keys_to_skip;
 };
 
 /// Moves the cursors to the last row of the run of matching unique keys that starts at the current rows, and appends
@@ -954,7 +926,7 @@ struct AllJoinImpl
         chassert(left_cursor.isValid() && right_cursor.isValid());
         size_t matched_left = 0;
         size_t matched_right = 0;
-        const UniqueRunProbe unique_run_probe(left_cursor, right_cursor);
+        UniqueRunSearchSchedule unique_run_schedule(left_cursor.canCompareByBytes(right_cursor));
         while (left_cursor.isValid() && right_cursor.isValid())
         {
             lpos = left_cursor.getRow();
@@ -967,21 +939,17 @@ struct AllJoinImpl
 
             if (cmp == 0)
             {
-                size_t lnum = nextDistinct(left_cursor);
-                size_t rnum = nextDistinct(right_cursor);
-                if (lnum == 1 && rnum == 1 && unique_run_probe.mayStartAt(lpos, rpos))
+                if (unique_run_schedule.isDue())
                 {
-                    /// Take all rows of the run but the last one, which may have equal rows after it.
-                    left_cursor.pos = lpos;
-                    right_cursor.pos = rpos;
-                    size_t rows = appendAlignedUniqueRun(left_cursor, right_cursor, max_block_size, left_map, right_map);
+                    const size_t rows = appendAlignedUniqueRun(left_cursor, right_cursor, max_block_size, left_map, right_map);
+                    unique_run_schedule.update(rows);
                     matched_left += rows;
                     matched_right += rows;
                     lpos += rows;
                     rpos += rows;
-                    lnum = nextDistinct(left_cursor);
-                    rnum = nextDistinct(right_cursor);
                 }
+                size_t lnum = nextDistinct(left_cursor);
+                size_t rnum = nextDistinct(right_cursor);
                 matched_left += lnum;
                 matched_right += rnum;
                 bool all_fit_in_block = !max_block_size || std::max(left_map.size(), right_map.size()) + lnum * rnum <= max_block_size;
