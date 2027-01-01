@@ -41,7 +41,12 @@ Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST
 
 ## Add the OpenTelemetry output {#add-output}
 
-Add this output to your Telegraf configuration file. Your input plugins and current outputs stay as they are.
+Add this output to Telegraf. Your input plugins and current outputs stay as they are.
+
+<Tabs>
+<Tab title="Configuration file">
+
+Add the output to your configuration file, for example `/etc/telegraf/telegraf.conf`, or to a new file in `/etc/telegraf/telegraf.d`:
 
 ```toml
 [[outputs.opentelemetry]]
@@ -56,15 +61,38 @@ Add this output to your Telegraf configuration file. Your input plugins and curr
     Authorization = "Bearer YOUR_API_KEY"
 ```
 
+</Tab>
+<Tab title="Helm chart">
+
+Add the output to `config.outputs` in your values for the [Telegraf Helm chart](https://github.com/influxdata/helm-charts/tree/master/charts/telegraf):
+
+```yaml
+config:
+  outputs:
+    - opentelemetry:
+        service_address: "https://YOUR_OTEL_ENDPOINT:4318/v1/metrics"
+        attributes:
+          '"service.name"': telegraf
+        headers:
+          Authorization: "Bearer YOUR_API_KEY"
+```
+
+Keep both pairs of quotes around `service.name`. The chart writes the key into Telegraf's configuration without quotes of its own, and Telegraf doesn't start if a key with a dot has none. The list replaces the chart's default output, which sends to InfluxDB. Include every output you want to keep.
+
+</Tab>
+</Tabs>
+
 A `service_address` with an `http://` or `https://` scheme switches the plugin from gRPC to HTTP. Over HTTP, the plugin posts to the URL exactly as written, so it needs the `/v1/metrics` path. The plugin sends protobuf by default, so you don't need `encoding_type`.
 
 The `attributes` table adds `service.name` as a resource attribute, so Telegraf's metrics get a service name. Keep both tables after every other option, because TOML reads options below a table header as part of that table.
 
-On Telegraf 1.39.0 or later, you can pass the key with the `token` option instead of the `headers` table. `token` accepts secret-store references, so the key can stay out of the configuration file. Restart Telegraf to apply the change.
+To keep the key out of the file, set it as an environment variable and refer to it, for example `"Bearer ${OTLP_API_KEY}"`. On Telegraf 1.39.0 or later, you can use the `token` option instead of the `headers` table. It takes the key without `Bearer` and accepts secret-store references. Put it above the tables, next to `service_address`.
+
+The output sends numeric fields. It leaves out string and boolean fields. Restart Telegraf to apply the change.
 
 ## Verify {#verify}
 
-Open **Chart Explorer**, select your **Metrics** source, and filter for `ServiceName:telegraf`. Metric names join the measurement and field names with an underscore, so the `usage_idle` field of the `cpu` input arrives as `cpu_usage_idle`. Telegraf tags such as `host` and `cpu` become metric attributes.
+Open **Chart Explorer**, select your **Metrics** source, and filter for `ServiceName:telegraf`. Metric names join the measurement and field names with an underscore, so the `usage_idle` field of the `cpu` input arrives as `cpu_usage_idle`. Metrics that an input reads in Prometheus format keep their names. Telegraf tags such as `host` and `cpu` become metric attributes.
 
 ## Troubleshooting {#troubleshooting}
 

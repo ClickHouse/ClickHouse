@@ -8,6 +8,7 @@ namespace DB
 {
 
 struct StorageInMemoryMetadata;
+class ColumnsDescription;
 class IMergeTreeDataPartInfoForReader;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -97,6 +98,9 @@ public:
     [[nodiscard]] PatchPartsForReader getAllPatches() const { return patch_parts; }
     [[nodiscard]] PatchPartsForReader getPatchesForColumns(const NamesAndTypesList & read_columns, bool apply_deleted_mask) const;
 
+    /// Hash of the on-fly mutation commands and patch parts this object was built from; 0 if there are none.
+    [[nodiscard]] UInt64 getReadOverlayHash() const { return read_overlay_hash; }
+
 private:
     void addMutationCommand(const MutationCommand & command, const ContextPtr & context);
     void addPatchPart(PatchPartInfoForReader patch_part);
@@ -168,9 +172,26 @@ private:
 
     /// Non virtual columns stored in patches.
     NameSet columns_updated_in_patches;
+
+    UInt64 read_overlay_hash = 0;
 };
 
 using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
+
+struct NestedSizesSource
+{
+    String name;
+    String name_in_part;
+};
+
+/// The members of each `Nested` of `nested_names` that give its array sizes in a part: arrays in `columns`, stored as arrays
+/// in `part_columns` (under the old name of a pending rename), not dropped by a pending mutation. In the order of `columns`.
+std::vector<NestedSizesSource> getNestedSizesSourcesInPart(
+    const NameSet & nested_names,
+    const ColumnsDescription & columns,
+    const ColumnsDescription & part_columns,
+    const AlterConversions * alter_conversions,
+    bool share_nested_offsets);
 
 struct MutationCounters
 {

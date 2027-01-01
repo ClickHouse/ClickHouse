@@ -61,6 +61,7 @@ std::shared_ptr<const StorageLimitsList> makeReadRoundSizeLimits(const std::shar
 SelectQueryInfo makeStreamingSelectQueryInfo(SelectQueryInfo info)
 {
     info.table_expression_modifiers = std::nullopt;
+    info.apply_query_level_final_if_no_modifiers = false;
 
     info.query_tree.reset();
     info.table_expression.reset();

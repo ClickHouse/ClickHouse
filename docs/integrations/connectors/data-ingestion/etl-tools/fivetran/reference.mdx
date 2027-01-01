@@ -139,7 +139,7 @@ In soft delete mode, every destination table includes the following metadata col
 |--------|------|-------------|
 | `_fivetran_synced` | `DateTime64(9, 'UTC')` | Timestamp when the record was synced by Fivetran. Used as the version column for `SharedReplacingMergeTree`. |
 | `_fivetran_deleted` | `Bool` | Soft delete marker. Set to `true` when the source record is deleted. |
-| `_fivetran_id` | `String` | Auto-generated unique identifier. Only present when the source table has no primary keys. |
+| `_fivetran_id` | `String` | Auto-generated unique identifier. Only present when the source table has no primary keys. If the source connector defines this column with another type, the column has the type from the [type mapping](#type-mapping). |
 
 #### Single primary key in the source table {#single-pk}
 
@@ -204,6 +204,9 @@ SETTINGS index_granularity = 8192
 
 Since `_fivetran_id` is unique and there are no other primary key options, it is used as a table sorting key.
 
+Some source connectors define the `_fivetran_id` column themselves, with a type other than `STRING`. The destination
+column then has the ClickHouse type from the [type mapping](#type-mapping), for example `Int64` for `LONG`.
+
 ### History mode (SCD Type 2) {#history-mode}
 
 When [history mode](https://fivetran.com/docs/using-fivetran/features#historymode) is enabled,
@@ -219,7 +222,7 @@ In history mode, every destination table includes the following metadata columns
 | `_fivetran_start` | `DateTime64(9, 'UTC')` | Timestamp when this version of the record became active. Part of the table's sorting key. |
 | `_fivetran_end` | `Nullable(DateTime64(9, 'UTC'))` | Timestamp when this version was superseded. Set to `2262-04-11 23:47:16` for currently active records. |
 | `_fivetran_active` | `Nullable(Bool)` | Whether this is the currently active version of the record. |
-| `_fivetran_id` | `String` | Auto-generated unique identifier. Only present when the source table has no primary keys. |
+| `_fivetran_id` | `String` | Auto-generated unique identifier. Only present when the source table has no primary keys. If the source connector defines this column with another type, the column has the type from the [type mapping](#type-mapping). |
 
 The `_fivetran_start` column is always included in the `ORDER BY` clause as the last element of the compound sorting key.
 This allows multiple versions of the same record (with different start times) to coexist in the table.
