@@ -16,7 +16,7 @@ import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/Pr
 Bring-your-own virtual network (BYO-VNet) for Azure is in private preview. Contact ClickHouse Support to enable it for your organization before following the steps below.
 </Note>
 
-If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network (VNet) instead of having ClickHouse Cloud provision a new one, follow the steps below. This approach provides greater control over your network configuration and allows you to integrate ClickHouse BYOC into your existing network infrastructure. ClickHouse only reads the VNet and joins its subnets — it never creates, modifies, or deletes the VNet, its subnets, or their NAT egress path — so you onboard the subscription with VNet write permissions disabled (see [Configure your Azure subscription](#configure-azure-subscription)). The onboarding role still needs some `Microsoft.Network` write and delete permissions for the networking resources ClickHouse creates and manages itself: network security groups and their rules, and the Private Link service that fronts the private AKS API server.
+If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network (VNet) instead of having ClickHouse Cloud provision a new one, follow the steps below. This approach provides greater control over your network configuration and allows you to integrate ClickHouse BYOC into your existing network infrastructure. ClickHouse only reads the VNet and joins its subnets — it never creates, modifies, or deletes the VNet, its subnets, or their NAT egress path — so you onboard the subscription with VNet write permissions disabled (see [Configure your Azure subscription](#configure-azure-subscription)). ClickHouse still needs `Microsoft.Network` write and delete permissions to manage network security groups, their rules, and the Private Link service that fronts the private AKS API server.
 
 <Steps>
 <Step title="Configure your existing virtual network" id="configure-existing-vnet">
@@ -65,7 +65,9 @@ module "clickhouse_onboarding" {
 
 Replace `<version>` with the latest version from the [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) or the module's [releases page](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding/releases) — always use the latest release.
 
-With `include_vpc_write_permissions = false`, the role keeps only the read and join permissions on your VNet, subnets, public IP addresses, and NAT gateways. It still includes the write and delete permissions on network security groups, security rules, and Private Link services listed above, because ClickHouse creates and manages those resources for the deployment; removing them causes provisioning to fail.
+With the default IAM settings, the subscription role retains read access to your VNet, subnets, public IP addresses, and NAT gateways, and permission to join the subnets. It also retains the write and delete permissions ClickHouse needs for network security groups, security rules, and Private Link services.
+
+If you also use [customer-managed IAM (BYO-IAM)](#customer-managed-iam-azure), set `include_iam_write_permissions = false` in the same module. The subscription role then can't read your VNet or join its subnets. Before you click **Set up Infrastructure**, [apply the `per-infra-iam` module](#byo-iam-per-infra-resources) with `vnet_resource_group_name` set to the name of the resource group that contains your VNet.
 
 <Note>
 Storage accounts, the Kubernetes cluster, and compute resources required for running ClickHouse aren't included in this initial setup. They will be provisioned in a later step.
@@ -104,13 +106,16 @@ With customer-managed IAM, you:
 
 <Steps>
 <Step title="Configure the service principal without IAM write permissions" id="byo-iam-service-principal">
-When you do the [initial BYOC setup](/products/bring-your-own-cloud/onboarding/standard), turn off the IAM write permissions in the Terraform module for Azure:
+During the [initial BYOC setup](/products/bring-your-own-cloud/onboarding/standard), turn off IAM write permissions in the Terraform module for Azure. If you also [bring your own VNet](#customer-managed-vnet-azure), uncomment `include_vpc_write_permissions = false` below.
 
 ```hcl
 module "clickhouse_onboarding" {
   source                        = "ClickHouse/byoc-onboarding/azurerm"
   version                       = "<version>"
   include_iam_write_permissions = false
+
+  # BYO-VNet only
+  # include_vpc_write_permissions = false
 }
 ```
 
@@ -119,7 +124,9 @@ Replace `<version>` with the latest version from the [Terraform Registry](https:
 The module then gives the `byo_iam` output. The per-infrastructure module in the next step uses this output.
 </Step>
 <Step title="Create the per-infrastructure IAM resources" id="byo-iam-per-infra-resources">
-Before ClickHouse creates each BYOC infrastructure, create its IAM resources with the `per-infra-iam` submodule of [`ClickHouse/byoc-onboarding/azurerm`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm):
+Before ClickHouse creates each BYOC infrastructure, create its IAM resources with the `per-infra-iam` submodule of [`ClickHouse/byoc-onboarding/azurerm`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm).
+
+For BYO-VNet, uncomment `vnet_resource_group_name` and replace `customer-network` with the name of the resource group that contains your existing VNet.
 
 ```hcl
 module "clickhouse_per_infra_iam" {
@@ -129,6 +136,9 @@ module "clickhouse_per_infra_iam" {
   spoken_name = "<spoken-name-provided-by-clickhouse>"
   region      = "<azure-region-of-the-infrastructure>"
   onboarding  = module.clickhouse_onboarding.byo_iam
+
+  # BYO-VNet only
+  # vnet_resource_group_name = "customer-network"
 }
 
 output "data_plane_management_identity_client_id" {
@@ -142,9 +152,12 @@ The module creates these resources:
 
 - The resource groups `clickhouse-cloud-<spoken-name>-default` and `clickhouse-cloud-<spoken-name>-storage`.
 - The managed identities `<spoken-name>-data-plane-mgmt`, `<spoken-name>-clickhouse-byoc`, `<spoken-name>-monitoring`, and `<spoken-name>-argocd`, with their custom roles and role assignments.
-- The role assignments that give the ClickHouse service principal access to the 2 resource groups of this infrastructure only.
+- The role assignments that give the ClickHouse service principal access to the two resource groups of this infrastructure.
+- For BYO-VNet, the `ClickHouse BYOC Network User` role assignment for the ClickHouse service principal on the resource group specified by `vnet_resource_group_name`.
 
 ClickHouse finds these resources by name. Do not change their names.
+
+If you omit `vnet_resource_group_name`, the role assignments cover only the two ClickHouse resource groups. For a VNet in a separate resource group, apply the module with this input before [setting up BYOC infrastructure](#set-up-byoc-infrastructure) so ClickHouse can read the VNet during pre-flight validation and join its subnets during provisioning.
 
 If you plan to use [Transparent Data Encryption (TDE)](/products/cloud/guides/security/cmek#transparent-data-encryption-tde), set `include_tde = true` on this module. Also set `include_tde_permissions = true` on the onboarding module. The module then also creates the managed identity `<spoken-name>-tde-delegate`.
 </Step>
