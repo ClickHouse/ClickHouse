@@ -157,8 +157,7 @@ namespace TimeSeriesVersion
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
     /// The first version whose inner "tags" table is generated with `index_granularity = 1024` by default (see the version history above).
-    /// It also changes the default `index_granularity` of the inner "samples" table to 720, and generates merge settings
-    /// for the inner "samples" and "recent samples" tables.
+    /// It also changes the default `index_granularity` of the inner "samples" table to 720, and generates merge settings.
     constexpr UInt64 MIN_WITH_SMALL_TAGS_GRANULES = 17;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.

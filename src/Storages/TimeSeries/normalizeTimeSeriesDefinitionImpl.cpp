@@ -1501,8 +1501,7 @@ namespace
         switch (inner_table_kind)
         {
             case ViewTarget::Samples:
-                /// With a higher base a row is rewritten fewer times, and a few more parts stay active. They would slow down
-                /// the alerts, which read this table if there is no recent samples table.
+                /// A higher base leaves more active parts, and without a recent samples table the alerts read them.
                 if (settings.isRecentSamplesTargetEnabled())
                     return {{"merge_selector_base", 10}};
                 return {};
