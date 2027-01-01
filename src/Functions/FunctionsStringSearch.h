@@ -1,6 +1,7 @@
 #pragma once
 
 #include <limits>
+#include <tuple>
 #include <type_traits>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -220,8 +221,15 @@ private:
     }
 
     /// Not inlined, to keep this case out of the code of the search.
-    NO_INLINE ColumnPtr executeOverElements(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    NO_INLINE ColumnPtr executeOverElements(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
+        /// A value can have no elements. The other arguments are then checked as for a column of strings without rows.
+        ColumnsWithTypeAndName no_strings = arguments;
+        no_strings[0] = {ColumnString::create(), make_intrusive<DataTypeString>(), ""};
+        for (size_t i = 1; i < no_strings.size(); ++i)
+            no_strings[i].column = arguments[i].column->cloneResized(0);
+        std::ignore = executeImpl(no_strings, result_type, 0);
+
         return executeLikeOverElements(std::make_shared<FunctionsStringSearch>(*this), Impl::negate, arguments, input_rows_count);
     }
 
@@ -376,7 +384,7 @@ public:
         if constexpr (ImplIsLike<Impl>::value)
         {
             if (isLikeMatchedByElements(*arguments[0].type))
-                return executeOverElements(arguments, input_rows_count);
+                return executeOverElements(arguments, result_type, input_rows_count);
         }
 
         auto & haystack_argument = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[0] : arguments[1];

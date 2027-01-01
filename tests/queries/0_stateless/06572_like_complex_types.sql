@@ -36,6 +36,10 @@ SELECT tuple() LIKE '%', tuple() NOT LIKE '%', map() LIKE '%', map() NOT LIKE '%
 SELECT 'ESCAPE and patterns in a column';
 SELECT ['50%', '7'] LIKE '50#%' ESCAPE '#', ['500', '7'] LIKE '50#%' ESCAPE '#', [['50%']] NOT LIKE '50#%' ESCAPE '#';
 SELECT number, [[number, 10], []] LIKE toString(number) || '%', [1, 2] LIKE toString(number), ['a', 'b%'] LIKE 'b#%' || if(number = 1, '', 'x') ESCAPE '#' FROM numbers(3);
+SELECT '{}'::JSON LIKE '%' ESCAPE 'ab'; -- { serverError BAD_ARGUMENTS }
+SELECT [] LIKE '%' ESCAPE 'ab'; -- { serverError BAD_ARGUMENTS }
+SELECT tuple() NOT LIKE '%' ESCAPE 'ab'; -- { serverError BAD_ARGUMENTS }
+SELECT '{}'::JSON LIKE '%' ESCAPE '#', [] NOT LIKE '#%' ESCAPE '#';
 
 SELECT 'JSONAllValues text index: the strings inside of an array or an object are escaped there';
 SET use_text_index_like_evaluation_by_dictionary_scan = 1;

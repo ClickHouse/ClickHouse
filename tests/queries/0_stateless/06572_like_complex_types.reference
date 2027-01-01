@@ -28,6 +28,7 @@ ESCAPE and patterns in a column
 0	1	0	0
 1	1	1	1
 2	1	1	0
+0	1
 JSONAllValues text index: the strings inside of an array or an object are escaped there
 [11,21,31]	[12,22,32]	[13,23,33]	[14,24,34]
 [11,21,31]	[12,22,32]	[13,23,33]	[14,24,34]
