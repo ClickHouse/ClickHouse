@@ -3591,8 +3591,7 @@ dependencies = [
 [[package]]
 name = "polyglot-sql"
 version = "0.14.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e03eae848d650bb7e9ca411a34139feefd8fbb549cc44066ff2a674ce7bbf71b"
+source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#a24d03c44dfd5c49bac4672d371d11c3ae293a99"
 dependencies = [
  "polyglot-sql-ast-derive",
  "serde",
@@ -3606,8 +3605,7 @@ dependencies = [
 [[package]]
 name = "polyglot-sql-ast-derive"
 version = "0.14.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c2eeb06603c31e4a63facf0c23cfc7f4544bf1bba38f0ebdfd22b62b518d624"
+source = "git+https://github.com/ClickHouse/polyglot?branch=ClickHouse%2F0.14.13#a24d03c44dfd5c49bac4672d371d11c3ae293a99"
 dependencies = [
  "proc-macro2",
  "quote",

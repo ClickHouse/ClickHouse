@@ -58,6 +58,11 @@ replace-with = "vendored-sources"
 git = "https://github.com/ClickHouse/crossbeam"
 branch = "ClickHouse/crossbeam-epoch-0.9.21"
 replace-with = "vendored-sources"
+# polyglot
+[source."git+https://github.com/ClickHouse/polyglot?branch=ClickHouse/0.14.13"]
+git = "https://github.com/ClickHouse/polyglot"
+branch = "ClickHouse/0.14.13"
+replace-with = "vendored-sources"
 # chdig
 [source."git+https://github.com/azat-rust/clickhouse-rs?branch=next"]
 git = "https://github.com/azat-rust/clickhouse-rs"

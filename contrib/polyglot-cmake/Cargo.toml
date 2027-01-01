@@ -5,4 +5,5 @@ name = "_ch_rust_polyglot"
 version = "0.1.0"
 
 [dependencies]
-polyglot-sql = { version = "0.14.13", default-features = false, features = ["all-dialects", "transpile", "stacker"] }
+# Includes https://github.com/tobilg/polyglot/pull/662 and https://github.com/tobilg/polyglot/pull/663.
+polyglot-sql = { git = "https://github.com/ClickHouse/polyglot", branch = "ClickHouse/0.14.13", default-features = false, features = ["all-dialects", "transpile", "stacker"] }
