@@ -5243,7 +5243,32 @@ static std::vector<bool> getCommandsDiscardedByLaterDrop(const MutationCommands 
     return discarded;
 }
 
-static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
+/// Dropping the data of a column turned into `ALIAS` or `EPHEMERAL` must not leave the part without columns. Such a part keeps the
+/// data, which is not read while the column is not physical.
+static bool canSkipDropOfLastColumn(
+    const MergeTreeDataPartPtr & part,
+    const StorageMetadataPtr & metadata_snapshot,
+    const AlterConversions & alter_conversions,
+    const MutationCommand & command)
+{
+    const auto & columns = metadata_snapshot->getColumns();
+    if (command.type != MutationCommand::DROP_COLUMN || command.clear
+        || !columns.has(command.column_name) || columns.hasPhysical(command.column_name))
+        return false;
+
+    return std::ranges::none_of(part->getColumns(), [&](const auto & column)
+    {
+        auto name = alter_conversions.columnHasNewName(column.name) ? alter_conversions.getColumnNewName(column.name) : column.name;
+        return columns.hasPhysical(name) || metadata_snapshot->virtuals.has(name);
+    });
+}
+
+static bool canSkipMutationCommandForPart(
+    const MergeTreeDataPartPtr & part,
+    const StorageMetadataPtr & metadata_snapshot,
+    const AlterConversions & alter_conversions,
+    const MutationCommand & command,
+    const ContextPtr & context)
 {
     /// The partition ids of a command scoped with `IN PARTITION` are resolved once, when the mutation
     /// entry is created or loaded (`MergeTreeData::resolvePartitionIdsOfScopedCommands`), and they are
@@ -5295,6 +5320,9 @@ static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, con
         return true;
 
     if (canSkipConversionToVariant(part, metadata_snapshot, command))
+        return true;
+
+    if (canSkipDropOfLastColumn(part, metadata_snapshot, alter_conversions, command))
         return true;
 
     return false;
@@ -5627,7 +5655,7 @@ bool MutateTask::prepare()
     for (size_t i = 0; i < ctx->commands->size(); ++i)
     {
         const auto & command = (*ctx->commands)[i];
-        if (!discarded_by_later_drop[i] && !canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
+        if (!discarded_by_later_drop[i] && !canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, *alter_conversions, command, context_for_reading))
             ctx->commands_for_part.emplace_back(command);
     }
 

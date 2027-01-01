@@ -2915,8 +2915,8 @@ def test_alias_conversion_replay_keeps_last_stored_column(started_cluster):
     mutations = "SELECT count(), sum(is_done) FROM system.mutations WHERE database = 'alias_conversion_db'"
     assert main_node.query(stored_columns) == "['id']\n"
     assert main_node.query(mutations) == "1\t1\n"
+    assert_eq_with_retry(dummy_node, mutations, "1\t1\n")
     assert dummy_node.query(stored_columns) == "['q']\n"
-    assert dummy_node.query(mutations) == "0\t0\n"
     for node in [main_node, dummy_node]:
         assert (
             node.query(
