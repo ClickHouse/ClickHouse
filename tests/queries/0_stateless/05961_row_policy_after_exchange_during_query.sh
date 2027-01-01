@@ -12,6 +12,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DEFINER="definer_${CLICKHOUSE_DATABASE}"
 READER="reader_${CLICKHOUSE_DATABASE}"
+RELEASE="${CLICKHOUSE_TEST_UNIQUE_NAME}.release"
+
+# A scalar subquery is calculated during the analysis, after the table is resolved. This one waits until the script creates
+# the file, and returns 0 if the file is still missing after 600 checks.
+# `materialize` keeps `file` from being calculated once in advance.
+PAUSE="(SELECT count() FROM (SELECT 1 FROM numbers(600) WHERE sleepEachRow(0.1) < length(file(materialize('${RELEASE}'), '')) LIMIT 1) SETTINGS max_block_size = 1)"
 
 function cleanup()
 {
@@ -22,6 +28,7 @@ function cleanup()
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS over_src, over_src_copy, no_tenant"
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_over_src ON ${CLICKHOUSE_DATABASE}.over_src"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${DEFINER}, ${READER}"
+    rm -f "${USER_FILES_PATH}/${RELEASE}"
 }
 trap cleanup EXIT
 cleanup
@@ -40,11 +47,12 @@ GRANT SELECT ON ${CLICKHOUSE_DATABASE}.store TO ${DEFINER};
 CREATE ROW POLICY p_definer ON ${CLICKHOUSE_DATABASE}.store FOR SELECT USING tenant_id = 'B' TO ${DEFINER};
 
 CREATE USER ${READER};
+GRANT READ ON FILE TO ${DEFINER}, ${READER};
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.store TO ${READER};
 CREATE ROW POLICY p_reader ON ${CLICKHOUSE_DATABASE}.store FOR SELECT USING tenant_id = 'B' TO ${READER};
 
 CREATE VIEW view_with_pause DEFINER = ${DEFINER} SQL SECURITY DEFINER AS
-    SELECT *, (SELECT sum(sleepEachRow(1)) FROM numbers(4) SETTINGS max_block_size = 1) AS pause FROM store FINAL;
+    SELECT *, ${PAUSE} AS pause FROM store FINAL;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.view_with_pause TO ${READER};
 "
 
@@ -72,19 +80,24 @@ function start_reader()
 }
 
 echo "SQL SECURITY DEFINER view, refresh of the materialized view during the query"
-start_reader "${CLICKHOUSE_DATABASE}_view" "SELECT countIf(tenant_id = 'A'), count() FROM view_with_pause"
+start_reader "${CLICKHOUSE_DATABASE}_view" "SELECT countIf(tenant_id = 'A'), count(), any(pause) FROM view_with_pause"
 $CLICKHOUSE_CLIENT -q "SYSTEM REFRESH VIEW store_mv; SYSTEM WAIT VIEW store_mv;"
+echo 'released' > "${USER_FILES_PATH}/${RELEASE}"
 wait
+rm "${USER_FILES_PATH}/${RELEASE}"
 cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_view.out"
 
 echo "Direct read, EXCHANGE TABLES during the query"
-start_reader "${CLICKHOUSE_DATABASE}_direct" "SELECT countIf(tenant_id = 'A'), count(), (SELECT sum(sleepEachRow(1)) FROM numbers(4) SETTINGS max_block_size = 1) FROM store"
+start_reader "${CLICKHOUSE_DATABASE}_direct" "SELECT countIf(tenant_id = 'A'), count(), ${PAUSE} FROM store"
 $CLICKHOUSE_CLIENT -q "EXCHANGE TABLES store AND store_copy"
+echo 'released' > "${USER_FILES_PATH}/${RELEASE}"
 wait
 cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_direct.out"
 
 echo "Read after the rename"
 $CLICKHOUSE_CLIENT --user "${READER}" -q "SELECT countIf(tenant_id = 'A'), count() FROM store"
+
+rm "${USER_FILES_PATH}/${RELEASE}"
 
 # `count()` reads the only column of the `Merge` table to count rows, and the row policy reads its values.
 echo "Merge table, EXCHANGE TABLES during the query"
@@ -96,7 +109,8 @@ CREATE TABLE over_src_copy AS over_src;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${READER};
 CREATE ROW POLICY p_over_src ON ${CLICKHOUSE_DATABASE}.over_src FOR SELECT USING tenant_id = 'B' TO ${READER};
 "
-start_reader "${CLICKHOUSE_DATABASE}_merge" "SELECT count(), (SELECT sum(sleepEachRow(1)) FROM numbers(4) SETTINGS max_block_size = 1) FROM over_src"
+start_reader "${CLICKHOUSE_DATABASE}_merge" "SELECT count(), ${PAUSE} FROM over_src"
 $CLICKHOUSE_CLIENT -q "EXCHANGE TABLES over_src AND over_src_copy"
+echo 'released' > "${USER_FILES_PATH}/${RELEASE}"
 wait
 cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_merge.out"

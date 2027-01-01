@@ -2195,50 +2195,23 @@ String StatementGenerator::addTableColumn(
     auto & to_add = staged ? t.staged_cols : t.cols;
     const uint64_t type_mask_backup = this->next_type_mask;
 
-    if ((t.isMySQLEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)) || t.hasMySQLPeer())
-    {
-        this->next_type_mask &= ~(
-            allow_int128 | allow_dynamic | allow_JSON | allow_array | allow_map | allow_tuple | allow_variant | allow_nested | allow_geo
-            | set_no_decimal_limit | allow_qbit | allow_aggregate | allow_simple_aggregate);
-    }
-    if ((t.isPostgreSQLEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)) || t.hasPostgreSQLPeer())
-    {
-        this->next_type_mask &= ~(
-            allow_int128 | allow_unsigned_int | allow_dynamic | allow_JSON | allow_map | allow_tuple | allow_variant | allow_nested
-            | allow_geo | allow_qbit | allow_aggregate | allow_simple_aggregate);
-        if (t.hasPostgreSQLPeer())
-        {
-            /// Datetime must have 6 digits precision
-            this->next_type_mask &= ~set_any_datetime_precision;
-        }
-    }
-    if ((t.isSQLiteEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)) || t.hasSQLitePeer())
-    {
-        this->next_type_mask &= ~(
-            allow_int128 | allow_unsigned_int | allow_dynamic | allow_JSON | allow_array | allow_map | allow_tuple | allow_variant
-            | allow_nested | allow_geo | allow_qbit | allow_aggregate | allow_simple_aggregate);
-        if (t.hasSQLitePeer())
-        {
-            /// For bool it maps to int type, then it outputs 0 as default instead of false
-            /// For decimal it prints as text
-            this->next_type_mask &= ~(allow_bool | allow_decimals);
-        }
-    }
-    if ((t.isMongoDBEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)))
-    {
-        this->next_type_mask &= ~(
-            allow_dynamic | allow_map | allow_tuple | allow_variant | allow_nested | allow_qbit | allow_aggregate | allow_simple_aggregate);
-    }
     if (t.hasDatabasePeer())
     {
         /// ClickHouse's UUID sorting order is different from other databases
         this->next_type_mask &= ~allow_uuid;
+        if (!t.hasClickHousePeer())
+        {
+            /// The peer returns these as another type, so the same query would fail there
+            this->next_type_mask &= ~(
+                allow_int128 | allow_unsigned_int | allow_dynamic | allow_JSON | allow_map | allow_tuple | allow_variant | allow_nested
+                | allow_geo | allow_qbit | allow_aggregate | allow_simple_aggregate | (t.hasPostgreSQLPeer() ? 0 : allow_array));
+        }
     }
     addTableColumnInternal(rg, t, modify, is_pk, special, col, cd);
+    this->next_type_mask = type_mask_backup;
 
     const String result_col_name = col.getColumnName();
     to_add[result_col_name] = std::move(col);
-    this->next_type_mask = type_mask_backup;
     return result_col_name;
 }
 
@@ -2247,28 +2220,11 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
     Expr * expr = idef->mutable_expr();
     const bool projection = usage == IndexUsage::ProjectionIndex;
     IndexType itpe = IndexType::IDX_set;
+    std::uniform_int_distribution<uint32_t> idx_range(
+        static_cast<uint32_t>(projection ? IndexType::IDX_basic : IndexType::IDX_set),
+        static_cast<uint32_t>(projection ? IndexType::IDX_commit_order : IndexType::IDX_text));
 
-    if (usage == IndexUsage::HypotheticalIndex)
-    {
-        /// `InterpreterHypotheticalObjectQuery` rejects text and vector similarity indexes with `NOT_IMPLEMENTED`
-        static const std::vector<IndexType> hypothetical_index_types
-            = {IndexType::IDX_set,
-               IndexType::IDX_minmax,
-               IndexType::IDX_bloom_filter,
-               IndexType::IDX_ngrambf_v1,
-               IndexType::IDX_tokenbf_v1,
-               IndexType::IDX_sparse_grams};
-
-        itpe = rg.pickRandomly(hypothetical_index_types);
-    }
-    else
-    {
-        std::uniform_int_distribution<uint32_t> idx_range(
-            static_cast<uint32_t>(projection ? IndexType::IDX_basic : IndexType::IDX_set),
-            static_cast<uint32_t>(projection ? IndexType::IDX_commit_order : IndexType::IDX_text));
-
-        itpe = (!projection && rg.nextMediumNumber() < 21) ? IndexType::IDX_text : static_cast<IndexType>(idx_range(rg.generator));
-    }
+    itpe = (!projection && rg.nextMediumNumber() < 21) ? IndexType::IDX_text : static_cast<IndexType>(idx_range(rg.generator));
 
     chassert(!t.cols.empty());
 
@@ -2516,11 +2472,18 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
 
                 idef->add_params()->set_unescaped_sval("posting_list_block_size = " + std::to_string(next_dist(rg.generator)));
             }
-            if (rg.nextBool())
+            /// BM25 scoring needs an explicit codec other than `none`
+            const bool scoring = rg.nextMediumNumber() < 26;
+            if (scoring || rg.nextBool())
             {
-                static const DB::Strings post_codecs = {"none", "bitpacking", "pfor"};
+                static const DB::Strings post_codecs = {"bitpacking", "pfor", "none"};
+                const size_t ncodec = rg.randomInt<size_t>(0, scoring ? 1 : 2);
 
-                idef->add_params()->set_unescaped_sval("posting_list_codec = '" + rg.pickRandomly(post_codecs) + "'");
+                idef->add_params()->set_unescaped_sval("posting_list_codec = '" + post_codecs[ncodec] + "'");
+            }
+            if (scoring)
+            {
+                idef->add_params()->set_unescaped_sval("scoring = 'bm25'");
             }
         }
         break;
@@ -3256,6 +3219,10 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
 
     this->enforce_final = prev_enforce_final;
     this->allow_not_deterministic = prev_allow_not_deterministic;
+    if (next.supportsSQLSecurity() && !ct->has_table_as() && rg.nextSmallNumber() < 5)
+    {
+        setSQLSecurity(rg, true, false, ct->mutable_sql_security());
+    }
     if (rg.nextSmallNumber() < 3)
     {
         ct->set_comment(nextComment(rg));
@@ -3876,6 +3843,11 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
     if (rg.nextSmallNumber() < 3)
     {
         cd->set_comment(nextComment(rg));
+    }
+    if (clickhouse_dsd && !clickhouse_dsd->has_user() && rg.nextSmallNumber() < 4)
+    {
+        /// Only for a source on this server without credentials, it says who reads it
+        setSQLSecurity(rg, false, true, cd->mutable_sql_security());
     }
     const String dkey = next.name;
     this->staged_dictionaries[dkey] = std::move(next);

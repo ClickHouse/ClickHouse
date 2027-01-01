@@ -21,8 +21,8 @@ Keycloak exports traces over OTLP through its built-in OpenTelemetry support, so
 
 - **License:** Open source under the Apache License 2.0.
 - **Status:** Traces are fully supported. Logs are a preview feature and metrics are experimental; Keycloak doesn't recommend experimental features for production.
-- **Version:** Keycloak 26.6 or later. On Keycloak 26.5, use `tracing-header-Authorization` in place of `telemetry-header-Authorization`.
-- **Tested with:** Keycloak 26.6.4, December 2026 (traces).
+- **Version:** Keycloak 26.6 or later.
+- **Tested with:** Keycloak and Keycloak Operator 26.8.4, December 2026.
 - Access to Keycloak's options, through the command line, `KC_*` environment variables, or the Keycloak custom resource if you use the Keycloak Operator.
 
 ## Connection details {#connection-details}
@@ -58,6 +58,20 @@ bin/kc.sh start \
 ```
 
 </Tab>
+<Tab title="Configuration file" id="configuration-file">
+
+Add these lines to `conf/keycloak.conf`:
+
+```conf
+tracing-enabled=true
+telemetry-endpoint=https://YOUR_OTEL_ENDPOINT:4318
+telemetry-protocol=http/protobuf
+telemetry-header-Authorization=Bearer YOUR_API_KEY
+```
+
+To keep the key out of the file, set it as an environment variable and refer to it, for example `Bearer ${CLICKSTACK_API_KEY}`.
+
+</Tab>
 <Tab title="Environment variables">
 
 ```shell
@@ -84,7 +98,9 @@ spec:
       value: Bearer YOUR_API_KEY
 ```
 
-To read the header from a Kubernetes Secret, replace `value` with `secret`, giving the Secret's `name` and `key`.
+To read the header from a Kubernetes Secret, replace `value` with `secret`, giving the Secret's `name` and `key`. The Secret holds the whole value, including `Bearer`.
+
+If you set your own `image`, the Operator ignores `tracing.enabled` and other build options. Set them when you build the image, or set `startOptimized: false`.
 
 </Tab>
 </Tabs>
@@ -111,13 +127,30 @@ bin/kc.sh start \
 
 If you already enable other features, add these two to your `features` list. With environment variables, set `KC_FEATURES`, `KC_TELEMETRY_LOGS_ENABLED`, `KC_METRICS_ENABLED`, and `KC_TELEMETRY_METRICS_ENABLED` the same way. `features`, `telemetry-logs-enabled`, `metrics-enabled`, and `telemetry-metrics-enabled` are build options, like `tracing-enabled`.
 
+With the Keycloak Operator, add these fields to the ones above:
+
+```yaml
+spec:
+  features:
+    enabled:
+      - opentelemetry-logs
+      - opentelemetry-metrics
+  additionalOptions:
+    - name: telemetry-logs-enabled
+      value: "true"
+    - name: metrics-enabled
+      value: "true"
+    - name: telemetry-metrics-enabled
+      value: "true"
+```
+
 - `telemetry-logs-level` sets the most verbose level that Keycloak exports, `all` by default. It filters logs that Keycloak already writes, so `log-level` still decides what Keycloak logs.
 - `metrics-enabled` also serves Prometheus metrics on Keycloak's `/metrics` endpoint.
 - Metrics go out every 60 seconds by default. Change the interval with `telemetry-metrics-interval`.
 
 ## Verify {#verify}
 
-Sign in to a realm or request a token, then open **Search** and select your traces source. Keycloak sets `service.name` to `keycloak`, which you can change with `telemetry-service-name`. Spans cover incoming HTTP requests, database calls, LDAP requests, and outgoing HTTP requests, and carry attributes such as `kc.realmName` and `kc.clientId`.
+Sign in to a realm or request a token, then open **Search** and select your traces source. Keycloak sets `service.name` to `keycloak`, which you can change with `telemetry-service-name`. With the Operator, it's the name of your Keycloak resource, which you can change with `spec.telemetry.serviceName`. Spans cover incoming HTTP requests, database calls, LDAP requests, and outgoing HTTP requests, and carry attributes such as `kc.realmName` and `kc.clientId`.
 
 ## Troubleshooting {#troubleshooting}
 

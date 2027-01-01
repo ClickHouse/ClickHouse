@@ -52,7 +52,7 @@ SELECT format('plan: substituted={}',
 FROM (EXPLAIN PLAN actions = 1 SELECT x FROM t_outer_33 AS o WHERE EXISTS (SELECT 1 FROM t_inner_34 AS i WHERE i.c = o.x AND intDiv(1, 2 - o.x) >= 0));
 SELECT x FROM t_outer_33 AS o WHERE EXISTS (SELECT 1 FROM t_inner_34 AS i WHERE i.c = o.x AND intDiv(1, 2 - o.x) >= 0) ORDER BY x;
 
-SELECT '-- Case 36: the correlated column is used only in the subquery projection, which EXISTS does not read, so it is removed and the subquery is substituted';
+SELECT '-- Case 36: guarded, the correlated column is used in the subquery projection';
 CREATE TABLE t_outer_36 (x Int32) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_inner_36 (x Nullable(Int32), y Int32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_outer_36 VALUES (1), (3);
@@ -60,8 +60,8 @@ INSERT INTO t_inner_36 VALUES (1, 10), (NULL, 20);
 
 SELECT format('plan: substituted={}',
               toString(countIf(explain LIKE '%Renaming correlated columns to equivalent expressions in subquery%') > 0))
-FROM (EXPLAIN PLAN actions = 1 SELECT x FROM t_outer_36 AS o WHERE EXISTS (SELECT i.y + o.x FROM t_inner_36 AS i WHERE i.x = o.x));
-SELECT x FROM t_outer_36 AS o WHERE EXISTS (SELECT i.y + o.x FROM t_inner_36 AS i WHERE i.x = o.x) ORDER BY x;
+FROM (EXPLAIN PLAN actions = 1 SELECT x FROM t_outer_36 AS o WHERE (SELECT i.y + o.x FROM t_inner_36 AS i WHERE i.x = o.x) > 0);
+SELECT x FROM t_outer_36 AS o WHERE (SELECT i.y + o.x FROM t_inner_36 AS i WHERE i.x = o.x) > 0 ORDER BY x;
 
 SELECT '-- Case 37: guarded, the correlated column is an aggregate argument / a user group key';
 SELECT format('plan: substituted={}',

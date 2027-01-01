@@ -231,6 +231,7 @@ private:
         /// because their data can start with the bytes of a byte order mark.
         bool is_text_input{false};
         bool prefers_large_blocks{false};
+        bool writes_progress{false}; /// If true, progress is a part of the output, see `IOutputFormat::writesProgressConcurrently`.
         bool is_tty_friendly{true}; /// If false, client will ask before output in the terminal.
         bool supports_utf8_bom{true}; /// If false, `output_format_write_utf8_bom` has no effect, the same as for the formats that are not TTY-friendly.
         /// If true, the output can contain arbitrary bytes that are not guaranteed to be valid UTF-8 text
@@ -413,6 +414,7 @@ public:
 
     void markOutputFormatSupportsParallelFormatting(const String & name);
     void markOutputFormatPrefersLargeBlocks(const String & name);
+    void markOutputFormatWritesProgress(const String & name);
     void markOutputFormatNotTTYFriendly(const String & name);
     void markOutputFormatDoesNotSupportUTF8BOM(const String & name);
     void markOutputFormatMayProduceRawBytes(const String & name);
@@ -437,7 +439,10 @@ public:
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
+    [[nodiscard]] bool checkIfOutputFormatWritesProgress(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
+    /// False for binary formats and for `RawBLOB`, which copies the bytes of the values verbatim.
+    [[nodiscard]] bool checkIfOutputFormatIsText(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
     /// Whether reading `name` will seek instead of consuming the input from the start. A
     /// random-access format reads its footer at the tail first, but only while it is allowed to

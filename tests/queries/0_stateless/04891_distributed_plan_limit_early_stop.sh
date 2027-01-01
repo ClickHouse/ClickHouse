@@ -46,7 +46,6 @@ function run_arm()
 {
     local query_id="$1"
     local execute_locally="$2"
-    # `count(x)`: if no column of the subquery is read, the `WHERE`, which reads none either, stays above the join.
     $CLICKHOUSE_CLIENT --query_id "$query_id" --query "
     SELECT count(x) FROM
     (

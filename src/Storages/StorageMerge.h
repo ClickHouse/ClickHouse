@@ -438,9 +438,8 @@ private:
     [[nodiscard]] StorageMetadataPtr getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const;
 };
 
-/// Whether the number of rows read from `storage` may depend on which of its columns are read. False only for
-/// a `MergeTree` table and a `Merge` table over such tables: e.g. a view with `ARRAY JOIN`, `MaterializedPostgreSQL`
-/// (`_sign`) and `system.parts` (`_state`) return other rows.
+/// Whether the number of rows read from `storage` may depend on which columns are read, as in a view with `ARRAY JOIN`.
+/// False only for a `MergeTree` table, an `Alias` of it, and a `Merge` table over such tables.
 bool rowsMayDependOnReadColumns(const StoragePtr & storage);
 
 }

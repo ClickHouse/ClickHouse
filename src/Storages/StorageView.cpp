@@ -82,6 +82,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsBool extremes;
     extern const SettingsBool final;
@@ -93,7 +95,6 @@ namespace Setting
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsBool enable_positional_arguments;
-    extern const SettingsString additional_result_filter;
     extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
     extern const SettingsMap additional_table_filters;
     extern const SettingsString parallel_replicas_custom_key;
@@ -482,6 +483,10 @@ ContextMutablePtr getViewContext(
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
+    /// Only the caller's filter: a `DEFINER` or `NONE` body has dropped it and keeps the value of its own settings.
+    if (storage_snapshot->metadata->sql_security_type != SQLSecurityType::DEFINER
+        && storage_snapshot->metadata->sql_security_type != SQLSecurityType::NONE)
+        view_settings[Setting::additional_result_filter] = "";
     if (apply_final)
         view_settings[Setting::final] = true;
     view_context->setSettings(view_settings);
@@ -490,6 +495,9 @@ ContextMutablePtr getViewContext(
     view_context->setIsViewInnerQuery(true);
     /// The query of a table function such as `view` is a part of the query that calls it, not a stored definition.
     view_context->setAllowCompoundTableIdentifierQualification(view->isQueryTableFunctionArgument());
+    /// A stored body is read as written; a `view(...)` argument follows the setting (inherited through the context).
+    if (!view->isQueryTableFunctionArgument() && view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     return view_context;
 }
 
@@ -872,12 +880,20 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
+    /// A stored view body reads its names as written; only the query of a table function such as `view` is query text.
+    ContextPtr build_context = context;
+    if (!query_is_table_function_argument && context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+
     QueryTreeNodePtr inner_query_tree;
     try
     {
-        inner_query_tree = buildQueryTree(inner_query_ast->clone(), context);
-        QueryTreePassManager pass_manager(context);
-        /// A stored view body reads table names as written; the query of a table function such as `view` does not.
+        inner_query_tree = buildQueryTree(inner_query_ast->clone(), build_context);
+        QueryTreePassManager pass_manager(build_context);
         addQueryTreePasses(
             pass_manager,
             /*only_analyze=*/ false,
@@ -1156,11 +1172,9 @@ void StorageView::readImpl(
             [&](const String & name) { return (name == "_table" || name == "_database") && !query_header->has(name); });
     }
 
-    /// The view is read only to count its rows: give the column the default of its type, as `ReadFromMerge` does.
-    /// Then nothing reads the column from the view query, and the analyzer drops the projection of the view query
-    /// when it does not change the number of rows, so that the tables under the view get a row-count-only read too.
-    /// `additional_result_filter` is applied to the result of the view query, so it needs the real column.
-    /// Only over tables whose rows do not depend on the columns read: elsewhere the extra subquery changes how table functions are planned.
+    /// The view is read only to count its rows, so the value of the column does not matter: with a default in its place the analyzer
+    /// drops the projection of the view query. `additional_result_filter` needs the real value, and over other tables
+    /// the extra subquery would change how table functions are planned.
     if (query_column_names.size() == 1 && query_column_names == column_names
         && query_info.getRowCountOnlyColumnName(*this, context) == column_names.front()
         && view_context->getSettingsRef()[Setting::additional_result_filter].value.empty()
@@ -1437,6 +1451,8 @@ ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const Storage
     view_context->setIsViewInnerQuery(true);
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     return view_context;
 }
 

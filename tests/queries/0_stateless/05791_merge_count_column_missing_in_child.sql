@@ -4,6 +4,7 @@ DROP TABLE IF EXISTS v;
 DROP TABLE IF EXISTS t_nested;
 DROP TABLE IF EXISTS mj;
 DROP TABLE IF EXISTS al;
+DROP TABLE IF EXISTS al_old;
 DROP TABLE IF EXISTS vj;
 DROP TABLE IF EXISTS vn;
 DROP TABLE IF EXISTS vf;
@@ -36,6 +37,7 @@ ALTER TABLE t_old ADD COLUMN n UInt8 DEFAULT toUInt8(s);
 CREATE TABLE t_new (k UInt64, s String, f UInt16, kk UInt64 ALIAS k + 1, n UInt8 DEFAULT toUInt8(s)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_new (k, s, f) VALUES (1000, '1', 0);
 
+CREATE TABLE al_old ENGINE = Alias(t_old);
 CREATE TABLE m (k UInt64, s String, n UInt8) ENGINE = Merge(currentDatabase(), '^t_(old|new)$');
 CREATE TABLE mm (k UInt64, s String, n UInt8) ENGINE = Merge(currentDatabase(), '^m$');
 
@@ -59,6 +61,7 @@ CREATE TABLE mp (k UInt64, s String, n UInt8) ENGINE = Merge(currentDatabase(), 
 SELECT count() FROM m SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, query_plan_remove_unused_columns = 1;
 SELECT count() FROM m SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, query_plan_remove_unused_columns = 0;
 SELECT count() FROM merge(currentDatabase(), '^t_(old|new)$') SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, query_plan_remove_unused_columns = 1;
+SELECT count() FROM merge(currentDatabase(), '^(al_old|t_new)$') SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM m CROSS JOIN numbers(1) AS one SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, query_plan_remove_unused_columns = 1;
 SELECT count() FROM mm SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, query_plan_remove_unused_columns = 1;
 SELECT count() FROM mm SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, query_plan_remove_unused_columns = 0;
@@ -115,7 +118,7 @@ INSERT INTO t_ub VALUES (2), (3);
 SELECT count() FROM (SELECT a.k + 1 AS k FROM t_ua AS a JOIN t_ub USING (k))
 SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1, enable_parallel_replicas = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_for_non_replicated_merge_tree = 1,
-    parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0;
+    parallel_replicas_local_plan = 0, parallel_replicas_plan_based = 0, automatic_parallel_replicas_mode = 0;
 -- A `Memory` child keeps the column, a `MergeTree` child with the same columns skips it.
 CREATE TABLE t_amem (s String, n UInt8 ALIAS toUInt8(s)) ENGINE = Memory;
 CREATE TABLE t_zmt (s String, n UInt8 ALIAS toUInt8(s)) ENGINE = MergeTree ORDER BY tuple();
@@ -152,6 +155,7 @@ DROP TABLE m;
 DROP TABLE ma;
 DROP TABLE mp;
 DROP TABLE mu;
+DROP TABLE al_old;
 DROP TABLE t_old;
 DROP TABLE t_new;
 DROP TABLE t_ali;

@@ -1,7 +1,6 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Interpreters/Set.h>
-#include <Parsers/ASTSampleRatio.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Planner/PlannerContext.h>
 #include <Storages/IStorage.h>
@@ -24,11 +23,7 @@ bool SelectQueryInfo::isFinal() const
     if (table_expression_modifiers)
         return table_expression_modifiers->hasFinal();
 
-    if (query_tree && !apply_query_level_final_if_no_modifiers)
-        return false;
-
-    const auto & select = query->as<ASTSelectQuery &>();
-    return select.final();
+    return apply_query_level_final_if_no_modifiers && query->as<ASTSelectQuery &>().final();
 }
 
 std::optional<String> SelectQueryInfo::getRowCountOnlyColumnName(const IStorage & storage, const ContextPtr & context) const
@@ -61,18 +56,13 @@ bool SelectQueryInfo::isStream() const
     return table_expression_modifiers && table_expression_modifiers->hasStream();
 }
 
-/// With a query tree, every table expression carries its own modifiers, while the query AST holds
-/// only the `SAMPLE` of the left-most table. A table expression without modifiers is not sampled.
+/// Every table expression carries its own modifiers, while the query AST holds only the `SAMPLE`
+/// of the left-most table. A table expression without modifiers is not sampled.
 std::optional<TableExpressionModifiers::Rational> SelectQueryInfo::getSampleSizeRatio() const
 {
     if (table_expression_modifiers)
         return table_expression_modifiers->getSampleSizeRatio();
 
-    if (query_tree)
-        return {};
-
-    if (auto sample_size = query->as<ASTSelectQuery &>().sampleSize())
-        return sample_size->as<ASTSampleRatio &>().ratio;
     return {};
 }
 
@@ -81,11 +71,6 @@ std::optional<TableExpressionModifiers::Rational> SelectQueryInfo::getSampleOffs
     if (table_expression_modifiers)
         return table_expression_modifiers->getSampleOffsetRatio();
 
-    if (query_tree)
-        return {};
-
-    if (auto sample_offset = query->as<ASTSelectQuery &>().sampleOffset())
-        return sample_offset->as<ASTSampleRatio &>().ratio;
     return {};
 }
 
