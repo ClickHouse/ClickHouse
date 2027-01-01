@@ -215,9 +215,12 @@ struct AlterCommand
     /// `columns_before_alter` are the columns of the table before the whole ALTER (of which this command
     /// is a part) is applied; they let `MODIFY ORDER BY` suggest only the columns added by the ALTER for
     /// a typo, because an expression added to the sorting key may use nothing else.
-    /// `default_merge_tree_settings` are the settings a MergeTree table inherits when it states nothing
-    /// itself (server config and `compatibility`); a settings-only ALTER recomputes the implicit skip
-    /// index policy on top of them. When absent, the non-replicated server defaults of `context` are used.
+    /// `default_merge_tree_settings` are the engine's config defaults: the settings a MergeTree table
+    /// inherits when it states nothing itself (server config and `compatibility`). They are used to
+    /// rebuild the metadata derived from the `MergeTree` settings (a settings-only ALTER recomputes the
+    /// implicit skip index policy on top of them) and to keep a reset immutable setting stated with its
+    /// default. When absent, the non-replicated server defaults of `context` are used for the implicit
+    /// index policy. Engines without such metadata pass nothing.
     void apply(
         StorageInMemoryMetadata & metadata,
         ContextPtr context,
