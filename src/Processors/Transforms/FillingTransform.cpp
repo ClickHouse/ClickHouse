@@ -475,14 +475,27 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
         || is_incompatible(descr.fill_staleness))
         return false;
 
+    /// A descending fill has a negative step, which a wide unsigned type cannot hold. Such a step is kept in the signed
+    /// type of the same width: the sum wraps around to the right value, like for the narrower types in `Int64`.
+    auto get_step_type = [&](const Field & step) -> DataTypePtr
+    {
+        if (which.isUInt128() && accurateLess(step, Field(0)))
+            return make_intrusive<DataTypeInt128>();
+        if (which.isUInt256() && accurateLess(step, Field(0)))
+            return make_intrusive<DataTypeInt256>();
+        if (which.isUInt512() && accurateLess(step, Field(0)))
+            return make_intrusive<DataTypeInt512>();
+        return to_type;
+    };
+
     if (!descr.fill_from.isNull())
         descr.fill_from = convertFieldToTypeOrThrow(descr.fill_from, *to_type, nullptr, {}, /*convert_inexact_floats=*/true);
     if (!descr.fill_to.isNull())
         descr.fill_to = convertFieldToTypeOrThrow(descr.fill_to, *to_type, nullptr, {}, /*convert_inexact_floats=*/true);
     if (!descr.fill_step.isNull())
-        descr.fill_step = convertFieldToTypeOrThrow(descr.fill_step, *to_type, nullptr, {}, /*convert_inexact_floats=*/true);
+        descr.fill_step = convertFieldToTypeOrThrow(descr.fill_step, *get_step_type(descr.fill_step), nullptr, {}, /*convert_inexact_floats=*/true);
     if (!descr.fill_staleness.isNull())
-        descr.fill_staleness = convertFieldToTypeOrThrow(descr.fill_staleness, *to_type, nullptr, {}, /*convert_inexact_floats=*/true);
+        descr.fill_staleness = convertFieldToTypeOrThrow(descr.fill_staleness, *get_step_type(descr.fill_staleness), nullptr, {}, /*convert_inexact_floats=*/true);
 
     descr.step_func = getStepFunction(descr.fill_step, descr.step_kind, type, /*exclusive_bound=*/false);
     descr.staleness_step_func = getStepFunction(descr.fill_staleness, descr.staleness_kind, type, /*exclusive_bound=*/true);
