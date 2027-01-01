@@ -12,17 +12,20 @@
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/FullyQualifiedObjectPath.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
+#include <base/defines.h>
 
 #include <IO/S3/Client.h>
 
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 #include <ranges>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -53,6 +56,7 @@ namespace DB::S3AuthSetting
 namespace DB::FailPoints
 {
     extern const char delta_kernel_force_credentials_fingerprint_drift[];
+    extern const char delta_kernel_force_credentials_refresh_success[];
 }
 
 namespace DeltaLake
@@ -108,6 +112,47 @@ std::string escapeForKernelUrl(std::string path)
     return escaped;
 }
 
+/// The task executor of all kernel engines. By default every engine owns a runtime with its own thread,
+/// so a server with thousands of tables would keep thousands of idle threads.
+/// Created on first use; a failed creation is not remembered, so the next engine tries again.
+std::mutex task_executor_mutex;
+::SharedTaskExecutor * task_executor TSA_GUARDED_BY(task_executor_mutex) = nullptr;
+
+/// The blocking pool runs the reads through the object storage of ClickHouse, local file I/O and DNS lookups.
+/// A read holds a blocking thread, and a listing holds one until its stream is consumed, so a small limit shared
+/// by all tables would queue the reads of one table behind the listings of others. The default of Tokio;
+/// idle threads exit after 10 seconds, so the limit bounds only the peak.
+constexpr size_t task_executor_max_blocking_threads = 512;
+
+}
+
+::SharedExternEngine * buildEngine(::ExclusiveEngineBuilder * builder)
+{
+    BuilderGuard guard(builder);
+    {
+        std::lock_guard lock(task_executor_mutex);
+        if (!task_executor)
+            task_executor = KernelUtils::unwrapResult(
+                ::get_multithreaded_task_executor(
+                    getNumberOfCPUCoresToUse(), task_executor_max_blocking_threads, &KernelUtils::allocateError),
+                "get_multithreaded_task_executor");
+        /// The builder takes its own reference to the executor, and the engine keeps it.
+        guard.reset(::builder_with_task_executor(guard.release(), task_executor));
+    }
+    /// `builder_build` consumes the builder.
+    return KernelUtils::unwrapResult(::builder_build(guard.release()), "builder_build");
+}
+
+void shutdownKernelTaskExecutor()
+{
+    ::SharedTaskExecutor * executor = nullptr;
+    {
+        std::lock_guard lock(task_executor_mutex);
+        std::swap(executor, task_executor);
+    }
+    /// If no engine is left, this stops the runtime, which must not happen on one of its own threads.
+    if (executor)
+        ::free_task_executor(executor);
 }
 
 ::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder(ObjectMetadataCachePtr metadata_cache) const
@@ -180,9 +225,8 @@ public:
 
     [[nodiscard]] DB::UInt128 getCredentialsFingerprint() const override
     {
-        /// Re-fetch the live S3 client. `S3ObjectStorage::applyNewSettings` swaps the
-        /// MultiVersion<S3::Client> when catalog / vended credentials rotate; a captured
-        /// snapshot would keep returning the original session.
+        /// Take the current client and its current credentials: `S3ObjectStorage::applyNewSettings` can replace
+        /// the client, and the credentials change when they are refreshed.
         const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
 
         SipHash hash;
@@ -202,7 +246,10 @@ public:
 
     bool refreshCredentials() override
     {
-        return object_storage->tryRefreshCredentialsViaCallback();
+        fiu_do_on(DB::FailPoints::delta_kernel_force_credentials_refresh_success, { return true; });
+
+        const auto provider = object_storage->getCredentialsProvider();
+        return provider && provider->refreshRejected(provider->getGeneration());
     }
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
@@ -213,6 +260,11 @@ public:
         const auto & client_configuration = client->getClientConfiguration();
         if (client_configuration.http_header_filter)
             client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+
+        /// Without the token, the kernel would send anonymous requests.
+        if (client_configuration.bearer_token_provider)
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED, "The DeltaLake engine does not support the authentication with an OAuth token of GCS");
 
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(

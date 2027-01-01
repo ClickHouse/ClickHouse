@@ -51,24 +51,38 @@ void StorageSystemTableEngines::fillData(MutableColumns & res_columns, ContextPt
         const auto & documentation = pair.second.documentation;
 
         int i = 0;
-        res_columns[i++]->insert(pair.first);
-        res_columns[i++]->insert(pair.second.features.supports_settings);
-        res_columns[i++]->insert(pair.second.features.supports_skipping_indices);
-        res_columns[i++]->insert(pair.second.features.supports_projections);
-        res_columns[i++]->insert(pair.second.features.supports_sort_order);
-        res_columns[i++]->insert(pair.second.features.supports_ttl);
-        res_columns[i++]->insert(pair.second.features.supports_replication);
-        res_columns[i++]->insert(pair.second.features.supports_deduplication);
-        res_columns[i++]->insert(pair.second.features.supports_parallel_insert);
-        res_columns[i++]->insert(documentation.description);
-        res_columns[i++]->insert(documentation.syntaxAsString());
-        res_columns[i++]->insert(documentation.examplesAsString());
-        res_columns[i++]->insert(documentation.introducedInAsString());
+        res_columns[i]->insert(pair.first);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_settings);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_skipping_indices);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_projections);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_sort_order);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_ttl);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_replication);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_deduplication);
+        ++i;
+        res_columns[i]->insert(pair.second.features.supports_parallel_insert);
+        ++i;
+        res_columns[i]->insert(documentation.description);
+        ++i;
+        res_columns[i]->insert(documentation.syntaxAsString());
+        ++i;
+        res_columns[i]->insert(documentation.examplesAsString());
+        ++i;
+        res_columns[i]->insert(documentation.introducedInAsString());
+        ++i;
 
         Array related;
         for (const auto & name : documentation.related)
             related.push_back(name);
-        res_columns[i++]->insert(related);
+        res_columns[i]->insert(related);
+        ++i;
     }
 }
 

@@ -11,7 +11,7 @@ Understanding effective schema design is key to optimizing ClickHouse performanc
 
 For the examples in this guide, we use a subset of the Stack Overflow dataset. This contains every post, vote, user, comment and badge that has occurred on Stack Overflow from 2008 to Apr 2024. This data is available in Parquet using the schemas below under the S3 bucket `s3://datasets-documentation/stackoverflow/parquet/`:
 
-> The primary keys and relationships indicated aren't enforced through constraints (Parquet is file not table format) and purely indicate how the data is related and the unique keys it possesses.
+> The primary keys and relationships indicated aren't enforced through constraints (Parquet is a file format, not a table format) and purely indicate how the data is related and the unique keys it possesses.
 
 <div className="ch-image-lg">
 
