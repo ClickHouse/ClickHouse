@@ -7,6 +7,7 @@ title: 'Búsqueda de texto completo con índices de texto'
 doc_type: 'reference'
 ---
 
+import { BetaBadge } from "/snippets/es/components/BetaBadge/BetaBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/es/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 Los índices de texto (también conocidos como [índices invertidos](https://en.wikipedia.org/wiki/Inverted_index)) permiten realizar búsquedas de texto completo rápidas en datos de texto.
@@ -93,13 +94,13 @@ CREATE TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 )
 ENGINE = MergeTree
@@ -135,13 +136,13 @@ ALTER TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 
 ```
@@ -616,26 +617,16 @@ Consulte [consultas LIKE/ILIKE](#like-ilike-queries-perf).
 
 ⁵ La columna *tokenizadores compatibles* omite el tokenizador [`keyValuePairs`](#tokenizer-key-value-pairs), que es un tokenizador especializado para columnas `Map`.
 
-**Experimental: argumento de soporte de búsqueda de frases (opcional)**.
+**Compatibilidad con la búsqueda de frases (opcional)**.
 
-El parámetro experimental `support_phrase_search` (predeterminado: `0`) controla si el índice almacena las posiciones de los tokens.
+<BetaBadge />
+
+El parámetro `support_phrase_search` (predeterminado: `0`) controla si el índice almacena las posiciones de los tokens.
 Cuando se establece en `1`, el índice también almacena datos de posición (en un archivo `.pos`), lo que permite la coincidencia exacta de frases mediante lecturas directas para la función [`hasPhrase`](#functions-example-hasphrase).
 Almacenar posiciones aumenta el tamaño del índice en disco y el costo de escritura, por lo que es una opción de activación explícita.
-El formato en disco aún no es estable, por lo que este parámetro es experimental y puede cambiar en una versión futura.
-Por lo tanto, crear un índice con `support_phrase_search = 1` requiere que esté habilitado el ajuste de MergeTree [`allow_experimental_text_index_phrase_search`](/es/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search).
+Crear un índice con `support_phrase_search = 1` requiere el ajuste de MergeTree `enable_text_index_phrase_search` (habilitado de forma predeterminada).
 Establezca `support_phrase_search = 0` (el valor predeterminado) para conservar el almacenamiento solo con posting lists; los índices de texto creados sin este argumento siguen sin posiciones.
 Las posiciones almacenadas se pueden consultar en la columna `positions` de la función de tabla [mergeTreeTextIndex](/es/reference/functions/table-functions/mergeTreeTextIndex).
-
-En un índice sobre una columna `Array`, los tokens de todos los elementos de una fila comparten una única secuencia de posiciones, y el parámetro experimental `position_increment_gap` (predeterminado: `63`, entre `1` y `127`) establece el número de posiciones libres entre dos elementos.
-El hueco mantiene cada frase dentro de un único elemento, como exige [`hasPhrase`](#functions-example-hasphrase), de modo que la función se resuelve mediante lecturas directas del índice.
-Un hueco mayor aumenta el tamaño de las posiciones.
-Los elementos sin tokens (cadenas vacías, `NULL`) no añaden ningún hueco.
-El parámetro requiere `support_phrase_search = 1`. Una frase nunca abarca dos elementos, tampoco con el tokenizador `array`, en el que cada elemento es un único token.
-
-<Warning>
-  Este argumento es experimental y solo debe usarse para pruebas.
-  Establezca el ajuste de MergeTree [`allow_experimental_text_index_phrase_search`](/es/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) para habilitar el almacenamiento de posiciones.
-</Warning>
 
 <details markdown="1">
   <summary>Parámetros avanzados opcionales</summary>
@@ -653,7 +644,7 @@ El parámetro requiere `support_phrase_search = 1`. Una frase nunca abarca dos e
 
   * `none` - las posting lists se almacenan sin compresión adicional.
   * `bitpacking` - aplica [codificación diferencial (delta)](https://en.wikipedia.org/wiki/Delta_encoding) y, a continuación, [bit-packing](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (cada uno dentro de bloques de tamaño fijo). Ralentiza las consultas SELECT; no se recomienda por el momento.
-  * `pfor` - aplica codificación diferencial (delta) y, a continuación, bit-packing PFor (cada uno dentro de bloques de tamaño fijo). Similar a `bitpacking`, pero el ancho de bits por bloque se elige de modo que se minimice el tamaño total, y los valores que no caben se almacenan por separado como excepciones parcheadas, de manera que un único hueco grande ya no ensancha todo el bloque. Los bloques cuyos deltas son todos iguales se reducen a una constante.
+  * `pfor` (no distingue entre mayúsculas y minúsculas, por lo que también se admite `PFOR` o `PFor`) - aplica codificación diferencial (delta) y, a continuación, bit-packing PFor (cada uno dentro de bloques de tamaño fijo). Similar a `bitpacking`, pero el ancho de bits por bloque se elige de modo que se minimice el tamaño total, y los valores que no caben se almacenan por separado como excepciones parcheadas, de manera que un único hueco grande ya no ensancha todo el bloque. Los bloques cuyos deltas son todos iguales se reducen a una constante.
 
   Los parámetros avanzados anteriores también pueden establecerse alternativamente a nivel de tabla mediante los ajustes de MergeTree correspondientes: [`text_index_dictionary_block_size`](/es/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/es/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/es/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size) y [`text_index_posting_list_codec`](/es/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
   Se aplican a cada índice de texto de la tabla que no especifique el parámetro explícitamente.
@@ -674,6 +665,13 @@ El parámetro requiere `support_phrase_search = 1`. Una frase nunca abarca dos e
   ORDER BY tuple()
   SETTINGS text_index_posting_list_codec = 'none';
   ```
+
+  El parámetro opcional `position_increment_gap` (predeterminado: `63`, entre `1` y `127`) se aplica a un índice sobre una columna `Array` con `support_phrase_search = 1`.
+  Los tokens de todos los elementos de una fila comparten una única secuencia de posiciones, y el parámetro establece el número de posiciones libres entre dos elementos.
+  El hueco mantiene cada frase dentro de un único elemento, tal como requiere [`hasPhrase`](#functions-example-hasphrase), de modo que la función se resuelve mediante lecturas directas del índice.
+  Un hueco mayor aumenta el tamaño de las posiciones.
+  Los elementos sin tokens (cadenas vacías, `NULL`) no añaden ningún hueco.
+  Una frase nunca abarca dos elementos, ni siquiera con el tokenizador `array`, en el que cada elemento es un único token.
 </details>
 
 *Granularidad del índice.*

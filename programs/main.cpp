@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <base/phdr_cache.h>
 #include <base/safeExit.h>
@@ -64,21 +65,6 @@ int mainEntryClickHouseDockerInit(int argc, char ** argv);
 #endif
 int mainEntryClickHouseServer(int argc, char ** argv);
 int mainEntryClickHouseStaticFilesDiskUploader(int argc, char ** argv);
-
-#if defined(OS_WINDOWS)
-/// The server cannot run on Windows: its startup goes through BaseDaemon, which needs POSIX
-/// signals, fork and friends. Without this stub the mode would be dispatched anyway and fail
-/// deep inside daemon startup with NOT_IMPLEMENTED from an internal primitive
-/// (BaseDaemon::closeFDs). Reject it up front with a clear message instead.
-int mainEntryClickHouseServerUnsupportedOnWindows(int argc, char ** argv);
-int mainEntryClickHouseServerUnsupportedOnWindows(int, char **)
-{
-    std::cerr << "ClickHouse server is not supported on Windows.\n"
-                 "Use 'clickhouse local' to query data without a server,\n"
-                 "or 'clickhouse client' to connect to a server running on another machine." << std::endl;
-    return -1;
-}
-#endif
 int mainEntryClickHouseZooKeeperDumpTree(int argc, char ** argv);
 int mainEntryClickHouseZooKeeperRemoveByList(int argc, char ** argv);
 
@@ -180,13 +166,7 @@ std::pair<std::string_view, MainFunc> clickhouse_applications[] =
     {"dig", mainEntryClickHouseChdig},
 #endif
     {"benchmark", mainEntryClickHouseBenchmark},
-#if defined(OS_WINDOWS)
-    /// Registered so that `clickhouse server` and the `clickhouse-server` alias reject the mode
-    /// with a clear message instead of failing inside daemon startup; hidden from the help.
-    {"server", mainEntryClickHouseServerUnsupportedOnWindows},
-#else
     {"server", mainEntryClickHouseServer},
-#endif
     {"extract-from-config", mainEntryClickHouseExtractFromConfig},
     {"compressor", mainEntryClickHouseCompressor},
     {"format", mainEntryClickHouseFormat},
@@ -254,14 +234,7 @@ void printHelp(std::ostream & out)
 {
     out << "Use one of the following commands:" << std::endl;
     for (const auto & application : clickhouse_applications)
-    {
-#if defined(OS_WINDOWS)
-        /// The entry only exists to print that the mode is unsupported - do not advertise it.
-        if (application.second == mainEntryClickHouseServerUnsupportedOnWindows)
-            continue;
-#endif
         out << "clickhouse " << application.first << " [args] " << std::endl;
-    }
 }
 
 /// Add an item here to register a new short name
@@ -528,6 +501,30 @@ static __attribute__((constructor(0))) void init_je_malloc_message()
 #endif
 
 #if defined(OS_LINUX) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
+/// Even `clickhouse --version` reads 15.6 MiB of the first 16 MiB of the Linux arm64 release
+/// binary (mostly `.rodata`). On a cold start the initializers wait for one disk read per major fault.
+/// Ask Linux to read that range in parallel before the initializers run.
+static __attribute__((constructor(101))) void prefetchStartupData()
+{
+    /// Skip the readahead for a warm executable. On a cold start the entry point and
+    /// the relocations have already caused major faults by the time we get here.
+    rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_majflt == 0)
+        return;
+
+    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return;
+
+    /// Linux caps a single `POSIX_FADV_WILLNEED` request at the device's readahead window.
+    constexpr off_t step = 128 * 1024;
+    for (off_t offset = 0; offset < 16 * 1024 * 1024; offset += step)
+        if (posix_fadvise(fd, offset, step, POSIX_FADV_WILLNEED) != 0)
+            break;
+
+    [[maybe_unused]] int err = close(fd);
+}
+
 /// Linux grows the descriptor table of a multithreaded process only after an RCU grace period, and threads that open
 /// files meanwhile wait. Grow it before jemalloc starts its background thread: from `.preinit_array` on glibc, from a
 /// priority 0 constructor on musl, which skips it. Sanitizer runtimes would intercept these calls uninitialized.
@@ -715,15 +712,22 @@ int main(int argc_, char ** argv_)
     /// and restore the original modes on exit. The line editor saves the mode it finds (already with
     /// the flag) and restores exactly that after reading a query, so the query output keeps it too.
     /// Standard output and standard error usually share one screen buffer: the second one then
-    /// already has the flag and is left alone. Redirected output is not a console and is skipped.
+    /// already has the flag. Redirected output is not a console and is skipped.
+    ///
+    /// The mode is remembered also when it has the flag already: while a line is edited, the line editor
+    /// sets `DISABLE_NEWLINE_AUTO_RETURN` as well, and `safeExit` does not let it put the mode back itself.
+    /// The modes are restored in the reverse order, so a screen buffer that is here twice gets its first mode.
     for (DWORD std_handle : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
     {
         HANDLE handle = GetStdHandle(std_handle);
         DWORD mode = 0;
         if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
             continue;
-        if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-            original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
+        if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 || SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+        {
+            original_console_output_modes[original_console_output_modes_size] = {handle, mode};
+            ++original_console_output_modes_size;
+        }
     }
 
     if (HANDLE input = GetStdHandle(STD_INPUT_HANDLE); input != nullptr && input != INVALID_HANDLE_VALUE)
@@ -755,7 +759,7 @@ int main(int argc_, char ** argv_)
 
     /// This is used for testing. For example,
     /// clickhouse-local should be able to run a simple query without throw/catch.
-    if (getenv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION")) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION"))
         DB::terminate_on_any_exception = true;
 
     /// Reset new handler to default (that throws std::bad_alloc)

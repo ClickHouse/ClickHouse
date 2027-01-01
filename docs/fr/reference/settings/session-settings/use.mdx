@@ -11,6 +11,7 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/fr/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/fr/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [code source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -21,6 +22,16 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "La conversion à deux niveaux de `GROUP BY` compare `group_by_two_level_threshold_bytes` uniquement à la mémoire occupée par l’état d’agrégation, mesurée par un composant de suivi de la mémoire dédié (https:\/\/github.com\/ClickHouse\/ClickHouse\/pull\/107490). Avant la version 26.7, elle se fondait sur l’augmentation de l’utilisation de la mémoire de l’ensemble de la requête."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "Nouveau paramètre permettant de choisir la manière dont la conversion à deux niveaux de `GROUP BY` mesure la mémoire d’agrégation. La modification qu’il conditionne a été livrée dans la version 26.7, et la régression de mémoire associée a été corrigée dans la version 26.9."}]}]} />
 
 Mesure la taille de l’état d’agrégation, comparée à `group_by_two_level_threshold_bytes`, à l’aide du composant de suivi de la mémoire dédié à l’agrégation. Lorsque ce paramètre est désactivé, la taille correspond à l’augmentation de l’utilisation de la mémoire de l’ensemble de la requête depuis la création de l’agrégation : une agrégation dont l’état est de petite taille peut donc être convertie en agrégation à deux niveaux.
+
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "nouveau paramètre"}]}]} />
+
+Lorsque ce paramètre est activé, une fonction d’IA réutilise la réponse déjà reçue par le serveur pour une même requête du même utilisateur, que ce soit au cours de la requête SQL actuelle ou d’une requête SQL précédente, au lieu de renvoyer la requête au fournisseur. Les requêtes dont la `temperature` est non nulle sont toujours envoyées. La taille du cache est définie par le paramètre du serveur [`ai_call_result_cache_size`](/fr/reference/settings/server-settings/settings).
 
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
@@ -46,11 +57,11 @@ Utilise le fuseau horaire du client pour interpréter les valeurs de chaîne Dat
 
 ## use_columns_cache {#use_columns_cache}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre expérimental permettant d'activer le cache de colonnes pour les tables MergeTree, désactivé par défaut."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Le cache de colonnes est passé en bêta."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre expérimental permettant d'activer le cache de colonnes pour les tables MergeTree, désactivé par défaut."}]}]} />
 
 Détermine si le cache de colonnes est utilisé. Accepte 0 ou 1. Valeur par défaut : 0 (désactivé).
 Le cache de colonnes stocke les colonnes désérialisées issues des tables `MergeTree`, ce qui évite de décompresser et de désérialiser à plusieurs reprises les données fréquemment consultées. Il peut ainsi réduire considérablement la latence des requêtes répétées sur les mêmes données. Le cache est indexé par l&#39;UUID de la table, le nom de la part, le nom de la colonne et un stripe de granules consécutifs d&#39;environ 65536 lignes.
@@ -61,7 +72,7 @@ Le cache s&#39;applique aussi bien aux parts wide qu&#39;aux parts compact, y co
 
 Une entrée contient une plage contiguë de granules d&#39;un même stripe : un granule n&#39;entre dans le cache qu&#39;une fois lu intégralement, de sa première à sa dernière ligne ; une lecture est servie depuis le cache granule par granule, et les plages écrites par des lectures distinctes sont fusionnées, de sorte que des lectures découpant une part en plages de marques différentes partagent les mêmes entrées.
 
-Le cache s&#39;applique également aux fichiers `Parquet` lus depuis le système de fichiers local (la fonction de table `file` et le table engine `File`) ou depuis des stockages d&#39;objets (`s3`, `azureBlobStorage` et leurs table engines), ainsi qu&#39;à ceux lus par les tables de lac de données. Dans ce cas, une entrée contient un fragment de 65536 lignes d&#39;une colonne d&#39;un groupe de lignes (le dernier fragment d&#39;un groupe de lignes peut être plus court), indexé par le chemin du fichier, sa version (l&#39;ETag d&#39;un objet, ou la date de modification, l&#39;inode et la taille d&#39;un fichier local), la colonne du fichier et le type sous lequel elle est lue. Un groupe de lignes qui utilise le cache est lu par fragments de cette taille, quels que soient les paramètres de taille de bloc. Un fragment est écrit dans le cache au fil de son décodage, sans copie, si toutes ses lignes ont été lues avant l&#39;application de tout filtre : avec `PREWHERE`, c&#39;est le cas des colonnes du filtre, tandis que les autres colonnes ne sont lues que pour les lignes qui le satisfont. Une colonne d&#39;un groupe de lignes n&#39;est servie depuis le cache que lorsque tous ses fragments y sont présents ; les fragments d&#39;une colonne qui ne peuvent pas tous être écrits sont donc retirés du cache. Un fichier local n&#39;est mis en cache que s&#39;il n&#39;a pas été modifié depuis quelques secondes, afin que sa version identifie bien son contenu.
+Le cache s&#39;applique également aux fichiers `Parquet` lus depuis le système de fichiers local (la fonction de table `file` et le moteur de table `File`) ou depuis des stockages d&#39;objets (`s3`, `azureBlobStorage` et leurs moteurs de table), ainsi qu&#39;à ceux lus par les tables de lac de données. Dans ce cas, une entrée contient un fragment de 65536 lignes d&#39;une colonne d&#39;un groupe de lignes (le dernier fragment d&#39;un groupe de lignes peut être plus court), indexé par le chemin du fichier, sa version (l&#39;ETag d&#39;un objet, ou la date de modification, l&#39;inode et la taille d&#39;un fichier local), la colonne du fichier et le type sous lequel elle est lue. Un groupe de lignes qui utilise le cache est lu par fragments de cette taille, quels que soient les paramètres de taille de bloc. Un fragment est écrit dans le cache au fil de son décodage, sans copie, si toutes ses lignes ont été lues avant l&#39;application de tout filtre : avec `PREWHERE`, c&#39;est le cas des colonnes du filtre, tandis que les autres colonnes ne sont lues que pour les lignes qui le satisfont. Une colonne d&#39;un groupe de lignes n&#39;est servie depuis le cache que lorsque tous ses fragments y sont présents ; les fragments d&#39;une colonne qui ne peuvent pas tous être écrits sont donc retirés du cache. Un fichier local n&#39;est mis en cache que s&#39;il n&#39;a pas été modifié depuis quelques secondes, afin que sa version identifie bien son contenu.
 
 ## use_concurrency_control {#use_concurrency_control}
 

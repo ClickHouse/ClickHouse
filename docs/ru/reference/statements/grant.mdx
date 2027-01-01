@@ -15,6 +15,10 @@ import { CloudNotSupportedBadge } from "/snippets/ru/components/CloudNotSupporte
 
 Для отзыва привилегий используйте оператор [REVOKE](/ru/reference/statements/revoke). Список выданных привилегий также можно вывести с помощью оператора [SHOW GRANTS](/ru/reference/statements/show#show-grants).
 
+<Note>
+  ClickHouse Cloud не поддерживает `GRANT ALL` и `GRANT TABLE ENGINE`. Другие способы выдать широкий доступ к сервису или базе данных описаны в разделе [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
+</Note>
+
 ## Синтаксис предоставления привилегий {#granting-privilege-syntax}
 
 ```sql
@@ -76,11 +80,23 @@ GRANT SELECT(x,y) ON db.table TO john WITH GRANT OPTION
 Доступ к базе данных `system` всегда разрешён (поскольку эта база данных используется для обработки запросов).
 
 <Note>
-  Хотя по умолчанию новым пользователям доступно множество системных таблиц, без соответствующих grants они могут не иметь доступа ко всем системным таблицам.
-  Кроме того, доступ к некоторым системным таблицам, таким как `system.zookeeper`, ограничен для пользователей Cloud по соображениям безопасности.
+  Хотя по умолчанию новым пользователям доступно множество системных таблиц, без соответствующих привилегий они могут не иметь доступа ко всем системным таблицам. Доступ к некоторым системным таблицам в ClickHouse Cloud ограничен; см. [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 В одном запросе можно предоставить несколько привилегий нескольким учётным записям. Запрос `GRANT SELECT, INSERT ON *.* TO john, robin` позволяет учётным записям `john` и `robin` выполнять запросы `INSERT` и `SELECT` для всех таблиц во всех базах данных на сервере.
+
+## GRANT в ClickHouse Cloud {#grant-in-clickhouse-cloud}
+
+Всё остальное на этой странице относится как к ClickHouse Cloud, так и к самоуправляемому ClickHouse. [Отличия ClickHouse Cloud](/ru/products/cloud/guides/cloud-compatibility), влияющие на `GRANT`:
+
+* Привилегии [`ALL`](#all) и [`TABLE ENGINE`](#table-engine) не поддерживаются. `GRANT ALL` и `GRANT TABLE ENGINE` завершаются ошибкой для любого пользователя, включая `default`.
+* Доступ к некоторым системным таблицам, например к `system.zookeeper`, ограничен из соображений безопасности.
+
+Вместо `GRANT ALL`:
+
+* Чтобы предоставить пользователю полный административный доступ к сервису, назначьте ему `default_role`. См. раздел [Управление пользователями базы данных](/ru/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
+* Чтобы предоставить роли все привилегии, которые вы можете выдать на одну базу данных, используйте `GRANT CURRENT GRANTS ON db.* TO role`. Эта команда копирует ваши привилегии в том виде, в каком они существуют на момент её выполнения. См. статью [Как создать пользователя и роль с полным доступом к одной базе данных в ClickHouse Cloud](/ru/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
+* Если нужен более ограниченный доступ, создайте роль с помощью [`CREATE ROLE`](/ru/reference/statements/create/role) и предоставьте ей только необходимые [привилегии](#privileges). Кроме того, в консоли Cloud можно управлять доступом к базам данных с помощью [пользовательских ролей](/ru/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Привилегии с подстановочными знаками {#wildcard-grants}
 
@@ -281,9 +297,11 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
     * `JDBC`
     * `KAFKA`
     * `MONGO`
+    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
+    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -687,9 +705,11 @@ Not enough privileges. To execute this query, it's necessary to have the grant C
 * `JDBC`
 * `KAFKA`
 * `MONGO`
+* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
+* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -834,6 +854,8 @@ REVOKE READ ON S3 FROM john
 
 <CloudNotSupportedBadge />
 
+`GRANT TABLE ENGINE` не поддерживается в ClickHouse Cloud. Другие особенности Cloud описаны в разделе [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
+
 Разрешает использовать указанный движок таблицы при создании таблицы. Относится к [движкам таблицы](/ru/reference/engines/table-engines/index).
 
 **Примеры**
@@ -842,7 +864,7 @@ REVOKE READ ON S3 FROM john
 * `GRANT TABLE ENGINE ON TinyLog TO john`
 
 <Note>
-  By default, for backward compatibility reasons, creating a table with a specific table engine ignores grants,
+  By default, for backward compatibility reasons, creating a table with a specific table engine ignores привилегии,
   however you can change this behaviour by setting [`table_engines_require_grant` to true](https://github.com/ClickHouse/ClickHouse/blob/df970ed64eaf472de1e7af44c21ec95956607ebb/programs/server/config.xml#L853-L855)
   in config.xml.
 </Note>
@@ -857,11 +879,10 @@ REVOKE READ ON S3 FROM john
 
 <CloudNotSupportedBadge />
 
-Предоставляет все привилегии на регулируемую сущность пользователю или роли.
+Предоставляет все привилегии на регулируемую сущность учётной записи пользователя или роли.
 
 <Note>
-  Привилегия `ALL` не поддерживается в ClickHouse Cloud, где у пользователя `default` ограниченные разрешения. Пользователи могут выдать другому пользователю максимальные разрешения, назначив `default_role`. Подробнее см. [здесь](/ru/products/cloud/guides/security/cloud-access-management/manage-cloud-users).
-  Пользователи также могут использовать `GRANT CURRENT GRANTS` от имени пользователя `default`, чтобы добиться эффекта, аналогичного `ALL`.
+  `GRANT ALL` не поддерживается в ClickHouse Cloud. Альтернативные варианты см. в разделе [GRANT в ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 ### NONE {#none}

@@ -20,6 +20,8 @@ SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition
 -- `max_rows_to_read` with `read_overflow_mode = 'throw'` (set by the CI config) disables `use_skip_indexes_on_data_read`.
 SET max_rows_to_read = 0;
 SET merge_tree_min_bytes_for_seek = 0;
+-- With parallel replicas the marks are split between replicas, so `SelectedMarks` of the initial query varies between runs.
+SET enable_parallel_replicas = 0;
 
 -- The primary key selects the marks 5..13; the marks 6, 7, 11, 12 match exactly and are counted without reading,
 -- the index drops the mark 9, so the marks 5, 8, 10, 13 remain to be read. With a seek threshold of 4 marks, the mark 9

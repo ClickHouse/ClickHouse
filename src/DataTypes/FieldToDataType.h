@@ -4,6 +4,7 @@
 #include <Core/Types.h>
 #include <Core/Field.h>
 #include <Common/FieldVisitors.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/getLeastSupertype.h>
 
 
@@ -11,7 +12,6 @@ namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 
 /** For a given Field returns the minimum data type that allows this value to be stored.

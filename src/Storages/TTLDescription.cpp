@@ -21,13 +21,16 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -50,6 +53,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SipHash.h>
+#include <Common/DateLUTImpl.h>
 
 #include <optional>
 #include <unordered_set>
@@ -57,6 +61,12 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
+
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
@@ -270,8 +280,11 @@ std::vector<ColumnPtr> collectSuspectMaterializations(const DataTypePtr & type, 
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
+            while (i < selection.size())
             {
+                ++selection[i];
+                if (selection[i] != element_payloads[i].size())
+                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -438,8 +451,11 @@ std::vector<ColumnPtr> makeRepresentativeColumns(const DataTypePtr & type, std::
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
+            while (i < selection.size())
             {
+                ++selection[i];
+                if (selection[i] != element_payloads[i].size())
+                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -813,8 +829,11 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
                                 }
 
                                 size_t r = 0;
-                                while (r < selection.size() && ++selection[r] == representative_columns[r].size())
+                                while (r < selection.size())
                                 {
+                                    ++selection[r];
+                                    if (selection[r] != representative_columns[r].size())
+                                        break;
                                     selection[r] = 0;
                                     ++r;
                                 }
@@ -889,8 +908,11 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
 
                     /// Advance the mixed-radix counter over the candidates of each suspect argument.
                     size_t s = 0;
-                    while (s < selection.size() && ++selection[s] == suspect_columns[s]->size())
+                    while (s < selection.size())
                     {
+                        ++selection[s];
+                        if (selection[s] != suspect_columns[s]->size())
+                            break;
                         selection[s] = 0;
                         ++s;
                     }
@@ -1031,13 +1053,6 @@ void checkTTLExpressionForAggregateFunctions(const ExpressionActionsPtr & expres
 /// stored metadata is the one place that has to accept it, because a rejection there fails the whole load
 /// rather than the one table; `buildExpression` below then stops such a TTL before it ever executes.
 ///
-/// The built DAG only carries an `ARRAY_JOIN` node when `ActionsVisitor` recognised the literal name
-/// `arrayJoin`, which it does not do for the `unnest` alias when `normalize_function_names = 0` left
-/// the name uncanonicalized (the expression is then built as an ordinary call of a special function
-/// that throws `FUNCTION_IS_SPECIAL` on every later TTL evaluation). The AST is therefore checked as
-/// well, by canonical function name, so the verdict does not depend on that setting or on the
-/// spelling of the alias.
-///
 /// Either argument may be null: the check on a stored expression runs before that expression is built,
 /// and a stored `GROUP BY ... SET` assignment is checked through the expressions built from it.
 void checkTTLExpressionPreservesRowCount(const ExpressionActionsPtr & expression, const ASTPtr & ast, std::string_view expression_kind)
@@ -1112,7 +1127,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     {
         auto widened_nested = widenTemporalType(nullable_type->getNestedType());
         if (!nullable_type->getNestedType()->equals(*widened_nested))
-            return std::make_shared<DataTypeNullable>(std::move(widened_nested));
+            return make_intrusive<DataTypeNullable>(std::move(widened_nested));
 
         return type;
     }
@@ -1131,7 +1146,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
         }
 
         if (widened_any)
-            return std::make_shared<DataTypeTuple>(std::move(widened_elements), tuple_type->getElementNames());
+            return make_intrusive<DataTypeTuple>(std::move(widened_elements), tuple_type->getElementNames());
 
         return type;
     }
@@ -1140,7 +1155,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     {
         auto widened_nested = widenTemporalType(array_type->getNestedType());
         if (!array_type->getNestedType()->equals(*widened_nested))
-            return std::make_shared<DataTypeArray>(std::move(widened_nested));
+            return make_intrusive<DataTypeArray>(std::move(widened_nested));
 
         return type;
     }
@@ -1150,7 +1165,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
         auto widened_key = widenTemporalType(map_type->getKeyType());
         auto widened_value = widenTemporalType(map_type->getValueType());
         if (!map_type->getKeyType()->equals(*widened_key) || !map_type->getValueType()->equals(*widened_value))
-            return std::make_shared<DataTypeMap>(std::move(widened_key), std::move(widened_value));
+            return make_intrusive<DataTypeMap>(std::move(widened_key), std::move(widened_value));
 
         return type;
     }
@@ -1159,13 +1174,13 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     DataTypePtr widened;
     if (isDate(inner))
     {
-        widened = std::make_shared<DataTypeDate32>();
+        widened = make_intrusive<DataTypeDate32>();
     }
     else if (isDateTime(inner))
     {
         const auto & dt = typeid_cast<const DataTypeDateTime &>(*inner);
         const String & tz = dt.getTimeZone().getTimeZone();
-        widened = std::make_shared<DataTypeDateTime64>(0, tz);
+        widened = make_intrusive<DataTypeDateTime64>(0, tz);
     }
     else
     {
@@ -1173,7 +1188,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     }
 
     if (isNullableOrLowCardinalityNullable(type))
-        widened = std::make_shared<DataTypeNullable>(widened);
+        widened = make_intrusive<DataTypeNullable>(widened);
 
     return widened;
 }
@@ -1216,6 +1231,8 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     if (!same_settings)
         ttl_context->setSettings(global_settings);
     ttl_context->setAllowCompoundTableIdentifierQualification(false);
+    if (ttl_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        ttl_context->setSetting("enable_case_insensitive_syntax", false);
     return ttl_context;
 }
 
@@ -1237,6 +1254,8 @@ ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
     const auto & query_settings = context->getSettingsRef();
     for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
         aggregation_context->setSetting(name, query_settings.get(name));
+    /// A `CAST` to a state version 0 is allowed by the query, as the type of a column is.
+    aggregation_context->setSetting("allow_suspicious_aggregate_function_version_0", query_settings.get("allow_suspicious_aggregate_function_version_0"));
     return aggregation_context;
 }
 
@@ -1255,6 +1274,7 @@ TTLDescription::TTLDescription(const TTLDescription & other)
     , group_by_keys(other.group_by_keys)
     , set_parts(other.set_parts)
     , aggregate_descriptions(other.aggregate_descriptions)
+    , columns_named_like_expressions(other.columns_named_like_expressions)
     , destination_type(other.destination_type)
     , destination_name(other.destination_name)
     , if_exists(other.if_exists)
@@ -1288,6 +1308,7 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
     group_by_keys = other.group_by_keys;
     set_parts = other.set_parts;
     aggregate_descriptions = other.aggregate_descriptions;
+    columns_named_like_expressions = other.columns_named_like_expressions;
     destination_type = other.destination_type;
     destination_name = other.destination_name;
     if_exists = other.if_exists;
@@ -1298,6 +1319,23 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
         recompression_codec.reset();
 
     return * this;
+}
+
+/// Whether `ast` is the identifier of the column `name`, so that a column named like its result is the column itself.
+static bool isIdentifierOfColumn(const ASTPtr & ast, const String & name)
+{
+    const auto * identifier = ast->as<ASTIdentifier>();
+    return identifier && identifier->name() == name;
+}
+
+static void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+    if (ast->as<ASTFunction>())
+        names.insert(ast->getColumnName());
+    for (const auto & child : ast->children)
+        collectFunctionColumnNames(child, names);
 }
 
 /// `required_source_columns`, when given, receives the columns of `columns` that the AST refers to. Note
@@ -1474,9 +1512,7 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
 
     /// The part of a `GROUP BY ... SET` assignment after the aggregation is stored as prebuilt `ExpressionActions`, so it
     /// is screened through the built expression, and it is screened here, because setting up the
-    /// `TTLAggregationAlgorithm` that executes it goes through this function too. A spelling that
-    /// `ActionsVisitor` does not recognise as `arrayJoin` is not built as an `ARRAY_JOIN` node at all and
-    /// throws `FUNCTION_IS_SPECIAL` when executed, which already fails closed.
+    /// `TTLAggregationAlgorithm` that executes it goes through this function too.
     for (const auto & set_part : set_parts)
         checkTTLExpressionPreservesRowCount(set_part.expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
 
@@ -1537,11 +1573,30 @@ TTLDescription TTLDescription::getTTLFromAST(
     else if (validation_mode == TTLValidationMode::Attach)
         build_strictness.emplace(/*variant_throw_on_type_mismatch=*/ false, /*dynamic_throw_on_type_mismatch=*/ false);
 
+    /// Execution takes a stored column with the name of a result for that result.
+    auto record_if_stored = [&](const String & name)
+    {
+        if (columns.hasPhysical(name))
+            result.columns_named_like_expressions.push_back(name);
+    };
+    /// The analysis takes a column that the expression reads for a function with the same name.
+    auto record_read_columns_named_like_functions = [&](const ASTPtr & ast, const NamesAndTypesList & read_columns)
+    {
+        NameSet function_names;
+        collectFunctionColumnNames(ast, function_names);
+        for (const auto & column : read_columns)
+            if (function_names.contains(column.name))
+                result.columns_named_like_expressions.push_back(column.name);
+    };
+
     auto ttl_ast = result.expression_ast->clone();
     auto expression = buildExpressionAndSets(ttl_ast, columns.getAllPhysical(), expression_context, &result.expression_source_columns).expression;
     result.expression_columns = expression->getRequiredColumnsWithTypes();
 
     result.result_column = expression->getSampleBlock().safeGetByPosition(0).name;
+    record_read_columns_named_like_functions(result.expression_ast, result.expression_source_columns);
+    if (!isIdentifierOfColumn(result.expression_ast, result.result_column))
+        record_if_stored(result.result_column);
 
     ExpressionActionsPtr where_expression;
 
@@ -1572,6 +1627,9 @@ TTLDescription TTLDescription::getTTLFromAST(
                     ast, columns.getAllPhysical(), expression_context, &result.where_expression_source_columns, /*widen_temporal_columns=*/ false).expression;
                 result.where_expression_columns = where_expression->getRequiredColumnsWithTypes();
                 result.where_result_column = where_expression->getSampleBlock().safeGetByPosition(0).name;
+                record_read_columns_named_like_functions(result.where_expression_ast, result.where_expression_source_columns);
+                if (!isIdentifierOfColumn(result.where_expression_ast, result.where_result_column))
+                    record_if_stored(result.where_result_column);
             }
         }
         else if (ttl_element->mode == TTLMode::GROUP_BY)
@@ -1655,6 +1713,14 @@ TTLDescription TTLDescription::getTTLFromAST(
                 set_part.expression_ast = std::move(assignment_ast);
                 set_part.expression_source_columns = syntax_result->required_source_columns;
 
+                record_read_columns_named_like_functions(value, set_part.expression_source_columns);
+                record_if_stored(set_part.expression_result_column_name);
+                for (const auto & aggregate : syntax_result->aggregates)
+                    if (const auto & aggregate_arguments = aggregate->as<const ASTFunction &>().arguments)
+                        for (const auto & argument : aggregate_arguments->children)
+                            if (!argument->as<ASTIdentifier>())
+                                record_if_stored(argument->getColumnName());
+
                 /// The post-aggregation expression (including the implicit cast to the target column type)
                 /// is executed later by TTLAggregationAlgorithm. When an aggregate returns an AggregateFunction
                 /// state itself (e.g. `any(ts)`), casting it to an incompatible target type (e.g. `DateTime`)
@@ -1676,6 +1742,7 @@ TTLDescription TTLDescription::getTTLFromAST(
                 {
                     if (check_settings_of_query)
                         descr.function->checkAllowedBySettings(context->getSettingsRef());
+                    record_if_stored(descr.column_name);
                     result.aggregate_descriptions.push_back(descr);
                 }
             }
@@ -1695,8 +1762,6 @@ TTLDescription TTLDescription::getTTLFromAST(
         }
     }
 
-    checkTTLExpression(expression, result.result_column, skip_validation);
-
     if (validation_mode != TTLValidationMode::Attach)
     {
         checkTTLExpressionPreservesRowCount(expression, result.expression_ast, /*expression_kind=*/ "");
@@ -1704,6 +1769,7 @@ TTLDescription TTLDescription::getTTLFromAST(
             checkTTLExpressionPreservesRowCount(where_expression, result.where_expression_ast, /*expression_kind=*/ "WHERE ");
     }
 
+    checkTTLExpression(expression, result.result_column, skip_validation);
     if (where_expression && !skip_validation)
         checkTTLExpressionForAggregateFunctions(where_expression, /*expression_kind=*/ "WHERE ");
 

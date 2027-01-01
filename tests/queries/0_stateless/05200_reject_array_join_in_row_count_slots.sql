@@ -14,6 +14,10 @@ CREATE TABLE t_array_join_slots (k UInt32, arr Array(UInt32), PROJECTION p (SELE
 CREATE TABLE t_array_join_slots (k UInt32, arr Array(UInt32), PROJECTION p (SELECT count() GROUP BY unnest(arr))) ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
 CREATE TABLE t_array_join_slots (k UInt32, arr Array(UInt32), PROJECTION p (SELECT count() GROUP BY UNNEST(arr))) ENGINE = MergeTree ORDER BY k SETTINGS normalize_function_names = 0; -- { serverError INCORRECT_QUERY }
 
+-- A bare function name of an `APPLY` column transformer is not a node of the AST.
+CREATE TABLE t_array_join_slots (k UInt32, arr Array(UInt32), PROJECTION p (SELECT count() GROUP BY COLUMNS('arr') APPLY arrayJoin)) ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
+CREATE TABLE t_array_join_slots (k UInt32, arr Array(UInt32), PROJECTION p (SELECT count() GROUP BY COLUMNS('arr') APPLY unnest)) ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
+
 -- Nested, and behind a function that is not itself `arrayJoin`.
 CREATE TABLE t_array_join_slots (k UInt32, arr Array(UInt32), PROJECTION p (SELECT sum(k) GROUP BY toUInt32(arrayJoin(arr) + 1))) ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
 
@@ -34,6 +38,8 @@ SELECT 'subquery accepted';
 
 ALTER TABLE t_array_join_slots ADD PROJECTION p2 (SELECT count() GROUP BY arrayJoin(arr)); -- { serverError INCORRECT_QUERY }
 ALTER TABLE t_array_join_slots ADD PROJECTION p2 (SELECT count() GROUP BY unnest(arr)); -- { serverError INCORRECT_QUERY }
+ALTER TABLE t_array_join_slots ADD PROJECTION p2 (SELECT count() GROUP BY COLUMNS('arr') APPLY unnest); -- { serverError INCORRECT_QUERY }
+ALTER TABLE t_array_join_slots ADD PROJECTION p2 (SELECT count() GROUP BY COLUMNS('arr') APPLY length);
 ALTER TABLE t_array_join_slots MODIFY TTL d + INTERVAL 2 DAY;
 -- An unrelated `ALTER` of a `Distributed` table does not revalidate the stored sharding key as fresh DDL.
 ALTER TABLE t_array_join_slots_dist ADD COLUMN extra UInt8;

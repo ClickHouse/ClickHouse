@@ -167,7 +167,7 @@ class ClickHouseProc:
             test_type, self.SEAWEEDFS_LOG, f"{Utils.cwd()}/ci/tmp"
         )
 
-    def start_azurite(self):
+    def start_azurite(self, extra_args=()):
         # Raise the open files limit before launching azurite-rs.
         # Each concurrent test query opens a TCP connection plus an in-memory
         # blob handle, and the default soft limit (1024) was exhausted under
@@ -178,14 +178,18 @@ class ClickHouseProc:
             "(ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)) && "
             "azurite-rs --host 0.0.0.0 --blob-port 10000 --silent --in-memory"
         )
+        if extra_args:
+            command += " " + shlex.join(extra_args)
         with open(self.AZURITE_LOG, "w") as log_file:
             self.azurite_proc = subprocess.Popen(
                 command, stdout=log_file, stderr=subprocess.STDOUT, shell=True
             )
         print(f"Started azurite-rs asynchronously with PID {self.azurite_proc.pid}")
 
+        # Any HTTP response means that it listens. The status says nothing about readiness:
+        # azurite-rs refuses this unsigned request with 403.
         if Shell.check(
-            "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:10000/ | grep -qE '400|200'",
+            "curl -s -o /dev/null http://127.0.0.1:10000/",
             verbose=False,
             retries=6,
         ):
@@ -1219,9 +1223,11 @@ fi
 
     def check_ch_is_oom_killed(self):
         if Shell.check(f"dmesg > {self.DMESG_LOG}"):
+            # The kernel logs oom_reaper for any victim, e.g. a runner agent killed in its
+            # own memory cgroup, so only ClickHouse counts; the other two are host-wide OOMs.
             return Result.from_commands_run(
                 name="OOM in dmesg",
-                command=f"! cat {self.DMESG_LOG} | grep -a -e 'Out of memory: Killed process' -e 'oom_reaper: reaped process' -e 'oom-kill:constraint=CONSTRAINT_NONE' | tee /dev/stderr | grep -q .",
+                command=f"! cat {self.DMESG_LOG} | grep -a -e 'Out of memory: Killed process' -e 'oom_reaper: reaped process [0-9]* (clickhouse' -e 'oom-kill:constraint=CONSTRAINT_NONE' | tee /dev/stderr | grep -q .",
             )
         else:
             return None
@@ -1323,8 +1329,9 @@ fi
 
         # Both "No such key" checks below run the same scan, so the ignore list is
         # built once - keep it in sync with check_logs_for_critical_errors() in
-        # tests/docker_scripts/stress_tests.lib. Ignored:
-        #  - "a.myext" is used by 02724_database_s3.sh and does not exist
+        # tests/docker_scripts/stress_tests.lib. Only reads through an S3 disk are
+        # matched: the S3 client of a disk adds "This error happened for S3 disk".
+        # Ignored:
         #  - "DistributedCacheTCPHandler" and "caller id: None:DistribCache" happen
         #    inside the distributed cache server
         #  - "ReadBuffer is canceled by the exception" is a normal cancellation, the
@@ -1339,7 +1346,6 @@ fi
         no_such_key_ignores = " ".join(
             f"-e '{ignore}'"
             for ignore in (
-                "a.myext",
                 "ReadBuffer is canceled by the exception",
                 "DistributedCacheTCPHandler",
                 "ReadBufferFromDistributedCache",
@@ -1355,7 +1361,7 @@ fi
         # lifecycle IS that tail.
         no_such_key_matches = f"{temp_dir}/no_such_key_errors.txt"
         no_such_key_command = (
-            f"cd {self.log_dir} && grep -a 'Code: 499.*The specified key does not exist' "
+            f"cd {self.log_dir} && grep -a 'Code: 499.*The specified key does not exist. This error happened for S3 disk' "
             f"clickhouse-server*.log | grep -v {no_such_key_ignores} "
             f"| head -n100 > {no_such_key_matches}; "
             f"python3 {repo_dir}/ci/jobs/scripts/s3_key_lifecycle.py {no_such_key_matches} {self.log_dir} "
@@ -1712,7 +1718,8 @@ if __name__ == "__main__":
             assert param in ["stateless"]
             res = ch.start_seaweedfs(param)
         elif command == "start_azurite":
-            res = ch.start_azurite()
+            # The remaining arguments are passed to azurite-rs.
+            res = ch.start_azurite(extra_args=sys.argv[2:])
         else:
             raise ValueError(f"Unknown command: {command}")
     except Exception:

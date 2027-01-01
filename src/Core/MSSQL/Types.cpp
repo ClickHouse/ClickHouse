@@ -582,34 +582,34 @@ DataTypePtr getNaturalDataType(const TypeInfo & type, const String & column_name
     switch (type.id)
     {
         case TypeId::INT1:
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         case TypeId::INT2:
-            return std::make_shared<DataTypeInt16>();
+            return make_intrusive<DataTypeInt16>();
         case TypeId::INT4:
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         case TypeId::INT8:
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         case TypeId::INT_N:
             if (type.size == 1)
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             if (type.size == 2)
-                return std::make_shared<DataTypeInt16>();
+                return make_intrusive<DataTypeInt16>();
             if (type.size == 4)
-                return std::make_shared<DataTypeInt32>();
-            return std::make_shared<DataTypeInt64>();
+                return make_intrusive<DataTypeInt32>();
+            return make_intrusive<DataTypeInt64>();
 
         case TypeId::BIT:
         case TypeId::BIT_N:
             return DataTypeFactory::instance().get("Bool");
 
         case TypeId::FLOAT4:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case TypeId::FLOAT8:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         case TypeId::FLOAT_N:
             if (type.size == 4)
-                return std::make_shared<DataTypeFloat32>();
-            return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat64>();
 
         case TypeId::MONEY:
             return createDecimal<DataTypeDecimal>(19, 4);
@@ -624,22 +624,22 @@ DataTypePtr getNaturalDataType(const TypeInfo & type, const String & column_name
         /// the time zone of the session that creates it, which is not in the definition of a table.
         /// A `datetimeoffset` is a point in time, which is shown in UTC as well.
         case TypeId::DATETIME:
-            return std::make_shared<DataTypeDateTime64>(3, "UTC");
+            return make_intrusive<DataTypeDateTime64>(3, "UTC");
         case TypeId::DATETIME4:
-            return std::make_shared<DataTypeDateTime64>(0, "UTC");
+            return make_intrusive<DataTypeDateTime64>(0, "UTC");
         case TypeId::DATETIME_N:
-            return std::make_shared<DataTypeDateTime64>(type.size == 4 ? 0 : 3, "UTC");
+            return make_intrusive<DataTypeDateTime64>(type.size == 4 ? 0 : 3, "UTC");
 
         case TypeId::DATE_N:
-            return std::make_shared<DataTypeDate32>();
+            return make_intrusive<DataTypeDate32>();
         case TypeId::TIME_N:
-            return std::make_shared<DataTypeTime64>(type.scale);
+            return make_intrusive<DataTypeTime64>(type.scale);
         case TypeId::DATETIME2_N:
         case TypeId::DATETIMEOFFSET_N:
-            return std::make_shared<DataTypeDateTime64>(type.scale, "UTC");
+            return make_intrusive<DataTypeDateTime64>(type.scale, "UTC");
 
         case TypeId::GUID:
-            return std::make_shared<DataTypeUUID>();
+            return make_intrusive<DataTypeUUID>();
 
         case TypeId::DECIMAL_N:
         case TypeId::NUMERIC_N:
@@ -656,7 +656,7 @@ DataTypePtr getNaturalDataType(const TypeInfo & type, const String & column_name
         case TypeId::BIG_BINARY:
         case TypeId::IMAGE:
         case TypeId::UDT:
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
 
         default:
             throwUnsupportedType(type, column_name);
@@ -1315,15 +1315,15 @@ ValueWriter::ValueWriter(
     else if (which.isInt8() || which.isInt16())
     {
         /// `tinyint` has no sign.
-        set_integer(2, Kind::Int16, std::make_shared<DataTypeInt16>());
+        set_integer(2, Kind::Int16, make_intrusive<DataTypeInt16>());
     }
     else if (which.isUInt16() || which.isInt32())
     {
-        set_integer(4, Kind::Int32, std::make_shared<DataTypeInt32>());
+        set_integer(4, Kind::Int32, make_intrusive<DataTypeInt32>());
     }
     else if (which.isUInt32() || which.isInt64())
     {
-        set_integer(8, Kind::Int64, std::make_shared<DataTypeInt64>());
+        set_integer(8, Kind::Int64, make_intrusive<DataTypeInt64>());
     }
     else if (which.isUInt64())
     {
@@ -1344,7 +1344,7 @@ ValueWriter::ValueWriter(
     {
         bulk_type.id = TypeId::DATE_N;
         kind = Kind::Date;
-        input_type = std::make_shared<DataTypeDate32>();
+        input_type = make_intrusive<DataTypeDate32>();
     }
     else if (which.isDateTime() || which.isDateTime64())
     {
@@ -1356,7 +1356,7 @@ ValueWriter::ValueWriter(
         bulk_type.scale = static_cast<UInt8>(scale);
         kind = is_point_in_time ? Kind::DateTimeOffset : Kind::DateTime2;
         scale_multiplier = POWERS_OF_TEN[scale];
-        input_type = std::make_shared<DataTypeDateTime64>(scale);
+        input_type = make_intrusive<DataTypeDateTime64>(scale);
     }
     else if (which.isTime() || which.isTime64())
     {
@@ -1366,7 +1366,7 @@ ValueWriter::ValueWriter(
         bulk_type.scale = static_cast<UInt8>(scale);
         kind = Kind::Time;
         scale_multiplier = POWERS_OF_TEN[scale];
-        input_type = std::make_shared<DataTypeTime64>(scale);
+        input_type = make_intrusive<DataTypeTime64>(scale);
     }
     else if (which.isUUID())
     {
@@ -1398,7 +1398,7 @@ ValueWriter::ValueWriter(
         }
 
         bulk_type.size = PLP_MARKER;
-        input_type = std::make_shared<DataTypeString>();
+        input_type = make_intrusive<DataTypeString>();
     }
     else
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,

@@ -39,6 +39,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество единиц слияния адаптивной агрегации, которые сначала подсчитали строки в своих группах и построили остальные состояния агрегатных функций только для групп с наибольшим количеством строк, поскольку результат агрегации передаётся в `ORDER BY count() LIMIT n`, а при финальном преобразовании сохраняются только эти группы.
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+Количество блоков, которые поток адаптивной агрегации временно буферизовал в собственном цикле, не выполняя поиск их строк: поток прекратил проверять свою замороженную локальную таблицу и перестал искать непопавшие строки в последних записях их партиций, а запрос группирует данные по ключам фиксированной ширины (кроме случая единственного ключа типа `Nullable` или `LowCardinality`) без агрегатной функции или с единственной функцией `count`.
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 Сколько промежуточных записей адаптивная агрегация перенесла в таблицы слияния.
@@ -222,6 +226,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### AICacheWriteTokens {#aicachewritetokens}
 
 Количество токенов промпта, записанных в кэш провайдера, по данным провайдеров AI-чата. Входит в AIInputTokens.
+
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+Количество ответов, вытесненных из кэша результатов вызовов ИИ из-за его переполнения или потому, что они были старше `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+Количество запросов функций ИИ, ответ на которые был получен из кэша результатов вызовов ИИ.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+Количество запросов функций ИИ, для которых не найдено записей в кэше результатов вызовов ИИ.
 
 ### AIInputTokens {#aiinputtokens}
 
@@ -630,6 +646,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### BackupLockFileReads {#backuplockfilereads}
 
 Сколько раз считывался файл &#39;.lock&#39; при создании резервной копии
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+Количество байтов pack-объектов упакованной резервной копии, скачанных на временный диск при восстановлении из объектного хранилища
+
+### BackupPackDownloads {#backuppackdownloads}
+
+Количество pack-объектов упакованной резервной копии, целиком скачанных на временный диск при восстановлении из объектного хранилища
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2470,13 +2494,29 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество случаев, когда буферизованные данные записываемой упакованной части данных сбрасывались в её временный файл для освобождения памяти.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+Количество байтов сжатых данных, записанных внешней обработкой на том `tmp_policy` из-за нехватки места в файловом кэше
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 Количество сжатых байтов, записанных при внешней обработке (сортировке/агрегации/JOIN)
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+Количество файлов, используемых при внешней обработке, для которых не хватило места в файловом кэше, поэтому оставшаяся часть файла была записана в том `tmp_policy`
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 Количество файлов, используемых для внешней обработки (сортировки/агрегации/JOIN)
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+Количество промежуточных слияний, выполненных при внешней сортировке, внешних DISTINCT и LIMIT BY, а также при JOIN с частичным соединением слиянием. Промежуточное слияние объединяет несколько временных файлов в один новый временный файл, если файлов остаётся больше, чем может принять финальное слияние (`max_external_merge_fan_in` или `join_on_disk_max_files_to_merge`). Финальное слияние не учитывается.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+Общее количество временных файлов, прочитанных промежуточными слияниями, суммарно по всем промежуточным слияниям. Файл, созданный одним промежуточным слиянием, учитывается повторно, если его читает одно из последующих промежуточных слияний. Если вычесть из этого значения ExternalProcessingIntermediateMerge, получится количество файлов, которые были устранены промежуточными слияниями.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -2706,6 +2746,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество сегментов файла, вытесненных из файлового кэша
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+Количество байтов, вытесненных из файлового кэша из сегментов файла, по которым кэш не обслужил ни одного запроса после того, как закэшировал или загрузил их. Сегмент файла, загруженный при запуске, считается необслуженным до первого попадания в кэш. Требуется `efficiency_window_sec` &gt; 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+Время, затраченное на сбор кандидатов на вытеснение из файлового кэша при удержании блокировки приоритета на чтение
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 Число повторных использований итератора файлового кэша
@@ -2717,6 +2765,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 Количество сегментов файла, пропущенных при вытеснении, поскольку они находятся в состоянии, не допускающем освобождения
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+Количество сегментов файла, пропущенных при вытеснении, так как их ключ кэша был заблокирован другим потоком
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2746,13 +2798,37 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество случаев, когда резервирование места пропускалось из-за высокой конкуренции за блокировку кэша
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+Количество пакетов сегментов файлов, которые фоновая задача поддержания свободного места передала потокам вытеснения
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 Количество исключений, перехваченных фоновой задачей по поддержанию свободного места (сбор, удаление или завершение)
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+Количество сегментов файла, которые потоки фонового вытеснения не смогли удалить
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+Количество случаев, когда фоновая задача поддержания свободного места останавливалась, поскольку свободного места в кэше было меньше целевого значения, но ни один сегмент файла не удалось вытеснить
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+Количество случаев, когда фоновая задача поддержания свободного места обнаруживала, что свободное место в кэше не меньше целевого значения, и вытеснять было нечего
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+Количество случаев, когда фоновая задача поддержания свободного места останавливалась, так как потоки вытеснения не успевали забрать собранный пакет
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 Количество раз, когда фоновый поток запускал задачу по поддержанию свободного места
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+Количество случаев, когда фоновая задача поддержания свободного места прерывалась, поскольку не удалось получить блокировку состояния кэша в течение `keep_free_space_state_lock_timeout_ms`
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -2813,6 +2889,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 Количество сегментов файла, повышенных (перемещённых) из пробационной очереди в защищённую в политике кэширования SLRU.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+Время, затраченное на удаление из файловой системы файлов, соответствующих сегментам файлов в файловом кэше
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3066,6 +3146,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество устаревших снимков, которые при очистке таблицы Iceberg были сохранены до следующего запуска, поскольку запрос на этой или другой реплике всё ещё их читал.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+Количество раундов фоновой компакции таблиц Iceberg, в которых не было запущено ни одного слияния, поскольку использование памяти фоновыми задачами превысило `merges_mutations_memory_usage_soft_limit`.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 Общее время, затраченное на определение текущего состояния таблиц Iceberg: поиск актуального файла метаданных (по подсказке версии или путём получения списка файлов), а затем его чтение и разбор.
@@ -3161,6 +3245,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 Общее число принятых пар «файл данных — файл позиционного удаления», отобранных minmax-анализом из пар, подходящих по партиционированию и номеру последовательности.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+Агрегатные функции `min`, `max` и `count` для таблицы Iceberg вычислены по статистике столбцов из файлов манифеста без чтения файлов данных
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3420,7 +3508,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-Количество ошибок, о которых librdkafka сообщает при опросе
+Количество ошибок, о которых клиент Kafka сообщает при опросе
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3432,7 +3520,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-Количество сообщений Kafka, полученных в ClickHouse из librdkafka с помощью операции poll
+Количество сообщений Kafka, полученных в ClickHouse от брокеров с помощью операции опроса
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -4970,6 +5058,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Время, затраченное на сбор сегментов, определённых хешем
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+Количество случаев, когда одна из параллельных реплик на основе плана выполнения была исключена из запроса, поскольку схема её таблицы отличалась от схемы в переданном плане.
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 Время, затраченное на обработку уведомлений от реплик
@@ -5133,6 +5225,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### ParquetReadRowGroups {#parquetreadrowgroups}
 
 Общее количество групп строк, считанных из данных Parquet
+
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+Количество групп строк Parquet, прочитанных без вычисления PREWHERE, поскольку статистика min/max показала, что все их строки удовлетворяют условию (см. `input_format_parquet_skip_prewhere_for_matching_row_groups`).
 
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
@@ -5734,6 +5830,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Сколько раз запрос SELECT к refreshable materialized view неявно выполнял SYNC REPLICA
 
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+Количество строк, обработанных функцией `match` при поиске по регулярному выражению, скомпилированному в битовые потоки (настройка `compile_regular_expressions_to_bitstreams`).
+
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
 Количество случаев, когда скомпилированное регулярное выражение извлекалось из локального кэша.
@@ -5909,6 +6009,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 Количество строк, отклонённых PREWHERE, то есть строк, для которых условие PREWHERE вернуло false. Это счётчик логической фильтрации; он не означает, что основной считыватель не читал эти строки.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+Количество слотов для диапазонов сжатых блоков, которые механизм автоматических параллельных реплик выделил для подсчёта байтов, прочитанных запросом. Значение накапливается в течение всего запроса, тогда как `automatic_parallel_replicas_max_counted_ranges` ограничивает лишь число слотов, хранящихся одновременно
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+Количество случаев, когда число диапазонов, которые механизм автоматических параллельных реплик отслеживает для подсчёта байтов, прочитанных запросом, достигало значения `automatic_parallel_replicas_max_counted_ranges`
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6666,6 +6774,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество запросов create&#95;lease, отправленных сервису discovery для воркеров без сохранения состояния для получения воркеров.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+Количество запросов к сервису обнаружения воркеров без сохранения состояния, не завершившихся до истечения предельного срока.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 Количество запросов create&#95;lease, на которые сервис discovery воркеров без сохранения состояния ответил ошибкой.
@@ -6826,6 +6938,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Общее время, которое запросы провели в ожидании подготовки воркеров без сохранения состояния.
 
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+Количество случаев, когда запрос достиг предела `distributed_plan_workers_provisioning_timeout_ms`, так и не получив все запрошенные воркеры без сохранения состояния.
+
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
 Сколько раз запросу приходилось ждать, пока сервис обнаружения воркеров без сохранения состояния предоставит воркеры.
@@ -6980,7 +7096,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Пакеты данных, записанные целиком в сокеты потоковых обменов (streaming exchanges): по одному на каждый фрагмент плюс один пакет конца потока на каждый поток. Пакет учитывается, только если он записан целиком; пакет, оборванный из-за того, что приёмнику больше не нужны были данные, не учитывается.
+Пакеты данных, записанные целиком в сокеты потоковых обменов (streaming exchanges): по одному на каждый фрагмент плюс один пакет конца потока на каждый поток. Пакеты, отправляемые в одном буфере, учитываются, когда последний из них записан целиком; пакеты буфера, который не был записан целиком из-за того, что приёмнику больше не нужны были данные, не учитываются.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6993,6 +7109,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 Количество байт, записанных в сокеты потоковых обменов (streaming exchanges) распределённого плана запроса. `NetworkSendBytes` их не учитывает.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+Вызовы, записавшие байты в сокеты потоковых обменов (streaming exchanges). Один вызов может записать множество небольших пакетов.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7049,6 +7169,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### TableFunctionExecute {#tablefunctionexecute}
 
 Количество вызовов табличной функции.
+
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+Количество контейнеров-массивов, созданных в битмапах списков вхождений текстового индекса в формате `bitpacking` или `pfor` при их декодировании с диска.
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+Количество контейнеров типа bitset, созданных в битмапах списков вхождений текстового индекса в формате `bitpacking` или `pfor`, декодированных с диска.
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+Количество run-контейнеров, созданных в битмапах списков вхождений текстового индекса в формате `bitpacking` или `pfor`, которые были декодированы с диска. Run-контейнер хранит до 65536 последовательных идентификаторов строк в виде одного диапазона.
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
@@ -7498,6 +7630,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Суммарное реальное (wall-clock) время удержания мьютекса UNIQUE KEY уровня партиции на этом сервере по всем захватам (сумма времени удержания в микросекундах).
 
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+Количество ключей, пропущенных при проверке UNIQUE KEY в части данных, поскольку они выходят за пределы диапазона ключей её SST.
+
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 
 Количество случаев, когда открытый считыватель SST для UNIQUE KEY был найден в кэше считывателей, поэтому повторно открывать SST не потребовалось.
@@ -7578,6 +7714,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество байтов, прочитанных при сканировании Vortex через буфер чтения ClickHouse
 
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+Количество файлов Vortex, для которых значения `min` / `max` были вычислены по статистике файла, без чтения данных (см. `optimize_min_max_from_files`)
+
 ### VortexReadRequests {#vortexreadrequests}
 
 Количество запросов на чтение, отправленных при сканировании Vortex через буфер чтения ClickHouse
@@ -7593,6 +7733,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### VortexScanSplits {#vortexscansplits}
 
 Количество разделений, выданных при сканировании Vortex
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+Количество сканирований Vortex, в которых выполняется сравнение с текущим порогом `ORDER BY ... LIMIT` и пропускаются зоны и строки, выходящие за его пределы
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 

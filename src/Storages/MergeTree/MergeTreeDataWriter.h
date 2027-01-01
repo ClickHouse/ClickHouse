@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergedBlockOutputStream.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
+#include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 
 
 namespace DB
@@ -20,6 +21,7 @@ namespace DB
 
 class DeduplicationInfo;
 using DeduplicationInfoPtr = std::shared_ptr<DeduplicationInfo>;
+enum class UniqueKeyConflictAction : uint8_t;
 
 void buildScatterSelector(
     const ColumnRawPtrs & columns,
@@ -38,6 +40,9 @@ struct MergeTreeTemporaryPart
     scope_guard temporary_directory_lock;
 
     MergeTreeData::MutableDataPartPtr part;
+
+    /// UNIQUE KEY tables only: the key index until `finalize`. Declared after `part`, as it refers to the part's storage.
+    std::unique_ptr<SSTIndexWriter> unique_key_index_writer;
 
     struct Stream
     {
@@ -62,6 +67,8 @@ struct MergeTreeTemporaryPart
     /// UNIQUE KEY tables only: part row `i` was written from block row `sort_permutation[i]`.
     /// Empty when the part keeps the block's row order.
     IColumn::Permutation sort_permutation;
+    /// UNIQUE KEY tables only: the conflict action read once for both the keys the block repeats and the commit's conflicts.
+    UniqueKeyConflictAction unique_key_conflict_action{};
 
     void cancel();
     void finalize();
@@ -157,7 +164,7 @@ public:
     static Block mergeBlock(
         Block && block,
         const StorageMetadataPtr & metadata_snapshot,
-        SortDescription sort_description,
+        const SortDescription & sort_description_by_names,
         IColumn::Permutation *& permutation,
         const MergeTreeData::MergingParams & merging_params);
 
@@ -184,6 +191,7 @@ private:
         const ProjectionDescription & projection,
         CompressionCodecPtr compression_codec,
         MergeTreeIndices indices,
+        const WriteSettings & write_settings,
         bool merge_is_needed,
         bool try_adaptive_codec,
         ContextPtr context,

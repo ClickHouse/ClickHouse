@@ -368,6 +368,9 @@ public:
     /// Kafka, NATS or RabbitMQ: a broker that la Casa del Dolor feeds
     [[nodiscard]] bool isAnyStreamingEngine(bool as_alias = false) const;
 
+    /// Parses the data it consumes in the background as the definer, so its table takes `SQL SECURITY`
+    [[nodiscard]] bool supportsSQLSecurity() const { return isAnyStreamingEngine() || isAnyQueueEngine() || isFileLogEngine(); }
+
     /// File, S3, AzureBlobStorage or URL: one data file that la Casa del Dolor may write
     [[nodiscard]] bool isDataFileEngine() const;
 
@@ -383,6 +386,9 @@ public:
     [[nodiscard]] bool isFileLogEngine(const bool as_alias = false) const { return hasEngine(TableEngineValues::FileLog, as_alias); }
 
     [[nodiscard]] bool isNotTruncableEngine() const;
+
+    /// Engines that reject every `INSERT`
+    [[nodiscard]] bool isNotWritableEngine() const;
 
     [[nodiscard]] bool isEngineReplaceable() const;
 
@@ -400,6 +406,7 @@ public:
 
     [[nodiscard]] bool isAttached() const;
 
+    /// Detached itself in an attached database, so ATTACH can bring it back
     [[nodiscard]] bool isDettached() const;
 
     [[nodiscard]] String getDatabaseName() const;

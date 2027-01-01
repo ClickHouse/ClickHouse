@@ -180,8 +180,7 @@ MutableColumnPtr ColumnAggregateFunction::convertToValues(MutableColumnPtr colum
     /// `res.ensureOwnership` which resets `res.src`, so any later flag=1 row would
     /// dangle once the source column is destroyed (issue #105742). For non-State
     /// functions `insertMergeResultInto` just delegates to `insertResultInto`.
-    for (auto * val : data)
-        func->insertMergeResultInto(val, *res, &column_aggregate_func.createOrGetArena());
+    func->insertMergeResultIntoBatch(data.data(), data.size(), *res, &column_aggregate_func.createOrGetArena());
 
     return res;
 }
@@ -510,8 +509,8 @@ void ColumnAggregateFunction::computeHashInto(size_t row_begin, size_t row_end, 
 void ColumnAggregateFunction::updateHashFast(SipHash & hash) const
 {
     WriteBufferFromOwnString wbuf;
-    const ColumnAggregateFunction::Container & vec = getData();
-    func->serializeBatch(vec, 0, size(), wbuf);
+    ColumnAggregateFunction::ContainerView vec = getData();
+    func->serializeBatch(vec, 0, size(), wbuf, version);
     hash.update(wbuf.str().c_str(), wbuf.str().size());
 }
 
@@ -543,15 +542,11 @@ size_t ColumnAggregateFunction::serializedSizeEstimate() const
     /// such columns whenever a large state falls outside the sample, which lets oversized granules survive.
     /// Sum the exact serialized size of every state instead. States are immutable on the write path, so
     /// serializing them here is safe even if they live in shared arenas.
-    size_t total_serialized = 0;
+    NullWriteBuffer out;
     for (size_t i = 0; i < rows; ++i)
-    {
-        NullWriteBuffer out;
         func->serialize(data[i], out, version);
-        total_serialized += out.count();
-    }
 
-    return ptr_bytes + total_serialized;
+    return ptr_bytes + out.count();
 }
 
 size_t ColumnAggregateFunction::byteSizeAt(size_t) const

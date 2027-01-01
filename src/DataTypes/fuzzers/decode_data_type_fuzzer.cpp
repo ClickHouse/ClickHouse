@@ -4,9 +4,11 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 
+#include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
@@ -26,7 +28,32 @@
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
+
+/// Types are often looked up by name, so a decoded type must be the same as the one its name gives.
+static void checkTypeMatchesItsName(const IDataType & type)
+{
+    const String name = type.getName();
+
+    /// The name does not keep the exact type of the parameters of an aggregate function, and `equals` compares them.
+    if (name.contains("AggregateFunction("))
+        return;
+
+    DataTypePtr type_from_name;
+    try
+    {
+        type_from_name = DataTypeFactory::instance().get(name);
+    }
+    catch (...)
+    {
+        /// Ok: some types, such as `Set` and `Function`, cannot be created from a name.
+        return;
+    }
+
+    if (!type.equals(*type_from_name))
+        abortOnFailedAssertion("The decoded type differs from the type created from its name " + name);
+}
+
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -82,6 +109,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         DB::ReadBufferFromMemory in(data + 1, size - 1);
 
         DataTypePtr type = decodeDataType(in, max_binary_type_complexity);
+
+        checkTypeMatchesItsName(*type);
 
         /// Exercise the type's default serialization to increase coverage.
         auto serialization = type->getDefaultSerialization();

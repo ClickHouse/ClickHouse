@@ -1285,6 +1285,25 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 إذا كانت القيمة true، فيُفلت الرمز &#39; باستخدام &#39;&#39;، وإلا فيُقتبس باستخدام \&#39;
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "إعداد جديد لكتابة ملفات `Vortex` باستخدام الإعداد المسبق المدمج للضاغط، الذي يستخدم أيضًا Zstd للسلاسل النصية وPco للأرقام."}]}]} />
+
+الإعداد المسبق للضاغط الذي يكتب ملفات `Vortex`. القيم الممكنة:
+
+* `default` — الإعداد المسبق الافتراضي في Vortex: يقتصر على الترميزات الخفيفة، وهي سريعة في الكتابة وفك الترميز.
+* `compact` — يجرّب أيضًا Zstd للسلاسل النصية والبيانات الثنائية، وPco للأعداد الصحيحة وأعداد الفاصلة العائمة. تكون الملفات أصغر حجمًا، لكنها أبطأ في الكتابة وفك الترميز. ويؤدي تطبيق عامل تصفية أو قراءة نقطية على عمود كهذا إلى فك ضغط الكتلة أولًا، لذا يناسب هذا الإعداد المسبق الملفات المخزَّنة لفترات طويلة أو التي تُقرأ عبر الشبكة.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "إعداد جديد لاختيار الإعداد المسبق لضاغط `Vortex` لكل عمود على حدة."}]}]} />
+
+يتجاوز الإعداد المسبق لضغط `Vortex` لأعمدة إخراج top-level منفردة. المفاتيح هي أسماء أعمدة الإخراج مطابقةً تمامًا، بما في ذلك الأسماء المستعارة. القيم المسموح بها هي `default` أو `compact`. أما الأعمدة غير المدرجة في الخريطة فتستخدم الإعداد [output&#95;format&#95;vortex&#95;compression](/ar/reference/settings/formats/output-format#output_format_vortex_compression).
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

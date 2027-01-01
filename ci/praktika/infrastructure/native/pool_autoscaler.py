@@ -5,8 +5,15 @@ from typing import Any, Dict, List
 
 from praktika.infrastructure.iam_role import IAMRole
 from praktika.infrastructure.lambda_function import Lambda
+from praktika.settings import Settings
 
 from . import iam_scope
+from .lambda_pool_autoscaler import CAPACITY_S3_KEY, DEFAULT_SCALE_COEFFICIENT
+
+# S3 key prefix (under the project artifact bucket) where this autoscaler
+# publishes each ASG's target AMI for its runners to read. Must match
+# AMI_TARGET_S3_PREFIX in lambda_pool_autoscaler.py and the controller consumer.
+AMI_TARGET_S3_PREFIX = "ami-targets"
 
 
 def _rate_expression_for_seconds(interval_seconds: int) -> str:
@@ -24,6 +31,10 @@ class PoolAutoscaler:
         queue_name: str = ""
         asg_name: str = ""
         capacity_reserve: int = 0
+        # Fraction (0, 1] of the outstanding demand gap closed per autoscaler
+        # iteration. 0.8 (default) closes most of the gap; 1.0 covers the whole gap
+        # at once. See lambda_pool_autoscaler._calculate_desired_capacity.
+        scale_coefficient: float = DEFAULT_SCALE_COEFFICIENT
         ext: Dict[str, Any] = field(default_factory=dict)
 
     name: str = "pool-autoscaler"
@@ -46,6 +57,12 @@ class PoolAutoscaler:
                 raise ValueError(
                     f"PoolAutoscaler pool {pool.name!r} has negative capacity_reserve"
                 )
+            pool.scale_coefficient = float(pool.scale_coefficient)
+            if not 0.0 < pool.scale_coefficient <= 1.0:
+                raise ValueError(
+                    f"PoolAutoscaler pool {pool.name!r} has scale_coefficient "
+                    f"{pool.scale_coefficient!r}; must be in (0, 1]"
+                )
 
         pool_config_json = json.dumps(
             [
@@ -54,6 +71,7 @@ class PoolAutoscaler:
                     "queue_name": pool.queue_name,
                     "asg_name": pool.asg_name,
                     "capacity_reserve": pool.capacity_reserve,
+                    "scale_coefficient": pool.scale_coefficient,
                 }
                 for pool in self.pools
             ],
@@ -68,6 +86,78 @@ class PoolAutoscaler:
             }
         )
 
+        # Project artifact bucket, shared by both grants below. Read from the
+        # global Settings singleton — like the iam_scope.* calls above — because it
+        # is populated at import, before this Config is constructed. (Cloud.Config's
+        # per-project _settings isn't attached until after __post_init__.)
+        # `ami_target_bucket` is the bare name (any configured prefix dropped).
+        artifact_bucket = (getattr(Settings, "S3_ARTIFACT_BUCKET", "") or "").strip()
+        ami_target_bucket = artifact_bucket.split("/")[0]
+
+        autoscaler_statements = [
+            {
+                # Describe does not support resource-level scoping.
+                "Effect": "Allow",
+                "Action": ["autoscaling:DescribeAutoScalingGroups"],
+                "Resource": "*",
+            },
+            {
+                # Resolving an ASG's launch-template version to its AMI (to publish
+                # the target for runners) is read-only and does not support scoping.
+                "Effect": "Allow",
+                "Action": ["ec2:DescribeLaunchTemplateVersions"],
+                "Resource": "*",
+            },
+            {
+                # Scale-out is limited to this project's ASGs.
+                "Effect": "Allow",
+                "Action": ["autoscaling:UpdateAutoScalingGroup"],
+                "Resource": iam_scope.autoscaling_group_arns(),
+            },
+            {
+                "Effect": "Allow",
+                "Action": [
+                    "sqs:GetQueueUrl",
+                    "sqs:GetQueueAttributes",
+                ],
+                "Resource": queue_arns,
+            },
+        ]
+        environments = {
+            "POOLS_CONFIG_JSON": pool_config_json,
+            "POLL_INTERVAL_SECONDS": str(max(60, int(self.interval_seconds))),
+            "AMI_TARGET_BUCKET": ami_target_bucket,
+        }
+
+        # Publish each ASG's target AMI so its runners read it from S3 instead of
+        # describing the ASG (avoids the account-wide describe herd).
+        if ami_target_bucket:
+            autoscaler_statements.append(
+                {
+                    "Effect": "Allow",
+                    "Action": ["s3:PutObject"],
+                    "Resource": (
+                        f"arn:aws:s3:::{ami_target_bucket}/{AMI_TARGET_S3_PREFIX}/*"
+                    ),
+                }
+            )
+
+        # Wire the pool-capacity snapshot (which powers the orchestrator's CI
+        # throttle) to the project's artifact bucket.
+        if artifact_bucket:
+            environments["S3_BUCKET"] = artifact_bucket
+            bucket_name, _, prefix = artifact_bucket.partition("/")
+            snapshot_key = (
+                f"{prefix.rstrip('/')}/{CAPACITY_S3_KEY}" if prefix else CAPACITY_S3_KEY
+            )
+            autoscaler_statements.append(
+                {
+                    "Effect": "Allow",
+                    "Action": ["s3:PutObject"],
+                    "Resource": f"arn:aws:s3:::{bucket_name}/{snapshot_key}",
+                }
+            )
+
         self.lambda_role = IAMRole.Config(
             name=self.lambda_role_name,
             trust_service="lambda.amazonaws.com",
@@ -77,28 +167,7 @@ class PoolAutoscaler:
             inline_policies={
                 "PoolAutoscalerAccess": {
                     "Version": "2012-10-17",
-                    "Statement": [
-                        {
-                            # Describe does not support resource-level scoping.
-                            "Effect": "Allow",
-                            "Action": ["autoscaling:DescribeAutoScalingGroups"],
-                            "Resource": "*",
-                        },
-                        {
-                            # Scale-out is limited to this project's ASGs.
-                            "Effect": "Allow",
-                            "Action": ["autoscaling:UpdateAutoScalingGroup"],
-                            "Resource": iam_scope.autoscaling_group_arns(),
-                        },
-                        {
-                            "Effect": "Allow",
-                            "Action": [
-                                "sqs:GetQueueUrl",
-                                "sqs:GetQueueAttributes",
-                            ],
-                            "Resource": queue_arns,
-                        },
-                    ],
+                    "Statement": autoscaler_statements,
                 }
             },
         )
@@ -107,10 +176,7 @@ class PoolAutoscaler:
             path=os.path.join(os.path.dirname(__file__), "lambda_pool_autoscaler.py"),
             handler="lambda_pool_autoscaler.lambda_handler",
             role_name=self.lambda_role_name,
-            environments={
-                "POOLS_CONFIG_JSON": pool_config_json,
-                "POLL_INTERVAL_SECONDS": str(max(60, int(self.interval_seconds))),
-            },
+            environments=environments,
             timeout_ms=self.timeout_ms,
             memory_size_mb=self.memory_size_mb,
             schedule_expression=_rate_expression_for_seconds(self.interval_seconds),
@@ -133,6 +199,9 @@ class PoolAutoscaler:
                 queue_name=getattr(getattr(pool, "queue", None), "name", ""),
                 asg_name=getattr(getattr(pool, "autoscaling_group", None), "name", ""),
                 capacity_reserve=getattr(pool, "capacity_reserve", 0),
+                scale_coefficient=getattr(
+                    pool, "scale_coefficient", DEFAULT_SCALE_COEFFICIENT
+                ),
             )
             for pool in pools
             if getattr(pool, "scaling", "") == "auto"

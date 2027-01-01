@@ -21,24 +21,30 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeQBit.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/validateColumnType.h>
 
+#include <Common/DateLUTImpl.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
@@ -49,10 +55,10 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 
+#include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 
 #include <Storages/IStorage.h>
 #include <Storages/StorageView.h>
@@ -97,6 +103,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int TYPE_MISMATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 bool isNodePartOfTree(const IQueryTreeNode * node, const IQueryTreeNode * root)
@@ -200,28 +207,6 @@ bool isNameOfGlobalInFunction(const std::string & function_name)
         function_name == "globalNotNullInIgnoreSet";
 
     return is_special_function_in;
-}
-
-using namespace std::literals;
-
-static constexpr std::array boolean_functions{
-    "equals"sv,   "notEquals"sv,   "less"sv,   "greaterOrEquals"sv, "greater"sv,      "lessOrEquals"sv,    "in"sv,     "notIn"sv,
-    "globalIn"sv, "globalNotIn"sv, "nullIn"sv, "notNullIn"sv,       "globalNullIn"sv, "globalNotNullIn"sv, "isNull"sv, "isNotNull"sv,
-    "like"sv,     "notLike"sv,     "ilike"sv,  "notILike"sv,        "empty"sv,        "notEmpty"sv,        "not"sv,    "and"sv,
-    "or"sv};
-
-static constexpr std::array boolean_index_functions{
-    "isNotDistinctFrom"sv, "isDistinctFrom"sv, "has"sv, "hasAny"sv, "hasAll"sv, "notHas"sv, "startsWith"sv, "startsWithUTF8"sv,
-    "endsWith"sv, "endsWithUTF8"sv, "match"sv, "fullMatch"sv, "multiMatchAny"sv, "multiSearchAny"sv, "multiSearchAnyUTF8"sv,
-    "multiSearchAnyCaseInsensitive"sv, "multiSearchAnyCaseInsensitiveUTF8"sv, "hasToken"sv, "hasTokenCaseInsensitive"sv,
-    "hasAnyTokens"sv, "hasAllTokens"sv, "hasPhrase"sv, "mapContains"sv, "mapContainsKey"sv, "mapContainsValue"sv,
-    "mapContainsKeyLike"sv, "mapContainsValueLike"sv, "mapContainsKeyValue"sv, "pointInPolygon"sv};
-
-bool isBooleanFunction(const std::string & function_name, bool with_index_functions)
-{
-    const auto matches = [&](const auto boolean_func) { return function_name == boolean_func; };
-    return std::any_of(boolean_functions.begin(), boolean_functions.end(), matches)
-        || (with_index_functions && std::any_of(boolean_index_functions.begin(), boolean_index_functions.end(), matches));
 }
 
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name)
@@ -366,9 +351,10 @@ bool containsCorrelatedSubquery(const QueryTreeNodePtr & node)
 namespace
 {
 
-/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries, which are added to `subqueries` if it is set.
+/// The nodes of the trees rooted at `nodes_to_process`, not descending into subqueries. If `kept` is set, the subqueries and the
+/// lambda arguments are added to it.
 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
-    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * subqueries = nullptr)
+    VectorWithMemoryTracking<const QueryTreeNodePtr *> nodes_to_process, IQueryTreeNode::ReplacementMap * kept = nullptr)
 {
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes;
     while (!nodes_to_process.empty())
@@ -377,12 +363,11 @@ UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodes(
         nodes_to_process.pop_back();
         if (!nodes.insert(node.get()).second)
             continue;
+        /// A subquery inside a lambda can read its arguments.
+        if (kept && (isQueryOrUnionNode(node) || node->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS))
+            kept->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
         if (isQueryOrUnionNode(node))
-        {
-            if (subqueries)
-                subqueries->emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
             continue;
-        }
         for (const auto & child : node->getChildren())
             if (child)
                 nodes_to_process.push_back(&child);
@@ -405,10 +390,11 @@ UnorderedSetWithMemoryTracking<const IQueryTreeNode *> copyFiltersSharingNodes(Q
     {
         if (!*filter)
             continue;
-        IQueryTreeNode::ReplacementMap subqueries;
-        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &subqueries : nullptr);
-        if (std::ranges::any_of(filter_nodes, [&](const auto * node) { return nodes.contains(node); }))
-            *filter = (*filter)->cloneAndReplace(subqueries);
+        IQueryTreeNode::ReplacementMap kept;
+        auto filter_nodes = collectNodes({filter}, keep_subqueries ? &kept : nullptr);
+        auto is_shared = [&](const auto * node) { return node->getNodeType() != QueryTreeNodeType::LAMBDA_ARGS && nodes.contains(node); };
+        if (std::ranges::any_of(filter_nodes, is_shared))
+            *filter = (*filter)->cloneAndReplace(kept);
     }
     return nodes;
 }
@@ -502,7 +488,7 @@ QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr & expression,
     bool resolve)
 {
     std::string cast_type = type->getName();
-    auto cast_type_constant_node = std::make_shared<ConstantNode>(std::move(cast_type), std::make_shared<DataTypeString>());
+    auto cast_type_constant_node = std::make_shared<ConstantNode>(std::move(cast_type), make_intrusive<DataTypeString>());
 
     std::string cast_function_name = "_CAST";
     auto cast_function_node = std::make_shared<FunctionNode>(cast_function_name);
@@ -653,10 +639,13 @@ static ASTPtr convertIntoTableExpressionAST(
             auto ast_stream_settings = make_intrusive<ASTStreamSettings>();
             ast_stream_settings->setSubscribeForUpdates(stream_settings->subscribe_for_updates);
             ast_stream_settings->setUnordered(stream_settings->unordered);
+            ast_stream_settings->setTail(stream_settings->tail);
             if (stream_settings->cursor)
                 ast_stream_settings->setCursor(stream_settings->cursor->clone());
-            if (stream_settings->watermark)
-                ast_stream_settings->setWatermark(stream_settings->watermark->clone());
+            if (stream_settings->time)
+                ast_stream_settings->setTime(stream_settings->time->clone());
+            if (stream_settings->window)
+                ast_stream_settings->setWindow(stream_settings->window->clone());
 
             result_table_expression->stream_settings = std::move(ast_stream_settings);
             result_table_expression->children.push_back(result_table_expression->stream_settings);
@@ -1063,7 +1052,7 @@ inline GeneralWindowFunctionPtr resolveWindowFunctionImpl(FunctionNode & functio
     const auto & window_function_factory = WindowFunctionFactory::instance();
 
     auto & arguments = function_node.getArguments().getNodes();
-    auto argument_types = window_function_factory.bindArgumentTypes(function_name, getArgumentNodeTypes(function_node));
+    auto argument_types = window_function_factory.bindArgumentTypes(function_name, getArgumentNodeTypes(function_node), context->getSettingsRef());
     for (size_t i = 0; i < arguments.size(); ++i)
         if (!arguments[i]->getResultType()->equals(*argument_types[i]))
             arguments[i] = createCastFunction(arguments[i], argument_types[i], context);
@@ -1155,28 +1144,14 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         if (name == "exists")
             return;
 
-        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
-        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
-        auto function = FunctionFactory::instance().tryGet(name, context);
+        /// An executable user defined function can have parameters.
+        Array parameters;
+        const auto & parameter_nodes = function_node->getParameters().getNodes();
+        parameters.reserve(parameter_nodes.size());
+        for (const auto & parameter_node : parameter_nodes)
+            parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
 
-        if (!function)
-        {
-            /// An executable user defined function can have parameters.
-            Array parameters;
-            const auto & parameter_nodes = function_node->getParameters().getNodes();
-            parameters.reserve(parameter_nodes.size());
-            for (const auto & parameter_node : parameter_nodes)
-                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
-
-            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
-        }
-
-        if (!function)
-            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
-
-        /// Throws the exception about an unknown function.
-        if (!function)
-            function = FunctionFactory::instance().get(name, context);
+        auto function = getOrdinaryFunction(name, context, parameters);
 
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
@@ -1241,7 +1216,7 @@ QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTre
 
 QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_type, ContextPtr context)
 {
-    auto type_name_node = std::make_shared<ConstantNode>(result_type->getName(), std::make_shared<DataTypeString>());
+    auto type_name_node = std::make_shared<ConstantNode>(result_type->getName(), make_intrusive<DataTypeString>());
     return createResolvedFunction(context, "_CAST", {std::move(node), std::move(type_name_node)});
 }
 
@@ -1393,8 +1368,7 @@ public:
     {
         const auto child_type = child_node->getNodeType();
         return child_type != QueryTreeNodeType::QUERY
-            && child_type != QueryTreeNodeType::UNION
-            && child_type != QueryTreeNodeType::LAMBDA;
+            && child_type != QueryTreeNodeType::UNION;
     }
 
 private:
@@ -1447,7 +1421,7 @@ TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAnd
 
     if (subquery_projection_nodes.empty())
     {
-        auto constant_data_type = std::make_shared<DataTypeUInt64>();
+        auto constant_data_type = make_intrusive<DataTypeUInt64>();
         subquery_projection_nodes.push_back(std::make_shared<ConstantNode>(1UL, constant_data_type));
         projection_columns.push_back({"1", std::move(constant_data_type)});
     }
@@ -1697,7 +1671,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
         case TypeIndex::Date: [[fallthrough]];
         case TypeIndex::Date32:
         {
-            /// `Date`/`Date32` text is unambiguous, so it round-trips exactly.
+            /// `Date`/`Date32` text is unambiguous, so it round-trips exactly within the range of the type.
             WriteBufferFromOwnString buf;
             data_type->getDefaultSerialization()->serializeText(*column, row, buf, getDefaultFormatSettings());
             return Field(buf.str());
@@ -1719,6 +1693,9 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             size_t start = offsets[static_cast<ssize_t>(row) - 1];
             size_t end = offsets[row];
             Array array;
+            /// An array of elements that take no memory, like empty tuples, can hold up to 2^64 - 1 of them.
+            if (end - start > array.max_size())
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Cannot convert an array of {} elements to a literal", end - start);
             array.reserve(end - start);
             for (size_t i = start; i != end; ++i)
                 array.push_back(getFieldFromColumnForASTLiteralImpl(nested_column, i, nested_data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers));
@@ -1804,13 +1781,13 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
 
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
-                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, std::make_shared<DataTypeDynamic>(), true, false, false);
+                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);
 
             const auto & shared_data_offsets = object_column.getSharedDataOffsets();
             const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues();
             size_t start = shared_data_offsets[static_cast<ssize_t>(row) - 1];
             size_t end = shared_data_offsets[row];
-            auto dynamic_type = std::make_shared<DataTypeDynamic>();
+            auto dynamic_type = make_intrusive<DataTypeDynamic>();
             auto dynamic_serialization = dynamic_type->getDefaultSerialization();
 
             FormatSettings format_settings;
@@ -1839,22 +1816,102 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
     return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, false, date_time_as_numbers);
 }
 
+namespace
+{
+
+bool isInexactLiteralType(const IDataType & type)
+{
+    WhichDataType which(type);
+    return which.isDecimal() || which.isDateTime64() || which.isTime64() || which.isVariant() || which.isDynamic() || which.isQBit();
+}
+
+}
+
 /// True if a value of this type cannot be printed as a plain literal and re-parsed into the same type:
 /// a static `Decimal`/`DateTime64`/`Time64` anywhere (all scaled decimals), a `Variant` anywhere (a literal
 /// does not keep the active member type), a `Dynamic` whose value's type is not visible in the type, or a
 /// `QBit`, whose `Field` is its internal tuple of bit planes.
 bool typeNeedsExactLiteralSerialization(const IDataType & type)
 {
-    return anyInTypeTree(type, [](const IDataType & nested)
-    {
-        WhichDataType which(nested);
-        return which.isDecimal() || which.isDateTime64() || which.isTime64() || which.isVariant() || which.isDynamic()
-            || which.isQBit();
-    });
+    return anyInTypeTree(type, isInexactLiteralType);
 }
 
 namespace
 {
+
+/// Arithmetic can take a `Date32` or `Time` past the range of its type, where its literal saturates.
+bool isRangeLimitedLiteralType(const IDataType & type)
+{
+    WhichDataType which(type);
+    return which.isDate32() || which.isTime();
+}
+
+bool isDateOrTimeValueOutOfRange(const IColumn & column, size_t row, const IDataType & type)
+{
+    switch (type.getTypeId())
+    {
+        case TypeIndex::Date32:
+        {
+            const Int32 day = assert_cast<const ColumnInt32 &>(column).getElement(row);
+            return day < DATE_LUT_MIN_EXTEND_DAY_NUM || day > DATE_LUT_MAX_EXTEND_DAY_NUM;
+        }
+        case TypeIndex::Time:
+        {
+            const Int32 seconds = assert_cast<const ColumnInt32 &>(column).getElement(row);
+            return seconds < -MAX_TIME_TIMESTAMP || seconds > MAX_TIME_TIMESTAMP;
+        }
+        case TypeIndex::Time64:
+        {
+            const Int64 ticks = assert_cast<const ColumnDecimal<Time64> &>(column).getElement(row).value;
+            const Int64 max_ticks = maxTicksForTime64(assert_cast<const DataTypeTime64 &>(type).getScaleMultiplier().value);
+            return ticks < -max_ticks || ticks > max_ticks;
+        }
+        default:
+            return false;
+    }
+}
+
+bool hasDateOrTimeOutOfRange(const IColumn & column, const IDataType & type)
+{
+    checkStackSize();
+
+    if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
+        return hasDateOrTimeOutOfRange(const_column->getDataColumn(), type);
+
+    switch (type.getTypeId())
+    {
+        case TypeIndex::Date32:
+        case TypeIndex::Time:
+            for (size_t i = 0; i < column.size(); ++i)
+                if (isDateOrTimeValueOutOfRange(column, i, type))
+                    return true;
+            return false;
+        case TypeIndex::Nullable:
+            return hasDateOrTimeOutOfRange(
+                assert_cast<const ColumnNullable &>(column).getNestedColumn(), *assert_cast<const DataTypeNullable &>(type).getNestedType());
+        case TypeIndex::LowCardinality:
+            return hasDateOrTimeOutOfRange(
+                *assert_cast<const ColumnLowCardinality &>(column).getDictionary().getNestedColumn(),
+                *assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType());
+        case TypeIndex::Array:
+            return hasDateOrTimeOutOfRange(
+                assert_cast<const ColumnArray &>(column).getData(), *assert_cast<const DataTypeArray &>(type).getNestedType());
+        case TypeIndex::Map:
+            return hasDateOrTimeOutOfRange(
+                assert_cast<const ColumnMap &>(column).getNestedColumn(), *assert_cast<const DataTypeMap &>(type).getNestedType());
+        case TypeIndex::Tuple:
+        {
+            const auto & element_types = assert_cast<const DataTypeTuple &>(type).getElements();
+            const auto & element_columns = assert_cast<const ColumnTuple &>(column).getColumns();
+            for (size_t i = 0; i != element_types.size(); ++i)
+                if (hasDateOrTimeOutOfRange(*element_columns[i], *element_types[i]))
+                    return true;
+            return false;
+        }
+        default:
+            return false;
+    }
+}
 
 UInt32 decimalFieldScale(const Field & field)
 {
@@ -1886,6 +1943,28 @@ String decimalFieldToText(const Field & field)
     return wb.str();
 }
 
+template <typename T>
+bool decimalFitsPrecision(const Field & field, const IDataType & type)
+{
+    using NativeType = typename T::NativeType;
+    const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
+    const NativeType bound = DecimalUtils::scaleMultiplier<NativeType>(getDecimalPrecision(type));
+    return raw > -bound && raw < bound;
+}
+
+bool decimalFieldFitsPrecision(const Field & field, const IDataType & type)
+{
+    switch (field.getType())
+    {
+        case Field::Types::Decimal32: return decimalFitsPrecision<Decimal32>(field, type);
+        case Field::Types::Decimal64: return decimalFitsPrecision<Decimal64>(field, type);
+        case Field::Types::Decimal128: return decimalFitsPrecision<Decimal128>(field, type);
+        case Field::Types::Decimal256: return decimalFitsPrecision<Decimal256>(field, type);
+        case Field::Types::Decimal512: return decimalFitsPrecision<Decimal512>(field, type);
+        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
+    }
+}
+
 /// `String -> Decimal` rejects more digits than the precision of the type, while the type holds every value of
 /// its native integer, so a value beyond the precision is sent as that integer.
 template <typename T>
@@ -1893,8 +1972,7 @@ ASTPtr makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
 {
     using NativeType = typename T::NativeType;
     const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
-    const NativeType bound = DecimalUtils::scaleMultiplier<NativeType>(getDecimalPrecision(type));
-    if (raw > -bound && raw < bound)
+    if (decimalFitsPrecision<T>(field, type))
         return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(decimalFieldToText(field)), make_intrusive<ASTLiteral>(type.getName()));
 
     auto native = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(toString(raw)), make_intrusive<ASTLiteral>(String(TypeName<NativeType>)));
@@ -1956,13 +2034,20 @@ ASTPtr makeExactDecimalCarrierAST(const Field & field)
     return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(text), make_intrusive<ASTLiteral>(carrier_type_name));
 }
 
+/// A conversion to `Date32`/`Time`/`Time64` does not keep a value past the range of the type, and `plus` does.
+ASTPtr makeOffsetCastAST(ASTPtr base, Int64 offset, const String & type_name)
+{
+    return makeASTFunction(
+        "_CAST", makeASTFunction("plus", std::move(base), make_intrusive<ASTLiteral>(offset)), make_intrusive<ASTLiteral>(type_name));
+}
+
 ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
     /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
     checkStackSize();
 
     /// Subtrees the default literal path already serializes exactly are left unchanged.
-    if (!typeNeedsExactLiteralSerialization(*type))
+    if (!typeMayNeedExactLiteralSerialization(*type))
         return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers));
 
     if (isColumnConst(*column))
@@ -1990,7 +2075,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             /// A QBit `Field` is its tuple of bit planes, which does not cast back to QBit. The bit patterns of its elements do,
             /// exactly (NaN sign and payload included) and whatever the byte order of either server.
             const auto & element_type = assert_cast<const DataTypeQBit &>(*type).getElementType();
-            const auto elements = castColumn({column->cut(row, 1), type, ""}, std::make_shared<DataTypeArray>(element_type));
+            const auto elements = castColumn({column->cut(row, 1), type, ""}, make_intrusive<DataTypeArray>(element_type));
             const auto & values = assert_cast<const ColumnArray &>(*elements).getData();
             Array bit_patterns;
             bit_patterns.reserve(values.size());
@@ -2004,13 +2089,47 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             return makeASTFunction("_CAST", std::move(array), make_intrusive<ASTLiteral>(type->getName()));
         }
         case TypeIndex::DateTime64:
+        {
+            /// Reinterpreting the raw ticks round-trips every value; a cast from a number or text saturates out of range.
+            /// The outer `_CAST` makes the receiver name the constant like the initiator.
+            const Int64 ticks = (*column)[row].safeGet<DecimalField<DateTime64>>().getValue().value;
+            auto ticks_ast
+                = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(std::to_string(ticks)), make_intrusive<ASTLiteral>("Int64"));
+            auto value = makeASTFunction("reinterpret", std::move(ticks_ast), make_intrusive<ASTLiteral>(type->getName()));
+            return makeASTFunction("_CAST", std::move(value), make_intrusive<ASTLiteral>(type->getName()));
+        }
         case TypeIndex::Time64:
-            /// DateTime64/Time64 are backed by a scaled decimal. Serialize the exact (UTC-based) decimal
-            /// ticks via the carrier and cast back to the original type. Local date-time text would be
-            /// ambiguous across DST overlaps in non-UTC time zones (two UTC instants format alike, and
-            /// parsing picks one side), and a bare numeric literal would round through Float64.
-            return makeASTFunction(
-                "_CAST", makeExactDecimalCarrierAST((*column)[row]), make_intrusive<ASTLiteral>(type->getName()));
+        {
+            /// Exact decimal ticks via the carrier: a bare numeric literal would round through Float64.
+            if (!isDateOrTimeValueOutOfRange(*column, row, *type))
+                return makeASTFunction(
+                    "_CAST", makeExactDecimalCarrierAST((*column)[row]), make_intrusive<ASTLiteral>(type->getName()));
+            /// The part below one second is in range, and `plus` adds whole seconds.
+            const auto & time64_type = assert_cast<const DataTypeTime64 &>(*type);
+            const Int64 ticks = assert_cast<const ColumnDecimal<Time64> &>(*column).getElement(row).value;
+            const Int64 multiplier = time64_type.getScaleMultiplier().value;
+            auto fraction = makeASTFunction(
+                "_CAST", makeExactDecimalCarrierAST(Field(DecimalField<Decimal64>(Decimal64(ticks % multiplier), time64_type.getScale()))),
+                make_intrusive<ASTLiteral>(type->getName()));
+            return makeOffsetCastAST(std::move(fraction), ticks / multiplier, type->getName());
+        }
+        case TypeIndex::Date32:
+        case TypeIndex::Time:
+        {
+            /// Every leaf names its type, so an array of in-range and out-of-range values has one element type.
+            if (!isDateOrTimeValueOutOfRange(*column, row, *type))
+                return makeCastToTypeNameAST(
+                    make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers)), type->getName());
+            auto zero = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(UInt64(0)), make_intrusive<ASTLiteral>(type->getName()));
+            return makeOffsetCastAST(std::move(zero), assert_cast<const ColumnInt32 &>(*column).getElement(row), type->getName());
+        }
+        case TypeIndex::LowCardinality:
+        {
+            const auto & low_cardinality_column = assert_cast<const ColumnLowCardinality &>(*column);
+            return columnConstantToExactLiteralASTImpl(
+                low_cardinality_column.getDictionary().getNestedColumn(), low_cardinality_column.getIndexes().getUInt(row),
+                assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType(), date_time_as_numbers);
+        }
         case TypeIndex::Array:
         {
             const auto & array_column = assert_cast<const ColumnArray &>(*column);
@@ -2080,7 +2199,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             /// `Variant(String, UInt64)` would arrive as a `UInt64`. A single-member `Variant` is not parsed.
             if (variant_types.size() > 1 && isStringOrFixedString(removeNullable(removeLowCardinality(member_type))))
                 member_ast = makeCastToTypeNameAST(
-                    std::move(member_ast), std::make_shared<DataTypeVariant>(DataTypes{member_type})->getName());
+                    std::move(member_ast), make_intrusive<DataTypeVariant>(DataTypes{member_type})->getName());
             return makeCastToTypeNameAST(std::move(member_ast), type->getName());
         }
         case TypeIndex::Dynamic:
@@ -2140,9 +2259,164 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
 
 }
 
+bool typeMayNeedExactLiteralSerialization(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & nested) { return isInexactLiteralType(nested) || isRangeLimitedLiteralType(nested); });
+}
+
+bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataType & type)
+{
+    return typeNeedsExactLiteralSerialization(type)
+        || (anyInTypeTree(type, isRangeLimitedLiteralType) && hasDateOrTimeOutOfRange(column, type));
+}
+
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
     return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
+}
+
+ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type)
+{
+    if (!constantNeedsExactLiteralSerialization(*column, *type))
+        return makeCastToTypeNameAST(
+            make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, /*date_time_as_numbers=*/ true)), type->getName());
+
+    const bool carrier_unusable = hasDateOrTimeOutOfRange(*column, *type) || anyInTypeTree(*type, [](const IDataType & nested)
+    {
+        WhichDataType which(nested);
+        return which.isDecimal512() || which.isVariant() || which.isDynamic() || which.isObject() || which.isQBit()
+            || typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested.getCustomName());
+    });
+
+    if (!carrier_unusable)
+    {
+        auto carrier_type = rewriteTypeTree(type, [](const DataTypePtr & node) -> DataTypePtr
+        {
+            if (auto scale = tryGetDecimalScale(*node))
+                return make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), *scale);
+            return node;
+        }, CustomizationPolicy::Keep);
+        auto value = column->cut(row, 1);
+        auto carrier = castColumn({value, type, ""}, carrier_type);
+
+        /// `String -> Decimal(76, S)` rejects a value of more than 76 digits.
+        const auto bound = DecimalUtils::scaleMultiplier<Int256>(DecimalUtils::max_precision<Decimal256>);
+        bool fits = true;
+        auto check_fits = [&](const IColumn & subcolumn)
+        {
+            if (const auto * decimals = typeid_cast<const ColumnDecimal<Decimal256> *>(&subcolumn))
+                fits = fits && std::ranges::none_of(decimals->getData(), [&](const Decimal256 & x) { return x.value <= -bound || x.value >= bound; });
+        };
+        check_fits(*carrier);
+        carrier->forEachSubcolumnRecursively(check_fits);
+
+        /// The cast to `DateTime64` or `Time64` saturates past the range of the type.
+        if (fits && castColumn({carrier, carrier_type, ""}, type)->compareAt(0, 0, *value, /*nan_direction_hint=*/ 1) == 0)
+            return makeCastToTypeNameAST(
+                makeCastToTypeNameAST(make_intrusive<ASTLiteral>((*carrier)[0]), carrier_type->getName()), type->getName());
+    }
+
+    return makeCastToTypeNameAST(columnConstantToExactLiteralAST(column, row, type, /*date_time_as_numbers=*/ true), type->getName());
+}
+
+namespace
+{
+
+bool tryGetFieldWithDecimalsAsTextImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result)
+{
+    /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
+    checkStackSize();
+
+    if (!typeNeedsExactLiteralSerialization(*type))
+    {
+        result = getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers);
+        return true;
+    }
+
+    if (isColumnConst(*column))
+        return tryGetFieldWithDecimalsAsTextImpl(
+            assert_cast<const ColumnConst &>(*column).getDataColumnPtr(), 0, type, date_time_as_numbers, result);
+
+    switch (type->getTypeId())
+    {
+        case TypeIndex::Nullable:
+        {
+            /// Older servers, such as 26.10, cannot cast a literal that mixes tuples with NULL to `Array(Nullable(Tuple(...)))`.
+            const auto & nested_type = assert_cast<const DataTypeNullable &>(*type).getNestedType();
+            if (!isDecimal(nested_type))
+                return false;
+
+            const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
+            if (nullable_column.isNullAt(row))
+            {
+                result = Field();
+                return true;
+            }
+            return tryGetFieldWithDecimalsAsTextImpl(nullable_column.getNestedColumnPtr(), row, nested_type, date_time_as_numbers, result);
+        }
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
+        {
+            const Field value = (*column)[row];
+            if (!decimalFieldFitsPrecision(value, *type))
+                return false;
+            result = Field(decimalFieldToText(value));
+            return true;
+        }
+        case TypeIndex::Array:
+        {
+            const auto & array_column = assert_cast<const ColumnArray &>(*column);
+            const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+            const auto & offsets = array_column.getOffsets();
+            const auto & nested_column = array_column.getDataPtr();
+            size_t start = offsets[static_cast<ssize_t>(row) - 1];
+            size_t end = offsets[row];
+            Array array;
+            array.reserve(end - start);
+            for (size_t i = start; i != end; ++i)
+            {
+                if (!tryGetFieldWithDecimalsAsTextImpl(nested_column, i, nested_type, date_time_as_numbers, array.emplace_back()))
+                    return false;
+            }
+            result = Field(std::move(array));
+            return true;
+        }
+        case TypeIndex::Tuple:
+        {
+            const auto & element_types = assert_cast<const DataTypeTuple &>(*type).getElements();
+            const auto & element_columns = assert_cast<const ColumnTuple &>(*column).getColumns();
+            Tuple tuple;
+            tuple.reserve(element_types.size());
+            for (size_t i = 0; i != element_types.size(); ++i)
+            {
+                if (!tryGetFieldWithDecimalsAsTextImpl(element_columns[i], row, element_types[i], date_time_as_numbers, tuple.emplace_back()))
+                    return false;
+            }
+            result = Field(std::move(tuple));
+            return true;
+        }
+        case TypeIndex::Map:
+            /// The literal of a `Map` is the array of its key-value tuples, as in `getFieldFromColumnForASTLiteral`.
+            return tryGetFieldWithDecimalsAsTextImpl(
+                assert_cast<const ColumnMap &>(*column).getNestedColumnPtr(), row, assert_cast<const DataTypeMap &>(*type).getNestedType(),
+                date_time_as_numbers, result);
+        default:
+            return false;
+    }
+}
+
+}
+
+bool tryGetFieldWithDecimalsAsText(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, Field & result)
+{
+    /// The literal of a `Date32` or `Time` past the range of its type saturates.
+    if (hasDateOrTimeOutOfRange(*column, *type))
+        return false;
+
+    return tryGetFieldWithDecimalsAsTextImpl(column, row, type, date_time_as_numbers, result);
 }
 
 ASTPtr makeCastToTypeNameAST(ASTPtr value, const String & type_name)

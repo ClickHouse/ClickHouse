@@ -139,7 +139,7 @@ ClickHouse は、Iceberg テーブルに対する SELECT クエリでパーテ�
 
 この操作を使用するには、`allow_insert_into_iceberg` を有効にしてください。
 
-この操作がサポートされるのは、Iceberg `format-version` 2 のテーブルで、パーティション仕様が 1 つだけかつ進化 (evolve) していない場合に限られます。選択したパーティションを含む各マニフェストには、他のパーティションのファイルが含まれていてはなりません。選択したパーティションと他のパーティションでマニフェストが共有されている場合、この操作はテーブルを変更せずに失敗します。`iceberg_insert_single_manifest_for_all_partitions` が有効な場合、`INSERT` の各挿入ストリームは、受け取ったすべてのパーティションのファイルを 1 つのマニフェストにまとめて書き込みます (`max_insert_threads = 1` の場合、マニフェストは `INSERT` ごとに厳密に 1 つになります)。そのため、他のパーティションと同じ `INSERT` で書き込まれたパーティションは削除できません。また、対象のマニフェストに等価削除ファイル (equality-delete file) が含まれている場合も、この操作は拒否されます。
+この操作がサポートされるのは、Iceberg `format-version` 2 のテーブルで、パーティション仕様が 1 つだけかつ進化 (evolve) していない場合に限られます。他のパーティションのファイルも含むデータマニフェスト (たとえば `INSERT` 時にマージされたマニフェストや、`iceberg_insert_single_manifest_for_all_partitions` を有効にして書き込まれたマニフェスト) は、削除対象のパーティションのファイルを除いた形で書き換えられます。このようなマニフェストを書き換えられない場合 (データファイルがファイルごとの `key_metadata` で暗号化されている、ClickHouse が書き込めないパーティション値を保持している、またはスキーマに `schema-id` がなくテーブルメタデータのスキーマでもない場合)、この操作はテーブルを変更せずに `NOT_IMPLEMENTED` 例外で失敗します。また、対象のマニフェストに等価削除ファイル (equality-delete file) が含まれている場合や、他のパーティションのファイルも含む削除マニフェストがある場合も、この操作は拒否されます。
 
 パーティションの値は `MergeTree` と同じ規則に従います。単一カラムのパーティションではスカラーリテラルを、複数カラムのパーティションでは値のタプルを指定します。
 
@@ -180,6 +180,13 @@ OPTIMIZE TABLE example_table MANIFEST SETTINGS allow_experimental_iceberg_compac
 * `OPTIMIZE TABLE ... MANIFEST` は Iceberg テーブル でのみサポートされています。これを他の テーブルエンジン に対して実行すると、例外をスローします。
 * `OPTIMIZE TABLE ... MANIFEST` は Iceberg format-version 2 の table でのみサポートされています。これを format-version 1 の table に対して実行すると例外をスローし、format-version 3 の table に対して実行した場合も同様です。これは、v3 の row-lineage `first_row_id` メタデータが manifest rewrite を通じてまだ往復変換されないためです。
 * `OPTIMIZE TABLE ... MANIFEST` は、データファイル にファイルごとの `key_metadata` を含む暗号化された Iceberg テーブル ではサポートされていません。manifest rewrite の過程でこの暗号化メタデータを保持する機能はまだ実装されていないため、このステートメントは `NOT_IMPLEMENTED` 例外をスローします。
+
+### INSERT 時のマニフェストファイルのマージ {#manifest-merge-on-insert}
+
+`INSERT` を実行するたびにテーブルには新しいマニフェストファイルが追加されるため、コンパクションを行わないと、その数は挿入処理の回数に応じて増え続けます。他の Iceberg ライターと同様に、`INSERT` は同じコミット内で、現在のスナップショットの小さなマニフェストファイルをマージします。実験的な設定は不要で、別のスナップショットも作成されません。新しい `append` スナップショットは同じデータファイルを参照するため、組み替えられるのはマニフェストのレイヤーのみです。このマージは Iceberg の format-version 2 のテーブルでのみ実行され、`iceberg_insert_merge_manifests` 設定 (デフォルトで有効) で無効化できます。マージは次の 2 つの処理ステップで構成されます。
+
+* 新しいマニフェストファイルを含めて、あるパーティションのマニフェストファイルが `iceberg_insert_manifest_min_count_to_merge` (デフォルト `20`) 個以上になると、そのパーティションの新しいマニフェストファイルは、同じ単一パーティションの最新のマニフェストファイルのエントリを、合計 `iceberg_insert_manifest_target_size_bytes` バイトまで引き継ぎます。この方法でマージされるのは、挿入時と同じパーティション仕様、スキーマ、ファイルフォーマットを持つマニフェストファイルのみです。また、`iceberg_insert_single_manifest_for_all_partitions` が有効な場合は、このマージは行われません。
+* 残った小さなデータマニフェストファイルは、パーティション、パーティション仕様、スキーマにかかわらず、新しいスナップショットに含まれるその数がテーブルプロパティ `commit.manifest.min-count-to-merge` (このプロパティが未設定の場合は `iceberg_manifest_min_count_to_compact` 設定 (デフォルト `100`)) を超えると、より少数の大きなファイルにマージされます。この方法でマージされたマニフェストファイルは複数のパーティションにまたがり、テーブルプロパティ `commit.manifest.target-size-bytes` (デフォルト 8 MiB) に収まる数までエントリを保持します。データマニフェストファイルは、そのサイズの半分未満であれば小さいとみなされます。それより大きいファイルはそのまま残されます。暗号化されたデータファイルを含むマニフェストファイルや、ClickHouse が書き込めないパーティション値を含むマニフェストファイルも同様です。テーブルプロパティ `commit.manifest-merge.enabled` を `false` に設定すると、この処理ステップは無効になります。
 
 ## 削除された行があるテーブルの処理 {#deleted-rows}
 

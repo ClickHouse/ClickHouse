@@ -14,7 +14,6 @@
 #include <SQLConsoleResources.generated.h>
 #include <WebUIResources.generated.h>
 
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/URI.h>
 #include <Poco/Util/LayeredConfiguration.h>
 

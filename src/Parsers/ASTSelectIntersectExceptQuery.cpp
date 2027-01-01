@@ -198,10 +198,10 @@ void ASTSelectIntersectExceptQuery::readJSON(const Poco::JSON::Object & json)
 
     children = r.readChildren();
 
-    /// An `INTERSECT`/`EXCEPT` query requires at least two select operands.
-    if (children.size() < 2)
+    /// An `INTERSECT`/`EXCEPT` query is binary: the plan of a set operation takes exactly two inputs.
+    if (children.size() != 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Expected at least two select operands in `SelectIntersectExceptQuery`, got {}, during AST JSON deserialization", children.size());
+            "Expected two select operands in `SelectIntersectExceptQuery`, got {}, during AST JSON deserialization", children.size());
 
     /// Every child must be a select operand: `getListOfSelects` (and the interpreter built on
     /// top of it) only recognizes these three node types and silently drops any other, while

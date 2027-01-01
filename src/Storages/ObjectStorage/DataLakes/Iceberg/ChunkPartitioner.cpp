@@ -46,7 +46,7 @@ DataTypePtr icebergPartitionFieldType(
     if (!isTruncateOfInt(transform_function_name, source_iceberg_type))
         return transform_result_type;
 
-    DataTypePtr field_type = std::make_shared<DataTypeInt32>();
+    DataTypePtr field_type = make_intrusive<DataTypeInt32>();
     return transform_result_type->isNullable() ? makeNullable(field_type) : field_type;
 }
 
@@ -69,6 +69,7 @@ ChunkPartitioner::ChunkPartitioner(
                 id_to_iceberg_type[field_id] = field_type.extract<String>();
         }
     }
+    const auto binary_field_ids = Iceberg::IcebergSchemaProcessor::collectIcebergFieldIdsOfType(schema_fields, Iceberg::f_binary);
     for (size_t i = 0; i != partition_specification->size(); ++i)
     {
         auto partition_specification_field = partition_specification->getObject(static_cast<UInt32>(i));
@@ -91,7 +92,7 @@ ChunkPartitioner::ChunkPartitioner(
 
         ColumnsWithTypeAndName columns_for_function;
         if (transform_and_argument->argument)
-            columns_for_function.push_back(ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeUInt64>(), ""));
+            columns_for_function.push_back(ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUInt64>(), ""));
         columns_for_function.push_back(sample_block_->getByName(column_name));
 
         String source_iceberg_type;
@@ -105,6 +106,8 @@ ChunkPartitioner::ChunkPartitioner(
         functions.push_back(function);
         function_params.push_back(transform_and_argument->argument);
         columns_to_apply.push_back(column_name);
+        source_is_binary.push_back(binary_field_ids.contains(source_id));
+        partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
     }
 }
 
@@ -148,7 +151,7 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         ColumnsWithTypeAndName arguments;
         if (function_params[transform_ind].has_value())
         {
-            auto type = std::make_shared<DataTypeUInt64>();
+            auto type = make_intrusive<DataTypeUInt64>();
             auto column_value = ColumnUInt64::create();
             column_value->insert(*function_params[transform_ind]);
             auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
@@ -196,8 +199,9 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         auto partition_key = get_partition(partition_num_to_first_row[i]);
         for (size_t transform_ind = 0; transform_ind < partition_key.size(); ++transform_ind)
         {
-            /// String partition values are stored as Avro strings in the manifest, which must be UTF-8.
-            if (partition_key[transform_ind].getType() != Field::Types::String)
+            /// String partition values are stored as Avro strings in the manifest, which must be UTF-8,
+            /// except those of a `binary` source column, which are Avro bytes.
+            if (partition_key[transform_ind].getType() != Field::Types::String || source_is_binary[transform_ind])
                 continue;
             const auto & value = partition_key[transform_ind].safeGet<String>();
             if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
@@ -209,18 +213,22 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         result_columns.push_back({std::move(partition_key), chunk.cloneEmptyColumns()});
     }
 
+    if (partitions_count == 1)
+    {
+        /// The whole chunk is one partition: share its columns instead of copying them.
+        Columns columns = chunk.getColumns();
+        for (auto & column : columns)
+            if (!column->isFinalized())
+                column = column->cloneFinalized();
+        result.emplace_back(std::move(result_columns[0].first), Chunk(std::move(columns), chunk.getNumRows()));
+        return result;
+    }
+
     for (size_t col = 0; col < chunk.getNumColumns(); ++col)
     {
-        if (partitions_count > 1)
-        {
-            auto scattered = chunk.getColumns()[col]->scatter(partitions_count, selector);
-            for (size_t i = 0; i < partitions_count; ++i)
-                result_columns[i].second[col] = std::move(scattered[i]);
-        }
-        else
-        {
-            result_columns[0].second[col] = chunk.getColumns()[col]->cloneFinalized();
-        }
+        auto scattered = chunk.getColumns()[col]->scatter(partitions_count, selector);
+        for (size_t i = 0; i < partitions_count; ++i)
+            result_columns[i].second[col] = std::move(scattered[i]);
     }
 
     result.reserve(result_columns.size());

@@ -16,6 +16,7 @@ namespace DB
 class IDatabase;
 class CursorTreeNode;
 using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
+enum class DeferredTable : uint8_t;
 
 class StorageMaterializedView final : public StorageWithCommonVirtualColumns, WithMutableContext
 {
@@ -35,6 +36,9 @@ public:
     bool readRequiresAnalyzedQuery() const override;
 
     bool hasInnerTable() const { return has_inner_table; }
+
+    /// The name of the table that a refresh without `APPEND` fills and then exchanges with the target table.
+    std::optional<StorageID> getRefreshScratchTableID() const;
 
     bool supportsSampling() const override { return getTargetTable()->supportsSampling(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
@@ -56,6 +60,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override { return getTargetTable()->supportsOptimizationToTupleElementSubcolumns(); }
     bool hasBucketedMapSerialization() const override { return getTargetTable()->hasBucketedMapSerialization(); }
     bool supportsColumnsWithDynamicStructure() const override;
+    bool supportsQuantizedCodec() const override;
     bool supportsTransactions() const override { return getTargetTable()->supportsTransactions(); }
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
@@ -83,6 +88,7 @@ public:
     void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
+    StoragePtr getStorageForMutations(const ContextPtr & context) const override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
@@ -101,6 +107,8 @@ public:
 
     void startup() override;
     void flushAndPrepareForShutdown() override;
+    bool hasBackgroundWrites() const override { return isRefreshable(); }
+    void stopBackgroundWrites() override { flushAndPrepareForShutdown(); }
     void shutdown(bool is_drop) override;
 
     QueryProcessingStage::Enum
@@ -113,8 +121,9 @@ public:
 
     /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
     /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
-    /// a `Distributed` table whose cluster is not known, e.g. before cluster discovery has started.
-    std::optional<bool> refreshTargetKeepsDataOnlyInMemory() const;
+    /// a table that is not loaded (with `Skip`) or cannot be loaded yet, or a `Distributed` table whose
+    /// cluster is not known, e.g. before cluster discovery has started.
+    std::optional<bool> refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const;
     StorageID getTargetTableId() const;
 
     /// Throws if `table_id` is the source of an incremental refreshable view: the view's cursor would be applied to another table.
@@ -148,6 +157,9 @@ public:
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
     void finalizeRestoreFromBackup() override;
     bool supportsBackupPartition() const override;
+
+    /// Whether BACKUP and RESTORE process the data of the target table: only if it is inner and is not replaced on each refresh.
+    bool isInnerTableDataInBackup() const { return has_inner_table && fixed_uuid; }
 
     static String generateInnerTableName(const StorageID & view_id);
 
@@ -192,7 +204,7 @@ private:
     prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
         const CursorTreeNodePtr & stream_cursor) const;
     std::optional<StorageID> exchangeTargetTable(StorageID fresh_table, ContextPtr refresh_context) const;
-    void dropTempTable(StorageID table, ContextMutablePtr refresh_context, String & out_exception);
+    void dropTempTable(const StorageID & table, ContextMutablePtr refresh_context, String & out_exception);
 
     void updateTargetTableId(std::optional<String> database_name, std::optional<String> table_name);
 };

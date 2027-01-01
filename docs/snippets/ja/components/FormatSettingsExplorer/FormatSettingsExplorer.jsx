@@ -132,7 +132,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "input_format_*",
-      count: 141,
+      count: 144,
       settings: [
         { name: "input_format_allow_errors_num", path: "/input-format#input_format_allow_errors_num", default: "0" },
         { name: "input_format_allow_errors_ratio", path: "/input-format#input_format_allow_errors_ratio", default: "0" },
@@ -251,6 +251,12 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "input_format_parquet_dictionary_filter_push_down", path: "/input-format#input_format_parquet_dictionary_filter_push_down", default: "1048576" },
         { name: "input_format_parquet_enable_json_parsing", path: "/input-format#input_format_parquet_enable_json_parsing", default: "1" },
         { name: "input_format_parquet_enable_row_group_prefetch", path: "/input-format#input_format_parquet_enable_row_group_prefetch", default: "1" },
+        { name: "input_format_parquet_filesystem_cache_min_bytes_for_seek", path: "/input-format#input_format_parquet_filesystem_cache_min_bytes_for_seek", default: "8192" },
+        {
+          name: "input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read",
+          path: "/input-format#input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read",
+          default: "4194304"
+        },
         { name: "input_format_parquet_filter_push_down", path: "/input-format#input_format_parquet_filter_push_down", default: "1" },
         { name: "input_format_parquet_footer_read_size", path: "/input-format#input_format_parquet_footer_read_size", default: "0" },
         { name: "input_format_parquet_local_file_min_bytes_for_seek", path: "/input-format#input_format_parquet_local_file_min_bytes_for_seek", default: "8192" },
@@ -266,6 +272,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
           path: "/input-format#input_format_parquet_skip_columns_with_unsupported_types_in_schema_inference",
           default: "0"
         },
+        { name: "input_format_parquet_skip_prewhere_for_matching_row_groups", path: "/input-format#input_format_parquet_skip_prewhere_for_matching_row_groups", default: "1" },
         { name: "input_format_parquet_spatial_filter_push_down", path: "/input-format#input_format_parquet_spatial_filter_push_down", default: "1" },
         { name: "input_format_parquet_use_offset_index", path: "/input-format#input_format_parquet_use_offset_index", default: "1" },
         { name: "input_format_parquet_verify_checksums", path: "/input-format#input_format_parquet_verify_checksums", default: "1" },
@@ -308,7 +315,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "output_format_*",
-      count: 128,
+      count: 130,
       settings: [
         { name: "output_format_always_write_decimal_point_in_float_and_decimal", path: "/output-format#output_format_always_write_decimal_point_in_float_and_decimal", default: "0" },
         { name: "output_format_arrow_compression_method", path: "/output-format#output_format_arrow_compression_method", default: "lz4_frame" },
@@ -434,6 +441,8 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "output_format_trim_fixed_string", path: "/output-format#output_format_trim_fixed_string", default: "0" },
         { name: "output_format_tsv_crlf_end_of_line", path: "/output-format#output_format_tsv_crlf_end_of_line", default: "0" },
         { name: "output_format_values_escape_quote_with_quote", path: "/output-format#output_format_values_escape_quote_with_quote", default: "0" },
+        { name: "output_format_vortex_compression", path: "/output-format#output_format_vortex_compression", default: "default" },
+        { name: "output_format_vortex_compression_by_column", path: "/output-format#output_format_vortex_compression_by_column", default: "{}" },
         { name: "output_format_vortex_string_as_string", path: "/output-format#output_format_vortex_string_as_string", default: "1" },
         { name: "output_format_write_statistics", path: "/output-format#output_format_write_statistics", default: "1" },
         { name: "output_format_xlsx_sheet_name", path: "/output-format#output_format_xlsx_sheet_name", default: "Sheet1" },

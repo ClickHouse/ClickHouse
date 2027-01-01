@@ -87,16 +87,28 @@ SELECT * FROM prices ORDER BY total;
 تمامًا كما لو كان مكتوبًا في الاستعلام نفسه. فعلى سبيل المثال، لا يمكن للاستعلام الفرعي الوارد في
 البيانات أن يقرأ سوى الجداول التي يملك ذلك المستخدم صلاحية قراءتها.
 
-أما محرك الجدول المتدفق ([Kafka](/ar/reference/engines/table-engines/integrations/kafka)،
-و[RabbitMQ](/ar/reference/engines/table-engines/integrations/rabbitmq)،
-و[NATS](/ar/reference/engines/table-engines/integrations/nats)،
-و[S3Queue](/ar/reference/engines/table-engines/integrations/s3queue)،
-و[FileLog](/ar/reference/engines/table-engines/special/filelog) وما شابهها) فيستهلك
-البيانات بنفسه عندما يغذّي العروض المُجسَّدة، ولا يوجد حينها مستخدم يمكن تطبيق صلاحيات الوصول الخاصة به.
-وينطبق الأمر نفسه على مصدر [القاموس](/ar/reference/statements/create/dictionary)
-(ملف، أو استجابة خادم HTTP، أو إخراج أمر). فلا تُفسَّر التعبيرات أبدًا
-في مثل هذه البيانات، بغض النظر عن الإعدادات: إذ لا تُقبل إلا القيم الحرفية، وأي
-قيمة غير حرفية تُعدّ خطأً في التحليل النحوي.
+عندما يقرأ الخادم البيانات، فإنه لا يفسّر التعبيرات إلا حيث تنطبق عليها صلاحيات الوصول
+الخاصة بمستخدم ما. وحيث لا تنطبق أي صلاحيات، لا تُقبل إلا القيم الحرفية، بغض النظر
+عن الإعدادات. وعندئذٍ تُعدّ أي قيمة غير حرفية خطأً في التحليل النحوي.
+
+فعلى سبيل المثال، لا تنطبق صلاحيات وصول أي مستخدم على البيانات التي يقرؤها:
+
+* محرك الجدول المتدفق ([Kafka](/ar/reference/engines/table-engines/integrations/kafka)،
+  و[RabbitMQ](/ar/reference/engines/table-engines/integrations/rabbitmq)،
+  و[NATS](/ar/reference/engines/table-engines/integrations/nats)،
+  و[S3Queue](/ar/reference/engines/table-engines/integrations/s3queue)،
+  و[FileLog](/ar/reference/engines/table-engines/special/filelog) وما شابهها) عندما
+  يغذّي العروض المُجسَّدة؛
+* مصدر [القاموس](/ar/reference/statements/create/dictionary) (ملف، أو
+  استجابة خادم HTTP، أو إخراج أمر)؛
+* التعديل؛
+* استعلام DDL موزّع لا يُشغَّل بهوية المُبادِر الخاص به (راجع إعداد الخادم
+  `distributed_ddl_use_initial_user_and_roles`)؛
+* نص برمجي لبدء التشغيل لا يرتبط بمستخدم؛
+* عرض أو كائن آخر مُعرَّف بـ `SQL SECURITY NONE`.
+
+يفسّر كلٌّ من `clickhouse-client` و`clickhouse-local` التعبيرات الموجودة في البيانات التي
+يحلّلانها بنفسيهما، كما هو الحال مثلًا في `INSERT ... VALUES` المضمّن.
 
 ### اختيار البيانات {#selecting-data}
 

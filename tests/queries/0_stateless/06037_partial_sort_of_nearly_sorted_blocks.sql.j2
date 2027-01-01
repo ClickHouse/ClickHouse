@@ -1,3 +1,5 @@
+-- Tags: no-msan
+-- no-msan: it takes over 3 minutes in the CI MSan job; 06324_partial_sort_of_nearly_sorted_blocks_and_few_runs runs a part of it under MSan
 -- `ORDER BY ... LIMIT` sorts a part of every block. A block that is sorted or nearly sorted, in the requested order or
 -- in the opposite one, is sorted in another way than a block in random order, and a small limit in another way than
 -- a large one. Nearly sorted is: the values are a little out of their places, or a few values are far from their

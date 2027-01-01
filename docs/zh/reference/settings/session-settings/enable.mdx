@@ -452,6 +452,36 @@ _time:1h error | stats by (host) count()
 
 如果远程服务器上的聚合是按照 `GROUP BY` 键的顺序执行的 (参见 `optimize_aggregation_in_order`) ，远程服务器会发送已按这些键排序的部分结果，发起服务器则按顺序合并这些结果，因此每次只需在内存中保留一小部分聚合状态。
 
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于启用实验性的 `MinLZ` 压缩编解码器。"}]}]} />
+
+启用 `MinLZ` 压缩编解码器。
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "用于启用实验性 `MISA77` 压缩编解码器的新增设置。"}]}]} />
+
+启用 `MISA77` 压缩编解码器。
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
+
+启用 `MSSQL` 表引擎和 `mssql` 表函数，用于与 Microsoft SQL Server 集成。
+
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -490,6 +520,16 @@ _time:1h error | stats by (host) count()
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "为设置 `allow_experimental_object_storage_queue_hive_partitioning` 添加了别名。"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "新增设置。"}]}]} />
 
 允许在 `S3Queue`/`AzureQueue` 引擎中使用 Hive 分区
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
+
+启用 `Oracle` 表引擎和 `oracle` 表函数，以便与 Oracle Database 集成。
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -675,11 +715,11 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置。在 26.10 中，`parallel_hash` 连接的哈希表在变大时会使用 Robin Hood 模式，这样可以节省内存，但可能会拖慢大型连接。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置。除 26.10.15 之前的 26.10 版本外，所有发行版均未默认对连接的哈希表使用 Robin Hood 模式。"}]}]} />
 
 对于将哈希表拆分为多个 parts 的哈希连接 (参见 `hash_join_layout`) ，使其哈希表在变大时切换到 Robin Hood 模式，与聚合所用哈希表的做法相同。启用后，键数量超过约 800 万的右表，其哈希表占用的内存最多可减少一半，但连接的查找速度可能会变慢，具体取决于键本身。
 
-启用此设置后，`enable_robin_hood_hash_under_memory_pressure` 将不再生效。此时，右表较小的连接会像未使用 Robin Hood 模式时一样溢写到磁盘或失败。
+启用此设置后，`enable_robin_hood_hash_under_memory_pressure` 将不再生效。此时，右表较小的连接会像未使用 Robin Hood 模式时一样落盘或失败。
 
 ## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
 
@@ -721,10 +761,14 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "0"},{"label": "用于在查询中共享存储快照的新设置"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "1"},{"label": "默认启用在查询中共享存储快照"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.6"},{"label": "0"},{"label": "用于在查询中共享存储快照的新增设置"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "1"},{"label": "默认启用在查询中共享存储快照"}]}]} />
 
 如果启用，单个查询中的所有子查询在访问每个表时都将共享同一个 StorageSnapshot。
 这样可确保整个查询中的数据视图保持一致，即使同一个表被多次访问也是如此。
+
+此设置仅适用于 `MergeTree` 系列的表。
+其他引擎的表 (例如 `Iceberg`) 不会共享快照。
+如果查询多次读取此类表，每次读取到的数据可能不同。
 
 对于那些需要保证数据分区片段内部一致性的查询，此设置是必需的。示例：
 
@@ -741,7 +785,7 @@ WHERE (_part, _part_offset) IN (
 
 如果没有此设置，外层查询和内层查询可能会基于不同的数据快照执行，从而导致结果不正确。
 
-可能的值：
+可选值：
 
 * 0 - 已禁用
 * 1 - 已启用
@@ -786,6 +830,16 @@ WHERE (_part, _part_offset) IN (
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "新增设置，可在不启用 `allow_experimental_codecs` 的情况下单独启用 Experimental `SZ3` 压缩编解码器。"}]}]} />
 
 启用 `SZ3` 压缩编解码器。
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于启用 `T64` 压缩编解码器的实验性 `byte_mask` 和 `bit_mask` 变体。"}]}]} />
+
+允许使用 `T64` 压缩编解码器的实验性 `byte_mask` 和 `bit_mask` 变体。
 
 ## enable_table_namespaces {#enable_table_namespaces}
 

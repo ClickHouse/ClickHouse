@@ -28,8 +28,8 @@ public:
     AggregatingInOrderTransform(
         SharedHeader header,
         AggregatingTransformParamsPtr params,
-        const SortDescription & sort_description_for_merging,
-        const SortDescription & group_by_description_,
+        const PositionalSortDescription & sort_description_for_merging,
+        const PositionalSortDescription & group_by_description_,
         size_t max_block_size_,
         size_t max_block_bytes_,
         ManyAggregatedDataPtr many_data,
@@ -41,8 +41,8 @@ public:
     AggregatingInOrderTransform(
         SharedHeader header,
         AggregatingTransformParamsPtr params,
-        const SortDescription & sort_description_for_merging,
-        const SortDescription & group_by_description_,
+        const PositionalSortDescription & sort_description_for_merging,
+        const PositionalSortDescription & group_by_description_,
         size_t max_block_size_,
         size_t max_block_bytes_,
         size_t limit_hint_,
@@ -66,6 +66,9 @@ private:
     /// Whether the key at `row` of `key_columns` differs from the current key in the first
     /// `limit_prefix_columns` columns, i.e. whether a boundary of the `ORDER BY` prefix is reached.
     bool isLimitPrefixBoundary(const Columns & key_columns, size_t row) const;
+    /// Whether the key at `row` of `key_columns` equals the current key in the first `num_columns` columns
+    /// of `group_by_description`.
+    [[nodiscard]] bool equalsCurrentKey(const Columns & key_columns, size_t row, size_t num_columns) const;
 
     size_t max_block_size;
     size_t max_block_bytes;
@@ -79,8 +82,8 @@ private:
     ColumnsMask aggregates_mask;
 
     /// For sortBlock()
-    SortDescription sort_description;
-    SortDescriptionWithPositions group_by_description;
+    PositionalSortDescription sort_description;
+    PositionalSortDescription group_by_description;
     bool group_by_key = false;
     Chunk group_by_chunk;
     ColumnRawPtrs key_columns_raw;

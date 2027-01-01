@@ -300,6 +300,11 @@ Le cache des expressions compilées est activé ou désactivé à l’aide du pa
 
 Vide le cache des conditions de requête.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Vide le [cache des résultats d’appels d’IA](/fr/reference/functions/regular-functions/ai-functions#ai-call-result-cache), c’est-à-dire le cache des réponses des fournisseurs d’IA.
+Sa taille est définie par le paramètre du serveur `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 Efface le cache des en-têtes de chiffrement. Ce cache stocke les en-têtes de chiffrement lus au début des fichiers chiffrés afin d’éviter de les relire ; sa taille est configurée par le paramètre du serveur `encryption_header_cache_size`.
@@ -1056,10 +1061,9 @@ Les caches vidés sont les suivants :
 * [pages](#drop-page-cache)
 * [colonnes](#drop-columns-cache)
 * [conditions de requête](#drop-query-condition-cache)
-* [en-têtes de chiffrement](#drop-encryption-headers-cache)
 * caches des bitmaps de suppression `UNIQUE KEY`
 
-Le [cache de requêtes](#drop-query-cache) et le [cache du système de fichiers](#drop-filesystem-cache) sont conservés.
+Le [cache de requêtes](#drop-query-cache), le [cache du système de fichiers](#drop-filesystem-cache) et le [cache des en-têtes de chiffrement](#drop-encryption-headers-cache) sont conservés.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 

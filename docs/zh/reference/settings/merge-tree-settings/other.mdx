@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "新增设置"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "自适应编解码器选择已可用于生产环境。默认值保持不变。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "新增设置"}]}]} />
 
 对一个块进行定价，是指用每个候选编解码器分别压缩该块，并保留输出最小的结果。启用 `enable_adaptive_codec_selection` 后，列流会被拆分为若干窗口，每个窗口包含该设置所指定数量的块。每个窗口中取一个块作为样本进行定价，其余块则复用其胜出的编解码器。
 对于复用胜出编解码器的块，如果其每个源字节的写入量多于定价块上次优编解码器的写入量，则会对该块重新定价。如果没有任何编解码器能缩小定价块，则不存在胜出者，此时会对下一个块进行定价。
@@ -146,6 +144,18 @@ profile events `AdaptiveCodecBlocksPriced`、`AdaptiveCodecBlocksRepriced` 和 `
 还需要设置 `nullable_serialization_version = 'allow_sparse'`) 。
 保持禁用可使插入/合并速度与之前一样快；启用后，
 每个符合稀疏条件的列都会额外增加一次 O(rows) 扫描。
+
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置"}]}]} />
+
+统计每条 `ALTER TABLE ... DELETE` 和 `ALTER TABLE ... UPDATE` 命令影响的行数，并显示在
+[system.mutations](/zh/reference/system-tables/mutations) 的 `affected_rows` 列中。在此设置
+禁用期间完成变更的分片不会计入 `affected_rows`。
+
+计数时，会为已变更分片的每个块添加一个记录命令索引的临时列；若某个分片的所有行均被多条 `DELETE` 命令删除，还需对其额外读取一次。如果这部分开销比计数结果更重要，请禁用此设置。
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 

@@ -7,12 +7,13 @@ title: 'البحث النصي الكامل باستخدام الفهارس ال�
 doc_type: 'reference'
 ---
 
+import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 تتيح الفهارس النصية (المعروفة أيضًا باسم [الفهارس المعكوسة](https://en.wikipedia.org/wiki/Inverted_index)) إجراء بحث نصي كامل سريع في البيانات النصية.
 يخزن الفهرس النصي تعيينًا من الرموز إلى أرقام الصفوف التي تحتوي على كل رمز.
-وتُنشأ الرموز عبر عملية تُسمى تقسيم النص إلى رموز.
-على سبيل المثال، يحوّل مُجزِّئ النص الافتراضي في ClickHouse الجملة الإنجليزية &quot;The cat likes mice.&quot; إلى الرموز [&quot;The&quot;, &quot;cat&quot;, &quot;likes&quot;, &quot;mice&quot;].
+وتُنشأ الرموز عبر عملية تُسمى التقسيم إلى رموز.
+على سبيل المثال، يحوّل مُقسِّم الرموز الافتراضي في ClickHouse الجملة الإنجليزية &quot;The cat likes mice.&quot; إلى الرموز [&quot;The&quot;, &quot;cat&quot;, &quot;likes&quot;, &quot;mice&quot;].
 
 على سبيل المثال، افترض وجود جدول يحتوي على عمود واحد وثلاثة صفوف
 
@@ -22,7 +23,7 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 3: I have two dogs and a cat.
 ```
 
-التوكنات المقابلة هي:
+الرموز المقابلة هي:
 
 ```result
 1: The, cat, likes, mice
@@ -30,7 +31,7 @@ import { CloudNotSupportedBadge } from "/snippets/ar/components/CloudNotSupporte
 3: I, have, two, dogs, and, a, cat
 ```
 
-عادةً ما نفضّل البحث بغضّ النظر عن حالة الأحرف، لذلك نحوّل التوكنات إلى أحرف صغيرة:
+عادةً ما نفضّل البحث بغضّ النظر عن حالة الأحرف، لذلك نحوّل الرموز إلى أحرف صغيرة:
 
 ```result
 1: the, cat, likes, mice
@@ -93,13 +94,13 @@ CREATE TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 )
 ENGINE = MergeTree
@@ -135,13 +136,13 @@ ALTER TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
-                                [, position_increment_gap = G ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 
 ```
@@ -572,26 +573,16 @@ SELECT count() FROM table WHERE hasAllTokens(str, ['running']);
 
 ⁵ يتجاهل عمود *مُقسِّمات الرموز المتوافقة* مُقسِّم الرموز [`keyValuePairs`](#tokenizer-key-value-pairs)، وهو مُقسِّم الرموز متخصص لأعمدة `Map`.
 
-**تجريبي: وسيطة دعم البحث عن العبارات (اختيارية)**.
+**دعم البحث عن العبارات (اختياري)**.
 
-المعلمة التجريبية `support_phrase_search` (الافتراضي: `0`) تتحكم في ما إذا كان الفهرس يخزّن مواضع الرموز.
+<BetaBadge />
+
+المعلمة `support_phrase_search` (الافتراضي: `0`) تتحكم في ما إذا كان الفهرس يخزّن مواضع الرموز.
 عند ضبطها على `1`، يخزّن الفهرس أيضًا بيانات المواضع (في ملف `.pos`)، مما يتيح المطابقة الدقيقة للعبارات عبر القراءات المباشرة للدالة [`hasPhrase`](#functions-example-hasphrase).
 يؤدي تخزين المواضع إلى زيادة حجم الفهرس على القرص ورفع تكلفة الكتابة، لذا فهو خيار اختياري.
-تنسيق التخزين على القرص ليس مستقرًا بعد، لذلك فهذه المعلمة تجريبية وقد تتغير في إصدار مستقبلي.
-لذلك، يتطلب إنشاء فهرس مع `support_phrase_search = 1` تمكين إعداد MergeTree [`allow_experimental_text_index_phrase_search`](/ar/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search).
+يتطلب إنشاء فهرس مع `support_phrase_search = 1` إعداد MergeTree `enable_text_index_phrase_search` (المفعّل افتراضيًا).
 اضبط `support_phrase_search = 0` (الافتراضي) للاحتفاظ بتخزين يعتمد على قائمة الترحيل فقط؛ وتبقى الفهارس النصية التي أُنشئت دون هذه الوسيطة بلا مواضع.
 يمكن فحص المواضع المخزّنة في العمود `positions` من دالة الجدول [mergeTreeTextIndex](/ar/reference/functions/table-functions/mergeTreeTextIndex).
-
-بالنسبة إلى الفهرس المُنشأ على عمود من نوع `Array`، تتشارك رموز جميع عناصر الصف الواحد تسلسلًا واحدًا من المواضع، وتحدد المعلمة التجريبية `position_increment_gap` (الافتراضي: `63`، بين `1` و`127`) عدد المواضع الفارغة بين كل عنصرين.
-تُبقي هذه الفجوة العبارة ضمن عنصر واحد، كما تشترط [`hasPhrase`](#functions-example-hasphrase)، بحيث يمكن الإجابة عن الدالة عبر القراءات المباشرة من الفهرس.
-وكلما كبرت الفجوة ازداد حجم بيانات المواضع.
-لا تضيف العناصر الخالية من الرموز (السلاسل الفارغة و`NULL`) أي فجوة.
-تتطلب هذه المعلمة `support_phrase_search = 1`. ولا تمتد العبارة أبدًا عبر عنصرين، حتى مع مُقسِّم الرموز `array` الذي يكون فيه كل عنصر رمزًا واحدًا.
-
-<Warning>
-  هذه الوسيطة تجريبية ويجب استخدامها للاختبار فقط.
-  اضبط إعداد MergeTree [`allow_experimental_text_index_phrase_search`](/ar/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) لتمكين تخزين المواضع.
-</Warning>
 
 <details markdown="1">
   <summary>معلمات متقدمة اختيارية</summary>
@@ -609,13 +600,13 @@ SELECT count() FROM table WHERE hasAllTokens(str, ['running']);
 
   * `none` - تُخزَّن قوائم الترحيل من دون ضغط إضافي.
   * `bitpacking` - يطبّق [الترميز التفاضلي (delta)](https://en.wikipedia.org/wiki/Delta_encoding)، ثم [حزم البتات](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70) (وذلك داخل كتل ثابتة الحجم). يبطئ استعلامات SELECT، ولا يُنصح به حاليًا.
-  * `pfor` - يطبّق الترميز التفاضلي (delta)، ثم حزم البتات بأسلوب PFor (وذلك داخل كتل ثابتة الحجم). يشبه `bitpacking`، لكن يُختار عرض البتات لكل كتلة بما يقلل الحجم الإجمالي، وتُخزَّن القيم التي لا تتسع بشكل منفصل كاستثناءات مرقَّعة، بحيث لم تعد فجوة كبيرة واحدة توسّع الكتلة بأكملها. أما الكتل التي تتساوى فيها جميع فروق دلتا فتنكمش إلى قيمة ثابتة.
+  * `pfor` (غير حساس لحالة الأحرف، لذا يُقبل أيضًا `PFOR` أو `PFor`) - يطبّق الترميز التفاضلي (delta)، ثم حزم البتات بأسلوب PFor (وذلك داخل كتل ثابتة الحجم). يشبه `bitpacking`، لكن يُختار عرض البتات لكل كتلة بما يقلل الحجم الإجمالي، وتُخزَّن القيم التي لا تتسع بشكل منفصل كاستثناءات مرقَّعة، بحيث لم تعد فجوة كبيرة واحدة توسّع الكتلة بأكملها. أما الكتل التي تتساوى فيها جميع فروق دلتا فتنكمش إلى قيمة ثابتة.
 
   يمكن أيضًا ضبط المعلمات المتقدمة المذكورة أعلاه على مستوى الجدول عبر إعدادات MergeTree المقابلة: [`text_index_dictionary_block_size`](/ar/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size)، و[`text_index_dictionary_block_frontcoding_compression`](/ar/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression)، و[`text_index_posting_list_block_size`](/ar/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size)، و[`text_index_posting_list_codec`](/ar/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
   وتُطبَّق هذه الإعدادات على كل فهرس نصي في الجدول لا يحدد المعلمة صراحةً.
 
-  تتمثل أبرز حالات استخدام الإعدادات على مستوى الجدول في تغيير معلمات الفهرس لجدول موجود من دون حذف الفهرس النصي وإعادة إنشائه على جميع أجزاء الجدول.
-  وعند تغيير إعداد على مستوى الجدول، لا تُطبَّق المعلمات الجديدة إلا على الفهارس النصية المُنشأة للأجزاء الجديدة؛ أما الأجزاء الحالية فتحتفظ بتخطيطها الحالي.
+  تتمثل أبرز حالات استخدام الإعدادات على مستوى الجدول في تغيير معلمات الفهرس لجدول موجود من دون حذف الفهرس النصي وإعادة إنشائه على جميع أجزاء بيانات الجدول.
+  وعند تغيير إعداد على مستوى الجدول، لا تُطبَّق المعلمات الجديدة إلا على الفهارس النصية المُنشأة لأجزاء البيانات الجديدة؛ أما أجزاء البيانات الحالية فتحتفظ بتخطيطها الحالي.
 
   أي وسيطة تُحدَّد في تعريف الفهرس تكون لها الأولوية على إعداد الجدول، على سبيل المثال:
 
@@ -630,6 +621,13 @@ SELECT count() FROM table WHERE hasAllTokens(str, ['running']);
   ORDER BY tuple()
   SETTINGS text_index_posting_list_codec = 'none';
   ```
+
+  تنطبق المعلمة الاختيارية `position_increment_gap` (الافتراضي: `63`، بين `1` و`127`) على فهرس مُنشأ على عمود من النوع `Array` مع `support_phrase_search = 1`.
+  تتشارك رموز جميع عناصر الصف الواحد تسلسلًا واحدًا من المواضع، وتحدد هذه المعلمة عدد المواضع الفارغة بين كل عنصرين متتاليين.
+  تضمن هذه الفجوة بقاء العبارة ضمن عنصر واحد، كما تشترط الدالة [`hasPhrase`](#functions-example-hasphrase)، بحيث يمكن تنفيذ الدالة بالقراءة المباشرة من الفهرس.
+  وكلما زادت الفجوة زاد حجم بيانات المواضع.
+  ولا تضيف العناصر الخالية من الرموز (السلاسل الفارغة، و`NULL`) أي فجوة.
+  ولا تمتد العبارة أبدًا عبر عنصرين، حتى مع مُقسِّم الرموز `array` الذي يُعدّ فيه كل عنصر رمزًا واحدًا.
 </details>
 
 *حبيبية الفهرس.*
@@ -664,7 +662,7 @@ SHOW CREATE TABLE table;
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-تضمن حبيبية الفهرس الضخمة إنشاء الفهرس النصي للجزء بأكمله.
+تضمن حبيبية الفهرس الضخمة إنشاء الفهرس النصي لجزء البيانات بأكمله.
 ويُتجاهل أي حبيبية فهرس محددة صراحةً.
 
 ## استخدام فهرس نصي {#using-a-text-index}
