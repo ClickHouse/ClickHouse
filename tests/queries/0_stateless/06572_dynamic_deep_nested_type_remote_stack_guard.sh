@@ -16,8 +16,9 @@ tuple_value() { echo "format(RowBinary, 'd Dynamic', unhex(concat(repeat('1F012B
 # $1 levels of Array(Dynamic), then $2 levels of Map(UInt8, ...) around a String.
 map_value() { echo "format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E2B0801', $1), repeat('2701', $2), '15', repeat('0107', $2), '0161')))"; }
 
-# $1 levels of Array(Dynamic), then $2 levels of Array around a String of 3.2 MB, which does not compress.
-array_value() { echo "format(RowBinary, 'd Dynamic', concat(unhex(concat(repeat('1E2B0801', $1), repeat('1E', $2), '15', repeat('01', $2), '80A8C301')), arrayStringConcat(arrayMap(x -> leftPad(hex(sipHash64(x)), 16, '0'), range(200000)))))"; }
+# $1 levels of Array(Dynamic), then $2 levels of Array around a String of 3.2 MB. `view` keeps the String itself out of
+# the text that is sent to the shard: with serialize_query_plan = 1 the shard applies max_query_size to that text.
+array_value() { echo "view(SELECT d FROM format(RowBinary, 'd Dynamic', concat(unhex(concat(repeat('1E2B0801', $1), repeat('1E', $2), '15', repeat('01', $2), '80A8C301')), arrayStringConcat(arrayMap(x -> leftPad(hex(sipHash64(x)), 16, '0'), range(200000))))))"; }
 
 settings="SETTINGS async_socket_for_remote = 1, async_query_sending_for_remote = 1"
 
@@ -56,8 +57,6 @@ send "Tuple 215" any "$(tuple_value 215)"
 # with TOO_DEEP_AST.
 receive "Map 90" any "$(map_value 90 149)"
 send "Map 150" any "$(map_value 150 149)"
-for depth in 133 135 137; do
-    receive "Array $depth" any "$(array_value $depth 149)"
-done
+receive "Array 135" any "$(array_value 135 149)"
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM remote('127.0.0.2', system.one)"

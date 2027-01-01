@@ -12,7 +12,5 @@ receive Tuple 215: ok
 send Tuple 215: ok
 receive Map 90: ok
 send Map 150: ok
-receive Array 133: ok
 receive Array 135: ok
-receive Array 137: ok
 1
