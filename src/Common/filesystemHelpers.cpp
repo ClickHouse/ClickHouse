@@ -216,6 +216,35 @@ UInt64 getBlockDeviceReadAheadBytes(const String & device_id)
 #endif
 }
 
+std::optional<UInt64> tryGetBlockDeviceMaxSegments([[maybe_unused]] int fd)
+{
+#if defined(OS_LINUX)
+    struct stat sb{};
+    if (fstat(fd, &sb))
+        return {};
+    try
+    {
+        const auto device = fs::path("/sys/dev/block") / fmt::format("{}:{}", major(sb.st_dev), minor(sb.st_dev));
+        /// A partition uses the queue of its disk.
+        for (const auto * queue : {"queue", "../queue"})
+        {
+            const auto path = device / queue / "max_segments";
+            if (!fs::exists(path))
+                continue;
+            ReadBufferFromFile in(path);
+            UInt64 max_segments = 0;
+            readText(max_segments, in);
+            return max_segments;
+        }
+    }
+    catch (const std::exception &)
+    {
+        return {};
+    }
+#endif
+    return {};
+}
+
 /// Returns name of filesystem mounted to mount_point
 std::filesystem::path getMountPoint(std::filesystem::path absolute_path)
 {

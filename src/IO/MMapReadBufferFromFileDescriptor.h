@@ -2,6 +2,7 @@
 
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/MMappedFileDescriptor.h>
+#include <Common/callOnce.h>
 
 
 namespace DB
@@ -56,6 +57,12 @@ public:
     /// must use `read(dest, n)` instead, which memcpys from the mapped region into the caller's
     /// buffer.
     bool supportsExternalBufferMode() const override { return false; }
+
+private:
+    bool hintsReadSmallRequests() const;
+
+    mutable OnceFlag hints_read_small_requests_flag;
+    mutable bool hints_read_small_requests = false;
 };
 
 }

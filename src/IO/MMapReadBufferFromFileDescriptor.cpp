@@ -28,6 +28,8 @@ namespace ErrorCodes
 namespace
 {
 
+constexpr size_t hint_piece_size = 128 * 1024;
+
 /// Best effort: a failed hint must not fail a read.
 void adviseWillNeedOnce([[maybe_unused]] int fd, [[maybe_unused]] size_t offset, [[maybe_unused]] size_t n)
 {
@@ -38,14 +40,10 @@ void adviseWillNeedOnce([[maybe_unused]] int fd, [[maybe_unused]] size_t offset,
 
 /// One hint makes Linux read at most max(read_ahead_kb, max_sectors_kb) of the range, so a longer range is
 /// advised in pieces that fit the default limit.
-void adviseWillNeedInPieces([[maybe_unused]] int fd, [[maybe_unused]] size_t offset, [[maybe_unused]] size_t size)
+void adviseWillNeedInPieces(int fd, size_t offset, size_t size)
 {
-#if defined(POSIX_FADV_WILLNEED)
-    constexpr size_t piece_size = 128 * 1024;
-    for (size_t pos = 0; pos < size; pos += piece_size)
-        [[maybe_unused]] int res = ::posix_fadvise(
-            fd, static_cast<off_t>(offset + pos), static_cast<off_t>(std::min(piece_size, size - pos)), POSIX_FADV_WILLNEED);
-#endif
+    for (size_t pos = 0; pos < size; pos += hint_piece_size)
+        adviseWillNeedOnce(fd, offset + pos, std::min(hint_piece_size, size - pos));
 }
 
 }
@@ -133,7 +131,7 @@ size_t MMapReadBufferFromFileDescriptor::readBigAt(char * to, size_t n, size_t o
     /// A page fault on a page that is not in the page cache reads the whole read-ahead window around it.
     char probe = 0;
     if (n > 0 && preadNoWait(mapped.getFD(), &probe, 1, mapped.getOffset() + offset) != 1)
-        adviseWillNeedInPieces(mapped.getFD(), mapped.getOffset() + offset, n);
+        adviseWillNeed(offset, n, /*entire_range=*/ true);
 
     memcpy(to, mapped.getData() + offset, n);
     return n;
@@ -158,11 +156,26 @@ VectorWithMemoryTracking<SeekableReadBuffer::CachedRegion> MMapReadBufferFromFil
     return regions;
 }
 
+/// A hint fills the page cache with single pages. A disk that accepts few segments per request (one in a Firecracker VM)
+/// reads them in many small requests, while the read-ahead of page faults allocates large folios.
+bool MMapReadBufferFromFileDescriptor::hintsReadSmallRequests() const
+{
+    callOnce(hints_read_small_requests_flag, [&]
+    {
+        auto max_segments = tryGetBlockDeviceMaxSegments(mapped.getFD());
+        hints_read_small_requests = max_segments && *max_segments * static_cast<size_t>(::getPageSize()) < hint_piece_size;
+    });
+    return hints_read_small_requests;
+}
+
 void MMapReadBufferFromFileDescriptor::adviseWillNeed(size_t offset, size_t n, bool entire_range) const
 {
     if (offset >= mapped.getLength())
         return;
     n = std::min(n, mapped.getLength() - offset);
+    /// A short range gets a hint on any disk: a page fault would read the whole read-ahead window around it.
+    if (n > hint_piece_size && hintsReadSmallRequests())
+        return;
     if (entire_range)
         adviseWillNeedInPieces(mapped.getFD(), mapped.getOffset() + offset, n);
     else

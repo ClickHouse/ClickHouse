@@ -61,6 +61,10 @@ BlockDeviceType getBlockDeviceType(const String & device_id);
 #endif
 UInt64 getBlockDeviceReadAheadBytes(const String & device_id);
 
+/// How many physically separate memory pages one request to the disk of this file can read,
+/// or nullopt if it is unknown, e.g. for a network filesystem.
+std::optional<UInt64> tryGetBlockDeviceMaxSegments(int fd);
+
 /// Returns mount point of filesystem where absolute_path (must exist) is located
 std::filesystem::path getMountPoint(std::filesystem::path absolute_path);
 
