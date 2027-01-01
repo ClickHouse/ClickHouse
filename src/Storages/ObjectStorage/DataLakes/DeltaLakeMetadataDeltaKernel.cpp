@@ -13,6 +13,7 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeSink.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakePartitionedSink.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/WriteTransaction.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/TableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeCatalogRegistration.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
@@ -53,7 +54,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int ILLEGAL_COLUMN;
     extern const int DELTA_KERNEL_ERROR;
-    extern const int DATALAKE_DATABASE_ERROR;
     extern const int INCORRECT_DATA;
 }
 
@@ -913,16 +913,12 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
 
     auto write_object_storage = object_storage_;
     auto write_kernel_helper = kernel_helper;
-    if (catalog && object_storage_->hasCredentialsRefreshCallback())
+    /// The credentials that the catalog vended for the reads may not allow writes.
+    if (catalog && object_storage_->getCredentialsProvider())
     {
-        if (auto write_credentials_callback = catalog->getWriteCredentialsConfigurationCallback(table_id))
+        if (auto write_credentials_provider = catalog->getWriteCredentialsProvider(table_id))
         {
-            write_object_storage = configuration->createObjectStorage(context, /* is_readonly */ false, write_credentials_callback);
-            if (!write_object_storage->tryRefreshCredentialsViaCallback())
-                throw Exception(
-                    ErrorCodes::DATALAKE_DATABASE_ERROR,
-                    "The catalog did not vend storage credentials for writing into table {}",
-                    table_id.getNameForLogs());
+            write_object_storage = configuration->createObjectStorage(context, /* is_readonly */ false, std::move(write_credentials_provider));
             write_kernel_helper = DB::getKernelHelper(configuration, write_object_storage);
         }
     }
@@ -943,6 +939,10 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     auto delta_transaction = std::make_shared<DeltaLake::WriteTransaction>(
         write_kernel_helper, snapshot->getTableSchema(), std::move(table_timestamp_ntz_paths));
     delta_transaction->create(partition_columns);
+
+    if (DeltaLake::shouldWriteDeltaLakeTableStatisticsNdv(context))
+        delta_transaction->createStatisticsWriter(
+            *DeltaLake::makeDeltaWriteHeader(*sample_block, delta_transaction->getWriteSchema()), write_object_storage, context);
 
     /// ORC and Avro read any mapper as Iceberg metadata, so only Parquet may be handed one.
     const auto & timestamp_ntz_paths = delta_transaction->getTimestampNtzPaths();
