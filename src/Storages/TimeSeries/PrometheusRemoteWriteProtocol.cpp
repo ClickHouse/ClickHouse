@@ -90,7 +90,7 @@ Block makeTimeSeriesBlock(
     auto metric_name_column = metric_name_type->createColumn();
     metric_name_column->reserve(num_rows);
 
-    const auto tags_type = typeid_cast<std::shared_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type);
+    const auto tags_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type);
     if (!tags_type)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
     auto tags_names = tags_type->getKeyType()->createColumn();
@@ -99,7 +99,7 @@ Block makeTimeSeriesBlock(
     tags_offsets->reserve(num_rows);
 
     const auto time_series_type
-        = typeid_cast<std::shared_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
+        = typeid_cast<boost::intrusive_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
     if (!time_series_type)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
     auto [timestamp_type, value_type] = splitTimeSeriesType(time_series_type);

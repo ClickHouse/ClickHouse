@@ -838,8 +838,24 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
     const size_t layers = std::ranges::count_if(decryption_stages, [](const auto & dec) { return dec.key_finder != nullptr; });
 
     /// Bound the source before reading the headers. Every encryption layer adds a header in front of the data it wraps.
-    if (initial_read_until_position && layers)
+    /// Bounding the header reads to the headers keeps a filesystem cache below from creating a segment for the header
+    /// read that spans the caller's range (it aligns segments outward to its boundary). Without such a cache the bound
+    /// would only change which bytes a request covers, not the caching, and a view's reads of one file share no stream:
+    /// a per-read header bound would make each read start at the file's beginning. So split the header read off only
+    /// when a filesystem cache is below; without one, leave the header read as the plain case does.
+    const bool cache_below = !filesystem_caches.empty();
+    ReadBufferFromFileBase * bounded_source = nullptr;
+    if (layers && bound_encryption_header_read && cache_below)
+    {
+        const size_t headers_size = layers * FileEncryption::Header::kSize;
+        impl->setReadUntilPosition(headers_size);
+        impl->setReadBounds(0, headers_size);
+        bounded_source = impl.get();
+    }
+    else if (layers && initial_read_until_position)
+    {
         impl->setReadUntilPosition(*initial_read_until_position + layers * FileEncryption::Header::kSize);
+    }
 
     /// The header of a file never changes: the cache is only set for disks where every write creates a new blob, so it is
     /// keyed by the blob path. With a cached header the source is not read here, and `ReadBufferFromEncryptedFile` moves it
@@ -893,6 +909,11 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             key,
             header);
     }
+
+    /// The header bounds would otherwise stay for the buffer's lifetime and cut the cache's segments of later reads at
+    /// their ends. Bounds of the whole file act as none, and a caller sets its own later.
+    if (bounded_source)
+        bounded_source->setReadBounds(0, bounded_source->getFileSize());
 #endif
     return impl;
 }

@@ -319,7 +319,8 @@ std::optional<std::string> resolvePath(const std::string & path, Traversal & tra
             continue;
         }
 
-        if (++links_followed > 40)
+        ++links_followed;
+        if (links_followed > 40)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many levels of symbolic links in {}", path);
 
         std::string target(PATH_MAX, '\0');
@@ -883,7 +884,7 @@ DynamicEntries getDynamicEntries(const std::string & path)
     };
 
     DynamicEntries entries;
-    for (const char * entry_pos = dynamic->begin(); entry_pos + sizeof(ElfDyn) <= dynamic->end(); entry_pos += sizeof(ElfDyn))
+    for (const char * entry_pos = dynamic->begin(); static_cast<size_t>(dynamic->end() - entry_pos) >= sizeof(ElfDyn); entry_pos += sizeof(ElfDyn))
     {
         ElfDyn entry{};
         memcpy(&entry, entry_pos, sizeof(entry));
@@ -905,6 +906,27 @@ DynamicEntries getDynamicEntries(const std::string & path)
     if (!entries.runpath.empty())
         entries.rpath.clear();
     return entries;
+}
+
+/// Whether the file is an ELF file of the class, the byte order and the architecture of the server. The dynamic loader
+/// skips a library that is not, such as a 32-bit one in `/lib/i386-linux-gnu`, and looks in the next directory.
+bool isLibraryForThisArchitecture(const std::string & path)
+{
+    ElfW(Ehdr) header{};
+    std::ifstream in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char *>(&header), sizeof(header)) || memcmp(header.e_ident, ELFMAG, SELFMAG) != 0)
+        return false;
+
+    static const ElfW(Ehdr) server_header = []
+    {
+        ElfW(Ehdr) result{};
+        std::ifstream executable("/proc/self/exe", std::ios::binary);
+        executable.read(reinterpret_cast<char *>(&result), sizeof(result));
+        return result;
+    }();
+    return header.e_ident[EI_CLASS] == server_header.e_ident[EI_CLASS]
+        && header.e_ident[EI_DATA] == server_header.e_ident[EI_DATA]
+        && header.e_machine == server_header.e_machine;
 }
 
 /// The directories where the dynamic loader finds the shared libraries: the directories of the mapped libraries,
@@ -1012,7 +1034,7 @@ std::vector<std::string> findLibraries(
         for (const auto & path : candidates)
         {
             std::error_code error;
-            if (!fs::exists(path, error))
+            if (!fs::exists(path, error) || !isLibraryForThisArchitecture(path))
                 continue;
             if (!seen.insert(path).second)
                 break;
@@ -1378,7 +1400,8 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
         {
             /// Only root can replace a link owned by root in a directory owned by root that nobody else can write.
             struct stat directory{};
-            if (remaining.empty() || ++links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
+            ++links;
+            if (remaining.empty() || links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
                 || directory.st_uid != 0 || (directory.st_mode & (S_IWGRP | S_IWOTH)))
                 return fmt::format(
                     "the pid file {} has the symbolic link {} on its way, which code inside could change if the directory "

@@ -165,7 +165,7 @@ NamesAndTypes ProjectionPlanner::getSourceColumns() const
 ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
 {
     ActionsDAG actions_dag;
-    ColumnNodePtrWithHashSet no_correlated_columns;
+    ColumnNodePtrWithLocalHashSet no_correlated_columns;
     PlannerActionsVisitor actions_visitor(planner_context, no_correlated_columns);
 
     NameSet output_names;
@@ -383,7 +383,7 @@ void ProjectionPlanner::addSubquerySetsStep(QueryPlan & plan)
         subquery->setQueryPlan(std::make_unique<QueryPlan>(std::move(subquery_planner).extractQueryPlan()));
     }
 
-    addCreatingSetsStep(plan, std::move(subqueries), query_context);
+    addCreatingSetsStep(plan, subqueries, query_context);
 }
 
 }

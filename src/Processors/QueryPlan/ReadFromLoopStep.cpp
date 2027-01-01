@@ -1,5 +1,6 @@
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/QueryExecutionCounters.h>
@@ -11,6 +12,7 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromLoopStep.h>
@@ -154,6 +156,19 @@ public:
 
         if (plan.isInitialized())
         {
+            /// The table is planned again on every pass, while the header of this source was fixed when the query was
+            /// planned. The structure can differ by now: a table function infers it from its data on every pass, and
+            /// a table can be altered between the passes. Convert the columns to the types of the header, as a view does
+            /// for its query, so that a chunk never has a column of another type than the header says.
+            auto convert_actions_dag = ActionsDAG::makeConvertingActions(
+                plan.getCurrentHeader()->getColumnsWithTypeAndName(),
+                getPort().getHeader().getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Position,
+                context);
+            auto converting = std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(convert_actions_dag));
+            converting->setStepDescription("Convert the looped table to the structure of the source");
+            plan.addStep(std::move(converting));
+
             /// Mark the region, so that the joins of the looped relation are counted once instead of
             /// once per pass. The name was taken while the pipeline holding this `loop` was assembled, so
             /// it is the same on every rebuild of that pipeline, see `makeScopeForPipelineBuiltLater`.

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <limits>
+#include <utility>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
@@ -35,6 +36,22 @@ enum class ShiftRotateDirection : uint8_t
     Left,
     Right
 };
+
+template <ShiftRotateDirection direction>
+static std::pair<UInt64, ShiftRotateDirection> readShiftCount(const IColumn & counts, size_t row, bool is_uint64)
+{
+    if (is_uint64)
+        return {counts.getUInt(row), direction};
+
+    const Int64 count = counts.getInt(row);
+    if (count >= 0)
+        return {static_cast<UInt64>(count), direction};
+    if (count == std::numeric_limits<Int64>::min())
+        throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Shift number {} is out of range", count);
+
+    constexpr auto opposite = direction == ShiftRotateDirection::Left ? ShiftRotateDirection::Right : ShiftRotateDirection::Left;
+    return {static_cast<UInt64>(-count), opposite};
+}
 
 template <typename Impl, typename Name>
 class FunctionArrayShiftRotate final : public IFunction
@@ -137,7 +154,7 @@ public:
 
             if (arguments[0]->onlyNull() || arguments[1]->onlyNull()
                 || (arguments.size() == 3 && arguments[2]->onlyNull()))
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
         }
 
         const DataTypePtr & first_arg = arguments[0];
@@ -166,7 +183,7 @@ public:
                 getName(),
                 elem_type->getName());
 
-        return std::make_shared<DataTypeArray>(elem_type);
+        return make_intrusive<DataTypeArray>(elem_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -187,6 +204,7 @@ public:
             column_array = assert_cast<const ColumnArray *>(column_array_ptr.get());
         }
 
+        const bool shift_is_uint64 = isUInt64(removeNullable(arguments[1].type));
         ColumnPtr shift_num_column = arguments[1].column;
         if (arguments[1].type->isNullable())
         {
@@ -211,8 +229,8 @@ public:
                     const auto nested_default_type = removeNullable(default_argument.type);
                     if (const auto * nullable_default_column = checkAndGetColumn<ColumnNullable>(materialized_default_column.get()))
                     {
-                        const auto & null_map = nullable_default_column->getNullMapData();
-                        if (nested_default_type->isDefaultInsertTrivial() || memoryIsZero(null_map.data(), 0, null_map.size()))
+                        auto null_map_data = nullable_default_column->tryGetNullMapData();
+                        if (!null_map_data || nested_default_type->isDefaultInsertTrivial() || memoryIsZero(null_map_data->data(), 0, null_map_data->size()))
                             materialized_default_column = nullable_default_column->getNestedColumnWithDefaultOnNull();
                         else
                         {
@@ -222,7 +240,7 @@ public:
                             filled_default_column->reserve(nested_default_column.size());
                             for (size_t row = 0; row < nested_default_column.size(); ++row)
                             {
-                                if (null_map[row])
+                                if ((*null_map_data)[row])
                                     nested_default_type->insertDefaultInto(*filled_default_column);
                                 else
                                     filled_default_column->insertFrom(nested_default_column, row);
@@ -242,11 +260,11 @@ public:
 
             default_column = default_column->convertToFullColumnIfConst();
 
-            return Impl::execute(*column_array, shift_num_column, default_column, input_rows_count);
+            return Impl::execute(*column_array, shift_num_column, shift_is_uint64, default_column, input_rows_count);
         }
         else
         {
-            return Impl::execute(*column_array, shift_num_column, input_rows_count);
+            return Impl::execute(*column_array, shift_num_column, shift_is_uint64, input_rows_count);
         }
     }
 };
@@ -255,31 +273,21 @@ template <ShiftRotateDirection direction>
 struct ArrayRotateImpl
 {
     static constexpr ShiftRotateStrategy strategy = ShiftRotateStrategy::Rotate;
-    static ColumnPtr execute(const ColumnArray & array, ColumnPtr shift_num_column, size_t input_rows_count)
+    static ColumnPtr execute(const ColumnArray & array, ColumnPtr shift_num_column, bool shift_is_uint64, size_t input_rows_count)
     {
         size_t batch_size = array.getData().size();
 
         IColumn::Permutation permutation(batch_size);
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
 
         IColumn::Offset current_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             const size_t offset = offsets[i];
             const size_t nested_size = offset - current_offset;
-            Int64 shift_num_value = shift_num_column->getInt(i);
+            const auto [count, actual_direction] = readShiftCount<direction>(*shift_num_column, i, shift_is_uint64);
 
-            // Rotating left to -N is the same as rotating right to N.
-            ShiftRotateDirection actual_direction = direction;
-            if (shift_num_value < 0)
-            {
-                if (shift_num_value == std::numeric_limits<Int64>::min())
-                    throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Shift number {} is out of range", shift_num_value);
-                actual_direction = (direction == ShiftRotateDirection::Left) ? ShiftRotateDirection::Right : ShiftRotateDirection::Left;
-                shift_num_value = -shift_num_value;
-            }
-
-            size_t shift_num = static_cast<size_t>(shift_num_value);
+            size_t shift_num = count;
             /// An empty array is rotated by nothing at all: the loop below does not run, and
             /// `nested_size - shift_num` would underflow here, having had no size to reduce against.
             if (nested_size > 0)
@@ -307,9 +315,9 @@ struct ArrayShiftImpl
     static constexpr ShiftRotateStrategy strategy = ShiftRotateStrategy::Shift;
 
     static ColumnPtr
-    execute(const ColumnArray & array, ColumnPtr shift_column, ColumnPtr default_column, size_t input_column_rows)
+    execute(const ColumnArray & array, ColumnPtr shift_column, bool shift_is_uint64, ColumnPtr default_column, size_t input_column_rows)
     {
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
         const IColumn & array_data = array.getData();
         const size_t data_size = array_data.size();
 
@@ -321,19 +329,8 @@ struct ArrayShiftImpl
         {
             const size_t offset = offsets[i];
             const size_t nested_size = offset - current_offset;
-            Int64 shift_num_value = shift_column->getInt(i);
-
-            // Shifting left to -N is the same as shifting right to N.
-            ShiftRotateDirection actual_direction = direction;
-            if (shift_num_value < 0)
-            {
-                if (shift_num_value == std::numeric_limits<Int64>::min())
-                    throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Shift number {} is out of range", shift_num_value);
-                actual_direction = (direction == ShiftRotateDirection::Left) ? ShiftRotateDirection::Right : ShiftRotateDirection::Left;
-                shift_num_value = -shift_num_value;
-            }
-
-            const size_t number_of_default_values = std::min(static_cast<size_t>(shift_num_value), nested_size);
+            const auto [count, actual_direction] = readShiftCount<direction>(*shift_column, i, shift_is_uint64);
+            const size_t number_of_default_values = std::min<UInt64>(count, nested_size);
             const size_t num_of_original_values = nested_size - number_of_default_values;
 
             if (actual_direction == ShiftRotateDirection::Right)

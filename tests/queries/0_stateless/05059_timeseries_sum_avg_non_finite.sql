@@ -1,9 +1,9 @@
 SET allow_experimental_time_series_aggregate_functions = 1;
 
--- An infinite sample or an overflowing sum gives an infinite sum and average instead of the NaN a compensated sum
--- would produce from `Inf - Inf`. Only `Inf + -Inf` and a NaN sample give NaN.
--- For `[1e308, 1e308]` the average 1e308 is representable, and Prometheus returns it by switching to an incremental
--- mean when the sum overflows; this implementation averages per-bucket sums, so it returns Inf there.
+-- An infinite sample gives an infinite sum and average, and an overflowing sum is infinite, instead of the NaN a
+-- compensated sum would produce from `Inf - Inf`. Only `Inf + -Inf` and a NaN sample give NaN.
+-- For `[1e308, 1e308]` the sum overflows, but the average 1e308 is representable and is returned, like in Prometheus:
+-- the average is kept as a mean from the first addition that would make the sum infinite.
 -- The single-point grid folds both samples in one bucket; the dense grid has 50 buckets per window, so the two
 -- buckets are merged through the two-stacks queue.
 WITH arrayMap(x -> toDateTime64(x, 3, 'UTC'), [100, 110]) AS ts

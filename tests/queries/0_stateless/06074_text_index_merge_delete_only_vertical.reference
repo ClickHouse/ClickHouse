@@ -1,0 +1,22 @@
+most rows survive	30000	1	1	30000
+few rows survive	1000	1	1	1000
+300
+1
+0
+20000
+10
+1000
+0
+projection only	10000	10000	10000
+TTL DELETE	5665	1	5665
+0
+333
+1
+all rows are dropped	0	0	0
+1
+text indexes merged, rebuilt; projections merged, rebuilt
+t_vertical_drops_all	Vertical	1	0	1	0
+t_vertical_few	Vertical	1	1	1	0
+t_vertical_most	Vertical	2	0	1	0
+t_vertical_projection	Vertical	0	0	1	0
+t_vertical_ttl	Vertical	1	0	1	0

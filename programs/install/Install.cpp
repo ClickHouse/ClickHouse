@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <iostream>
 #include <filesystem>
@@ -209,7 +210,7 @@ static auto executeScript(const std::string & command, bool throw_on_error = fal
     return sh->tryWait();
 }
 
-static bool filesEqual(std::string path1, std::string path2)
+static bool filesEqual(const std::string & path1, const std::string & path2)
 {
     MMapReadBufferFromFile in1(path1, 0);
     MMapReadBufferFromFile in2(path2, 0);
@@ -1284,7 +1285,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
 
         /// dpkg or apt installers can ask for non-interactive work explicitly.
 
-        const char * debian_frontend_var = getenv("DEBIAN_FRONTEND"); // NOLINT(concurrency-mt-unsafe)
+        const char * debian_frontend_var = clickhouseGetEnv("DEBIAN_FRONTEND");
         bool noninteractive = (debian_frontend_var && debian_frontend_var == std::string_view("noninteractive"))
                               || options.contains("noninteractive");
 

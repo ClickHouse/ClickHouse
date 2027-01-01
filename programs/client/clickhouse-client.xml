@@ -27,8 +27,8 @@
         You can also use colored prompt, like in [1].
           [1]: https://misc.flogisoft.com/bash/tip_colors_and_formatting
 
-        But note, that ClickHouse does not use readline anymore, instead it uses
-        replxx. This means that you don't need the following:
+        But note, that ClickHouse does not use readline, it has its own line editor.
+        This means that you don't need the following:
         - RL_PROMPT_START_IGNORE (\001)
         - RL_PROMPT_END_IGNORE   (\002)
 
@@ -131,6 +131,11 @@
     <history_file>/home/user/clickhouse_custom_history.log</history_file>
     <max_parser_depth>2500</max_parser_depth>
 
+        Instead of the password, an SSH key can be specified (the counterparts of the ssh-key-file and ssh-key-passphrase command line options):
+
+    <ssh_key_file>/home/user/.ssh/id_ed25519</ssh_key_file>
+    <ssh_key_passphrase>foobar</ssh_key_passphrase>
+
         The same can be done on user-level configuration, just create & adjust: ~/.clickhouse-client/config.xml
     -->
 
@@ -155,6 +160,9 @@
             <secure>1</secure>
             <user>default</user>
             <password></password>
+            <!-- Instead of the password, an SSH key can be used: -->
+            <!-- <ssh_key_file>/home/user/.ssh/id_ed25519</ssh_key_file> -->
+            <!-- <ssh_key_passphrase>foobar</ssh_key_passphrase> -->
             <database></database>
             <!-- '~' is expanded to HOME, like in any shell -->
             <history_file></history_file>

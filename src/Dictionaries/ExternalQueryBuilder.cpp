@@ -1,9 +1,10 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 
-#include <boost/range/join.hpp>
 
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/IDataType.h>
+#include <DataTypes/TypeTree.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -358,7 +359,7 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
         writeString("SELECT ", out);
 
         auto first = true;
-        for (const auto & key_or_attribute : boost::join(*dict_struct.key, dict_struct.attributes))
+        auto write_key_or_attribute = [&](const DictionaryAttribute & key_or_attribute)
         {
             if (!first)
                 writeString(", ", out);
@@ -372,7 +373,12 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
             }
 
             writeQuoted(key_or_attribute.name, out);
-        }
+        };
+
+        for (const auto & key : *dict_struct.key)
+            write_key_or_attribute(key);
+        for (const auto & attribute : dict_struct.attributes)
+            write_key_or_attribute(attribute);
 
         writeString(" FROM ", out);
         if (!db.empty())
@@ -512,13 +518,39 @@ void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t r
     writeString(")", out);
 }
 
+static bool needsNumberQuoting(const IDataType & type)
+{
+    const WhichDataType which(type);
+    return which.isIntegerOrDecimal() && !which.isNativeInteger();
+}
+
 void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & column, size_t row, LoadKeysMethod method, WriteBuffer & out) const
 {
     const auto & key_description = (*dict_struct.key)[key_index];
+    const auto & type = removeNullable(*key_description.type);
+    const bool non_null_clickhouse_key = method == CLICKHOUSE_IN_WITH_TUPLES && !column.isNullAt(row);
 
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
-    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(removeNullable(key_description.type)) && !column.isNullAt(row))
+    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(type) && !column.isNullAt(row))
         key_description.type_serialization->serializeText(column, row, out, format_settings);
+    else if (non_null_clickhouse_key && needsNumberQuoting(type))
+    {
+        /// `IN` converts strings directly to the key type. Bare wide integers and `Decimal` literals can lose precision as `Float64`.
+        writeChar('\'', out);
+        key_description.type_serialization->serializeText(column, row, out, format_settings);
+        writeChar('\'', out);
+    }
+    else if (non_null_clickhouse_key && isArray(type) && anyInTypeTree(type, needsNumberQuoting))
+    {
+        /// `IN` cannot convert a string to an array implicitly. Parse the elements directly as their declared types.
+        WriteBufferFromOwnString value;
+        key_description.type_serialization->serializeText(column, row, value, format_settings);
+        writeString("CAST(", out);
+        writeQuotedString(value.str(), out);
+        writeString(", ", out);
+        writeQuotedString(type.getName(), out);
+        writeChar(')', out);
+    }
     else
         key_description.type_serialization->serializeTextQuoted(column, row, out, format_settings);
 }
@@ -567,7 +599,7 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
             writeString(")", out);
         }
     }
-    else if (method == IN_WITH_TUPLES)
+    else if (method == IN_WITH_TUPLES || method == CLICKHOUSE_IN_WITH_TUPLES)
     {
         composeInWithTuples(key_columns, requested_rows, method, out, 0, key_columns.size());
     }

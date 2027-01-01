@@ -27,6 +27,7 @@
 #include <Core/Defines.h>
 
 #include <Columns/IColumn.h>
+#include <Columns/replaceNegativeZeros.h>
 
 #include <Common/Arena.h>
 #include <Common/PODArray.h>
@@ -128,30 +129,36 @@ public:
         auto & recursive_cte_table = recursive_cte_union_node_typed.getRecursiveCTETable();
 
         const auto & cte_name = recursive_cte_union_node_typed.getCTEName();
+        /// Analysis validates the recursive reference before optimization. Optimization can remove
+        /// every working-table read; the recursive member still determines when evaluation stops.
         recursive_table_nodes = collectTableNodesWithTemporaryTableName(cte_name, recursive_cte_union_node.get());
         /// With USING KEY, the recursive members may read only the accumulated state `<cte_name>_settled`.
         if (!recursive_cte_table->key_columns.empty())
             settled_table_nodes = collectTableNodesWithTemporaryTableName(cte_name + "_settled", recursive_cte_union_node.get());
-        if (recursive_table_nodes.empty() && settled_table_nodes.empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "UNION query {} is not recursive", recursive_cte_union_node->formatASTForErrorMessage());
 
-        size_t recursive_cte_union_node_queries_size = recursive_cte_union_node_typed.getQueries().getNodes().size();
-        chassert(recursive_cte_union_node_queries_size > 1);
+        const auto & queries = recursive_cte_union_node_typed.getQueries().getNodes();
+        chassert(queries.size() > 1);
+        const auto & is_recursive_query = recursive_cte_table->is_recursive_query;
+        if (is_recursive_query.size() != queries.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Recursive CTE {} has {} queries, but {} were classified",
+                recursive_cte_union_node->formatASTForErrorMessage(), queries.size(), is_recursive_query.size());
 
-        non_recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[0];
-        recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[1];
+        QueryTreeNodes non_recursive_queries;
+        QueryTreeNodes recursive_queries;
+        for (size_t i = 0; i < queries.size(); ++i)
+            (is_recursive_query[i] ? recursive_queries : non_recursive_queries).push_back(queries[i]);
 
-        if (recursive_cte_union_node_queries_size > 2)
+        auto make_term = [&](QueryTreeNodes term_queries) -> QueryTreeNodePtr
         {
-            auto working_union_query = std::make_shared<UnionNode>(recursive_cte_union_node_typed.getMutableContext(),
+            if (term_queries.size() == 1)
+                return term_queries.front();
+            auto term = std::make_shared<UnionNode>(recursive_cte_union_node_typed.getMutableContext(),
                 recursive_cte_union_node_typed.getUnionMode());
-            auto & working_union_query_subqueries = working_union_query->getQueries().getNodes();
-
-            for (size_t i = 1; i < recursive_cte_union_node_queries_size; ++i)
-                working_union_query_subqueries.push_back(recursive_cte_union_node_typed.getQueries().getNodes()[i]);
-
-            recursive_query = std::move(working_union_query);
-        }
+            term->getQueries().getNodes() = std::move(term_queries);
+            return term;
+        };
+        non_recursive_query = make_term(std::move(non_recursive_queries));
+        recursive_query = make_term(std::move(recursive_queries));
 
         recursive_query_context = recursive_query->as<QueryNode>() ? recursive_query->as<QueryNode &>().getMutableContext() :
             recursive_query->as<UnionNode &>().getMutableContext();
@@ -268,7 +275,7 @@ private:
         auto & query_to_execute = is_recursive_member ? recursive_query : non_recursive_query;
         ++recursive_step;
 
-        SelectQueryOptions select_query_options;
+        SelectQueryOptions select_query_options(QueryProcessingStage::Complete, /*subquery_depth_=*/1);
 
         const auto & recursive_table_name = recursive_cte_union_node->as<UnionNode &>().getCTEName();
         recursive_query_context->addOrUpdateExternalTable(recursive_table_name, working_temporary_table_holder);
@@ -462,8 +469,8 @@ private:
 
     /// Serializes the key columns of the row into a contiguous chunk of the arena. Lookups use the
     /// serialized key itself rather than its hash, so distinct keys are never merged.
-    /// Keys are compared by their binary representation, like `GROUP BY` and `DISTINCT` do:
-    /// for floating point keys `0.0` and `-0.0` are distinct keys, and NaNs with different payloads too.
+    /// Keys are compared by their binary representation, like in `GROUP BY` and `DISTINCT`, after negative zeros are replaced
+    /// in `collectStepCandidates`: NaNs with different payloads are distinct keys.
     std::string_view serializeKey(const Columns & columns, size_t row, Arena & arena) const
     {
         const char * begin = nullptr;
@@ -475,7 +482,9 @@ private:
 
     void collectStepCandidates(const Chunk & chunk, StepCandidates & candidates)
     {
-        const auto & chunk_columns = chunk.getColumns();
+        Columns chunk_columns = chunk.getColumns();
+        for (auto key_column_index : key_column_indices)
+            chunk_columns[key_column_index] = replaceNegativeZeros(chunk_columns[key_column_index]);
         size_t rows = chunk.getNumRows();
         size_t columns_size = candidates.columns.size();
 
@@ -658,8 +667,9 @@ private:
         Columns result_columns;
         result_columns.reserve(accumulated_columns.size());
         ssize_t result_size_hint = static_cast<ssize_t>(accumulated_live.size() - accumulated_dead);
+        /// `filter` may share sub-columns (e.g. a `LowCardinality` dictionary); `IColumn::mutate` copies them.
         for (const auto & accumulated_column : accumulated_columns)
-            result_columns.push_back(accumulated_column->filter(accumulated_live, result_size_hint));
+            result_columns.push_back(IColumn::mutate(accumulated_column->filter(accumulated_live, result_size_hint)));
         return header->cloneWithColumns(result_columns);
     }
 

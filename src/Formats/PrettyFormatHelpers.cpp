@@ -8,7 +8,7 @@
 #include <Common/formatReadable.h>
 #include <Common/UTF8Helpers.h>
 
-#include <array>
+#include <string_view>
 
 
 static constexpr const char * GRAY_COLOR = "\033[90m";
@@ -118,29 +118,8 @@ String highlightDigitGroups(String source)
 namespace
 {
 
-/// Non-printable C0 control characters (0x00..0x1F) and DEL (0x7F), except the three that a
-/// terminal interprets rather than swallows. Unlike C-style escape sequences (\0, \t, ...), the
-/// Unicode "Control Pictures" of these bytes cannot be confused with the literal characters they
-/// represent, so the "pretty" formats display them to make the bytes visible.
-/// The three exceptions:
-/// `TAB` (0x09) advances to the next tab stop, and `UTF8::computeWidth` measures it that way;
-/// the line feed (0x0A) breaks the line, which is how a multi-line value is meant to be read and
-/// copy-pasted; and `ESC` (0x1B) introduces the ANSI escape sequences, which have to keep working,
-/// because that is how the data can carry a visualization.
-/// See https://en.wikipedia.org/wiki/Control_Pictures
-bool isControlCharacter(unsigned char byte)
-{
-    return (byte < 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x1B) || byte == 0x7F;
-}
-
-/// UTF-8 encoding of the Unicode "Control Picture" for a control byte: the code point is
-/// U+2400 + byte for 0x00..0x1F, and U+2421 for DEL (0x7F). All of these lie in U+2400..U+2421,
-/// whose UTF-8 encoding is 0xE2 0x90 (0x80 + low 6 bits).
-std::array<char, 3> controlCharacterPicture(unsigned char byte)
-{
-    const unsigned char code = (byte == 0x7F) ? 0x21 : byte;
-    return {static_cast<char>(0xE2), static_cast<char>(0x90), static_cast<char>(0x80 + code)};
-}
+/// The Unicode "Control Picture" of the line feed, U+240A.
+constexpr std::string_view line_feed_picture = "\xE2\x90\x8A";
 
 /// The position where the trailing whitespace of `source` starts, or `source.size()` if there is none.
 size_t trailingWhitespaceStart(const String & source)
@@ -152,141 +131,48 @@ size_t trailingWhitespaceStart(const String & source)
 }
 
 
-String replaceControlCharactersWithPictures(
-    String source, bool highlight_trailing_whitespace, bool replace_line_feeds, bool sanitize_for_terminal)
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace, bool replace_line_feeds)
 {
-    if (sanitize_for_terminal)
-    {
-        const auto sanitized = [replace_line_feeds](std::string_view part)
-        {
-            String result = sanitizeTerminalOutput(part);
-            if (replace_line_feeds && result.contains('\n'))
-            {
-                const auto picture = controlCharacterPicture('\n');
-                String without_line_feeds;
-                without_line_feeds.reserve(result.size() + 2);
-                for (char c : result)
-                {
-                    if (c == '\n')
-                        without_line_feeds.append(picture.data(), picture.size());
-                    else
-                        without_line_feeds += c;
-                }
-                result = std::move(without_line_feeds);
-            }
-            return result;
-        };
-
-        /// The trailing whitespace is detected on the original bytes, as it is below. It is ASCII,
-        /// so no UTF-8 sequence is cut where it starts, and the two parts are sanitized apart.
-        const size_t highlight_start_pos = highlight_trailing_whitespace ? trailingWhitespaceStart(source) : source.size();
-        const std::string_view text{source};
-
-        String result = sanitized(text.substr(0, highlight_start_pos));
-        if (highlight_start_pos < source.size())
-        {
-            result += RED_COLOR;
-            result += UNDERSCORE;
-            result += sanitized(text.substr(highlight_start_pos));
-            result += RESET_COLOR;
-        }
-        return result;
-    }
-
-    const auto is_replaced = [replace_line_feeds](unsigned char byte)
-    {
-        return isControlCharacter(byte) || (replace_line_feeds && byte == '\n');
-    };
-
-    bool has_control_characters = false;
-    for (char c : source)
-    {
-        if (is_replaced(static_cast<unsigned char>(c)))
-        {
-            has_control_characters = true;
-            break;
-        }
-    }
-
     /// The trailing whitespace is detected on the original bytes: after the replacement, a trailing
     /// carriage return, form feed or vertical tab is a Control Picture that `highlightTrailingSpaces`
     /// would not recognize.
     const size_t highlight_start_pos = highlight_trailing_whitespace ? trailingWhitespaceStart(source) : source.size();
-    const bool highlight = highlight_start_pos < source.size();
 
-    if (!has_control_characters)
-        return highlight ? highlightTrailingSpaces(std::move(source)) : source;
+    if (!needsSanitizingForTerminal(source) && !(replace_line_feeds && source.contains('\n')))
+        return highlight_start_pos < source.size() ? highlightTrailingSpaces(std::move(source)) : source;
 
-    String result;
-    /// Every replaced byte expands to a 3-byte UTF-8 sequence.
-    result.reserve(source.size() + source.size() / 2);
-
-    for (size_t i = 0; i < source.size(); ++i)
+    const auto sanitized = [replace_line_feeds](std::string_view part)
     {
-        if (highlight && i == highlight_start_pos)
+        String result = sanitizeTerminalOutput(part);
+        if (replace_line_feeds && result.contains('\n'))
         {
-            result += RED_COLOR;
-            result += UNDERSCORE;
+            String without_line_feeds;
+            without_line_feeds.reserve(result.size() + 2);
+            for (char c : result)
+            {
+                if (c == '\n')
+                    without_line_feeds += line_feed_picture;
+                else
+                    without_line_feeds += c;
+            }
+            result = std::move(without_line_feeds);
         }
+        return result;
+    };
 
-        const auto byte = static_cast<unsigned char>(source[i]);
-        if (is_replaced(byte))
-        {
-            const auto picture = controlCharacterPicture(byte);
-            result.append(picture.data(), picture.size());
-        }
-        else
-        {
-            result += source[i];
-        }
-    }
+    /// The trailing whitespace is ASCII, so no UTF-8 or SGR sequence is cut where it starts, and the
+    /// two parts are sanitized apart.
+    const std::string_view text{source};
 
-    if (highlight)
+    String result = sanitized(text.substr(0, highlight_start_pos));
+    if (highlight_start_pos < source.size())
+    {
+        result += RED_COLOR;
+        result += UNDERSCORE;
+        result += sanitized(text.substr(highlight_start_pos));
         result += RESET_COLOR;
-
-    return result;
-}
-
-
-WriteBufferReplacingControlCharacters::WriteBufferReplacingControlCharacters(WriteBuffer & out_)
-    : BufferWithOwnMemory<WriteBuffer>(buffer_size)
-    , out(out_)
-{
-}
-
-WriteBufferReplacingControlCharacters::~WriteBufferReplacingControlCharacters()
-{
-    if (!finalized && !canceled)
-        cancel();
-}
-
-void WriteBufferReplacingControlCharacters::nextImpl()
-{
-    if (!offset())
-        return;
-
-    const char * const begin = working_buffer.begin();
-    const char * const end = begin + offset();
-
-    /// Forward runs of ordinary bytes in bulk, expanding each control byte to its Control Picture.
-    const char * run_begin = begin;
-    for (const char * pos = begin; pos != end; ++pos)
-    {
-        const auto byte = static_cast<unsigned char>(*pos);
-        if (isControlCharacter(byte))
-        {
-            if (pos != run_begin)
-                out.write(run_begin, pos - run_begin);
-
-            const auto picture = controlCharacterPicture(byte);
-            out.write(picture.data(), picture.size());
-
-            run_begin = pos + 1;
-        }
     }
-
-    if (end != run_begin)
-        out.write(run_begin, end - run_begin);
+    return result;
 }
 
 

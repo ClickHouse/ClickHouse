@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <latch>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <poll.h>
@@ -482,8 +483,8 @@ TYPED_TEST(SilkFiberSocketTest, AnswerIsReadableAfterTheResetThatFailsTheSend)
 
             try
             {
+                /// `[[noreturn]]`: no held error is `IllegalStateException`, which fails the test.
                 socket.impl()->throwHeldSendError();
-                ADD_FAILURE() << "No send error is held";
             }
             catch (const Poco::IOException & e)
             {
@@ -646,7 +647,7 @@ TYPED_TEST(SilkFiberSocketTest, SendNowWithAThrottler)
                 EXPECT_EQ(socket.receiveBytes(pong, sizeof(pong)), 1);
 
                 socket.setSendThrottler(std::make_shared<DB::Throttler>(/*max_speed_*/ 1, /*limit_*/ 1, "Send limit exceeded"));
-                EXPECT_THROW(socket.impl()->sendNow("y", 1), DB::Exception);
+                EXPECT_THROW(std::ignore = socket.impl()->sendNow("y", 1), DB::Exception);
 
                 socket.setSendThrottler(std::make_shared<DB::Throttler>(/*max_speed_*/ 32 * 1024));
                 size_t sent = 0;

@@ -18,7 +18,7 @@ SELECT 'unqualified', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSamples('t
 SELECT 'two_strings', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSamples({CLICKHOUSE_DATABASE_1:String}, 'ts');
 SELECT 'one_qualified_string', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSamples({CLICKHOUSE_DATABASE_1:String} || '.ts');
 SELECT 'tags', metric_name FROM timeSeriesTags({CLICKHOUSE_DATABASE_1:String} || '.ts');
-SELECT 'selector', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector({CLICKHOUSE_DATABASE_1:String} || '.ts', 'm_other', 0, 10, 'samples');
+SELECT 'selector', sum(arraySum(x -> x.2, samples)) FROM timeSeriesSelector({CLICKHOUSE_DATABASE_1:String} || '.ts', 'm_other', min_time = 0, max_time = 10, return_columns = 'samples');
 SELECT 'prometheus_query', value FROM prometheusQuery({CLICKHOUSE_DATABASE_1:String} || '.ts', 'm_other', 10);
 
 DROP TABLE ts;

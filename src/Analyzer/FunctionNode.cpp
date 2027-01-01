@@ -17,7 +17,6 @@
 #include <Parsers/ASTIdentifier.h>
 
 #include <Functions/IFunction.h>
-#include <Functions/formatRow.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <WindowFunctions/IGeneralWindowFunction.h>
@@ -36,8 +35,8 @@ namespace ErrorCodes
 }
 
 FunctionNode::FunctionNode(String function_name_)
-    : IQueryTreeNode(children_size)
-    , function_name(function_name_)
+    : IQueryTreeNode(QueryTreeNodeType::FUNCTION, children_size)
+    , function_name(std::move(function_name_))
 {
     children[parameters_child_index] = std::make_shared<ListNode>();
     children[arguments_child_index] = std::make_shared<ListNode>();
@@ -69,7 +68,7 @@ ColumnsWithTypeAndName FunctionNode::getArgumentColumns() const
         auto * constant = argument->as<ConstantNode>();
         if (isNameOfInFunction(function_name) && i == 1)
         {
-            argument_column.type = std::make_shared<DataTypeSet>();
+            argument_column.type = make_intrusive<DataTypeSet>();
             if (constant)
             {
                 /// Created but not filled for the analysis during function resolution.
@@ -255,30 +254,24 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
 namespace
 {
 
-/// The names written for the arguments, index-aligned with them; the ones before `first_named_argument` and empty ones are not written.
-const Names * getWrittenArgumentNames(const FunctionNode & function_node, size_t & first_named_argument)
+/// The names that the function writes for its arguments, index-aligned with them. An empty name is not written.
+std::optional<Names> getWrittenArgumentNames(const FunctionNode & function_node)
 {
     auto function = function_node.getFunction();
     if (!function)
-        return nullptr;
+        return {};
 
-    if (const auto * format_row_names = tryGetFormatRowArgumentNames(*function))
-    {
-        first_named_argument = 1;
-        return format_row_names;
-    }
+    if (auto used_names = function->getUsedArgumentNames())
+        return used_names;
 
     if (function->getName() == "tuple")
     {
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(function->getResultType().get());
         if (tuple_type && tuple_type->hasExplicitNames())
-        {
-            first_named_argument = 0;
-            return &tuple_type->getElementNames();
-        }
+            return tuple_type->getElementNames();
     }
 
-    return nullptr;
+    return {};
 }
 
 }
@@ -336,12 +329,11 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 
     if (options.argument_name_aliases)
     {
-        size_t first_named_argument = 0;
-        const auto * argument_names = getWrittenArgumentNames(*this, first_named_argument);
+        const auto argument_names = getWrittenArgumentNames(*this);
         auto & argument_asts = function_ast->arguments->children;
         if (argument_names && argument_names->size() == argument_asts.size())
         {
-            for (size_t i = first_named_argument; i < argument_asts.size(); ++i)
+            for (size_t i = 0; i < argument_asts.size(); ++i)
             {
                 const auto & name = (*argument_names)[i];
                 auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(argument_asts[i].get());

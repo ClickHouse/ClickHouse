@@ -16,9 +16,9 @@ INSERT INTO ts_v10 (metric_name, tags, samples) VALUES
     ('m', map('env', 'dev'), [(toDateTime64(130, 3), 10.), (toDateTime64(190, 3), 20.)]);
 
 SELECT '-- timeSeriesSelector returns one sample per row';
-DESCRIBE timeSeriesSelector(ts_v10, 'm', 0, 1, 'timestamp_and_value');
-SELECT timestamp, value FROM timeSeriesSelector(ts_v10, 'm{env="prod"}', 150, 250, 'timestamp_and_value') ORDER BY timestamp;
-SELECT count() FROM timeSeriesSelector(ts_v10, 'm', 0, 1000, 'timestamp_and_value');
+DESCRIBE timeSeriesSelector(ts_v10, 'm', min_time = 0, max_time = 1, return_columns = 'timestamp_and_value');
+SELECT timestamp, value FROM timeSeriesSelector(ts_v10, 'm{env="prod"}', min_time = 150, max_time = 250, return_columns = 'timestamp_and_value') ORDER BY timestamp;
+SELECT count() FROM timeSeriesSelector(ts_v10, 'm', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value');
 
 SELECT '-- a range selector skips the stale marker and merges the rows of a series into one array';
 SELECT * FROM prometheusQuery(ts_v10, 'm[5m]', 300) ORDER BY tags;

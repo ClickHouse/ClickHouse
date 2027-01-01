@@ -241,11 +241,16 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
+
+-- Do not refresh the view on any replica.
+ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
+
+之后若执行不带 `SETTINGS allow_refresh = 0` 的 `MODIFY REFRESH`，该设置会被重置为默认值，因此每个副本都会重新刷新该视图。
 
 限制：
 
-* 不支持对 materialized view 执行 `ALTER TABLE ... MODIFY SETTING`；刷新设置只能通过 `MODIFY REFRESH` 修改。
+* 不支持对 materialized view 执行 `ALTER TABLE ... MODIFY SETTING`，ClickHouse Cloud 中的 [`MODIFY SETTING ... ON LOCAL GROUP`](/zh/reference/statements/alter/setting#on-local-group) 除外。除此之外，刷新设置只能通过 `MODIFY REFRESH` 修改。
 * 不支持添加或移除 `APPEND`。
 * 视图创建后，无法更改 `all_replicas` 刷新设置。
 

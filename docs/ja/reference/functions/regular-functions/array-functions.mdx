@@ -1631,7 +1631,7 @@ arrayFlatten(arr)
 **使用例**
 
 ```sql title=Query
-SELECT arrayFlatten([[[1]], [[2], [3]]);
+SELECT arrayFlatten([[[1]], [[2], [3]]]);
 ```
 
 ```response title=Response
@@ -3757,14 +3757,14 @@ SELECT arrayReverseFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], 
 
 導入バージョン: v1.1.0
 
-配列の要素を降順にソートします。
-関数 `f` が指定されている場合、指定した配列は、その配列要素に関数を適用した結果に基づいてソートされた後、反転されます。
-`f` が複数の引数を受け取る場合、`arrayReverseSort` 関数には複数の配列が渡され、これらは `func` の各引数に対応します。
+Arrayの要素を降順にソートします。
+関数 `f` が指定されている場合、指定したArrayは、そのArray要素に関数を適用した結果に基づいてソートされた後、反転されます。
+`f` が複数の引数を受け取る場合、`arrayReverseSort` 関数には複数のArrayが渡され、これらは `func` の各引数に対応します。
 
-ソート対象の配列に `-Inf`、`NULL`、`NaN`、または `Inf` が含まれている場合、これらは次の順序でソートされます。
+ソート対象のArrayに `-Inf`、`NULL`、`NaN`、または `Inf` が含まれている場合、これらは次の順序でソートされます。
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 
@@ -3778,12 +3778,12 @@ arrayReverseSort([f,] arr [, arr1, ... ,arrN])
 
 **引数**
 
-* `f(y1[, y2 ... yN])` — 配列 `x` の要素に適用するラムダ関数。 - `arr` — ソートする配列。 [`Array(T)`](/ja/reference/data-types/array) - `arr1, ..., arrN` — 任意。`f` が複数の引数を受け取る場合に指定する、追加の N 個の配列。
+* `f(y1[, y2 ... yN])` — Array `x` の要素に適用するラムダ関数。 - `arr` — ソートするArray。 [`Array(T)`](/ja/reference/data-types/array) - `arr1, ..., arrN` — 任意。`f` が複数の引数を受け取る場合に指定する、追加の N 個のArray。
 
 **戻り値**
 
-ラムダ関数が指定されていない場合は、配列 `x` を降順にソートして返します。指定されている場合は、
-指定されたラムダ関数のロジックに従って配列をソートし、その後で反転した配列を返します。 [`Array(T)`](/ja/reference/data-types/array)。
+ラムダ関数が指定されていない場合は、Array `x` を降順にソートして返します。指定されている場合は、
+指定されたラムダ関数のロジックに従ってArrayをソートし、その後で反転したArrayを返します。 [`Array(T)`](/ja/reference/data-types/array)。
 
 **例**
 

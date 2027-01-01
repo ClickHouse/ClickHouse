@@ -17,25 +17,31 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 <SettingsInfoBlock type="UInt64" default_value="524288" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "Os filtros de runtime do JOIN se tornaram um recurso do tier Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "Nova configuração"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "Os Filtros em Tempo de Execução do JOIN se tornaram um recurso do tier Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "Nova configuração"}]}]} />
 
-Tamanho, em bytes, de um filtro de Bloom usado como filtro de runtime do JOIN (consulte a configuração enable&#95;join&#95;runtime&#95;filters).
+Tamanho, em bytes, de um filtro de Bloom usado como Filtro em Tempo de Execução do JOIN (consulte a configuração enable&#95;join&#95;runtime&#95;filters).
+
+Em um Filtro em Tempo de Execução que não é enviado entre servidores, o tamanho é arredondado para baixo para um múltiplo de 32 bytes, com mínimo de 32 bytes.
 
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
 <SettingsInfoBlock type="UInt64" default_value="3" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "Os filtros de runtime do JOIN se tornaram um recurso do tier Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "Nova configuração"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "Os Filtros em Tempo de Execução do JOIN se tornaram um recurso do tier Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "Nova configuração"}]}]} />
 
-Número de funções de hash em um filtro de Bloom usado como filtro de runtime do JOIN (consulte a configuração enable&#95;join&#95;runtime&#95;filters).
+Número de funções de hash em um filtro de Bloom usado como Filtro em Tempo de Execução do JOIN (consulte a configuração enable&#95;join&#95;runtime&#95;filters).
+
+Aplica-se apenas a Filtros em Tempo de Execução enviados entre servidores (consulte `distributed_plan_join_runtime_filters`). Qualquer outro Filtro em Tempo de Execução define um bit em cada uma das 8 palavras de um bloco de 32 bytes.
 
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
 <SettingsInfoBlock type="Double" default_value="0.7" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "Os filtros de runtime do JOIN tornaram-se um recurso do tier Production."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "Nova configuração"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "Os Filtros em Tempo de Execução do JOIN tornaram-se um recurso do tier Production."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "Nova configuração"}]}]} />
 
-Se o número de bits definidos em um filtro de Bloom de runtime exceder essa razão, o filtro será totalmente desabilitado para reduzir a sobrecarga.
+Se o número de bits definidos em um Filtro de Bloom em Tempo de Execução exceder essa razão, o filtro será totalmente Disabled para reduzir a sobrecarga.
+
+Um Filtro em Tempo de Execução que não é enviado entre servidores define 8 bits por chave, portanto ele é Disabled aproximadamente na mesma taxa de falsos positivos: quando sua razão de bits definidos excede essa razão elevada à potência `join_runtime_bloom_filter_hash_functions` / 8 (0.875 com as configurações padrão).
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 

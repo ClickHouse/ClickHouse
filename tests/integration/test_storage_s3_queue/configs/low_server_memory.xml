@@ -1,0 +1,5 @@
+<clickhouse>
+    <max_server_memory_usage>2147483648</max_server_memory_usage>
+    <!-- Keep the limit fixed: the caps depend on it. -->
+    <memory_worker_dynamic_hard_limit>0</memory_worker_dynamic_hard_limit>
+</clickhouse>

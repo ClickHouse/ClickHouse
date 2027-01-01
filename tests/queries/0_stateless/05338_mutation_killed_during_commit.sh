@@ -2,11 +2,11 @@
 # Tags: no-ordinary-database, no-replicated-database, no-parallel, no-fasttest
 # no-parallel: enables a global pauseable failpoint that would pause every transaction commit.
 
-# `KILL MUTATION` racing the commit of a transactional mutation: the kill erases the entry from
-# `current_mutations_by_version` after the transaction log has committed, so `afterCommit` finds
-# no entry to store the CSN into. `StorageMergeTree::setMutationCSN` must log a warning and
-# return, not throw `LOGICAL_ERROR` out of the `noexcept` callback and terminate the server.
-# `transaction_pause_before_mutation_csn_store` holds `afterCommit` open for the kill.
+# `KILL MUTATION` racing the commit of a transactional mutation: the transaction log has committed,
+# so the kill is refused and the entry stays in `current_mutations_by_version` for `afterCommit`
+# to store the CSN into. Erasing it would leave `StorageMergeTree::setMutationCSN` without an entry
+# inside the `noexcept` callback. `transaction_pause_before_mutation_csn_store` holds `afterCommit`
+# open for the kill.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -40,12 +40,12 @@ $CLICKHOUSE_CLIENT -q "KILL MUTATION WHERE database = currentDatabase() AND tabl
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_pause_before_mutation_csn_store"
 tx_wait 1
 
-# COMMIT must succeed: the parts were mutated and committed, only the CSN of the mutation record is lost with the record.
+# COMMIT must succeed, and the mutation record survives the kill.
 echo "commit_errors $(grep -c 'Exception' "$CLICKHOUSE_TMP"/05338_commit_out.txt)"
 echo "sum_after_commit $($CLICKHOUSE_CLIENT -q "SELECT sum(value) FROM t_mutation_killed_during_commit")"
 echo "mutations_left $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_mutation_killed_during_commit'")"
 
-# The race was taken: the CSN store found the entry gone.
+# The CSN store found the entry.
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
 echo "warning_logged $($CLICKHOUSE_CLIENT -q "SELECT count() > 0 FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name LIKE '%t_mutation_killed_during_commit%' AND message LIKE 'Mutation % was killed before its CSN % could be stored'")"
 

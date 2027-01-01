@@ -11,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --session_timezone UTC"
 
-$CLIENT -q "CREATE TABLE ts ENGINE = TimeSeries"
+$CLIENT -q "CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 12"
 time_ranges_table=$($CLIENT -q "SELECT name FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner_id.timeranges.%'")
 $CLIENT -q "SYSTEM STOP MERGES \`$time_ranges_table\`"
 
@@ -25,14 +25,14 @@ echo '-- rows of the time ranges table'
 $CLIENT -q "SELECT count() FROM \`$time_ranges_table\`"
 
 echo '-- join of the time ranges table'
-$CLIENT --send_logs_level debug -q "SELECT 1 FROM timeSeriesSelector(ts, 'foo{env=\"prod\"}', 0, 1000, 'timestamp_and_value') FORMAT Null" 2>&1 \
+$CLIENT --send_logs_level debug -q "SELECT 1 FROM timeSeriesSelector(ts, 'foo{env=\"prod\"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') FORMAT Null" 2>&1 \
     | grep -o -E '(ANY|ALL) LEFT JOIN \(SELECT id, 1 AS matched' | sort -u
 
 echo '-- selected samples'
-$CLIENT -q "SELECT timestamp, value FROM timeSeriesSelector(ts, 'foo{env=\"prod\"}', 0, 1000, 'timestamp_and_value') ORDER BY timestamp"
-$CLIENT -q "SELECT count(), sum(value) FROM timeSeriesSelector(ts, 'foo', 0, 1000, 'timestamp_and_value')"
+$CLIENT -q "SELECT timestamp, value FROM timeSeriesSelector(ts, 'foo{env=\"prod\"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') ORDER BY timestamp"
+$CLIENT -q "SELECT count(), sum(value) FROM timeSeriesSelector(ts, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')"
 
 echo '-- the legacy ANY join setting does not break the join'
-$CLIENT -q "SELECT count(), sum(value) FROM timeSeriesSelector(ts, 'foo', 0, 1000, 'timestamp_and_value') SETTINGS any_join_distinct_right_table_keys = 1"
+$CLIENT -q "SELECT count(), sum(value) FROM timeSeriesSelector(ts, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') SETTINGS any_join_distinct_right_table_keys = 1"
 
 $CLIENT -q "DROP TABLE ts"

@@ -22,6 +22,15 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
+      label: "ai_call_*",
+      count: 2,
+      settings: [
+        { name: "ai_call_result_cache_size", path: "/ai-call#ai_call_result_cache_size", default: "67108864" },
+        { name: "ai_call_result_cache_ttl", path: "/ai-call#ai_call_result_cache_ttl", default: "0" }
+      ],
+      children: []
+    },
+    {
       label: "ai_function_*",
       count: 3,
       settings: [
@@ -660,12 +669,13 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 28,
+      count: 29,
       settings: [
         { name: "max_active_parts_loading_thread_pool_size", path: "/max#max_active_parts_loading_thread_pool_size", default: "64" },
         { name: "max_authentication_methods_per_user", path: "/max#max_authentication_methods_per_user", default: "100" },
         { name: "max_backup_bandwidth_for_server", path: "/max#max_backup_bandwidth_for_server", default: "0" },
         { name: "max_build_vector_similarity_index_thread_pool_size", path: "/max#max_build_vector_similarity_index_thread_pool_size", default: "16" },
+        { name: "max_cache_dictionary_update_thread_pool_size", path: "/max#max_cache_dictionary_update_thread_pool_size", default: "1000" },
         { name: "max_connections", path: "/max#max_connections", default: "4096" },
         { name: "max_entries_for_hash_table_stats", path: "/max#max_entries_for_hash_table_stats", default: "10000" },
         { name: "max_fetch_partition_thread_pool_size", path: "/max#max_fetch_partition_thread_pool_size", default: "64" },
@@ -1455,7 +1465,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "Autres",
-      count: 132,
+      count: 133,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
@@ -1592,7 +1602,8 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "validate_tcp_client_information", path: "/other#validate_tcp_client_information", default: "0" },
         { name: "wait_dictionaries_load_at_startup", path: "/other#wait_dictionaries_load_at_startup", default: "1" },
         { name: "webassembly_udf_engine", path: "/other#webassembly_udf_engine", default: "wasmtime" },
-        { name: "webterminal_allowed_origins", path: "/other#webterminal_allowed_origins", default: '""' }
+        { name: "webterminal_allowed_origins", path: "/other#webterminal_allowed_origins", default: '""' },
+        { name: "workloads_server_memory_to_spill_ratio", path: "/other#workloads_server_memory_to_spill_ratio", default: "0.8" }
       ],
       children: []
     }

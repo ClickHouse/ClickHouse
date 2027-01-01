@@ -19,9 +19,9 @@ ColumnsDescription StorageSystemRoles::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Role name."},
-        {"id", std::make_shared<DataTypeUUID>(), "Role ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Path to the storage of roles. Configured in the `access_control_path` parameter."},
+        {"name", make_intrusive<DataTypeString>(), "Role name."},
+        {"id", make_intrusive<DataTypeUUID>(), "Role ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Path to the storage of roles. Configured in the `access_control_path` parameter."},
     };
 }
 
@@ -36,9 +36,12 @@ void StorageSystemRoles::fillData(MutableColumns & res_columns, ContextPtr conte
     std::vector<UUID> ids = access_control.findAll<Role>();
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index++]).getData();
-    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
 
     auto add_row = [&](const String & name,
                        const UUID & id,

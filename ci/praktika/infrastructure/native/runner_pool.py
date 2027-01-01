@@ -20,6 +20,23 @@ from . import iam_scope
 # do allow writing SSM inventory/compliance/association status metadata and
 # reading SSM documents. For public/untrusted jobs, prefer a dedicated runner
 # pool with the minimum required role surface and no sensitive SSM documents.
+# Minimal CloudWatch-agent permissions: the agent config is logs-only (read from
+# a local file), so it needs only log delivery plus PutMetricData.
+_CLOUDWATCH_AGENT_STATEMENT = {
+    "Sid": "CloudWatchAgentPublish",
+    "Effect": "Allow",
+    "Action": [
+        "cloudwatch:PutMetricData",
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:PutRetentionPolicy",
+        "logs:DescribeLogStreams",
+        "logs:DescribeLogGroups",
+    ],
+    "Resource": "*",
+}
+
 _SSM_MANAGED_INSTANCE_CORE_STATEMENT = {
     "Sid": "SSMManagedInstanceCore",
     "Effect": "Allow",
@@ -510,12 +527,11 @@ class RunnerPool:
                 isinstance(stmt, dict) for stmt in extra_iam_statements
             ), "ext['iam_statements'] must be a list of IAM policy statement dicts"
             runner_statements.extend(extra_iam_statements)
+            runner_statements.append(_CLOUDWATCH_AGENT_STATEMENT)
             self.ec2_role = IAMRole.Config(
                 name=f"{self.name}-role",
                 trust_service="ec2.amazonaws.com",
-                policy_arns=[
-                    "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy",
-                ],
+                policy_arns=[],
                 inline_policies={
                     "RunnerAccess": {
                         "Version": "2012-10-17",

@@ -10,6 +10,7 @@
 #include <Common/waitForPid.h>
 #include <IO/ReadHelpers.h>
 #include <Common/hasLinuxCapability.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 #include <base/getThreadId.h>
 #include <base/scope_guard.h>
@@ -181,8 +182,9 @@ void closeOtherDescriptors(std::initializer_list<int> keep)
                 to_close.push_back(fd);
         }
     }
+    /// Not owned here: a thread of a sanitizer runtime can close its own descriptor in the meantime.
     for (const int fd : to_close)
-        closeDescriptor(fd);
+        [[maybe_unused]] const int err = ::close(fd);
 }
 
 /// The messages of the server to the supervisor: the notifications for systemd, of which only `READY=1` is relayed (a
@@ -205,7 +207,7 @@ struct NotifySocket
 NotifySocket openNotifySocket()
 {
     NotifySocket result;
-    const char * path = std::getenv("NOTIFY_SOCKET"); // NOLINT(concurrency-mt-unsafe)
+    const char * path = clickhouseGetEnv("NOTIFY_SOCKET");
     if (!path)
         return result;
     const size_t length = std::strlen(path);
@@ -324,7 +326,7 @@ ssize_t receiveFromServer(int fd, char * buf, size_t max_size, pid_t & sender, i
     /// the supervisor, such as `SIGINT` on Ctrl+C, reaches the server only from here, once: the server takes a second
     /// termination signal as an immediate termination. Not, with `CLICKHOUSE_WATCHDOG_NO_FORWARD=1`, a signal from the
     /// parent, the service manager, which sends the signals to every process of the service, as systemd does.
-    const char * no_forward = std::getenv("CLICKHOUSE_WATCHDOG_NO_FORWARD"); // NOLINT(concurrency-mt-unsafe)
+    const char * no_forward = clickhouseGetEnv("CLICKHOUSE_WATCHDOG_NO_FORWARD");
     const bool forwarding_disabled = no_forward && std::string_view(no_forward) == "1";
     const pid_t parent_pid = ::getppid();
     int serving_pidfd = -1;

@@ -20,40 +20,40 @@ INSERT INTO ts_dt (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [(toD
 INSERT INTO ts_u32 (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [(0, 0), (1000, 1), (1001, 2), (1002, 3), (1003, 4), (4294967295, 5)]);
 
 SELECT '-- The returned samples keep the types of the table';
-DESCRIBE timeSeriesSelector(ts_dt, 'up', 1000.5, 1002.5, 'samples');
-DESCRIBE timeSeriesSelector(ts_u32, 'up', 1000.5, 1002.5, 'samples');
+DESCRIBE timeSeriesSelector(ts_dt, 'up', min_time = 1000.5, max_time = 1002.5, return_columns = 'samples');
+DESCRIBE timeSeriesSelector(ts_u32, 'up', min_time = 1000.5, max_time = 1002.5, return_columns = 'samples');
 
 SELECT '-- [1000.5, 1002.5] selects the samples at 1001 and 1002';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', 1000.5, 1002.5, 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', min_time = 1000.5, max_time = 1002.5, return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- The bounds are inclusive at millisecond precision';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', 1001, 1002, 'samples')) ORDER BY timestamp;
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', 1001.001, 1001.999, 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', min_time = 1001, max_time = 1002, return_columns = 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', min_time = 1001.001, max_time = 1001.999, return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- String arguments';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', '1970-01-01 00:16:40.5', '1970-01-01 00:16:42.5', 'samples')) ORDER BY timestamp;
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_u32, 'up', '1000.5', '1002.5', 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', min_time = '1970-01-01 00:16:40.5', max_time = '1970-01-01 00:16:42.5', return_columns = 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_u32, 'up', min_time = '1000.5', max_time = '1002.5', return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- The range is checked before the conversion to the scale of the table';
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', 1002.5, 1000.5, 'samples'); -- { serverError BAD_ARGUMENTS }
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', min_time = 1002.5, max_time = 1000.5, return_columns = 'samples'); -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- The time range is before 1970';
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', -100, -50, 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_u32, 'up', -100, -0.001, 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', min_time = -100, max_time = -50, return_columns = 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_u32, 'up', min_time = -100, max_time = -0.001, return_columns = 'samples');
 
 SELECT '-- The time range starts before 1970 and reaches the samples at 0 and 1000';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', -100, 1000.5, 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', min_time = -100, max_time = 1000.5, return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- The time range is after 2106';
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', 4294967296, 5000000000, 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_u32, 'up', 4294967295.001, 5000000000, 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', min_time = 4294967296, max_time = 5000000000, return_columns = 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_u32, 'up', min_time = 4294967295.001, max_time = 5000000000, return_columns = 'samples');
 
 SELECT '-- The time range ends after 2106 and reaches the samples at 1003 and 4294967295';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', 1002.5, 5000000000, 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt, 'up', min_time = 1002.5, max_time = 5000000000, return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- The time range covers the whole range of the type';
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', -5000000000, 5000000000, 'samples');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_u32, 'up', -5000000000, 5000000000, 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt, 'up', min_time = -5000000000, max_time = 5000000000, return_columns = 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_u32, 'up', min_time = -5000000000, max_time = 5000000000, return_columns = 'samples');
 
 DROP TABLE ts_dt;
 DROP TABLE ts_u32;

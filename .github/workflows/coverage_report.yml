@@ -50,7 +50,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Config Workflow' --workflow "CoverageReport" --ci --timestamp
 
   dockers_build_amd:
-    runs-on: [self-hosted, amd-tiny]
+    runs-on: [self-hosted, amd-small-ci-service]
     needs:
     - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYW1kKQ==') }}
@@ -85,7 +85,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (amd)' --workflow "CoverageReport" --ci --timestamp
 
   dockers_build_arm:
-    runs-on: [self-hosted, arm-tiny]
+    runs-on: [self-hosted, arm-small-ci-service]
     needs:
     - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYXJtKQ==') }}
@@ -120,7 +120,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (arm)' --workflow "CoverageReport" --ci --timestamp
 
   build_llvm_coverage_build:
-    runs-on: [self-hosted, amd-large]
+    runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - config_workflow
     - dockers_build_amd
@@ -157,7 +157,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (llvm_coverage_build)' --workflow "CoverageReport" --ci --timestamp
 
   unit_tests_amd_llvm_coverage:
-    runs-on: [self-hosted, amd-large]
+    runs-on: [self-hosted, amd-medium-cpu]
     needs:
     - build_llvm_coverage_build
     - config_workflow

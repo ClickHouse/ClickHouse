@@ -107,3 +107,6 @@ b	20
 0
 0
 x	Enum8(\'a\' = 1, \'b\' = 2)
+======= NULLABLE SIMPLEAGGREGATEFUNCTION ===============
+SimpleAggregateFunction(min, Nullable(Enum8(\'a\' = 1, \'b\' = 2)))
+SimpleAggregateFunction(min, Nullable(Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3)))

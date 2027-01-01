@@ -2,20 +2,21 @@
 #include <DataTypes/NullableUtils.h>
 #include <Columns/replaceNegativeZeros.h>
 
+#include <optional>
+
 namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality)
-    : key_names(key_names_)
+    const ScatteredBlock & block, const VectorWithMemoryTracking<size_t> & key_positions,
+    std::optional<size_t> condition_position, bool keep_lowcardinality)
     /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
     /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
-    , materialized_keys_holder(keep_lowcardinality
-          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_names)
-          : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
+    : materialized_keys_holder(keep_lowcardinality
+          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_positions)
+          : JoinCommon::materializeColumns(block.getSourceBlock(), key_positions))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
-    , null_map(nullptr)
-    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
+    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), condition_position))
 {
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_keys_holder);
@@ -29,7 +30,7 @@ namespace
 /// to every row position the caller is going to probe.
 template <typename FillSelected>
 const UInt8 * buildRowSkipDataImpl(
-    ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, FillSelected && fill_selected)
+    std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, FillSelected && fill_selected)
 {
     const UInt8 * null_map_data = null_map ? null_map->data() : nullptr;
     const auto mask_kind = mask.getKind();
@@ -57,7 +58,7 @@ const UInt8 * buildRowSkipDataImpl(
 
 }
 
-const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
+const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
 {
     const size_t rows = mask.getSize();
     return buildRowSkipDataImpl(null_map, mask, buffer, [&](auto && set_at)
@@ -123,13 +124,6 @@ size_t LazyOutput::buildOutput(
 
     /// Without rows_limit, all possible rows are added and result value is not used.
     return 0;
-}
-
-std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index)
-{
-    if (const auto * replicated_column_from_block = block->replicated_columns[column_index])
-        return {replicated_column_from_block->getNestedColumn().get(), replicated_column_from_block->getIndexes().getIndexAt(row_num)};
-    return {block->columns[column_index].get(), row_num};
 }
 
 void LazyOutput::buildJoinGetOutput(size_t size_to_reserve, MutableColumns & columns, const UInt64 * row_refs_begin, const UInt64 * row_refs_end) const

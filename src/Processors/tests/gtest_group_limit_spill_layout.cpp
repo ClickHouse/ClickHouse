@@ -18,7 +18,7 @@ namespace
 
 SharedHeader makeKeyHeader()
 {
-    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key")});
+    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key")});
 }
 
 }
@@ -76,12 +76,12 @@ TEST(GroupLimitSpillLayout, SeenRunsContainOnlyRetainedKeys)
     for (const bool attach_arrival_numbers : {false, true})
     {
         SCOPED_TRACE(::testing::Message() << "generic=" << generic << ", attach_arrival_numbers=" << attach_arrival_numbers);
-        DataTypePtr key_type = std::make_shared<DataTypeUInt64>();
+        DataTypePtr key_type = DB::make_intrusive<DataTypeUInt64>();
         if (generic)
-            key_type = std::make_shared<DataTypeArray>(key_type);
+            key_type = DB::make_intrusive<DataTypeArray>(key_type);
         const auto header = std::make_shared<const Block>(Block{
             ColumnWithTypeAndName(key_type, "key"),
-            ColumnWithTypeAndName(std::make_shared<DataTypeFixedString>(payload_size), "payload")});
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(payload_size), "payload")});
         auto columns = header->cloneEmptyColumns();
         for (const UInt64 key : {1, 2, 1})
         {

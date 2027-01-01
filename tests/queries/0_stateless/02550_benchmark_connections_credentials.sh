@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-llvm-coverage
-# - no-fasttest: require SSL
+# - no-fasttest: needs the secure TCP port, and the fast test removes `secure_ports.xml`
 # - no-llvm-coverage: flaky under coverage instrumentation, clickhouse-benchmark
 #   can finish before the slow server emits the expected error text, causing
 #   missing lines in the captured output (e.g. "MySQL: Authentication failed").

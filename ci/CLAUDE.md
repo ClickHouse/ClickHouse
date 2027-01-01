@@ -13,7 +13,7 @@ curl -s "https://s3.amazonaws.com/clickhouse-test-reports/REFs/<ref>/<sha>/resul
 ```
 
 `<normalized_workflow_name>` is `Utils.normalize_string(workflow.name)` (lowercase,
-non-alphanumerics to `_`), e.g. `result_nightlysqlancer.json`. In that file each
+non-alphanumerics to `_`), e.g. `result_nightlyfuzzers.json`. In that file each
 job is an entry under `results`, with its `status`, `info`, sub-results and
 `links`.
 
@@ -88,7 +88,7 @@ Other things worth knowing:
 
 `ci/jobs/sqlancer_job.sh` (+ `ci/jobs/scripts/sqlancer_failures.py`,
 `sqlancer_notify.py`) and `ci/jobs/sqlancer_pp_job.sh`, image
-`ci/docker/sqlancer-test`, workflow `ci/workflows/nightly_sqlancer.py`.
+`ci/docker/sqlancer-test`, workflow `ci/workflows/nightly_fuzzers.py`.
 
 - The fuzzer's own console output is deliberately filtered to one progress line
   per ~5 minutes; the full output, the server logs, one log per finding and

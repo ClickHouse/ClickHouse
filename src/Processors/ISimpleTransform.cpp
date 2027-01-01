@@ -1,5 +1,7 @@
 #include <Processors/ISimpleTransform.h>
 
+#include <Processors/Streaming/Markers.h>
+
 
 namespace DB
 {
@@ -98,9 +100,20 @@ void ISimpleTransform::work()
         return;
     }
 
+    if (isMarker(input_data.chunk))
+    {
+        input_data.chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
+        output_data = std::move(input_data);
+        has_input = false;
+        has_output = true;
+        return;
+    }
+
     try
     {
         transform(input_data.chunk, output_data.chunk);
+        if (remove_special_representations)
+            removeSpecialColumnRepresentationsKeepingBytes(output_data.chunk);
     }
     catch (DB::Exception &)
     {

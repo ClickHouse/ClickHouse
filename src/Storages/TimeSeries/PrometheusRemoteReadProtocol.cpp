@@ -12,7 +12,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -88,7 +88,8 @@ namespace
 
     /// The function builds a SELECT query for reading time series:
     /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
-    /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, 'samples')
+    /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time = ..., max_time = ...,
+    ///                         return_columns = 'samples', store_tags_in_context = true)
     /// GROUP BY timeSeriesIdToGroup(id) AS group
     /// The table function returns the columns `timestamp` and `value` instead of `samples` for a table storing one sample per row
     /// (see `TimeSeriesSettings::hasBucketedSamples`), then the samples are merged with timeSeriesGroupArray(timestamp, value).
@@ -139,17 +140,19 @@ namespace
         }
 
         {
-            /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, return_columns)
+            /// The query reads the tags of the time series with `timeSeriesGroupToTags`, so the selector registers them
+            /// (`store_tags_in_context = true`).
             auto table_exp = make_intrusive<ASTTableExpression>();
             table_exp->table_function = makeASTFunction(
                 "timeSeriesSelector",
                 make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
                 make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
                 make_intrusive<ASTLiteral>(labelMatchersToPromQL(label_matchers).toString()),
-                make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3}),
-                make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3}),
-                make_intrusive<ASTLiteral>(String{table_has_histograms
-                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")}));
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_histograms
+                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")})),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
             table_exp->children.emplace_back(table_exp->table_function);
 

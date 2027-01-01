@@ -6110,6 +6110,67 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+Introduit dans : v26.12.0
+
+Renvoie l’attribut temporel de la ligne en cours d’un flux, c’est-à-dire son temps de l’événement.
+
+Pour une ligne d’une table lue avec `STREAM ... WATERMARK FOR column AS expression`, il s’agit de la valeur de cette colonne.
+Cette valeur n’est pas une colonne de table : la fonction ne peut donc pas être utilisée dans `PREWHERE`.
+
+<Note>
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+</Note>
+
+**Syntaxe**
+
+```sql
+timeAttribute()
+```
+
+**Alias** : `rowTime`
+
+**Arguments**
+
+* Aucun.
+
+**Valeur renvoyée**
+
+Renvoie l&#39;attribut temporel de la ligne en cours, du même type que la colonne `WATERMARK FOR`. [`Date`](/fr/reference/data-types/date) ou [`Date32`](/fr/reference/data-types/date32) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
+
+**Exemples**
+
+**Heure de chaque ligne d&#39;un flux**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 Introduit dans : v1.1.0

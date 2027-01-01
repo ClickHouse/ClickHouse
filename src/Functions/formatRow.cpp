@@ -1,6 +1,5 @@
 #include <Columns/ColumnString.h>
 #include <Common/SipHash.h>
-#include <Common/typeid_cast.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
@@ -8,7 +7,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
-#include <Functions/formatRow.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -51,6 +49,7 @@ public:
         /// But it can be enabled in query sent via http interface.
         format_settings.json.valid_output_on_exception = false;
         format_settings.xml.valid_output_on_exception = false;
+        format_settings.write_utf8_bom = false;
     }
 
     [[nodiscard]] String getName() const override { return function_name; }
@@ -59,6 +58,11 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+    /// The output formats with a header write the names of the columns, e.g. `TabSeparatedWithNames` and `JSONEachRow`.
+    /// It is true also for formats without names, e.g. `RowBinary`: `formatRow` is not useful in a key or an index,
+    /// and one rule for all formats is simpler than a list of formats that must be kept up to date.
+    [[nodiscard]] bool dependsOnArgumentNames() const override { return true; }
+    [[nodiscard]] std::optional<Names> getUsedArgumentNames() const override { return arguments_column_names; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -93,7 +97,7 @@ public:
         {
             row_output_format->writePrefixIfNeeded();
             row_output_format->writeRow(columns, i);
-            row_output_format->finalize();
+            row_output_format->finalizeUnlocked();
             if (no_newline)
             {
                 /// Strip a single trailing newline, but only when this row actually emitted at least one byte.
@@ -128,8 +132,6 @@ public:
         }
     }
 
-    [[nodiscard]] const Names & getArgumentsColumnNames() const { return arguments_column_names; }
-
 private:
     const char * function_name;
     bool no_newline;
@@ -162,9 +164,10 @@ public:
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                 "Function {} requires at least two arguments: the format name and its output expression(s)", getName());
 
-        Names arguments_column_names;
+        /// The name of the format argument is not written.
+        Names arguments_column_names(1);
         arguments_column_names.reserve(arguments.size());
-        for (const auto & argument : arguments)
+        for (const auto & argument : arguments | std::views::drop(1))
             arguments_column_names.push_back(argument.name);
 
         /// The format name can arrive wrapped, e.g. from `formatRow(toLowCardinality('CSV'), ...)`.
@@ -186,15 +189,6 @@ private:
     bool no_newline;
 };
 
-}
-
-const Names * tryGetFormatRowArgumentNames(const IFunctionBase & function)
-{
-    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function);
-    if (!adaptor)
-        return nullptr;
-    const auto * format_row = typeid_cast<const FunctionFormatRow *>(adaptor->getFunction().get());
-    return format_row ? &format_row->getArgumentsColumnNames() : nullptr;
 }
 
 REGISTER_FUNCTION(FormatRow)

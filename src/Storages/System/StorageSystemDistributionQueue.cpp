@@ -23,25 +23,25 @@ ColumnsDescription StorageSystemDistributionQueue::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        { "database",              std::make_shared<DataTypeString>(), "Name of the database."},
-        { "table",                 std::make_shared<DataTypeString>(), "Name of the table."},
-        { "data_path",             std::make_shared<DataTypeString>(), "Path to the folder with local files."},
-        { "is_blocked",            std::make_shared<DataTypeUInt8>(), "Flag indicates whether sending local files to the server is blocked."},
-        { "error_count",           std::make_shared<DataTypeUInt64>(), "Number of errors."},
-        { "data_files",            std::make_shared<DataTypeUInt64>(), "Number of local files in a folder."},
-        { "data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "Size of compressed data in local files, in bytes."},
-        { "broken_data_files",            std::make_shared<DataTypeUInt64>(), "Number of files that has been marked as broken (due to an error)."},
-        { "broken_data_compressed_bytes", std::make_shared<DataTypeUInt64>(), "Size of compressed data in broken files, in bytes."},
-        { "last_exception",        std::make_shared<DataTypeString>(), "Text message about the last error that occurred (if any)."},
-        { "last_exception_time",        std::make_shared<DataTypeDateTime>(), "Time when last exception occurred."},
+        { "database",              make_intrusive<DataTypeString>(), "Name of the database."},
+        { "table",                 make_intrusive<DataTypeString>(), "Name of the table."},
+        { "data_path",             make_intrusive<DataTypeString>(), "Path to the folder with local files."},
+        { "is_blocked",            make_intrusive<DataTypeUInt8>(), "Flag indicates whether sending local files to the server is blocked."},
+        { "error_count",           make_intrusive<DataTypeUInt64>(), "Number of errors."},
+        { "data_files",            make_intrusive<DataTypeUInt64>(), "Number of local files in a folder."},
+        { "data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "Size of compressed data in local files, in bytes."},
+        { "broken_data_files",            make_intrusive<DataTypeUInt64>(), "Number of files that has been marked as broken (due to an error)."},
+        { "broken_data_compressed_bytes", make_intrusive<DataTypeUInt64>(), "Size of compressed data in broken files, in bytes."},
+        { "last_exception",        make_intrusive<DataTypeString>(), "Text message about the last error that occurred (if any)."},
+        { "last_exception_time",        make_intrusive<DataTypeDateTime>(), "Time when last exception occurred."},
     };
 }
 
 Block StorageSystemDistributionQueue::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
@@ -102,8 +102,8 @@ void StorageSystemDistributionQueue::fillData(MutableColumns & res_columns, Cont
     {
         Block filtered_block
         {
-            { col_database_to_filter, std::make_shared<DataTypeString>(), "database" },
-            { col_table_to_filter, std::make_shared<DataTypeString>(), "table" },
+            { col_database_to_filter, make_intrusive<DataTypeString>(), "database" },
+            { col_table_to_filter, make_intrusive<DataTypeString>(), "table" },
         };
 
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);
@@ -125,21 +125,37 @@ void StorageSystemDistributionQueue::fillData(MutableColumns & res_columns, Cont
         for (const auto & status : distributed_table.getDirectoryQueueStatuses())
         {
             size_t col_num = 0;
-            res_columns[col_num++]->insert(database);
-            res_columns[col_num++]->insert(table);
-            res_columns[col_num++]->insert(status.path);
-            res_columns[col_num++]->insert(status.is_blocked);
-            res_columns[col_num++]->insert(status.error_count);
-            res_columns[col_num++]->insert(status.files_count);
-            res_columns[col_num++]->insert(status.bytes_count);
-            res_columns[col_num++]->insert(status.broken_files_count);
-            res_columns[col_num++]->insert(status.broken_bytes_count);
+            res_columns[col_num]->insert(database);
+            ++col_num;
+            res_columns[col_num]->insert(table);
+            ++col_num;
+            res_columns[col_num]->insert(status.path);
+            ++col_num;
+            res_columns[col_num]->insert(status.is_blocked);
+            ++col_num;
+            res_columns[col_num]->insert(status.error_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.files_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.bytes_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.broken_files_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.broken_bytes_count);
+            ++col_num;
 
             if (status.last_exception)
-                res_columns[col_num++]->insert(getExceptionMessage(status.last_exception, false));
+            {
+                res_columns[col_num]->insert(getExceptionMessage(status.last_exception, false));
+                ++col_num;
+            }
             else
-                res_columns[col_num++]->insertDefault();
-            res_columns[col_num++]->insert(static_cast<UInt32>(std::chrono::system_clock::to_time_t(status.last_exception_time)));
+            {
+                res_columns[col_num]->insertDefault();
+                ++col_num;
+            }
+            res_columns[col_num]->insert(static_cast<UInt32>(std::chrono::system_clock::to_time_t(status.last_exception_time)));
+            ++col_num;
         }
     }
 }

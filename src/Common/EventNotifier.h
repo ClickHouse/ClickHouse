@@ -55,7 +55,8 @@ public:
         std::lock_guard lock(mutex);
 
         auto event_id = DefaultHash64(event);
-        auto callback_id = calculateIdentifier(event_id, ++counter);
+        ++counter;
+        auto callback_id = calculateIdentifier(event_id, counter);
 
         callback_table[event_id].insert(callback_id);
         storage[callback_id] = std::forward<Callback>(callback);

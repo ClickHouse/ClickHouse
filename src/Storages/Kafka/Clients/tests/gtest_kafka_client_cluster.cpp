@@ -446,6 +446,87 @@ TEST(KafkaClientCluster, TheConfiguredBrokersAreNotAskedAgainWhenTheConfiguratio
     EXPECT_TRUE(rig.pending->empty());
 }
 
+namespace
+{
+
+/// A configuration whose validator refuses the addresses in `refused_hosts` and records every address that it is asked about.
+ClientConfig configWithValidator(std::shared_ptr<std::vector<String>> asked, std::vector<String> refused_hosts)
+{
+    auto config = Rig::makeConfig();
+    config.connection_validator = [asked, refused = std::move(refused_hosts)](const String & host, UInt16 port)
+    {
+        asked->push_back(host + ":" + std::to_string(port));
+        if (std::ranges::find(refused, host) != refused.end())
+            throw Exception(ErrorKind::Config, "The address {}:{} is refused", host, port);
+    };
+    return config;
+}
+
+}
+
+/// The leader of a partition is at an address that comes from a broker. The validator refuses it, and the fetch fails
+/// before a connection is made to the address, so nothing is sent to it.
+TEST(KafkaClientCluster, ALeaderAtARefusedAddressGetsNoConnection)
+{
+    auto asked = std::make_shared<std::vector<String>>();
+    Rig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            /// What the leader would answer, if it were connected.
+            {apiVersionsFrame(), fetchFrame(2, 0, 5, {"a"})},
+        },
+        configWithValidator(asked, {"host-one"}));
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 5;
+    try
+    {
+        [[maybe_unused]] const auto result = Ops::fetch(rig.cluster, spec, forever);
+        FAIL() << "The fetch went to the refused address";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Config);
+    }
+
+    EXPECT_EQ(rig.transports[0]->connected_host, "bootstrap");
+    EXPECT_TRUE(rig.transports[1]->connected_host.empty());
+    EXPECT_EQ(rig.pending->size(), 1);
+    ASSERT_FALSE(asked->empty());
+    EXPECT_EQ(asked->front(), "bootstrap:9092");
+    EXPECT_NE(std::ranges::find(*asked, "host-one:11111"), asked->end());
+}
+
+/// The brokers of the metadata are at refused addresses. The metadata is asked from the configured broker again,
+/// as when the brokers of the metadata do not answer, and no connection is made to the refused addresses.
+TEST(KafkaClientCluster, TheMetadataIsNotAskedFromBrokersAtRefusedAddresses)
+{
+    auto asked = std::make_shared<std::vector<String>>();
+    Rig rig(
+        {
+            {apiVersionsFrame(),
+             frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); }),
+             frameResponse(3, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            /// What the brokers of the metadata would answer, if they were connected.
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        },
+        configWithValidator(asked, {"host-one", "host-two"}));
+
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+    rig.cluster.refreshMetadata({"t"}, false, false, forever);
+
+    /// The handshake and both requests for the metadata went to the configured broker.
+    EXPECT_EQ(rig.transports[0]->writtenFrames().size(), 3);
+    EXPECT_TRUE(rig.transports[1]->connected_host.empty());
+    EXPECT_TRUE(rig.transports[2]->connected_host.empty());
+    EXPECT_EQ(rig.pending->size(), 2);
+    EXPECT_NE(std::ranges::find(*asked, "host-one:11111"), asked->end());
+    EXPECT_NE(std::ranges::find(*asked, "host-two:22222"), asked->end());
+}
+
 /// What is at the old address of a broker can drop the packets instead of refusing the connection. Such
 /// a candidate has the time of one connection, and the call goes on to the next one.
 TEST(KafkaClientCluster, ABrokerThatDoesNotAnswerDoesNotTakeTheTimeOfTheOtherCandidates)
@@ -1309,7 +1390,7 @@ TEST(KafkaClientCluster, FetchFromAReadReplicaThatIsNotInTheMetadataThrows)
     spec.read_replica = 7;
     try
     {
-        Ops::fetch(rig.cluster, spec, forever);
+        [[maybe_unused]] const auto result = Ops::fetch(rig.cluster, spec, forever);
         FAIL() << "the fetch from an unknown replica did not throw";
     }
     catch (const Exception & e)

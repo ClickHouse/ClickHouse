@@ -26,6 +26,7 @@ struct AnalysisTableExpressionData;
 class QueryExpressionsAliasVisitor ;
 
 class QueryNode;
+class UnionNode;
 class JoinNode;
 class ColumnNode;
 
@@ -164,6 +165,10 @@ private:
         const ProjectionNames & parameters_projection_names,
         const ProjectionNames & arguments_projection_names);
 
+    static ProjectionName calculateInlinedCallProjectionName(const QueryTreeNodePtr & call_node,
+        ProjectionNames arguments_projection_names,
+        const IdentifierResolveScope & scope);
+
     static ProjectionName calculateWindowProjectionName(const QueryTreeNodePtr & window_node,
         const QueryTreeNodePtr & parent_window_node,
         const String & parent_window_name,
@@ -194,7 +199,19 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
-    static std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
+    /// Returns the `cte_name_to_query_node` definition of `cte_name` that `tryResolveIdentifierFromCTE` picks from
+    /// `scope` and its parents: the nearest one not being resolved. Only this node works as a self-reference guard.
+    QueryTreeNodePtr findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const;
+
+    /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
+    /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
+    struct MaxOrdinaryExpressionsResult
+    {
+        bool has_aggregate = false;
+        std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
+        UInt64 pushed_children = 0;
+    };
+    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
@@ -249,6 +266,10 @@ private:
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context = {});
 
+    /// Resolve a function written without parentheses (`NOW`, `CURRENT_DATABASE`) as `resolveFunction` resolves its call.
+    QueryTreeNodePtr resolveNiladicFunction(
+        const std::string & function_name, const FunctionOverloadResolverPtr & function_resolver, const IdentifierResolveScope & scope);
+
     /// Resolve query tree nodes functions
 
     void qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
@@ -295,6 +316,10 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
+
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 
     ProjectionNames resolveExpressionNode(
@@ -324,7 +349,19 @@ private:
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);
 
-    NamesAndTypes resolveProjectionExpressionNodeList(QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope);
+    NamesAndTypes resolveProjectionExpressionNodeList(
+        QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope, std::vector<bool> * projection_from_matcher = nullptr,
+        std::vector<bool> * projection_has_explicit_alias = nullptr);
+
+    /// Renames later same-named projection columns backed by different expressions to unique internal
+    /// names and returns the original display names, or an empty list if nothing was renamed.
+    static Names disambiguateDuplicateProjectionColumnNames(
+        const QueryNode & query_node,
+        NamesAndTypes & projection_columns,
+        const std::vector<bool> & projection_has_explicit_alias,
+        const std::vector<bool> & projection_from_matcher);
+
+    static void disambiguateDuplicateUnionProjectionColumnNames(UnionNode & union_node);
 
     void initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope);
 
@@ -415,6 +452,9 @@ private:
 
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
+
+    /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
+    size_t lambda_copies_tree_size = 0;
 
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;

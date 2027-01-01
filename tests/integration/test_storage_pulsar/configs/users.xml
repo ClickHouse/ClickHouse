@@ -3,6 +3,8 @@
         <default>
             <enable_pulsar>1</enable_pulsar>
             <stream_like_engine_allow_direct_select>1</stream_like_engine_allow_direct_select>
+            <!-- A materialized view gets the rows of a Pulsar table at least every second. -->
+            <stream_flush_interval_ms>1000</stream_flush_interval_ms>
         </default>
     </profiles>
     <users>

@@ -5,6 +5,7 @@
 -- `ALTER TABLE ... MODIFY SETTING` and `RESET SETTING` change the settings of the background compaction stored in the
 -- definition of an Iceberg table.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET use_iceberg_metadata_files_cache = 0;
 SET iceberg_delete_data_on_drop = 1;

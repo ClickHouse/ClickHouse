@@ -524,6 +524,11 @@ void DatabaseMaterializedPostgreSQL::attachTable(ContextPtr context_, const Stri
     }
 }
 
+void DatabaseMaterializedPostgreSQL::exchangeDatabase(ContextPtr, IDatabase &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: EXCHANGE DATABASES is not supported", getEngineName());
+}
+
 StoragePtr DatabaseMaterializedPostgreSQL::detachTable(ContextPtr, const String &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE not allowed, use DETACH PERMANENTLY");
@@ -606,6 +611,16 @@ void DatabaseMaterializedPostgreSQL::shutdown()
     startup_task->deactivate();
     stopReplication();
     DatabaseAtomic::shutdown();
+}
+
+
+void DatabaseMaterializedPostgreSQL::assertCanBeDetached(bool cleanup)
+{
+    if (!empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "DETACH DATABASE is not allowed for a nonempty MaterializedPostgreSQL database, "
+            "use DROP DATABASE, or remove its tables from replication with DETACH TABLE ... PERMANENTLY first");
+    DatabaseAtomic::assertCanBeDetached(cleanup);
 }
 
 
@@ -796,7 +811,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         if (!engine->arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", engine_name);
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
             /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
@@ -903,6 +918,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         .supports_table_overrides = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
     }, Documentation{
         .description = R"DOCS_MD(

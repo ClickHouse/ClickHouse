@@ -129,7 +129,7 @@ public:
 
         /// Throws `NO_COMMON_TYPE` if the elements have no common subtype.
         (void)array_intersect->getReturnType(arguments);
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

@@ -1,0 +1,34 @@
+-- rows that differ from the general calculation, by the size of the bin
+1 nanosecond	1	0	0	0	0	0	0	2858	1
+1 tick	1	0	0	0	0	0	0	2858	1
+1.5 ticks	1	0	0	0	0	0	0	2858	1
+1 millisecond	1	0	0	0	0	0	0	2858	1
+1 second	1	0	0	0	0	0	0	2858	1
+1.5 seconds	1	0	0	0	0	0	0	2858	1
+37 seconds	1	0	0	0	0	0	0	2858	1
+1 minute	1	0	0	0	0	0	0	2858	1
+1 hour	1	0	0	0	0	0	0	2858	1
+1 day	1	0	0	0	0	0	0	2858	1
+1 week	1	0	0	0	0	0	0	2858	1
+100 years	1	0	0	0	0	0	0	2858	1
+zero	1	0	0	0	0	0	0	20000	0
+negative	1	0	0	0	0	0	0	20000	0
+-- the same with the other kinds of intervals
+0	0	0	0	0	0
+-- bin_at: a fixed point before, inside and after the values, with a fraction
+0	0	0	0	0	0
+-- values before the epoch are rounded down, the type and the scale of the result
+1969-12-31 23:59:00.0000000	Nullable(DateTime64(7, \'UTC\'))
+1970-01-01 00:00:00.0000000	Nullable(DateTime64(7, \'UTC\'))
+1970-01-01 00:00:00.0000000	Nullable(DateTime64(7, \'UTC\'))
+1900-01-01 00:00:00.0000000	Nullable(DateTime64(7, \'UTC\'))
+1969-12-31 23:59:59.999999900	Nullable(DateTime64(9, \'UTC\'))
+2026-08-01 12:34:56.123456700	Nullable(DateTime64(9, \'UTC\'))
+-- a bin below the range of the type, and a calculation that does not fit into 64 bits
+0000-01-01 00:00:00.0000000
+0	0	0	7
+-- in the Kusto dialect
+19857	20000	1970-01-07 18:00:00.0000000	2106-02-06 23:00:00.0000000
+0	1980-02-12 02:29:11.7383153	1980-02-12 02:29:00.0000000	1980-02-11 06:00:00.0000000
+1	2038-11-29 07:32:44.3398711	2038-11-29 07:32:00.0000000	2038-11-29 06:00:00.0000000
+2	1970-07-11 09:14:11.8197100	1970-07-11 09:14:00.0000000	1970-07-11 06:00:00.0000000

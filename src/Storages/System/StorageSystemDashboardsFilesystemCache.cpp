@@ -99,6 +99,12 @@ const std::vector<Chart> & getCharts()
             },
         },
         {
+            "Write-through bytes already in cache (bytes/second)",
+            {
+                {"Ignored", "sum(ProfileEvent_CachedWriteBufferIgnoredBytes)"},
+            },
+        },
+        {
             "Cache size (bytes)",
             {
                 {"Size", "sum(CurrentMetric_FilesystemCacheSize)"},
@@ -366,6 +372,17 @@ const std::vector<Chart> & getCharts()
                 {"RemovedInvalidatedEntries", "sum(ProfileEvent_FilesystemCacheBackgroundRemovedInvalidatedEntries)"},
                 {"IdleClientEvictions", "sum(ProfileEvent_FilesystemCacheIdleClientEvictions)"},
                 {"MaintenanceTaskWakeUps", "sum(ProfileEvent_FilesystemCacheMaintenanceTaskWakeUps)"},
+            },
+        },
+        {
+            "Background eviction (per second)",
+            {
+                {"NothingToEvict", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNothingToEvict)"},
+                {"StateLockTimeouts", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts)"},
+                {"NoCandidates", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadNoCandidates)"},
+                {"QueuePushTimeouts", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts)"},
+                {"CollectedBatches", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadCollectedBatches)"},
+                {"FailedFileSegments", "sum(ProfileEvent_FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments)"},
             },
         },
         {

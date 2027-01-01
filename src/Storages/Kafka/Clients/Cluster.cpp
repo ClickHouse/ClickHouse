@@ -237,9 +237,13 @@ Cluster::Lease Cluster::acquire(Int32 node_id, const BrokerAddress & address, co
             pooled = true;
         }
     }
-    auto connection = makeConnection();
+    std::unique_ptr<BrokerConnection> connection;
     try
     {
+        /// Before the transport exists: an address that is refused gets no connection and no credentials.
+        if (config.connection_validator)
+            config.connection_validator(address.host, address.port);
+        connection = makeConnection();
         connection->open(address.host, address.port, deadline);
     }
     catch (...)
@@ -324,7 +328,8 @@ Cluster::ControlCandidates Cluster::controlCandidates()
     /// The known brokers that answer in a circle, and the addresses of the configuration after them, in a circle
     /// too: a call gets to them when no known broker gives a connection. The circle is of the ones that answer:
     /// with the others in it, the broker after one that does not answer would be the first twice as often.
-    const size_t start = control_round_robin++;
+    const size_t start = control_round_robin;
+    ++control_round_robin;
     const auto rotate = [&](ControlCandidates & list)
     {
         if (!list.empty())
@@ -383,7 +388,8 @@ Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
                 if (had_its_time && time_for_setup.count() > 0)
                 {
                     std::lock_guard lock(pools_mutex);
-                    control_unanswered[std::pair{address.host, address.port}] = ++control_unanswered_attempts;
+                    ++control_unanswered_attempts;
+                    control_unanswered[std::pair{address.host, address.port}] = control_unanswered_attempts;
                 }
                 /// The time of the call is over, and not only the time of the candidate.
                 if (deadline.expired())

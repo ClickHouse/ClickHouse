@@ -232,7 +232,10 @@ private:
     {
         uint8_t counters[sizeof(key_stream)] = {};
         for (size_t offset = 0; offset < sizeof(counters); offset += AES_BLOCK_SIZE)
-            unalignedStoreLittleEndian<UInt64>(counters + offset, ++counter);
+        {
+            ++counter;
+            unalignedStoreLittleEndian<UInt64>(counters + offset, counter);
+        }
 
         int encrypted_size = 0;
         if (EVP_EncryptUpdate(context.get(), key_stream, &encrypted_size, counters, sizeof(counters)) != 1

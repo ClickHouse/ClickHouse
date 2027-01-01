@@ -29,6 +29,17 @@ bool deserializeFieldByEscapingRule(
     FormatSettings::EscapingRule escaping_rule,
     const FormatSettings & format_settings);
 
+/// The same, with `parse_as_nullable` = `format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type)`
+/// computed by the caller once per column.
+bool deserializeFieldByEscapingRule(
+    const DataTypePtr & type,
+    const SerializationPtr & serialization,
+    IColumn & column,
+    ReadBuffer & buf,
+    FormatSettings::EscapingRule escaping_rule,
+    const FormatSettings & format_settings,
+    bool parse_as_nullable);
+
 void serializeFieldByEscapingRule(
     const IColumn & column,
     const ISerialization & serialization,
@@ -73,6 +84,10 @@ DataTypes tryInferDataTypesByEscapingRule(std::span<const String> fields, const 
 /// Check if we need to transform types inferred from data and transform it if necessary.
 /// See transformInferred(JSON)TypesIfNeeded in SchemaInferenceUtils.h
 void transformInferredTypesByEscapingRuleIfNeeded(DataTypePtr & first, DataTypePtr & second, const FormatSettings & settings, FormatSettings::EscapingRule escaping_rule, JSONInferenceInfo * json_info = nullptr);
+
+/// Apply final transformation to the type inferred from data by escaping rule.
+/// See transformFinalInferredJSONTypeIfNeeded in SchemaInferenceUtils.h
+void transformFinalInferredTypeByEscapingRuleIfNeeded(DataTypePtr & type, const FormatSettings & settings, FormatSettings::EscapingRule escaping_rule, JSONInferenceInfo * json_info = nullptr);
 
 DataTypePtr getDefaultDataTypeForEscapingRule(FormatSettings::EscapingRule escaping_rule);
 DataTypes getDefaultDataTypeForEscapingRules(const VectorWithMemoryTracking<FormatSettings::EscapingRule> & escaping_rules);

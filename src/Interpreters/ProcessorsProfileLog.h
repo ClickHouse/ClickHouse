@@ -10,8 +10,6 @@
 namespace DB
 {
 
-class QueryPipeline;
-
 struct ProcessorProfileLogElement
 {
     time_t event_time{};
@@ -64,9 +62,8 @@ public:
 /// Writes the pipeline dump to the test-level log; the dump is built only if that message is written.
 void logProcessorsPipeline(const ContextPtr & context, const Processors & processors);
 
-/// Logs the profiles of every processor that `pipeline` ran (see
-/// `QueryPipeline::getProcessorsProfileLogInfo`) and dumps the pipeline (see `logProcessorsPipeline`).
-void logProcessorProfile(ContextPtr context, const QueryPipeline & pipeline, Int32 exception_code = 0, const String & exception = {});
+/// Logs the profiles of processors. The executor calls it for the processors that it removes from the
+/// pipeline and, at the end of the execution, for those left in it.
 void logProcessorProfile(
     ContextPtr context,
     const VectorWithMemoryTracking<ProcessorsProfileLogInfo> & profile_infos,

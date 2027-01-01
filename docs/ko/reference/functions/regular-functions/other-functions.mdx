@@ -6102,6 +6102,67 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+도입 버전: v26.12.0
+
+스트림에서 현재 행(current row)의 시간 속성, 즉 이벤트 시간(event time)을 반환합니다.
+
+`STREAM ... WATERMARK FOR column AS expression`으로 읽은 테이블의 행이라면 해당 컬럼의 값을 반환합니다.
+이 값은 테이블의 컬럼이 아니므로 이 함수는 `PREWHERE`에서 사용할 수 없습니다.
+
+<Note>
+  이 함수는 비결정적입니다. 동일한 인수에 대해 서로 다른 결과를 반환할 수 있습니다.
+</Note>
+
+**구문**
+
+```sql
+timeAttribute()
+```
+
+**별칭(Aliases)**: `rowTime`
+
+**인수**
+
+* 없음.
+
+**반환 값**
+
+현재 행(current row)의 시간 속성을 `WATERMARK FOR` 컬럼의 타입으로 반환합니다. [`Date`](/ko/reference/data-types/date), [`Date32`](/ko/reference/data-types/date32), [`DateTime`](/ko/reference/data-types/datetime) 또는 [`DateTime64`](/ko/reference/data-types/datetime64)
+
+**예시**
+
+**스트림에 있는 각 행의 시간**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 도입 버전: v1.1.0

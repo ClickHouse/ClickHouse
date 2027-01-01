@@ -264,14 +264,14 @@ Il existe également des arguments pour chaque variable de configuration de Clic
 
 ### Fichiers de configuration {#configuration-files}
 
-`clickhouse-local` n&#39;utilise pas la configuration d&#39;un serveur ClickHouse installé sur le même
-hôte : il recherche son propre fichier de configuration principal et utilise le premier existant parmi les suivants :
+Lorsque vous passez `--config-file`, `clickhouse-local` utilise ce chemin et s&#39;arrête avec une erreur si le fichier n&#39;existe pas.
 
-1. le chemin passé avec `--config-file` ;
-2. `./config.xml`, `./config.yaml` ou `./config.yml` ;
-3. `./clickhouse-local.xml`, `./clickhouse-local.yaml` ou `./clickhouse-local.yml` ;
-4. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` ou `~/.clickhouse-local/config.yml` ;
-5. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` ou `/etc/clickhouse-local/config.yml`.
+Lorsque vous omettez `--config-file`, `clickhouse-local` utilise le premier fichier de configuration trouvé, dans l&#39;ordre suivant :
+
+1. `./config.xml`, `./config.yaml` ou `./config.yml`
+2. `./clickhouse-local.xml`, `./clickhouse-local.yaml` ou `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` ou `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` ou `/etc/clickhouse-local/config.yml`
 
 Comme pour `clickhouse-server`, les fichiers `.xml`, `.yaml`, `.yml` et `.conf` des répertoires
 de fusion situés à côté du fichier de configuration principal y sont fusionnés : `config.d` et `conf.d` pour

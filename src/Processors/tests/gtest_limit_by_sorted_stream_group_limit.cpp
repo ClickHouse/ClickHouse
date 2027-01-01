@@ -28,8 +28,8 @@ namespace
 SharedHeader makeHeader()
 {
     Block header{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "v"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "v"),
     };
     return std::make_shared<const Block>(std::move(header));
 }

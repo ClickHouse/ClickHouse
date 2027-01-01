@@ -79,6 +79,13 @@ public:
     /// It's called by `TRUNCATE TABLE` and by `SYSTEM DROP TIME SERIES CACHES`.
     void clearCaches();
 
+    /// Clears the caches (see `clearCaches`) of the `TimeSeries` tables of this server which write to the table `table_id`:
+    /// of the table owning it as an inner target, and of the tables having it as an external target, also through
+    /// other tables (for example, through an `Alias` of it).
+    /// It's called when `TRUNCATE TABLE` removes the rows of `table_id`, whichever table the statement names:
+    /// a `TimeSeries` table, its target, or a table behind that target.
+    static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
+
     void readImpl(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -116,6 +123,11 @@ public:
 
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
+    /// A table whose samples, tags and metric families targets are all external refuses `TRUNCATE` (see `truncate`),
+    /// so `TRUNCATE ALL TABLES` skips it instead of failing. Its targets, external and inner, are tables on their own,
+    /// and that statement truncates the ones it selects.
+    bool supportsTruncate() const override;
+
     void renameInMemory(const StorageID & new_table_id) override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
@@ -152,6 +164,11 @@ private:
 
     /// Returns the target of the given kind or null if this table has no such target.
     const Target * tryGetTarget(ViewTarget::Kind target_kind) const;
+
+    /// Add this table to and remove it from the tables found by the UUIDs of their inner targets,
+    /// see `clearCachesOfTablesWritingTo`.
+    void registerInnerTargets();
+    void unregisterInnerTargets();
 
     /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
     bool hasInnerRequiredTables() const;

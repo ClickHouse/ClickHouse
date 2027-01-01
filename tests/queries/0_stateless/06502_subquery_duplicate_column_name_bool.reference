@@ -1,0 +1,14 @@
+constants
+true	1
+1	true
+inside a function
+true	1
+by name
+true	Bool
+inside an array
+[true]	[1]
+CTE
+true	1
+reused alias
+1	1	true
+different values

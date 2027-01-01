@@ -21,6 +21,8 @@ Estos ajustes están disponibles en [system.settings](/es/reference/system-table
 
 Tamaño en bytes de un filtro bloom utilizado como filtro en tiempo de ejecución de JOIN (consulte la configuración `enable_join_runtime_filters`).
 
+En un filtro en tiempo de ejecución que no se envía entre servidores, el tamaño se redondea a la baja a un múltiplo de 32 bytes, con un mínimo de 32 bytes.
+
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
 <SettingsInfoBlock type="UInt64" default_value="3" />
@@ -29,13 +31,17 @@ Tamaño en bytes de un filtro bloom utilizado como filtro en tiempo de ejecució
 
 Número de funciones hash de un filtro bloom usado como filtro en tiempo de ejecución de JOIN (consulte la configuración enable&#95;join&#95;runtime&#95;filters).
 
+Solo se aplica a los filtros en tiempo de ejecución que se envían entre servidores (consulte `distributed_plan_join_runtime_filters`). Cualquier otro filtro en tiempo de ejecución activa un bit en cada una de las 8 palabras de un bloque de 32 bytes.
+
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
 <SettingsInfoBlock type="Double" default_value="0.7" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "Los filtros en tiempo de ejecución de JOIN pasaron a ser una funcionalidad de nivel Production."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "Nueva configuración"}]}]} />
 
-Si la cantidad de bits activados en un filtro bloom en tiempo de ejecución supera esta proporción, el filtro se desactiva por completo para reducir la sobrecarga.
+Si la cantidad de bits establecidos en un filtro bloom en tiempo de ejecución supera esta proporción, el filtro se deshabilita por completo para reducir la sobrecarga.
+
+Un filtro en tiempo de ejecución que no se envía entre servidores establece 8 bits por clave, por lo que se deshabilita, en cambio, con aproximadamente la misma tasa de falsos positivos: cuando su proporción de bits establecidos supera esta proporción elevada a `join_runtime_bloom_filter_hash_functions` / 8 (0.875 con los ajustes predeterminados).
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 

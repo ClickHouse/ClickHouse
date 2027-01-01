@@ -21,7 +21,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 عند القراءة من BigQuery عبر Storage Read API (`bigquery_use_storage_read_api`)، تُرسَل إلى BigQuery شروط `WHERE` التي يقيّمها BigQuery بالطريقة نفسها التي يقيّمها بها ClickHouse، وذلك بوصفها قيد الصفوف (row restriction) لجلسة القراءة، فلا يُعيد BigQuery إلا الصفوف التي تستوفي هذه الشروط، ويتخطى الأقسام والكتل المُجمَّعة التي لا تحتوي على أي صف يستوفيها.
 
-وهذه الشروط هي مقارنات column بقيمة ثابتة (`=`، `!=`، `<`، `<=`، `>`، `>=`، `IN`، `NOT IN`، `IS NULL`، `IS NOT NULL`) للأعمدة من الأنواع `INT64` و`FLOAT64` و`BOOL` و`STRING` (من دون قواعد ترتيب النصوص) و`DATE` و`DATETIME` و`TIMESTAMP` و`NUMERIC` و`BIGNUMERIC`، مجمّعةً باستخدام `AND` و`OR` و`NOT`. ويظل ClickHouse يقيّم الشرط كاملًا، لذا فإن عدم إرسال شرط ما لا يترتب عليه سوى قراءة عدد أكبر من الصفوف. ويعرض `EXPLAIN actions = 1` قيد الصفوف الخاص بالاستعلام.
+وهذه الشروط هي مقارنات column بقيمة ثابتة (`=`، `!=`، `<`، `<=`، `>`، `>=`، `IN`، `NOT IN`، `IS NULL`، `IS NOT NULL`) للأعمدة من الأنواع `INT64` و`FLOAT64` و`BOOL` و`STRING` (من دون قواعد ترتيب النصوص) و`DATE` و`DATETIME` (المُعرَّفة بمنطقة زمنية ذات إزاحة ثابتة، مثل `UTC`) و`TIMESTAMP` و`NUMERIC` و`BIGNUMERIC`، مجمّعةً باستخدام `AND` و`OR` و`NOT`. ويظل ClickHouse يقيّم الشرط كاملًا، لذا فإن عدم إرسال شرط ما لا يترتب عليه سوى قراءة عدد أكبر من الصفوف. ويعرض `EXPLAIN actions = 1` قيد الصفوف الخاص بالاستعلام.
 
 ## bigquery_use_storage_read_api {#bigquery_use_storage_read_api}
 

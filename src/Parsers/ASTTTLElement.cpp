@@ -1,8 +1,12 @@
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTWithAlias.h>
+#include <Parsers/CommonParsers.h>
+#include <Parsers/Lexer.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -19,6 +23,42 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+bool startsWithKeywordRejectedAfterModifyTTL(std::string_view text)
+{
+    size_t word_size = 0;
+    while (word_size < text.size() && (isWordCharASCII(text[word_size]) || text[word_size] == '$'))
+        ++word_size;
+
+    const std::string_view word = text.substr(0, word_size);
+    for (Keyword keyword : {Keyword::MATERIALIZE, Keyword::REMOVE, Keyword::MODIFY})
+        if (equalsCaseInsensitive(word, toStringView(keyword)))
+            return true;
+    return false;
+}
+
+/// `ParserTTLElement` reads a TTL expression starting with `<identifier> =` after a `GROUP BY ... SET` element
+/// as one more assignment of that element.
+bool startsWithAssignment(std::string_view text)
+{
+    Lexer lexer(text.data(), text.data() + text.size());
+    auto next_significant_token = [&]
+    {
+        Token token = lexer.nextToken();
+        while (!token.isSignificant())
+            token = lexer.nextToken();
+        return token;
+    };
+    const Token first = next_significant_token();
+    if (first.type != TokenType::BareWord && first.type != TokenType::QuotedIdentifier)
+        return false;
+    return next_significant_token().type == TokenType::Equals;
+}
+
 }
 
 ASTPtr ASTTTLElement::clone() const
@@ -257,11 +297,28 @@ void ASTTTLElement::readJSON(const Poco::JSON::Object & json)
 
 void ASTTTLElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
+    const bool first_in_modify_ttl = frame.modify_ttl_list && frame.list_element_index == 0;
+    frame.modify_ttl_list = false;
+
     auto ttl_expr = ttl();
     auto nested_frame = frame;
     if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(ttl_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
         nested_frame.need_parens = true;
+
+    bool parenthesize = false;
+    if (first_in_modify_ttl || frame.list_element_index > 0)
+    {
+        const String formatted = formatASTWithoutWrapping(
+            [&](WriteBuffer & out, FormatState & flat_state) { ttl_expr->format(out, settings, flat_state, nested_frame); });
+        parenthesize = (first_in_modify_ttl && startsWithKeywordRejectedAfterModifyTTL(formatted))
+            || (frame.list_element_index > 0 && startsWithAssignment(formatted));
+    }
+    if (parenthesize)
+        ostr << '(';
     ttl_expr->format(ostr, settings, state, nested_frame);
+    if (parenthesize)
+        ostr << ')';
+
     if (mode == TTLMode::MOVE)
     {
         if (destination_type == DataDestinationType::DISK)

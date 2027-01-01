@@ -66,6 +66,8 @@ EXCLUDED_STACK_FRAME_PREFIXES = (
     "DB::ThreadStatus::attachToGroup",
     "DB::ThreadStatus::detachFromGroup",
     "DB::ThreadStatus::ThreadStatus",
+    # Idle `ZSTD` decompression contexts outlive scenario that created them.
+    "DB::CompressionCodecZSTD::doDecompressData",
 )
 
 

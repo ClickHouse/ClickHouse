@@ -8,7 +8,7 @@ INSERT INTO ts (metric_name, tags, samples) VALUES ('m', {'job': 'j'}, [(toDateT
 -- The setting gates creating a TimeSeries table. Reading an existing table doesn't need it, including the functions
 -- which the generated queries use for a table storing buckets of samples.
 SET allow_experimental_time_series_table = 0;
-SELECT toUnixTimestamp64Milli(timestamp), value FROM timeSeriesSelector(ts, 'm', 0, 300, 'timestamp_and_value') ORDER BY timestamp;
-SELECT arrayMap(s -> (toUnixTimestamp64Milli(s.1), s.2), samples) FROM timeSeriesSelector(ts, 'm', 150, 300, 'samples');
+SELECT toUnixTimestamp64Milli(timestamp), value FROM timeSeriesSelector(ts, 'm', min_time = 0, max_time = 300, return_columns = 'timestamp_and_value') ORDER BY timestamp;
+SELECT arrayMap(s -> (toUnixTimestamp64Milli(s.1), s.2), samples) FROM timeSeriesSelector(ts, 'm', min_time = 150, max_time = 300, return_columns = 'samples');
 SELECT metric_name, arrayMap(s -> (toUnixTimestamp64Milli(s.1), s.2), samples) FROM ts;
 DROP TABLE ts;

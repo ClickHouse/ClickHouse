@@ -17,6 +17,7 @@ using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 /// Snapshot of storage that fixes set columns that can be read in query.
 /// There are 2 sources of columns: regular columns from metadata and virtual columns.
+/// `EPHEMERAL` columns are excluded: they are insert-only.
 struct StorageSnapshot
 {
     const IStorage & storage;
@@ -63,6 +64,9 @@ struct StorageSnapshot
 
     /// See `ColumnsDescription::getColumnNamesForSelectAccessCheck`.
     [[nodiscard]] Names getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const;
+
+    /// A column of the table, including a subcolumn, or a virtual column, as `getSampleBlockForColumns` looks it up.
+    [[nodiscard]] std::optional<NameAndTypePair> tryGetSampleColumn(const String & column_name) const;
 
     /// Block with ordinary + materialized + aliases + virtuals + subcolumns.
     [[nodiscard]] Block getSampleBlockForColumns(const Names & column_names) const;

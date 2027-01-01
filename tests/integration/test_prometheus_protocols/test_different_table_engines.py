@@ -316,7 +316,7 @@ def test_inner_engines():
     node.query(
         "CREATE TABLE prometheus ENGINE=TimeSeries "
         "SAMPLES ENGINE=AggregatingMergeTree ORDER BY (id, bucket) "
-        "TAGS ENGINE=AggregatingMergeTree ORDER BY (metric_name, id) "
+        "TAGS ENGINE=AggregatingMergeTree ORDER BY (bucket, metric_name, id) "
         "METRICS ENGINE=ReplacingMergeTree ORDER BY metric_family"
     )
     check()
@@ -394,7 +394,7 @@ def test_data_keyword():
     node.query(
         "CREATE TABLE prometheus ENGINE=TimeSeries "
         "DATA ENGINE=AggregatingMergeTree ORDER BY (id, bucket) "
-        "TAGS ENGINE=AggregatingMergeTree ORDER BY (metric_name, id) "
+        "TAGS ENGINE=AggregatingMergeTree ORDER BY (bucket, metric_name, id) "
         "METRICS ENGINE=ReplacingMergeTree ORDER BY metric_family"
     )
     check()
