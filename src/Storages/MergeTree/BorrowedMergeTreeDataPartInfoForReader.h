@@ -67,7 +67,10 @@ public:
         column_name_to_position.reserve(columns.size());
         size_t pos = 0;
         for (const auto & column : columns)
-            column_name_to_position.emplace(column.name, pos++);
+        {
+            column_name_to_position.emplace(column.name, pos);
+            ++pos;
+        }
     }
 
     bool isCompactPart() const override { return type == MergeTreeDataPartType::Compact; }
