@@ -164,7 +164,8 @@ void CreateSetAndFilterOnTheFlyStep::transformPipeline(QueryPipelineBuilder & pi
         auto output_it = outputs.begin();
         for (size_t i = 0; i < outputs.size() - 1; ++i)
         {
-            auto & port = *output_it++;
+            auto & port = *output_it;
+            ++output_it;
             auto transform = std::make_shared<FilterBySetOnTheFlyTransform>(port.getSharedHeader(), column_names, filtering_set);
             transform->setDescription("Filter rows using other join table side's set");
             connect(port, transform->getInputPort());
@@ -202,11 +203,6 @@ void CreateSetAndFilterOnTheFlyStep::updateOutputHeader()
     own_set->setHeader(getColumnSubset(*input_headers[0], column_names));
 
     output_header = input_headers.front();
-}
-
-bool CreateSetAndFilterOnTheFlyStep::isColumnPartOfSetKey(const String & column_name) const
-{
-    return std::find(column_names.begin(), column_names.end(), column_name) != column_names.end();
 }
 
 }

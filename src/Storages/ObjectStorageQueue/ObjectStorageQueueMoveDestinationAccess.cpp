@@ -97,19 +97,41 @@ AccessRightsElements getAzureQueueMoveDestinationAccess(const SettingsChanges & 
 }
 
 void checkObjectStorageQueueS3MoveDestinationHost(
-    [[maybe_unused]] const String & move_uri,
-    [[maybe_unused]] const RemoteHostFilter & filter)
+    const String & move_uri,
+    const RemoteHostFilter & filter)
 {
 #if USE_AWS_S3
     if (!move_uri.empty())
         S3::URI(move_uri).checkRemoteHostFilter(filter);
+#else
+    UNUSED(move_uri, filter);
+#endif
+}
+
+bool objectStorageQueueS3MoveDestinationHasUserInfo(const String & move_uri)
+{
+#if USE_AWS_S3
+    if (move_uri.empty())
+        return false;
+    try
+    {
+        return S3::URI(move_uri).user_info_ignored;
+    }
+    catch (const Exception &)
+    {
+        /// A destination that does not parse fails at the move. It must not stop the load of the table.
+        return false;
+    }
+#else
+    UNUSED(move_uri);
+    return false;
 #endif
 }
 
 void checkObjectStorageQueueAzureMoveDestinationHost(
-    [[maybe_unused]] const String & move_connection_string,
-    [[maybe_unused]] const String & move_container,
-    [[maybe_unused]] const RemoteHostFilter & filter)
+    const String & move_connection_string,
+    const String & move_container,
+    const RemoteHostFilter & filter)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (!move_connection_string.empty())
@@ -118,6 +140,8 @@ void checkObjectStorageQueueAzureMoveDestinationHost(
         AzureBlobStorage::processURL(move_connection_string, move_container, connection_params.endpoint, connection_params.auth_method);
         filter.checkURL(parseURI(connection_params.getConnectionURLWithoutQuery()));
     }
+#else
+    UNUSED(move_connection_string, move_container, filter);
 #endif
 }
 

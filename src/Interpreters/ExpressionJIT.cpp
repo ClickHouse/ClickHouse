@@ -74,7 +74,7 @@ class CompiledFunctionHolder : public CompiledExpressionCacheEntry
 {
 public:
 
-    explicit CompiledFunctionHolder(CompiledFunction compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
+    explicit CompiledFunctionHolder(const CompiledFunction & compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
         : CompiledExpressionCacheEntry(compiled_function_.compiled_module.size)
         , compiled_function(compiled_function_)
         , jit_owner(std::move(jit_owner_))
@@ -552,7 +552,10 @@ bool ActionsDAG::isCompiledAlwaysFalse(const Node & node, const std::function<bo
     {
         const auto & compiled = dag[i];
         if (compiled.type == CompileDAG::CompileType::INPUT)
-            always_false[i] = is_always_false(node.children[next_child++]);
+        {
+            always_false[i] = is_always_false(node.children[next_child]);
+            ++next_child;
+        }
         else if (compiled.type == CompileDAG::CompileType::FUNCTION && compiled.function->getName() == "and")
             always_false[i] = std::ranges::any_of(compiled.arguments, argument_is_always_false);
         else if (compiled.type == CompileDAG::CompileType::FUNCTION && compiled.function->getName() == "or")
