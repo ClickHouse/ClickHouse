@@ -229,7 +229,7 @@ bool ConstantJoin::addChunk(Chunk chunk, JoinBuildContext context)
         if (shrink_blocks)
             columns = shrinkColumnsToFit(std::move(columns));
 
-        selected_right_row.emplace(materializeSelectedRowColumns(std::move(columns)), ScatteredBlock::Selector(1));
+        selected_right_row.emplace(materializeSelectedRowColumns(std::move(columns)), 1);
 
         updatePeakAllocatedSizeIfNeeded();
 
@@ -244,7 +244,7 @@ bool ConstantJoin::addChunk(Chunk chunk, JoinBuildContext context)
     {
         /// The selected right row lives outside the stored blocks: the first row is captured once, while
         /// `select_last_right_row` keeps replacing it with the freshest one.
-        selected_right_row.emplace(materializeSelectedRowColumns(cutRow(columns, selected_row)), ScatteredBlock::Selector(1));
+        selected_right_row.emplace(materializeSelectedRowColumns(cutRow(columns, selected_row)), 1);
 
         updatePeakAllocatedSizeIfNeeded();
     }
@@ -303,7 +303,7 @@ void ConstantJoin::storeRightChunk(Chunk chunk)
     }
 
     doDebugAsserts();
-    right_blocks.emplace_back(std::move(columns), ScatteredBlock::Selector(rows));
+    right_blocks.emplace_back(std::move(columns), rows);
     allocated_size += right_blocks.back().allocatedBytes();
 
     updatePeakAllocatedSizeIfNeeded();
@@ -442,7 +442,7 @@ namespace
 
 size_t storedBlockRows(const StoredBlock & stored_block)
 {
-    return stored_block.selector.size();
+    return stored_block.rows;
 }
 
 StoredBlock decompressStoredBlock(const StoredBlock & stored_block)
@@ -452,7 +452,7 @@ StoredBlock decompressStoredBlock(const StoredBlock & stored_block)
     for (const auto & column : stored_block.columns)
         new_columns.emplace_back(column->decompress());
 
-    return StoredBlock(std::move(new_columns), ScatteredBlock::Selector(storedBlockRows(stored_block)));
+    return StoredBlock(std::move(new_columns), storedBlockRows(stored_block));
 }
 
 void insertRangeFromStoredBlock(MutableColumns & dst_columns, size_t dst_offset, const StoredBlock & stored_block, size_t start, size_t rows)
@@ -773,7 +773,7 @@ public:
                     if (rowsDoNotFit(pending_spilled_block->rows()))
                         break;
 
-                    appendRightRowsForCurrentLeftRow(StoredBlock(pending_spilled_block->getColumns()), pending_spilled_block->rows());
+                    appendRightRowsForCurrentLeftRow(StoredBlock(pending_spilled_block->getColumns(), pending_spilled_block->rows()), pending_spilled_block->rows());
                     pending_spilled_block.reset();
                 }
             }
@@ -880,7 +880,7 @@ public:
                     break;
                 }
 
-                current_spilled_block.emplace(block_right.getColumns(), ScatteredBlock::Selector(block_right.rows()));
+                current_spilled_block.emplace(block_right.getColumns(), block_right.rows());
             }
 
             size_t rows_available = storedBlockRows(*current_spilled_block) - right_block_offset;

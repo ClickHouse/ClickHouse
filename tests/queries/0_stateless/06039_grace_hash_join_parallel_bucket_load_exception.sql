@@ -21,3 +21,14 @@ SYSTEM DISABLE FAILPOINT grace_hash_join_fail_in_bucket_load;
 
 SELECT count(), sum(length(r.s)) FROM (SELECT number * 3 AS k FROM numbers(100000)) AS l
 INNER JOIN (SELECT number AS k, concat(toString(number), repeat('x', 90)) AS s FROM numbers(400000)) AS r ON l.k = r.k;
+
+-- A split of the bucket that throws during such a load leaves the bucket without an in-memory join: the other streams of the
+-- load must then end with that exception, not use the join. The rows of key 1 make the second bucket outgrow the threshold
+-- while it loads, and the split throws.
+SYSTEM ENABLE FAILPOINT hash_join_throw_after_data_release;
+
+SELECT count() FROM (SELECT number AS k FROM numbers(10)) AS l
+INNER JOIN (SELECT if(number < 400000, number, 1) AS k, toString(number) AS v FROM numbers(4000000)) AS r ON l.k = r.k
+SETTINGS max_bytes_before_external_join = '12Mi', max_rows_to_read = 0, max_bytes_to_read = 0; -- { serverError FAULT_INJECTED }
+
+SYSTEM DISABLE FAILPOINT hash_join_throw_after_data_release;
