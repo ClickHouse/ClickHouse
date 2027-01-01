@@ -206,8 +206,7 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     ContextPtr context,
     UInt64 format_version = 2);
 
-/// Throws BAD_ARGUMENTS if several fields of a new table have one full name. Not a part of `createEmptyMetadataFile`,
-/// which compaction calls for existing tables.
+/// Throws BAD_ARGUMENTS if several fields of a new table have one full name. Not for existing tables: they may have such fields.
 void checkFieldNamesOfNewTable(const Poco::JSON::Object::Ptr & metadata);
 
 /// Adds the metadata compression codec from the settings to the table properties.

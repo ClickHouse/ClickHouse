@@ -1383,7 +1383,6 @@ std::optional<String> IcebergSchemaProcessor::findSchemaViolation(const Poco::JS
 std::optional<String>
 IcebergSchemaProcessor::findDuplicateFullName(const Poco::JSON::Object & schema, const Poco::JSON::Object * previous_schema)
 {
-    /// Ordered, so that the reported name does not depend on hashing.
     std::map<String, std::vector<Int64>> ids_by_name;
     for (const auto & [id, field] : indexFields(schema))
         ids_by_name[field.path].push_back(id);
