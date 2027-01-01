@@ -3,6 +3,7 @@ import sys
 import traceback
 from pathlib import Path
 
+from ci.defs.defs import is_official_build_branch
 from ci.jobs.scripts.log_cluster import (
     BUILD_PROFILE_USER,
     LogClusterBuildProfileQueries,
@@ -257,6 +258,15 @@ def check():
         print("Build profile telemetry not collected in the merge queue")
         return
     is_pr = info.pr_number > 0
+    # A non-PR push only publishes build-profile telemetry for an official build
+    # branch (master / a release branch). A feature or test branch temporarily
+    # added to a build workflow must not upload rows that would pollute the shared
+    # build-profile history the "Build profile diff" check baselines on.
+    if not is_pr and not is_official_build_branch(info.git_branch):
+        print(
+            f"Build profile telemetry not collected for branch [{info.git_branch}]"
+        )
+        return
     build_type = Info().job_name.split("(")[1].rstrip(")")
     assert build_type
     if not _should_profile(build_type, is_pr=is_pr):
