@@ -274,6 +274,10 @@ ASTPtr DatabaseAtomic::tryGetCreateQueryOfTableFailedToLoad(const String & name)
     if (!task)
         return nullptr;
 
+    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs_from_client;
+    if (on_demand)
+        hide_logs_from_client.emplace();
+
     waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw*/ true);
 
     /// Such a task also ends without a table if the table was permanently detached after the tables were listed.

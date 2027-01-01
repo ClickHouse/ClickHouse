@@ -58,20 +58,31 @@ definitions read: 1
 -- a failed load is tried again
 0
 definitions read: 2
--- only a user who may see the definition gets the reason of a failed load
+-- only a user who may see the table gets its name and the reason of a failed load
 (UNKNOWN_TYPE)
 (ASYNC_LOAD_WAIT_FAILED)
-definitions read: 1
+definitions read: 8
+name: yes
 reason: yes
 (ASYNC_LOAD_WAIT_FAILED)
 definitions read: 8
+name: no
 reason: no
 (ASYNC_LOAD_WAIT_FAILED)
 definitions read: 8
+name: no
 reason: no
 (ASYNC_LOAD_WAIT_FAILED)
 definitions read: 8
+name: no
 reason: no
+(ASYNC_LOAD_WAIT_FAILED)
+definitions read: 8
+name: no
+reason: no
+-- the log lines for the client do not name the tables that INSERT loads
+1
+0
 -- a table that cannot be loaded can be detached
 7
 definitions read: 10

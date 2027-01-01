@@ -1160,12 +1160,14 @@ LoadTaskPtr DatabaseOrdinary::startupDatabaseAsync(
     return startup_database_task = makeLoadTask(async_loader, {job});
 }
 
-/// The user of the current query has the right that `SHOW CREATE TABLE` needs.
-static bool canSeeDefinition(const String & database_name, const String & table_name)
+/// Always false for a query from another server: it can run as the user from the configuration of the cluster,
+/// not as the user who gets the error.
+static bool isGrantedToUserOfCurrentQuery(AccessType type, const String & database_name, const String & table_name)
 {
     auto query_context = CurrentThread::tryGetQueryContext();
     return query_context && query_context->getUserID()
-        && query_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name);
+        && query_context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
+        && query_context->getAccess()->isGranted(type, database_name, table_name);
 }
 
 void DatabaseOrdinary::throwIfLoadOnDemandFailed(const String & table_name, const LoadTaskPtr & task) const
@@ -1174,11 +1176,17 @@ void DatabaseOrdinary::throwIfLoadOnDemandFailed(const String & table_name, cons
     if (status != LoadStatus::FAILED && status != LoadStatus::CANCELED)
         return;
 
-    /// Any query can start the load, also one of a user who may not see the definition, and the reason can contain parts of it.
+    /// Any query can start the load, also one of a user who may not see the table, and the reason can contain parts of the definition.
+    /// The error of a load job is checked again when it gets to a query.
     const String current_database_name = getDatabaseName();
-    if (!canSeeDefinition(current_database_name, table_name))
-        throw Exception(ErrorCodes::ASYNC_LOAD_WAIT_FAILED, "Cannot load table {}.{}. The reason is in the server log",
-            backQuote(current_database_name), backQuote(table_name));
+    if (!isGrantedToUserOfCurrentQuery(AccessType::SHOW_COLUMNS, current_database_name, table_name))
+    {
+        if (isExecutingLoadJob() || isGrantedToUserOfCurrentQuery(AccessType::SHOW_TABLES, current_database_name, table_name))
+            throw Exception(ErrorCodes::ASYNC_LOAD_WAIT_FAILED, "Cannot load table {}.{}. The reason is in the server log",
+                backQuote(current_database_name), backQuote(table_name));
+        throw Exception(ErrorCodes::ASYNC_LOAD_WAIT_FAILED,
+            "Cannot load a table that the query needs. Its name and the reason are in the server log");
+    }
 
     /// The job is finished, so this only throws its error.
     waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task);
@@ -1199,7 +1207,13 @@ void DatabaseOrdinary::waitTableStarted(const String & name) const
     if (!task)
         return;
 
-    waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw=*/ on_demand);
+    {
+        /// The log lines about the load can name tables that the user may not see.
+        std::optional<CurrentThread::HideLogsFromClientScope> hide_logs_from_client;
+        if (on_demand)
+            hide_logs_from_client.emplace();
+        waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw=*/ on_demand);
+    }
     if (on_demand)
         throwIfLoadOnDemandFailed(name, task);
 }
@@ -1270,7 +1284,12 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
                     on_demand_tables.push_back(table_name);
             }
         }
-        waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), tasks_to_wait, /*no_throw=*/ on_demand);
+        {
+            std::optional<CurrentThread::HideLogsFromClientScope> hide_logs_from_client;
+            if (on_demand)
+                hide_logs_from_client.emplace();
+            waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), tasks_to_wait, /*no_throw=*/ on_demand);
+        }
         for (size_t i = 0; i < on_demand_tables.size(); ++i)
             throwIfLoadOnDemandFailed(on_demand_tables[i], tasks_to_wait[i]);
     }
@@ -1289,6 +1308,7 @@ DatabaseDetachedTablesSnapshotIteratorPtr DatabaseOrdinary::getDetachedTablesIte
                 if (snapshot.is_permanently && snapshot.uuid == UUIDHelpers::Nil && (!filter_by_table_name || filter_by_table_name(table_name)))
                     tables_without_uuid.push_back(table_name);
         }
+        CurrentThread::HideLogsFromClientScope hide_logs_from_client;
         for (const auto & table_name : tables_without_uuid)
         {
             auto ast = getCreateQueryFromMetadata(table_name, /*throw_on_error=*/ false);

@@ -26,7 +26,8 @@ function reader()
 {
     local log="${work_dir}/reader.log"
     rm -f "${log}"
-    ${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --log-level=test --server_logs_file="${log}" --query "$1" \
+    ${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --log-level=test --server_logs_file="${log}" \
+        --query_kind="${QUERY_KIND:-initial_query}" --query "$1" \
         -- --custom_local_disks_base_directory="${work_dir}/" "${@:2}" < /dev/null 2> "${work_dir}/stderr"
     grep -o -E '\([A-Z]+(_[A-Z]+)+\)' "${work_dir}/stderr"
     echo "definitions read: $(grep -c 'Read object: .*\.sql$' "${log}")"
@@ -103,7 +104,7 @@ SELECT count() FROM db.dst; -- { serverError ASYNC_LOAD_WAIT_FAILED }
 SELECT * FROM file('${work_dir}/dst.saved', RawBLOB) INTO OUTFILE '${dst_sql}' TRUNCATE FORMAT RawBLOB;
 SELECT count() FROM db.dst"
 
-echo '-- only a user who may see the definition gets the reason of a failed load'
+echo '-- only a user who may see the table gets its name and the reason of a failed load'
 use_unknown_type_in_dst
 cat > "${work_dir}/users.xml" <<'EOF'
 <clickhouse>
@@ -125,21 +126,34 @@ cat > "${work_dir}/users.xml" <<'EOF'
 </clickhouse>
 EOF
 
-function print_if_reason_is_shown()
+function print_what_is_shown()
 {
+    if grep -q 'dst' "${work_dir}/stderr"; then echo 'name: yes'; else echo 'name: no'; fi
     if grep -q 'UInt65' "${work_dir}/stderr"; then echo 'reason: yes'; else echo 'reason: no'; fi
 }
 
-reader "SELECT count() FROM db.dst"
-print_if_reason_is_shown
+# The name of the table is not in these queries.
+reader "INSERT INTO db.src VALUES (1)"
+print_what_is_shown
 for query in \
     "INSERT INTO db.src VALUES (1)" \
     "SELECT name FROM system.dictionaries WHERE database = 'db'" \
     "SELECT count() FROM system.columns WHERE database = 'db'"
 do
     reader "${query}" --users_config="${work_dir}/users.xml"
-    print_if_reason_is_shown
+    print_what_is_shown
 done
+# A query from another server can run with full rights, but it is not known who gets the error.
+QUERY_KIND=secondary_query reader "INSERT INTO db.src VALUES (1)"
+print_what_is_shown
+
+echo '-- the log lines for the client do not name the tables that INSERT loads'
+# The views of `db.src` need more rights, so this INSERT fails after all tables are loaded.
+cp "${work_dir}/dst.saved" "${dst_sql}"
+${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --query "SET send_logs_level = 'trace'; INSERT INTO db.src VALUES (1)" \
+    -- --custom_local_disks_base_directory="${work_dir}/" --users_config="${work_dir}/users.xml" < /dev/null 2> "${work_dir}/stderr"
+grep -c 'executeQuery: (from .*INSERT INTO db\.src' "${work_dir}/stderr"
+grep -c 'load table db\.' "${work_dir}/stderr"
 
 echo '-- a table that cannot be loaded can be detached'
 use_unknown_type_in_dst
