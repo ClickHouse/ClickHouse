@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -29,6 +30,7 @@
 #include <Functions/FunctionsLogical.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/indexHint.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
@@ -421,6 +423,11 @@ bool ActionsDAG::Node::isDeterministic() const
     return deterministic_if_func && deterministic_if_const;
 }
 
+bool ActionsDAG::Node::isArrayJoin() const
+{
+    return type == ActionType::ARRAY_JOIN || (type == ActionType::FUNCTION && function_base->getName() == "arrayJoin");
+}
+
 const ActionsDAG::Node * ActionsDAG::Node::getWithoutAlias() const
 {
     const auto * node = this;
@@ -557,8 +564,10 @@ void ActionsDAG::Node::updateOwnHash(
         /// the same expression.
         function_base->updateHash(hash_state);
 
-        /// An index hint's predicate is in its own DAG, not in its name or children.
-        if (const auto * index_hint = FunctionIndexHint::tryGet(function_base); index_hint && !build_independent)
+        /// An index hint's predicate is in its own DAG, not in its name or children. Index analysis reads it, so it is
+        /// part of what the node computes, also for a build-independent hash: two hints with other predicates select
+        /// other granules.
+        if (const auto * index_hint = FunctionIndexHint::tryGet(function_base))
             index_hint->getActions().updateHash(
                 hash_state,
                 build_independent,
@@ -1354,7 +1363,7 @@ bool ActionsDAG::removeUnusedActions(bool allow_remove_inputs, bool allow_consta
 
     /// We cannot remove arrayJoin because it changes the number of rows.
     for (auto & node : nodes)
-        if (node.type == ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
 
     if (!allow_remove_inputs)
@@ -1374,7 +1383,7 @@ bool ActionsDAG::removeUnusedActions(const UnorderedSetWithMemoryTracking<const 
     for (auto & node : nodes)
     {
         /// We cannot remove arrayJoin because it changes the number of rows.
-        if (node.type == ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
 
         if (node.type == ActionType::INPUT && used_inputs.contains(&node))
@@ -1402,9 +1411,8 @@ size_t ActionsDAG::removeNodes(const UnorderedSetWithMemoryTracking<const Node *
 }
 
 
-void ActionsDAG::removeAliasesForFilter(const std::string & filter_name)
+void ActionsDAG::removeAliasesForFilter(const Node & filter_node)
 {
-    const auto & filter_node = findInOutputs(filter_name);
     std::stack<Node *> stack;
     stack.push(const_cast<Node *>(&filter_node));
 
@@ -1705,7 +1713,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         /// INPUT / PLACEHOLDER are positional, ARRAY_JOIN changes row count
         if (node.type == ActionType::INPUT
             || node.type == ActionType::PLACEHOLDER
-            || node.type == ActionType::ARRAY_JOIN)
+            || node.isArrayJoin())
             continue;
 
         if (node.type == ActionType::ALIAS)
@@ -1800,17 +1808,11 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
 
 }
 
-void ActionsDAG::foldFilterPredicateThroughMaterialize(
-    std::string & filter_column_name, bool & remove_filter_column, const Block & input_header)
+void ActionsDAG::foldFilterPredicateThroughMaterialize(size_t & filter_output, bool & remove_filter_column, const Block & input_header)
 {
-    if (filter_column_name.empty())
-        return;
-
-    const auto it = std::ranges::find_if(outputs, [&](const Node * output) { return output->result_name == filter_column_name; });
-    if (it == outputs.end())
-        return;
-
+    const auto it = outputs.begin() + filter_output;
     const Node * filter_node = *it;
+    const auto & filter_column_name = filter_node->result_name;
 
     /// A prior optimizer pass may already have folded this filter. Replacing an
     /// existing const output with another const output makes the pass report a
@@ -1845,9 +1847,8 @@ void ActionsDAG::foldFilterPredicateThroughMaterialize(
 
     const Node & new_const = addColumn(
         std::move(folded->column), filter_node->result_type, folded_name, folded->deterministic, folded->masked_secret);
+    filter_output = outputs.size();
     outputs.push_back(&new_const);
-
-    filter_column_name = std::move(folded_name);
     remove_filter_column = true;
 }
 
@@ -2020,6 +2021,10 @@ static ColumnWithTypeAndName executeActionForPartialResult(
     {
         case ActionsDAG::ActionType::FUNCTION:
         {
+            /// one row has no single array element
+            if (input_rows_count && node->isArrayJoin())
+                break;
+
             try
             {
                 /// Do not fold when an argument's type differs from the type this node was resolved
@@ -2159,34 +2164,57 @@ static ColumnWithTypeAndName executeActionForPartialResult(
 
 Block ActionsDAG::updateHeader(const Block & header) const
 {
+    return updateHeader(header, bindInputsByNames(header));
+}
+
+ActionsDAG::InputPositions ActionsDAG::bindInputsByNames(const NodeRawConstPtrs & inputs, const Block & header)
+{
+    using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>; // 64B, holding max 7 size_t elements inlined
+    AbslFlatHashMap<std::string_view, inline_vector> inputs_by_name;
+    inputs_by_name.reserve(inputs.size());
+
+    /// From the last to the first, so that the back of each list is the next input of the name.
+    for (size_t index = inputs.size(); index != 0; --index)
+        inputs_by_name[inputs[index - 1]->result_name].emplace_back(index - 1);
+
+    InputPositions input_positions(inputs.size());
+    for (size_t position = 0; position < header.columns(); ++position)
+    {
+        auto it = inputs_by_name.find(header.getByPosition(position).name);
+        if (it == inputs_by_name.end() || it->second.empty())
+            continue;
+
+        input_positions[it->second.back()] = position;
+        it->second.pop_back();
+    }
+
+    return input_positions;
+}
+
+Block ActionsDAG::updateHeader(const Block & header, const InputPositions & input_positions) const
+{
+    if (input_positions.size() != inputs.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "There are {} positions for the {} inputs of the DAG", input_positions.size(), inputs.size());
+
     IntermediateExecutionResult node_to_column;
     node_to_column.reserve(nodes.size());
-    std::vector<UInt8> is_input_position(header.columns());
-    size_t num_input_positions = 0;
-
+    VectorWithMemoryTracking<bool> is_read(header.columns(), false);
+    size_t num_read_positions = 0;
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        using inline_vector = InlinedVectorWithMemoryTracking<size_t, 7>; // 64B, holding max 7 size_t elements inlined
-        AbslFlatHashMap<std::string_view, inline_vector> input_positions;
-        input_positions.reserve(inputs.size());
+        if (!input_positions[index])
+            continue;
 
-        /// We insert from last to first in the inlinedVector so it's easier to pop_back matches later
-        for (size_t pos = inputs.size(); pos != 0; pos--)
-            input_positions[inputs[pos - 1]->result_name].emplace_back(pos - 1);
+        const size_t position = *input_positions[index];
+        if (position >= header.columns() || is_read[position])
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of the DAG cannot read position {} of the header [{}]",
+                inputs[index]->result_name, position, header.dumpNames());
 
-        for (size_t pos = 0; pos < header.columns(); ++pos)
-        {
-            const auto & col = header.getByPosition(pos);
-            auto it = input_positions.find(col.name);
-            if (it != input_positions.end() && !it->second.empty())
-            {
-                is_input_position[pos] = 1;
-                ++num_input_positions;
-
-                auto & v = it->second;
-                node_to_column[inputs[v.back()]] = col;
-                v.pop_back();
-            }
-        }
+        is_read[position] = true;
+        ++num_read_positions;
+        node_to_column[inputs[index]] = header.getByPosition(position);
     }
 
     ColumnsWithTypeAndName result_columns;
@@ -2203,15 +2231,13 @@ Block ActionsDAG::updateHeader(const Block & header) const
     }
 
     Block res;
-    res.reserve(result_columns.size() + header.columns() - num_input_positions);
-    for (auto & col : result_columns)
-        res.insert(std::move(col));
+    res.reserve(result_columns.size() + header.columns() - num_read_positions);
+    for (auto & column : result_columns)
+        res.insert(std::move(column));
 
-    for (size_t i = 0; i < header.columns(); i++)
-    {
-        if (!is_input_position[i])
-            res.insert(header.data[i]);
-    }
+    for (size_t position = 0; position < header.columns(); ++position)
+        if (!is_read[position])
+            res.insert(header.getByPosition(position));
 
     return res;
 }
@@ -2336,7 +2362,8 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
 ActionsDAG ActionsDAG::foldActionsByProjection(
     const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
     const NodeRawConstPtrs & required_outputs,
-    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions)
+    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions,
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> * folded_inputs)
 {
     ActionsDAG dag;
     UnorderedMapWithMemoryTracking<const Node *, const Node *> inputs_mapping;
@@ -2385,6 +2412,8 @@ ActionsDAG ActionsDAG::foldActionsByProjection(
                             /// query, causing a match with a projection column that has different
                             /// LowCardinality wrapping.
                             mapped_input = &dag.addInput(input_name, rename->result_type);
+                            if (folded_inputs)
+                                folded_inputs->emplace(mapped_input, rename);
                             if (should_rename)
                                 mapped_input = &dag.addAlias(*mapped_input, new_input->result_name);
                         }
@@ -2549,13 +2578,15 @@ void ActionsDAG::project(const NamesWithAliases & projection, const UnorderedSet
     removeUnusedActions(keep_inputs);
 }
 
-void ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
+ActionsDAG::InputPositions ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
 {
     std::unordered_map<std::string_view, std::list<size_t>> names_map;
     size_t num_columns = sample_block.columns();
     for (size_t pos = 0; pos < num_columns; ++pos)
         names_map[sample_block.getByPosition(pos).name].push_back(pos);
 
+    InputPositions input_positions;
+    input_positions.reserve(num_columns);
     for (const auto * input : inputs)
     {
         auto & positions = names_map[input->result_name];
@@ -2563,6 +2594,7 @@ void ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
             throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
                             "Not found column {} in block {}", input->result_name, sample_block.dumpStructure());
 
+        input_positions.push_back(positions.front());
         positions.pop_front();
     }
 
@@ -2579,7 +2611,10 @@ void ActionsDAG::appendInputsForUnusedColumns(const Block & sample_block)
     {
         const auto & col = sample_block.getByPosition(pos);
         addInput(col.name, col.type);
+        input_positions.push_back(pos);
     }
+
+    return input_positions;
 }
 
 bool ActionsDAG::tryRestoreColumn(const std::string & column_name)
@@ -2802,11 +2837,7 @@ bool ActionsDAG::hasCorrelatedColumns() const noexcept
 
 bool ActionsDAG::hasArrayJoin() const noexcept
 {
-    for (const auto & node : nodes)
-        if (node.type == ActionType::ARRAY_JOIN)
-            return true;
-
-    return false;
+    return std::ranges::any_of(nodes, &Node::isArrayJoin);
 }
 
 /// Whether the node is not deterministic within the query (`rand`) or is stateful (`rowNumberInAllBlocks`),
@@ -2830,6 +2861,15 @@ bool ActionsDAG::hasStatefulFunctions() const
 bool ActionsDAG::hasNonDeterministicOrStatefulFunctions() const
 {
     return std::ranges::any_of(nodes, isNonDeterministicOrStateful);
+}
+
+bool ActionsDAG::hasBlockDependentFunctions() const
+{
+    for (const auto & node : nodes)
+        if (!allNodeFunctions(node, [](const IFunctionBase & function) { return !function.isBlockDependent(); }))
+            return true;
+
+    return false;
 }
 
 bool ActionsDAG::trivial() const noexcept
@@ -3054,6 +3094,18 @@ void ActionsDAG::removeTrivialWrappers()
     removeUnusedActions();
 }
 
+/// Whether the constants `lhs` and `rhs` of the same type are the same value. When `tryIsSameValue` does not know, e.g. for a
+/// decoded `DateTime` in `Dynamic`, `compareAt` decides: the constants come from the same query, and the check only finds a
+/// constant of the result that does not come from the source.
+static bool isSameConstantValue(const IColumn & lhs, const IDataType & lhs_type, const IColumn & rhs, const IDataType & rhs_type)
+{
+    if (const auto is_same_value = tryIsSameValue(lhs, lhs_type, 0, rhs, rhs_type, 0))
+        return *is_same_value;
+    const auto & lhs_data = isColumnConst(lhs) ? assert_cast<const ColumnConst &>(lhs).getDataColumn() : lhs;
+    const auto & rhs_data = isColumnConst(rhs) ? assert_cast<const ColumnConst &>(rhs).getDataColumn() : rhs;
+    return lhs_type.equals(rhs_type) && lhs_data.compareAt(0, 0, rhs_data, /*nan_direction_hint=*/1) == 0;
+}
+
 ActionsDAG ActionsDAG::makeConvertingActions(
     const ColumnsWithTypeAndName & source,
     const ColumnsWithTypeAndName & result,
@@ -3126,17 +3178,16 @@ ActionsDAG ActionsDAG::makeConvertingActions(
         }
 
         /// Check constants.
-        if (const auto * res_const = typeid_cast<const ColumnConst *>(res_elem.column.get()))
+        const auto * res_const = typeid_cast<const ColumnConst *>(res_elem.column.get());
+        bool check_constant_value = false;
+        if (res_const)
         {
             if (dst_node->column)
             {
                 if (ignore_constant_values)
                     dst_node = &actions_dag.addColumn(res_const->getPtr(), res_elem.type, res_elem.name);
-                else if (res_const->getField() != dst_node->column->getField())
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_COLUMN,
-                        "Cannot convert column `{}` because it is constant but values of constants are different in source and result",
-                        res_elem.name);
+                else
+                    check_constant_value = true;
             }
             else if (columns_contain_compiled_function && columns_contain_compiled_function->contains(res_elem.name))
             {
@@ -3178,6 +3229,15 @@ ActionsDAG ActionsDAG::makeConvertingActions(
             NodeRawConstPtrs children = { left_arg, right_arg };
             dst_node = &actions_dag.addFunction(func_base_cast, std::move(children), {});
         }
+
+        /// The constant of the source is converted to the type of the result: the `CAST` of a constant is folded to a constant.
+        /// It must be the same value as the constant of the result, which the next steps can use instead of the column.
+        if (check_constant_value
+            && (!dst_node->column || !isSameConstantValue(*res_const, *res_elem.type, *dst_node->column, *dst_node->result_type)))
+            throw Exception(
+                ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot convert column `{}` because it is constant but values of constants are different in source and result",
+                res_elem.name);
 
         if (materialize_constants && dst_node->column && !(res_elem.column && isColumnConst(*res_elem.column)))
         {
@@ -3253,6 +3313,54 @@ void ActionsDAG::mergeInplace(ActionsDAG && second)
     mergeInplace(std::move(second), inputs_map, false);
 }
 
+/// An implied hint in `second_nodes` reads the outputs of the first DAG by name, like the inputs of the second DAG:
+/// rebind it to what computes them, or drop it if a name has another type there.
+static void rebindImpliedIndexHints(ActionsDAG::Nodes & second_nodes, const ActionsDAG::NodeRawConstPtrs & first_outputs)
+{
+    std::unordered_map<std::string_view, const ActionsDAG::Node *> first_output_by_name;
+    for (auto & node : second_nodes)
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION)
+            continue;
+        const auto * index_hint = FunctionIndexHint::tryGet(node.function_base);
+        if (!index_hint || !index_hint->isImplied())
+            continue;
+
+        if (first_output_by_name.empty())
+            for (const auto * output_node : first_outputs)
+                first_output_by_name.emplace(output_node->result_name, output_node);
+
+        ActionsDAG::NodeRawConstPtrs sources;
+        bool renamed = false;
+        bool retyped = false;
+        for (const auto * hint_input : index_hint->getActions().getInputs())
+        {
+            auto it = first_output_by_name.find(hint_input->result_name);
+            if (it == first_output_by_name.end())
+                continue;
+            sources.push_back(it->second);
+            renamed |= it->second->type != ActionsDAG::ActionType::INPUT;
+            retyped |= !it->second->result_type->equals(*hint_input->result_type);
+        }
+        if (!renamed && !retyped)
+            continue;
+
+        ActionsDAG rebound_actions;
+        if (!retyped)
+        {
+            auto prefix = ActionsDAG::cloneSubDAG(sources, /*remove_aliases=*/ false);
+            if (!prefix.hasArrayJoin() && !prefix.hasNonDeterministic())
+                rebound_actions = ActionsDAG::merge(std::move(prefix), index_hint->getActions().clone());
+        }
+
+        auto rebound = std::make_shared<FunctionIndexHint>();
+        rebound->setActions(std::move(rebound_actions));
+        rebound->setImplied(true);
+        node.function_base = FunctionToOverloadResolverAdaptor(std::move(rebound)).build({});
+        node.function = node.function_base->prepare({});
+    }
+}
+
 void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracking<const Node *, const Node *> & inputs_map, bool remove_dangling_inputs)
 {
     auto & first = *this;
@@ -3260,51 +3368,7 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
     /// second: x (1), x (2), x (3) ==> x (3), x (2), x (1)
     /// merge: x (1), x (2), x (3), y =(first)=> x (2), z, x (4), x (3) =(second)=> x (3), x (4), x (2), z
 
-    /// An implied hint reads `first`'s outputs by name, like `second`'s inputs: rebind it to what computes them, or drop it if a name has another type there.
-    {
-        std::unordered_map<std::string_view, const Node *> first_output_by_name;
-        for (auto & node : second.nodes)
-        {
-            if (node.type != ActionType::FUNCTION)
-                continue;
-            const auto * index_hint = FunctionIndexHint::tryGet(node.function_base);
-            if (!index_hint || !index_hint->isImplied())
-                continue;
-
-            if (first_output_by_name.empty())
-                for (const auto * output_node : first.outputs)
-                    first_output_by_name.emplace(output_node->result_name, output_node);
-
-            NodeRawConstPtrs sources;
-            bool renamed = false;
-            bool retyped = false;
-            for (const auto * hint_input : index_hint->getActions().getInputs())
-            {
-                auto it = first_output_by_name.find(hint_input->result_name);
-                if (it == first_output_by_name.end())
-                    continue;
-                sources.push_back(it->second);
-                renamed |= it->second->type != ActionType::INPUT;
-                retyped |= !it->second->result_type->equals(*hint_input->result_type);
-            }
-            if (!renamed && !retyped)
-                continue;
-
-            ActionsDAG rebound_actions;
-            if (!retyped)
-            {
-                auto prefix = cloneSubDAG(sources, /*remove_aliases=*/ false);
-                if (!prefix.hasArrayJoin() && !prefix.hasNonDeterministic())
-                    rebound_actions = merge(std::move(prefix), index_hint->getActions().clone());
-            }
-
-            auto rebound = std::make_shared<FunctionIndexHint>();
-            rebound->setActions(std::move(rebound_actions));
-            rebound->setImplied(true);
-            node.function_base = FunctionToOverloadResolverAdaptor(std::move(rebound)).build({});
-            node.function = node.function_base->prepare({});
-        }
-    }
+    rebindImpliedIndexHints(second.nodes, first.outputs);
 
     /// Will store merged result in `first`.
 
@@ -3384,13 +3448,62 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
     first.nodes.splice(first.nodes.end(), std::move(second.nodes));
 }
 
-void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs)
+void ActionsDAG::splice(ActionsDAG && second, const NodeMapping & substitutions, NodeRawConstPtrs new_outputs)
 {
-    NodeNameToNode node_name_to_node;
-    mergeNodes(std::move(second), node_name_to_node, out_outputs);
+    NodeRawConstPtrs imported_inputs;
+    for (const auto * input : second.inputs)
+        if (!substitutions.contains(input))
+            imported_inputs.push_back(input);
+
+    const size_t replaced_inputs = second.inputs.size() - imported_inputs.size();
+    if (replaced_inputs != substitutions.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Cannot splice actions: {} of {} substitutions replace an input of the second DAG", replaced_inputs, substitutions.size());
+
+#ifndef NDEBUG
+    {
+        std::unordered_set<const Node *> own_nodes;
+        for (const auto & node : nodes)
+            own_nodes.insert(&node);
+        for (const auto & [input, replacement] : substitutions)
+            chassert(own_nodes.contains(replacement));
+    }
+#endif
+
+    rebindImpliedIndexHints(second.nodes, outputs);
+    inputs.reserve(inputs.size() + imported_inputs.size());
+
+    /// Nothing below throws, so this DAG never refers to a node that `second` still owns.
+    inputs.insert(inputs.end(), imported_inputs.begin(), imported_inputs.end());
+
+    for (auto & node : second.nodes)
+    {
+        for (auto & child : node.children)
+        {
+            if (auto it = substitutions.find(child); it != substitutions.end())
+                child = it->second;
+        }
+    }
+
+    for (auto & output : new_outputs)
+    {
+        if (auto it = substitutions.find(output); it != substitutions.end())
+            output = it->second;
+    }
+
+    std::erase_if(second.nodes, [&](const Node & node) { return substitutions.contains(&node); });
+    nodes.splice(nodes.end(), std::move(second.nodes));
+    outputs = std::move(new_outputs);
 }
 
-void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs)
+void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs, const NodeMapping * inputs_map)
+{
+    NodeNameToNode node_name_to_node;
+    mergeNodes(std::move(second), node_name_to_node, out_outputs, inputs_map);
+}
+
+void ActionsDAG::mergeNodes(
+    ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs, const NodeMapping * inputs_map)
 {
     if (node_name_to_node.empty())
     {
@@ -3426,6 +3539,16 @@ void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_
         {
             nodes_to_process.pop_back();
             continue;
+        }
+
+        if (inputs_map)
+        {
+            if (auto it = inputs_map->find(node); it != inputs_map->end())
+            {
+                second_node_to_result.emplace(node, it->second);
+                nodes_to_process.pop_back();
+                continue;
+            }
         }
 
         auto node_it = node_name_to_node.find(node->result_name);
@@ -3664,15 +3787,24 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
     NodeRawConstPtrs second_inputs;
     NodeRawConstPtrs first_inputs;
 
-    for (const auto * input_node : inputs)
+    VectorWithMemoryTracking<size_t> first_input_origins;
+    VectorWithMemoryTracking<SplitResult::SecondInputOrigin> second_input_origins;
+    /// For an input that both parts read: the output of the first part that returns it.
+    UnorderedMapWithMemoryTracking<const Node *, size_t> first_output_of_input;
+
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        const auto & cur = data[input_node];
+        const auto & cur = data[inputs[index]];
         if (cur.to_first)
         {
             first_inputs.push_back(cur.to_first);
+            first_input_origins.push_back(index);
 
             if (cur.to_second)
+            {
+                first_output_of_input.emplace(inputs[index], first_outputs.size());
                 first_outputs.push_back(cur.to_first);
+            }
         }
     }
 
@@ -3705,14 +3837,21 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
         }
 
         second_inputs.push_back(cur.to_second);
+        second_input_origins.push_back({.is_first_output = true, .index = first_outputs.size()});
         first_outputs.push_back(cur.to_first);
     }
 
-    for (const auto * input_node : inputs)
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        const auto & cur = data[input_node];
-        if (cur.to_second)
-            second_inputs.push_back(cur.to_second);
+        const auto & cur = data[inputs[index]];
+        if (!cur.to_second)
+            continue;
+
+        second_inputs.push_back(cur.to_second);
+        if (const auto it = first_output_of_input.find(inputs[index]); it != first_output_of_input.end())
+            second_input_origins.push_back({.is_first_output = true, .index = it->second});
+        else
+            second_input_origins.push_back({.is_first_output = false, .index = index});
     }
 
     ActionsDAG first_actions;
@@ -3732,20 +3871,17 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
             split_nodes_mapping[node] = data[node].to_first;
     }
 
-    return {std::move(first_actions), std::move(second_actions), std::move(split_nodes_mapping)};
+    return {
+        std::move(first_actions), std::move(second_actions), std::move(split_nodes_mapping),
+        std::move(first_input_origins), std::move(second_input_origins)};
 }
 
 std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoin() const
 {
-    const Node * array_join = nullptr;
-    for (const auto & node : nodes)
-        if (node.type == ActionType::ARRAY_JOIN)
-        {
-            array_join = &node;
-            break;
-        }
-    if (!array_join)
+    const auto it = std::ranges::find_if(nodes, &Node::isArrayJoin);
+    if (it == nodes.end())
         return {};
+    const Node * array_join = &*it;
 
     /// ARRAY_JOIN and its argument go to `before`, the rest to `after`; the crossing columns get unique names.
     auto split_res = split({array_join}, /*create_split_nodes_mapping=*/true, /*avoid_duplicate_inputs=*/true);
@@ -3767,6 +3903,8 @@ std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoi
             name = fmt::format("{}_{}", aj_before->result_name, i);
         after.addInput(name, array_join->result_type);
     }
+    /// This input reads the output that is appended below.
+    const bool reads_appended_output = !used;
 
     /// The step gets the array under the join's name. Erase the node by hand, removeUnusedActions keeps array joins.
     const Node * arg_out = arg_before->result_name == name ? arg_before : &before.addAlias(*arg_before, name);
@@ -3781,10 +3919,14 @@ std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoi
     }
     if (!replaced)
         before.outputs.push_back(arg_out);
+    if (reads_appended_output)
+        split_res.second_input_origins.push_back({.is_first_output = true, .index = before.outputs.size() - 1});
     before.nodes.remove_if([&](const Node & node) { return &node == aj_before; });
     before.removeUnusedActions(/*allow_remove_inputs=*/false);
 
-    return SplitArrayJoinResult{std::move(before), std::move(after), name};
+    return SplitArrayJoinResult{
+        std::move(before), std::move(after), name,
+        std::move(split_res.first_input_origins), std::move(split_res.second_input_origins)};
 }
 
 ActionsDAG::SplitResult ActionsDAG::splitActionsBeforeArrayJoin(const Names & array_joined_columns) const
@@ -3797,7 +3939,7 @@ ActionsDAG::SplitResult ActionsDAG::splitActionsBeforeArrayJoin(const Names & ar
     visitNodesPostOrder(getNodesPointers(), [&](const Node * node)
     {
         /// An arrayJoin moved below another one would swap their nesting and change the row order, so it stays put.
-        bool depend_on_array_join = node->type == ActionType::ARRAY_JOIN;
+        bool depend_on_array_join = node->isArrayJoin();
         if (node->type == ActionType::INPUT && array_joined_columns_set.contains(node->result_name))
             depend_on_array_join = true;
 
@@ -4033,7 +4175,7 @@ ConjunctionNodes getConjunctionNodes(
                 && !allNodeFunctions(
                     *node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
 
-            if (node->type != ActionsDAG::ActionType::ARRAY_JOIN
+            if (!node->isArrayJoin()
                 && node->type != ActionsDAG::ActionType::INPUT
                 && !is_deprecated_function
                 && allIndexHintsAllowed(*node, index_hints, is_index_hint_input_allowed))
@@ -4074,7 +4216,8 @@ bool conjunctDependsOnAllowedInput(const ActionsDAG::Node * conjunct, const Unor
 std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsForConjunction(
     NodeRawConstPtrs conjunction,
     const ColumnsWithTypeAndName & all_inputs,
-    UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping)
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping,
+    const NodeRawConstPtrs * source_inputs)
 {
     if (conjunction.empty())
         return {};
@@ -4098,10 +4241,24 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
             for (auto & child : node.children)
                 child = nodes_mapping[child];
 
-            if (node.type == ActionType::INPUT)
+            if (node.type == ActionType::INPUT && !source_inputs)
                 required_inputs[node.result_name].push_back(&node);
         },
         [&](const Node * node) { return nodes_mapping.contains(node); });
+
+    /// The n-th input of a name reads the n-th column of that name. So the copy of an input takes the column of
+    /// the same rank in `all_inputs`. An empty entry stands for an input that the conjunction does not read.
+    size_t unplaced_inputs = 0;
+    if (source_inputs)
+    {
+        for (const auto * input : *source_inputs)
+        {
+            const auto it = nodes_mapping.find(input);
+            const bool is_read = it != nodes_mapping.end();
+            required_inputs[input->result_name].push_back(is_read ? it->second : nullptr);
+            unplaced_inputs += is_read;
+        }
+    }
 
     const Node * result_predicate = nodes_mapping[*conjunction.begin()];
 
@@ -4122,14 +4279,19 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
     {
         const Node * input = nullptr;
         auto & list = required_inputs[col.name];
-        if (list.empty())
-            input = &actions.addInput(col);
-        else
+        if (!list.empty())
         {
             input = list.front();
             list.pop_front();
-            actions.inputs.push_back(input);
         }
+
+        if (input)
+        {
+            actions.inputs.push_back(input);
+            unplaced_inputs -= source_inputs != nullptr;
+        }
+        else
+            input = &actions.addInput(col);
 
         /// We should not add result_predicate into the outputs for the second time.
         /// If the predicate is an input, do not remove it.
@@ -4167,6 +4329,19 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
         return {};
     }
 
+    /// `all_inputs` has no column of the rank of an input that the conjunction reads.
+    if (unplaced_inputs)
+        return {};
+
+    /// The callers find the filter column by its name, so a column that is the filter must be the first of its name.
+    if (!remove_filter)
+    {
+        const auto & filter_name = actions.outputs[filter_pos]->result_name;
+        for (size_t i = 0; i < filter_pos; ++i)
+            if (actions.outputs[i]->result_name == filter_name)
+                return {};
+    }
+
     if (cloned_nodes_mapping)
         *cloned_nodes_mapping = std::move(nodes_mapping);
 
@@ -4174,19 +4349,14 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsFor
 }
 
 std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForFilterPushDown(
-    const std::string & filter_name,
+    size_t filter_output,
     bool removes_filter,
     const Names & available_inputs,
     const ColumnsWithTypeAndName & all_inputs,
     bool allow_non_deterministic_functions,
     PushDownIndexHints index_hints)
 {
-    Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
-    if (!predicate)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
-            filter_name,
-            dumpDAG());
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
 
     /// If condition is constant let's do nothing.
     /// It means there is nothing to push down or optimization was already applied.
@@ -4219,7 +4389,7 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
 
     chassert(predicate->result_type);
 
-    auto actions = createActionsForConjunction(conjunction.allowed, all_inputs);
+    auto actions = createActionsForConjunction(conjunction.allowed, all_inputs, nullptr, &inputs);
     if (!actions)
         return {};
 
@@ -4230,17 +4400,12 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
 }
 
 std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForFilterPushDown(
-    const std::string & filter_name,
+    size_t filter_output,
     bool removes_filter,
     const NodeRawConstPtrs & conjunctions_to_push,
     const ColumnsWithTypeAndName & all_inputs)
 {
-    Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
-    if (!predicate)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
-            filter_name,
-            dumpDAG());
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
 
     if (predicate->type == ActionType::COLUMN || conjunctions_to_push.empty())
         return {};
@@ -4255,7 +4420,7 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
         if (std::ranges::find(conjunctions_to_push, atom) == conjunctions_to_push.end())
             rejected.push_back(atom);
 
-    auto actions = createActionsForConjunction(conjunctions_to_push, all_inputs);
+    auto actions = createActionsForConjunction(conjunctions_to_push, all_inputs, nullptr, &inputs);
     if (!actions)
         return {};
 
@@ -4309,7 +4474,7 @@ static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet &
 }
 
 ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPushDown(
-    const std::string & filter_name,
+    size_t filter_output,
     bool removes_filter,
     const Names & left_stream_available_columns_to_push_down,
     const Block & left_stream_header,
@@ -4325,12 +4490,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     bool keep_runtime_filters_out_of_right_stream,
     bool filter_is_always_false)
 {
-    Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
-    if (!predicate)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
-            filter_name,
-            dumpDAG());
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
 
     /// If condition is constant let's do nothing.
     /// It means there is nothing to push down or optimization was already applied.
@@ -4416,9 +4576,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         both_streams_push_down_conjunctions.allowed = std::move(both_streams_value_only_conjunctions);
     }
 
-    auto is_runtime_filter = [](const Node * conjunct)
-    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
-
     /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it.
     /// A function is executed on the value behind a NULL as well, so the conjunct is not copied if a function in it that
     /// reads a value computed from such a key can throw.
@@ -4426,7 +4583,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     /// so only a NULL key of `<=>` and a NULL inside a `Tuple`, `Array` or `Map` key are considered here.
     auto may_throw_on_null_key = [&](const Node * conjunct)
     {
-        if (is_runtime_filter(conjunct))
+        if (dependsOnJoinRuntimeFilter(conjunct))
             return false;
 
         std::unordered_map<const Node *, bool> reads_null_key;
@@ -4524,7 +4681,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     {
         std::unordered_set<const Node *> remaining(side_allowed_conjunctions.begin(), side_allowed_conjunctions.end());
         for (const auto * conjunct : both_streams_push_down_conjunctions.allowed)
-            if (!keep_runtime_filters_out || !is_runtime_filter(conjunct))
+            if (!keep_runtime_filters_out || !dependsOnJoinRuntimeFilter(conjunct))
                 remaining.insert(conjunct);
 
         NodeRawConstPtrs ordered;
@@ -4758,23 +4915,29 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     return result;
 }
 
+bool ActionsDAG::dependsOnJoinRuntimeFilter(const Node * condition)
+{
+    return anyReachableNode({condition}, [](const Node * node) { return node->is_runtime_filter_id; });
+}
+
+bool ActionsDAG::removeJoinRuntimeFilterConditions(size_t filter_output, bool removes_filter)
+{
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
+    if (!dependsOnJoinRuntimeFilter(predicate))
+        return false;
+
+    /// The filter column can be an alias of the conjunction.
+    auto conditions = extractConjunctionAtomsInWrittenOrder(predicate->getWithoutAlias());
+    std::erase_if(conditions, dependsOnJoinRuntimeFilter);
+
+    return removeUnusedConjunctions(std::move(conditions), predicate, removes_filter);
+}
+
 bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter)
 {
-    bool is_filter_const = false;
-    if (rejected_conjunctions.empty())
-    {
-        /// The whole predicate was split.
-        if (removes_filter)
-        {
-            /// Like `FilterStep`, remove only the first output of the filter column's name.
-            outputs.erase(std::ranges::find(outputs, predicate));
-        }
-
-        /// An output of that name may remain: the filter column itself (e.g. used in SELECT) or a passed-through column.
-        /// Callers resolve the filter column by name, so they then turn the FilterStep into a non-filtering ExpressionStep.
-        is_filter_const = tryFindInOutputs(predicate->result_name) != nullptr;
-    }
-    else
+    /// When the whole predicate was split, it stays an output: the caller knows whether its filter removes it.
+    const bool is_whole_predicate_split = rejected_conjunctions.empty();
+    if (!is_whole_predicate_split)
     {
         /// Predicate is conjunction, where both allowed and rejected sets are not empty.
 
@@ -4858,7 +5021,7 @@ bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions
 
     removeUnusedActions(used_inputs);
 
-    return is_filter_const;
+    return is_whole_predicate_split;
 }
 namespace
 {
@@ -5786,11 +5949,19 @@ static ColumnConst::Ptr deserializeConstant(
     return ColumnConst::create(std::move(column), 0);
 }
 
+/// The nodes in the order of the serialized form: each node after its children.
+static std::vector<const ActionsDAG::Node *> getNodesInSerializedOrder(const ActionsDAG & dag)
+{
+    std::vector<const ActionsDAG::Node *> ordered_nodes;
+    visitNodesPostOrder(dag.getNodesPointers(), [&](const ActionsDAG::Node * node) { ordered_nodes.push_back(node); });
+    return ordered_nodes;
+}
+
 UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> ActionsDAG::getNodeToIdMap() const
 {
     UnorderedMapWithMemoryTracking<const Node *, size_t> node_to_id;
-    for (const auto & node : nodes)
-        node_to_id.emplace(&node, node_to_id.size());
+    for (const auto * node : getNodesInSerializedOrder(*this))
+        node_to_id.emplace(node, node_to_id.size());
 
     if (nodes.size() != node_to_id.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Duplicate nodes in ActionsDAG");
@@ -5827,8 +5998,7 @@ void ActionsDAG::serializeNodes(
     writeVarUInt(nodes_size, out);
 
     /// Reorder nodes so that children are serialized before parents. Otherwise deserialization will be more complicated.
-    std::vector<const Node *> reordered_nodes;
-    visitNodesPostOrder(getNodesPointers(), [&](const Node * node) { reordered_nodes.push_back(node); });
+    const auto reordered_nodes = getNodesInSerializedOrder(*this);
 
     UnorderedMapWithMemoryTracking<const Node *, size_t> node_to_id;
     for (const auto * node : reordered_nodes)
@@ -5843,7 +6013,12 @@ void ActionsDAG::serializeNodes(
         /// `__getScalar` reads the sender's query scalars, which a receiver may not have, so ship its value.
         const bool write_as_column = !registry.for_cache_key && node.type == ActionType::FUNCTION && node.column
             && node.function_base->getName() == "__getScalar";
-        const ActionType type = write_as_column ? ActionType::COLUMN : node.type;
+        ActionType type = node.type;
+        if (write_as_column)
+            type = ActionType::COLUMN;
+        /// an older server knows arrayJoin only as this action
+        else if (node.isArrayJoin())
+            type = ActionType::ARRAY_JOIN;
         writeIntBinary(static_cast<UInt8>(type), out);
         /// A cache key must not depend on branch-local column names, and must still tell two same-typed
         /// inputs apart - see `Node::updateHash`, which this mirrors.
@@ -6143,7 +6318,7 @@ ActionsDAG ActionsDAG::deserializeNodes(
             }
             else
             {
-                auto function = FunctionFactory::instance().get(function_name, context);
+                auto function = getOrdinaryFunction(function_name, context);
 
                 node.function_base = function->build(arguments);
                 node.function = node.function_base->prepare(arguments);

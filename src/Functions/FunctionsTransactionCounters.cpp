@@ -95,6 +95,21 @@ private:
 using FunctionTransactionLatestSnapshot = FunctionTransactionSnapshot<true>;
 using FunctionTransactionOldestSnapshot = FunctionTransactionSnapshot<false>;
 
+class FunctionTransactionCurrentSnapshot final : public FunctionConstantBase<FunctionTransactionCurrentSnapshot, UInt64, DataTypeUInt64>
+{
+    static UInt64 getSnapshot(const MergeTreeTransactionPtr & txn)
+    {
+        return txn ? txn->getSnapshot() : Tx::UnknownCSN;
+    }
+public:
+    static constexpr auto name = "transactionSnapshot";
+    /// Reads the executing node's transaction state.
+    [[nodiscard]] bool isServerConstant() const override { return true; }
+
+    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTransactionCurrentSnapshot>(context); }
+    explicit FunctionTransactionCurrentSnapshot(ContextPtr context) : FunctionConstantBase(getSnapshot(context->getCurrentTransaction()), context->isDistributed()) {}
+};
+
 }
 
 REGISTER_FUNCTION(TransactionCounters)
@@ -234,6 +249,41 @@ ROLLBACK;
     FunctionDocumentation documentation_transactionOldestSnapshot = {description_transactionOldestSnapshot, syntax_transactionOldestSnapshot, arguments_transactionOldestSnapshot, {}, returned_value_transactionOldestSnapshot, examples_transactionOldestSnapshot, introduced_in_transactionOldestSnapshot, category_transactionOldestSnapshot};
 
     factory.registerFunction<FunctionTransactionOldestSnapshot>(documentation_transactionOldestSnapshot);
+
+    FunctionDocumentation::Description description_transactionSnapshot = R"(
+<ExperimentalBadge/>
+
+Returns the CSN of the current transaction's snapshot — the snapshot
+chosen at `BEGIN`. With the SMT bounded-snapshot mechanism, this is
+the highest CSN at which this replica's local data can serve a
+consistent view; it may be below `transactionLatestSnapshot()` when
+local data trails the global CSN horizon. Returns 0 if called
+outside a transaction.
+    )";
+    FunctionDocumentation::Syntax syntax_transactionSnapshot = "transactionSnapshot()";
+    FunctionDocumentation::Arguments arguments_transactionSnapshot = {};
+    FunctionDocumentation::ReturnedValue returned_value_transactionSnapshot = {
+        "Snapshot CSN (`UInt64`) of the current transaction; 0 outside a transaction.",
+        {"UInt64"}};
+    FunctionDocumentation::Examples examples_transactionSnapshot = {
+    {
+        "Usage example",
+        R"(
+BEGIN TRANSACTION;
+SELECT transactionSnapshot();
+        )",
+        R"(
+┌─transactionSnapshot()─┐
+│                    42 │
+└───────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_transactionSnapshot = {26, 6};
+    FunctionDocumentation::Category category_transactionSnapshot = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation_transactionSnapshot = {description_transactionSnapshot, syntax_transactionSnapshot, arguments_transactionSnapshot, {}, returned_value_transactionSnapshot, examples_transactionSnapshot, introduced_in_transactionSnapshot, category_transactionSnapshot};
+
+    factory.registerFunction<FunctionTransactionCurrentSnapshot>(documentation_transactionSnapshot);
 }
 
 }

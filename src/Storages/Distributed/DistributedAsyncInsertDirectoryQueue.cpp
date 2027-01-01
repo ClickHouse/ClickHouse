@@ -67,6 +67,7 @@ namespace DistributedSetting
 {
     extern const DistributedSettingsUInt64 background_insert_batch;
     extern const DistributedSettingsMilliseconds background_insert_max_sleep_time_ms;
+    extern const DistributedSettingsUInt64 background_insert_max_retries;
     extern const DistributedSettingsMilliseconds background_insert_sleep_time_ms;
     extern const DistributedSettingsUInt64 background_insert_split_batch_on_failure;
     extern const DistributedSettingsBool fsync_directories;
@@ -149,6 +150,7 @@ DistributedAsyncInsertDirectoryQueue::DistributedAsyncInsertDirectoryQueue(
     , default_sleep_time(storage.getDistributedSettingsRef()[DistributedSetting::background_insert_sleep_time_ms].totalMilliseconds())
     , sleep_time(default_sleep_time)
     , max_sleep_time(storage.getDistributedSettingsRef()[DistributedSetting::background_insert_max_sleep_time_ms].totalMilliseconds())
+    , max_retries(storage.getDistributedSettingsRef()[DistributedSetting::background_insert_max_retries])
     , log(getLogger(getLoggerName()))
     , monitor_blocker(monitor_blocker_)
     , metric_pending_bytes(CurrentMetrics::DistributedBytesToInsert, 0)
@@ -420,6 +422,37 @@ void DistributedAsyncInsertDirectoryQueue::initializeFilesFromDisk()
         status.broken_bytes_count = broken_bytes_count;
     }
 }
+
+std::string DistributedAsyncInsertDirectoryQueue::getFailedAttemptsKey(const std::string & file_path)
+{
+    /// The same file may be referenced by different paths (e.g. the paths restored from `current_batch.txt`
+    /// contain a double slash), but its name is unique within the directory of the queue.
+    return pathToGenericString(pathFromString(file_path).filename());
+}
+
+bool DistributedAsyncInsertDirectoryQueue::registerFailedAttempt(const std::string & file_path)
+{
+    if (max_retries == 0)
+        return false;
+
+    size_t failed_attempts = 0;
+    {
+        std::lock_guard status_lock(status_mutex);
+        auto & attempts = failed_attempts_per_file[getFailedAttemptsKey(file_path)];
+        ++attempts;
+        failed_attempts = attempts;
+    }
+
+    if (failed_attempts < max_retries)
+    {
+        LOG_INFO(log, "Failed to send `{}` (attempt {} of {})", file_path, failed_attempts, max_retries);
+        return false;
+    }
+
+    LOG_ERROR(log, "Failed to send `{}` {} times, reaching `background_insert_max_retries`, it will be marked as broken", file_path, failed_attempts);
+    return true;
+}
+
 void DistributedAsyncInsertDirectoryQueue::processFiles(bool force, const SettingsChanges & settings_changes)
 try
 {
@@ -488,7 +521,8 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
         remote.initialize();
 
         bool compression_expected = connection->getCompression() == Protocol::Compression::Enable;
-        writeRemoteConvert(distributed_header, remote, compression_expected, in, log);
+        writeRemoteConvert(
+            distributed_header, remote, compression_expected, in, insert_settings, storage.getContext(), log);
         remote.onFinish();
     }
     catch (Exception & e)
@@ -497,7 +531,7 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
             thread_trace_context->root_span.addAttribute(std::current_exception());
 
         e.addMessage(fmt::format("While sending {}", file_path));
-        if (isDistributedSendBroken(e.code(), e.isRemoteException()))
+        if (isDistributedSendBroken(e.code(), e.isRemoteException()) || registerFailedAttempt(file_path))
         {
             markAsBroken(file_path);
             file_path.clear();
@@ -741,6 +775,9 @@ void DistributedAsyncInsertDirectoryQueue::markAsBroken(const std::string & file
 
         --status.files_count;
         status.bytes_count -= file_size;
+        metric_pending_files.sub();
+        metric_pending_bytes.sub(file_size);
+        failed_attempts_per_file.erase(getFailedAttemptsKey(file_path));
 
         ++status.broken_files_count;
         status.broken_bytes_count += file_size;
@@ -763,6 +800,7 @@ void DistributedAsyncInsertDirectoryQueue::markAsSend(const std::string & file_p
         metric_pending_bytes.sub(file_size);
         --status.files_count;
         status.bytes_count -= file_size;
+        failed_attempts_per_file.erase(getFailedAttemptsKey(file_path));
     }
 
     fs::remove(pathFromString(file_path));
@@ -778,21 +816,6 @@ SyncGuardPtr DistributedAsyncInsertDirectoryQueue::getDirectorySyncGuard(const s
 std::string DistributedAsyncInsertDirectoryQueue::getLoggerName() const
 {
     return storage.getStorageID().getFullTableName() + ".DistributedInsertQueue." + disk->getName();
-}
-
-void DistributedAsyncInsertDirectoryQueue::updatePath(const std::string & new_relative_path)
-{
-    task_handle->deactivate();
-    std::lock_guard lock{mutex};
-
-    {
-        std::lock_guard status_lock(status_mutex);
-        relative_path = new_relative_path;
-        path = pathToGenericString(pathFromString(disk->getPath()) / pathFromString(relative_path) / "");
-    }
-    current_batch_file_path = path + "current_batch.txt";
-
-    task_handle->activateAndSchedule();
 }
 
 ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::getPool() const
