@@ -1755,8 +1755,10 @@ void MergeTreeData::checkProperties(
     const MergeTreeSettings * alter_effective_settings,
     bool is_projection) const
 {
+    const auto current_settings = getSettings();
+
     /// The settings the table will have after this operation, used by the checks that also run on load.
-    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
+    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *current_settings;
 
     if (!new_metadata.sorting_key.definition_ast && !allow_empty_sorting_key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ORDER BY cannot be empty");
@@ -2069,7 +2071,7 @@ void MergeTreeData::checkProperties(
     /// `effective_settings` (no pending change). On the `checkAlterIsPossible` path it is the OLD
     /// (pre-`ALTER`) value, while `effective_settings` is the post-`ALTER` value; the difference
     /// lets us detect an `ALTER` that flips a gate from enabled to disabled.
-    const MergeTreeSettings & live_settings = *getSettings();
+    const MergeTreeSettings & live_settings = *current_settings;
 
     for (const auto & projection : new_metadata.projections)
     {
