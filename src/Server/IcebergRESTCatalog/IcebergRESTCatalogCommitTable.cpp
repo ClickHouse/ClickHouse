@@ -368,10 +368,12 @@ void validateExistingColumn(Int64 id, const SchemaColumn & current_column, const
 
 /// Validates that data files written with current schema stay readable with new schema.
 /// Data files store values by field id, so a field id always means same column.
+/// A field cannot get a full name that another field has too.
 /// `is_stored` is true when table already has `new_schema`, and commit selects it by its id.
 void validateSchemaEvolution(const Poco::JSON::Object & metadata, const Poco::JSON::Object & new_schema, bool is_stored)
 {
-    const auto current_columns = getSchemaColumns(*getCurrentElement(metadata, f_schemas, f_schema_id, f_current_schema_id));
+    const auto current_schema = getCurrentElement(metadata, f_schemas, f_schema_id, f_current_schema_id);
+    const auto current_columns = getSchemaColumns(*current_schema);
     const auto new_columns = getSchemaColumns(new_schema);
     const auto last_column_id = getInteger(metadata, f_last_column_id);
 
@@ -406,6 +408,9 @@ void validateSchemaEvolution(const Poco::JSON::Object & metadata, const Poco::JS
                 validateExistingColumn(id, stored->second, new_column);
         }
     }
+
+    if (const auto violation = IcebergSchemaProcessor::findDuplicateFullName(new_schema, current_schema.get()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid schema: {}", *violation);
 }
 
 /// Text of a schema without its id. Catalog assigns schema ids, so two schemas are equal when their content is equal.
@@ -637,9 +642,6 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
     }
 
     validateSchemaEvolution(*metadata, *new_schema, /*is_stored=*/ false);
-    const auto current_schema = getCurrentElement(*metadata, f_schemas, f_schema_id, f_current_schema_id);
-    if (const auto violation = IcebergSchemaProcessor::findDuplicateFullName(*new_schema, current_schema.get()))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid 'schema': {}", *violation);
 
     /// Add schema with next free id.
     const Int64 new_schema_id = max_schema_id + 1;

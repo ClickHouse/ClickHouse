@@ -2851,6 +2851,13 @@ def test_commit_schema_evolution(started_cluster):
     new_dotted_column = {"id": 8, "name": "s.c", "required": False, "type": "int"}
     response = assert_schema_rejected(schema_of(struct_column, renamed_column, new_column, new_dotted_column), "same_names")
     assert "several fields have the full name 's.c'" in response.text
+    # A commit can select an older schema in which the same fields already have this name.
+    commit_table(ns, "same_names", [], [set_current_schema(0)])
+    # After `s.c` got another name, a commit cannot select a schema in which it has the name of the struct field again.
+    commit_schema(schema_of(struct_column, renamed_column), "same_names")
+    response = commit_table(ns, "same_names", [], [set_current_schema(0)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    assert "several fields have the full name 's.c'" in response.text
 
 
 def test_clickhouse_add_column(started_cluster):
