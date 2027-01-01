@@ -168,6 +168,12 @@ for table in lambda_capture dotted_lambda_capture; do
         | grep -o -m1 'UNKNOWN_IDENTIFIER'
 done
 
+# The input field `x` is inserted into `id`, so the value of `a` cannot be computed from it, and the read of `a` is not substituted.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE misbound_value (x UInt32, id UInt32, a UInt32 DEFAULT x + 1, q UInt32 DEFAULT a + 1) ENGINE = MergeTree ORDER BY id"
+$CLICKHOUSE_CLIENT -q "INSERT INTO misbound_value (x, id, q) SELECT id, x, q FROM file('${FILE_DIR}/x_rows.jsonl', 'JSONEachRow')" 2>&1 \
+    | grep -o -m1 'UNKNOWN_IDENTIFIER'
+
 # With `enable_named_columns_in_function_tuple`, `tuple` names its elements after its arguments, so `q` is `id + 2`, as in a
 # direct insert.
 $CLICKHOUSE_CLIENT -q "

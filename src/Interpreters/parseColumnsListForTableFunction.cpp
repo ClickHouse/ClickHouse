@@ -551,9 +551,22 @@ NameSet getStorageColumnsReadByDefault(const ColumnsDescription & columns, const
     return storage_reads;
 }
 
+/// Whether the `DEFAULT` of `column` reads a column of `insertion_columns` by a name the hint gives to other insertion table columns.
+static bool isMisbound(
+    const ColumnDescription & column, const ColumnsDescription & structure_hint,
+    const NameToNameSetMap & insertion_columns_by_hint_column, const ColumnsDescription & insertion_columns)
+{
+    return std::ranges::any_of(getStorageColumnsReadByDefault(structure_hint, column), [&](const String & read)
+        {
+            auto it = insertion_columns_by_hint_column.find(read);
+            return it != insertion_columns_by_hint_column.end() && !it->second.contains(read)
+                && insertion_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, read);
+        });
+}
+
 void inlineUnwrittenColumnsInStructureHint(
-    ColumnsDescription & structure_hint, const ColumnsDescription & insertion_columns, const Names & written_columns,
-    const ContextPtr & context)
+    ColumnsDescription & structure_hint, const NameToNameSetMap & insertion_columns_by_hint_column,
+    const ColumnsDescription & insertion_columns, const Names & written_columns, const ContextPtr & context)
 {
     VectorWithMemoryTracking<String> names;
     auto expressions = make_intrusive<ASTExpressionList>();
@@ -580,28 +593,21 @@ void inlineUnwrittenColumnsInStructureHint(
     if (inliner.declined())
         return;
     for (size_t i : changed)
-        structure_hint.modify(names[i], [&](ColumnDescription & column) { column.default_desc.expression = expressions->children[i]; });
+    {
+        auto column = structure_hint.get(names[i]);
+        column.default_desc.expression = expressions->children[i];
+        if (!isMisbound(column, structure_hint, insertion_columns_by_hint_column, insertion_columns))
+            structure_hint.modify(names[i], [&](ColumnDescription & hint_column) { hint_column = column; });
+    }
 }
 
 void removeMisboundDefaultsFromStructureHint(
     ColumnsDescription & structure_hint, const NameToNameSetMap & insertion_columns_by_hint_column, const ColumnsDescription & insertion_columns)
 {
-    std::unordered_map<String, NameSet> reads;
-    for (const auto & column : structure_hint)
-        if (column.default_desc.expression)
-            reads.emplace(column.name, getStorageColumnsReadByDefault(structure_hint, column));
-
     NameSet removed;
-    for (const auto & [name, required] : reads)
-    {
-        if (std::ranges::any_of(required, [&](const String & read)
-            {
-                auto it = insertion_columns_by_hint_column.find(read);
-                return it != insertion_columns_by_hint_column.end() && !it->second.contains(read)
-                    && insertion_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, read);
-            }))
-            removed.insert(name);
-    }
+    for (const auto & column : structure_hint)
+        if (column.default_desc.expression && isMisbound(column, structure_hint, insertion_columns_by_hint_column, insertion_columns))
+            removed.insert(column.name);
 
     for (const auto & name : removed)
         structure_hint.modify(name, [](ColumnDescription & column) { column.default_desc = {}; });
