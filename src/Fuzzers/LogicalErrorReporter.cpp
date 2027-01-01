@@ -31,8 +31,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-extern std::atomic_bool continue_after_logical_error;
-
 namespace LogicalErrorReporter
 {
 
@@ -90,13 +88,9 @@ void report(std::string_view format_string, int code, bool remote, const Excepti
 void install()
 {
     if (!clickhouseGetEnv("FUZZER_CONTINUE_AFTER_LOGICAL_ERROR"))
-    {
-        /// Also in a build without a sanitizer: most of the fuzzers ignore the exceptions.
-        abort_on_logical_error = true;
         return;
-    }
     Exception::callback = report;
-    continue_after_logical_error = true;
+    abort_on_logical_error = false;
 }
 
 void setInput(const uint8_t * data, size_t size)

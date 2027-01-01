@@ -190,6 +190,11 @@ void readValue(const mysqlxx::Value & value)
         {
             getter();
         }
+        catch (const DB::Exception & e)
+        {
+            if (e.code() == DB::ErrorCodes::LOGICAL_ERROR)
+                throw;
+        }
         catch (...) // NOLINT(bugprone-empty-catch)
         {
             /// Ok: a value that is not a number or a date is not an error of the client.

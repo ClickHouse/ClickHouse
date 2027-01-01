@@ -88,10 +88,7 @@ void abortOnFailedAssertion(const String & description)
 }
 
 bool terminate_on_any_exception = false;
-std::atomic_bool abort_on_logical_error = false;
-#if USE_FUZZING_MODE
-std::atomic_bool continue_after_logical_error = false;
-#endif
+std::atomic_bool abort_on_logical_error = USE_FUZZING_MODE;
 static int terminate_status_code = 128 + SIGABRT;
 std::function<void(std::string_view format_string, int code, bool remote, const Exception::Trace & trace)> Exception::callback = {};
 
@@ -128,13 +125,10 @@ size_t Exception::handleErrorCode(
     // In debug builds and builds with sanitizers, treat LOGICAL_ERROR as an assertion failure.
     // A LOGICAL_ERROR received from another server is a failed assertion of that server, not of this one.
     // Log the message before we fail.
-    bool can_abort = code == ErrorCodes::LOGICAL_ERROR && !remote;
-#if USE_FUZZING_MODE
-    can_abort &= !continue_after_logical_error.load(std::memory_order_relaxed);
-#endif
-    if (can_abort)
+    if (code == ErrorCodes::LOGICAL_ERROR && !remote)
     {
-        if (debug_or_sanitizer_build || abort_on_logical_error.load(std::memory_order_relaxed))
+        /// A fuzzer can turn `abort_on_logical_error` off to continue (`src/Fuzzers/LogicalErrorReporter.h`).
+        if ((debug_or_sanitizer_build && !USE_FUZZING_MODE) || abort_on_logical_error.load(std::memory_order_relaxed))
             abortOnFailedAssertion(msg, format_string, trace.data(), 0, trace.size());
     }
 
