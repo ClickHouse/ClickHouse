@@ -104,7 +104,9 @@ bool collectExpressionsBeforeWindow(const QueryTreeNodePtr & node, QueryTreeNode
     {
         /// the part stores the expression, not its arguments
         result.resize(size_before);
-        result.push_back(node);
+        /// an argument of a lambda around the expression is not a column of the part
+        if (!findColumnOfOuterExpression(node))
+            result.push_back(node);
     }
 
     return has_window_function;

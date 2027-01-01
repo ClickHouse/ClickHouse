@@ -10,6 +10,7 @@
 namespace DB
 {
 
+class ColumnNode;
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 
@@ -32,6 +33,11 @@ struct AggregatesValidationParams
   * 5. Throws exception if there is GROUPING SETS or ROLLUP or CUBE or WITH TOTALS without aggregation.
   */
 void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidationParams params);
+
+/** Returns a column that the node reads and that belongs to a lambda or to `INTERPOLATE` around the node, or nullptr.
+  * An argument of a lambda inside of the node is not such a column.
+  */
+const ColumnNode * findColumnOfOuterExpression(const QueryTreeNodePtr & node);
 
 /** Validate that aggregate and window functions do not read an argument of a lambda around them or a column of `INTERPOLATE`.
   * They are calculated before the expression around them, when such a column does not exist yet.
