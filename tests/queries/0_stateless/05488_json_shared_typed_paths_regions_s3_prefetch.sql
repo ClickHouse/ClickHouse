@@ -69,9 +69,13 @@ SELECT toString(json.h.k1), json.b.size0 FROM t_s3 SETTINGS log_comment = '05488
 -- The tiny blocks are for the reads above; the query log is scanned with normal ones.
 SET max_block_size = DEFAULT;
 SYSTEM FLUSH LOGS query_log;
-SELECT 'layouts read', ProfileEvents['ObjectTypedSharedDataRegionReads'] > 0, ProfileEvents['ObjectTypedSharedDataPlainLayoutReads'] > 0
+-- With parallel replicas a remote replica can do the whole read, so the counters are summed over all the queries of a read.
+SELECT 'layouts read', sum(ProfileEvents['ObjectTypedSharedDataRegionReads']) > 0, sum(ProfileEvents['ObjectTypedSharedDataPlainLayoutReads']) > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05488_s3';
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND initial_query_id IN (
+    SELECT query_id FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish'
+        AND log_comment = '05488_s3');
 
 DROP TABLE t_mem;
 DROP TABLE t_s3;

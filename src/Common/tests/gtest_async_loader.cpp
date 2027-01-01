@@ -677,7 +677,8 @@ TEST(AsyncLoader, CustomDependencyFailure)
         FAIL(); // job should be canceled, so we never get here
     };
     auto fail_after_two = [&] (const LoadJobPtr & self, const LoadJobPtr &, std::exception_ptr & cancel) {
-        if (++error_count == 2)
+        ++error_count;
+        if (error_count == 2)
             cancel = std::make_exception_ptr(Exception(ErrorCodes::ASYNC_LOAD_CANCELED,
                 "Load job '{}' canceled: too many dependencies have failed",
                 self->name));
@@ -1312,8 +1313,9 @@ TEST(AsyncLoader, RandomDependentTasks)
 
     int tasks_left = 1000;
     tasks.reserve(tasks_left);
-    while (tasks_left-- > 0)
+    while (tasks_left > 0)
     {
+        --tasks_left;
         cv.wait(lock, [&] { return t.loader.getScheduledJobCount() < 100; });
 
         // Add one new task

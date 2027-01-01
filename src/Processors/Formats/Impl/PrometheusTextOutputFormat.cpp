@@ -161,29 +161,51 @@ void PrometheusTextOutputFormat::fixupBucketLabels(CurrentMetric & metric)
             return false;
         });
 
-    if (metric.type == "histogram")
-    {
-        /// If we have only `_count` or metric with `le="+Inf" need to create both
-        std::optional<CurrentMetric::RowValue> inf_bucket;
-        std::optional<CurrentMetric::RowValue> count_bucket;
-        for (const auto & val : metric.values)
-        {
-            if (auto it = val.labels.find("count"); it != val.labels.end())
-            {
-                inf_bucket = val;
-                inf_bucket->labels = {{"le", "+Inf"}};
-            }
-            if (auto it = val.labels.find("le"); it != val.labels.end() && it->second == "+Inf")
-            {
-                count_bucket = val;
-                count_bucket->labels = {{"count", ""}};
-            }
-        }
-        if (inf_bucket.has_value() && !count_bucket.has_value())
-            metric.values.emplace_back(*inf_bucket);
+    if (metric.type != "histogram")
+        return;
 
-        if (!inf_bucket.has_value() && count_bucket.has_value())
-            metric.values.emplace_back(*count_bucket);
+    struct HistogramSamples
+    {
+        std::optional<size_t> count;
+        std::optional<size_t> inf_bucket;
+    };
+    using Labels = decltype(CurrentMetric::RowValue::labels);
+    MapWithMemoryTracking<Labels, HistogramSamples> samples_by_series;
+    for (size_t i = 0; i < metric.values.size(); ++i)
+    {
+        const auto & labels = metric.values[i].labels;
+        const auto le = labels.find("le");
+        const bool is_inf_bucket = le != labels.end() && le->second == "+Inf";
+        const bool is_count = labels.contains("count");
+        if (!is_inf_bucket && !is_count)
+            continue;
+
+        /// Match by ordinary labels. Prometheus treats an empty label value as an absent label.
+        auto series_labels = labels;
+        std::erase_if(series_labels, [](const auto & label)
+        {
+            return label.first == "le" || label.first == "count" || label.second.empty();
+        });
+        auto & samples = samples_by_series[std::move(series_labels)];
+        if (is_count)
+            samples.count = i;
+        if (is_inf_bucket)
+            samples.inf_bucket = i;
+    }
+
+    for (const auto & [_, samples] : samples_by_series)
+    {
+        if (samples.count && samples.inf_bucket)
+            continue;
+
+        auto missing_sample = metric.values[samples.count ? *samples.count : *samples.inf_bucket];
+        missing_sample.labels.erase("le");
+        missing_sample.labels.erase("count");
+        if (samples.count)
+            missing_sample.labels.emplace("le", "+Inf");
+        else
+            missing_sample.labels.emplace("count", "");
+        metric.values.push_back(std::move(missing_sample));
     }
 }
 

@@ -221,6 +221,8 @@ void KeeperLSMTNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader
         if (out_digest)
             addToDigest(*out_digest, node.getOrCalculateDigest());
 
+        if (state.getCommittedNode(node.getPathWithHash()))
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Node {} is in the snapshot more than once", node.path.str());
         state.appendCommittedNode(node);
     }
 
