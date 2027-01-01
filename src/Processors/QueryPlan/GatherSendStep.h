@@ -13,7 +13,8 @@ namespace DB
 class GatherSendStep final : public IQueryPlanStep
 {
 public:
-    /// `maintain_sort_description_`, when set, must match `GatherReceiveStep`'s - see `updatePipeline`.
+    /// `maintain_sort_description_`, when set, must match `GatherReceiveStep`'s - see `updatePipeline`. The exception:
+    /// when all keys are constant, `GatherReceiveStep` gets an empty one.
     GatherSendStep(SharedHeader input_header_, const String & exchange_id_,
                    std::optional<SortDescription> maintain_sort_description_ = std::nullopt)
         : exchange_id(exchange_id_)
