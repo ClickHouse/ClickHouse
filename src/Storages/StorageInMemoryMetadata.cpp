@@ -1252,11 +1252,15 @@ void StorageInMemoryMetadata::dropImplicitIndicesOverLossyColumns()
 
 NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet & redefined_columns) const
 {
-    const auto references_any = [](const IAST & ast, const NameSet & names, const auto & self) -> bool
+    /// `bound` holds the formal parameters of the enclosing lambdas: `a` in `arrayMap(a -> a + 1, arr)` and
+    /// `a.b` in `arrayMap(a -> a.b, arr)` are local to the lambda and do not reference the columns `a` and `a.b`.
+    const auto references_any = [](const IAST & ast, const NameSet & names, const NameSet & bound, const auto & self) -> bool
     {
         if (const auto * identifier = ast.as<ASTIdentifier>())
         {
             const auto & name = identifier->name();
+            if (!bound.empty() && bound.contains(name.substr(0, name.find('.'))))
+                return false;
             if (names.contains(name))
                 return true;
             /// A subcolumn of the column, e.g. `b.size0`.
@@ -1265,18 +1269,16 @@ NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet &
                     return true;
             return false;
         }
-        /// The formal parameters of a lambda are local to it: `a` in `arrayMap(a -> a + 1, arr)`
-        /// does not reference a column named `a`.
         if (const auto * function = ast.as<ASTFunction>();
             function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
         {
-            NameSet body_names = names;
+            NameSet body_bound = bound;
             for (const auto & parameter : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
-                body_names.erase(parameter);
-            return !body_names.empty() && self(*function->arguments->children[1], body_names, self);
+                body_bound.insert(parameter);
+            return self(*function->arguments->children[1], names, body_bound, self);
         }
         for (const auto & child : ast.children)
-            if (self(*child, names, self))
+            if (self(*child, names, bound, self))
                 return true;
         return false;
     };
@@ -1293,7 +1295,7 @@ NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet &
                 || reached.contains(column.name))
                 continue;
 
-            if (references_any(*column.default_desc.expression, reached, references_any))
+            if (references_any(*column.default_desc.expression, reached, {}, references_any))
             {
                 /// A plain column reference has no implicit index of its own, but the expression
                 /// aliases over it reach the redefined column through it.

@@ -26,3 +26,27 @@ SELECT c FROM t_lambda_alias WHERE c = 43 SETTINGS force_data_skipping_indices =
 SELECT d FROM t_lambda_alias WHERE d = 44;
 
 DROP TABLE t_lambda_alias;
+
+-- `a.b` in `arrayMap(a -> a.b, arr)` is the field `b` of the lambda parameter `a`, not the column `a.b`.
+DROP TABLE IF EXISTS t_lambda_dotted_alias;
+CREATE TABLE t_lambda_dotted_alias
+(
+    x UInt64,
+    arr Array(Tuple(b UInt64)),
+    `a.b` UInt64 ALIAS x + 1,
+    c UInt64 ALIAS arraySum(arrayMap(a -> a.b, arr)),
+    d UInt64 ALIAS arraySum(arrayMap(y -> y.b + a.b, arr))
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS add_minmax_index_for_numeric_columns = 1, auto_statistics_types = '', index_granularity = 1000;
+
+INSERT INTO t_lambda_dotted_alias (x, arr) SELECT number, [tuple(number)] FROM numbers(100000);
+
+ALTER TABLE t_lambda_dotted_alias MODIFY COLUMN `a.b` UInt64 ALIAS x + 2;
+
+SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_lambda_dotted_alias' ORDER BY name;
+
+SELECT c FROM t_lambda_dotted_alias WHERE c = 42 SETTINGS force_data_skipping_indices = 'auto_minmax_index_c';
+SELECT d FROM t_lambda_dotted_alias WHERE d = 44;
+
+DROP TABLE t_lambda_dotted_alias;
