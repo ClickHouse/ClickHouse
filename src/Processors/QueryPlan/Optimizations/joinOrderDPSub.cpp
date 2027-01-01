@@ -170,6 +170,12 @@ private:
     [[nodiscard]] double mergeJoinCost(
         MergeJoinInput left, UInt32 left_mask, MergeJoinInput right, UInt32 right_mask, Int32 order_class, UInt64 key_classes,
         const SelectivityEstimate & selectivity) const;
+    /// The least `mergeJoinCost` of the two inputs on any keys if the join returns `joined_rows`.
+    [[nodiscard]] double minMergeJoinCost(
+        const MergeJoinInput & left, UInt32 left_mask, const MergeJoinInput & right, UInt32 right_mask, double joined_rows) const;
+    /// The share of the larger input that a sharded merge reads, see `probeReadFraction`.
+    [[nodiscard]] double mergeProbeFraction(
+        const MergeJoinInput & left, UInt32 left_mask, const MergeJoinInput & right, UInt32 right_mask) const;
     /// Whether a merge of the two inputs on the keys runs sharded by primary key ranges, as `optimizeJoinByShards` does.
     [[nodiscard]] bool isShardedMerge(
         const MergeJoinInput & left, UInt32 left_mask, const MergeJoinInput & right, UInt32 right_mask, UInt64 key_classes) const;
@@ -215,6 +221,12 @@ private:
 
     const VectorWithMemoryTracking<JoinActionRef *> & collectJoinEdgesMask(UInt32 left_mask, UInt32 right_mask);
     SelectivityEstimate computeSelectivityMask(const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask);
+    /// Accounts for the equality of the columns of an equivalence class within the relations.
+    void applyEquivalenceClass(SelectivityEstimate & estimate, size_t class_idx, UInt32 relations) const;
+    /// The fewest rows `estimateJoinedRows` may give for a join of two sides with these row estimates that make up `relations`.
+    double minJoinedRows(UInt32 relations, std::optional<UInt64> left_rows, std::optional<UInt64> right_rows);
+    /// Computes `selectivity_bound`, once per set of relations, while `minJoinedRows` runs for every split.
+    NO_INLINE void updateSelectivityBound(UInt32 relations);
 
     QueryGraph & query_graph;
     SelectivityCache expression_selectivity;
@@ -222,9 +234,8 @@ private:
 
     /** Precomputed native-mask view of the query graph for the DPsub hot path. Populated once per
     * `solve` run by `initDPsubScratch`. Each `BitSet` is packed into a `UInt` type, the outer-join
-    * restrictions are indexed by relation, and column-equivalence classes are indexed by relation so
-    * `computeSelectivityMask` only visits the classes incident to the left side instead of rescanning
-    * the whole equivalence map. The trailing fields are reusable scratch (no per-CCP allocation)
+    * restrictions are indexed by relation, and each column-equivalence class has a mask of its relations.
+    * The trailing fields are reusable scratch (no per-CCP allocation)
     */
     template <std::unsigned_integral TUInt>
     struct DPsubMaskData
@@ -250,12 +261,15 @@ private:
             UInt64 ndv_upper_bound = 0;
         };
         VectorWithMemoryTracking<VectorWithMemoryTracking<EquivMember>> equiv_classes; /// members of each distinct equivalence class
-        VectorWithMemoryTracking<VectorWithMemoryTracking<TUInt>> rel_to_classes; /// relation id -> indices into equiv_classes
         VectorWithMemoryTracking<TUInt> class_relations;             /// per equivalence class: relations of its members
 
-        VectorWithMemoryTracking<UInt64> class_visited;        /// generation stamp per equivalence class
-        UInt64 equiv_generation = 0;              /// bumped on each computeSelectivityMask call
         VectorWithMemoryTracking<JoinActionRef *> applicable_scratch; /// reused output of collectJoinEdgesMask
+
+        /// The strongest selectivity of a join that makes up `bounded_relations`, see `minJoinedRows`.
+        TUInt bounded_relations = 0;
+        SelectivityEstimate selectivity_bound;
+        /// Whether some equality within `bounded_relations` has no NDV, so that a join on it may be estimated by its larger side.
+        bool bound_assumes_unique_key = false;
 
         /// Whether the relations fall apart once cross products are set aside, computed in
         /// `initDPsubScratch` from the masks below. DPsub builds the full set out of connected
@@ -280,6 +294,7 @@ private:
 
         /// Only with `use_interesting_orders`, which needs the classes to fit into a 64-bit mask.
         bool interesting_orders = false;
+        VectorWithMemoryTracking<UInt64> set_classes;        /// per set of relations: the classes with columns in it
         UInt64 single_type_classes = 0;                      /// the classes of one type up to `Nullable` and `LowCardinality`
         /// The classes a merge join on keeps the order of its inputs: of one type, or whose equalities in the query convert
         /// both columns monotonically (see `castsKeepOrder`).
@@ -441,9 +456,8 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
     dpsub_data.equiv_classes.clear();
     dpsub_data.class_relations.clear();
     dpsub_data.class_members.clear();
-    dpsub_data.rel_to_classes.assign(num_relations, {});
     UnorderedMapWithMemoryTracking<const EquivClass *, UInt32> class_index;
-    for (const auto & [member, class_ptr] : query_graph.column_equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : query_graph.column_equivalences.getMembersInOrder())
     {
         if (!class_ptr)
             continue;
@@ -451,8 +465,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
         if (!rel || *rel >= num_relations)
             continue;
 
-        auto [it, inserted] = class_index.try_emplace(class_ptr.get(), static_cast<UInt32>(dpsub_data.equiv_classes.size()));
-        if (inserted)
+        if (class_index.try_emplace(class_ptr.get(), static_cast<UInt32>(dpsub_data.equiv_classes.size())).second)
         {
             auto & members = dpsub_data.equiv_classes.emplace_back();
             auto & relations = dpsub_data.class_relations.emplace_back(0);
@@ -469,13 +482,12 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
                 columns.push_back(equiv_member);
             }
         }
-        dpsub_data.rel_to_classes[*rel].push_back(it->second);
     }
-    dpsub_data.class_visited.assign(dpsub_data.equiv_classes.size(), 0);
-    dpsub_data.equiv_generation = 0;
+    dpsub_data.bounded_relations = 0;
 
     const size_t num_classes = dpsub_data.class_members.size();
     dpsub_data.interesting_orders = query_graph.use_interesting_orders && num_classes <= std::numeric_limits<UInt64>::digits;
+    dpsub_data.set_classes.clear();
     dpsub_data.single_type_classes = 0;
     dpsub_data.ordered_classes = 0;
     dpsub_data.rel_prefix_classes.assign(num_relations, {});
@@ -570,6 +582,17 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
 
         /// Without an input sorted by a join key no merge join beats a hash join, so costs stay as they are.
         dpsub_data.interesting_orders = std::ranges::any_of(dpsub_data.rel_prefix_classes, [](const auto & prefix) { return !prefix.empty(); });
+    }
+    if (dpsub_data.interesting_orders)
+    {
+        auto & set_classes = dpsub_data.set_classes;
+        set_classes.assign(static_cast<size_t>(1) << num_relations, 0);
+        for (size_t c = 0; c < num_classes; ++c)
+            for (size_t relation = 0; relation < num_relations; ++relation)
+                if ((dpsub_data.class_relations[c] >> relation) & 1)
+                    set_classes[static_cast<size_t>(1) << relation] |= static_cast<UInt64>(1) << c;
+        for (UInt32 set = 1; set < set_classes.size(); ++set)
+            set_classes[set] = set_classes[set & (set - 1)] | set_classes[set & (~set + 1)];
     }
 
     /// Connectivity: every predicate over two or more relations, every cross product (it links its two
@@ -883,10 +906,23 @@ double DPSubJoinOrderOptimizer::mergeJoinCost(
             right.sort_groups = distinctValues(right_mask, order_class, right.rows);
     }
     const bool sharded = isShardedMerge(left, left_mask, right, right_mask, key_classes);
-    double probe_fraction = 1.0;
-    if (sharded)
-        probe_fraction = left.rows >= right.rows ? probeReadFraction(left_mask, right_mask) : probeReadFraction(right_mask, left_mask);
-    return computeMergeJoinCost(left, right, selectivity, sharded, probe_fraction);
+    const double probe_fraction = sharded ? mergeProbeFraction(left, left_mask, right, right_mask) : 1.0;
+    return computeMergeJoinCost(left, right, estimateJoinedRows(selectivity, left.rows, right.rows), sharded, probe_fraction);
+}
+
+double DPSubJoinOrderOptimizer::minMergeJoinCost(
+    const MergeJoinInput & left, UInt32 left_mask, const MergeJoinInput & right, UInt32 right_mask, double joined_rows) const
+{
+    /// The keys may add a sort within groups or keep the merge from being sharded; both only add to the cost.
+    const bool sharded = query_graph.shard_merge_by_pk_ranges && left.shardable && right.shardable;
+    const double probe_fraction = sharded ? mergeProbeFraction(left, left_mask, right, right_mask) : 1.0;
+    return computeMergeJoinCost(left, right, joined_rows, sharded, probe_fraction);
+}
+
+double DPSubJoinOrderOptimizer::mergeProbeFraction(
+    const MergeJoinInput & left, UInt32 left_mask, const MergeJoinInput & right, UInt32 right_mask) const
+{
+    return left.rows >= right.rows ? probeReadFraction(left_mask, right_mask) : probeReadFraction(right_mask, left_mask);
 }
 
 bool DPSubJoinOrderOptimizer::isShardedMerge(
@@ -921,14 +957,7 @@ bool DPSubJoinOrderOptimizer::hasConstantShardKey(UInt32 relation_mask, UInt64 k
 
 UInt64 DPSubJoinOrderOptimizer::spanningClasses(UInt32 left_mask, UInt32 right_mask) const
 {
-    UInt64 classes = 0;
-    for (size_t c = 0; c < dpsub_data.class_relations.size(); ++c)
-    {
-        const UInt32 relations = dpsub_data.class_relations[c];
-        if ((relations & left_mask) && (relations & right_mask))
-            classes |= static_cast<UInt64>(1) << c;
-    }
-    return classes & dpsub_data.single_type_classes;
+    return dpsub_data.set_classes[left_mask] & dpsub_data.set_classes[right_mask] & dpsub_data.single_type_classes;
 }
 
 VectorWithMemoryTracking<Int32> DPSubJoinOrderOptimizer::keyOrder(UInt32 relation_mask, UInt64 key_classes, Int32 order_class) const
@@ -1108,42 +1137,70 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
 {
     auto estimate = DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
 
-    /// Account for transitively-equivalent columns spanning both sides, visiting only the classes
-    /// incident to the left relations. A generation stamp deduplicates classes without allocating
-    const UInt64 generation = ++dpsub_data.equiv_generation;
-
-    for (UInt32 remaining = left_mask; remaining;)
-    {
-        const UInt32 rel = std::countr_zero(remaining);
-        remaining &= remaining - 1;
-
-        for (UInt32 class_idx : dpsub_data.rel_to_classes[rel])
-        {
-            if (dpsub_data.class_visited[class_idx] == generation)
-                continue;
-            dpsub_data.class_visited[class_idx] = generation;
-
-            UInt64 max_ndv = 0;
-            UInt64 max_ndv_upper_bound = 0;
-            bool has_left = false;
-            bool has_right = false;
-            for (const auto & equiv_member : dpsub_data.equiv_classes[class_idx])
-            {
-                if (left_mask & equiv_member.relation_bit)
-                    has_left = true;
-                else if (right_mask & equiv_member.relation_bit)
-                    has_right = true;
-                else
-                    continue;
-                max_ndv = std::max(max_ndv, equiv_member.ndv.value_or(0));
-                max_ndv_upper_bound = std::max(max_ndv_upper_bound, equiv_member.ndv_upper_bound);
-            }
-            if (has_left && has_right)
-                applyEquiKeyDistinctValues(estimate, max_ndv, max_ndv_upper_bound);
-        }
-    }
+    /// Account for transitively-equivalent columns spanning both sides.
+    for (size_t c = 0; c < dpsub_data.class_relations.size(); ++c)
+        if ((dpsub_data.class_relations[c] & left_mask) && (dpsub_data.class_relations[c] & right_mask))
+            applyEquivalenceClass(estimate, c, left_mask | right_mask);
 
     return estimate;
+}
+
+void DPSubJoinOrderOptimizer::applyEquivalenceClass(SelectivityEstimate & estimate, size_t class_idx, UInt32 relations) const
+{
+    UInt64 max_ndv = 0;
+    UInt64 max_ndv_upper_bound = 0;
+    for (const auto & member : dpsub_data.equiv_classes[class_idx])
+    {
+        if (!(member.relation_bit & relations))
+            continue;
+        max_ndv = std::max(max_ndv, member.ndv.value_or(0));
+        max_ndv_upper_bound = std::max(max_ndv_upper_bound, member.ndv_upper_bound);
+    }
+    applyEquiKeyDistinctValues(estimate, max_ndv, max_ndv_upper_bound);
+}
+
+void DPSubJoinOrderOptimizer::updateSelectivityBound(UInt32 relations)
+{
+    /// Each split of a set of relations applies a part of the conditions and equivalences within the set, so the
+    /// selectivity of all of them bounds every split.
+    SelectivityEstimate bound;
+    bool assumes_unique_key = false;
+    auto add = [&](const SelectivityEstimate & estimate)
+    {
+        bound.add(estimate);
+        assumes_unique_key |= estimate.assumesUniqueKey();
+    };
+    for (size_t i = 0; i < query_graph.edges.size(); ++i)
+        if (query_graph.edges[i] && !(dpsub_data.edge_source_mask[i] & ~relations))
+            add(DB::computeSelectivity(query_graph, dp_table, expression_selectivity, query_graph.edges[i]));
+    for (size_t c = 0; c < dpsub_data.class_relations.size(); ++c)
+    {
+        if (std::popcount(dpsub_data.class_relations[c] & relations) < 2)
+            continue;
+        SelectivityEstimate estimate;
+        applyEquivalenceClass(estimate, c, relations);
+        add(estimate);
+    }
+    dpsub_data.bounded_relations = relations;
+    dpsub_data.selectivity_bound = bound;
+    dpsub_data.bound_assumes_unique_key = assumes_unique_key;
+}
+
+double DPSubJoinOrderOptimizer::minJoinedRows(UInt32 relations, std::optional<UInt64> left_rows, std::optional<UInt64> right_rows)
+{
+    /// All splits of a set of relations are enumerated in a row.
+    if (dpsub_data.bounded_relations != relations)
+        updateSelectivityBound(relations);
+
+    const auto & bound = dpsub_data.selectivity_bound;
+    const auto left = static_cast<double>(left_rows.value_or(1));
+    const auto right = static_cast<double>(right_rows.value_or(1));
+    if (!left_rows || !right_rows)
+        return bound.reported_value * left * right;
+    if (!dpsub_data.bound_assumes_unique_key)
+        return bound.value * left * right;
+    const double without_ndv = std::min(std::max(left, right), left * right);
+    return bound.reliable ? std::min(without_ndv, bound.value * left * right) : without_ndv;
 }
 
 template <typename DPTable, std::unsigned_integral TUInt>
@@ -1349,6 +1406,12 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::solve()
     }
 
     Checker checker(n, *this);
+    /// An equivalence class connects all of its relations, also those without a condition between them.
+    for (const Bitvector relations : dpsub_data.class_relations)
+        for (size_t i = 0; i < n; ++i)
+            if (const Bitvector relation = static_cast<Bitvector>(1) << i; relations & relation)
+                checker.getDPTable()[relation].neighbor |= relations & ~relation;
+
     Enumerator enumerator(n, log);
     enumerator.enumerate(checker, query_graph);
 

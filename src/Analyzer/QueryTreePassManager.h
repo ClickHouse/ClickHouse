@@ -54,12 +54,26 @@ private:
     std::vector<QueryTreePassPtr> passes;
 };
 
+/// The `SELECT` interpreter collects result column origins between these two groups of passes.
+void addQueryTreeResolvePasses(
+    QueryTreePassManager & manager,
+    bool only_analyze,
+    bool positional_arguments_already_resolved,
+    StoragePtr replaced_storage,
+    bool view_source_in_subqueries,
+    bool allow_compound_table_identifier_qualification,
+    bool header_must_not_change);
+
+void addQueryTreeOptimizationPasses(QueryTreePassManager & manager, const QueryTreeNodePtr & resolved_query);
+
+/// Register the full list, including for `EXPLAIN QUERY TREE` with a specified pass number.
 void addQueryTreePasses(
     QueryTreePassManager & manager,
     bool only_analyze = false,
     bool positional_arguments_already_resolved = false,
     StoragePtr replaced_storage = nullptr,
     bool view_source_in_subqueries = false,
-    bool allow_compound_table_identifier_qualification = true);
+    bool allow_compound_table_identifier_qualification = true,
+    bool header_must_not_change = false);
 
 }

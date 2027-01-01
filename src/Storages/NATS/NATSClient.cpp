@@ -9,21 +9,17 @@
 #include <base/scope_guard.h>
 #include <IO/ReadHelpers.h>
 
-#include "config.h"
-
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/evp.h>
-#endif
 
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -31,7 +27,6 @@
 #include <algorithm>
 #include <cstring>
 #include <random>
-#include <sstream>
 
 
 namespace DB
@@ -43,7 +38,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_CONNECT_NATS;
     extern const int INCORRECT_DATA;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
@@ -230,7 +224,6 @@ String signNonce(std::string_view seed, std::string_view nonce)
     if ((bytes[0] & 0xF8) != (18 << 3))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid NATS credentials: the NKey is not a seed");
 
-#if USE_SSL
     EVP_PKEY * key = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, bytes + 2, 32);
     if (!key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid NATS credentials: cannot load the Ed25519 key");
@@ -244,12 +237,8 @@ String signNonce(std::string_view seed, std::string_view nonce)
     if (!ok)
         throw Exception(ErrorCodes::CANNOT_CONNECT_NATS, "Cannot sign the nonce of the NATS server");
     return base64Encode(String(reinterpret_cast<const char *>(signature), signature_size), /* url_encoding */ true, /* no_padding */ true);
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "NATS credentials need SSL support, which ClickHouse was built without");
-#endif
 }
 
-#if USE_SSL
 Poco::Net::Context::Ptr makeTLSContext(const TLSSettings & tls)
 {
     Poco::Net::Context::Params params;
@@ -263,7 +252,6 @@ Poco::Net::Context::Ptr makeTLSContext(const TLSSettings & tls)
     context->enableExtendedCertificateVerification(tls.verify_server);
     return context;
 }
-#endif
 
 }
 
@@ -377,9 +365,8 @@ ServerAddress ServerAddress::parse(std::string_view url)
     return address;
 }
 
-void validateTLSSettings([[maybe_unused]] const TLSSettings & tls)
+void validateTLSSettings(const TLSSettings & tls)
 {
-#if USE_SSL
     /// Loaded one by one, to tell which of them is wrong.
     if (!tls.ca_file.empty())
     {
@@ -411,9 +398,6 @@ void validateTLSSettings([[maybe_unused]] const TLSSettings & tls)
                 tls.client_cert_file, tls.client_key_file, e.displayText());
         }
     }
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to NATS are disabled, because ClickHouse was built without SSL support");
-#endif
 }
 
 
@@ -567,9 +551,7 @@ void Connection::handshake(const ServerAddress & server)
         connect.set("pass", String(std::string_view(authentication.password)));
     }
 
-    std::ostringstream connect_json; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    connect.stringify(connect_json);
-    writeLine("CONNECT " + connect_json.str());
+    writeLine("CONNECT " + connect.stringify());
     writeLine("PING");
     flushOutput();
 
@@ -639,9 +621,8 @@ void Connection::updateDiscoveredServers(const Poco::JSON::Object & info)
     discovered_servers = std::move(servers);
 }
 
-void Connection::startTLS([[maybe_unused]] const ServerAddress & server)
+void Connection::startTLS(const ServerAddress & server)
 {
-#if USE_SSL
     /// The server sends nothing after `INFO` until the client starts the TLS handshake, so nothing is buffered.
     output.clear();
     input.clear();
@@ -663,9 +644,6 @@ void Connection::startTLS([[maybe_unused]] const ServerAddress & server)
     socket->setReceiveTimeout(settings.request_timeout);
     socket->setSendTimeout(settings.request_timeout);
     socket->setBlocking(false);
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to NATS are disabled, because ClickHouse was built without SSL support");
-#endif
 }
 
 void Connection::fail(const String & message)
@@ -727,12 +705,10 @@ void Connection::flushOutput()
             continue;
         }
 
-        /// Would block. TLS may need to read before it can write (renegotiation).
+        /// Would block. TLS may need to read before it can write (renegotiation); a plain socket returns -1 for `EAGAIN`.
         int mode = Poco::Net::Socket::SELECT_WRITE;
-#if USE_SSL
-        if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
+        if (socket->secure() && rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
             mode = Poco::Net::Socket::SELECT_READ;
-#endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
         if (remaining <= 0 || !socket->poll(Poco::Timespan(remaining), mode | Poco::Net::Socket::SELECT_ERROR))
             fail("timeout while writing to the server");
@@ -760,10 +736,8 @@ bool Connection::waitForInput(Clock::time_point deadline)
 
         /// Would block: nothing complete has arrived yet (with TLS, possibly a part of a record).
         int mode = Poco::Net::Socket::SELECT_READ;
-#if USE_SSL
         if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE)
             mode = Poco::Net::Socket::SELECT_WRITE;
-#endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
         if (remaining <= 0 || !socket->poll(Poco::Timespan(remaining), mode | Poco::Net::Socket::SELECT_ERROR))
             return false;
@@ -1041,7 +1015,8 @@ UInt64 Connection::subscribe(const String & subject, const String & queue_group)
     checkToken(queue_group, "queue group", /* allow_empty */ true);
     return guarded([&]
     {
-        const UInt64 sid = next_sid++;
+        const UInt64 sid = next_sid;
+        ++next_sid;
         if (queue_group.empty())
             writeLine(fmt::format("SUB {} {}", subject, sid));
         else
@@ -1086,7 +1061,8 @@ void Connection::flush()
         writeLine("PING");
         flushOutput();
         /// The server answers every `PING` in order, so this one is answered by the `PONG` with this number.
-        const UInt64 expected_pongs = ++pings_sent;
+        ++pings_sent;
+        const UInt64 expected_pongs = pings_sent;
         last_ping = Clock::now();
 
         const auto deadline = Clock::now() + std::chrono::microseconds(settings.request_timeout.totalMicroseconds());
@@ -1158,7 +1134,9 @@ String Connection::newInbox()
 {
     /// Not under `<inbox_prefix>.r.*`, the subscription for the replies of `request`: a message that matched both would be
     /// delivered twice.
-    return fmt::format("{}.i.{}", inbox_prefix, next_inbox++);
+    const UInt64 inbox_id = next_inbox;
+    ++next_inbox;
+    return fmt::format("{}.i.{}", inbox_prefix, inbox_id);
 }
 
 Message Connection::request(const String & subject, std::string_view data, Poco::Timespan timeout)
@@ -1179,7 +1157,9 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
         }
     }
 
-    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, next_inbox++);
+    const UInt64 inbox_id = next_inbox;
+    ++next_inbox;
+    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, inbox_id);
     publish(subject, reply_subject, data);
     awaited_reply = reply_subject;
     SCOPE_EXIT({

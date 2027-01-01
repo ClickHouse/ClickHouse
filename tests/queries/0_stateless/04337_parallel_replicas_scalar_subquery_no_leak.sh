@@ -53,14 +53,8 @@ echo -n 'scalar over nested union, coordinators: '
 coordinators_for "SELECT (SELECT count() FROM (SELECT a FROM t_pr_scalar UNION ALL SELECT a FROM t_pr_scalar))" union
 
 # Control: a top-level query over the same data still uses parallel replicas. Expect > 0.
-# Pinned to the query-based implementation for now: a UNION whose branches read the same table
-# is left local by the plan-based one on purpose (collectReadsToDistribute), because the coordinator
-# drives every read of a shipped fragment and cannot tell duplicate announcements for one table
-# apart - the very failure this test guards. Removing this pin requires a protocol / coordinator
-# change rather than a local cleanup. The assertions above are not pinned and hold for both
-# implementations.
 echo -n 'top-level query uses parallel replicas: '
-echo $(( $(coordinators_for "SELECT count() FROM (SELECT a FROM t_pr_scalar UNION ALL SELECT a FROM t_pr_scalar)" top ", parallel_replicas_plan_based = 0") > 0 ))
+echo $(( $(coordinators_for "SELECT count() FROM (SELECT a FROM t_pr_scalar UNION ALL SELECT a FROM t_pr_scalar)" top) > 0 ))
 
 # The scalar subqueries must also still return correct results.
 echo -n 'scalar results correct: '

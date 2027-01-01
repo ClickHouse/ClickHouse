@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Tags: no-fasttest, no-parallel-replicas
-# no-fasttest: requires clickhouse_driver, and the interserver secret requires SSL
+# no-fasttest: requires clickhouse_driver
 # no-parallel-replicas: the test checks the user of the queries that a Distributed table sends to its shards
 
 # A user keeps an open TCP connection. Then an admin renames the user and creates a different user with the old name.
