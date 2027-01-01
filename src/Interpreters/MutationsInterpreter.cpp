@@ -921,22 +921,9 @@ MutationsInterpreter::MutationsInterpreter(
     prepare(!settings.can_execute);
 }
 
-MutationsInterpreter::MutationsInterpreter(
-    Source source_,
-    StorageMetadataPtr metadata_snapshot_,
-    MutationCommands commands_,
-    Names available_columns_,
-    ContextPtr context_,
-    Settings settings_)
-    : source(std::move(source_))
-    , metadata_snapshot(metadata_snapshot_)
-    , commands(std::move(commands_))
-    , available_columns(std::move(available_columns_))
-    , settings(std::move(settings_))
-    , select_limits(SelectQueryOptions().analyze(!settings.can_execute).ignoreLimits())
-    , logger(getLogger("MutationsInterpreter(" + source.getStorage()->getStorageID().getFullTableName() + ")"))
+static ContextPtr createContextForMutation(const ContextPtr & context)
 {
-    auto new_context = Context::createCopy(context_);
+    auto new_context = Context::createCopy(context);
 
     /// Mutation source reads build a synthetic `SELECT` without a table expression,
     /// so parallel replicas must not be used for them.
@@ -952,7 +939,90 @@ MutationsInterpreter::MutationsInterpreter(
     /// the source reads.
     new_context->setSetting("query_plan_convert_join_to_in", Field(0));
 
-    context = std::move(new_context);
+    return new_context;
+}
+
+MutationsInterpreter::MutationsInterpreter(
+    Source source_,
+    StorageMetadataPtr metadata_snapshot_,
+    MutationCommands commands_,
+    Names available_columns_,
+    ContextPtr context_,
+    Settings settings_)
+    : source(std::move(source_))
+    , metadata_snapshot(metadata_snapshot_)
+    , commands(std::move(commands_))
+    , available_columns(std::move(available_columns_))
+    , settings(std::move(settings_))
+    , select_limits(SelectQueryOptions().analyze(!settings.can_execute).ignoreLimits())
+    , logger(getLogger("MutationsInterpreter(" + source.getStorage()->getStorageID().getFullTableName() + ")"))
+{
+    context = createContextForMutation(context_);
+}
+
+/// Collects the storage columns that a resolved expression reads, and throws if it depends on anything else.
+static void collectColumnsReadOnFly(const QueryTreeNodePtr & node, const ColumnsDescription & columns, NameOrderedSet & read_columns)
+{
+    const auto node_type = node->getNodeType();
+    if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "ALTER UPDATE/ALTER DELETE statement that reads a table cannot be applied on fly: {}", node->formatASTForErrorMessage());
+
+    bool is_deterministic = true;
+    if (const auto * column_node = node->as<ColumnNode>())
+    {
+        /// An ALIAS column reads what its expression, a child of the node, reads. A lambda parameter reads nothing.
+        const auto column_source = column_node->getColumnSourceOrNull();
+        if (!column_node->hasExpression() && column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE)
+        {
+            const auto & name = column_node->getColumnName();
+            const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+            read_columns.insert(column ? column->getNameInStorage() : name);
+        }
+    }
+    else if (const auto * constant_node = node->as<ConstantNode>())
+    {
+        /// `currentDatabase()` or a scalar subquery is folded, and only the source expression shows it.
+        if (constant_node->hasSourceExpression())
+            collectColumnsReadOnFly(constant_node->getSourceExpression(), columns, read_columns);
+        is_deterministic = constant_node->isDeterministic();
+    }
+    else if (const auto * function_node = node->as<FunctionNode>())
+    {
+        const auto function = function_node->getFunction();
+        is_deterministic = !function || function->isDeterministic();
+    }
+
+    if (!is_deterministic)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "ALTER UPDATE/ALTER DELETE statement with a non-deterministic expression cannot be applied on fly: {}",
+            node->formatASTForErrorMessage());
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectColumnsReadOnFly(child, columns, read_columns);
+}
+
+NameOrderedSet getColumnsReadByCommandOnFly(
+    const MutationCommand & command, const StoragePtr & storage, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context)
+{
+    const auto alter = command.ast();
+    auto expressions = make_intrusive<ASTExpressionList>();
+    if (alter->predicate)
+        expressions->children.push_back(alter->predicate->clone());
+    if (alter->update_assignments)
+        for (const auto & assignment : alter->update_assignments->children)
+            expressions->children.push_back(assignment->as<ASTAssignment &>().expression()->clone());
+
+    const auto execution_context = createContextForMutation(context);
+    auto expression = buildQueryTree(expressions, execution_context);
+    auto table_node = std::make_shared<TableNode>(
+        storage, TableLockHolder{}, storage->getStorageSnapshotWithoutData(metadata_snapshot, execution_context));
+    QueryAnalyzer(/*only_analyze=*/true).resolve(expression, table_node, execution_context);
+
+    NameOrderedSet read_columns;
+    collectColumnsReadOnFly(expression, metadata_snapshot->getColumns(), read_columns);
+    return read_columns;
 }
 
 static NameSet getKeyColumns(const MutationsInterpreter::Source & source, const StorageMetadataPtr & metadata_snapshot)
@@ -2382,29 +2452,6 @@ QueryTreeNodePtr makeDeletingCommandIndexNode(
     return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
 }
 
-/// An on-fly read evaluates the pending commands itself, so they must depend only on the columns of the table. The names must already
-/// be bound: `currentDatabase` and `arrayMap(rand, arr)` call a function, unless the name is an alias, and `x IN t` reads a table.
-void checkCommandsCanBeAppliedOnFly(const QueryTreeNodePtr & node)
-{
-    const auto node_type = node->getNodeType();
-    if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "ALTER UPDATE/ALTER DELETE statement that reads a table cannot be applied on fly: {}", node->formatASTForErrorMessage());
-
-    const auto * function_node = node->as<FunctionNode>();
-    const auto function = function_node ? function_node->getFunction() : nullptr;
-    /// The analyzer folds a call such as `currentDatabase()` into a constant.
-    const auto * constant_node = node->as<ConstantNode>();
-    if ((function && !function->isDeterministic()) || (constant_node && !constant_node->isDeterministic()))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "ALTER UPDATE/ALTER DELETE statement with a non-deterministic expression cannot be applied on fly: {}",
-            node->toAST({.use_source_expression_for_constants = true})->formatForErrorMessage());
-
-    for (const auto & child : node->getChildren())
-        if (child)
-            checkCommandsCanBeAppliedOnFly(child);
-}
-
 }
 
 void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_stages, bool dry_run)
@@ -2531,10 +2578,6 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
         query_analyzer.resolve(expression, table_node, execution_context);
         createUniqueAliasesIfNecessary(expression, execution_context);
-
-        /// The other stages recalculate `MATERIALIZED` columns.
-        if (settings.apply_on_fly_for_read && (!stage.filters.empty() || stage.has_command_assignments))
-            checkCommandsCanBeAppliedOnFly(expression);
 
         /// 2. Set up PlannerContext, collect source columns and sets.
         auto global_planner_context = std::make_shared<GlobalPlannerContext>(

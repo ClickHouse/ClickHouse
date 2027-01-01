@@ -5,24 +5,17 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MutationCommands.h>
-#include <Analyzer/Identifier.h>
-#include <Analyzer/Resolve/IdentifierResolver.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/StorageID.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <queue>
@@ -41,13 +34,6 @@ namespace ProfileEvents
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
-    extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
-    extern const SettingsBool enable_table_namespaces;
-}
 
 namespace ErrorCodes
 {
@@ -456,8 +442,8 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     if (mutation_commands.empty())
         return {};
 
-    const StorageID table_id = part_info.getDataPart()->storage.getStorageID();
-    auto chain = buildMutationChainForRead(read_columns, metadata_snapshot, table_id, context);
+    const auto storage = const_cast<MergeTreeData &>(part_info.getDataPart()->storage).shared_from_this();
+    auto chain = buildMutationChainForRead(read_columns, metadata_snapshot, storage, context);
     auto settings = ExpressionActionsSettings(context);
 
     /// Columns the surviving on-fly chain will overwrite. Attached to every
@@ -648,7 +634,7 @@ static void addColumnsRequiredForMaterialized(
 AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRead(
     const NamesAndTypesList & read_columns,
     const StorageMetadataPtr & metadata_snapshot,
-    const StorageID & table_id,
+    const StoragePtr & storage,
     const ContextPtr & context) const
 {
     MutationChainForRead chain;
@@ -668,11 +654,19 @@ AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRe
     /// possibly a MATERIALIZED column (`DELETE WHERE m2 > 100`) whose own dependencies the next round
     /// adds in turn.
     size_t old_read_columns_size = 0;
+    std::unordered_map<String, NameOrderedSet> columns_by_command;
+    const auto get_columns_read_by_command = [&](const MutationCommand & command) -> const NameOrderedSet &
+    {
+        auto [it, inserted] = columns_by_command.try_emplace(command.ast_text);
+        if (inserted)
+            it->second = getColumnsReadByCommandOnFly(command, storage, metadata_snapshot, context);
+        return it->second;
+    };
     do
     {
         old_read_columns_size = chain.read_columns.size();
         addColumnsRequiredForMaterialized(chain.read_columns, read_columns_set, dependencies, all_updated_columns);
-        chain.commands = filterMutationCommands(chain.read_columns, read_columns_set, metadata_snapshot, table_id, context);
+        chain.commands = filterMutationCommands(chain.read_columns, read_columns_set, get_columns_read_by_command);
     } while (old_read_columns_size != chain.read_columns.size());
 
     return chain;
@@ -717,191 +711,11 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
     return interpreter.getMutationActions();
 }
 
-namespace
-{
-
-/// Collects the storage columns, physical or virtual, that the identifiers of a mutation command may read.
-/// An ALIAS column reads what its definition reads, a flattened Nested group its columns. A lambda parameter inside its lambda
-/// reads nothing. Any other name, such as an alias defined in the command, is skipped. It can also be a function or a table,
-/// so `MutationsInterpreter` refuses a command that depends on more than the columns once the analyzer has bound the names.
-class ColumnsReadByCommandCollector
-{
-public:
-    ColumnsReadByCommandCollector(const StorageInMemoryMetadata & metadata_, const StorageID & table_id_, const ContextPtr & context_)
-        : metadata(metadata_)
-        , table_id(table_id_)
-        , prefer_name_after_table_qualifier(context_->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn])
-        , allow_compound_nested_members(
-              context_->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested])
-        , allow_table_paths(context_->getSettingsRef()[Setting::enable_table_namespaces])
-    {
-    }
-
-    void collect(const MutationCommand & command, NameOrderedSet & columns)
-    {
-        const auto alter = command.ast();
-        for (const IAST * expressions : {alter->update_assignments, alter->predicate})
-            if (expressions)
-                collect(*expressions, columns);
-    }
-
-private:
-    void collect(const IAST & ast, NameOrderedSet & columns)
-    {
-        if (const auto * function = ast.as<ASTFunction>();
-            function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
-        {
-            const auto & arguments = function->arguments->children;
-            const size_t enclosing_parameters = lambda_parameters.size();
-            if (const auto * parameters = arguments[0]->as<ASTFunction>(); parameters && parameters->arguments)
-            {
-                for (const auto & parameter : parameters->arguments->children)
-                    if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
-                        lambda_parameters.push_back(parameter_identifier->name());
-            }
-            else if (const auto * parameter_identifier = arguments[0]->as<ASTIdentifier>())
-            {
-                lambda_parameters.push_back(parameter_identifier->name());
-            }
-
-            collect(*arguments[1], columns);
-            lambda_parameters.resize(enclosing_parameters);
-            return;
-        }
-
-        /// Also an `ASTTableIdentifier`.
-        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
-        {
-            /// Inside a lambda body a name bound by it is the parameter, or a subcolumn of it, even if a column of that name exists.
-            const auto & name_parts = identifier->name_parts;
-            if (name_parts.empty() || std::ranges::contains(lambda_parameters, identifier->name())
-                || std::ranges::contains(lambda_parameters, name_parts.front()))
-                return;
-
-            /// A name reads the columns of the one interpretation the analyzer binds, in its order: the whole name (first the name after
-            /// `table.` with `analyzer_compatibility_prefer_alias_over_subcolumn`), then after `table.`, then after `database.table.`.
-            const Identifier full_name(name_parts);
-            const size_t table_parts = numberOfPartsMatchingTableName(full_name, 0, table_id.table_name, allow_table_paths);
-            const bool qualified_by_table = table_parts > 0 && table_parts < name_parts.size();
-            if (qualified_by_table && prefer_name_after_table_qualifier && addNameAfterQualifier(name_parts, table_parts, columns))
-                return;
-            if (addNameAfterQualifier(name_parts, 0, columns))
-                return;
-            if (qualified_by_table && addNameAfterQualifier(name_parts, table_parts, columns))
-                return;
-            if (name_parts[0] == table_id.database_name)
-            {
-                const size_t parts = numberOfPartsMatchingTableName(full_name, 1, table_id.table_name, allow_table_paths);
-                if (parts > 0 && parts + 1 < name_parts.size())
-                    addNameAfterQualifier(name_parts, parts + 1, columns);
-            }
-            return;
-        }
-
-        for (const auto & child : ast.children)
-            collect(*child, columns);
-    }
-
-    bool addNameAfterQualifier(const std::vector<String> & name_parts, size_t qualifier_parts, NameOrderedSet & columns)
-    {
-        String name;
-        for (size_t i = qualifier_parts; i < name_parts.size(); ++i)
-        {
-            if (i > qualifier_parts)
-                name += '.';
-            name += name_parts[i];
-        }
-
-        if (const auto * column = tryGetReadableColumn(name))
-        {
-            addColumn(*column, columns);
-            return true;
-        }
-
-        if (metadata.virtuals.has(name))
-        {
-            columns.insert(name);
-            return true;
-        }
-
-        /// The shortest prefix that is a column whose type has the rest as a subcolumn, as the analyzer binds it.
-        for (const auto & [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
-        {
-            const auto * column = tryGetReadableColumn(String(column_name));
-            if (column && column->type->tryGetSubcolumnType(subcolumn_name))
-            {
-                addColumn(*column, columns);
-                return true;
-            }
-        }
-
-        if (name_parts.size() - qualifier_parts != 1)
-            return false;
-
-        /// A flattened Nested group is the Array columns `name.<suffix>` of the table.
-        const String member_prefix = name + '.';
-        bool found_member = false;
-        for (const auto & column : metadata.getColumns())
-        {
-            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral || !column.name.starts_with(member_prefix)
-                || !typeid_cast<const DataTypeArray *>(column.type.get()))
-                continue;
-            if (!allow_compound_nested_members && column.name.find('.', member_prefix.size()) != String::npos)
-                continue;
-            addColumn(column, columns);
-            found_member = true;
-        }
-        return found_member;
-    }
-
-    /// EPHEMERAL columns exist only in INSERT, so the analyzer does not bind names to them.
-    [[nodiscard]] const ColumnDescription * tryGetReadableColumn(const String & name) const
-    {
-        const auto * column = metadata.getColumns().tryGet(name);
-        return column && column->default_desc.kind != ColumnDefaultKind::Ephemeral ? column : nullptr;
-    }
-
-    void addColumn(const ColumnDescription & column, NameOrderedSet & columns)
-    {
-        const auto & expression = column.default_desc.expression;
-        if (column.default_desc.kind != ColumnDefaultKind::Alias)
-        {
-            columns.insert(column.name);
-            return;
-        }
-
-        if (!expression || !followed_aliases.emplace(column.name).second)
-            return;
-
-        /// A definition is authored at table scope: the enclosing lambdas do not bind its names, and the whole name always goes first.
-        auto enclosing_lambda_parameters = std::exchange(lambda_parameters, {});
-        const bool enclosing_prefer_name_after_table_qualifier = std::exchange(prefer_name_after_table_qualifier, false);
-        collect(*expression, columns);
-        lambda_parameters = std::move(enclosing_lambda_parameters);
-        prefer_name_after_table_qualifier = enclosing_prefer_name_after_table_qualifier;
-    }
-
-    const StorageInMemoryMetadata & metadata;
-    const StorageID & table_id;
-    bool prefer_name_after_table_qualifier;
-    bool allow_compound_nested_members;
-    bool allow_table_paths;
-    /// Each definition is walked once, which bounds diamond-shaped chains of aliases.
-    NameSet followed_aliases;
-    std::vector<String> lambda_parameters;
-};
-
-}
-
 MutationCommands AlterConversions::filterMutationCommands(
     Names & read_columns,
     NameSet & read_columns_set,
-    const StorageMetadataPtr & metadata_snapshot,
-    const StorageID & table_id,
-    const ContextPtr & context) const
+    const std::function<const NameOrderedSet &(const MutationCommand &)> & get_columns_read_by_command) const
 {
-    /// The read set is keyed on storage columns, so a command contributes the storage columns its identifiers read.
-    ColumnsReadByCommandCollector collector(*metadata_snapshot, table_id, context);
     MutationCommands filtered_commands;
 
     /// We need to read all columns that are used in mutation.
@@ -909,10 +723,9 @@ MutationCommands AlterConversions::filterMutationCommands(
     /// Because of that we iterate over commands backwards.
     for (const auto & command : mutation_commands | std::views::reverse)
     {
-        NameOrderedSet source_columns;
+        const size_t num_filtered_commands = filtered_commands.size();
         if (command.type == MutationCommand::Type::DELETE)
         {
-            collector.collect(command, source_columns);
             filtered_commands.push_back(command);
         }
         else if (command.type == MutationCommand::Type::UPDATE)
@@ -940,16 +753,12 @@ MutationCommands AlterConversions::filterMutationCommands(
 
             if (has_lightweight_delete)
             {
-                auto new_command = createLightweightDeleteCommand(command);
-                collector.collect(new_command, source_columns);
-                filtered_commands.push_back(std::move(new_command));
+                filtered_commands.push_back(createLightweightDeleteCommand(command));
             }
 
             if (!new_updated_columns.empty())
             {
-                auto new_command = createCommandWithUpdatedColumns(command, new_updated_columns);
-                collector.collect(new_command, source_columns);
-                filtered_commands.push_back(std::move(new_command));
+                filtered_commands.push_back(createCommandWithUpdatedColumns(command, new_updated_columns));
             }
         }
         else
@@ -959,9 +768,10 @@ MutationCommands AlterConversions::filterMutationCommands(
                 magic_enum::enum_name(command.type));
         }
 
-        for (const auto & column : source_columns)
-            if (read_columns_set.emplace(column).second)
-                read_columns.push_back(column);
+        for (size_t i = num_filtered_commands; i < filtered_commands.size(); ++i)
+            for (const auto & column : get_columns_read_by_command(filtered_commands[i]))
+                if (read_columns_set.emplace(column).second)
+                    read_columns.push_back(column);
     }
 
     std::reverse(filtered_commands.begin(), filtered_commands.end());

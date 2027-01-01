@@ -3,12 +3,12 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
+#include <functional>
 
 namespace DB
 {
 
 struct StorageInMemoryMetadata;
-struct StorageID;
 class ColumnsDescription;
 class IMergeTreeDataPartInfoForReader;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -114,7 +114,7 @@ private:
     [[nodiscard]] MutationChainForRead buildMutationChainForRead(
         const NamesAndTypesList & read_columns,
         const StorageMetadataPtr & metadata_snapshot,
-        const StorageID & table_id,
+        const StoragePtr & storage,
         const ContextPtr & context) const;
 
     /// Returns a chain of actions that can be
@@ -131,9 +131,7 @@ private:
     MutationCommands filterMutationCommands(
         Names & read_columns,
         NameSet & read_columns_set,
-        const StorageMetadataPtr & metadata_snapshot,
-        const StorageID & table_id,
-        const ContextPtr & context) const;
+        const std::function<const NameOrderedSet &(const MutationCommand &)> & get_columns_read_by_command) const;
 
     /// Rename map new_name -> old_name.
     std::vector<RenamePair> rename_map;

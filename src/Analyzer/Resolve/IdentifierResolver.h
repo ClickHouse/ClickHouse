@@ -62,10 +62,6 @@ struct SemiAntiJoinSideChecker
         const IQueryTreeNode & scope_node) const;
 };
 
-/// Parts of the identifier consumed by the table name at `start`, "ns.t" eats 2 parts of
-/// ns.t.column, or 1 quoted dotted part. allow_multipart=0 keeps old single-part match
-size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t start, const String & table_name, bool allow_multipart);
-
 class IdentifierResolver
 {
 public:
