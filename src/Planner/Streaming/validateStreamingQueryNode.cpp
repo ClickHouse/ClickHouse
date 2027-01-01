@@ -1,5 +1,4 @@
 #include <Planner/Streaming/validateStreamingQueryNode.h>
-#include <Planner/Streaming/PlannerStreamingAggregation.h>
 
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/Utils.h>
@@ -63,8 +62,6 @@ void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
     if (!has_aggregation)
         return;
 
-    const auto grid = tryGetPaneGrid(query_node);
-    rejectIf(!grid, "GROUP BY, HAVING or an aggregate function without a window");
     rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
     rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
     rejectIf(hasStreamColumnInGroupBy(query_node), "A stream column in a GROUP BY key");
