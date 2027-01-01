@@ -669,19 +669,22 @@ std::vector<DiskInventory> inventoryDisks(
     const LoggerPtr & log, const std::vector<DiskPtr> & old_disks, const DiskPtr & main_disk, const DiskPtr & latest_disk)
 {
     std::vector<DiskInventory> inventories;
-    const auto add_disk = [&](const DiskPtr & candidate, size_t precedence)
+    /// Disks added later take precedence.
+    size_t next_precedence = 0;
+    const auto add_disk = [&](const DiskPtr & candidate)
     {
+        const size_t precedence = next_precedence;
+        ++next_precedence;
         auto it = std::ranges::find(inventories, candidate, &DiskInventory::disk);
         if (it == inventories.end())
             inventories.push_back({.disk = candidate, .precedence = precedence, .snapshots = {}, .markers = {}});
         else
             it->precedence = std::max(it->precedence, precedence);
     };
-    size_t precedence = 0;
     for (const auto & old_disk : old_disks)
-        add_disk(old_disk, precedence++);
-    add_disk(main_disk, precedence++);
-    add_disk(latest_disk, precedence++);
+        add_disk(old_disk);
+    add_disk(main_disk);
+    add_disk(latest_disk);
     const auto inventory_disk = [&](DiskInventory & inventory)
     {
         LOG_TRACE(log, "Inventorying snapshots on disk {}", inventory.disk->getName());
