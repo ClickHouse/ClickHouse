@@ -124,3 +124,33 @@ SELECT
 FROM numbers(4)
 ORDER BY number
 SETTINGS optimize_if_chain_to_multiif = 0, compile_expressions = 0;
+
+-- A `Bool` branch can hold 200, and the cast to `Nullable(Bool)` in `multiIf` would change it to 1.
+SELECT
+    number,
+    toUInt8(if(number = 0, if(number = 1, true, toUInt8(200)), if(number = 1, toNullable(true), false))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, if(number = 2, true, toUInt8(200)), toNullable(false)))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, toNullable(false), if(number = 2, if(number = 1, true, toUInt8(200)), toNullable(true))))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, toNullable(false), value)))
+FROM (SELECT number, if(number = 1, true, toUInt8(200)) AS value FROM numbers(4))
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 1, compile_expressions = 0;
+
+SELECT
+    number,
+    toUInt8(if(number = 0, if(number = 1, true, toUInt8(200)), if(number = 1, toNullable(true), false))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, if(number = 2, true, toUInt8(200)), toNullable(false)))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, toNullable(false), if(number = 2, if(number = 1, true, toUInt8(200)), toNullable(true))))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, toNullable(false), value)))
+FROM (SELECT number, if(number = 1, true, toUInt8(200)) AS value FROM numbers(4))
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 0, compile_expressions = 0;
+
+-- The `if` with a `Bool` branch stays the last argument of the `multiIf`, and a chain of only `Nullable(Bool)` is rewritten in full.
+SELECT countIf(explain LIKE '%function_name: multiIf%'), countIf(explain LIKE '%function_name: if,%')
+FROM (EXPLAIN QUERY TREE SELECT if(number = 0, toNullable(true), if(number = 1, toNullable(false), if(number = 2, if(number = 1, true, toUInt8(200)), toNullable(true)))) FROM numbers(4))
+SETTINGS optimize_if_chain_to_multiif = 1;
+
+SELECT countIf(explain LIKE '%function_name: multiIf%'), countIf(explain LIKE '%function_name: if,%')
+FROM (EXPLAIN QUERY TREE SELECT if(number = 0, toNullable(true), if(number = 1, toNullable(false), toNullable(true))) FROM numbers(4))
+SETTINGS optimize_if_chain_to_multiif = 1;

@@ -96,7 +96,13 @@ public:
         auto needs_conversion = [&](const QueryTreeNodePtr & branch)
         {
             const auto type = branch->getResultType();
-            return !type->onlyNull() && !isSameType(*removeLowCardinalityAndNullable(type), *value_type);
+            if (type->onlyNull())
+                return false;
+            /// A `Bool` branch can hold a value that an `if` took from a `UInt8` branch, for example 200,
+            /// and the cast to `Nullable(Bool)` in `multiIf` changes it to 1.
+            if (isBool(value_type))
+                return !isSameType(*type, *result_type);
+            return !isSameType(*removeLowCardinalityAndNullable(type), *value_type);
         };
 
         if (needs_conversion(function_node_arguments[1]) || needs_conversion(function_node_arguments[2]))
@@ -106,10 +112,6 @@ public:
         multi_if_arguments.insert(multi_if_arguments.end(), function_node_arguments.begin(), function_node_arguments.end());
 
         QueryTreeNodePtr if_chain_node = multi_if_arguments.back();
-
-        /// The last `if` of the chain with exactly the result type, and its position in the `multiIf` arguments.
-        QueryTreeNodePtr last_same_type_if;
-        size_t last_same_type_if_position = 0;
 
         while (true)
         {
@@ -122,24 +124,10 @@ public:
             if (if_chain_function_node->isConvertedToNullable() || group_by_key_if_nodes_stack.back().contains(if_chain_node))
                 break;
 
-            if (isSameType(*if_chain_node->getResultType(), *result_type))
-            {
-                last_same_type_if = if_chain_node;
-                last_same_type_if_position = multi_if_arguments.size() - 1;
-            }
-
-            /// An `if` that converts a branch stays in the last `multiIf` argument, which must have exactly the result type:
-            /// a cast from `Bool` to `Nullable(Bool)` would change a value that the `if` took from a `UInt8` branch.
+            /// An `if` that converts a branch stays in the last `multiIf` argument.
             auto & if_chain_function_node_arguments = if_chain_function_node->getArguments().getNodes();
             if (needs_conversion(if_chain_function_node_arguments[1]) || needs_conversion(if_chain_function_node_arguments[2]))
-            {
-                if (!last_same_type_if)
-                    return;
-
-                multi_if_arguments.resize(last_same_type_if_position);
-                multi_if_arguments.push_back(std::move(last_same_type_if));
                 break;
-            }
 
             /// Replace last `multiIf` argument with `if` function arguments
 
