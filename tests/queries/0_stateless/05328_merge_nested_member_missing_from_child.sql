@@ -1,6 +1,6 @@
 -- A member of a `Nested` that a child of a `Merge` table lacks has the array sizes of the members that the child stores.
 
-DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_mn, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem, t_05328_nf, t_05328_mnf, t_05328_conv, t_05328_mconv, t_05328_mtup, t_05328_al, t_05328_mal;
+DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_mn, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem, t_05328_nf, t_05328_mnf, t_05328_conv, t_05328_mconv, t_05328_mtup, t_05328_al, t_05328_mal, t_05328_eph, t_05328_meph;
 
 CREATE TABLE t_05328_a (k UInt8, `n.a` Array(UInt8), `p.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_05328_a VALUES (1, [1, 2], [5]);
@@ -80,4 +80,13 @@ CREATE TABLE t_05328_mal (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt
 SELECT 'the other member is an ALIAS';
 SELECT k, x, y FROM t_05328_mal ARRAY JOIN n.a AS x, n.b AS y ORDER BY x;
 
-DROP TABLE t_05328_m, t_05328_mn, t_05328_mc, t_05328_mmem, t_05328_mnf, t_05328_mconv, t_05328_mtup, t_05328_mal, t_05328_nf, t_05328_conv, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem, t_05328_al;
+CREATE TABLE t_05328_eph (k UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8) EPHEMERAL) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_05328_eph (k, n.a) VALUES (9, [1, 2]);
+CREATE TABLE t_05328_meph (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt8))) ENGINE = Merge(currentDatabase(), '^t_05328_eph$');
+
+SELECT 'the child declares the member as EPHEMERAL';
+SELECT k, n.b FROM t_05328_meph;
+SELECT k, n.b.size0, n.b.null FROM t_05328_meph;
+SELECT k, x, y FROM t_05328_meph ARRAY JOIN n.a AS x, n.b AS y ORDER BY x;
+
+DROP TABLE t_05328_m, t_05328_mn, t_05328_mc, t_05328_mmem, t_05328_mnf, t_05328_mconv, t_05328_mtup, t_05328_mal, t_05328_meph, t_05328_nf, t_05328_conv, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem, t_05328_al, t_05328_eph;

@@ -742,6 +742,7 @@ Names getNestedSizesSourcesToRead(
     const Names & column_names,
     const NameSet & column_names_to_read,
     const Block & header,
+    const ColumnsDescription & readable_child_columns,
     const ColumnsDescription & child_columns,
     const ColumnsDescription & merge_columns,
     const std::function<bool(const String &)> & is_granted)
@@ -758,7 +759,7 @@ Names getNestedSizesSourcesToRead(
         if (member_name.empty())
             continue;
 
-        if (!getChildColumnToRead(column_name, child_columns, merge_columns))
+        if (!getChildColumnToRead(column_name, readable_child_columns, merge_columns))
             nested_names.insert(std::move(nested_name));
         else if (isArray(column->type) && header.has(column_name))
             requested_arrays[nested_name].push_back(column_name);
@@ -2014,7 +2015,13 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
                     nested_sizes_sources.emplace();
                     for (auto & source : getNestedSizesSourcesToRead(
-                             all_column_names, resolved_column_names_set, *common_header, child_table_columns, merge_columns, is_granted))
+                             all_column_names,
+                             resolved_column_names_set,
+                             *common_header,
+                             child_columns,
+                             child_table_columns,
+                             merge_columns,
+                             is_granted))
                     {
                         nested_sizes_sources->insert(source);
                         /// These filters drop the inputs that the query does not need.

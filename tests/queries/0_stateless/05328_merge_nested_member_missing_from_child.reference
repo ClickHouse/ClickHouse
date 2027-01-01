@@ -46,3 +46,8 @@ the child stores only a member with a default
 the other member is an ALIAS
 8	1	\N
 8	2	\N
+the child declares the member as EPHEMERAL
+9	[NULL,NULL]
+9	2	[1,1]
+9	1	\N
+9	2	\N
