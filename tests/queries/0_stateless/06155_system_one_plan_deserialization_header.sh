@@ -4,8 +4,9 @@
 # while it is read, and so is a `ReadFromStorage` step of another storage. The server keeps serving, and well-formed
 # plans are executed.
 # Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
-# `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, and a
-# `Join` step whose strictness does not fit its kind.
+# `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, a `Join`
+# step whose DAG does not match its inputs or has no outputs, or whose strictness does not fit its kind, and a plan, or the
+# plan of a set, whose root step has no output.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -93,16 +94,19 @@ def last_packet(f):
         else:
             return packet, rows
 
-def run(label, step, payload, columns, children=(), query_kind=1):
-    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none, then the empty block that
-    # ends the external tables of the query, so that the server executes the plan if it accepts it.
-    # `query_kind` 2 declares a secondary query, which any client can do.
+def run(label, step, payload, columns, children=(), step_version=0, query_kind=1):
+    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none.
     plan_children = vu(len(children)) + b"".join(
         vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
         for child_step, child_payload, child_columns in children)
     plan = (vu(VERSION) + vu(0) + b"\x00" + plan_children                 # version, max_threads, concurrency, children
-            + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
+            + sb(step) + vu(step_version) + sb("") + header(columns) + vu(0)   # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
+    send(label, plan, query_kind)
+
+def send(label, plan, query_kind=1):
+    # A query with `plan`, then the empty block that ends the external tables of the query, so that the server executes
+    # the plan if it accepts it. `query_kind` 2 declares a secondary query, which any client can do.
     qid = os.urandom(16).hex()
     info = (bytes([query_kind]) + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
             + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
@@ -161,18 +165,37 @@ def dag(nodes, inputs, outputs):
 INNER, LEFT, RIGHT, FULL, CROSS, COMMA, PASTE = (bytes([kind]) for kind in range(7))   # JoinKind
 UNSPECIFIED, ALL, ASOF, ANTI = b"\x00", b"\x03", b"\x04", b"\x06"   # JoinStrictness
 
-def join(nodes, inputs, outputs, kind, strictness, keys):
-    # A join, marked as optimized, whose actions after the join are the outputs.
-    payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs)   # no flags, one DAG
+def join(nodes, inputs, outputs, sides=None, kind=CROSS, strictness=UNSPECIFIED, keys=(), optimized=False):
+    # A join whose actions after the join are the outputs. `sides` of the inputs is for the step version 2.
+    payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs) + b"".join(sides or [])   # no flags, one DAG
     payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(0) + kind + strictness + b"\x00"   # no residual filter, default locality
-    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + b"\x01"   # actions after the join, optimizer flags
+    payload += b"\x00" if sides is not None else b""   # no set operation
+    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + bytes([optimized])   # actions after the join, optimizer flags
+
+# The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs.
+AB = [inp("a", U8), inp("b", U8)]
+AAB = [inp("a", U8), inp("a", U8), inp("b", U8)]
+for query_kind in (1, 2):
+    for label, nodes, outputs, left, right, sides in (
+            ("well-formed", AB, [0, 1], [("a", U8)], [("b", U8)], None),
+            ("well-formed version 2", AB, [0, 1], [("a", U8)], [("b", U8)], [b"\x00", b"\x01"]),
+            ("missing DAG input", [], [], [("a", U8)], [], None),
+            ("extra column", AB, [0, 1], [("a", U8)], [("b", U8), ("c", U8)], None),
+            ("extra column version 2", AB, [0, 1], [("a", U8), ("x", U8)], [("b", U8)], [b"\x00", b"\x01"]),
+            ("input not in headers", AB, [0, 1], [("a", U8)], [("c", U8)], None),
+            ("duplicate input", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], None),
+            ("duplicate input version 2", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], [b"\x00", b"\x00", b"\x01"]),
+            ("no output columns", AB, [], [("a", U8)], [("b", U8)], None)):
+        run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(nodes, list(range(len(nodes))), outputs, sides),
+            [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
+            0 if sides is None else 2, query_kind)
 
 # `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join. The right
 # side has a row, which a `FULL` or a `RIGHT ANTI` join returns as not joined.
 KEY = b"\x04" + sb("equals(a, dummy)") + U8 + vu(2) + vu(0) + vu(1) + b"\x00" + sb("equals")   # a `FUNCTION` node
 def run_join(label, kind, strictness, query_kind=1, keys=()):
     columns = [("a", U8), ("dummy", U8)]
-    payload = join([inp(*column) for column in columns] + [KEY] * len(keys), [0, 1], [0, 1], kind, strictness, keys)
+    payload = join([inp(*column) for column in columns] + [KEY] * len(keys), [0, 1], [0, 1], None, kind, strictness, keys, optimized=True)
     run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", payload, columns,
         [("ReadNothing", b"", columns[:1]), ("ReadFromSystemOne", b"", columns[1:])], query_kind=query_kind)
 
@@ -186,6 +209,31 @@ for query_kind in (1, 2):
     for name, kind in (("Inner", INNER), ("Left", LEFT), ("Right", RIGHT), ("Full", FULL)):
         run_join(f"{name} UNSPECIFIED", kind, UNSPECIFIED, query_kind)
     run_join("Full ANTI with a key", FULL, ANTI, query_kind, keys=[2])
+
+# The root step of a plan, and of the plan of a set from a subquery, must have an output, unlike `GatherSend`.
+SET_HASH = bytes(range(16))
+def node(step, columns, payload, *children):
+    return vu(len(children)) + b"".join(children) + sb(step) + vu(0) + sb("") + header(columns) + vu(0) + payload
+
+def body(root, sets):
+    return vu(0) + b"\x00" + root + sets   # max_threads, concurrency, the steps, the sets
+
+def subquery_set(root):
+    return vu(1) + SET_HASH + vu(3) + body(root, vu(0))   # one set, a `SubqueryPlan` record
+
+READ_A = node("ReadNothing", [("a", U8)], b"")
+READ_B = node("ReadNothing", [("b", U8)], b"")
+SET = b"\x01" + sb("__set") + b"\x21" + vu(0) + b"\x03" + b"\x00" + SET_HASH   # a `COLUMN` node, a constant `Set`
+EXPRESSION = node("Expression", [("a", U8)], dag([inp("a", U8), SET], [0], [0]), READ_A)
+def gather(child):
+    return node("GatherSend", [], sb("x") + vu(0), child)
+for query_kind in (1, 2):
+    for label, root, sets in (
+            ("Set from a subquery", EXPRESSION, subquery_set(READ_B)),
+            ("GatherSend over a set from a subquery", gather(EXPRESSION), subquery_set(READ_B)),
+            ("Set from a subquery with GatherSend", EXPRESSION, subquery_set(gather(READ_B))),
+            ("GatherSend without sets", gather(READ_A), vu(0))):
+        send(label + (" secondary" if query_kind == 2 else ""), vu(VERSION) + body(root, sets), query_kind)
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"
