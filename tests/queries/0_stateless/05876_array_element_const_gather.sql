@@ -40,13 +40,14 @@ DROP TABLE t_array_gather_chunks;
 SELECT sum(cityHash64(toString(materialize([[1, 2], [], [3]])))) = 100000 * cityHash64(toString([[1, 2], [], [3]])) FROM numbers(100000);
 
 -- The total number of gathered elements overflows: empty tuples take no memory, so the arrays can be that large.
+-- The server-side AST fuzzer of the Stress test is disabled for them, see `03229_empty_tuple_in_array`.
 SELECT length(arrayFlatten(replicate(b, arrayWithConstant(32768 + number, tuple()))))
 FROM
 (
     SELECT number, arrayFlatten(replicate(a, arrayWithConstant(1048576 + number, tuple()))) AS b
     FROM (SELECT number, arrayWithConstant(536870912 + number, tuple()) AS a FROM numbers(1))
 )
-SETTINGS max_threads = 1; -- { serverError TOO_LARGE_ARRAY_SIZE }
+SETTINGS max_threads = 1, ast_fuzzer_runs = 0; -- { serverError TOO_LARGE_ARRAY_SIZE }
 
 -- The same overflow in the size of an inner array, when the gathered chunks or rows are appended.
 SELECT length(z), length(z[1]), length(z[131073])
@@ -59,7 +60,7 @@ FROM
         FROM (SELECT number, arrayWithConstant(268435456 + number, tuple()) AS a FROM numbers(1))
     )
 )
-SETTINGS max_threads = 1; -- { serverError TOO_LARGE_ARRAY_SIZE }
+SETTINGS max_threads = 1, ast_fuzzer_runs = 0; -- { serverError TOO_LARGE_ARRAY_SIZE }
 SELECT length(z)
 FROM
 (
@@ -70,4 +71,4 @@ FROM
         FROM (SELECT number, arrayWithConstant(268435456 + number, tuple()) AS a FROM numbers(1))
     )
 )
-SETTINGS max_threads = 1; -- { serverError TOO_LARGE_ARRAY_SIZE }
+SETTINGS max_threads = 1, ast_fuzzer_runs = 0; -- { serverError TOO_LARGE_ARRAY_SIZE }

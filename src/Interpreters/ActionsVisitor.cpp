@@ -44,7 +44,6 @@
 #include <Storages/StorageSharedSetJoin.h>
 #endif
 
-#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -55,9 +54,7 @@
 
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Interpreters/ActionsVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -103,7 +100,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
-    extern const int FUNCTION_CANNOT_HAVE_PARAMETERS;
+    extern const int UNKNOWN_FUNCTION;
     extern const int SYNTAX_ERROR;
 }
 
@@ -748,25 +745,6 @@ void ScopeStack::addAlias(const std::string & name, std::string alias)
     }
 }
 
-void ScopeStack::addArrayJoin(const std::string & source_name, std::string result_name)
-{
-    getColumnLevel(source_name);
-
-    const auto * source_node = stack.front().index->tryGetNode(source_name);
-    if (!source_node)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expression with arrayJoin cannot depend on lambda argument: {}",
-                        source_name);
-
-    const auto & node = stack.front().actions_dag.addArrayJoin(*source_node, std::move(result_name));
-    stack.front().index->addNode(&node);
-
-    for (size_t j = 1; j < stack.size(); ++j)
-    {
-        const auto & input = stack[j].actions_dag.addInput({node.column, node.result_type, node.result_name});
-        stack[j].index->addNode(&input);
-    }
-}
-
 void ScopeStack::addFunction(
     const FunctionOverloadResolverPtr & function,
     const Names & argument_names,
@@ -775,6 +753,9 @@ void ScopeStack::addFunction(
     size_t level = 0;
     for (const auto & argument : argument_names)
         level = std::max(level, getColumnLevel(argument));
+
+    if (level && function->getName() == "arrayJoin")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expression with arrayJoin cannot depend on lambda argument: {}", argument_names.front());
 
     ActionsDAG::NodeRawConstPtrs children;
     children.reserve(argument_names.size());
@@ -1019,21 +1000,6 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 
     if (node.name == "lambda")
         throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION, "Unexpected lambda expression");
-
-    /// Function arrayJoin.
-    if (node.name == "arrayJoin")
-    {
-        if (node.arguments->children.size() != 1)
-            throw Exception(ErrorCodes::TYPE_MISMATCH, "arrayJoin requires exactly 1 argument");
-        checkFunctionHasEmptyNullsAction(node);
-
-        ASTPtr arg = node.arguments->children.at(0);
-        visit(arg, data);
-        if (!data.only_consts)
-            data.addArrayJoin(arg->getColumnName(), column_name);
-
-        return;
-    }
 
     if (node.name == "grouping")
     {
@@ -1425,57 +1391,34 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 
     auto current_context = data.getContext();
 
-    if (UserDefinedExecutableFunctionFactory::instance().has(node.name, current_context)) /// NOLINT(readability-static-accessed-through-instance)
+    Array parameters;
+    if (node.parameters)
     {
-        Array parameters;
-        if (node.parameters)
+        auto & node_parameters = node.parameters->children;
+        size_t parameters_size = node_parameters.size();
+        parameters.resize(parameters_size);
+
+        for (size_t i = 0; i < parameters_size; ++i)
         {
-            auto & node_parameters = node.parameters->children;
-            size_t parameters_size = node_parameters.size();
-            parameters.resize(parameters_size);
-
-            for (size_t i = 0; i < parameters_size; ++i)
-            {
-                ASTPtr literal = evaluateConstantExpressionAsLiteral(node_parameters[i], current_context);
-                parameters[i] = literal->as<ASTLiteral>()->value;
-            }
-        }
-
-        function_builder = UserDefinedExecutableFunctionFactory::instance().tryGet(node.name, current_context, parameters); /// NOLINT(readability-static-accessed-through-instance)
-    }
-
-    bool is_user_defined_wasm_function = false;
-    if (!function_builder)
-    {
-        auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(node.name);
-        if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
-        {
-            UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(current_context);
-            function_builder = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(node.name, current_context);
-            is_user_defined_wasm_function = function_builder != nullptr;
+            ASTPtr literal = evaluateConstantExpressionAsLiteral(node_parameters[i], current_context);
+            parameters[i] = literal->as<ASTLiteral>()->value;
         }
     }
 
-    if (!function_builder)
+    try
     {
-        try
-        {
-            function_builder = FunctionFactory::instance().get(node.name, current_context);
-        }
-        catch (Exception & e)
+        function_builder = getOrdinaryFunction(node.name, current_context, parameters);
+    }
+    catch (Exception & e)
+    {
+        if (e.code() == ErrorCodes::UNKNOWN_FUNCTION)
         {
             auto hints = AggregateFunctionFactory::instance().getHints(node.name);
             if (!hints.empty())
                 e.addMessage("Or unknown aggregate function " + node.name + ". Maybe you meant: " + toString(hints));
-            throw;
         }
-
-        /// Normal functions are not parametric for now.
-        if (node.parameters)
-            throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Function {} is not parametric", node.name);
+        throw;
     }
-    else if (is_user_defined_wasm_function && node.parameters)
-        throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Function {} is not parametric", node.name);
 
     checkFunctionHasEmptyNullsAction(node);
 
@@ -1723,6 +1666,9 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 
     if (data.only_consts)
     {
+        if (function_builder->getName() == "arrayJoin")
+            return;
+
         for (const auto & argument_name : argument_names)
         {
             if (!data.hasColumn(argument_name))

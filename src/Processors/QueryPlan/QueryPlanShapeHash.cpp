@@ -23,7 +23,8 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/WindowDescription.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -417,45 +418,51 @@ void hashAggregates(const AggregateDescriptions & aggregates, const Block * head
     }
 }
 
-void hashAggregatorParams(const Aggregator::Params & params, const Block * header, SipHash & hash)
+void hashAggregation(const AggregationDescription & description, const AggregationHints & hints, const Block * header, SipHash & hash)
 {
-    hashColumns(params.keys, header, hash);
-    hashAggregates(params.aggregates, header, hash);
-    hash.update(params.overflow_row);
-    hash.update(params.only_merge);
+    hashColumns(description.getKeyNames(), header, hash);
+    hashAggregates(description.getAggregateDescriptions(), header, hash);
+    hash.update(description.overflow_row);
+    hash.update(description.only_merge);
 
     /// The top-K and `HAVING` strategies used, without their limits and thresholds.
-    hash.update(params.bucket_top_k != 0);
-    if (params.bucket_top_k)
+    hash.update(hints.bucket_top_k.keepsTies());
+    hash.update(hints.bucket_top_k.hasRank());
+    if (hints.bucket_top_k.hasRank())
     {
-        hash.update(params.bucket_top_k_ascending);
-        hash.update(params.bucket_top_k_rank_index);
+        hash.update(hints.bucket_top_k.rankAscending());
+        hash.update(hints.bucket_top_k.getAggregateIndex());
     }
 
-    hash.update(params.threshold_top_k.has_value());
-    if (params.threshold_top_k)
+    hash.update(hints.threshold_top_k.has_value());
+    if (hints.threshold_top_k)
     {
-        hash.update(params.threshold_top_k->ascending);
-        hash.update(params.threshold_top_k->aggregate_index);
-        hash.update(params.threshold_top_k->bound);
+        hash.update(hints.threshold_top_k->ascending);
+        hash.update(hints.threshold_top_k->aggregate_index);
+        hash.update(hints.threshold_top_k->bound);
     }
 
-    hash.update(params.top_k.has_value());
-    if (params.top_k)
+    hash.update(description.top_k.has_value());
+    if (description.top_k)
     {
-        hash.update(params.top_k->key_columns);
-        hash.update(params.top_k->directions.size());
-        for (int direction : params.top_k->directions)
+        hash.update(description.top_k->key_columns);
+        hash.update(description.top_k->directions.size());
+        for (int direction : description.top_k->directions)
             hash.update(direction);
-        hash.update(params.top_k->nulls_directions.size());
-        for (int nulls_direction : params.top_k->nulls_directions)
+        hash.update(description.top_k->nulls_directions.size());
+        for (int nulls_direction : description.top_k->nulls_directions)
             hash.update(nulls_direction);
-        hash.update(params.top_k->threshold_tracker != nullptr);
+        hash.update(hints.top_k_threshold_tracker != nullptr);
     }
 
-    hash.update(params.having_prefilter_op);
-    if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
-        hash.update(params.having_prefilter_count_index);
+    const auto & having = hints.bucket_top_k.getHavingBound();
+    hash.update(having.has_value());
+    if (having)
+        hash.update(having->strict);
+
+    hash.update(hints.having_prefilter_op);
+    if (hints.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
+        hash.update(hints.having_prefilter_count_index);
 }
 
 void hashGroupingSets(const GroupingSetsParamsList & grouping_sets, const Block * header, SipHash & hash)
@@ -468,57 +475,59 @@ void hashGroupingSets(const GroupingSetsParamsList & grouping_sets, const Block 
     }
 }
 
-void hashJoin(const IJoin & join, const Block * left_header, const Block * right_header, SipHash & hash)
+void hashJoin(const IJoin & join, SipHash & hash)
 {
-    const auto & table_join = join.getTableJoin();
+    const auto & join_spec = join.getJoinSpec();
     hashString(join.getName(), hash);
-    hash.update(table_join.kind());
-    hash.update(table_join.strictness());
-    if (table_join.strictness() == JoinStrictness::Asof)
-        hash.update(table_join.getAsofInequality());
+    hash.update(join_spec.kind);
+    hash.update(join_spec.strictness);
+    if (join_spec.strictness == JoinStrictness::Asof)
+        hash.update(join_spec.asof);
 
-    hash.update(table_join.getClauses().size());
-    for (const auto & clause : table_join.getClauses())
+    auto hash_condition = [&](const std::optional<size_t> & position)
     {
-        hashColumns(clause.key_names_left, left_header, hash);
-        hashColumns(clause.key_names_right, right_header, hash);
-        VectorWithMemoryTracking<size_t> null_safe(clause.nullsafe_compare_key_indexes.begin(), clause.nullsafe_compare_key_indexes.end());
-        std::ranges::sort(null_safe);
-        for (size_t index : null_safe)
-            hash.update(index);
+        hash.update(position.has_value());
+        if (position)
+            hash.update(*position);
+    };
+
+    hash.update(join_spec.clauses.size());
+    for (const auto & clause : join_spec.clauses)
+    {
+        hash.update(clause.keys.size());
+        for (const auto & key : clause.keys)
+        {
+            hash.update(key.left);
+            hash.update(key.right);
+            hash.update(key.null_safe);
+        }
 
         /// The columns holding the conditions of the clause that read one side only.
-        const auto [left_condition, right_condition] = clause.condColumnNames();
-        hash.update(!left_condition.empty());
-        if (!left_condition.empty())
-            hashColumn(left_condition, left_header, hash);
-        hash.update(!right_condition.empty());
-        if (!right_condition.empty())
-            hashColumn(right_condition, right_header, hash);
+        hash_condition(clause.left_condition);
+        hash_condition(clause.right_condition);
     }
 
-    /// Columns added from the right side: by position, or by name for a table the join reads itself.
-    hash.update(table_join.columnsAddedByJoin().size());
-    for (const auto & column : table_join.columnsAddedByJoin())
-        hashColumn(column.name, right_header, hash);
+    hash.update(join_spec.outputs.size());
+    for (const auto & output : join_spec.outputs)
+    {
+        hash.update(output.inputIndex());
+        hash.update(output.position);
+    }
 
     /// A condition over both sides, evaluated by the join.
-    if (const auto & mixed_expression = table_join.getMixedJoinExpression())
+    hash.update(join_spec.mixed.has_value());
+    if (join_spec.mixed)
     {
-        hash.update(1);
-        Block both_sides;
-        for (const auto * side : {left_header, right_header})
+        for (const auto & input : join_spec.mixed->inputs)
         {
-            if (side)
-            {
-                for (const auto & column : *side)
-                    both_sides.insert(column);
-            }
+            hash.update(input.inputIndex());
+            hash.update(input.position);
         }
-        hashActionsDAG(mixed_expression->getActionsDAG(), &both_sides, hash);
+        Block inputs;
+        for (const auto & column : join_spec.mixed->actions->getRequiredColumnsWithTypes())
+            inputs.insert({nullptr, column.type, column.name});
+        hashActionsDAG(join_spec.mixed->actions->getActionsDAG(), &inputs, hash);
     }
-    else
-        hash.update(0);
 }
 
 /// Hashes what a source reads: its table, columns, `FINAL` and filters.
@@ -673,7 +682,7 @@ void hashStep(const ArrayJoinStep & array_join, SipHash & hash)
 void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 {
     const Block * header = firstInputHeader(aggregating);
-    hashAggregatorParams(aggregating.getParams(), header, hash);
+    hashAggregation(aggregating.getDescription(), aggregating.getHints(), header, hash);
     hashGroupingSets(aggregating.getGroupingSetsParamsList(), header, hash);
     hash.update(aggregating.isFinal());
     hash.update(aggregating.isGroupByUseNulls());
@@ -685,7 +694,7 @@ void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
 {
     const Block * header = firstInputHeader(merging_aggregated);
-    hashAggregatorParams(merging_aggregated.getParams(), header, hash);
+    hashAggregation(merging_aggregated.getDescription(), merging_aggregated.getHints(), header, hash);
     hashGroupingSets(merging_aggregated.getGroupingSetsParamsList(), header, hash);
 }
 
@@ -770,22 +779,23 @@ void hashStep(const IntersectOrExceptStep & intersect_or_except, SipHash & hash)
 
 void hashStep(const JoinStep & join, SipHash & hash)
 {
-    const auto & input_headers = join.getInputHeaders();
-    const Block * right_header = input_headers.size() > 1 ? input_headers[1].get() : nullptr;
-    hashJoin(checkedRef(join.getJoin(), "join"), firstInputHeader(join), right_header, hash);
-    hash.update(join.swap_streams);
+    hashJoin(checkedRef(join.getJoin(), "join"), hash);
 }
 
 void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
 {
     const auto & join = checkedRef(filled_join.getJoin(), "join");
-    hashJoin(join, firstInputHeader(filled_join), nullptr, hash);
+    hashJoin(join, hash);
 
     /// The `Join` table on the right side.
-    const auto storage_join = join.getTableJoin().getStorageJoin();
+    const auto storage_join = join.getParameters().storage_join;
     hash.update(storage_join != nullptr);
     if (storage_join)
         hashStorageID(storage_join->getStorageID(), hash);
+
+    /// No other step has the columns that the join reads from the table.
+    for (const auto & name : join.getParameters().right_storage_columns)
+        hashString(name, hash);
 }
 
 void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
