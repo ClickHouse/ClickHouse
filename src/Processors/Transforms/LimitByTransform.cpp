@@ -23,10 +23,10 @@ LimitByTransform::LimitByTransform(
     SharedHeader header,
     UInt64 group_length_,
     UInt64 group_offset_,
-    const Names & column_names,
+    const ColumnNumbers & columns,
     bool always_read_till_end_)
     : ISimpleTransform(header, header, true)
-    , filter(*header, column_names, group_offset_, computeGroupLimitEnd(group_length_, group_offset_), *this)
+    , filter(*header, columns, group_offset_, computeGroupLimitEnd(group_length_, group_offset_), *this)
     , always_read_till_end(always_read_till_end_)
 {
 }

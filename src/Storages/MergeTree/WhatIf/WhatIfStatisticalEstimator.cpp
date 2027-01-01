@@ -39,7 +39,7 @@ bool tryEstimateWithStatistics(
             return false;
 
     ConditionSelectivityEstimatorBuilder builder(context);
-    NameSet columns_with_statistics;
+    bool has_any_stats = false;
 
     auto statistics_cache = context->getStatisticsCache();
     for (const auto & part : parts)
@@ -48,14 +48,15 @@ bool tryEstimateWithStatistics(
         /// even without statistics for the filter columns
         builder.incrementRowCount(part.data_part->rows_count);
         auto stats = part.data_part->loadStatistics(filter_input_columns, statistics_cache.get());
-        for (const auto & [column_name, stat] : stats)
+        if (!stats.empty())
         {
-            builder.addStatistics(column_name, stat);
-            columns_with_statistics.insert(column_name);
+            for (const auto & [column_name, stat] : stats)
+                builder.addStatistics(column_name, stat);
+            has_any_stats = true;
         }
     }
 
-    if (columns_with_statistics.empty())
+    if (!has_any_stats)
         return false;
 
     auto estimator = builder.getEstimator();
@@ -63,20 +64,19 @@ bool tryEstimateWithStatistics(
         return false;
 
     auto profile = estimator->estimateRelationProfile(metadata, filter_node);
-
-    /// Statistics that are outdated or miss some of the selected rows say nothing about the rest.
-    for (const auto & column_name : columns_with_statistics)
-    {
-        auto it = profile.column_stats.find(column_name);
-        if (it == profile.column_stats.end() || it->second.range_provenance.has(PartialStatisticsCoverage))
-            return false;
-    }
-
-    auto unfiltered = estimator->estimateRelationProfile(metadata);
-    if (unfiltered.rows == 0)
+    if (profile.selectivity_uses_default)
         return false;
 
-    result.row_selectivity = std::min(1.0, static_cast<double>(profile.rows) / static_cast<double>(unfiltered.rows));
+    /// Statistics that miss some of the selected rows say nothing about the rest.
+    for (const auto & [_, column_stats] : profile.column_stats)
+        if (column_stats.range_provenance.has(PartialStatisticsCoverage))
+            return false;
+
+    const auto total_rows = estimator->getTotalRows();
+    if (total_rows == 0)
+        return false;
+
+    result.row_selectivity = std::min(1.0, static_cast<double>(profile.rows) / static_cast<double>(total_rows));
     result.estimate_source = WhatIfCandidateResult::Statistical;
     return true;
 }

@@ -46,6 +46,9 @@ public:
     const char * getStorageType() const override;
     String getStorageParamsJSON() const override;
     bool isReadOnly() const override { return true; }
+
+    [[nodiscard]] size_t getGranteeCountHint() const override { return memory_storage.getGranteeCountHint(); }
+
     bool exists(const UUID & id) const override;
 
 private: // IAccessStorage implementations.
