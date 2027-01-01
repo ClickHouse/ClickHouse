@@ -6,7 +6,7 @@
 #include <Storages/IStorage.h>
 
 #include <pcg_random.hpp>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 
 namespace DB

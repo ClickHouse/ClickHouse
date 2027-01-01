@@ -108,7 +108,7 @@ bool isPartitionKeyFunctionOfKeys(
     /// of `ARRAY JOIN arr`, the arrays `[1]` and `[1, 2]` lie in different partitions but both produce
     /// the value `1`. The other key columns remain usable: with `PARTITION BY k % 8` and keys `(k, x)`
     /// where `x` is exploded, equal key tuples still imply equal `k` and hence one partition.
-    std::erase_if(irreducible_nodes, [](const ActionsDAG::Node * node) { return node->type == ActionsDAG::ActionType::ARRAY_JOIN; });
+    std::erase_if(irreducible_nodes, [](const ActionsDAG::Node * node) { return node->isArrayJoin(); });
 
     const auto matches = matchTrees(key_dag.getOutputs(), partition_actions);
 
@@ -141,6 +141,8 @@ ActionsDAG buildArrayJoinDAG(const ArrayJoinStep & array_join)
     const NameSet joined(columns.begin(), columns.end());
 
     ActionsDAG dag(array_join.getInputHeaders().front()->getColumnsWithTypeAndName());
+    /// the step does not return every column that it reads
+    std::erase_if(dag.getOutputs(), [&](const auto * output) { return !array_join.getOutputHeader()->has(output->result_name); });
     for (auto & output : dag.getOutputs())
         if (joined.contains(output->result_name))
             output = &dag.addArrayJoin(*output, output->result_name);
@@ -165,7 +167,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
     /// more groups (or apply `group_by_overflow_mode`) per partition than the global limit allows.
     /// Fall back to normal aggregation, matching `make_distributed_plan`, which rejects this
     /// case for the same reason.
-    if (aggregating_step->getParams().max_rows_to_group_by != 0)
+    if (aggregating_step->getSettings().max_rows_to_group_by != 0)
         return;
 
     const auto * expression_node = node.children.front();
@@ -189,7 +191,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
 
     if (!reading->willOutputEachPartitionThroughSeparatePort()
         && isPartitionKeyFunctionOfKeys(
-            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getParams().keys))
+            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getKeyNames()))
     {
         if (reading->requestOutputEachPartitionThroughSeparatePortForAggregation())
             aggregating_step->skipMerging();
@@ -276,7 +278,7 @@ static ReadFromMergeTree * findReadingForWindowPerPartition(QueryPlan::Node & no
     /// sorting merges the streams read in order and is not matched here. `optimizeReadInOrder` leaves the
     /// sorting alone when `canOptimizeWindowPerPartition` holds, so the per-partition plan wins.
     if (sorting_step->getType() != SortingStep::Type::Full || !sorting_step->hasPartitions()
-        || sorting_step->isSortingForMergeJoin() || sorting_step->partitionKeysNeedOwnScatter())
+        || sorting_step->isSortingForMergeJoin())
         return nullptr;
 
     /// `max_rows_to_sort` / `max_bytes_to_sort` are enforced per stream by the checking transforms of

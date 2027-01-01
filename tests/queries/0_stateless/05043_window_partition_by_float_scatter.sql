@@ -3,6 +3,8 @@
 -- -0. and 0. compare as equal but have different bits, so the scatter hashes one representation
 -- of them to keep one logical partition in one thread.
 
+SET max_threads_min_free_memory_per_thread = 0;
+
 DROP TABLE IF EXISTS t_window_scatter_float;
 
 CREATE TABLE t_window_scatter_float (k Float64, nk Nullable(Float64), u UInt64, v UInt64) ENGINE = MergeTree() ORDER BY v;

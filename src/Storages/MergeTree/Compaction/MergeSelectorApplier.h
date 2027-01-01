@@ -44,8 +44,6 @@ public:
         const IMergePredicate & predicate,
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeSettingsPtr & merge_tree_settings,
-        const PartitionIdToTTLs & next_delete_times,
-        const PartitionIdToTTLs & next_recompress_times,
         bool can_use_ttl_merges,
         time_t current_time) const;
 };

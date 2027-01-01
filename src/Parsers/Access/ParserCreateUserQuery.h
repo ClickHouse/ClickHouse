@@ -2,6 +2,7 @@
 
 #include <Access/Common/AccessRightsElement.h>
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -44,7 +45,7 @@ class ParserCreateUserQuery : public IParserBase
 public:
     ParserCreateUserQuery & useAttachMode(bool attach_mode_ = true) { attach_mode = attach_mode_; return *this; }
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "CREATE USER or ALTER USER query"; }

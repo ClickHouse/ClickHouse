@@ -4,6 +4,7 @@
 #include <Functions/FunctionFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/NullWriteBuffer.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 
 namespace DB
@@ -29,6 +30,7 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool isBlockDependent(const DataTypes & /*arguments*/) const override { return true; }
 
     [[nodiscard]] String getSignatureString() const override
     {
@@ -52,7 +54,7 @@ public:
         ISerialization::SerializeBinaryBulkSettings settings;
         NullWriteBuffer out;
 
-        settings.getter = [&out](ISerialization::SubstreamPath) -> WriteBuffer * { return &out; };
+        settings.getter = [&out](const ISerialization::SubstreamPath &) -> WriteBuffer * { return &out; };
 
         ISerialization::SerializeBinaryBulkStatePtr state;
 

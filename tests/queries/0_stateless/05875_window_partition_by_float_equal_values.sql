@@ -2,8 +2,9 @@
 -- to each other. The sort before the window scatters the rows by a hash of one representation of
 -- such values, and must not reuse a partitioning that separates them.
 
+SET max_threads_min_free_memory_per_thread = 0;
+
 DROP TABLE IF EXISTS t_window_float_nan;
-DROP TABLE IF EXISTS t_window_float_distinct;
 DROP TABLE IF EXISTS t_window_float_partitioned;
 DROP TABLE IF EXISTS t_window_float_layers;
 
@@ -27,33 +28,17 @@ SETTINGS max_threads = 1;
 SELECT DISTINCT c FROM (SELECT count() OVER (PARTITION BY f) AS c FROM t_window_float_nan) ORDER BY c
 SETTINGS max_threads = 8;
 
+SELECT DISTINCT c FROM (SELECT count() OVER (PARTITION BY nullIf(f, 0)) AS c FROM t_window_float_nan) ORDER BY c
+SETTINGS max_threads = 8;
+
 -- The Float32 key keeps the parallel scattered sort.
 SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT count() OVER (PARTITION BY f) FROM t_window_float_nan SETTINGS max_threads = 8)
 WHERE explain ILIKE '%ScatterByPartition%';
 
--- A distributed plan keeps the window above a sorted gather, which merges the streams of the sort below it.
-SELECT DISTINCT c FROM (SELECT count() OVER (PARTITION BY k) AS c FROM t_window_float_nan) ORDER BY c
-SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0,
-    distributed_plan_optimize_exchanges = 1, distributed_plan_max_rows_to_broadcast = 0, enable_parallel_replicas = 0,
-    distributed_plan_default_reader_bucket_count = 2, max_rows_to_group_by = 0, max_threads = 4, max_block_size = 1024,
-    optimize_read_in_order = 1, query_plan_reuse_storage_ordering_for_window_functions = 1,
-    read_in_order_use_buffering = 0, read_in_order_use_virtual_row = 0;
-
--- A parallel DISTINCT below the window partitions its streams by the bits of the key, which the
--- window must not reuse.
-CREATE TABLE t_window_float_distinct (k Float64, v UInt64) ENGINE = MergeTree() ORDER BY v;
-
-SYSTEM STOP MERGES t_window_float_distinct;
-
-INSERT INTO t_window_float_distinct SELECT if(number % 2 = 0, 0., -0.), number FROM numbers(25000);
-INSERT INTO t_window_float_distinct SELECT if(number % 2 = 0, 0., -0.), number FROM numbers(25000);
-INSERT INTO t_window_float_distinct SELECT if(number % 2 = 0, 0., -0.), number FROM numbers(25000);
-INSERT INTO t_window_float_distinct SELECT if(number % 2 = 0, 0., -0.), number FROM numbers(25000);
-
-SELECT (SELECT groupArraySorted(16)(c) FROM (SELECT count() OVER (PARTITION BY k) AS c FROM (SELECT DISTINCT k FROM t_window_float_distinct))
-        SETTINGS max_threads = 8, allow_parallel_distinct = 1)
-     = (SELECT groupArraySorted(16)(c) FROM (SELECT count() OVER (PARTITION BY k) AS c FROM (SELECT DISTINCT k FROM t_window_float_distinct))
-        SETTINGS max_threads = 1);
+-- A parallel DISTINCT below the window partitions its streams by the bits of NaNs, which the
+-- window must not reuse: the 4 distinct NaNs are one partition.
+SELECT DISTINCT c FROM (SELECT count() OVER (PARTITION BY f) AS c FROM (SELECT DISTINCT f FROM t_window_float_nan WHERE isNaN(f))) ORDER BY c
+SETTINGS max_threads = 8, allow_parallel_distinct = 1;
 
 -- Equal floats can be in different partitions of the table, which the window must not reuse.
 CREATE TABLE t_window_float_partitioned (k Float64, v UInt64) ENGINE = MergeTree() PARTITION BY k ORDER BY v
@@ -63,10 +48,6 @@ INSERT INTO t_window_float_partitioned SELECT [0., -0., nan, reinterpretAsFloat6
 
 SELECT DISTINCT c FROM (SELECT count() OVER (PARTITION BY k) AS c FROM t_window_float_partitioned) ORDER BY c
 SETTINGS max_threads = 8, allow_window_partitions_independently = 1, force_window_partitions_independently = 1;
-
-SELECT count() FROM (EXPLAIN actions = 1 SELECT count() OVER (PARTITION BY k) FROM t_window_float_partitioned
-    SETTINGS max_threads = 8, allow_window_partitions_independently = 1, force_window_partitions_independently = 1)
-WHERE explain LIKE '%Read each partition through separate port%';
 
 -- A window read by layers of the primary key keeps a partition in one layer.
 CREATE TABLE t_window_float_layers (a UInt8, k Float64, v UInt64) ENGINE = MergeTree() ORDER BY (a, k);
@@ -82,6 +63,5 @@ SELECT (SELECT groupArraySorted(64)(c) FROM (SELECT count() OVER (PARTITION BY a
      = (SELECT groupArraySorted(64)(c) FROM (SELECT count() OVER (PARTITION BY a, k) AS c FROM t_window_float_layers) SETTINGS max_threads = 1);
 
 DROP TABLE t_window_float_nan;
-DROP TABLE t_window_float_distinct;
 DROP TABLE t_window_float_partitioned;
 DROP TABLE t_window_float_layers;

@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for UNION Clause'
 sidebarTitle: 'UNION'
-slug: /sql-reference/statements/select/union
 title: 'UNION'
 doc_type: 'reference'
 ---
@@ -15,13 +14,13 @@ You can use `UNION` to combine any number of `SELECT` queries by extending their
 
 ```sql title="Query"
 SELECT CounterID, 1 AS table, toInt64(count()) AS c
-    FROM test.hits
+    FROM datasets.metrica_hits
     GROUP BY CounterID
 
 UNION ALL
 
 SELECT CounterID, 2 AS table, sum(Sign) AS c
-    FROM test.visits
+    FROM datasets.metrica_visits
     GROUP BY CounterID
     HAVING c > 0
 ```

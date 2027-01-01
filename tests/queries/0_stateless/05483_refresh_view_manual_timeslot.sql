@@ -22,6 +22,8 @@ SYSTEM TEST VIEW refresh_progress_mv SET FAKE TIME '2050-01-01 00:00:55';
 SYSTEM REFRESH VIEW refresh_progress_mv;
 SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT count() FROM refresh_progress_dst;
+-- After a refresh, next_refresh_time is updated by a later scheduling pass (status Scheduling until then); the second wait outlasts it.
+SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT dateDiff('second', last_success_time, next_refresh_time) BETWEEN 61 AND 69
 FROM system.view_refreshes
 WHERE database = currentDatabase() AND view = 'refresh_progress_mv';
@@ -40,6 +42,7 @@ SYSTEM REFRESH VIEW refresh_progress_mv;
 SYSTEM START VIEW refresh_progress_mv;
 SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT count() FROM refresh_progress_dst;
+SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT dateDiff('second', last_success_time, next_refresh_time) BETWEEN 41 AND 49
 FROM system.view_refreshes
 WHERE database = currentDatabase() AND view = 'refresh_progress_mv';
@@ -52,6 +55,7 @@ SYSTEM REFRESH VIEW refresh_progress_mv;
 SYSTEM START VIEW refresh_progress_mv;
 SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT count() FROM refresh_progress_dst;
+SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT dateDiff('second', last_success_time, next_refresh_time) BETWEEN 101 AND 109
 FROM system.view_refreshes
 WHERE database = currentDatabase() AND view = 'refresh_progress_mv';
@@ -63,6 +67,7 @@ SYSTEM REFRESH VIEW refresh_progress_mv;
 SYSTEM START VIEW refresh_progress_mv;
 SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT count() FROM refresh_progress_dst;
+SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT dateDiff('second', last_success_time, next_refresh_time) BETWEEN 101 AND 109
 FROM system.view_refreshes
 WHERE database = currentDatabase() AND view = 'refresh_progress_mv';
@@ -75,6 +80,7 @@ SYSTEM REFRESH VIEW refresh_progress_mv;
 SYSTEM START VIEW refresh_progress_mv;
 SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT count() FROM refresh_progress_dst;
+SYSTEM WAIT VIEW refresh_progress_mv;
 SELECT dateDiff('second', last_success_time, next_refresh_time) = 20
 FROM system.view_refreshes
 WHERE database = currentDatabase() AND view = 'refresh_progress_mv';

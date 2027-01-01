@@ -17,13 +17,17 @@ struct ScatterByPartitionTransform : IProcessor
 {
     /// `hash_cast_types` (one entry per key, optional) selects a type to cast each key to
     /// before hashing. Casting is internal to routing; output rows are unchanged.
-    /// `canonicalize_float_keys` hashes `-0.` as `0.` and every NaN as one NaN for the keys of `canonicalizesKeyType`.
+    /// `mix_hash` passes the CRC32 hash of the keys through `intHash64` before it selects the output. It is for rows that are
+    /// hashed by the same keys again after the scatter. CRC32 is linear, so without the mix the rows of one output could share
+    /// bits of the next CRC32 hash: another scatter would use few of its outputs, and a hash table few of its cells.
+    /// `canonicalize_nans` hashes every NaN as one NaN for the keys of `canonicalizesKeyType`.
     ScatterByPartitionTransform(
         SharedHeader header,
         size_t output_size_,
         ColumnNumbers key_columns_,
         DataTypes hash_cast_types_ = {},
-        bool canonicalize_float_keys = false);
+        bool mix_hash_ = false,
+        bool canonicalize_nans = false);
 
     /// `Float32` or `Float64`, also inside `Nullable`.
     static bool canonicalizesKeyType(const IDataType & type);
@@ -52,8 +56,9 @@ private:
     ColumnNumbers key_columns;
     DataTypes hash_input_types;
     DataTypes hash_cast_types;
-    /// One flag per key: hash its canonical floats. Empty without `canonicalize_float_keys`.
-    VectorWithMemoryTracking<char> canonical_float_keys;
+    bool mix_hash;
+    /// One flag per key: hash its NaNs as one NaN. Empty without `canonicalize_nans`.
+    VectorWithMemoryTracking<char> canonical_nan_keys;
     /// When set, chunks are routed round-robin starting from this output instead of by key hash.
     std::optional<size_t> round_robin_bucket;
     /// When set, every row goes to a random output.

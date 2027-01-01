@@ -34,4 +34,4 @@ arrayMap(lam⋯), columns): [('id',['PLAIN','RLE_DICTIONARY']),('d_decimal',['AL
 --- ALP is smaller than PLAIN for decimal-like values (but not much for Float32, which has many exceptions)
 [('d_decimal',['PLAIN']),('f_decimal',['PLAIN'])]
 [('d_decimal',['ALP']),('f_decimal',['ALP'])]
-[20166,33472]	[80129,40085]	[1,1]
+[20168,33474]	[80131,40087]	[1,1]

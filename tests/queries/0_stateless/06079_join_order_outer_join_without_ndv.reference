@@ -1,0 +1,12 @@
+-- two LEFT JOINs into t_big: every join is estimated at 1 thousand rows and builds it
+Output rows: estimated 1.00 thousand
+Right: rows estimated 1.00 thousand
+Output rows: estimated 1.00 thousand
+Right: rows estimated 1.00 thousand
+-- RIGHT JOIN: estimated at its right input
+Output rows: estimated 1.00 thousand
+-- INNER JOIN: estimated at the larger input
+Output rows: estimated 30.00 thousand
+-- the result does not depend on the build sides
+1000	4500	4500	499500
+1000	4500	4500	499500

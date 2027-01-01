@@ -39,6 +39,12 @@ SETTINGS {{ (settings ~ ', ') if settings }}json_use_optimized_type_conversion =
 {{ check('float to String dynamic', 'JSON', 'JSON(a String)', '{"a": 0.123456}', 'j.a', float_prec) }}
 {{ check('float to String changed path', 'JSON(a Float64)', 'JSON(a String)', '{"a": 0.123456}', 'j.a', float_prec) }}
 
+{% set dt_unix = "date_time_output_format = 'unix_timestamp'" -%}
+{% set dt64_cut = "date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = 1" -%}
+-- DateTime and DateTime64: the text must not depend on the output format, which would store a String.
+{{ check('datetime type dynamic', 'JSON(a DateTime)', 'JSON', '{"a": "2020-01-01 00:00:00"}', 'dynamicType(j.a)', dt_unix) }}
+{{ check('datetime64 to String changed path', 'JSON(a DateTime64(6))', 'JSON(a String)', '{"a": "2020-01-01 00:00:00.120000"}', 'j.a', dt64_cut) }}
+
 -- An unchanged nested JSON path keeps its keys: json_type_escape_dots_in_keys preserves a dotted key rather
 -- than splitting it into nested paths, on both shared carriers.
 {{ check('escape dots in nested shared data', 'JSON(a JSON(max_dynamic_paths = 0))', 'JSON(a JSON(max_dynamic_paths = 0), z Int8)', '{"a": {"b.c": 1}}', 'toString(j.a)', 'json_type_escape_dots_in_keys = 1') }}
@@ -47,5 +53,10 @@ SETTINGS {{ (settings ~ ', ') if settings }}json_use_optimized_type_conversion =
 SELECT name, optimized, result FROM rt_results
 WHERE name IN (SELECT name FROM rt_results GROUP BY name HAVING uniqExact(result) > 1)
 ORDER BY name, optimized DESC;
+
+-- A `Tuple` or a `Map` is written as JSON text and parsed back, so its `DateTime` stays a `DateTime`.
+SELECT dynamicType(t.a), dynamicType(m.a)
+FROM (SELECT CAST(tuple(toDateTime('2020-01-01 00:00:00'))::Tuple(a DateTime), 'JSON') AS t, CAST(map('a', toDateTime('2020-01-01 00:00:00')), 'JSON') AS m)
+SETTINGS date_time_output_format = 'unix_timestamp';
 
 DROP TABLE rt_results;

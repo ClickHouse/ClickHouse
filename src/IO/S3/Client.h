@@ -25,6 +25,7 @@ struct ServerSideEncryptionKMSConfig
 #if USE_AWS_S3
 
 #include <Common/assert_cast.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <base/scope_guard.h>
@@ -42,8 +43,6 @@ struct ServerSideEncryptionKMSConfig
 #include <aws/s3/S3ServiceClientModel.h>
 #include <aws/core/client/AWSErrorMarshaller.h>
 #include <aws/core/client/RetryStrategy.h>
-
-#include <Common/Silk/FiberMutex.h>
 
 namespace DB::S3
 {
@@ -63,7 +62,7 @@ struct ClientCache
 
     void clearCache();
 
-    mutable Silk::FiberMutex region_cache_mutex;
+    mutable std::mutex region_cache_mutex;
     UnorderedMapWithMemoryTracking<std::string, std::string, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>
         region_for_bucket_cache TSA_GUARDED_BY(region_cache_mutex);
 
@@ -141,7 +140,8 @@ public:
             const PocoHTTPClientConfiguration & client_configuration,
             Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
             const ClientSettings & client_settings,
-            const std::shared_ptr<ClientCache> & shared_cache = nullptr);
+            const std::shared_ptr<ClientCache> & shared_cache = nullptr,
+            StorageCredentialsProviderPtr storage_credentials_provider = nullptr);
 
     std::unique_ptr<Client> clone() const;
 
@@ -256,6 +256,11 @@ public:
 
     const PocoHTTPClientConfiguration & getClientConfiguration() const { return client_configuration; }
 
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider() const { return credentials_provider; }
+
+    /// A hash of everything that authenticates the requests of the client. `std::nullopt` if it is not known.
+    std::optional<String> getCredentialsIdentityForCacheKey() const;
+
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }
 
@@ -270,7 +275,8 @@ protected:
            const PocoHTTPClientConfiguration & client_configuration,
            Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
            const ClientSettings & client_settings_,
-           const std::shared_ptr<ClientCache> & shared_cache = nullptr);
+           const std::shared_ptr<ClientCache> & shared_cache = nullptr,
+           StorageCredentialsProviderPtr storage_credentials_provider_ = nullptr);
 
 private:
     Client(
@@ -318,29 +324,45 @@ private:
     bool isGCSCreateIfAbsentWithHMAC(const Model::PutObjectRequest & request) const;
     Model::PutObjectOutcome putObjectWithGOOG4Signature(const Model::PutObjectRequest & request) const;
 
-    /// True only if the object at `key` carries `idempotency_id`, i.e. whoever set it wrote the object.
-    /// One HeadObject. Logs a failed proof, at warning level if asked.
-    bool isObjectWrittenWithIdempotencyId(
+    /// True only if the object at `key` already is what this write leaves there: it carries `idempotency_id`, i.e.
+    /// whoever set it wrote the object, or it has the bytes and the content type of `body_only_put`, a request that
+    /// sets nothing else on the object. One HeadObject. Logs a failed proof, at warning level if asked.
+    bool isWriteAlreadyApplied(
         const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id,
-        bool warn_if_unproven) const;
+        bool warn_if_unproven, const PutObjectRequest * body_only_put = nullptr) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
+    void checkURIForBucket(
+        std::string_view bucket, const S3::URI & uri, const Aws::Endpoint::EndpointParameters & endpoint_params) const;
+    /// Validates the destination of every transport attempt, including retries whose authority
+    /// the SDK rewrote itself, against `RemoteHostFilter`. Throws `UNACCEPTABLE_URL`.
+    void checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & request, const Aws::Http::HttpRequest & http_request) const;
+
+    /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
+    template <typename RequestType>
+    std::optional<S3::URI> getURIForRequest(const RequestType & request) const;
 
     bool checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const;
     void insertRegionOverride(std::string_view bucket, std::string_view region) const;
 
     /// Returns true if a specified error means that the credentials used are expired or may have changed.
     bool checkIfCredentialsChanged(const Aws::S3::S3Error & error) const;
+    /// The generation of the credentials with which the next request is made, see `StorageCredentialsProvider`.
+    UInt64 getStorageCredentialsGeneration() const;
+    /// Returns whether to repeat the request because there are new credentials after S3 rejected the ones of `generation`.
+    bool refreshCredentialsIfRejected(const Aws::S3::S3Error & error, UInt64 generation) const;
 
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;
 
-    void updateNextTimeToRetryAfterRetryableError(Aws::Client::AWSError<Aws::Client::CoreErrors> error, Int64 attempt_no) const;
+    void updateNextTimeToRetryAfterRetryableError(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error, Int64 attempt_no) const;
     void slowDownAfterRetryableError() const;
 
     void logConfiguration() const;
     Aws::String initial_endpoint;
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
+    /// If set, the credentials of the client come from it, and the client refreshes them when S3 rejects them.
+    const StorageCredentialsProviderPtr storage_credentials_provider;
     PocoHTTPClientConfiguration client_configuration;
     Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads;
     ClientSettings client_settings;

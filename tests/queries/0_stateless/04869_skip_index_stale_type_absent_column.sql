@@ -19,7 +19,7 @@ DROP TABLE IF EXISTS t_absent_col;
 CREATE TABLE t_absent_col (k UInt64, d DateTime, c String TTL d + INTERVAL 1 SECOND,
     INDEX idx c TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_absent_col SELECT number, '2000-01-01 00:00:00', toString(number * 3) FROM numbers(64);
 ALTER TABLE t_absent_col MATERIALIZE TTL SETTINGS mutations_sync = 2, alter_sync = 2;
 SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_absent_col' AND active AND column = 'c';
@@ -39,14 +39,14 @@ SELECT count() FROM t_absent_col WHERE c = 0 SETTINGS use_skip_indexes = 0;
 SELECT '-- 12. control: an absent column costs no pruning when the part has no index files';
 DROP TABLE IF EXISTS t_pre_add_index;
 CREATE TABLE t_pre_add_index (k UInt64, c UInt64) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_pre_add_index SELECT number, number * 3 FROM numbers(64);
 SYSTEM STOP MERGES t_pre_add_index;
 ALTER TABLE t_pre_add_index ADD INDEX idx c TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
 SELECT count() FROM t_pre_add_index WHERE c = 150;
 DROP TABLE IF EXISTS t_materialized_index;
 CREATE TABLE t_materialized_index (k UInt64, c UInt64) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_materialized_index SELECT number, number * 3 FROM numbers(64);
 ALTER TABLE t_materialized_index ADD INDEX idx c TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
 ALTER TABLE t_materialized_index MATERIALIZE INDEX idx SETTINGS mutations_sync = 2, alter_sync = 2;
@@ -60,7 +60,7 @@ SELECT '-- 26. MATERIALIZE INDEX over a metadata-only ADD COLUMN records the col
 -- used: isPartTypeCompatible has no part-side type to compare.
 DROP TABLE IF EXISTS t_materialize_absent;
 CREATE TABLE t_materialize_absent (k UInt64, other String) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_materialize_absent SELECT number, toString(number) FROM numbers(64);
 ALTER TABLE t_materialize_absent ADD COLUMN c UInt64 DEFAULT k * 3 SETTINGS mutations_sync = 2, alter_sync = 2;
 ALTER TABLE t_materialize_absent ADD INDEX idx c TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
@@ -76,7 +76,7 @@ SELECT '-- 26b. the same for a SUBCOLUMN index: the absent PARENT is what gets r
 -- refusal side of this shape; this is the side where nothing is stale and pruning must work.
 DROP TABLE IF EXISTS t_materialize_absent_sub;
 CREATE TABLE t_materialize_absent_sub (k UInt64, other String) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_materialize_absent_sub SELECT number, toString(number) FROM numbers(64);
 ALTER TABLE t_materialize_absent_sub ADD COLUMN p Tuple(x UInt64) DEFAULT tuple(k * 3) SETTINGS mutations_sync = 2, alter_sync = 2;
 ALTER TABLE t_materialize_absent_sub ADD INDEX idx p.x TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
@@ -92,7 +92,7 @@ SELECT '-- 26c. the same when the name prefix of the subcolumn is another column
 -- part does have, so it is `a.b` that has to be recorded.
 DROP TABLE IF EXISTS t_materialize_absent_dotted;
 CREATE TABLE t_materialize_absent_dotted (k UInt64, a Bool) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_materialize_absent_dotted SELECT number, number % 2 FROM numbers(64);
 ALTER TABLE t_materialize_absent_dotted ADD COLUMN `a.b` Tuple(x UInt64) DEFAULT tuple(k * 3) SETTINGS mutations_sync = 2, alter_sync = 2;
 ALTER TABLE t_materialize_absent_dotted ADD INDEX idx `a.b.x` TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
@@ -108,7 +108,7 @@ SELECT '-- 26d. the same on a compact part, where a later mutation reads the col
 -- `a.b` for idx as well; it fails with NOT_FOUND_COLUMN_IN_BLOCK if `a.b` is resolved to `a`.
 DROP TABLE IF EXISTS t_materialize_absent_dotted_compact;
 CREATE TABLE t_materialize_absent_dotted_compact (k UInt64, a Bool, e UInt64) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_materialize_absent_dotted_compact SELECT number, number % 2, number FROM numbers(64);
 ALTER TABLE t_materialize_absent_dotted_compact ADD COLUMN `a.b` Tuple(x UInt64) DEFAULT tuple(k * 3) SETTINGS mutations_sync = 2, alter_sync = 2;
 ALTER TABLE t_materialize_absent_dotted_compact ADD INDEX idx `a.b.x` TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
@@ -130,7 +130,7 @@ DROP TABLE IF EXISTS t_rematerialize_absent;
 CREATE TABLE t_rematerialize_absent (k UInt64, d DateTime, c String TTL d + INTERVAL 1 SECOND,
     INDEX idx c TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_rematerialize_absent SELECT number, '2000-01-01 00:00:00', toString(number * 3) FROM numbers(64);
 ALTER TABLE t_rematerialize_absent MATERIALIZE TTL SETTINGS mutations_sync = 2, alter_sync = 2;
 SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_rematerialize_absent' AND active AND column = 'c';

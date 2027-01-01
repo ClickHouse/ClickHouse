@@ -261,9 +261,9 @@ Returns the `n`-th point of a line or a ring, like `ST_PointN`.
         factory.registerFunction<FunctionGeometryAccessor<PointN>>(documentation);
     }
 
-    factory.registerAlias("ST_ExteriorRing", FunctionGeometryAccessor<ExteriorRing>::name);
-    factory.registerAlias("ST_InteriorRingN", FunctionGeometryAccessor<InteriorRingN>::name);
-    factory.registerAlias("ST_PointN", FunctionGeometryAccessor<PointN>::name);
+    factory.registerAlias("ST_ExteriorRing", FunctionGeometryAccessor<ExteriorRing>::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_InteriorRingN", FunctionGeometryAccessor<InteriorRingN>::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PointN", FunctionGeometryAccessor<PointN>::name, FunctionFactory::Case::Insensitive);
 }
 
 }

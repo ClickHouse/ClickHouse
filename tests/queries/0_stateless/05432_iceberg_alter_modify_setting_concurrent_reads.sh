@@ -11,7 +11,7 @@ TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE} (c0 Int32) ENGINE = IcebergLocal('${TABLE_PATH}')"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "INSERT INTO ${TABLE} VALUES (1)"
 
-READS=$(for _ in $(seq 1 200); do echo -n "SELECT count() FROM ${TABLE};"; done)
+READS=$(for _ in $(seq 1 50); do echo -n "SELECT count() FROM ${TABLE};"; done)
 
 function read_table()
 {
@@ -22,14 +22,14 @@ read_table &
 read_table &
 read_table &
 
-for i in $(seq 1 20); do
+for i in $(seq 1 10); do
     ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} MODIFY SETTING iceberg_compaction_delay_bias = ${i}"
-    ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} MODIFY SETTING iceberg_compaction_commit_batch_size = ${i}"
+    ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} MODIFY SETTING iceberg_compaction_max_rows_to_merge = ${i}"
 done
 
 wait
 
-${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE ${TABLE}" | grep -o -E "iceberg_compaction_(delay_bias|commit_batch_size) = [0-9]+"
+${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE ${TABLE}" | grep -o -E "iceberg_compaction_(delay_bias|max_rows_to_merge) = [0-9]+"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE}"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}"

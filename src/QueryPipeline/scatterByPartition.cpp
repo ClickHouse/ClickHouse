@@ -88,13 +88,14 @@ void scatterByPartition(
     const ColumnNumbers & key_columns,
     const DataTypes & hash_cast_types,
     const Pipe::ProcessorGetterSharedHeader & scattered_stream_transform,
-    bool canonicalize_float_keys)
+    bool mix_hash,
+    bool canonicalize_nans)
 {
     auto stream_header = pipeline.getSharedHeader();
     auto make_scatter = [&](size_t)
     {
         return std::make_shared<ScatterByPartitionTransform>(
-            stream_header, num_partitions, key_columns, hash_cast_types, canonicalize_float_keys);
+            stream_header, num_partitions, key_columns, hash_cast_types, mix_hash, canonicalize_nans);
     };
     scatterStreams(pipeline, num_partitions, make_scatter, scattered_stream_transform);
 }

@@ -20,7 +20,7 @@ title: 异步插入
 
 启用后 (`async_insert = 1`) ，插入操作会先被缓冲，只有在满足以下某个刷写条件时才会写入磁盘：
 
-* 缓冲区达到指定的数据大小 ([`async_insert_max_data_size`](/zh/reference/settings/session-settings/async-insert#async_insert_max_data_size)，默认 100 MiB) 。
+* 缓冲区达到指定的数据大小 ([`async_insert_max_data_size`](/zh/reference/settings/session-settings/async-insert#async_insert_max_data_size)，默认 10 MiB，在 Cloud 上为 100 MiB) 。
 * 达到时间阈值 ([`async_insert_busy_timeout_ms`](/zh/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms)，默认 200 ms，在 Cloud 上为 1000 ms) 。
 * 累积到最大插入查询数 ([`async_insert_max_query_number`](/zh/reference/settings/session-settings/async-insert#async_insert_max_query_number)，默认 450) 。
 

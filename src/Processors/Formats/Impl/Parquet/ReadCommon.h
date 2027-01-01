@@ -5,6 +5,9 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Formats/FormatSettings.h>
 
+#include <atomic>
+#include <mutex>
+
 namespace DB
 {
 struct FormatParserSharedResources;
@@ -62,8 +65,8 @@ struct ReadOptions
     bool schema_inference_force_not_nullable = false;
 
     /// Use dictionary filter if the dictionary page is at most this size (the maximum is inclusive)
-    /// and all values in the column chunk are dictionary-encoded. This takes precedence over bloom
-    /// filter. 0 to disable.
+    /// and all values in the column chunk are dictionary-encoded. Applied only to the row groups that
+    /// the bloom filters did not rule out. 0 to disable.
     size_t dictionary_filter_limit_bytes = 0;
 
     size_t min_bytes_for_seek = 64 << 10;
@@ -83,12 +86,41 @@ struct ReadOptions
 
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;
+
+    /// See `IInputFormat::setBytesPerRowAddedAfterReading`.
+    size_t bytes_per_row_added_after_reading = 0;
+};
+
+/// What one more request to the remote storage costs: the minimal time to first byte (slowly forgotten, since queueing
+/// only adds to it) times the average transfer rate is the number of bytes that take as long to read as a request to start.
+class RemoteReadCostModel
+{
+public:
+    void addRead(size_t bytes, double total_seconds, double first_byte_seconds);
+
+    /// 0 while unknown.
+    size_t breakEvenGap() const { return break_even_gap.load(std::memory_order_relaxed); }
+
+private:
+    std::mutex mutex;
+    double latency = 0;
+    /// The minimal time to first byte of the reads that give a transfer rate.
+    double large_read_latency = 0;
+    double bandwidth = 0;
+    /// The moving average of 1 / bytes of the same reads as `bandwidth`.
+    double inverse_bytes = 0;
+    size_t latency_samples = 0;
+    size_t large_read_latency_samples = 0;
+    size_t bandwidth_samples = 0;
+    std::atomic<size_t> break_even_gap {0};
 };
 
 struct SharedResourcesExt
 {
     size_t total_memory_low_watermark = 0;
     size_t total_memory_high_watermark = 0;
+
+    RemoteReadCostModel remote_read_cost_model;
 
     struct Limits
     {

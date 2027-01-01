@@ -21,14 +21,14 @@ ColumnsDescription StorageSystemCodecs::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        { "name",                   std::make_shared<DataTypeString>(), "Codec name."},
-        { "method_byte",            std::make_shared<DataTypeUInt8>(), "Byte which indicates codec in compressed file."},
-        { "is_compression",         std::make_shared<DataTypeUInt8>(), "True if this codec compresses something. Otherwise it can be just a transformation that helps compression."},
-        { "is_generic_compression", std::make_shared<DataTypeUInt8>(), "The codec is a generic compression algorithm like lz4, zstd."},
-        { "is_encryption",          std::make_shared<DataTypeUInt8>(), "The codec encrypts."},
-        { "is_timeseries_codec",    std::make_shared<DataTypeUInt8>(), "The codec is for floating point timeseries codec."},
+        { "name",                   make_intrusive<DataTypeString>(), "Codec name."},
+        { "method_byte",            make_intrusive<DataTypeUInt8>(), "Byte which indicates codec in compressed file."},
+        { "is_compression",         make_intrusive<DataTypeUInt8>(), "True if this codec compresses something. Otherwise it can be just a transformation that helps compression."},
+        { "is_generic_compression", make_intrusive<DataTypeUInt8>(), "The codec is a generic compression algorithm like lz4, zstd."},
+        { "is_encryption",          make_intrusive<DataTypeUInt8>(), "The codec encrypts."},
+        { "is_timeseries_codec",    make_intrusive<DataTypeUInt8>(), "The codec is for floating point timeseries codec."},
         { "tier",                   getSettingsTierEnum(), "Support level for this codec (e.g. 'Production', 'Beta' or 'Experimental')."},
-        { "description",            std::make_shared<DataTypeString>(), "A high-level description of the codec."},
+        { "description",            make_intrusive<DataTypeString>(), "A high-level description of the codec."},
     };
 }
 

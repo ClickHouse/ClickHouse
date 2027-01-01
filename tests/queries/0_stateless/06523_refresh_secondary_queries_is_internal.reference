@@ -1,0 +1,2 @@
+processes: 1
+query_log: 1

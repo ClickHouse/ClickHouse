@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
@@ -23,8 +23,8 @@ constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 
 SharedHeader makeHeader()
 {
-    auto float_type = std::make_shared<DataTypeFloat64>();
-    auto uint_type = std::make_shared<DataTypeUInt64>();
+    auto float_type = DB::make_intrusive<DataTypeFloat64>();
+    auto uint_type = DB::make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({
         ColumnWithTypeAndName(float_type->createColumn(), float_type, "k"),
         ColumnWithTypeAndName(uint_type->createColumn(), uint_type, "u")}));
@@ -43,8 +43,7 @@ String serializeStep(const IQueryPlanStep & step, UInt64 version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
+    IQueryPlanStep::Serialization ctx(out, registry, QueryPlanSerializationVersion(version));
     step.serialize(ctx);
     return out.str();
 }
@@ -57,8 +56,8 @@ std::unique_ptr<SortingStep> deserializeStep(const String & bytes, const SharedH
     ContextPtr context = getContext().context;
 
     SharedHeaders input_headers{header};
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, context, input_headers, header, settings, 0, version, 0, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, context, input_headers, header, settings, QueryPlanSerializationVersion(version));
 
     auto step = SortingStep::deserialize(ctx);
     EXPECT_TRUE(in.eof());

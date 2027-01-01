@@ -10,7 +10,7 @@ Um aplicativo cliente para interagir com o clickhouse-keeper por meio do protoco
 
 ## Parâmetros {#clickhouse-keeper-client}
 
-* `-q QUERY`, `--query=QUERY` — Consulta a ser executada. Se esse parâmetro não for informado, o `clickhouse-keeper-client` será iniciado em modo interativo.
+* `-q QUERY`, `--query=QUERY` — Consulta a ser executada. A consulta também pode ser passada como um argumento posicional. Se esse parâmetro não for informado, o `clickhouse-keeper-client` será iniciado em modo interativo.
 * `-h HOST`, `--host=HOST` — Host do servidor. Valor padrão: `localhost`.
 * `-p N`, `--port=N` — Porta do servidor. Valor padrão: 9181
 * `-c FILE_PATH`, `--config-file=FILE_PATH` — Define o caminho do arquivo de configuração para obter a string de conexão. Por padrão, é usado o primeiro arquivo encontrado no diretório atual dentre `config.xml`, `config.yaml` e `config.yml`.
@@ -77,6 +77,16 @@ keeper foo bar
 2
 ```
 
+## Como manter um nó efêmero ativo {#clickhouse-keeper-client-ephemeral-node}
+
+Um nó efêmero existe somente enquanto a sessão que o criou estiver ativa. Para mantê-lo ativo a partir de um script de shell, finalize a consulta com `watch`, que bloqueia a execução até que o watch dispare. O nó é removido depois que o processo é encerrado e a sessão expira:
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 --query "create /my_lock 'owner' EPHEMERAL; exists /my_lock w; watch w"
+```
+
+O watch é disparado se outro cliente alterar ou remover o nó, o que também encerra o comando.
+
 ## Comandos {#clickhouse-keeper-client-commands}
 
 * `ls '[path]' [watch_id]` -- Lista os nós do caminho especificado (padrão: cwd). Opcionalmente, define um watch de filhos identificado por `watch_id`
@@ -94,7 +104,7 @@ keeper foo bar
 * `rm '<path>' [version]` -- Remove o nó somente se a versão corresponder (padrão: -1)
 * `rmr '<path>' [limit]` -- Exclui o caminho recursivamente se o tamanho da subárvore for menor que o limite. Confirmação obrigatória (limite padrão = 100)
 * `flwc <command>` -- Executa o comando de quatro letras
-* `help` -- Exibe esta mensagem
+* `help [command]` -- Exibe esta mensagem ou a ajuda do comando especificado
 * `get_direct_children_number '[path]'` -- Obtém o número de nós filhos diretos em um caminho específico
 * `get_all_children_number '[path]'` -- Obtém o número total de nós filhos em um caminho específico
 * `get_stat '[path]'` -- Retorna as estatísticas do nó (padrão `.`)

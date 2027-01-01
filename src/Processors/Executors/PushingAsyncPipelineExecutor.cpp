@@ -8,7 +8,10 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadGroupSwitcher.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Poco/Event.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -23,15 +26,16 @@ class PushingAsyncSource : public ISource
 {
 public:
     explicit PushingAsyncSource(SharedHeader header, bool enable_auto_progress)
-        : ISource(header, enable_auto_progress)
+        : ISource(std::move(header), enable_auto_progress)
     {}
 
     String getName() const override { return "PushingAsyncSource"; }
 
     bool setData(Chunk chunk)
     {
+        std::optional<CPULeaseParkGuard> park;
         std::unique_lock lock(mutex);
-        condvar.wait(lock, [this] { return !has_data || is_finished; });
+        waitParked(lock, park, [this] { return !has_data || is_finished; });
 
         if (is_finished)
             return false;
@@ -54,8 +58,9 @@ protected:
 
     Chunk generate() override
     {
+        std::optional<CPULeaseParkGuard> park;
         std::unique_lock lock(mutex);
-        condvar.wait(lock, [this] { return has_data || is_finished; });
+        waitParked(lock, park, [this] { return has_data || is_finished; });
 
         Chunk res;
 
@@ -67,6 +72,19 @@ protected:
     }
 
 private:
+    /// The caller declares `park` before `lock`, so the lease is never parked or unparked under `mutex`.
+    template <typename Predicate>
+    void waitParked(std::unique_lock<std::mutex> & lock, std::optional<CPULeaseParkGuard> & park, Predicate predicate)
+    {
+        if (predicate())
+            return;
+
+        lock.unlock();
+        park.emplace();
+        lock.lock();
+        condvar.wait(lock, predicate);
+    }
+
     Chunk data;
     bool has_data = false;
     bool is_finished = false;
@@ -97,13 +115,10 @@ struct PushingAsyncPipelineExecutor::Data
     }
 };
 
-static void threadFunction(
-    PushingAsyncPipelineExecutor::Data & data, ThreadGroupPtr thread_group, size_t num_threads, bool concurrency_control)
+static void threadFunction(PushingAsyncPipelineExecutor::Data & data, size_t num_threads, bool concurrency_control)
 {
     try
     {
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::PUSHING_ASYNC_EXECUTOR);
-
         data.executor->execute(num_threads, concurrency_control);
     }
     catch (...)
@@ -163,12 +178,12 @@ void PushingAsyncPipelineExecutor::start()
     data->executor->setStepProfiler(pipeline.getStepProfiler());
     data->source = pushing_source.get();
 
-    auto func = [&, thread_group = CurrentThread::getGroup()]()
+    auto func = [&]()
     {
-        threadFunction(*data, thread_group, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
+        threadFunction(*data, pipeline.getNumThreads(), pipeline.getConcurrencyControl());
     };
 
-    data->thread = ThreadFromGlobalPool(std::move(func));
+    data->thread = ThreadFromGlobalPool(attachedJob(ThreadName::PUSHING_ASYNC_EXECUTOR, std::move(func)));
 }
 
 [[noreturn]] static void throwOnUnexpectedPipelineFinish(const IProcessor & pushing_source)
@@ -207,7 +222,10 @@ void PushingAsyncPipelineExecutor::finish()
 
     /// Join thread here to wait for possible exception.
     if (data && data->thread.joinable())
+    {
+        CPULeaseParkGuard park;
         data->thread.join();
+    }
 
     /// Rethrow exception to not swallow it in destructor.
     if (data)

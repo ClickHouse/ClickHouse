@@ -34,6 +34,10 @@ public:
 
     ~UnityV2Catalog() override;
 
+    /// Forwarded to the inner Iceberg REST catalog, including the ones rebuilt after a token refresh.
+    /// Call it right after construction, before the catalog is shared.
+    void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
+
     bool empty() const override;
     CatalogTables getTables() const override;
     Namespaces getNamespaces() const override;
@@ -80,15 +84,19 @@ public:
         return table_metadata.getTableFormat();
     }
 
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & table_id, const TableMetadata & table_metadata) override;
+    /// Delta tables only: the credentials that the Iceberg REST catalog vends are for writes too.
+    DB::StorageCredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & table_id) const override;
 
-    /// Delta tables only: Iceberg tables get write credentials from the Iceberg REST catalog.
-    ICatalog::CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id) override;
+    /// Asks the catalog for temporary credentials of a Delta table. `operation` is `READ` or `READ_WRITE`.
+    /// `std::nullopt` if the catalog gives none, or does not vend credentials for this storage.
+    std::optional<DB::StorageCredentials> requestTableCredentials(
+        const String & unity_table_id, StorageType storage_type, const String & operation) const;
 
     /// Iceberg tables go through the Iceberg REST endpoint, which commits atomically.
     /// Without this, a write would leave metadata files in the table location before failing.
     bool isTransactional() const override { return true; }
+
+    [[nodiscard]] bool supportsMetadataUpdates() const override { return true; }
 
     /// Iceberg commits are forwarded to the Iceberg REST endpoint. Delta writes commit through `_delta_log` and never get here.
     bool updateMetadata(
@@ -127,6 +135,7 @@ private:
     std::string oauth_server_uri;
     bool use_oauth = false;
     const DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode;
+    bool vended_credentials = true;
 
     /// Guards the token and everything derived from it, because `iceberg_rest_catalog` embeds the token in its auth header.
     mutable std::mutex token_mutex;
@@ -163,6 +172,9 @@ private:
 
     void checkNamespaceExists(const std::string & schema_name) const;
 
+    /// Whether the catalog `warehouse` has the schema `schema_name`; any error other than 404 propagates.
+    [[nodiscard]] bool schemaExists(const std::string & schema_name) const;
+
     /// Fetches a token from the OAuth server.
     AccessToken retrieveAccessToken() const;
 
@@ -175,6 +187,10 @@ private:
     ICatalog::Namespaces getSchemas(const std::string & base_prefix, size_t limit = 0) const;
     CatalogTables getTablesForSchema(const std::string & schema, size_t limit = 0) const;
 
+    /// Like `getTablesForSchema`, but a schema that does not exist (for example, dropped after it was
+    /// listed) has no tables instead of being an error.
+    [[nodiscard]] CatalogTables getTablesForSchemaIfExists(const std::string & schema, size_t limit = 0) const;
+
     DataLakeTableFormat detectTableFormat(const Poco::JSON::Object::Ptr & table_json) const;
 
     bool tryGetDeltaTableMetadata(
@@ -182,15 +198,11 @@ private:
         const Poco::JSON::Object::Ptr & table_json,
         TableMetadata & result) const;
 
-    /// Asks the catalog for temporary credentials for Delta tables, `operation` is `READ` or `READ_WRITE`.
-    std::shared_ptr<IStorageCredentials> getDeltaCredentials(
-        const std::string & table_id, StorageType storage_type, const std::string & operation) const;
+    DB::CredentialsSourcePtr createTableCredentialsSource(
+        const String & unity_table_id, StorageType storage_type, const String & operation) const;
 
-    ICatalog::CredentialsRefreshCallback getDeltaCredentialsCallback(const std::string & unity_table_id, const std::string & operation);
-
-    /// Return `nullptr` when the response carries no credentials of that kind.
-    std::shared_ptr<IStorageCredentials> parseS3Credentials(const Poco::JSON::Object::Ptr & response) const;
-    std::shared_ptr<IStorageCredentials> parseAzureCredentials(const Poco::JSON::Object::Ptr & response) const;
+    class IcebergCredentialsSource;
+    DB::CredentialsSourcePtr createIcebergCredentialsSource(const String & schema_name, const String & table_name) const;
 
     /// `force_refresh` rebuilds the catalog around a freshly minted token.
     std::shared_ptr<RestCatalog> getIcebergRestCatalog(bool force_refresh = false) const;
