@@ -1,6 +1,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
@@ -192,50 +193,12 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     current_key_value.resize(description.group_by_keys.size());
 
-    const auto & keys = description.group_by_keys;
-
     key_columns.resize(description.group_by_keys.size());
-    AggregateDescriptions aggregates = description.aggregate_descriptions;
-
     columns_for_aggregator.resize(description.aggregate_descriptions.size());
     const Settings & settings = storage_.getContext()->getSettingsRef();
 
-    Aggregator::Params params(
-        keys,
-        aggregates,
-        /*overflow_row_=*/false,
-        settings[Setting::max_rows_to_group_by],
-        settings[Setting::group_by_overflow_mode],
-        /*group_by_two_level_threshold*/ 0,
-        /*group_by_two_level_threshold_bytes*/ 0,
-        Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
-            settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
-        settings[Setting::min_bytes_before_external_group_by],
-        settings[Setting::empty_result_for_aggregation_by_empty_set],
-        storage_.getContext()->getTempDataOnDisk(),
-        settings[Setting::max_threads],
-        settings[Setting::min_free_disk_space_for_temporary_data],
-        settings[Setting::compile_aggregate_expressions],
-        settings[Setting::min_count_to_compile_aggregate_expression],
-        settings[Setting::max_block_size],
-        settings[Setting::enable_software_prefetch_in_aggregation],
-        /*only_merge=*/false,
-        settings[Setting::optimize_group_by_constant_keys],
-        settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        /*stats_collecting_params_=*/{},
-        settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        /*enable_parallel_single_level_merge_=*/false,
-        /*enable_parallel_single_level_merge_by_index_=*/true,
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
-        /* enable_adaptive_aggregator */ false,
-        /* adaptive_aggregator_freeze_threshold */ 0,
-        /* adaptive_aggregator_freeze_threshold_bytes */ 0,
-        /* adaptive_aggregator_disable_thaw */ false,
-        /* adaptive_aggregator_combine_rows */ false,
-        /* use_aggregation_memory_tracker */ true);
-
-    aggregator_header = header;
+    /// `header` plus the aggregate function arguments that `argument_expressions` calculate from its columns.
+    Block aggregator_header = header;
     const bool has_calculated_arguments = std::ranges::any_of(description.aggregate_descriptions, [&](const AggregateDescription & aggregate)
         { return std::ranges::any_of(aggregate.argument_names, [&](const String & name) { return !header.has(name); }); });
     for (const auto & set_part : description.set_parts)
@@ -268,7 +231,35 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         argument_expressions.push_back({std::move(expression), std::move(inputs), std::move(names)});
     }
 
-    aggregator = std::make_unique<Aggregator>(aggregator_header, params);
+    const AggregationSettings aggregation_settings{
+        .max_block_size = settings[Setting::max_block_size],
+        .max_rows_to_group_by = settings[Setting::max_rows_to_group_by],
+        .group_by_overflow_mode = settings[Setting::group_by_overflow_mode],
+        .max_bytes_before_external_group_by = Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
+            settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
+        .min_bytes_before_external_group_by = settings[Setting::min_bytes_before_external_group_by],
+        .min_free_disk_space = settings[Setting::min_free_disk_space_for_temporary_data],
+        .empty_result_for_aggregation_by_empty_set = settings[Setting::empty_result_for_aggregation_by_empty_set],
+        .compile_aggregate_expressions = settings[Setting::compile_aggregate_expressions],
+        .min_count_to_compile_aggregate_expression = settings[Setting::min_count_to_compile_aggregate_expression],
+        .enable_prefetch = settings[Setting::enable_software_prefetch_in_aggregation],
+        .optimize_group_by_constant_keys = settings[Setting::optimize_group_by_constant_keys],
+        .min_hit_rate_to_use_consecutive_keys_optimization = settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .enable_producing_buckets_out_of_order_in_aggregation = settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
+        .max_threads = settings[Setting::max_threads],
+        .tmp_data_scope = storage_.getContext()->getTempDataOnDisk()};
+    const AggregationMethods aggregation_methods{
+        .enable_packed_string_keys = settings[Setting::enable_packed_string_keys_in_aggregation],
+        .enable_fixed_and_packed_string_keys = settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]};
+    const AggregationDescription aggregation(
+        std::make_shared<const Block>(std::move(aggregator_header)),
+        description.group_by_keys,
+        description.aggregate_descriptions,
+        /*grouping_sets_=*/{},
+        AggregationDescription::Flags{.final = true},
+        aggregation_methods);
+    aggregator = std::make_unique<Aggregator>(
+        *aggregation.input_header, makeAggregatorParams(aggregation, aggregation_settings, /*hints=*/{}));
 
     /// A `max` of 0 next to a nonzero `min` comes from a zero TTL, which never expires, next to TTLs before 1970,
     /// or from TTLs all before 1970 written by older versions. Then the part is done once `min` has expired,
@@ -427,7 +418,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
 void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggregate_columns, size_t start_pos, size_t length)
 {
     Columns aggregate_chunk;
-    aggregate_chunk.reserve(aggregator_header.columns());
+    aggregate_chunk.reserve(aggregate_columns.size());
     for (const auto & column : aggregate_columns)
     {
         ColumnPtr chunk_column = column->cut(start_pos, length);
@@ -467,7 +458,7 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
     if (has_rows)
     {
         auto aggregated_res = aggregator->convertToChunks(*aggregation_result, true);
-        auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
+        auto res_header = aggregator->getParams().getHeader(/*final=*/true);
 
         for (auto & agg_chunk : aggregated_res)
         {
