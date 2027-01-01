@@ -332,7 +332,7 @@ fi
 # The new server does not read the delete bitmap files that earlier releases write for UNIQUE KEY tables
 # (https://github.com/ClickHouse/ClickHouse/pull/145819), so the rows that they delete come back and every merge of such a
 # table fails (`CORRUPTED_DATA`). Such tables have to be created again, so mark every UNIQUE KEY table that the previous
-# release's tests leave detached permanently, except in a `Replicated` database as above.
+# release's tests leave detached permanently, except in a `Replicated` database, whose tables are detached below.
 if previous_release_at_most 26.12 "the permanent detach of the UNIQUE KEY tables, whose delete bitmap files 27.1 does not read"
 then
     find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ '^UNIQUE KEY ' {} + \
@@ -761,50 +761,23 @@ fi
 [ -s /test_output/undropped_row_policy_errors.txt ] || rm -f /test_output/undropped_row_policy_errors.txt
 [ -s /test_output/unreadable_row_policy_tables.txt ] || rm -f /test_output/unreadable_row_policy_tables.txt
 
-# The new server refuses to load a table whose dynamic disk uses `include`, `from_env` or `from_zk`
-# (https://github.com/ClickHouse/ClickHouse/pull/139731), and the previous release's
-# `05495_custom_disk_identity_across_credentials_setting` never drops its `t_named`, `t_named_2` and `t_unnamed` on
-# such a disk. Detach them permanently through the old server, which in a `Replicated` database also removes them
-# from Keeper. They are found in the metadata files, because `system.tables` hides the arguments of a disk.
-# The previous release 26.12 or newer has no 05495.
-if previous_release_at_most 26.11 "the permanent detach of the leftover tables of 05495"
+# The UNIQUE KEY tables in a `Replicated` database, an engine that a test can give to the database it shares with other tests, are
+# not marked above, because Keeper lists them. Detach them permanently through the old server, which also removes them from Keeper.
+if previous_release_at_most 26.12 "the permanent detach of the UNIQUE KEY tables in the Replicated databases"
 then
-    echo "Detach permanently the leftover tables of 05495, whose dynamic disk the new server refuses"
-    dynamic_disk_tables=$(find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
-        \( -name t_named.sql -o -name t_named_2.sql -o -name t_unnamed.sql \) \
-        -exec grep -lsE "common_key_prefix_for_azure( = |, )'from_env PATH'" {} + \
-        | sed 's|^/var/lib/clickhouse/metadata/||' | paste -sd ' ') ||:
-    if [ -n "$dynamic_disk_tables" ]
-    then
-        encoded_dynamic_disk_tables=$(timeout 1m clickhouse-client --param_files="$dynamic_disk_tables" --query "
-            SELECT
-                base64Encode(decodeURLComponent(splitByChar('/', file)[1])),
-                base64Encode(decodeURLComponent(replaceRegexpOne(splitByChar('/', file)[2], '\\\\.sql\$', '')))
-            FROM (SELECT arrayJoin(splitByChar(' ', {files:String})) AS file)
-            FORMAT TSV" 2>> /test_output/undetached_dynamic_disk_tables.txt) ||:
-
-        while IFS=$'\t' read -r encoded_database encoded_table
-        do
-            [ -n "$encoded_database" ] || continue
-            timeout 5m clickhouse-client \
-                --param_database="$(base64 -d <<< "$encoded_database")" \
-                --param_table="$(base64 -d <<< "$encoded_table")" \
-                --query "DETACH TABLE {database:Identifier}.{table:Identifier} PERMANENTLY" \
-                2>> /test_output/undetached_dynamic_disk_tables.txt ||:
-        done <<< "$encoded_dynamic_disk_tables"
-
-        for dynamic_disk_table in $dynamic_disk_tables
-        do
-            [ -e "/var/lib/clickhouse/metadata/$dynamic_disk_table.detached" ] \
-                || echo "$dynamic_disk_table is not detached permanently" >> /test_output/undetached_dynamic_disk_tables.txt
-        done
-    fi
-
-    if [ -s /test_output/undetached_dynamic_disk_tables.txt ]
-    then
-        printf "Cannot detach permanently the leftover tables of 05495 (see undetached_dynamic_disk_tables.txt)$FAIL%s\n" "$(head_escaped /test_output/undetached_dynamic_disk_tables.txt)" >> /test_output/test_results.tsv
-    fi
-    [ -s /test_output/undetached_dynamic_disk_tables.txt ] || rm -f /test_output/undetached_dynamic_disk_tables.txt
+    echo "Detach permanently the UNIQUE KEY tables in the Replicated databases"
+    timeout 1m clickhouse-client --query "
+        SELECT base64Encode(database), base64Encode(name)
+        FROM system.tables
+        WHERE unique_key != '' AND database IN (SELECT name FROM system.databases WHERE engine = 'Replicated')
+        FORMAT TSV" > /tmp/replicated_unique_key_tables.tsv ||:
+    while IFS=$'\t' read -r encoded_database encoded_table
+    do
+        timeout 5m clickhouse-client \
+            --param_database="$(base64 -d <<< "$encoded_database")" \
+            --param_table="$(base64 -d <<< "$encoded_table")" \
+            --query "DETACH TABLE {database:Identifier}.{table:Identifier} PERMANENTLY" ||:
+    done < /tmp/replicated_unique_key_tables.tsv
 fi
 
 # The errors that the previous release logs after this restart are the reference of the error scan at the end, so
