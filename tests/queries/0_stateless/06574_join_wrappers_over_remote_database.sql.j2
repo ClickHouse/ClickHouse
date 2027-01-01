@@ -1,0 +1,41 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: the other replicas do not have the `Remote` database of the targets
+
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+
+CREATE TABLE source (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE target (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE other (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+INSERT INTO target VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO other VALUES (2, 'b'), (3, 'c'), (4, 'd');
+
+-- A `Remote` database creates a new table object on every lookup. Both shards are this server, so every row is read twice.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Remote('127.0.0.{2,3}', {CLICKHOUSE_DATABASE:String}, 'default', '');
+
+CREATE MATERIALIZED VIEW mv TO {CLICKHOUSE_DATABASE_1:Identifier}.target (x UInt64, s String) AS SELECT x, s FROM source;
+CREATE MATERIALIZED VIEW refreshable_mv REFRESH EVERY 1 YEAR APPEND TO {CLICKHOUSE_DATABASE_1:Identifier}.target (x UInt64, s String) EMPTY AS SELECT x, s FROM source;
+CREATE TABLE alias_table ENGINE = Alias({CLICKHOUSE_DATABASE_1:String}, 'target');
+-- The type of `x` differs from the target, so the read converts it and logs a warning.
+SET send_logs_level = 'error';
+CREATE TABLE buffer_table (x UInt32, s String) ENGINE = Buffer({CLICKHOUSE_DATABASE_1:String}, 'target', 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+CREATE TABLE merge_table (x UInt64, s String) ENGINE = Merge({CLICKHOUSE_DATABASE_1:String}, '^target$');
+CREATE VIEW view_over_alias AS SELECT x, s FROM alias_table;
+CREATE MATERIALIZED VIEW mv_over_alias TO alias_table (x UInt64, s String) AS SELECT x, s FROM source;
+-- A query parameter in the body would make this a parameterized view.
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE VIEW {CLICKHOUSE_DATABASE:Identifier}.plain_view AS SELECT x, s FROM target;
+USE {CLICKHOUSE_DATABASE:Identifier};
+
+-- `other` has a row without a match. In a `GLOBAL RIGHT` or `GLOBAL FULL` join only one of the shards may return it.
+{% for wrapper in ['mv', 'refreshable_mv', 'alias_table', 'buffer_table', 'merge_table', 'plain_view', 'view_over_alias', 'mv_over_alias'] -%}
+SELECT '-- {{ wrapper }}';
+SELECT count() FROM {{ wrapper }} JOIN other USING (x);
+SELECT count() FROM other JOIN {{ wrapper }} USING (x);
+SELECT count() FROM {{ wrapper }} GLOBAL RIGHT JOIN other USING (x);
+SELECT count() FROM {{ wrapper }} GLOBAL FULL JOIN other USING (x);
+SELECT count() FROM alias_table WHERE x GLOBAL IN (SELECT x FROM {{ wrapper }} WHERE s != 'a');
+{% endfor -%}
+
+DROP TABLE mv_over_alias, view_over_alias, plain_view, merge_table, buffer_table, alias_table, refreshable_mv, mv;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DROP TABLE source, target, other;
