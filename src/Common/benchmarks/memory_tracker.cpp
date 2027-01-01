@@ -8,33 +8,45 @@
 ///   - `Unlimited`: the usage is far below the limit, as in normal operation.
 ///     - `batched`: `size` bytes are allocated and freed. Small sizes stay in the untracked memory of the thread.
 ///     - `flushed`: the same, but every call reaches the shared trackers. The worst case for their contention.
+///     - `cross_thread`: blocks of 1 MiB are allocated in one thread and freed in another thread of the same query, as
+///       between two steps of a pipeline, so they do not cancel out in the untracked memory of a thread.
 ///     - `aggregation`: blocks of 1 MiB are allocated, checked against the limit and freed, while a hash table grows
 ///       twofold from 1 to 256 MiB, and everything is freed at the end.
-///   - `Waiting`: the server is over the limit, and `waiters` queries wait in the overcommit tracker for the whole time.
-///     The threads are not limited (`allocNoThrow`), as most `operator new` calls. Shows how the waiting of some queries
+///   - `Waiting`: `waiters` queries wait in the overcommit tracker for the whole time. Shows how the waiting of some queries
 ///     slows down the others.
-///     - `over_limit`: no waiter can continue, even one that asks for zero bytes.
-///     - `nothing_fits`: there is free memory, but less than any waiter asks for.
+///     - `over_limit`: the server is over the limit, so no waiter can continue, even one that asks for zero bytes. The
+///       threads are not limited (`allocNoThrow`), as most `operator new` calls.
+///     - `nothing_fits`: the same, but there is free memory, less than any waiter asks for.
+///     - `limited`: there is as much free memory, and the threads are limited, as the allocations of columns, hash tables
+///       and arenas. Their allocations always fit.
 ///   - `Limited`: the threads compete for memory and wait for each other. The query picked to stop never reacts, so every
 ///     wait ends when memory is freed.
 ///     - `handoff`: there is memory for `slots` allocations at a time.
 ///     - `check`: a quarter of the threads allocate without a limit, and the server is over the limit while more than half
 ///       of them hold memory. The others call `CurrentMemoryTracker::check`, which causes most of the waits in a server.
 ///   - `Overload`: queries grow until the limit is reached, and the picked query stops, as in an overloaded server. The
-///     limit is `percent` of what all queries together need. A query allocates 1/8 of its memory at a time. When it is
-///     refused memory, it frees what it has, and the next one starts. With `unchecked:1` it checks the limit and then
-///     allocates without a limit, as a thread whose untracked memory is flushed.
+///     limit is `percent` of what all queries together need. A query allocates 1/8 of its memory at a time, works with it
+///     for 1 ms and frees it. When it is refused memory, it frees what it has, and the next one starts. With `unchecked:1`
+///     it checks the limit and then allocates without a limit, as a thread whose untracked memory is flushed. A query
+///     starts and finishes under the mutex of the process list, which the overcommit tracker also uses.
 ///
 /// Counters. One operation is one call that allocates, checks or frees:
 ///   - `ops`: operations per second.
-///   - `cpu_ns`: CPU time of the process per operation.
-///   - `switches`: context switches per operation.
-///   - `alloc_p50`, `alloc_p99`, `alloc_max`, and the same for `free`: latency in nanoseconds, including about 25 ns for
-///     reading the clock. Every 17th operation is measured in `Unlimited`, all of them in the other groups. An allocation
-///     that waits includes the wait.
-///   - `refused`: refused allocations per second.
+///   - `cpu_ns`: CPU time of the process per operation, including the waiters.
+///   - `switches`: context switches of the process per operation.
+///   - `alloc_p50`, `alloc_p99`, `alloc_max`, and the same for `check` and `free`: latency in nanoseconds, including about
+///     25 ns for reading the clock. Every 17th operation is measured in `Unlimited`, all of them in the other groups. It
+///     includes the wait in the overcommit tracker.
+///   - `refused`: refused allocations and checks per second.
+///   - `waiting`: threads in the overcommit tracker at the end, without the waiters of `Waiting`. Operations that have not
+///     returned by then are in no other counter.
+///   - `waiter_returns`: how often per second a waiter of `Waiting` stopped waiting, although it cannot continue.
 ///   - `queries`: queries per second that got all their memory.
-///   - `usage`: the highest memory in use, sampled every 100 us, relative to the limit.
+///   - `start_p99`, `start_max`: latency of taking the mutex of the process list to start a query.
+///   - `usage`: the highest memory in use, sampled every 1 ms, relative to the limit.
+///
+/// Not covered: the correction of the usage by the resident memory (`MemoryWorker`), which runs about 20 times per second.
+/// A build with debug checks aborts, because they require `total_memory_tracker` as the root of the trackers.
 ///
 /// For example:
 ///   benchmark_memory_tracker --benchmark_filter='^Limited/' --benchmark_counters_tabular=true
@@ -48,6 +60,7 @@
 #include <Interpreters/ProcessList.h>
 #include <base/defines.h>
 #include <benchmark/benchmark.h>
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <array>
@@ -60,6 +73,7 @@
 #include <shared_mutex>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <sys/resource.h>
@@ -78,11 +92,14 @@ constexpr Int64 KiB = 1024;
 constexpr Int64 MiB = 1024 * KiB;
 constexpr Int64 GiB = 1024 * MiB;
 
+/// A larger allocation without a limit captures a stack trace, which would take most of its time.
+constexpr Int64 max_size_without_limit = 16 * MiB;
+
 constexpr auto warmup_duration = std::chrono::milliseconds(200);
 constexpr auto window_duration = std::chrono::seconds(1);
 
-/// The server default of `memory_usage_overcommit_max_wait_microseconds`.
-constexpr UInt64 default_wait_us = 5'000'000;
+/// Shorter than `window_duration`, so that waits which end in a timeout are measured too. The server default is 5 s.
+constexpr UInt64 default_wait_us = 100'000;
 constexpr UInt64 endless_wait_us = 3'600'000'000;
 
 UInt64 nowNanoseconds()
@@ -123,6 +140,8 @@ public:
         return static_cast<double>(max_value);
     }
 
+    [[nodiscard]] UInt64 size() const { return count; }
+
     [[nodiscard]] double max() const { return static_cast<double>(max_value); }
 
 private:
@@ -160,6 +179,7 @@ struct OvercommitTrackerForBenchmark final : GlobalOvercommitTracker
 
     void stopWaiting()
     {
+        stopped = true;
         MemoryTracker * picked = nullptr;
         {
             std::shared_lock lock(overcommit_m);
@@ -172,8 +192,8 @@ struct OvercommitTrackerForBenchmark final : GlobalOvercommitTracker
 protected:
     void pickQueryToExcludeImpl() override
     {
-        picked_tracker = idle_victim;
-        if (idle_victim)
+        picked_tracker = stopped ? nullptr : idle_victim;
+        if (stopped || idle_victim)
             return;
         Int64 max_usage = -1;
         for (auto * query : queries)
@@ -189,6 +209,7 @@ protected:
 private:
     std::vector<MemoryTracker *> queries;
     MemoryTracker * idle_victim = nullptr;
+    std::atomic<bool> stopped = false;
 };
 
 /// The trackers of a server with one user and a number of queries.
@@ -246,7 +267,7 @@ public:
     /// Calls `CurrentMemoryTracker::alloc`. Returns false if the memory is refused.
     bool alloc(Int64 size)
     {
-        const bool allowed = measureLimited([&] { std::ignore = CurrentMemoryTracker::alloc(size); });
+        const bool allowed = measureLimited(alloc_latencies, [&] { std::ignore = CurrentMemoryTracker::alloc(size); });
         if (allowed)
             in_use.store(in_use.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
         return allowed;
@@ -255,7 +276,7 @@ public:
     /// Calls `CurrentMemoryTracker::check`. Returns false if the usage is over the limit.
     bool check()
     {
-        return measureLimited([] { CurrentMemoryTracker::check(); });
+        return measureLimited(check_latencies, [] { CurrentMemoryTracker::check(); });
     }
 
     void allocWithoutLimit(Int64 size)
@@ -270,6 +291,17 @@ public:
         measure(free_latencies, [&] { std::ignore = CurrentMemoryTracker::free(size); });
     }
 
+    /// Not an operation.
+    void queryStarts(ProcessList & process_list)
+    {
+        const UInt64 start = nowNanoseconds();
+        {
+            ProcessList::Lock lock(process_list.getMutex());
+        }
+        if (measuring.load(std::memory_order_relaxed))
+            start_latencies.add(nowNanoseconds() - start);
+    }
+
     void queryFinished()
     {
         if (measuring.load(std::memory_order_relaxed))
@@ -277,7 +309,9 @@ public:
     }
 
     Latencies alloc_latencies;
+    Latencies check_latencies;
     Latencies free_latencies;
+    Latencies start_latencies;
     UInt64 operations = 0;
     UInt64 refused = 0;
     UInt64 queries = 0;
@@ -285,10 +319,10 @@ public:
 
 private:
     template <typename F>
-    ALWAYS_INLINE bool measureLimited(F && f)
+    ALWAYS_INLINE bool measureLimited(Latencies & latencies, F && f)
     {
         bool allowed = true;
-        measure(alloc_latencies, [&]
+        measure(latencies, [&]
         {
             try
             {
@@ -413,11 +447,12 @@ void run(benchmark::State & state, Server & server, const Options & options, con
                 for (const auto & client : clients)
                     in_use += client->in_use.load(std::memory_order_relaxed);
                 max_in_use = std::max(max_in_use, in_use);
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
         else
             std::this_thread::sleep_for(window_duration);
+        const auto still_waiting = CurrentMetrics::get(CurrentMetrics::ThreadsInOvercommitTracker);
         measuring = false;
         const auto window_end = std::chrono::steady_clock::now();
         const Usage usage_after = Usage::now();
@@ -432,34 +467,49 @@ void run(benchmark::State & state, Server & server, const Options & options, con
             thread.join();
 
         Latencies alloc_latencies;
+        Latencies check_latencies;
         Latencies free_latencies;
+        Latencies start_latencies;
         double operations = 0;
         double refused = 0;
         double queries = 0;
         for (size_t i = 0; i < options.threads; ++i)
         {
             alloc_latencies.merge(clients[i]->alloc_latencies);
+            check_latencies.merge(clients[i]->check_latencies);
             free_latencies.merge(clients[i]->free_latencies);
+            start_latencies.merge(clients[i]->start_latencies);
             operations += static_cast<double>(clients[i]->operations);
             refused += static_cast<double>(clients[i]->refused);
             queries += static_cast<double>(clients[i]->queries);
         }
+        double waiter_returns = 0;
+        for (size_t i = options.threads; i < total; ++i)
+            waiter_returns += static_cast<double>(clients[i]->alloc_latencies.size());
 
         const double seconds = std::chrono::duration<double>(window_end - window_start).count();
         state.SetIterationTime(seconds);
         state.counters["ops"] = operations / seconds;
         state.counters["cpu_ns"] = (usage_after.cpu_ns - usage_before.cpu_ns) / std::max(operations, 1.0);
         state.counters["switches"] = (usage_after.switches - usage_before.switches) / std::max(operations, 1.0);
-        state.counters["alloc_p50"] = alloc_latencies.quantile(0.5);
-        state.counters["alloc_p99"] = alloc_latencies.quantile(0.99);
-        state.counters["alloc_max"] = alloc_latencies.max();
-        state.counters["free_p50"] = free_latencies.quantile(0.5);
-        state.counters["free_p99"] = free_latencies.quantile(0.99);
-        state.counters["free_max"] = free_latencies.max();
+        for (const auto & [name, latencies] :
+             {std::pair{"alloc", &alloc_latencies}, std::pair{"check", &check_latencies}, std::pair{"free", &free_latencies}})
+        {
+            if (!latencies->size())
+                continue;
+            state.counters[fmt::format("{}_p50", name)] = latencies->quantile(0.5);
+            state.counters[fmt::format("{}_p99", name)] = latencies->quantile(0.99);
+            state.counters[fmt::format("{}_max", name)] = latencies->max();
+        }
         state.counters["refused"] = refused / seconds;
+        state.counters["waiting"] = static_cast<double>(std::max<Int64>(still_waiting - static_cast<Int64>(options.waiters), 0));
+        if (options.waiters)
+            state.counters["waiter_returns"] = waiter_returns / seconds;
         if (options.report_usage)
         {
             state.counters["queries"] = queries / seconds;
+            state.counters["start_p99"] = start_latencies.quantile(0.99);
+            state.counters["start_max"] = start_latencies.max();
             state.counters["usage"] = static_cast<double>(max_in_use) / static_cast<double>(server.limit);
         }
     }
@@ -483,6 +533,42 @@ void unlimited(benchmark::State & state, bool flushed)
             {
                 client.alloc(size);
                 client.free(size);
+            }
+        });
+}
+
+/// Args: threads, shared_query.
+void unlimitedCrossThread(benchmark::State & state)
+{
+    constexpr Int64 max_blocks = 16;
+    constexpr Int64 size = 1 * MiB;
+    const auto threads = static_cast<size_t>(state.range(0));
+    const size_t pairs = threads / 2;
+
+    struct alignas(128) Queue
+    {
+        std::atomic<Int64> blocks{0};
+    };
+    std::vector<Queue> queues(pairs);
+
+    Server server(far_limit, state.range(1) ? 1 : pairs);
+    run(state, server, {.threads = threads, .sample_period = unlimited_sample_period},
+        [&](Client & client, size_t thread, const std::atomic<bool> & stop)
+        {
+            const bool allocates = thread < pairs;
+            auto & blocks = queues[thread % pairs].blocks;
+            while (!stop.load(std::memory_order_relaxed))
+            {
+                if (blocks.load(std::memory_order_acquire) == (allocates ? max_blocks : 0))
+                {
+                    std::this_thread::yield();
+                    continue;
+                }
+                if (allocates)
+                    client.alloc(size);
+                else
+                    client.free(size);
+                blocks.fetch_add(allocates ? 1 : -1, std::memory_order_release);
             }
         });
 }
@@ -517,7 +603,7 @@ void unlimitedAggregation(benchmark::State & state)
 }
 
 /// Args: waiters, threads.
-void waiting(benchmark::State & state, bool something_is_free)
+void waiting(benchmark::State & state, bool something_is_free, bool limited)
 {
     const auto waiters = static_cast<size_t>(state.range(0));
     const auto threads = static_cast<size_t>(state.range(1));
@@ -533,7 +619,10 @@ void waiting(benchmark::State & state, bool something_is_free)
         {
             while (!stop.load(std::memory_order_relaxed))
             {
-                client.allocWithoutLimit(size);
+                if (!limited)
+                    client.allocWithoutLimit(size);
+                else if (!client.alloc(size))
+                    continue;
                 client.free(size);
             }
         },
@@ -572,7 +661,7 @@ void limitedCheck(benchmark::State & state)
 {
     const auto threads = static_cast<size_t>(state.range(0));
     const size_t allocating_threads = threads / 4;
-    constexpr Int64 size = 1 * GiB;
+    constexpr Int64 size = max_size_without_limit;
 
     Server server(static_cast<Int64>(allocating_threads / 2) * size, threads);
     server.overcommit.setIdleVictim(&server.idle_victim);
@@ -599,7 +688,8 @@ void overload(benchmark::State & state)
     const auto percent = state.range(1);
     const bool unchecked = state.range(2) != 0;
     constexpr Int64 steps = 8;
-    constexpr Int64 step_size = 128 * MiB;
+    constexpr Int64 step_size = max_size_without_limit;
+    constexpr auto work_duration = std::chrono::milliseconds(1);
 
     Server server(static_cast<Int64>(threads) * steps * step_size * percent / 100, threads);
     run(state, server, {.threads = threads, .every_call_is_flushed = true, .report_usage = true},
@@ -617,12 +707,18 @@ void overload(benchmark::State & state)
 
             while (!stop.load(std::memory_order_relaxed))
             {
+                client.queryStarts(server.process_list);
                 Int64 allocated = 0;
                 while (allocated < steps && allocate())
                     ++allocated;
+                if (allocated == steps)
+                    std::this_thread::sleep_for(work_duration);
                 for (Int64 i = 0; i < allocated; ++i)
                     client.free(step_size);
-                server.overcommit.onQueryStop(server.queries[thread].get());
+                {
+                    ProcessList::Lock lock(server.process_list.getMutex());
+                    server.overcommit.onQueryStop(server.queries[thread].get());
+                }
                 if (allocated == steps)
                     client.queryFinished();
             }
@@ -640,12 +736,16 @@ void overload(benchmark::State & state)
         ->ArgNames({"size", "threads", "shared_query"})->ArgsProduct({{64, 64 * KiB, 1 * MiB}, {1, 16, 64}, {0, 1}});
     add("Unlimited/flushed", [](benchmark::State & state) { unlimited(state, true); })
         ->ArgNames({"size", "threads", "shared_query"})->ArgsProduct({{1 * MiB}, {1, 4, 16, 64}, {0, 1}});
+    add("Unlimited/cross_thread", unlimitedCrossThread)
+        ->ArgNames({"threads", "shared_query"})->ArgsProduct({{2, 16, 64}, {0, 1}});
     add("Unlimited/aggregation", unlimitedAggregation)
         ->ArgNames({"threads", "shared_query"})->ArgsProduct({{1, 16, 64}, {0, 1}});
-    add("Waiting/over_limit", [](benchmark::State & state) { waiting(state, false); })
+    add("Waiting/over_limit", [](benchmark::State & state) { waiting(state, false, false); })
         ->ArgNames({"waiters", "threads"})->ArgsProduct({{1, 64, 1024}, {1, 16}});
-    add("Waiting/nothing_fits", [](benchmark::State & state) { waiting(state, true); })
+    add("Waiting/nothing_fits", [](benchmark::State & state) { waiting(state, true, false); })
         ->ArgNames({"waiters", "threads"})->ArgsProduct({{1, 64, 1024}, {1, 16}});
+    add("Waiting/limited", [](benchmark::State & state) { waiting(state, true, true); })
+        ->ArgNames({"waiters", "threads"})->ArgsProduct({{0, 1, 64, 1024}, {1, 16}});
     add("Limited/handoff", limitedHandoff)
         ->ArgNames({"slots", "threads"})->ArgsProduct({{1, 8}, {16, 64, 1024}});
     add("Limited/check", limitedCheck)
