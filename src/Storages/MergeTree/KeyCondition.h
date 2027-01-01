@@ -233,12 +233,14 @@ public:
     /// Returns whether there is such a column in the key.
     bool addCondition(const String & column, const Range & range);
 
-    /// Checks if the condition has unknown atoms.
-    [[nodiscard]] bool hasUnknownAtoms() const;
+    /// Checks if the condition has atoms that `createRelaxedForPruning` changes.
+    [[nodiscard]] bool hasAtomsToRelaxForPruning() const;
 
-    /// A copy where every atom that cannot be evaluated is replaced with the constant that maximizes the condition.
-    /// It has the same `can_be_true` on every range, but `can_be_false` is not exact, so it must not be used for exact ranges.
-    [[nodiscard]] KeyCondition createWithUnknownAtomsAssumedTrue() const;
+    /// A copy where every atom that cannot be evaluated is replaced with the constant that maximizes the condition,
+    /// and a comparison folded to a constant from the type of a `Nullable` key no longer reports that a NULL key
+    /// value makes it not true. It has the same `can_be_true` on every range, but `can_be_false` is not exact,
+    /// so it must not be used for exact ranges.
+    [[nodiscard]] KeyCondition createRelaxedForPruning() const;
 
     [[nodiscard]] String toString() const;
 
@@ -294,7 +296,12 @@ public:
     /// including `MergeTreeSetIndex`.
     static size_t getNumUnevaluableChainApplications();
 
-    [[nodiscard]] bool matchesExactContinuousRange() const;
+    /// Whether the condition is one continuous range of the primary key, see the definition.
+    /// With `for_exact_ranges` false, the answer only supports pruning by binary search (the `can_be_true`
+    /// answers), not the claim that every row inside the found range matches: a comparison folded to
+    /// `ALWAYS_TRUE` from the type of a `Nullable` key, such as `b != 2.5` for a `Nullable(UInt8)` key `b`,
+    /// does not break the continuity, but it is still NULL for a NULL key value, so it breaks the exactness.
+    [[nodiscard]] bool matchesExactContinuousRange(bool for_exact_ranges = true) const;
 
     /// Extract plain ranges of the condition.
     /// Note that only support one column key condition.

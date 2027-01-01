@@ -3510,9 +3510,13 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         return result;
     };
 
-    bool key_condition_exact_range = !key_condition_useful || key_condition.matchesExactContinuousRange();
-    bool part_offset_condition_exact_range = !part_offset_condition_useful || part_offset_condition->matchesExactContinuousRange();
-    bool total_offset_condition_exact_range = !total_offset_condition_useful || total_offset_condition->matchesExactContinuousRange();
+    /// Without exact ranges, the binary search only needs a continuous range, not one every row of which matches.
+    const bool for_exact_ranges = exact_ranges != nullptr;
+    bool key_condition_exact_range = !key_condition_useful || key_condition.matchesExactContinuousRange(for_exact_ranges);
+    bool part_offset_condition_exact_range
+        = !part_offset_condition_useful || part_offset_condition->matchesExactContinuousRange(for_exact_ranges);
+    bool total_offset_condition_exact_range
+        = !total_offset_condition_useful || total_offset_condition->matchesExactContinuousRange(for_exact_ranges);
     const String & part_name = part.isProjectionPart() ? fmt::format("{}.{}", part.getPartName(), part.getParentPartName()) : part.getPartName();
 
     if (!key_condition_exact_range || !part_offset_condition_exact_range || !total_offset_condition_exact_range)
@@ -3578,23 +3582,24 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         }
         else
         {
-            /// Without exact ranges only `can_be_true` matters, so the atoms that cannot be evaluated may be assumed true.
+            /// Without exact ranges only `can_be_true` matters, so the atoms that cannot be evaluated may be assumed true,
+            /// and a NULL key value of a comparison folded to a constant may be ignored, see `createRelaxedForPruning`.
             /// Then a range where no subrange can be excluded is certainly true, and the search does not split it.
-            if (checked_key_condition && checked_key_condition->hasUnknownAtoms())
+            if (checked_key_condition && checked_key_condition->hasAtomsToRelaxForPruning())
             {
-                auto substituted = checked_key_condition->createWithUnknownAtomsAssumedTrue();
+                auto substituted = checked_key_condition->createRelaxedForPruning();
                 checked_key_condition = &substituted_conditions.emplace_back(std::move(substituted));
             }
 
-            if (checked_part_offset_condition && checked_part_offset_condition->hasUnknownAtoms())
+            if (checked_part_offset_condition && checked_part_offset_condition->hasAtomsToRelaxForPruning())
             {
-                auto substituted = checked_part_offset_condition->createWithUnknownAtomsAssumedTrue();
+                auto substituted = checked_part_offset_condition->createRelaxedForPruning();
                 checked_part_offset_condition = &substituted_conditions.emplace_back(std::move(substituted));
             }
 
-            if (checked_total_offset_condition && checked_total_offset_condition->hasUnknownAtoms())
+            if (checked_total_offset_condition && checked_total_offset_condition->hasAtomsToRelaxForPruning())
             {
-                auto substituted = checked_total_offset_condition->createWithUnknownAtomsAssumedTrue();
+                auto substituted = checked_total_offset_condition->createRelaxedForPruning();
                 checked_total_offset_condition = &substituted_conditions.emplace_back(std::move(substituted));
             }
 

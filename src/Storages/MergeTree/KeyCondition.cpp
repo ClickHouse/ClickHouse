@@ -2435,21 +2435,37 @@ bool KeyCondition::addCondition(const String & column, const Range & range)
     return true;
 }
 
-bool KeyCondition::hasUnknownAtoms() const
+namespace
+{
+
+/// A comparison folded to a constant from the key type, such as `b != 2.5` for an integer key, keeps its key column,
+/// because it is still NULL for a NULL value of a `Nullable` key, see `atomIsNullForNullArgument`.
+bool isFoldedConstantWithKeyColumn(const KeyCondition::RPNElement & element)
+{
+    return (element.function == KeyCondition::RPNElement::ALWAYS_TRUE || element.function == KeyCondition::RPNElement::ALWAYS_FALSE)
+        && !element.key_columns.empty();
+}
+
+}
+
+bool KeyCondition::hasAtomsToRelaxForPruning() const
 {
     return std::ranges::any_of(expandAtomGroups(rpn), [](const RPNElement & element)
     {
-        return element.function == RPNElement::FUNCTION_UNKNOWN;
+        return element.function == RPNElement::FUNCTION_UNKNOWN || isFoldedConstantWithKeyColumn(element);
     });
 }
 
-KeyCondition KeyCondition::createWithUnknownAtomsAssumedTrue() const
+KeyCondition KeyCondition::createRelaxedForPruning() const
 {
     KeyCondition result = *this;
     forEachAtomWithPolarity(result.rpn, [](RPNElement & atom, bool positive)
     {
         if (atom.function == RPNElement::FUNCTION_UNKNOWN)
             atom = RPNElement(positive ? RPNElement::ALWAYS_TRUE : RPNElement::ALWAYS_FALSE);
+        else if (isFoldedConstantWithKeyColumn(atom))
+            /// A NULL key value only makes the comparison not true, which matters for `can_be_false` only.
+            atom.key_columns.clear();
     });
     return result;
 }
@@ -8917,7 +8933,7 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 // Returns whether the condition is one continuous range of the primary key,
 // where every field is matched by range or a single element set.
 // This allows to use a more efficient lookup with no extra reads.
-bool KeyCondition::matchesExactContinuousRange() const
+bool KeyCondition::matchesExactContinuousRange(bool for_exact_ranges) const
 {
     const Field field{};
     auto check_monotonicity_of_chain = [&field](const std::vector<FunctionBasePtr> & chain) -> std::pair<bool, bool>
@@ -8960,8 +8976,11 @@ bool KeyCondition::matchesExactContinuousRange() const
 
     for (const auto & element : expandAtomGroups(rpn))
     {
+        /// A comparison folded to `ALWAYS_TRUE` from the key type keeps its key column, see `atomIsNullForNullArgument`:
+        /// it is still NULL for a NULL value of a `Nullable` key, so it does not match the whole key range exactly.
+        /// It constrains no non-NULL value, so it keeps the continuity that pruning by binary search relies on.
         if (element.function == RPNElement::Function::FUNCTION_AND || element.function == RPNElement::Function::FUNCTION_UNKNOWN
-            || element.function == RPNElement::Function::ALWAYS_TRUE)
+            || (element.function == RPNElement::Function::ALWAYS_TRUE && (!for_exact_ranges || element.key_columns.empty())))
         {
             continue;
         }
@@ -9430,9 +9449,13 @@ bool atomIsNullForNullArgument(const KeyCondition::RPNElement & element)
         case KeyCondition::RPNElement::FUNCTION_NOT:
         case KeyCondition::RPNElement::FUNCTION_AND:
         case KeyCondition::RPNElement::FUNCTION_OR:
+            return false;
         case KeyCondition::RPNElement::ALWAYS_FALSE:
         case KeyCondition::RPNElement::ALWAYS_TRUE:
-            return false;
+            /// A comparison folded to a constant from the key type, such as `b != 2.5` for an integer key,
+            /// keeps its key column: the fold holds for every non-NULL value only, and the comparison is
+            /// still NULL for a NULL key value.
+            return !element.key_columns.empty();
     }
 }
 
