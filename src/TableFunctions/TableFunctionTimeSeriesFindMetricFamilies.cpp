@@ -1,6 +1,5 @@
 #include <TableFunctions/TableFunctionTimeSeriesFindMetricFamilies.h>
 
-#include <Access/Common/AccessFlags.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Core/QualifiedTableName.h>
 #include <Interpreters/Context.h>
@@ -141,12 +140,10 @@ void TableFunctionTimeSeriesFindMetricFamilies::parseArguments(const ASTPtr & as
         time_series_storage_id.database_name = getStringConstArgument(database_arg, context, "database");
     }
 
-    time_series_storage_id = context->resolveStorageID(time_series_storage_id);
-    /// Finding the target table reads the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
-    /// is looked up, so that an error tells nothing about a table without the grant.
-    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
-    /// Throws if it's not a TimeSeries table.
-    storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
+    time_series_storage_id = resolveTimeSeriesTableArgument(std::move(time_series_storage_id), context, arguments_from_stored_definition);
+    /// Throws if it's not a TimeSeries table. For a stored definition it's checked when the table is read.
+    if (!arguments_from_stored_definition)
+        storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
 
     std::optional<String> metric_family;
     if (auto metric_family_arg = find_named_arg("metric_family"))

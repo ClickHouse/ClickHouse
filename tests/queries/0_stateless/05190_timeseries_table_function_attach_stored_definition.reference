@@ -2,14 +2,18 @@
 attached sel
 attached pq
 attached pqr
+attached fam
 1
 1
 5
---- (b) after the source is dropped all three definitions still attach ---
+up	gauge
+--- (b) after the source is dropped all four definitions still attach ---
 attached sel
 attached pq
 attached pqr
+attached fam
 --- (c) and reading them reports the missing source ---
+UNKNOWN_TABLE
 UNKNOWN_TABLE
 UNKNOWN_TABLE
 UNKNOWN_TABLE
@@ -19,6 +23,7 @@ UNKNOWN_TABLE
 attached sel_renamed
 UNKNOWN_TABLE
 --- (g) a fresh CREATE whose structure is inferred from the function still requires the source ---
+UNKNOWN_TABLE
 UNKNOWN_TABLE
 UNKNOWN_TABLE
 --- (g2) a fresh CREATE with an explicit column list still requires the source ---
@@ -44,6 +49,7 @@ UNEXPECTED_TABLE_ENGINE
 attached database
 sel_load	1
 pq_load	1
+UNKNOWN_TABLE
 UNKNOWN_TABLE
 UNEXPECTED_TABLE_ENGINE
 --- (p) without SHOW COLUMNS on the source a fresh call is refused, even with explicit columns ---

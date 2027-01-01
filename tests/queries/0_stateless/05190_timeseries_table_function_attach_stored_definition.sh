@@ -4,11 +4,11 @@
 # Tag no-replicated-database: this test replays stored definitions with `DETACH TABLE` + `ATTACH TABLE`,
 #                             and `DatabaseReplicated::checkQueryValid` rejects a non-permanent `DETACH TABLE`.
 #
-# `CREATE TABLE ... AS timeSeriesSelector(...)` / `AS prometheusQuery(...)` stores the table-function call
-# as the table's definition. Replaying that definition must not require the objects it names to exist -
-# otherwise a dropped source table makes the definition unloadable, and with async_load_databases = 0 one
-# failed load job takes the whole server down. Only reading such a table may fail. A fresh call (SELECT,
-# DESCRIBE, CREATE, a full ATTACH) still validates its source and checks SHOW COLUMNS on it.
+# `CREATE TABLE ... AS timeSeriesSelector(...)` / `AS prometheusQuery(...)` / `AS timeSeriesFindMetricFamilies(...)`
+# stores the table-function call as the table's definition. Replaying that definition must not require the
+# objects it names to exist - otherwise a dropped source table makes the definition unloadable, and with
+# async_load_databases = 0 one failed load job takes the whole server down. Only reading such a table may fail.
+# A fresh call (SELECT, DESCRIBE, CREATE, a full ATTACH) still validates its source and checks SHOW COLUMNS on it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -46,26 +46,32 @@ $CLIENT -mn -q "
     CREATE TABLE sel AS timeSeriesSelector(ts, 'up', $ARGS);
     CREATE TABLE pq  AS prometheusQuery(ts, 'up', time = 1000);
     CREATE TABLE pqr AS prometheusQueryRange(ts, 'up', start_time = 1000, end_time = 1300, step = 60);
+    INSERT INTO ts (metric_family, type) SELECT 'up', 'gauge';
+    CREATE TABLE fam AS timeSeriesFindMetricFamilies(ts, metric_family = 'up');
 "
 reattach sel
 reattach pq
 reattach pqr
+reattach fam
 $CLIENT -q "SELECT count() FROM sel"
 $CLIENT -q "SELECT count() FROM pq"
 # One row per series, so count() cannot see the step. The number of evaluation timestamps can: over
 # 1000..1300 this is 5 at step 60, 10 at step 30 and 3 at step 120.
 $CLIENT -q "SELECT sum(length(samples)) FROM pqr"
+$CLIENT -q "SELECT metric_family, type FROM fam"
 
-echo '--- (b) after the source is dropped all three definitions still attach ---'
+echo '--- (b) after the source is dropped all four definitions still attach ---'
 $CLIENT -q "DROP TABLE ts SYNC"
 reattach sel
 reattach pq
 reattach pqr
+reattach fam
 
 echo '--- (c) and reading them reports the missing source ---'
 error_of $CLIENT -q "SELECT count() FROM sel"
 error_of $CLIENT -q "SELECT count() FROM pq"
 error_of $CLIENT -q "SELECT sum(length(samples)) FROM pqr"
+error_of $CLIENT -q "SELECT count() FROM fam"
 
 echo '--- (d) a full-definition ATTACH still validates the source, like CREATE ---'
 uuid=$($CLIENT -q "SELECT generateUUIDv4()")
@@ -84,6 +90,7 @@ error_of $CLIENT -q "SELECT count() FROM sel_renamed"
 echo '--- (g) a fresh CREATE whose structure is inferred from the function still requires the source ---'
 error_of $CLIENT -q "CREATE TABLE inferred_missing AS timeSeriesSelector(no_such_time_series_table, 'up', $ARGS)"
 error_of $CLIENT -q "CREATE TABLE inferred_missing_pq AS prometheusQuery(no_such_time_series_table, 'up', time = 1000)"
+error_of $CLIENT -q "CREATE TABLE inferred_missing_fam AS timeSeriesFindMetricFamilies(no_such_time_series_table)"
 
 echo '--- (g2) a fresh CREATE with an explicit column list still requires the source ---'
 error_of $CLIENT -q "CREATE TABLE explicit_columns ($SEL_COLUMNS) AS timeSeriesSelector(no_such_time_series_table, 'up', $ARGS)"
@@ -147,6 +154,7 @@ $CLIENT -mn -q "
     CREATE TABLE ${LOADER_DB}.sel_load AS timeSeriesSelector(${LOADER_DB}.ts_load, 'up', $ARGS);
     CREATE TABLE ${LOADER_DB}.pq_load AS prometheusQuery(${LOADER_DB}.ts_load, 'up', time = 1000);
     CREATE TABLE ${LOADER_DB}.sel_load_gone AS timeSeriesSelector(${LOADER_DB}.ts_load_gone, 'up', $ARGS);
+    CREATE TABLE ${LOADER_DB}.fam_load_gone AS timeSeriesFindMetricFamilies(${LOADER_DB}.ts_load_gone);
     DROP TABLE ${LOADER_DB}.ts_load_gone SYNC;
     CREATE TABLE ${LOADER_DB}.ts_self_load ENGINE = TimeSeries;
     CREATE TABLE ${LOADER_DB}.sel_self_load AS timeSeriesSelector(${LOADER_DB}.ts_self_load, 'up', $ARGS);
@@ -157,6 +165,7 @@ $CLIENT -mn -q "DETACH DATABASE ${LOADER_DB}; ATTACH DATABASE ${LOADER_DB};" && 
 $CLIENT -q "SELECT 'sel_load', count() FROM ${LOADER_DB}.sel_load"
 $CLIENT -q "SELECT 'pq_load', count() FROM ${LOADER_DB}.pq_load"
 error_of $CLIENT -q "SELECT count() FROM ${LOADER_DB}.sel_load_gone"
+error_of $CLIENT -q "SELECT count() FROM ${LOADER_DB}.fam_load_gone"
 error_of $CLIENT -q "SELECT count() FROM ${LOADER_DB}.ts_self_load"
 $CLIENT -q "DROP DATABASE ${LOADER_DB} SYNC"
 
@@ -213,7 +222,7 @@ error_of $CLIENT -mn -q "
 # must not leave one behind for whatever runs next. No SYNC: a proxy whose materialization always
 # throws still holds its table function, which a synchronous drop waits for.
 $CLIENT -mn -q "
-    DROP TABLE IF EXISTS sel, pq, pqr, sel_renamed, sel_no_tags, sel_no_database, ts_self;
+    DROP TABLE IF EXISTS sel, pq, pqr, fam, sel_renamed, sel_no_tags, sel_no_database, ts_self;
     DROP TABLE IF EXISTS ts_new_name, ts_split, ts_checks, ts_no_histograms, ts_p, ts_shadowed;
     DROP TABLE IF EXISTS ts_samples_target;
 "
