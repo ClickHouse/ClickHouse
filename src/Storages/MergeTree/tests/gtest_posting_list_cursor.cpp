@@ -4031,7 +4031,10 @@ std::vector<uint32_t> generateCoarseBlocks(std::mt19937 & rng, size_t count, uin
     while (block_ids.size() < count)
     {
         for (uint32_t i = run_length(rng); i > 0 && block_ids.size() < count; --i)
-            block_ids.push_back(next++);
+        {
+            block_ids.push_back(next);
+            ++next;
+        }
         next += gap(rng);
     }
     return block_ids;
