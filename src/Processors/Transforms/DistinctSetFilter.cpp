@@ -29,14 +29,14 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-ColumnNumbers calculateDistinctKeyColumnsPositions(const Block & header, const Names & columns)
+ColumnNumbers calculateDistinctKeyColumnsPositions(const Block & header, const ColumnNumbers & columns)
 {
     const size_t num_columns = columns.empty() ? header.columns() : columns.size();
     ColumnNumbers key_columns_pos;
     key_columns_pos.reserve(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        const auto pos = columns.empty() ? i : header.getPositionByName(columns[i]);
+        const auto pos = columns.empty() ? i : columns[i];
         const auto & col = header.getByPosition(pos).column;
         if (col && !isColumnConst(*col))
             key_columns_pos.emplace_back(pos);
@@ -332,7 +332,7 @@ void markLowCardinalityNullRows(const ColumnLowCardinality & column, IColumn::Fi
 }
 
 DistinctSetFilter::DistinctSetFilter(
-    const Block & header, const Names & columns, const SizeLimits & set_size_limits_, bool skip_null_keys_)
+    const Block & header, const ColumnNumbers & columns, const SizeLimits & set_size_limits_, bool skip_null_keys_)
     : key_columns_pos(calculateDistinctKeyColumnsPositions(header, columns))
     , non_constant_columns_pos(calculateDistinctKeyColumnsPositions(header, {}))
     , data(std::make_unique<SetVariants>())
@@ -350,7 +350,7 @@ DistinctSetFilter::DistinctSetFilter(
         const size_t num_columns = columns.empty() ? header.columns() : columns.size();
         for (size_t i = 0; i < num_columns; ++i)
         {
-            const auto pos = columns.empty() ? i : header.getPositionByName(columns[i]);
+            const auto pos = columns.empty() ? i : columns[i];
             const auto & col = header.getByPosition(pos).column;
             if (col && isColumnConst(*col) && col->isNullAt(0))
                 has_const_null_key = true;

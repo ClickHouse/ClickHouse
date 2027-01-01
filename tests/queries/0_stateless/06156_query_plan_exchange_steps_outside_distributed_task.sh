@@ -170,6 +170,9 @@ def read(buckets):
 run("ReadFromMergeTree", read(0), st(make_distributed_plan=0, **NO_PR))
 run("make_distributed_plan bucketed ReadFromMergeTree", read(2),
     st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=0, **NO_PR))
+
+# A `ShuffleSend` step with zero buckets is refused while the plan is read.
+run("ShuffleSend without buckets", node("ShuffleSend", sb("ex") + vu(0) + vu(0) + vu(0), children=[ONE]))
 PYEOF
 
 # The server has to be serving after each refusal.
