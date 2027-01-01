@@ -22,11 +22,11 @@ struct MCAPMessage
 
 using MCAPMessages = PaddedPODArray<MCAPMessage>;
 
-/// Appends the messages of the channels that `filter` allows. `channels` has all the channels of the file.
-void readMCAPMessages(std::string_view records, const MCAPChannels & channels, const MCAPFilter & filter, MCAPMessages & messages);
+/// Adds the schemas and the channels that the records define.
+void readMCAPChannels(std::string_view records, MCAPChannels & channels);
 
-/// The same for a file that is read from its start, whose records also define `channels`.
-void readMCAPMessagesAndChannels(std::string_view records, MCAPChannels & channels, MCAPFilter & filter, MCAPMessages & messages);
+/// Appends the messages of the channels that `filter` needs. `channels` has the channels of all the messages.
+void readMCAPMessages(std::string_view records, const MCAPChannels & channels, const MCAPFilter & filter, MCAPMessages & messages);
 
 /// The same for the message indexes of one chunk. The messages have only their channel and `log_time`, in the order of the chunk.
 void readMCAPMessageIndexes(std::string_view records, const MCAPChannels & channels, const MCAPFilter & filter, MCAPMessages & messages);

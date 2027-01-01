@@ -32,7 +32,10 @@
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
+#include <expected>
 #include <limits>
+#include <optional>
+#include <utility>
 
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
@@ -43,8 +46,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_DATA;
-    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
@@ -52,41 +53,23 @@ namespace
 
 using ProtobufField = google::protobuf::FieldDescriptor;
 
-/// The library takes a size as an `int`.
-int getSizeForProtobuf(size_t size)
-{
-    if (size > static_cast<size_t>(std::numeric_limits<int>::max()))
-        throw Exception(ErrorCodes::INCORRECT_DATA, "{} bytes are too many for the Protobuf library", size);
-    return static_cast<int>(size);
-}
-
-/// As in the JSON of Protobuf, the name of an extension is its full name in brackets.
-String getFieldName(const ProtobufField & field)
-{
-    if (!field.is_extension())
-        return String(field.name());
-
-    String name = "[";
-    name += field.full_name();
-    name += ']';
-    return name;
-}
-
 /// The message types of a schema, which is a binary `FileDescriptorSet`.
 class ProtobufSchema
 {
 public:
-    explicit ProtobufSchema(const MCAPSchema & schema)
+    /// Returns an error.
+    std::optional<String> read(const MCAPSchema & schema)
     {
         google::protobuf::FileDescriptorSet files;
-        if (!files.ParseFromArray(schema.data.data(), getSizeForProtobuf(schema.data.size())))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' is not a Protobuf FileDescriptorSet", schema.name);
-
-        buildFiles(files, schema.name);
+        if (!std::in_range<int>(schema.data.size()) || !files.ParseFromArray(schema.data.data(), static_cast<int>(schema.data.size())))
+            return fmt::format("the schema '{}' is not a `FileDescriptorSet` of Protobuf", schema.name);
+        if (auto error = buildFiles(files))
+            return error;
 
         message_type = pool.FindMessageTypeByName(std::string(schema.name));
         if (!message_type)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The Protobuf schema of a channel has no message type '{}'", schema.name);
+            return fmt::format("the schema has no message type '{}'", schema.name);
+        return {};
     }
 
     /// Of the messages of the channel.
@@ -97,12 +80,12 @@ private:
     const google::protobuf::Descriptor * message_type = nullptr;
 
     /// A file is built after the files that it imports, so that the library does not look for them with recursive calls.
-    void buildFiles(const google::protobuf::FileDescriptorSet & files, std::string_view schema_name)
+    std::optional<String> buildFiles(const google::protobuf::FileDescriptorSet & files)
     {
         UnorderedMapWithMemoryTracking<std::string_view, int> index_by_name;
         for (int i = 0; i < files.file_size(); ++i)
             if (!index_by_name.emplace(files.file(i).name(), i).second)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the file '{}' more than once", schema_name, files.file(i).name());
+                return fmt::format("the schema has the file '{}' more than once", files.file(i).name());
 
         VectorWithMemoryTracking<int> num_imports_to_build(files.file_size());
         VectorWithMemoryTracking<VectorWithMemoryTracking<int>> importers(files.file_size());
@@ -113,9 +96,7 @@ private:
             {
                 const auto imported = index_by_name.find(import);
                 if (imported == index_by_name.end())
-                    throw Exception(ErrorCodes::INCORRECT_DATA,
-                        "The schema '{}' has the file '{}', which imports the file '{}' that the schema does not have",
-                        schema_name, files.file(i).name(), import);
+                    return fmt::format("the schema has no file '{}', which the file '{}' imports", import, files.file(i).name());
                 importers[imported->second].push_back(i);
                 ++num_imports_to_build[i];
             }
@@ -129,7 +110,7 @@ private:
             const int file = ready.back();
             ready.pop_back();
             if (!pool.BuildFile(files.file(file)))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the file '{}', which is not valid", schema_name, files.file(file).name());
+                return fmt::format("the file '{}' of the schema is not valid", files.file(file).name());
 
             ++num_built;
             for (const int importer : importers[file])
@@ -141,7 +122,8 @@ private:
         }
 
         if (num_built != files.file_size())
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has files that import each other", schema_name);
+            return "the schema has files that import each other";
+        return {};
     }
 };
 
@@ -169,12 +151,14 @@ struct ProtobufTypedField
     VectorWithMemoryTracking<ProtobufTypedField> children;
 };
 
+using ProtobufTypedFieldOrError = std::expected<ProtobufTypedField, String>;
+
 /// Makes the types of messages. A field that a message can leave out is Nullable, also if it is a message.
 class ProtobufTypeBuilder
 {
 public:
     /// Makes a tuple of the needed fields of the message type. The types of the result are null if there are none.
-    ProtobufTypedField buildMessage(const google::protobuf::Descriptor & message_type, const MCAPFieldPaths & paths)
+    ProtobufTypedFieldOrError buildMessage(const google::protobuf::Descriptor & message_type, const MCAPFieldPaths & paths)
     {
         ProtobufTypedField res;
         res.kind = ProtobufTypedField::Kind::Message;
@@ -183,117 +167,94 @@ public:
         if (paths.isWhole() && std::ranges::contains(open_types, &message_type))
             return res;
         if (open_types.size() == mcap_max_message_depth)
-            throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "A Protobuf schema has more than {} message types inside of each other", mcap_max_message_depth);
+            return std::unexpected(fmt::format("the schema has more than {} message types inside of each other", mcap_max_message_depth));
         open_types.push_back(&message_type);
 
-        std::vector<const ProtobufField *> fields; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of the library
-        for (int i = 0; i < message_type.field_count(); ++i)
-            fields.push_back(message_type.field(i));
-        if (message_type.extension_range_count() != 0)
-            message_type.file()->pool()->FindAllExtensions(&message_type, &fields);
-
-        Names read_names;
         Names names;
         DataTypes read_types;
         DataTypes types;
-        for (const auto * field : fields)
+        for (int i = 0; i < message_type.field_count(); ++i)
         {
-            String name = getFieldName(*field);
-            const MCAPFieldPaths field_paths = paths.get(name);
-            if (field_paths.empty())
-                continue;
+            const ProtobufField & field = *message_type.field(i);
+            const MCAPFieldPaths field_paths = paths.get(field.name());
             /// `ProtobufSerializer` does not read the groups of proto2, so they are left out unless the query names them.
-            if (isGroup(*field) && paths.isWhole())
+            if (field_paths.empty() || (isGroup(field) && paths.isWhole()))
                 continue;
 
-            const size_t outer_path_size = path.size();
-            if (!path.empty())
-                path += '.';
-            path += name;
-            ProtobufTypedField child = buildField(*field, field_paths);
-            path.resize(outer_path_size);
-            if (!child.type)
+            auto child = buildField(field, field_paths);
+            if (!child)
+                return child;
+            if (!child->type)
                 continue;
 
-            /// `ProtobufSerializer` finds an extension by its number.
-            read_names.push_back(field->is_extension() ? fmt::format("[{}]", field->number()) : name);
-            names.push_back(std::move(name));
-            read_types.push_back(child.read_type);
-            types.push_back(child.type);
-            res.children.push_back(std::move(child));
+            names.emplace_back(field.name());
+            read_types.push_back(child->read_type);
+            types.push_back(child->type);
+            res.children.push_back(std::move(*child));
         }
         open_types.pop_back();
 
         if (types.empty())
             return res;
 
-        res.read_type = make_intrusive<DataTypeTuple>(std::move(read_types), read_names);
+        res.read_type = make_intrusive<DataTypeTuple>(std::move(read_types), names);
         res.type = make_intrusive<DataTypeTuple>(std::move(types), names);
         return res;
     }
 
-    /// The paths of the `bytes` fields in the result of `buildMessage`.
-    [[nodiscard]] const NameSet & getBinaryFields() const { return binary_fields; }
-
 private:
     VectorWithMemoryTracking<const google::protobuf::Descriptor *> open_types;
-    String path;
-    NameSet binary_fields;
     size_t num_fields = 0;
 
-    /// A MessageSet has each of its extensions in a group.
-    static bool isGroup(const ProtobufField & field)
-    {
-        return field.type() == ProtobufField::TYPE_GROUP || field.containing_type()->options().message_set_wire_format();
-    }
+    static bool isGroup(const ProtobufField & field) { return field.type() == ProtobufField::TYPE_GROUP; }
 
-    ProtobufTypedField buildField(const ProtobufField & field, const MCAPFieldPaths & paths)
+    ProtobufTypedFieldOrError buildField(const ProtobufField & field, const MCAPFieldPaths & paths)
     {
         if (isGroup(field))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The field '{}' is a group of Protobuf, which cannot be read into columns", field.full_name());
 
-        ProtobufTypedField res;
-        if (!field.is_repeated())
-        {
-            res = buildValue(field, paths);
-            if (res.type && field.has_presence())
-            {
-                res.read_type = makeNullableOrLowCardinalityNullable(res.read_type);
-                res.type = makeNullableOrLowCardinalityNullable(res.type);
-            }
-            return res;
-        }
-
         if (field.is_map())
         {
-            const DataTypePtr key_type = buildValue(*field.message_type()->map_key(), MCAPFieldPaths::all()).type;
-            ProtobufTypedField value = buildValue(*field.message_type()->map_value(), MCAPFieldPaths::all());
-            if (!value.type)
-                return res;
+            const auto key = buildValue(*field.message_type()->map_key(), MCAPFieldPaths::all());
+            auto value = buildValue(*field.message_type()->map_value(), MCAPFieldPaths::all());
+            if (!key || !value || !value->type)
+                return key ? value : key;
 
+            ProtobufTypedField res;
             res.kind = ProtobufTypedField::Kind::Map;
-            res.read_type = make_intrusive<DataTypeMap>(key_type, value.read_type);
-            res.type = make_intrusive<DataTypeMap>(key_type, value.type);
-            res.children.push_back(std::move(value));
+            res.read_type = make_intrusive<DataTypeMap>(key->type, value->read_type);
+            res.type = make_intrusive<DataTypeMap>(key->type, value->type);
+            res.children.push_back(std::move(*value));
             return res;
         }
 
-        ProtobufTypedField value = buildValue(field, paths);
-        if (!value.type)
+        auto value = buildValue(field, paths);
+        if (!value || !value->type)
+            return value;
+
+        if (field.is_repeated())
+        {
+            ProtobufTypedField res;
+            res.kind = ProtobufTypedField::Kind::Array;
+            res.read_type = make_intrusive<DataTypeArray>(value->read_type);
+            res.type = make_intrusive<DataTypeArray>(value->type);
+            res.children.push_back(std::move(*value));
             return res;
-        res.kind = ProtobufTypedField::Kind::Array;
-        res.read_type = make_intrusive<DataTypeArray>(value.read_type);
-        res.type = make_intrusive<DataTypeArray>(value.type);
-        res.children.push_back(std::move(value));
-        return res;
+        }
+        if (field.has_presence())
+        {
+            value->read_type = makeNullableOrLowCardinalityNullable(value->read_type);
+            value->type = makeNullableOrLowCardinalityNullable(value->type);
+        }
+        return value;
     }
 
     /// Of a field that is not repeated, or of one value of another field.
-    ProtobufTypedField buildValue(const ProtobufField & field, const MCAPFieldPaths & paths)
+    ProtobufTypedFieldOrError buildValue(const ProtobufField & field, const MCAPFieldPaths & paths)
     {
         ++num_fields;
         if (num_fields > mcap_max_message_fields)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The type of the Protobuf messages of a topic has more than {} fields", mcap_max_message_fields);
+            return std::unexpected(fmt::format("the schema has more than {} fields in all its nested messages", mcap_max_message_fields));
 
         ProtobufTypedField res;
         switch (field.cpp_type())
@@ -320,8 +281,6 @@ private:
                 res.type = DataTypeFactory::instance().get("Bool");
                 break;
             case ProtobufField::CPPTYPE_STRING:
-                if (field.type() == ProtobufField::TYPE_BYTES)
-                    binary_fields.insert(path);
                 res.type = make_intrusive<DataTypeString>();
                 break;
             case ProtobufField::CPPTYPE_ENUM:
@@ -348,13 +307,18 @@ private:
 class MCAPProtobufMessageReader final : public IMCAPMessageReader
 {
 public:
-    MCAPProtobufMessageReader(const MCAPSchema & schema_, const MCAPFieldPaths & paths)
-        : schema(schema_)
+    static MCAPMessageReaderOrError create(const MCAPSchema & schema, const MCAPFieldPaths & paths)
     {
-        ProtobufTypeBuilder builder;
-        root = builder.buildMessage(schema.getMessageType(), paths);
-        type = root.type;
-        binary_fields = builder.getBinaryFields();
+        auto reader = std::make_unique<MCAPProtobufMessageReader>();
+        if (auto error = reader->schema.read(schema))
+            return std::unexpected(std::move(*error));
+
+        auto root = ProtobufTypeBuilder().buildMessage(reader->schema.getMessageType(), paths);
+        if (!root)
+            return std::unexpected(root.error());
+        reader->root = std::move(*root);
+        reader->type = reader->root.type;
+        return reader;
     }
 
     MutableColumnPtr createColumn() override
@@ -382,7 +346,7 @@ public:
     ColumnPtr finish(MutableColumnPtr column) const override { return convert(root, std::move(column)); }
 
 private:
-    const ProtobufSchema schema;
+    ProtobufSchema schema;
     ProtobufTypedField root;
     ReadBufferFromMemory no_message{std::string_view()};
     ProtobufReader reader{no_message};
@@ -517,9 +481,9 @@ private:
 
 }
 
-MCAPMessageReaderPtr createMCAPProtobufMessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths)
+MCAPMessageReaderOrError createMCAPProtobufMessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths)
 {
-    return std::make_unique<MCAPProtobufMessageReader>(schema, paths);
+    return MCAPProtobufMessageReader::create(schema, paths);
 }
 
 }
@@ -529,9 +493,9 @@ MCAPMessageReaderPtr createMCAPProtobufMessageReader(const MCAPSchema & schema, 
 namespace DB
 {
 
-MCAPMessageReaderPtr createMCAPProtobufMessageReader(const MCAPSchema &, const MCAPFieldPaths &)
+MCAPMessageReaderOrError createMCAPProtobufMessageReader(const MCAPSchema &, const MCAPFieldPaths &)
 {
-    return nullptr;
+    return std::unexpected("ClickHouse is built without Protobuf");
 }
 
 }

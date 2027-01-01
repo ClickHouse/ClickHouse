@@ -1,93 +1,91 @@
 === a file of 7 chunks ===
 --- log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
+[('/imu',12000000),('/pose',13000000),('/log',14000000),('/imu',15000000),('/pose',16000000),('/log',17000000)]
 chunks read	2	pruned	5
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
+[('/imu',12000000),('/pose',13000000),('/log',14000000),('/imu',15000000),('/pose',16000000),('/log',17000000)]
 --- topic = '/imu' AND log_time < '2026-01-01 00:00:00.004' ---
-[('/imu',0),('/imu',3)]
+[('/imu',0),('/imu',3000000)]
 chunks read	2	pruned	5
-[('/imu',0),('/imu',3)]
+[('/imu',0),('/imu',3000000)]
 --- (topic = '/log' AND log_time <= '2026-01-01 00:00:00.002') OR toStartOfSecond(log_time) > '2026-01-01 00:00:00' ---
-[('/log',2)]
+[('/log',2000000)]
 chunks read	2	pruned	5
-[('/log',2)]
+[('/log',2000000)]
 --- channel_id = 2 AND schema_name = 'geometry_msgs/msg/Point' AND log_time > '2026-01-01 00:00:00.025' ---
-[('/pose',28)]
+[('/pose',28000000)]
 chunks read	1	pruned	6
-[('/pose',28)]
---- topic = '/camera' ---
+[('/pose',28000000)]
+--- sequence = 5 ---
+[('/imu',15000000),('/pose',16000000)]
+chunks read	7	pruned	0
+[('/imu',15000000),('/pose',16000000)]
+--- topic IN (SELECT concat('/', 'log')) AND log_time < '2026-01-01 00:00:00.010' ---
+[('/log',2000000),('/log',5000000),('/log',8000000)]
+chunks read	2	pruned	5
+[('/log',2000000),('/log',5000000),('/log',8000000)]
+--- message_encoding = 'json' AND log_time IN (SELECT toDateTime64('2026-01-01 00:00:00.026', 9)) ---
+[('/log',26000000)]
+chunks read	1	pruned	6
+[('/log',26000000)]
+=== any function of the columns of a channel ===
+--- topic LIKE '/po%' AND log_time < '2026-01-01 00:00:00.010' ---
+[('/pose',1000000),('/pose',4000000),('/pose',7000000)]
+chunks read	2	pruned	5
+[('/pose',1000000),('/pose',4000000),('/pose',7000000)]
+--- match(topic, '^/po') AND log_time < '2026-01-01 00:00:00.010' ---
+[('/pose',1000000),('/pose',4000000),('/pose',7000000)]
+chunks read	2	pruned	5
+[('/pose',1000000),('/pose',4000000),('/pose',7000000)]
+--- upper(topic) = '/ABSENT' ---
 []
 chunks read	0	pruned	7
 []
---- sequence = 5 ---
-[('/imu',15),('/pose',16)]
-chunks read	7	pruned	0
-[('/imu',15),('/pose',16)]
---- topic LIKE '/po%' AND log_time < '2026-01-01 00:00:00.010' ---
-[('/pose',1),('/pose',4),('/pose',7)]
-chunks read	2	pruned	5
-[('/pose',1),('/pose',4),('/pose',7)]
---- topic IN (SELECT concat('/', 'log')) AND log_time < '2026-01-01 00:00:00.010' ---
-[('/log',2),('/log',5),('/log',8)]
-chunks read	2	pruned	5
-[('/log',2),('/log',5),('/log',8)]
---- channel_metadata['level'] = 'info' AND log_time IN (SELECT toDateTime64('2026-01-01 00:00:00.026', 9)) ---
-[('/log',26)]
-chunks read	1	pruned	6
-[('/log',26)]
+--- topic = '/absent' OR NOT startsWith(topic, '/') ---
+[]
+chunks read	0	pruned	7
+[]
+--- multiIf(channel_id > 10, 1, schema_name = '', 0, 0) ---
+[]
+chunks read	0	pruned	7
+[]
 === a file of another writer ===
 --- message_encoding = 'cdr' AND log_time BETWEEN '2026-01-01 00:00:00.010' AND '2026-01-01 00:00:00.016' ---
-[('/pose',10),('/pose',13),('/pose',16)]
+[('/pose',10000000),('/pose',13000000),('/pose',16000000)]
 chunks read	2	pruned	4
-[('/pose',10),('/pose',13),('/pose',16)]
-=== a file whose statistics count only the channels that have messages ===
---- log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
-chunks read	2	pruned	5
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
-=== the summary section has no schema of the channel without messages ===
---- log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
-chunks read	2	pruned	5
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
-=== the channel without messages is defined again after the chunk with its schema, which is skipped ===
---- log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
-chunks read	2	pruned	5
-[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
-=== other types of the columns: the condition on the time is not used ===
---- topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' ---
-[('/pose',1),('/pose',4)]
-chunks read	6	pruned	1
-[('/pose',1),('/pose',4)]
+[('/pose',10000000),('/pose',13000000),('/pose',16000000)]
+=== a channel without messages, whose schema is not in the summary section ===
+--- log_time = '2026-01-01 00:00:00.000000001' ---
+[('/used',1)]
+chunks read	1	pruned	2
+[('/used',1)]
 === no index of chunks, no chunks: only the messages of other channels are skipped ===
 --- topic = '/imu' AND log_time < '2026-01-01 00:00:00.004' ---
-[('/imu',0),('/imu',3)]
+[('/imu',0),('/imu',3000000)]
 chunks read	7	pruned	0
-[('/imu',0),('/imu',3)]
+[('/imu',0),('/imu',3000000)]
 --- topic = '/imu' AND log_time < '2026-01-01 00:00:00.004' ---
-[('/imu',0),('/imu',3)]
+[('/imu',0),('/imu',3000000)]
 chunks read	0	pruned	0
-[('/imu',0),('/imu',3)]
+[('/imu',0),('/imu',3000000)]
 === the statistics have wrong times: a message outside of the chunk, no chunks, a chunk without messages ===
 --- log_time >= '2026-01-01 00:00:00' ---
-[('/log',0),('/log',0)]
+[('/log',0),('/log',1)]
 chunks read	1	pruned	0
-[('/log',0),('/log',0)]
+[('/log',0),('/log',1)]
 --- log_time >= '2026-01-01 00:00:00' ---
-[('/log',0),('/log',0)]
+[('/log',0)]
 chunks read	0	pruned	0
-[('/log',0),('/log',0)]
+[('/log',0)]
 --- log_time >= '2026-01-01 00:00:00' ---
-[('/log',0),('/log',0)]
+[('/log',0)]
 chunks read	0	pruned	1
-[('/log',0),('/log',0)]
+[('/log',0)]
 === messages before, between and after two chunks ===
---- log_time < '2026-01-01 00:00:00.001' ---
+--- log_time < '2026-01-01 00:00:00.000000001' ---
 [('/log',0)]
 chunks read	0	pruned	2
 [('/log',0)]
---- log_time >= '2026-01-01 00:00:00.003' ---
+--- log_time >= '2026-01-01 00:00:00.000000003' ---
 [('/log',3),('/log',4)]
 chunks read	1	pruned	1
 [('/log',3),('/log',4)]
@@ -95,6 +93,9 @@ chunks read	1	pruned	1
 []
 chunks read	0	pruned	2
 []
+=== another type of the column: the condition on the time does not skip chunks ===
+2
+chunks read	6	pruned	1
 === an input without seek ===
 /pose	0
 /pose	1

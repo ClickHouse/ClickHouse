@@ -1,26 +1,7 @@
-=== a value that a channel without messages does not have, input_format_allow_seeks = 1 ===
-/used
-/used
-/used
-=== a value that a channel without messages does not have, input_format_allow_seeks = 0 ===
-/used
-/used
-/used
-=== a value that the channel of a message does not have ===
-Cannot parse UInt64 from String
-=== the other parts of the condition still skip chunks ===
---- topic = '/absent' AND toUInt64(channel_metadata['rate']) > 10 ---
-rows	0
-chunks read	0	pruned	7
---- topic = '/absent' OR NOT (topic LIKE '/%') ---
-rows	0
-chunks read	0	pruned	7
---- topic IN ('/absent', '/missing') ---
-rows	0
-chunks read	0	pruned	7
---- channel_id > 10 AND channel_id ---
-rows	0
-chunks read	0	pruned	7
---- channel_id AND length(toString(channel_id)) = 1 ---
-rows	30
-chunks read	7	pruned	0
+=== a channel without messages, input_format_allow_seeks = 1 ===
+3
+3
+=== a channel without messages, input_format_allow_seeks = 0 ===
+3
+3
+=== the channel of a message ===

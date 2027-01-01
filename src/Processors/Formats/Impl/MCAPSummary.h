@@ -23,6 +23,13 @@ struct MCAPStatistics
     UInt64 message_end_time = 0;
     /// Empty if the writer did not count the messages of each channel.
     UnorderedMapWithMemoryTracking<UInt16, UInt64> channel_message_counts;
+    bool has_all_messages_in_channel_counts = false;
+
+    [[nodiscard]] bool canHaveMessages(UInt16 channel_id) const
+    {
+        const auto count = channel_message_counts.find(channel_id);
+        return !has_all_messages_in_channel_counts || (count != channel_message_counts.end() && count->second != 0);
+    }
 };
 
 struct MCAPChunkIndex

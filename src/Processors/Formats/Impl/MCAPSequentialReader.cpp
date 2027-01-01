@@ -1,6 +1,7 @@
 #include <Processors/Formats/Impl/MCAPSequentialReader.h>
 
 #include <Common/Exception.h>
+#include <Formats/FormatSettings.h>
 #include <IO/ReadBuffer.h>
 #include <base/unaligned.h>
 
@@ -14,13 +15,11 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
 }
 
-/// Small chunks and records are read together, so that a block has more than a few rows.
-static constexpr size_t min_size_to_read = 1024 * 1024;
-
-MCAPSequentialReader::MCAPSequentialReader(ReadBuffer & in_, bool verify_checksums_, bool allow_truncated_file_)
+MCAPSequentialReader::MCAPSequentialReader(ReadBuffer & in_, const FormatSettings & format_settings)
     : in(in_)
-    , allow_truncated_file(allow_truncated_file_)
-    , chunk_reader(verify_checksums_)
+    , allow_truncated_file(format_settings.mcap.allow_truncated_file)
+    , min_size_to_read(format_settings.mcap.prefer_block_bytes)
+    , chunk_reader(format_settings.mcap.verify_checksums)
 {
 }
 

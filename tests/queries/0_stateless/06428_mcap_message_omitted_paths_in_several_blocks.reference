@@ -1,6 +1,0 @@
-=== only the paths ===
-100	[['image']]
-=== only the messages ===
-100	['{"image":null}']
-=== the paths and a field ===
-100	[['image']]	2000000

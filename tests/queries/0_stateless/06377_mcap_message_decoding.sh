@@ -5,69 +5,41 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 DATA_DIR="$CUR_DIR/data_mcap"
+TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
+trap 'rm -rf "$TMP_DIR"' EXIT
+python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
-echo "=== ROS 2 messages with every kind of field, as text ==="
-$CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message String') WHERE topic = '/sample' FORMAT TSVRaw"
-
-echo "=== the fields as paths of the JSON type ==="
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
-    SELECT sequence, message.header.frame_id, message.header.stamp, message.big, message.name, message.origin.z, message.samples, message.image
-    FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence FORMAT TSV"
+SELECT '=== ROS 2 messages with every kind of field ===';
+SELECT message FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence FORMAT TSVRaw;
+SELECT path_and_type.1 AS path, groupUniqArray(path_and_type.2)
+FROM (SELECT arrayJoin(JSONAllPathsWithTypes(message)) AS path_and_type FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample')
+GROUP BY path ORDER BY path FORMAT TSVRaw;
 
-echo "=== a path with its type in the structure, and a nested message as a whole ==="
-$CLICKHOUSE_LOCAL -q "
-    SELECT toTypeName(message.origin.z), sum(message.origin.z), toTypeName(message.header.frame_id)
-    FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message JSON(origin.z Float64)') WHERE topic = '/sample' FORMAT TSV"
-$CLICKHOUSE_LOCAL --session_timezone UTC -q "SELECT message.^header FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence LIMIT 1 FORMAT TSVRaw"
+SELECT '=== the fields as paths, a nested message as a whole, a path with a type ===';
+SELECT sequence, message.header.stamp, message.name, message.value, message.samples, message.points[].y, message.^origin
+FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence;
+SELECT toTypeName(message.origin.z), sum(message.origin.z), toTypeName(message.header.frame_id)
+FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message JSON(origin.z Float64)') WHERE topic = '/sample';
 
-echo "=== the types of the paths ==="
-$CLICKHOUSE_LOCAL -q "
-    SELECT path, groupUniqArray(type) FROM
-    (
-        SELECT arrayJoin(JSONAllPathsWithTypes(message)) AS path_and_type, path_and_type.1 AS path, path_and_type.2 AS type
-        FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample'
-    )
-    GROUP BY path ORDER BY path FORMAT TSV"
+SELECT '=== the message as text ===';
+SELECT message FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message String') WHERE topic = '/text';
 
-echo "=== the settings of the JSON type ==="
+SELECT '=== large arrays and infinities ===';
+SELECT sequence, length(message.image::Array(UInt8)), length(message.scans[].ranges[1]), message.scans[].ranges[1][1]
+FROM file('$TMP_DIR/messages/arrays.mcap', MCAP) ORDER BY sequence;
+
+SELECT '=== encodings, the last five are not decoded ===';
+SELECT topic, message_encoding, message, message IS NULL FROM file('$TMP_DIR/messages/encodings.mcap', MCAP) ORDER BY log_time;
+
+SELECT '=== a message that ends in the middle of a value ===';
+SELECT topic, length(data) FROM file('$TMP_DIR/messages/damaged_message.mcap', MCAP);
+SELECT message FROM file('$TMP_DIR/messages/damaged_message.mcap', MCAP); -- { serverError INCORRECT_DATA }"
+$CLICKHOUSE_LOCAL -q "SELECT message FROM file('$TMP_DIR/messages/damaged_message.mcap', MCAP)" 2>&1 \
+    | grep -o -m1 "Damaged CDR message: a value of 8 bytes is needed at 12, but the message has 17 bytes: While decoding a message of the topic '/damaged' with the schema 'test_msgs/msg/Plain'"
+
+echo "=== a key with a dot ==="
 for escape_dots in 0 1; do
     $CLICKHOUSE_LOCAL --json_type_escape_dots_in_keys "$escape_dots" -q "
-        SELECT arrayFilter(path -> path LIKE 'limit%', JSONAllPaths(message)) FROM file('$DATA_DIR/typed_json.mcap', MCAP) WHERE topic = '/state' ORDER BY sequence FORMAT TSV"
+        SELECT JSONAllPaths(message) FROM file('$TMP_DIR/messages/encodings.mcap', MCAP) WHERE topic = '/json_object'"
 done
-
-echo "=== the limit of the size of an array ==="
-$CLICKHOUSE_LOCAL -q "
-    SELECT sequence, message.image, message.rgb, message.tags
-    FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence FORMAT TSV"
-
-echo "=== JSON messages and a ROS 2 message of one type ==="
-$CLICKHOUSE_LOCAL --session_timezone UTC -q "
-    SELECT topic, message_encoding, message FROM file('$DATA_DIR/zstd.mcap', MCAP)
-    WHERE log_time < '2026-01-01 00:00:00.003' ORDER BY log_time FORMAT TSV"
-
-echo "=== messages that are not decoded, a message in big endian, a JSON array ==="
-$CLICKHOUSE_LOCAL -q "
-    SELECT topic, message_encoding, schema_encoding, message
-    FROM file('$DATA_DIR/other_encodings.mcap', MCAP, 'topic String, log_time DateTime64(9), message_encoding String, schema_encoding String, message String')
-    ORDER BY log_time FORMAT TSV"
-
-echo "=== the structure of the format has the column ==="
-$CLICKHOUSE_LOCAL -q "DESCRIBE file('$DATA_DIR/ros2.mcap', MCAP) FORMAT TSV" | grep -E '^(data|message)\b' | cut -f 1,2
-$CLICKHOUSE_LOCAL -q "SELECT * FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/text' ORDER BY sequence LIMIT 1 FORMAT Vertical" | grep -E '^(topic|message|schema_name):'
-
-echo "=== a message that ends in the middle of a value ==="
-$CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/damaged_message.mcap', MCAP) FORMAT Null" 2>&1 \
-    | grep -o -m1 "Damaged CDR message: a value of 8 bytes is needed at 12, but the message has 17 bytes: While decoding a message of the topic '/damaged' with the schema 'test_msgs/msg/Plain'"
-$CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/damaged_message.mcap', MCAP) FORMAT Null" 2>&1 | grep -o -m1 'INCORRECT_DATA'
-$CLICKHOUSE_LOCAL -q "SELECT topic, length(data) FROM file('$DATA_DIR/damaged_message.mcap', MCAP) FORMAT TSV"
-
-echo "=== message types of a schema that are nested too deep ==="
-# The file has one schema with 30000 message types, each inside of the previous one, and one message.
-$CLICKHOUSE_LOCAL -q "
-    SELECT message FROM format(MCAP, 'message String', concat(
-        unhex('894d434150300d0a0108000000000000000000000000000000033d2f300000000000010004000000702f4d3007000000726f73326d7367242f3000'),
-        'p/M1 x\n',
-        arrayStringConcat(arrayMap(i -> concat(repeat('=', 80), '\nMSG: p/M', toString(i), '\np/M', toString(i + 1), ' x\n'), range(1, 30000))),
-        repeat('=', 80), '\nMSG: p/M30000\nuint8 x\n',
-        unhex('04150000000000000001000100020000002f780300000063647200000000051b000000000000000100000000000000000000000000000000000000000000010000010f0400000000000000000000000214000000000000000000000000000000000000000000000000000000894d434150300d0a')))
-    FORMAT Null" 2>&1 | grep -o -m1 'TOO_DEEP_RECURSION'

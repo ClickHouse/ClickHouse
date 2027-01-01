@@ -20,11 +20,11 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>
-#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
 #include <bit>
+#include <expected>
 #include <optional>
 
 namespace DB
@@ -34,7 +34,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
@@ -121,17 +120,40 @@ String normalizeROS2TypeName(std::string_view name)
     return String(name.substr(0, first)) + String(name.substr(last));
 }
 
-/// Parses a `ros2msg` schema into the form that the decoders use.
-class ROS2Schema
+/// Parses a schema in the `ros2msg` encoding. An error tells what is wrong with the schema.
+class ROS2SchemaParser
 {
 public:
-    explicit ROS2Schema(const MCAPSchema & schema)
-        : schema_name(schema.name)
+    static std::expected<ROS2Messages, String> parse(const MCAPSchema & schema)
+    {
+        ROS2SchemaParser parser;
+        if (auto error = parser.readDefinitions(schema))
+            return std::unexpected(std::move(*error));
+        if (const auto root = parser.addMessage(normalizeROS2TypeName(schema.name)); !root)
+            return std::unexpected(root.error());
+        return std::move(parser.messages);
+    }
+
+private:
+    struct FieldDefinition
+    {
+        String type;
+        String name;
+    };
+
+    using Definition = VectorWithMemoryTracking<FieldDefinition>;
+
+    UnorderedMapWithMemoryTracking<String, Definition> definitions;
+    UnorderedMapWithMemoryTracking<String, size_t> positions;
+    UnorderedSetWithMemoryTracking<String> open_types;
+    ROS2Messages messages;
+
+    /// Returns an error.
+    std::optional<String> readDefinitions(const MCAPSchema & schema)
     {
         /// The definition of the type of the channel is first. Each of the other definitions follows a line of `=` and a line `MSG: <name>`.
-        String name = normalizeROS2TypeName(schema.name);
-        const String root = name;
-        definitions[name];
+        String type_name = normalizeROS2TypeName(schema.name);
+        definitions[type_name];
         bool is_repeated = false;
 
         std::string_view text(schema.data.data(), schema.data.size());
@@ -147,119 +169,121 @@ public:
 
             if (line.size() >= 3 && line.find_first_not_of('=') == std::string_view::npos)
             {
-                name.clear();
+                type_name.clear();
                 continue;
             }
 
             if (line.starts_with("MSG:"))
             {
-                name = normalizeROS2TypeName(trimWhitespace(line.substr(4)));
-                is_repeated = !definitions[name].empty();
+                type_name = normalizeROS2TypeName(trimWhitespace(line.substr(4)));
+                is_repeated = !definitions[type_name].empty();
                 continue;
             }
 
-            const std::string_view type = takeToken(line);
-            const std::string_view field = takeToken(line);
-            if (field.empty() || name.empty())
-                throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the line '{}', which is not a field of a ROS 2 message", schema_name, type);
+            std::string_view rest = line;
+            const std::string_view type = takeToken(rest);
+            std::string_view name = takeToken(rest);
             /// A constant has `=` after its name.
-            if (is_repeated || field.contains('=') || trimWhitespace(line).starts_with('='))
-                continue;
+            const bool is_constant = name.contains('=') || trimWhitespace(rest).starts_with('=');
+            name = name.substr(0, name.find('='));
+            if (type_name.empty() || name.empty() || !std::ranges::all_of(name, isWordCharASCII))
+                return fmt::format("the schema '{}' has the line '{}', which is not a field of a ROS 2 message", schema.name, line);
 
-            definitions[name].emplace_back(type, field);
+            if (!is_repeated && !is_constant)
+                definitions[type_name].push_back({String(type), String(name)});
         }
 
         /// A schema can use these two types without their definitions.
         for (const char * time : {"builtin_interfaces/Time", "builtin_interfaces/Duration"})
-            definitions.try_emplace(time, VectorWithMemoryTracking<std::pair<String, String>>{{"int32", "sec"}, {"uint32", "nanosec"}});
-
-        UnorderedSetWithMemoryTracking<String> open;
-        compile(root, open);
+            definitions.try_emplace(time, Definition{{"int32", "sec"}, {"uint32", "nanosec"}});
+        return {};
     }
 
-    [[nodiscard]] ROS2Messages takeMessages() { return std::move(messages); }
-
-    /// The layout of a `wstring` in CDR depends on the DDS implementation, so a schema with it is not decoded.
-    [[nodiscard]] bool hasWideStrings() const { return has_wide_strings; }
-
-private:
-    const String schema_name;
-    /// The type and the name of each field of each message type.
-    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<String, String>>> definitions;
-    UnorderedMapWithMemoryTracking<String, size_t> positions;
-    ROS2Messages messages;
-    bool has_wide_strings = false;
-
-    size_t compile(const String & name, UnorderedSetWithMemoryTracking<String> & open)
+    /// Returns the position of the message type in `messages`.
+    std::expected<size_t, String> addMessage(const String & type_name)
     {
-        /// A schema is input data, and a message type can be inside of another one any number of times.
-        checkStackSize();
-
-        if (const auto position = positions.find(name); position != positions.end())
+        if (const auto position = positions.find(type_name); position != positions.end())
             return position->second;
 
-        const auto definition = definitions.find(name);
+        const auto definition = definitions.find(type_name);
         if (definition == definitions.end())
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has no definition of the message type '{}'", schema_name, name);
-        if (!open.insert(name).second)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the message type '{}' inside of itself", schema_name, name);
+            return std::unexpected(fmt::format("the schema has no definition of the message type '{}'", type_name));
+        if (open_types.size() == mcap_max_message_depth)
+            return std::unexpected(fmt::format("the schema has more than {} message types inside of each other", mcap_max_message_depth));
+        if (!open_types.insert(type_name).second)
+            return std::unexpected(fmt::format("the schema has the message type '{}' inside of itself", type_name));
 
         const size_t position = messages.size();
         messages.emplace_back();
-        const std::string_view package = std::string_view(name).substr(0, std::min(name.find('/'), name.size()));
+        const std::string_view package = std::string_view(type_name).substr(0, std::min(type_name.find('/'), type_name.size()));
 
         ROS2Message message;
-        for (const auto & [type, field_name] : definition->second)
+        UnorderedSetWithMemoryTracking<std::string_view> names;
+        for (const auto & field_definition : definition->second)
         {
-            ROS2Field field;
-            field.name = field_name;
+            if (!names.insert(field_definition.name).second)
+                return std::unexpected(fmt::format("the message type '{}' has the field '{}' twice", type_name, field_definition.name));
 
-            std::string_view base = type;
-            if (const size_t bracket = base.find('['); bracket != std::string_view::npos)
-            {
-                /// `T[]`, `T[<=N]` and `T[N]`. Only the last one has no number of elements in a message.
-                field.is_array = true;
-                const std::string_view size = base.substr(bracket + 1, base.find(']', bracket) - bracket - 1);
-                base = base.substr(0, bracket);
-                if (!size.empty() && !size.starts_with("<="))
-                {
-                    UInt32 fixed_size = 0;
-                    if (!tryParse(fixed_size, size) || fixed_size == 0)
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the field '{}' with the array size '{}'", schema_name, field_name, size);
-                    field.fixed_size = fixed_size;
-                }
-            }
-            /// `string<=N` is a string with a limit of its length.
-            base = base.substr(0, base.find("<="));
-
-            if (base == "wstring")
-            {
-                has_wide_strings = true;
-            }
-            else if (const auto primitive = tryGetROS2Primitive(base))
-            {
-                field.kind = *primitive;
-            }
-            else
-            {
-                /// A name without a package is a type of the same package, and `Header` is also `std_msgs/Header`.
-                String type_name = normalizeROS2TypeName(base);
-                if (!base.contains('/'))
-                {
-                    type_name = String(package) + "/" + String(base);
-                    if (!definitions.contains(type_name))
-                        type_name = base == "Header" ? "std_msgs/Header" : String(base);
-                }
-                field.message = compile(type_name, open);
-                field.is_time = type_name == "builtin_interfaces/Time" && isTime(messages[field.message]);
-            }
-            message.push_back(std::move(field));
+            auto field = makeField(field_definition, package);
+            if (!field)
+                return std::unexpected(field.error());
+            message.push_back(std::move(*field));
         }
 
-        open.erase(name);
+        open_types.erase(type_name);
         messages[position] = std::move(message);
-        positions.emplace(name, position);
+        positions.emplace(type_name, position);
         return position;
+    }
+
+    std::expected<ROS2Field, String> makeField(const FieldDefinition & definition, std::string_view package)
+    {
+        ROS2Field field;
+        field.name = definition.name;
+
+        std::string_view type = definition.type;
+        if (const size_t bracket = type.find('['); bracket != std::string_view::npos)
+        {
+            /// `T[]`, `T[<=N]` and `T[N]`. Only the last one has no number of elements in a message.
+            field.is_array = true;
+            const std::string_view size = type.substr(bracket + 1, type.find(']', bracket) - bracket - 1);
+            type = type.substr(0, bracket);
+            if (!size.empty() && !size.starts_with("<="))
+            {
+                UInt32 fixed_size = 0;
+                if (!tryParse(fixed_size, size) || fixed_size == 0)
+                    return std::unexpected(fmt::format("the field '{}' of the schema has the array size '{}'", field.name, size));
+                field.fixed_size = fixed_size;
+            }
+        }
+        /// `string<=N` is a string with a limit of its length.
+        type = type.substr(0, type.find("<="));
+
+        /// Its layout in CDR depends on the DDS implementation.
+        if (type == "wstring")
+            return std::unexpected(fmt::format("the field '{}' of the schema has the type `wstring`, which is not supported", field.name));
+
+        if (const auto primitive = tryGetROS2Primitive(type))
+        {
+            field.kind = *primitive;
+            return field;
+        }
+
+        /// A name without a package is a type of the same package, and `Header` is also `std_msgs/Header`.
+        String type_name = normalizeROS2TypeName(type);
+        if (!type.contains('/'))
+        {
+            type_name = fmt::format("{}/{}", package, type);
+            if (!definitions.contains(type_name))
+                type_name = type == "Header" ? "std_msgs/Header" : String(type);
+        }
+
+        const auto message = addMessage(type_name);
+        if (!message)
+            return std::unexpected(message.error());
+        field.message = *message;
+        field.is_time = type_name == "builtin_interfaces/Time" && isTime(messages[field.message]);
+        return field;
     }
 
     static bool isTime(const ROS2Message & message)
@@ -472,15 +496,9 @@ class ROS2TypeBuilder
 public:
     explicit ROS2TypeBuilder(const ROS2Messages & messages_) : messages(messages_) {}
 
-    /// Fills `fields` with all the fields of the message type and returns the type of a tuple of the needed ones.
-    /// Returns null if there are none.
+    /// Fills `fields` with all the fields of the message type and returns the type of a tuple of the needed ones, or null if there are none.
     DataTypePtr build(const ROS2Message & message, const MCAPFieldPaths & paths, ROS2TypedFields & fields)
     {
-        ++depth;
-        if (depth > mcap_max_message_depth)
-            throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "A ROS 2 schema has more than {} message types inside of each other", mcap_max_message_depth);
-        SCOPE_EXIT({ --depth; });
-
         Names names;
         DataTypes types;
         for (const auto & field : message)
@@ -488,7 +506,8 @@ public:
             auto & typed_field = fields.emplace_back();
             typed_field.field = &field;
 
-            DataTypePtr type = getType(field, paths.get(field.name), typed_field);
+            const MCAPFieldPaths field_paths = paths.get(field.name);
+            const DataTypePtr type = field_paths.empty() || num_fields > mcap_max_message_fields ? nullptr : getType(field, field_paths, typed_field);
             if (!type)
                 continue;
 
@@ -502,19 +521,15 @@ public:
         return make_intrusive<DataTypeTuple>(std::move(types), names);
     }
 
+    [[nodiscard]] bool hasTooManyFields() const { return num_fields > mcap_max_message_fields; }
+
 private:
     const ROS2Messages & messages;
     size_t num_fields = 0;
-    size_t depth = 0;
 
     DataTypePtr getType(const ROS2Field & field, const MCAPFieldPaths & paths, ROS2TypedField & typed_field)
     {
-        if (paths.empty())
-            return nullptr;
         ++num_fields;
-        if (num_fields > mcap_max_message_fields)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The type of the ROS 2 messages of a topic has more than {} fields", mcap_max_message_fields);
-
         switch (field.kind)
         {
             case ROS2Kind::Bool:
@@ -538,20 +553,29 @@ private:
 class MCAPROS2MessageReader final : public IMCAPMessageReader
 {
 public:
-    MCAPROS2MessageReader(ROS2Messages messages_, const MCAPFieldPaths & paths)
-        : messages(std::move(messages_))
+    static MCAPMessageReaderOrError create(ROS2Messages messages_, const MCAPFieldPaths & paths)
     {
-        type = ROS2TypeBuilder(messages).build(messages.front(), paths, fields);
+        auto reader = std::make_unique<MCAPROS2MessageReader>(std::move(messages_));
+        ROS2TypeBuilder builder(reader->messages);
+        reader->type = builder.build(reader->messages.front(), paths, reader->fields);
+        if (builder.hasTooManyFields())
+            return std::unexpected(fmt::format("the schema has more than {} fields in all its nested messages", mcap_max_message_fields));
         /// The end of a message after its last needed field is not read.
-        while (!fields.empty() && !fields.back().is_needed)
-            fields.pop_back();
+        while (!reader->fields.empty() && !reader->fields.back().is_needed)
+            reader->fields.pop_back();
+        return reader;
     }
+
+    explicit MCAPROS2MessageReader(ROS2Messages messages_) : messages(std::move(messages_)) {}
 
     bool read(std::string_view message, IColumn & to) override
     {
         auto reader = tryReadEncapsulation(message);
         if (!reader)
+        {
+            to.insertDefault();
             return false;
+        }
         readFields(fields, *reader, assert_cast<ColumnTuple &>(to));
         return true;
     }
@@ -635,12 +659,12 @@ private:
 
 }
 
-MCAPMessageReaderPtr createMCAPROS2MessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths)
+MCAPMessageReaderOrError createMCAPROS2MessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths)
 {
-    ROS2Schema ros2_schema(schema);
-    if (ros2_schema.hasWideStrings())
-        return nullptr;
-    return std::make_unique<MCAPROS2MessageReader>(ros2_schema.takeMessages(), paths);
+    auto messages = ROS2SchemaParser::parse(schema);
+    if (!messages)
+        return std::unexpected(messages.error());
+    return MCAPROS2MessageReader::create(std::move(*messages), paths);
 }
 
 }

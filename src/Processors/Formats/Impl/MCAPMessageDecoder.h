@@ -1,38 +1,31 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/Names.h>
 #include <DataTypes/DataTypePtr_fwd.h>
 #include <Formats/castColumnToRequestedType.h>
-#include <Processors/Formats/Impl/MCAPJSONWriter.h>
+#include <Processors/Formats/Impl/MCAPMessagesToJSON.h>
 #include <Processors/Formats/Impl/MCAPRecords.h>
 
+#include <expected>
 #include <memory>
-#include <optional>
 
 namespace DB
 {
 
 struct FormatSettings;
 
+/// A column of the query that has the messages or one of their fields.
 struct MCAPMessageColumn
 {
-    enum class Kind : UInt8
-    {
-        /// The field `path` of the messages in the type `type`, or the whole messages if the path is empty. The path has the names
-        /// of the fields with dots between them. A field of the elements of an array has the path of the array before its name.
-        Field,
-        /// The messages as JSON objects, in the type Nullable(String).
-        JSON,
-        /// The paths of the arrays that `JSON` has as null because of their size, in the type Array(String).
-        OmittedPaths,
-    };
-
-    Kind kind = Kind::Field;
+    /// The names of the fields with dots between them. It is empty for the whole messages.
     String path;
     String name;
     DataTypePtr type;
+
+    /// Otherwise the column is made from the fields.
+    [[nodiscard]] bool isJSON() const;
 };
 
 using MCAPMessageColumns = VectorWithMemoryTracking<MCAPMessageColumn>;
@@ -59,44 +52,41 @@ private:
     void add(const String & path, const DataTypePtr & type);
 };
 
-/// Reads messages into a column by the schema of their channel.
+/// Reads the messages of one channel into a column.
 class IMCAPMessageReader
 {
 public:
     virtual ~IMCAPMessageReader() = default;
 
-    /// A named tuple of the needed fields that the schema has, in the types that follow from the schema. All that a message can leave
-    /// out is Nullable. It is null if there are no such fields, and then nothing below is called.
+    /// A named tuple with the needed fields in the types of the schema, or String if the messages are texts of JSON.
+    /// It is null if the schema has none of these fields, and then nothing below is called.
     [[nodiscard]] const DataTypePtr & getType() const { return type; }
-    /// The paths of the strings that are not text.
-    [[nodiscard]] const NameSet & getBinaryFields() const { return binary_fields; }
 
     /// The column can be of another type than `getType` until `finish` converts it.
     virtual MutableColumnPtr createColumn() { return type->createColumn(); }
-    /// Returns false if the encoding of the message is not supported.
+    /// Appends a message. Returns false if this message is not supported, its value has no meaning then.
     virtual bool read(std::string_view message, IColumn & to) = 0;
     [[nodiscard]] virtual ColumnPtr finish(MutableColumnPtr column) const { return column; }
 
 protected:
     DataTypePtr type;
-    NameSet binary_fields;
 };
 
-using MCAPMessageReaderPtr = std::unique_ptr<IMCAPMessageReader>;
+/// The error tells why the messages of the channel are not supported.
+using MCAPMessageReaderOrError = std::expected<std::unique_ptr<IMCAPMessageReader>, String>;
 
-/// They return null if the encoding or the schema is not supported.
-MCAPMessageReaderPtr createMCAPMessageReader(const MCAPChannel & channel, const MCAPSchema & schema, const MCAPFieldPaths & paths);
-MCAPMessageReaderPtr createMCAPROS2MessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths);
-MCAPMessageReaderPtr createMCAPProtobufMessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths);
+MCAPMessageReaderOrError createMCAPMessageReader(const MCAPChannel & channel, const MCAPSchema & schema, const MCAPFieldPaths & paths);
+MCAPMessageReaderOrError createMCAPROS2MessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths);
+MCAPMessageReaderOrError createMCAPProtobufMessageReader(const MCAPSchema & schema, const MCAPFieldPaths & paths);
 
-/// The type of the `message` column for the messages of a channel. It is null if their schema does not tell the fields.
-DataTypePtr getMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings);
+/// The type of the `message` column for the messages of a channel, or null if their schema does not tell the fields.
+DataTypePtr tryGetMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings);
 
-/// Makes `columns` from the messages of one channel. A field that a message does not have is NULL or the default value.
+/// Makes `columns` from the messages of one channel.
 class MCAPMessageDecoder
 {
 public:
-    /// Throws if `columns` has fields and the encoding is not supported. `format_settings` has to outlive the decoder.
+    /// Throws an exception if `columns` has fields and the messages have none. `format_settings` has to outlive the decoder.
     MCAPMessageDecoder(
         const MCAPChannel & channel, const MCAPSchema & schema, MCAPMessageColumns columns_, const FormatSettings & format_settings);
 
@@ -106,29 +96,24 @@ public:
 
 private:
     const MCAPMessageColumns columns;
+    const RequestedTypeCastSettings cast_settings;
+    const MCAPMessagesToJSON messages_to_json;
     bool has_fields = false;
-    bool has_json = false;
-    RequestedTypeCastSettings cast_settings;
 
-    /// Null if the messages are JSON or are not supported.
-    MCAPMessageReaderPtr reader;
-    const bool is_json_text;
+    /// It is null if the messages are not supported, and then they are NULL.
+    std::unique_ptr<IMCAPMessageReader> reader;
+    /// The messages of a type with thousands of fields are converted in parts, because each field takes memory in each row.
+    size_t max_rows_to_convert = 0;
     MutableColumnPtr messages;
-    size_t num_messages = 0;
+    PaddedPODArray<UInt8> nulls;
+    MutableColumns converted;
 
-    std::optional<MCAPJSONWriter> json_writer;
-    MutableColumnPtr json;
-    MutableColumnPtr omitted_paths;
-    /// The positions in `messages` of the messages that are NULL.
-    PaddedPODArray<UInt8> null_map;
-
-    void addText(std::string_view message);
-    void writeJSON(const ColumnPtr & finished);
-    [[nodiscard]] ColumnPtr makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & finished) const;
+    void convert();
+    [[nodiscard]] ColumnPtr makeJSONColumn(const MCAPMessageColumn & column, const ColumnPtr & values, const ColumnPtr & value_nulls) const;
+    [[nodiscard]] ColumnPtr makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & values, size_t num_rows) const;
 };
 
-/// A schema is input data. It can have a chain of message types, and it can have one type in several fields, so a small schema can have
-/// a huge number of fields.
+/// A schema is input data. A small one can have a long chain of message types, or a huge number of fields if many of them have one type.
 constexpr size_t mcap_max_message_depth = 100;
 constexpr size_t mcap_max_message_fields = 10000;
 

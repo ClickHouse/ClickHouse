@@ -45,10 +45,19 @@ bool hasAllMCAPChannels(const MCAPSummary & summary);
 /// Whether it also has the index of every chunk.
 bool hasAllMCAPChunksAndChannels(const MCAPSummary & summary);
 
+struct MCAPReadOptions
+{
+    /// The query needs only what the message indexes have.
+    bool can_use_message_index = false;
+    /// The records of a part, after decompression. A larger chunk is a part on its own.
+    UInt64 max_part_size = 0;
+    bool is_remote = false;
+};
+
 /// Splits the messages of a file into parts by its index of chunks, which has to be complete. The chunks for which `is_chunk_needed`
 /// returns false are left out, and so are the messages outside of chunks, whose bounds it also gets. Returns nothing if the file has to
 /// be read from its start to its end.
 std::optional<MCAPReadPlan>
-planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_needed, bool can_use_message_index, bool is_remote);
+planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_needed, const MCAPReadOptions & options);
 
 }

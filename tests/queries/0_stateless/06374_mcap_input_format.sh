@@ -7,16 +7,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DATA_DIR="$CUR_DIR/data_mcap"
 TMP_DIR="$CLICKHOUSE_TMP/${CLICKHOUSE_TEST_UNIQUE_NAME}_mcap"
 trap 'rm -rf "$TMP_DIR"' EXIT
-python3 "$DATA_DIR/generate.py" "$TMP_DIR"
+python3 "$CUR_DIR/data_mcap/generate.py" "$TMP_DIR"
 
-echo "--- schema, the format is detected by the file extension ---"
+echo "--- the structure, the format is detected by the file extension ---"
 $CLICKHOUSE_LOCAL -q "DESCRIBE file('$DATA_DIR/zstd.mcap') FORMAT TSV" | cut -f1,2
 
 echo "--- a message of each channel ---"
-$CLICKHOUSE_LOCAL -q "
-SELECT * EXCEPT (data, log_time, publish_time),
-    toTimeZone(log_time, 'UTC') AS log_time, toTimeZone(publish_time, 'UTC') AS publish_time,
-    if(message_encoding = 'json', data, hex(data)) AS data
+$CLICKHOUSE_LOCAL --session_timezone UTC -q "
+SELECT * REPLACE (if(message_encoding = 'json', data, hex(data)) AS data)
 FROM file('$DATA_DIR/zstd.mcap', MCAP)
 ORDER BY log_time LIMIT 3 FORMAT Vertical"
 
@@ -30,21 +28,26 @@ $CLICKHOUSE_LOCAL -q "
 SELECT topic, count(), max(sequence), length(argMax(data, log_time))
 FROM file('$DATA_DIR/lz4.mcap', MCAP)
 GROUP BY topic ORDER BY topic FORMAT TSV"
-$CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA_DIR/lz4.mcap', MCAP) FORMAT TSV"
 
 echo "--- other types of columns ---"
 $CLICKHOUSE_LOCAL -q "
-CREATE TABLE messages (topic String, log_time DateTime64(3, 'UTC'), sequence UInt64, channel_metadata Map(LowCardinality(String), String), data String) ENGINE = Memory;
+CREATE TABLE messages (topic String, log_time DateTime64(3, 'UTC'), sequence UInt64, data String) ENGINE = Memory;
 INSERT INTO messages FROM INFILE '$DATA_DIR/unchunked.mcap' FORMAT MCAP;
-SELECT * EXCEPT data, if(topic = '/pose', hex(data), data) FROM messages ORDER BY log_time DESC LIMIT 2 FORMAT TSV"
+SELECT * REPLACE (if(topic = '/pose', hex(data), data) AS data) FROM messages ORDER BY log_time DESC LIMIT 2 FORMAT TSV"
 
 echo "--- a file of another writer with padding in records, a file without messages ---"
-$CLICKHOUSE_LOCAL -q "SELECT topic, toUnixTimestamp64Nano(log_time), sequence, hex(data), schema_name, channel_metadata FROM file('$DATA_DIR/padded.mcap', MCAP) LIMIT 2 FORMAT TSV"
-$CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA_DIR/padded.mcap', MCAP) FORMAT TSV"
-$CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA_DIR/empty.mcap', MCAP) FORMAT TSV"
+$CLICKHOUSE_LOCAL -q "
+SELECT topic, toUnixTimestamp64Nano(log_time), sequence, hex(data), schema_name FROM file('$DATA_DIR/padded.mcap', MCAP) LIMIT 2;
+SELECT count(sequence) FROM file('$DATA_DIR/padded.mcap', MCAP);
+SELECT count(sequence) FROM file('$TMP_DIR/valid/no_messages.mcap', MCAP)"
 
-echo "--- blocks are limited by bytes ---"
-$CLICKHOUSE_LOCAL -q "SELECT max(blockSize()) <= 256, count(), sum(length(data)) FROM file('$DATA_DIR/many_chunks.mcap', MCAP) FORMAT TSV"
+echo "--- the size of a block ---"
+for name in zstd unchunked; do
+    $CLICKHOUSE_LOCAL -q "
+    SELECT max(blockSize()) FROM file('$DATA_DIR/$name.mcap', MCAP) WHERE NOT ignore(data) SETTINGS input_format_mcap_max_block_size = 3;
+    SELECT max(blockSize()) FROM file('$DATA_DIR/$name.mcap', MCAP) WHERE NOT ignore(data) SETTINGS input_format_mcap_prefer_block_bytes = 1;
+    SELECT count() FROM file('$DATA_DIR/$name.mcap', MCAP) SETTINGS input_format_mcap_max_block_size = 0; -- { clientError BAD_ARGUMENTS }"
+done
 
 echo "--- errors ---"
 function error()
@@ -56,8 +59,11 @@ error "SELECT payload FROM file('$DATA_DIR/zstd.mcap', MCAP, 'payload String')"
 error "SELECT count() FROM file('$TMP_DIR/malformed/summary_start.mcap', MCAP)"
 error "SELECT sum(length(data)) FROM file('$TMP_DIR/chunk_outside_of_data.mcap', MCAP)"
 $CLICKHOUSE_LOCAL -q "SELECT sum(length(data)) FROM file('$TMP_DIR/chunk_outside_of_data.mcap', MCAP) FORMAT TSV SETTINGS input_format_allow_seeks = 0"
-error "SELECT sum(length(data)) FROM file('$DATA_DIR/bad_crc.mcap', MCAP)"
-$CLICKHOUSE_LOCAL -q "SELECT count(data) FROM file('$DATA_DIR/bad_crc.mcap', MCAP) FORMAT TSV SETTINGS input_format_mcap_verify_checksums = 0"
+
+# A changed byte of a message, so the checksum of its chunk does not match.
+LC_ALL=C sed 's/step 2"/step 7"/' "$DATA_DIR/uncompressed.mcap" > "$TMP_DIR/wrong_checksum.mcap"
+error "SELECT sum(length(data)) FROM file('$TMP_DIR/wrong_checksum.mcap', MCAP)"
+$CLICKHOUSE_LOCAL -q "SELECT countIf(data LIKE '%step 7\"%') FROM file('$TMP_DIR/wrong_checksum.mcap', MCAP) FORMAT TSV SETTINGS input_format_mcap_verify_checksums = 0"
 
 # The file ends inside the magic bytes, inside a chunk, before the Footer record and inside the last magic bytes.
 # The queries read the messages, because a count of rows takes only the statistics at the end of a file.

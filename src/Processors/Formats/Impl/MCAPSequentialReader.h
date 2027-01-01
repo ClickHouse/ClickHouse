@@ -6,16 +6,15 @@ namespace DB
 {
 
 class ReadBuffer;
+struct FormatSettings;
 
 /// Reads an MCAP file from its start to its end, without its summary section and indexes.
 class MCAPSequentialReader
 {
 public:
-    /// With `allow_truncated_file_`, a truncated file ends at its last whole record outside of chunks.
-    MCAPSequentialReader(ReadBuffer & in_, bool verify_checksums_, bool allow_truncated_file_);
+    MCAPSequentialReader(ReadBuffer & in_, const FormatSettings & format_settings);
 
-    /// Replaces `records` with the next records of the data section that define schemas and channels and that have messages.
-    /// The chunks are decompressed. Returns false at the end of the file.
+    /// Replaces `records` with the next schemas, channels and messages, also the ones from chunks. Returns false at the end of the file.
     bool read(PaddedPODArray<char> & records);
 
 private:
@@ -29,6 +28,8 @@ private:
 
     ReadBuffer & in;
     const bool allow_truncated_file;
+    /// Small chunks and records are read together, so that a block has more than a few rows.
+    const size_t min_size_to_read;
     MCAPChunkReader chunk_reader;
     Section section = Section::Magic;
     PaddedPODArray<char> buffer;

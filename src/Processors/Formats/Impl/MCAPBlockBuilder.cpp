@@ -1,19 +1,12 @@
 #include <Processors/Formats/Impl/MCAPBlockBuilder.h>
 
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/iota.h>
-#include <Common/typeid_cast.h>
 #include <Core/Block.h>
-#include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
 
 #include <algorithm>
 
@@ -27,37 +20,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-/// A byte of an array of small numbers in CDR gives up to 4 bytes of JSON.
-constexpr size_t json_bytes_ratio = 4;
-
-constexpr size_t max_block_bytes = DEFAULT_BLOCK_SIZE * 256;
-
-/// A column of this type has the value of a channel in every row. A LowCardinality column has only its position.
-bool isCopiedToEveryRow(const DataTypePtr & type)
-{
-    if (type->lowCardinality())
-        return false;
-    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return isCopiedToEveryRow(map->getKeyType()) || isCopiedToEveryRow(map->getValueType());
-    return true;
-}
-
-/// A message type can have thousands of fields, and each of them takes the bytes also in the rows whose messages do not have it.
-size_t getMinBytesOfValue(const DataTypePtr & type)
-{
-    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-        return 1 + getMinBytesOfValue(nullable->getNestedType());
-    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
-    {
-        size_t bytes = 0;
-        for (const auto & element : tuple->getElements())
-            bytes += getMinBytesOfValue(element);
-        return bytes;
-    }
-    /// The other types have an offset or an index.
-    return type->haveMaximumSizeOfValue() ? type->getMaximumSizeOfValueInMemory() : sizeof(UInt64);
-}
 
 ColumnPtr createTimeColumn(std::span<const MCAPMessage> messages, UInt64 MCAPMessage::* time)
 {
@@ -123,25 +85,13 @@ MCAPBlockBuilder::MCAPBlockBuilder(const Block & header_, const MCAPChannels & c
         if (!source && !column.name.starts_with(message_field_prefix))
             throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Column '{}' is not presented in input data.", column.name);
 
-        if (!source || (source == MCAPColumn::Message && isTuple(removeNullable(column.type))))
-        {
-            const String path = source ? String() : column.name.substr(message_field_prefix.size());
-            message_columns.push_back({MCAPMessageColumn::Kind::Field, path, column.name, column.type});
-            message_column_positions.push_back(position);
-            message_bytes_ratio += 1;
-        }
-        else if (source == MCAPColumn::Message || source == MCAPColumn::MessageOmittedPaths)
-        {
-            const auto kind = source == MCAPColumn::Message ? MCAPMessageColumn::Kind::JSON : MCAPMessageColumn::Kind::OmittedPaths;
-            message_columns.push_back({kind, {}, column.name, column.type});
-            message_column_positions.push_back(position);
-            message_bytes_ratio += json_bytes_ratio;
-        }
-        else
+        if (source && source != MCAPColumn::Message)
         {
             columns.push_back({*source, position, nullptr});
-            message_bytes_ratio += source == MCAPColumn::Data;
+            continue;
         }
+        message_columns.push_back({source ? String() : column.name.substr(message_field_prefix.size()), column.name, column.type});
+        message_column_positions.push_back(position);
     }
 }
 
@@ -159,29 +109,21 @@ void MCAPBlockBuilder::update()
         return;
 
     num_known_channels = channels.size();
-    channel_bytes.assign(channels.size(), 0);
     VectorWithMemoryTracking<UInt32> positions(channels.size());
     iota(positions.data(), positions.size(), UInt32(0));
     for (auto & column : columns)
-    {
-        if (!isMCAPChannelColumn(column.source))
-            continue;
-
-        column.channel_values = createMCAPChannelColumn(column.source, channels, positions);
-        if (isCopiedToEveryRow(header.getByPosition(column.position).type))
-            for (size_t i = 0; i < channels.size(); ++i)
-                channel_bytes[i] += column.channel_values->byteSizeAt(i);
-    }
+        if (isMCAPChannelColumn(column.source))
+            column.channel_values = createMCAPChannelColumn(column.source, channels, positions);
 }
 
 size_t MCAPBlockBuilder::getBlockSize(std::span<const MCAPMessage> messages) const
 {
-    const size_t max_rows = std::min<size_t>(messages.size(), DEFAULT_BLOCK_SIZE);
+    const size_t max_rows = std::min<size_t>(messages.size(), format_settings.mcap.max_block_size);
     UInt64 bytes = 0;
     for (size_t i = 0; i < max_rows; ++i)
     {
-        bytes += row_bytes + messages[i].data.size() * message_bytes_ratio + channel_bytes[messages[i].channel];
-        if (bytes >= max_block_bytes)
+        bytes += row_bytes + messages[i].data.size();
+        if (bytes >= format_settings.mcap.prefer_block_bytes)
             return i + 1;
     }
     return max_rows;
@@ -196,7 +138,11 @@ Chunk MCAPBlockBuilder::build(std::span<const MCAPMessage> & messages, Decoders 
     Columns res(header.columns());
     makeColumns(block_messages, res);
     if (!message_columns.empty())
-        makeMessageColumns(block_messages, decoders, res);
+    {
+        Columns decoded = decode(block_messages, decoders);
+        for (size_t i = 0; i < decoded.size(); ++i)
+            res[message_column_positions[i]] = std::move(decoded[i]);
+    }
     return Chunk(std::move(res), num_rows);
 }
 
@@ -235,38 +181,6 @@ void MCAPBlockBuilder::makeColumns(std::span<const MCAPMessage> messages, Column
                 break;
         }
         res[column.position] = castTo(column.position, values, getMCAPColumn(column.source).type);
-    }
-}
-
-void MCAPBlockBuilder::makeMessageColumns(std::span<const MCAPMessage> messages, Decoders & decoders, Columns & res) const
-{
-    static const DataTypePtr text_type = make_intrusive<DataTypeString>();
-    static const DataTypePtr nullable_text_type = make_intrusive<DataTypeNullable>(text_type);
-
-    const Columns decoded = decode(messages, decoders);
-    for (size_t i = 0; i < message_columns.size(); ++i)
-    {
-        const auto & column = message_columns[i];
-        const size_t position = message_column_positions[i];
-        ColumnPtr & values = res[position];
-        switch (column.kind)
-        {
-            case MCAPMessageColumn::Kind::Field:
-                values = decoded[i];
-                break;
-            case MCAPMessageColumn::Kind::JSON:
-            {
-                const auto & text = assert_cast<const ColumnNullable &>(*decoded[i]);
-                if (isNullableOrLowCardinalityNullable(column.type))
-                    values = castTo(position, decoded[i], nullable_text_type);
-                else
-                    values = castTo(position, text.getNestedColumnPtr(), text_type);
-                break;
-            }
-            case MCAPMessageColumn::Kind::OmittedPaths:
-                values = castTo(position, decoded[i], getMCAPColumn(MCAPColumn::MessageOmittedPaths).type);
-                break;
-        }
     }
 }
 

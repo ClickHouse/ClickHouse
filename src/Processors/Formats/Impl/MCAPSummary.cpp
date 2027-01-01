@@ -30,11 +30,15 @@ MCAPStatistics readStatistics(std::string_view record)
     statistics.message_end_time = fields.read<UInt64>();
 
     MCAPRecordFields counts = fields.readNested();
+    UInt64 num_counted_messages = 0;
     while (!counts.empty())
     {
         const auto channel_id = counts.read<UInt16>();
-        statistics.channel_message_counts[channel_id] = counts.read<UInt64>();
+        const auto num_messages = counts.read<UInt64>();
+        statistics.channel_message_counts[channel_id] = num_messages;
+        num_counted_messages += num_messages;
     }
+    statistics.has_all_messages_in_channel_counts = num_counted_messages == statistics.message_count;
     return statistics;
 }
 

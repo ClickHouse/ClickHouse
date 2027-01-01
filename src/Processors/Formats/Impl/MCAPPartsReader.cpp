@@ -20,11 +20,8 @@ namespace
 
 /// A thread has the next part when it finishes one.
 constexpr size_t tasks_per_thread = 2;
-constexpr UInt64 max_bytes_in_tasks = 256 * 1024 * 1024;
-/// The blocks wait in memory for the ones before them, and a block can be much larger than its messages.
-constexpr UInt64 max_bytes_in_blocks_per_thread = 32 * 1024 * 1024;
-/// The memory of a larger part, which has a huge message, is not kept for the next parts.
-constexpr UInt64 max_kept_part_size = 32 * 1024 * 1024;
+/// For the parts, and the same again for the blocks that wait for the ones before them. A block can be much larger than its messages.
+constexpr UInt64 max_bytes_per_thread = 32 * 1024 * 1024;
 
 [[noreturn]] void throwWrongIndex()
 {
@@ -38,9 +35,9 @@ constexpr UInt64 max_kept_part_size = 32 * 1024 * 1024;
 struct MCAPPartsReader::Task
 {
     MCAPPart part;
-    /// From the end of the previous part to the end of this one, until a block takes them.
+    /// The bytes of the file from the previous part to the end of this one, for the progress of the query.
     UInt64 num_bytes = 0;
-    /// Null before the first block. It is for the job or, without a job, for the thread that calls `read`.
+    /// It is null before the first block and after the last one.
     PartReaderPtr reader;
 
     /// Under `mutex`.
@@ -57,7 +54,7 @@ class MCAPPartsReader::PartReader
 public:
     explicit PartReader(const MCAPPartsReader & parent_)
         : parent(parent_)
-        , chunk_reader(parent.verify_checksums)
+        , chunk_reader(parent.format_settings.mcap.verify_checksums)
     {
     }
 
@@ -147,14 +144,14 @@ MCAPPartsReader::MCAPPartsReader(
     const MCAPChannels & channels_,
     const MCAPFilter & filter_,
     const MCAPBlockBuilder & builder_,
-    bool verify_checksums_,
+    const FormatSettings & format_settings_,
     FormatParserSharedResources & shared_resources_,
     std::function<bool()> is_cancelled_)
     : file(std::move(file_))
     , channels(channels_)
     , filter(filter_)
     , builder(builder_)
-    , verify_checksums(verify_checksums_)
+    , format_settings(format_settings_)
     , shared_resources(shared_resources_)
     , is_cancelled(std::move(is_cancelled_))
     , parts(std::move(parts_))
@@ -182,7 +179,8 @@ MCAPPartsReader::PartReaderPtr MCAPPartsReader::takeReader()
 
 void MCAPPartsReader::returnReader(PartReaderPtr reader, const MCAPPart & part)
 {
-    if (part.uncompressed_size > max_kept_part_size)
+    /// The part is one huge chunk, and the next parts do not need as much memory.
+    if (part.uncompressed_size > max_bytes_per_thread)
         return;
 
     std::lock_guard lock(mutex);
@@ -191,13 +189,14 @@ void MCAPPartsReader::returnReader(PartReaderPtr reader, const MCAPPart & part)
 
 bool MCAPPartsReader::areBlocksFull() const
 {
-    return num_bytes_in_blocks >= shared_resources.getParsingThreadsPerReader() * max_bytes_in_blocks_per_thread;
+    return num_bytes_in_blocks >= shared_resources.getParsingThreadsPerReader() * max_bytes_per_thread;
 }
 
 void MCAPPartsReader::addTasks()
 {
     const bool use_threads = file.supportsParallelReads() && shared_resources.parsing_runner.getMode() == ThreadPoolCallbackRunnerFast::Mode::ThreadPool;
     const size_t max_tasks = use_threads ? shared_resources.getParsingThreadsPerReader() * tasks_per_thread : 1;
+    const UInt64 max_bytes_in_tasks = shared_resources.getParsingThreadsPerReader() * max_bytes_per_thread;
 
     while (next_part < parts.size() && tasks.size() < max_tasks && (tasks.empty() || num_bytes_in_tasks < max_bytes_in_tasks))
     {

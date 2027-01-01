@@ -22,13 +22,7 @@ constexpr UInt64 message_index_entry_size = 2 * sizeof(UInt64);
 /// A Message record has at least a channel, a sequence number and two times.
 constexpr UInt64 min_message_record_size = mcap_record_header_size + sizeof(UInt16) + sizeof(UInt32) + 2 * sizeof(UInt64);
 
-/// A part gets chunks until it has as many bytes. A remote storage needs larger reads.
-constexpr UInt64 local_part_size = 1024 * 1024;
-constexpr UInt64 remote_part_size = 4 * 1024 * 1024;
-constexpr UInt64 max_part_uncompressed_size = 16 * 1024 * 1024;
-/// So many bytes without messages, such as the message indexes of a chunk, are cheaper to read than to skip.
-constexpr UInt64 max_gap_size = 64 * 1024;
-/// More bytes outside of chunks are most likely attachments, so they are not read into memory as one part.
+/// More bytes outside of chunks are most likely attachments that the index does not have, so they are not read into memory as one part.
 constexpr UInt64 max_size_outside_of_chunks = 16 * 1024 * 1024;
 /// While a remote storage answers a request, the same connection could read about as many bytes.
 constexpr UInt64 remote_request_cost = 2 * 1024 * 1024;
@@ -50,16 +44,11 @@ MCAPChunkIndex getBoundsOutsideOfChunks(const MCAPStatistics & statistics)
     bounds.message_start_time = statistics.message_start_time;
     bounds.message_end_time = statistics.message_end_time;
 
-    UInt64 num_counted_messages = 0;
-    for (const auto & [channel_id, num_messages] : statistics.channel_message_counts)
-    {
-        num_counted_messages += num_messages;
-        if (num_messages != 0)
-            bounds.channel_ids.push_back(channel_id);
-    }
-    /// The channels are not known if the writer did not count the messages of each of them.
-    if (num_counted_messages != statistics.message_count)
-        bounds.channel_ids.clear();
+    /// Otherwise the channels are not known.
+    if (statistics.has_all_messages_in_channel_counts)
+        for (const auto & [channel_id, num_messages] : statistics.channel_message_counts)
+            if (num_messages != 0)
+                bounds.channel_ids.push_back(channel_id);
     return bounds;
 }
 
@@ -97,8 +86,8 @@ VectorWithMemoryTracking<ByteRange> getRangesWithoutMessages(const MCAPSummary &
 class PlanBuilder
 {
 public:
-    PlanBuilder(const MCAPSummary & summary, bool is_remote_, bool use_message_index_)
-        : is_remote(is_remote_)
+    PlanBuilder(const MCAPSummary & summary, const MCAPReadOptions & options_, bool use_message_index_)
+        : options(options_)
         , use_message_index(use_message_index_)
         , ranges_without_messages(getRangesWithoutMessages(summary))
     {
@@ -119,7 +108,7 @@ public:
         is_after_skipped_chunk = true;
     }
 
-    /// Returns false if there are too many bytes outside of chunks.
+    /// Returns false if there are too many bytes for one part.
     bool addOutsideOfChunks(UInt64 begin, UInt64 end)
     {
         for (; next_without_messages < ranges_without_messages.size() && begin < end; ++next_without_messages)
@@ -137,7 +126,7 @@ public:
     MCAPReadPlan plan;
 
 private:
-    const bool is_remote;
+    const MCAPReadOptions options;
     const bool use_message_index;
     const VectorWithMemoryTracking<ByteRange> ranges_without_messages;
     size_t next_without_messages = 0;
@@ -145,9 +134,7 @@ private:
 
     [[nodiscard]] bool hasSpace(const MCAPPart & part, UInt64 uncompressed_size) const
     {
-        return part.size < (is_remote ? remote_part_size : local_part_size)
-            && part.uncompressed_size < max_part_uncompressed_size
-            && uncompressed_size <= max_part_uncompressed_size - part.uncompressed_size;
+        return part.uncompressed_size < options.max_part_size && uncompressed_size <= options.max_part_size - part.uncompressed_size;
     }
 
     void add(MCAPPart::Kind kind, ByteRange range, UInt64 uncompressed_size, size_t num_chunks)
@@ -157,11 +144,11 @@ private:
         const bool has_space = !parts.empty() && parts.back().kind == kind && hasSpace(parts.back(), uncompressed_size)
             && (num_chunks != 0 || parts.back().num_chunks == 0);
         const bool is_near = has_space && kind == MCAPPart::Kind::Records && !is_after_skipped_chunk
-            && range.offset - parts.back().ranges.back().end() <= max_gap_size;
+            && range.offset - parts.back().ranges.back().end() <= remote_request_cost;
         is_after_skipped_chunk = false;
 
-        /// A read of a local file is cheap, so a part of it can have many. A remote storage answers the requests of different parts at once.
-        if (!has_space || (is_remote && !is_near))
+        /// A part of a local file can have many reads. A remote storage answers the requests of different parts at once.
+        if (!has_space || (options.is_remote && !is_near))
         {
             parts.emplace_back();
             parts.back().kind = kind;
@@ -232,7 +219,7 @@ bool hasAllMCAPChunksAndChannels(const MCAPSummary & summary)
 }
 
 std::optional<MCAPReadPlan>
-planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_needed, bool can_use_message_index, bool is_remote)
+planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_needed, const MCAPReadOptions & options)
 {
     const auto chunks = getOrderedChunks(summary);
 
@@ -258,11 +245,11 @@ planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_ne
     const auto & statistics = *summary.statistics;
     const bool are_all_messages_indexed = num_indexed_messages == statistics.message_count;
 
-    /// Adjacent chunks take one request, also with the records before them. The message indexes of each chunk take their own.
-    const UInt64 num_chunk_requests = std::min(num_needed, chunk_bytes / remote_part_size + 1);
-    const UInt64 chunks_cost = chunk_bytes + (is_remote ? num_chunk_requests * remote_request_cost : 0);
-    const UInt64 indexes_cost = index_bytes + (is_remote ? (num_needed + 1) * remote_request_cost : 0);
-    const bool use_message_index = can_use_message_index && are_all_messages_indexed && indexes_cost < chunks_cost;
+    /// Adjacent chunks take one request until they fill a part. The message indexes of each chunk take their own.
+    const UInt64 request_cost = options.is_remote ? remote_request_cost : 0;
+    const UInt64 num_chunk_requests = std::min(num_needed, chunk_bytes / options.max_part_size + 1);
+    const bool use_message_index = options.can_use_message_index && are_all_messages_indexed
+        && index_bytes + num_needed * request_cost < chunk_bytes + num_chunk_requests * request_cost;
 
     /// No index has the messages outside of chunks, only the statistics can tell that no message of the file is needed. Some writers
     /// write wrong times there, mostly zeros, so the statistics are used if the index of chunks agrees with them. The times of a chunk
@@ -276,7 +263,7 @@ planMCAPRead(const MCAPSummary & summary, const MCAPChunkPredicate & is_chunk_ne
     const bool is_outside_of_chunks_needed
         = num_needed != 0 || !can_use_statistics || is_chunk_needed(getBoundsOutsideOfChunks(statistics));
 
-    PlanBuilder builder(summary, is_remote, use_message_index);
+    PlanBuilder builder(summary, options, use_message_index);
     UInt64 position = mcap_magic.size();
     for (size_t i = 0; i < chunks.size(); ++i)
     {

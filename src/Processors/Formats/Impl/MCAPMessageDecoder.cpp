@@ -1,26 +1,20 @@
 #include <Processors/Formats/Impl/MCAPMessageDecoder.h>
 
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
-#include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 #include <Formats/FormatSettings.h>
-#include <IO/WriteBufferFromVector.h>
-#include <IO/WriteHelpers.h>
 #include <Processors/Formats/Impl/MCAPColumns.h>
 
 #include <algorithm>
-#include <utility>
 
 namespace DB
 {
@@ -29,6 +23,48 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+}
+
+namespace
+{
+
+/// Takes the messages as they are, and a cast parses them.
+class JSONMessageReader final : public IMCAPMessageReader
+{
+public:
+    JSONMessageReader() { type = make_intrusive<DataTypeString>(); }
+
+    bool read(std::string_view message, IColumn & to) override
+    {
+        const size_t first = message.find_first_not_of(" \t\n\r");
+        const bool is_object = first != std::string_view::npos && message[first] == '{';
+        const std::string_view text = is_object ? message : "{}";
+        to.insertData(text.data(), text.size());
+        return is_object;
+    }
+};
+
+DataTypePtr removeArraysAndNullable(DataTypePtr type)
+{
+    type = removeNullable(type);
+    while (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        type = removeNullable(array->getNestedType());
+    return type;
+}
+
+/// A NULL is only a field that a message does not have, and it is the default value of a type without NULL.
+RequestedTypeCastSettings getCastSettings(const FormatSettings & format_settings)
+{
+    RequestedTypeCastSettings settings = getMCAPCastSettings(format_settings);
+    settings.null_as_default = true;
+    return settings;
+}
+
+}
+
+bool MCAPMessageColumn::isJSON() const
+{
+    return path.empty() && !isTuple(removeNullable(type));
 }
 
 MCAPFieldPaths::MCAPFieldPaths(const MCAPMessageColumns & columns)
@@ -40,11 +76,8 @@ MCAPFieldPaths::MCAPFieldPaths(const MCAPMessageColumns & columns)
 void MCAPFieldPaths::add(const String & path, const DataTypePtr & type)
 {
     /// Only the fields that the type names are needed.
-    DataTypePtr nested = removeNullable(type);
-    while (const auto * array = typeid_cast<const DataTypeArray *>(nested.get()))
-        nested = removeNullable(array->getNestedType());
-
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(nested.get());
+    const DataTypePtr value_type = removeArraysAndNullable(type);
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(value_type.get());
     if (!tuple || !tuple->hasExplicitNames() || tuple->getElements().empty())
     {
         paths.push_back(path);
@@ -76,126 +109,86 @@ MCAPFieldPaths MCAPFieldPaths::get(std::string_view field) const
 MCAPMessageDecoder::MCAPMessageDecoder(
     const MCAPChannel & channel, const MCAPSchema & schema, MCAPMessageColumns columns_, const FormatSettings & format_settings)
     : columns(std::move(columns_))
-    , cast_settings(getMCAPCastSettings(format_settings))
-    , reader(createMCAPMessageReader(channel, schema, MCAPFieldPaths(columns)))
-    , is_json_text(channel.message_encoding == "json")
-    , json(ColumnString::create())
-    , omitted_paths(ColumnArray::create(ColumnString::create()))
+    , cast_settings(getCastSettings(format_settings))
+    , messages_to_json(format_settings.json.json_type_escape_dots_in_keys)
+    , has_fields(!std::ranges::all_of(columns, &MCAPMessageColumn::isJSON))
 {
-    for (const auto & column : columns)
-        (column.kind == MCAPMessageColumn::Kind::Field ? has_fields : has_json) = true;
-    /// The NULLs are only the fields that a message does not have, and they are the default values of other types.
-    cast_settings.null_as_default = true;
+    auto reader_or_error = createMCAPMessageReader(channel, schema, MCAPFieldPaths(columns));
+    if (reader_or_error)
+        reader = std::move(*reader_or_error);
 
-    if (!reader && has_fields)
+    if (has_fields && (!reader || (reader->getType() && !isTuple(reader->getType()))))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Messages in the encoding '{}' with a schema in the encoding '{}' cannot be read into columns, only as the type JSON. "
+            "The messages of the topic '{}' cannot be read into columns: {}. "
             "The setting `input_format_mcap_topic` or a condition on `topic` selects other messages",
-            channel.message_encoding, schema.encoding);
-    if (reader && reader->getType() && has_json)
-        json_writer.emplace(reader->getType(), reader->getBinaryFields());
+            channel.topic, reader ? "JSON messages can be read only as the type JSON" : reader_or_error.error());
+
+    if (reader && reader->getType())
+        max_rows_to_convert = std::max<size_t>(1, format_settings.mcap.prefer_block_bytes / getMinBytesOfValue(reader->getType()));
 }
 
 void MCAPMessageDecoder::add(std::string_view message)
 {
-    ++num_messages;
-    if (!reader)
-    {
-        addText(message);
-        return;
-    }
-
-    bool is_read = true;
-    if (reader->getType())
+    bool is_read = reader != nullptr;
+    if (reader && reader->getType())
     {
         if (!messages)
             messages = reader->createColumn();
         is_read = reader->read(message, *messages);
-        if (!is_read)
-        {
-            if (has_fields)
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "The message is in a variant of its encoding that is not supported, such as XCDR2 of ROS 2, so it cannot be read into columns");
-            messages->insertDefault();
-        }
+        if (!is_read && has_fields)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The message is in a variant of its encoding that is not supported, such as XCDR2 of ROS 2, so it cannot be read into columns");
     }
-    if (!has_json)
-        return;
 
-    null_map.push_back(static_cast<UInt8>(!is_read));
-    /// The columns of all the fields of a type can take much more memory than the messages, so they have only a few of them.
-    static constexpr size_t max_messages_before_json = 64;
-    if (messages && !has_fields && messages->size() == max_messages_before_json)
-        writeJSON(reader->finish(std::exchange(messages, nullptr)));
-}
-
-/// Takes a JSON message as it is. A message that is not an object or is not supported is NULL.
-void MCAPMessageDecoder::addText(std::string_view message)
-{
-    const size_t first = message.find_first_not_of(" \t\n\r");
-    const bool is_object = is_json_text && first != std::string_view::npos && message[first] == '{';
-    const std::string_view text = is_object ? message : "{}";
-    json->insertData(text.data(), text.size());
-    null_map.push_back(static_cast<UInt8>(!is_object));
-    omitted_paths->insertDefault();
-}
-
-void MCAPMessageDecoder::writeJSON(const ColumnPtr & finished)
-{
-    auto & text = assert_cast<ColumnString &>(*json);
-    auto & paths = assert_cast<ColumnArray &>(*omitted_paths);
-    const size_t num_written = text.size();
-    const size_t old_size = text.getChars().size();
-    WriteBufferFromVector<ColumnString::Chars> out(text.getChars(), AppendModeTag());
-    MCAPJSONWriter::OmittedPaths omitted;
-    for (size_t i = num_written; i < null_map.size(); ++i)
-    {
-        omitted.clear();
-        /// It is the value of a NULL for the types that have none.
-        if (null_map[i] || !finished)
-            writeCString("{}", out);
-        else
-            json_writer->write(*finished, i - num_written, out, omitted);
-        text.getOffsets().push_back(old_size + out.count());
-
-        for (const auto & path : omitted)
-            assert_cast<ColumnString &>(paths.getData()).insertData(path.data(), path.size());
-        paths.getOffsets().push_back(paths.getData().size());
-    }
-    out.finalize();
+    nulls.push_back(static_cast<UInt8>(!is_read));
+    if (nulls.size() == max_rows_to_convert)
+        convert();
 }
 
 Columns MCAPMessageDecoder::takeColumns()
 {
-    const ColumnPtr finished = messages ? reader->finish(std::exchange(messages, nullptr)) : nullptr;
-    if (has_json)
-        writeJSON(finished);
-
-    /// They are taken also if the query needs only one of them, because the next call starts with empty ones.
-    auto nulls = ColumnUInt8::create();
-    nulls->getData().swap(null_map);
-    const ColumnPtr texts = ColumnNullable::create(std::exchange(json, ColumnString::create()), std::move(nulls));
-    const ColumnPtr paths = std::exchange(omitted_paths, ColumnArray::create(ColumnString::create()));
+    if (!nulls.empty())
+        convert();
 
     Columns res;
-    res.reserve(columns.size());
-    for (const auto & column : columns)
-    {
-        switch (column.kind)
-        {
-            case MCAPMessageColumn::Kind::Field:
-                res.push_back(makeFieldColumn(column, finished));
-                break;
-            case MCAPMessageColumn::Kind::JSON:
-                res.push_back(texts);
-                break;
-            case MCAPMessageColumn::Kind::OmittedPaths:
-                res.push_back(paths);
-                break;
-        }
-    }
-    num_messages = 0;
+    res.reserve(converted.size());
+    for (auto & column : converted)
+        res.push_back(std::move(column));
+    converted.clear();
     return res;
+}
+
+void MCAPMessageDecoder::convert()
+{
+    auto value_nulls = ColumnUInt8::create();
+    value_nulls->getData().swap(nulls);
+    const size_t num_rows = value_nulls->size();
+    const ColumnPtr values = messages ? reader->finish(std::exchange(messages, nullptr)) : nullptr;
+
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        ColumnPtr column = columns[i].isJSON()
+            ? makeJSONColumn(columns[i], values, value_nulls->getPtr())
+            : makeFieldColumn(columns[i], values, num_rows);
+        if (i == converted.size())
+            converted.push_back(IColumn::mutate(std::move(column)));
+        else
+            converted[i]->insertRangeFrom(*column, 0, num_rows);
+    }
+}
+
+ColumnPtr MCAPMessageDecoder::makeJSONColumn(const MCAPMessageColumn & column, const ColumnPtr & values, const ColumnPtr & value_nulls) const
+{
+    ColumnWithTypeAndName res(values, reader ? reader->getType() : nullptr, column.name);
+    if (!values)
+        res = {MCAPMessagesToJSON::getType()->createColumn()->cloneResized(value_nulls->size()), MCAPMessagesToJSON::getType(), column.name};
+    else if (isTuple(res.type))
+        res = {messages_to_json.convert(values, res.type, value_nulls), MCAPMessagesToJSON::getType(), column.name};
+
+    if (isNullableOrLowCardinalityNullable(column.type))
+        res = {ColumnNullable::create(res.column, value_nulls), makeNullable(res.type), column.name};
+    castColumnToRequestedType(res, column.type, cast_settings);
+    return res.column->convertToFullColumnIfConst();
 }
 
 /// Only a field that the schema does not have is missing. A value that is not a message has no fields.
@@ -204,82 +197,80 @@ static void checkFieldIsMissing(const IDataType & type, const String & path)
     for (size_t dot = path.find('.'); dot != String::npos; dot = path.find('.', dot + 1))
     {
         const String beginning = path.substr(0, dot);
-        DataTypePtr nested = type.tryGetSubcolumnType(beginning);
+        const DataTypePtr nested = type.tryGetSubcolumnType(beginning);
         if (!nested)
             continue;
 
-        nested = removeNullable(nested);
-        while (const auto * array = typeid_cast<const DataTypeArray *>(nested.get()))
-            nested = removeNullable(array->getNestedType());
-        if (!isTuple(nested))
+        const DataTypePtr value_type = removeArraysAndNullable(nested);
+        if (!isTuple(value_type))
             throw Exception(ErrorCodes::INCORRECT_DATA,
-                "The field '{}' of the messages has the type {}, so it has no field '{}'", beginning, nested->getName(), path.substr(dot + 1));
+                "The field '{}' of the messages has the type {}, so it has no field '{}'", beginning, value_type->getName(), path.substr(dot + 1));
     }
 }
 
-ColumnPtr MCAPMessageDecoder::makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & finished) const
+ColumnPtr MCAPMessageDecoder::makeFieldColumn(const MCAPMessageColumn & column, const ColumnPtr & values, size_t num_rows) const
 {
     const DataTypePtr & type = reader->getType();
     const DataTypePtr field_type = !type || column.path.empty() ? type : type->tryGetSubcolumnType(column.path);
-    if (finished && field_type)
+    if (field_type)
     {
-        ColumnWithTypeAndName field(column.path.empty() ? finished : type->getSubcolumn(column.path, finished), field_type, column.name);
+        ColumnWithTypeAndName field(column.path.empty() ? values : type->getSubcolumn(column.path, values), field_type, column.name);
         castColumnToRequestedType(field, column.type, cast_settings);
         return field.column->convertToFullColumnIfConst();
     }
 
     if (type)
         checkFieldIsMissing(*type, column.path);
-    return column.type->createColumnConstWithDefaultValue(num_messages)->convertToFullColumnIfConst();
+    return column.type->createColumnConstWithDefaultValue(num_rows)->convertToFullColumnIfConst();
 }
 
 namespace
 {
 
-/// Applies `schema_inference_make_columns_nullable`. A tuple that can be left out gets Nullable fields and is not Nullable itself,
-/// because ClickHouse reads a field of a Nullable tuple only together with the other fields.
-DataTypePtr getInferredType(DataTypePtr type, bool can_be_missing, UInt64 make_columns_nullable)
+/// Another recording can have messages without the field, so every field is Nullable. An array or a map is empty then. A nested message
+/// has Nullable fields and is not Nullable itself, because ClickHouse reads a field of a Nullable tuple only together with the others.
+DataTypePtr getInferredType(const DataTypePtr & type, bool is_field, UInt64 make_columns_nullable)
 {
     checkStackSize();
 
-    can_be_missing |= isNullableOrLowCardinalityNullable(type);
-    type = removeNullableOrLowCardinalityNullable(type);
-
-    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    const DataTypePtr nested = removeNullableOrLowCardinalityNullable(type);
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(nested.get()))
     {
         DataTypes elements;
         elements.reserve(tuple->getElements().size());
         for (const auto & element : tuple->getElements())
-            elements.push_back(getInferredType(element, can_be_missing, make_columns_nullable));
+            elements.push_back(getInferredType(element, /* is_field = */ true, make_columns_nullable));
         return make_intrusive<DataTypeTuple>(std::move(elements), tuple->getElementNames());
     }
-    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return make_intrusive<DataTypeArray>(getInferredType(array->getNestedType(), false, make_columns_nullable));
-    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return make_intrusive<DataTypeMap>(map->getKeyType(), getInferredType(map->getValueType(), false, make_columns_nullable));
+    if (const auto * array = typeid_cast<const DataTypeArray *>(nested.get()))
+        return make_intrusive<DataTypeArray>(getInferredType(array->getNestedType(), /* is_field = */ false, make_columns_nullable));
+    if (const auto * map = typeid_cast<const DataTypeMap *>(nested.get()))
+        return make_intrusive<DataTypeMap>(map->getKeyType(), getInferredType(map->getValueType(), /* is_field = */ false, make_columns_nullable));
 
-    if (make_columns_nullable == 1 || (make_columns_nullable != 0 && can_be_missing))
-        return makeNullableOrLowCardinalityNullable(type);
-    return type;
+    const bool is_nullable = make_columns_nullable == 1 || (make_columns_nullable != 0 && is_field);
+    return is_nullable ? makeNullableOrLowCardinalityNullable(nested) : nested;
 }
 
 }
 
-MCAPMessageReaderPtr createMCAPMessageReader(const MCAPChannel & channel, const MCAPSchema & schema, const MCAPFieldPaths & paths)
+MCAPMessageReaderOrError createMCAPMessageReader(const MCAPChannel & channel, const MCAPSchema & schema, const MCAPFieldPaths & paths)
 {
+    if (channel.message_encoding == "json")
+        return std::make_unique<JSONMessageReader>();
     if (channel.message_encoding == "cdr" && schema.encoding == "ros2msg")
         return createMCAPROS2MessageReader(schema, paths);
     if (channel.message_encoding == "protobuf" && schema.encoding == "protobuf")
         return createMCAPProtobufMessageReader(schema, paths);
-    return nullptr;
+    return std::unexpected(fmt::format(
+        "the encoding '{}' with a schema in the encoding '{}' is not supported", channel.message_encoding, schema.encoding));
 }
 
-DataTypePtr getMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings)
+DataTypePtr tryGetMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings)
 {
     const auto reader = createMCAPMessageReader(channel, schema, MCAPFieldPaths::all());
-    if (!reader || !reader->getType())
+    if (!reader || !(*reader)->getType() || !isTuple((*reader)->getType()))
         return nullptr;
-    return getInferredType(reader->getType(), false, format_settings.schema_inference_make_columns_nullable);
+    return getInferredType((*reader)->getType(), /* is_field = */ true, format_settings.schema_inference_make_columns_nullable);
 }
 
 }

@@ -51,20 +51,15 @@ private:
     /// Of `message_columns` in the header.
     VectorWithMemoryTracking<size_t> message_column_positions;
 
-    /// The bytes that each row has whatever its message is.
+    /// The bytes that a row has besides its message.
     size_t row_bytes = 0;
-    /// How many bytes of a block a byte of a message can give.
-    size_t message_bytes_ratio = 0;
-    /// The bytes that each row copies from its channel.
-    VectorWithMemoryTracking<UInt64> channel_bytes;
     size_t num_known_channels = 0;
 
     /// The number of the messages, from the first one, that make one block.
     [[nodiscard]] size_t getBlockSize(std::span<const MCAPMessage> messages) const;
 
     void makeColumns(std::span<const MCAPMessage> messages, Columns & res) const;
-    void makeMessageColumns(std::span<const MCAPMessage> messages, Decoders & decoders, Columns & res) const;
-    /// Decodes the messages and puts the rows of different channels in the order of the messages.
+    /// Returns `message_columns`.
     [[nodiscard]] Columns decode(std::span<const MCAPMessage> messages, Decoders & decoders) const;
     [[nodiscard]] ColumnPtr castTo(size_t position, const ColumnPtr & values, const DataTypePtr & values_type) const;
 };

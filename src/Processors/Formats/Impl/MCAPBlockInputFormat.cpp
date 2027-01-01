@@ -1,15 +1,23 @@
 #include <Processors/Formats/Impl/MCAPBlockInputFormat.h>
 
 #include <Common/CurrentThread.h>
+#include <Common/NamePrompter.h>
 #include <Common/ProfileEvents.h>
 #include <Common/setThreadName.h>
+#include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/SharedThreadPools.h>
+#include <IO/ReadSettings.h>
 #include <IO/WithFileSize.h>
+#include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/MCAPColumns.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
+
+#include <algorithm>
+
+#include <fmt/ranges.h>
 
 namespace ProfileEvents
 {
@@ -19,8 +27,14 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsString input_format_mcap_topic;
+}
+
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int EMPTY_DATA_PASSED;
 }
 
@@ -28,12 +42,14 @@ MCAPBlockInputFormat::MCAPBlockInputFormat(
     ReadBuffer & in_,
     SharedHeader header_,
     const FormatSettings & format_settings_,
-    bool is_remote_fs_,
+    UInt64 max_part_size_,
+    bool is_remote_,
     FormatParserSharedResourcesPtr parser_shared_resources_,
     FormatFilterInfoPtr format_filter_info_)
     : IInputFormat(std::move(header_), &in_)
     , format_settings(format_settings_)
-    , is_remote_fs(is_remote_fs_)
+    , max_part_size(max_part_size_)
+    , is_remote(is_remote_)
     , parser_shared_resources(std::move(parser_shared_resources_))
     , format_filter_info(std::move(format_filter_info_))
 {
@@ -45,23 +61,35 @@ static std::optional<UInt64> getNumMessages(const MCAPSummary & summary, const S
     const auto & statistics = summary.statistics;
     if (!statistics || topic.empty())
         return statistics ? std::optional(statistics->message_count) : std::nullopt;
+    if (!statistics->has_all_messages_in_channel_counts || !hasAllMCAPChannels(summary))
+        return std::nullopt;
 
     UInt64 num_messages = 0;
-    UInt64 num_messages_of_topic = 0;
-    for (const auto & [id, channel] : summary.channels)
-    {
-        const auto count = statistics->channel_message_counts.find(id);
-        if (count == statistics->channel_message_counts.end())
-            continue;
-        num_messages += count->second;
-        if (std::string_view(channel.topic) == topic)
-            num_messages_of_topic += count->second;
-    }
+    for (const auto & [channel_id, count] : statistics->channel_message_counts)
+        if (count != 0 && std::string_view(summary.channels.at(channel_id).topic) == topic)
+            num_messages += count;
+    return num_messages;
+}
 
-    /// The writer did not count the messages of each channel, or the summary section does not have all the channels.
-    if (num_messages != statistics->message_count)
-        return std::nullopt;
-    return num_messages_of_topic;
+[[noreturn]] static void throwNoTopic(const String & topic, const MCAPChannels & channels)
+{
+    VectorWithMemoryTracking<String> topics;
+    for (size_t i = 0; i < channels.size(); ++i)
+        topics.emplace_back(channels.getChannel(i).topic);
+    std::ranges::sort(topics);
+    topics.erase(std::ranges::unique(topics).begin(), topics.end());
+
+    auto shown_topics = NamePrompter<3>::getHints(topic, topics);
+    if (shown_topics.empty())
+        shown_topics.assign(topics.begin(), topics.begin() + std::min<size_t>(topics.size(), 10));
+
+    String topics_of_file;
+    if (!topics.empty())
+        topics_of_file = fmt::format("{} '{}'", topics.size() == shown_topics.size() ? ":" : ", such as", fmt::join(shown_topics, "', '"));
+
+    throw Exception(ErrorCodes::EMPTY_DATA_PASSED,
+        "MCAP file has no topic '{}', which the setting `input_format_mcap_topic` selects. Number of its topics is {}{}",
+        topic, topics.size(), topics_of_file);
 }
 
 static void addChannels(const MCAPSummary & summary, MCAPChannels & channels)
@@ -74,8 +102,25 @@ static void addChannels(const MCAPSummary & summary, MCAPChannels & channels)
             channels.addChannel(channel);
 }
 
+void MCAPBlockInputFormat::checkTopicOfQuery() const
+{
+    const auto context = format_filter_info ? format_filter_info->context.lock() : nullptr;
+    if (!context)
+        return;
+
+    const String & topic = context->getSettingsRef()[Setting::input_format_mcap_topic];
+    if (!topic.empty() && topic != format_settings.mcap.topic)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The setting `input_format_mcap_topic` of the query is '{}', but the table was created with '{}'. "
+            "A table takes this setting only from `SETTINGS` of its `CREATE TABLE` query. "
+            "Create a table with this topic, or reset the setting and filter the table by the column `topic`",
+            topic, format_settings.mcap.topic);
+}
+
 void MCAPBlockInputFormat::open()
 {
+    checkTopicOfQuery();
+
     auto file = format_settings.seekable_read ? MCAPFile::tryOpen(*in) : std::nullopt;
     std::optional<MCAPSummary> summary;
     if (file)
@@ -89,7 +134,7 @@ void MCAPBlockInputFormat::open()
     }
 
     const auto & header = getPort().getHeader();
-    filter.emplace(header, format_settings, format_filter_info.get());
+    filter.emplace(header, channels, format_settings, format_filter_info.get());
     builder.emplace(header, channels, format_settings);
 
     if (summary && !need_only_count && hasAllMCAPChunksAndChannels(*summary) && openParts(*file, *summary))
@@ -97,19 +142,21 @@ void MCAPBlockInputFormat::open()
 
     if (file)
         file->rewind();
-    sequential_reader.emplace(*in, format_settings.mcap.verify_checksums, format_settings.mcap.allow_truncated_file);
+    sequential_reader.emplace(*in, format_settings);
 }
 
 bool MCAPBlockInputFormat::openParts(MCAPFile & file, const MCAPSummary & summary)
 {
     addChannels(summary, channels);
-    filter->update(channels);
 
     auto plan = planMCAPRead(
         summary,
-        [&](const MCAPChunkIndex & chunk) { return filter->isChunkNeeded(chunk, channels); },
-        builder->needsOnlyChannelAndLogTime(),
-        is_remote_fs);
+        [&](const MCAPChunkIndex & chunk) { return filter->isChunkNeeded(chunk, *summary.statistics); },
+        {
+            .can_use_message_index = builder->needsOnlyChannelAndLogTime(),
+            .max_part_size = max_part_size,
+            .is_remote = is_remote,
+        });
     if (!plan)
         return false;
     ProfileEvents::increment(ProfileEvents::MCAPPrunedChunks, plan->num_pruned_chunks);
@@ -126,7 +173,7 @@ bool MCAPBlockInputFormat::openParts(MCAPFile & file, const MCAPSummary & summar
     builder->update();
     parts_reader.emplace(
         std::move(file), std::move(plan->parts), channels, *filter, *builder,
-        format_settings.mcap.verify_checksums, *parser_shared_resources, [this] { return isCancelled(); });
+        format_settings, *parser_shared_resources, [this] { return isCancelled(); });
     return true;
 }
 
@@ -151,7 +198,8 @@ bool MCAPBlockInputFormat::readBlockFromStart(Chunk & block)
         return false;
 
     messages.clear();
-    readMCAPMessagesAndChannels({records.data(), records.size()}, channels, *filter, messages);
+    readMCAPChannels({records.data(), records.size()}, channels);
+    readMCAPMessages({records.data(), records.size()}, channels, *filter, messages);
     builder->update();
     rest_messages = {messages.data(), messages.size()};
     block = {};
@@ -214,16 +262,11 @@ MCAPChannels MCAPSchemaReader::readChannels()
         file->rewind();
     }
 
-    MCAPSequentialReader reader(in, format_settings.mcap.verify_checksums, format_settings.mcap.allow_truncated_file);
-    MCAPFilter filter({}, format_settings, nullptr);
+    MCAPSequentialReader reader(in, format_settings);
     PaddedPODArray<char> records;
-    MCAPMessages messages;
     /// A channel can start at any place of the file.
     while (reader.read(records))
-    {
-        messages.clear();
-        readMCAPMessagesAndChannels({records.data(), records.size()}, channels, filter, messages);
-    }
+        readMCAPChannels({records.data(), records.size()}, channels);
     return channels;
 }
 
@@ -241,7 +284,7 @@ DataTypePtr MCAPSchemaReader::readMessageType()
             continue;
 
         /// Several publishers of one topic can have different schemas.
-        const DataTypePtr channel_type = getMCAPMessageType(channel, channels.getSchema(i), format_settings);
+        const DataTypePtr channel_type = tryGetMCAPMessageType(channel, channels.getSchema(i), format_settings);
         if (!channel_type || (has_topic && !type->equals(*channel_type)))
             return nullptr;
         type = channel_type;
@@ -250,8 +293,7 @@ DataTypePtr MCAPSchemaReader::readMessageType()
 
     /// The topic can be in the next file.
     if (!has_topic)
-        throw Exception(ErrorCodes::EMPTY_DATA_PASSED,
-            "MCAP file has no topic '{}', which the setting `input_format_mcap_topic` selects", topic);
+        throwNoTopic(topic, channels);
     return type;
 }
 
@@ -261,15 +303,7 @@ NamesAndTypesList MCAPSchemaReader::readSchema()
 
     NamesAndTypesList res;
     for (const auto & column : getMCAPColumns())
-    {
-        if (!message_type)
-            res.push_back(column);
-        else if (column.name == getMCAPColumn(MCAPColumn::Message).name)
-            res.emplace_back(column.name, message_type);
-        /// The arrays are all in the columns of the message.
-        else if (column.name != getMCAPColumn(MCAPColumn::MessageOmittedPaths).name)
-            res.push_back(column);
-    }
+        res.emplace_back(column.name, message_type && column.name == getMCAPColumn(MCAPColumn::Message).name ? message_type : column.type);
     return res;
 }
 
@@ -281,18 +315,30 @@ void registerInputFormatMCAP(FormatFactory & factory)
         [](ReadBuffer & buf,
            const Block & sample,
            const FormatSettings & settings,
-           const ReadSettings &,
+           const ReadSettings & read_settings,
            bool is_remote_fs,
            FormatParserSharedResourcesPtr parser_shared_resources,
            FormatFilterInfoPtr format_filter_info) -> InputFormatPtr
         {
+            UInt64 max_part_size = settings.mcap.prefer_block_bytes;
+            /// A smaller request to a remote storage takes about as long.
+            if (is_remote_fs)
+                max_part_size = std::max<UInt64>(max_part_size, read_settings.remote_fs_settings.min_bytes_for_seek);
+
             return std::make_shared<MCAPBlockInputFormat>(
-                buf, std::make_shared<const Block>(sample), settings, is_remote_fs, std::move(parser_shared_resources), std::move(format_filter_info));
+                buf,
+                std::make_shared<const Block>(sample),
+                settings,
+                max_part_size,
+                is_remote_fs,
+                std::move(parser_shared_resources),
+                std::move(format_filter_info));
         });
     factory.markFormatSupportsSubsetOfColumns("MCAP");
 
     factory.setDocumentation("MCAP", Documentation{
         .description = R"DOCS_MD(
+
 | Input | Output  | Alias |
 |-------|---------|-------|
 | ✔     | ✗       |       |
@@ -349,17 +395,17 @@ FORMAT TSVRaw
 ```text title="Response"
 Tuple(
     header Tuple(
-        stamp DateTime64(9),
-        frame_id String),
+        stamp Nullable(DateTime64(9)),
+        frame_id Nullable(String)),
     twist Tuple(
         linear Tuple(
-            x Float64,
-            y Float64,
-            z Float64),
+            x Nullable(Float64),
+            y Nullable(Float64),
+            z Nullable(Float64)),
         angular Tuple(
-            x Float64,
-            y Float64,
-            z Float64)))
+            x Nullable(Float64),
+            y Nullable(Float64),
+            z Nullable(Float64))))
 ```
 
 A `Tuple` is a message with named fields. Join the names with dots to read a
@@ -392,8 +438,8 @@ Use it whenever a query reads one topic, it is also faster.
 | Type of `message` | `Tuple`, each field has its own type | `JSON`, each field has the type `Dynamic`, which is a value of any type |
 | `avg(message.x)` | Works | Needs a conversion: `avg(message.x::Nullable(Float64))` |
 | A nested message as a whole | `message.header` | `message.^header` |
-| A field that does not exist, for example a typo | An error | `NULL` |
-| An array with more than 4096 elements, such as an image or a point cloud | All the elements | `NULL`, and `message_omitted_paths` has its name |
+| A field of an array of messages | `message.points.x` | `message.points[].x` |
+| A name that no message has, for example a typo | An error | `NULL` |
 
 Without the setting one query can compare topics with different fields:
 
@@ -420,11 +466,36 @@ Convert to `Nullable(Float64)` and not to `Float64`. The magnetometer has no
 acceleration, and `::Float64` makes `0` from the missing field.
 </Note>
 
-## Examples {#examples}
+A structure with a `Tuple` reads the fields that you name from several topics:
 
-### Load one topic of many recordings into a table {#load-one-topic}
+```sql title="Query"
+SELECT topic, max(message.header.stamp) AS last
+FROM file('shuttle.mcap', MCAP, 'topic String, message Tuple(header Tuple(stamp Nullable(DateTime64(9))))')
+WHERE topic IN ('/imu/data', '/imu/mag')
+GROUP BY topic
+ORDER BY topic
+```
 
-Files without the topic are skipped.
+```text title="Response"
+┌─topic─────┬──────────────────────────last─┐
+│ /imu/data │ 2024-09-03 02:32:09.960537831 │
+│ /imu/mag  │ 2024-09-03 02:32:09.985632574 │
+└───────────┴───────────────────────────────┘
+```
+
+## Recordings with different fields {#recordings-with-different-fields}
+
+The software of a robot changes, and so do its messages. ClickHouse takes the
+fields from the first recording that has the topic. If another recording does not
+have a field, the field is `NULL`, or empty if it is an array or a map.
+
+In a structure that you write yourself, use `Nullable` types. A missing field of
+another type has the default value of the type, such as `0`.
+
+## Tables {#tables}
+
+Load the messages that you query often into a table. Recordings without the topic
+are skipped:
 
 ```sql title="Query"
 CREATE TABLE imu
@@ -438,6 +509,20 @@ AS SELECT
 FROM file('*.mcap', MCAP)
 SETTINGS input_format_mcap_topic = '/imu/data'
 ```
+
+A table over the files themselves, for example with the engine `S3`, takes the
+settings of the format only from its `CREATE TABLE` query:
+
+```sql title="Query"
+CREATE TABLE imu_files
+ENGINE = S3('https://bucket.s3.amazonaws.com/recordings/*.mcap', 'MCAP')
+SETTINGS input_format_mcap_topic = '/imu/data'
+```
+
+A `SELECT` query with another `input_format_mcap_topic` is an error. Filter a
+table of all the topics with `WHERE topic = ...`.
+
+## Examples {#examples}
 
 ### Compare the time of a sensor with the time of the recording {#sensor-delay}
 
@@ -519,7 +604,7 @@ SELECT
     reinterpretAsFloat32(char(message.data[start + 5], message.data[start + 6], message.data[start + 7], message.data[start + 8])) AS y,
     reinterpretAsFloat32(char(message.data[start + 9], message.data[start + 10], message.data[start + 11], message.data[start + 12])) AS z
 FROM file('shuttle.mcap', MCAP)
-ARRAY JOIN range(message.width * message.height) AS i
+ARRAY JOIN range(assumeNotNull(message.width * message.height)) AS i
 ORDER BY log_time, i
 LIMIT 3
 SETTINGS input_format_mcap_topic = '/lidar/velodyne/front/cloud'
@@ -533,10 +618,34 @@ SETTINGS input_format_mcap_topic = '/lidar/velodyne/front/cloud'
 └───────┴───────┴───────────┴───────────┴─────────────┘
 ```
 
+## Columns {#columns}
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `topic` | `LowCardinality(String)` | Topic of the message, for example `/camera/image` |
+| `log_time` | `DateTime64(9)` | Time when the message was recorded |
+| `publish_time` | `DateTime64(9)` | Time when the message was published. It is equal to `log_time` if the writer does not know it |
+| `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
+| `message` | `Tuple` or `Nullable(JSON)` | Decoded message, see [One topic or many topics](#one-topic-or-many-topics). With the type `String` in the structure of the table function, it is the JSON object as text |
+| `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
+| `schema_name` | `LowCardinality(String)` | Type of the message, for example `sensor_msgs/msg/Image`. Empty if there is no schema |
+| `channel_id` | `UInt16` | Identifier of the channel in the file. A *channel* is a topic with one encoding and one schema. A file can have several channels with the same topic |
+| `data` | `String` | Bytes of the message as they are in the file |
+
+The text of the schemas and the metadata of the channels are in the
+[MCAPMetadata](/reference/formats/MCAPMetadata) format.
+
+The rows have the order of the file, which can differ from the order of the
+time. Use `ORDER BY log_time` if you need it.
+
+The time columns count from the Unix epoch. Some writers count from another
+moment, for example the start of the robot, and the dates are then close to 1970.
+`toUnixTimestamp64Nano(log_time)` gives the number of nanoseconds in the file.
+
 ## Which messages are decoded {#encodings}
 
-| Messages | `message_encoding` | `schema_encoding` |
-|----------|--------------------|-------------------|
+| Messages | `message_encoding` | Encoding of the schema |
+|----------|--------------------|------------------------|
 | ROS 2 | `cdr` | `ros2msg` |
 | Protobuf | `protobuf` | `protobuf` |
 | JSON objects | `json` | any |
@@ -548,43 +657,17 @@ These messages are not decoded:
 - ROS 2 messages with a `wstring` field
 - ROS 2 messages in another variant of CDR, such as XCDR2
 - JSON messages that are not an object, such as `[1, 2]`
+- messages whose schema is damaged, has more than 100 messages inside of each
+  other, or has more than 10000 fields in all its nested messages
 
-For them `message` is `NULL` in the type `JSON`, and an error if the query needs
-the fields of a `Tuple`. The other columns work as usual, so you can still count
-the messages and filter them by topic and time. The bytes of a message are in
-`data` and its schema is in `schema_data`, so another program can decode them.
+Their `message` is `NULL`, and the other topics and columns work as usual. A
+query that reads such a topic into a `Tuple` gets an error with the reason. For a
+schema with too many fields, name the fields that you need in the structure of
+the table function.
 
 Images, videos and other compressed data inside of a message stay as bytes.
 
-## Columns {#columns}
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `topic` | `LowCardinality(String)` | Topic of the message, for example `/camera/image` |
-| `log_time` | `DateTime64(9)` | Time when the message was recorded |
-| `publish_time` | `DateTime64(9)` | Time when the message was published. It is equal to `log_time` if the writer does not know it |
-| `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
-| `data` | `String` | Bytes of the message as they are in the file |
-| `message` | `Nullable(JSON)` or `Tuple` | Decoded message, see [One topic or many topics](#one-topic-or-many-topics) |
-| `message_omitted_paths` | `Array(String)` | Names of the large arrays that are `NULL` in the `JSON` of `message`, for example `['data']` for an image |
-| `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
-| `schema_name` | `LowCardinality(String)` | Type of the message, for example `sensor_msgs/msg/Image`. Empty if there is no schema |
-| `schema_encoding` | `LowCardinality(String)` | Encoding of `schema_data`, for example `jsonschema`, `protobuf`, `ros2msg` or `ros1msg` |
-| `schema_data` | `LowCardinality(String)` | The schema itself, for example the text of a `.msg` file or a binary `FileDescriptorSet` of Protobuf |
-| `channel_id` | `UInt16` | Identifier of the channel in the file. A *channel* is a topic with one encoding and one schema. A file can have several channels with the same topic |
-| `schema_id` | `UInt16` | Identifier of the schema in the file. `0` if there is no schema |
-| `channel_metadata` | `Map(LowCardinality(String), LowCardinality(String))` | Metadata of the channel that the writer added, for example the quality of service profiles of a ROS 2 topic |
-
-The rows have the order of the file, which can differ from the order of the
-time. Use `ORDER BY log_time` if you need it.
-
-The time columns count from the Unix epoch. Some writers count from another
-moment, for example the start of the robot, and the dates are then close to 1970.
-`toUnixTimestamp64Nano(log_time)` gives the number of nanoseconds in the file.
-
 ## Types of the fields {#types-of-the-fields}
-
-With `input_format_mcap_topic` the fields have these types:
 
 | Field | Type |
 |-------|------|
@@ -595,56 +678,16 @@ With `input_format_mcap_topic` the fields have these types:
 | A `map` of Protobuf | `Map` |
 | An `enum` of Protobuf | `LowCardinality(String)` with the name of the value |
 
-- A Protobuf field that a message can leave out, such as an `optional` field, is
-  `Nullable`. The setting `schema_inference_make_columns_nullable` changes it.
-- An extension of Protobuf has its full name in brackets, such as
-  ``message.`[package.name]` ``.
-- Protobuf groups and a Protobuf type inside of itself are left out.
+With `input_format_mcap_topic` the types are also `Nullable`, except for arrays,
+maps and their elements. The setting `schema_inference_make_columns_nullable`
+changes it.
+
+Without it the values in `JSON` have the same types, a nested message and a map
+become paths, and an array of messages is an array of `JSON`.
+
+- Protobuf groups, extensions and a Protobuf type inside of itself are left out.
 - JSON messages have the type `JSON` also with the setting, and so does a topic
   that has several different schemas in the file.
-- A schema with more than 10000 fields in all its nested messages, or with more
-  than 100 messages inside of each other, is an error. Name the fields that you
-  need in the structure of the table function to read such messages.
-
-The `JSON` of `message` has the same fields, with these differences:
-
-- An array or a map with more than 4096 elements is `NULL`, and so is a Protobuf
-  `bytes` field with more bytes.
-- A `NaN` or an infinity is `NULL`, because JSON has no such numbers.
-- A Protobuf `bytes` field is a string in base64.
-
-With the type `String` for `message` in the structure of the table function, the
-column has the JSON object as text. A structure with a `Tuple` reads the fields
-that you name from several topics:
-
-```sql title="Query"
-SELECT topic, max(message.header.stamp) AS last
-FROM file('shuttle.mcap', MCAP, 'topic String, message Tuple(header Tuple(stamp DateTime64(9)))')
-WHERE topic IN ('/imu/data', '/imu/mag')
-GROUP BY topic
-ORDER BY topic
-```
-
-```text title="Response"
-┌─topic─────┬──────────────────────────last─┐
-│ /imu/data │ 2024-09-03 02:32:09.960537831 │
-│ /imu/mag  │ 2024-09-03 02:32:09.985632574 │
-└───────────┴───────────────────────────────┘
-```
-
-Check the names in such a structure: a field that a message does not have is not
-an error, it gets the default value of its type, such as `0`.
-
-## If something looks wrong {#troubleshooting}
-
-| What you see | Reason | What to do |
-|--------------|--------|------------|
-| `Illegal type Dynamic of argument for aggregate function avg` | The query reads `message` as `JSON` | Set `input_format_mcap_topic`, or convert the field with `::Nullable(Float64)` |
-| A field is `NULL` in every row | A typo, a nested message, or a large array | Look at one whole `message`. Read a nested message with `message.^header`. For an array see `message_omitted_paths` |
-| A field of an array of messages is `NULL` | In `JSON` the array needs brackets | `message.fields[].name` |
-| The whole `message` is `NULL` | The format does not decode this encoding | See [Which messages are decoded](#encodings) |
-| `MCAP file has no topic '...'` | The name in the setting is wrong. The first `/` is a part of the name | List the topics as in [Quick start](#quick-start) |
-| The terminal is full of unreadable characters | `SELECT *` prints `data` and the text of the schema for each row | `SELECT * EXCEPT (data, schema_data)`, or name the columns |
 
 ## Interrupted and damaged files {#damaged-files}
 
@@ -692,6 +735,8 @@ whose message index was read instead.
 | `input_format_mcap_topic` | Read only the messages of this topic, and give the `message` column the type of its schema. An empty string means all the topics. | |
 | `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
 | `input_format_mcap_allow_truncated_file` | Read a truncated file up to the place where it ends. If the setting is disabled, such a file causes an exception. | `0` |
+| `input_format_mcap_max_block_size` | The maximum number of messages in one block. | `65409` |
+| `input_format_mcap_prefer_block_bytes` | A block is finished once its messages reach this number of bytes. A thread also reads about as many bytes of a file at once, so a smaller value takes less memory. A thread reads at least `remote_read_min_bytes_for_seek` bytes at once from a remote storage. | `1048576` |
 )DOCS_MD"});
 }
 

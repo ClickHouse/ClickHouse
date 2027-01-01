@@ -33,6 +33,7 @@ namespace Setting
     extern const SettingsSchemaInferenceMode schema_inference_mode;
     extern const SettingsUInt64 input_format_allow_errors_num;
     extern const SettingsFloat input_format_allow_errors_ratio;
+    extern const SettingsString input_format_mcap_topic;
     extern const SettingsString schema_inference_hints;
 }
 
@@ -810,10 +811,15 @@ std::optional<UInt128> getColumnNamesHashForNumRowsCache(
 
 bool canUseNumRowsFromSchemaCache(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
 {
-    if (format_settings)
-        return format_settings->input_allow_errors_num == 0 && format_settings->input_allow_errors_ratio == 0;
-
     const auto & settings = context->getSettingsRef();
+    if (format_settings)
+    {
+        /// The `MCAP` format does not read a table with another topic than the query has, so the cache must not answer such a query.
+        const String & mcap_topic = settings[Setting::input_format_mcap_topic];
+        return format_settings->input_allow_errors_num == 0 && format_settings->input_allow_errors_ratio == 0
+            && (mcap_topic.empty() || mcap_topic == format_settings->mcap.topic);
+    }
+
     return settings[Setting::input_format_allow_errors_num] == 0 && settings[Setting::input_format_allow_errors_ratio] == 0;
 }
 

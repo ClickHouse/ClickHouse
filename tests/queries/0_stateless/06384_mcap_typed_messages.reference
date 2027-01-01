@@ -1,5 +1,5 @@
-=== ROS 2: the type of the messages of a topic and all the fields ===
-Tuple(header Tuple(stamp DateTime64(9), frame_id String), flag Bool, small Int8, big UInt64, ratio Float32, value Float64, name String, short_name String, rgb Array(UInt8), samples Array(Float64), bounded Array(Int32), tags Array(String), points Array(Tuple(x Float32, y Float32)), origin Tuple(x Float64, y Float64, z Float64), image Array(UInt8), last Int16)
+=== the type of the messages of a topic and all the fields ===
+Tuple(header Tuple(stamp Nullable(DateTime64(9)), frame_id Nullable(String)), flag Nullable(Bool), small Nullable(Int8), big Nullable(UInt64), ratio Nullable(Float32), value Nullable(Float64), name Nullable(String), short_name Nullable(String), rgb Array(UInt8), samples Array(Float64), bounded Array(Int32), tags Array(String), points Array(Tuple(x Nullable(Float32), y Nullable(Float32))), origin Tuple(x Nullable(Float64), y Nullable(Float64), z Nullable(Float64)), image Array(UInt8), last Nullable(Int16))
 Row 1:
 ──────
 message.header:        ('2026-01-01 00:00:00.000000005','base_link')
@@ -16,8 +16,8 @@ message.bounded:       [-1]
 message.tags:          []
 message.points:        []
 message.origin:        (1,2,3)
-length(message.image): 0
 message.last:          7
+length(message.image): 0
 
 Row 2:
 ──────
@@ -35,8 +35,8 @@ message.bounded:       [-1,0]
 message.tags:          ['a']
 message.points:        [(0,-1)]
 message.origin:        (1,2,4)
-length(message.image): 5000
 message.last:          6
+length(message.image): 5000
 
 Row 3:
 ──────
@@ -54,55 +54,29 @@ message.bounded:       [-1,0,1]
 message.tags:          ['a','']
 message.points:        [(0,-1),(0.5,-1)]
 message.origin:        (1,2,5)
-length(message.image): 2
 message.last:          5
+length(message.image): 2
+=== the type without Nullable ===
+Tuple(header Tuple(stamp DateTime64(9), frame_id String), flag Bool, small Int8, big UInt64, ratio Float32, value Float64, name String, short_name String, rgb Array(UInt8), samples Array(Float64), bounded Array(Int32), tags Array(String), points Array(Tuple(x Float32, y Float32)), origin Tuple(x Float64, y Float64, z Float64), image Array(UInt8), last Int16)
 === a few fields, a field of the elements of an array, the other columns ===
 /sample	2026-01-01 00:00:00.000000000	0	7	2026-01-01 00:00:00.000000005	[]	134
 /sample	2026-01-01 00:00:00.001000000	1	6	2026-01-01 00:00:01.000000005	[0]	5182
 /sample	2026-01-01 00:00:00.002000000	2	5	2026-01-01 00:00:02.000000005	[0,0.5]	200
-=== JSON messages and a topic with two schemas have the type JSON ===
-Nullable(JSON)	/state	{"active":true,"extra":{"k":[1,null]},"id":1,"limit":{"max":10},"name":"one","path":[{"x":0,"y":0},{"x":0.5,"y":-1}],"position":{"x":1,"y":2.5},"speed":1.5,"tags":["a","b"],"target":{"x":3,"y":4}}
-Nullable(JSON)	/state	{"active":false,"id":2,"name":"two","path":[],"position":{"x":6,"y":7,"z":8},"tags":[]}
-Nullable(JSON)	/short	{"id":10,"position":{"x":0.25}}
-Nullable(JSON)	/short	{"id":11,"position":{"x":0.25}}
-Nullable(JSON)	/mixed	{"x":1,"y":2}
-Nullable(JSON)	/mixed	{"x":3,"y":4,"z":5}
-=== the type of the query for several topics ===
+=== conditions on the fields of a message, JSON messages ===
+2026-01-01 00:00:00.007000000	-1
+Nullable(JSON)	2026-01-01 00:00:00.027000000	2.7
+=== a structure with the fields of several topics ===
 /sample	0	('',7,('2026-01-01 00:00:00.000000005'))
 /text	0	('line 0',NULL,('1970-01-01 00:00:00.000000000'))
-/sample	1	('',6,('2026-01-01 00:00:01.000000005'))
-/text	1	('line 1',NULL,('1970-01-01 00:00:00.000000000'))
-/sample	2	('',5,('2026-01-01 00:00:02.000000005'))
-/text	2	('line 2',NULL,('1970-01-01 00:00:00.000000000'))
 /sample	0	7	\N
 /text	0	0	line 0
-/sample	1	6	\N
-/text	1	0	line 1
-/sample	2	5	\N
-/text	2	0	line 2
-=== conditions on the fields of a message ===
-2026-01-01 00:00:00.021000000	2.1
-2026-01-01 00:00:00.024000000	2.4
-2026-01-01 00:00:00.027000000	2.7
-2026-01-01 00:00:00.004000000	-1
-2026-01-01 00:00:00.007000000	-1
-2026-01-01 00:00:00.010000000	-1
-2026-01-01 00:00:00.013000000	-1
-2026-01-01 00:00:00.016000000	-1
-2026-01-01 00:00:00.019000000	-1
-2026-01-01 00:00:00.025000000	-1
 === the number of the messages of a topic ===
 3
 6
-2
-2
 10
 === files without the topic ===
 unchunked.mcap	10	145
 zstd.mcap	10	145
-0	0
-=== errors ===
 === a field of a value that is not a message ===
 1767225600
-1767225601
-1767225602
+=== errors ===

@@ -24,7 +24,7 @@ namespace
 
 [[noreturn]] void throwUnknownChannel(UInt16 channel_id)
 {
-    throw Exception(ErrorCodes::INCORRECT_DATA, "MCAP message refers to the channel {}, which is not defined before it", channel_id);
+    throw Exception(ErrorCodes::INCORRECT_DATA, "MCAP message refers to the channel {}, which is not defined", channel_id);
 }
 
 ALWAYS_INLINE UInt32 getChannel(const MCAPChannels & channels, UInt16 channel_id)
@@ -40,7 +40,7 @@ ALWAYS_INLINE void addMessage(std::string_view record, const MCAPChannels & chan
     MCAPRecordFields fields(record, "Message record");
     MCAPMessage message;
     message.channel = getChannel(channels, fields.read<UInt16>());
-    if (!filter.isChannelAllowed(message.channel))
+    if (!filter.isChannelNeeded(message.channel))
         return;
 
     message.sequence = fields.read<UInt32>();
@@ -83,37 +83,30 @@ void sortByOffset(MessageIndexEntries & entries, const VectorWithMemoryTracking<
 
 }
 
+void readMCAPChannels(std::string_view records, MCAPChannels & channels)
+{
+    forEachMCAPRecord(records, "chunk", [&](MCAPOpcode opcode, std::string_view record)
+    {
+        /// Writers repeat the definitions in every chunk that uses them.
+        if (opcode == MCAPOpcode::Schema)
+        {
+            if (!channels.hasSchema(MCAPRecordFields(record, "Schema record").read<UInt16>()))
+                channels.addSchema(readMCAPSchema(record));
+        }
+        else if (opcode == MCAPOpcode::Channel)
+        {
+            if (channels.findChannel(MCAPRecordFields(record, "Channel record").read<UInt16>()) == MCAPChannels::not_found)
+                channels.addChannel(readMCAPChannel(record));
+        }
+    });
+}
+
 void readMCAPMessages(std::string_view records, const MCAPChannels & channels, const MCAPFilter & filter, MCAPMessages & messages)
 {
     forEachMCAPRecord(records, "chunk", [&](MCAPOpcode opcode, std::string_view record)
     {
         if (opcode == MCAPOpcode::Message)
             addMessage(record, channels, filter, messages);
-    });
-}
-
-void readMCAPMessagesAndChannels(std::string_view records, MCAPChannels & channels, MCAPFilter & filter, MCAPMessages & messages)
-{
-    forEachMCAPRecord(records, "chunk", [&](MCAPOpcode opcode, std::string_view record)
-    {
-        switch (opcode)
-        {
-            /// Writers repeat the definitions in every chunk that uses them.
-            case MCAPOpcode::Schema:
-                if (!channels.hasSchema(MCAPRecordFields(record, "Schema record").read<UInt16>()))
-                    channels.addSchema(readMCAPSchema(record));
-                break;
-            case MCAPOpcode::Channel:
-                if (channels.findChannel(MCAPRecordFields(record, "Channel record").read<UInt16>()) == MCAPChannels::not_found)
-                    channels.addChannel(readMCAPChannel(record));
-                break;
-            case MCAPOpcode::Message:
-                filter.update(channels);
-                addMessage(record, channels, filter, messages);
-                break;
-            default:
-                break;
-        }
     });
 }
 
@@ -135,7 +128,7 @@ void readMCAPMessageIndexes(std::string_view records, const MCAPChannels & chann
             return;
 
         const UInt32 channel = getChannel(channels, channel_id);
-        if (!filter.isChannelAllowed(channel))
+        if (!filter.isChannelNeeded(channel))
             return;
 
         while (!record_entries.empty())

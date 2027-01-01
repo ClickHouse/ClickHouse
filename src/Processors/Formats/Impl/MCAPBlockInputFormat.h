@@ -25,7 +25,8 @@ public:
         ReadBuffer & in_,
         SharedHeader header_,
         const FormatSettings & format_settings_,
-        bool is_remote_fs_,
+        UInt64 max_part_size_,
+        bool is_remote_,
         FormatParserSharedResourcesPtr parser_shared_resources_,
         FormatFilterInfoPtr format_filter_info_);
 
@@ -43,7 +44,9 @@ protected:
 
 private:
     const FormatSettings format_settings;
-    const bool is_remote_fs;
+    /// See `MCAPReadOptions`.
+    const UInt64 max_part_size;
+    const bool is_remote;
     const FormatParserSharedResourcesPtr parser_shared_resources;
     const FormatFilterInfoPtr format_filter_info;
 
@@ -69,6 +72,8 @@ private:
     size_t num_rows_read = 0;
     size_t num_bytes_read = 0;
 
+    /// The engine of a table takes the settings of the format from `CREATE TABLE`, so the topic of the query would be ignored.
+    void checkTopicOfQuery() const;
     void open();
     /// Returns false if the file has to be read from its start.
     bool openParts(MCAPFile & file, const MCAPSummary & summary);

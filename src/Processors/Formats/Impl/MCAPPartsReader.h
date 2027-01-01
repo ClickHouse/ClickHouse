@@ -25,7 +25,7 @@ public:
         const MCAPChannels & channels_,
         const MCAPFilter & filter_,
         const MCAPBlockBuilder & builder_,
-        bool verify_checksums_,
+        const FormatSettings & format_settings_,
         FormatParserSharedResources & shared_resources_,
         std::function<bool()> is_cancelled_);
 
@@ -46,7 +46,7 @@ private:
     const MCAPChannels & channels;
     const MCAPFilter & filter;
     const MCAPBlockBuilder & builder;
-    const bool verify_checksums;
+    const FormatSettings & format_settings;
     FormatParserSharedResources & shared_resources;
     const std::function<bool()> is_cancelled;
 

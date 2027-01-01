@@ -1,4 +1,23 @@
-=== a ROS 2 schema that has each definition twice ===
-Tuple(point Tuple(x Int32))	((5))
-{"point":{"x":5}}
-=== a ROS 2 schema with an array whose elements take no bytes ===
+=== a bad schema does not stop the other topics ===
+/repeated_definition	{"point":{"x":5}}
+/no_definition	\N
+/inside_of_itself	\N
+/repeated_field	\N
+/array_size	\N
+/too_deep	\N
+/too_many_fields	\N
+/not_a_descriptor	\N
+/no_schema	\N
+=== the messages of a bad schema have the type JSON also with the setting ===
+Nullable(JSON)	\N	4
+Tuple(point Tuple(x Nullable(Int32)))	((5))
+=== an array whose elements take no bytes ===
+=== the reason is in the error for a structure with fields ===
+The messages of the topic '/no_definition' cannot be read into columns: the schema has no definition of the message type 'Point'. The setting `input_format_mcap_topic` or a condition on `topic` selects other messages
+The messages of the topic '/inside_of_itself' cannot be read into columns: the schema has the message type 'p/M' inside of itself. The setting `input_format_mcap_topic` or a condition on `topic` selects other messages
+The messages of the topic '/repeated_field' cannot be read into columns: the message type 'p/M' has the field 'x' twice. The setting `input_format_mcap_topic` or a condition on `topic` selects other messages
+The messages of the topic '/array_size' cannot be read into columns: the field 'x' of the schema has the array size 'N'. The setting `input_format_mcap_topic` or a condition on `topic` selects other messages
+The messages of the topic '/too_deep' cannot be read into columns: the schema has more than 100 message types inside of each other. The setting `input_format_mcap_topic` or a condition on `topic` selects other messages
+=== a few fields of a schema with too many of them ===
+Nullable(JSON)
+(1,16)

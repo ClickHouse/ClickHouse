@@ -1,14 +1,34 @@
-=== Protobuf messages as text ===
-{"frame_id":"base_link","count":0,"big":9223372036854775808,"negative":0,"value":0.0,"flag":false,"color":"RED","points":[],"numbers":[],"data":"","labels":{}}
-{"frame_id":"base_link","count":1,"big":9223372036854775809,"negative":-1,"value":0.5,"flag":true,"color":"GREEN","origin":{"x":1.5,"y":-2.0},"points":[{"x":0.0,"y":0.25}],"numbers":[0],"data":"AAH\/","labels":{"k0":0},"note":"set","text":"one"}
-{"frame_id":"base_link","count":2,"big":9223372036854775810,"negative":-2,"value":null,"flag":false,"color":"RED","origin":{"x":1.5,"y":-2.0},"points":[{"x":0.0,"y":0.25},{"x":1.0,"y":0.25}],"numbers":[0,-1],"data":null,"labels":{"k0":0,"k1":1},"note":"set","code":5}
-=== the fields as paths of the JSON type ===
-0	test.Sample	base_link	9223372036854775808	RED	\N	[]	\N	\N	\N	\N
-1	test.Sample	base_link	9223372036854775809	GREEN	1.5	[0]	0	set	one	\N
-2	test.Sample	base_link	9223372036854775810	RED	1.5	[0,-1]	0	set	\N	5
-=== a message of proto2 without its required field ===
-{"name":"x"}
-=== a chain of message types of a schema that is too long ===
-TOO_DEEP_RECURSION
-=== a chain of message types through maps that is too long ===
-TOO_DEEP_RECURSION
+=== Protobuf messages of the reference encoder ===
+{"big":9223372036854775808,"color":"RED","count":0,"data":"","flag":false,"frame_id":"base_link","negative":0,"numbers":[],"points":[],"value":0}
+{"big":9223372036854775809,"color":"GREEN","count":1,"data":"\u0000\u0001ÿ","flag":true,"frame_id":"base_link","labels":{"k0":0},"negative":-1,"note":"set","numbers":[0],"origin":{"x":1.5,"y":-2},"points":[{"x":0,"y":0.25}],"text":"one","value":0.5}
+big	['UInt64']
+code	['Int32']
+color	['String']
+count	['Int32']
+data	['String']
+flag	['Bool']
+frame_id	['String']
+labels.k0	['Int32']
+labels.k1	['Int32']
+negative	['Int64']
+note	['String']
+numbers	['Array(Int32)']
+origin.x	['Float64']
+origin.y	['Float32']
+points	['Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))']
+text	['String']
+value	['Float64']
+0	\N	\N	\N	\N	\N	0	0
+1	1.5	0	set	one	\N	0.5	3
+2	1.5	0	set	\N	5	nan	5000
+=== all the fields with two entries of some keys of maps, one field, an unknown enum number ===
+{"message":{"id":1,"level":"HIGH","named":{"a":{"level":"LOW","x":2.5},"c":{"d":{"level":"LOW","x":0}}},"node":{"name":"root"},"note":"","numbers":{"7":2,"8":5},"pose":{"level":"HIGH","x":0},"poses":[{"level":"LOW","x":0.5},{"level":"HIGH","x":1.5}],"raw":"\u0000ÿ","stamp":"2026-01-01 00:00:00.000000005","times":["1970-01-01 00:00:01.000000000","1970-01-01 00:00:00.000000007"]}}
+{"message":{"id":2,"level":"LOW","poses":[],"raw":"","times":[]}}
+{"message":{"id":3,"level":"9","poses":[],"raw":"","times":[]}}
+=== a group is left out, a message without its required field, a schema with too many levels ===
+/group	{"id":5}	0
+/required	{"name":"x"}	0
+/too_deep	\N	1
+=== a key of a map with a dot ===
+['named.a.level','named.a.x','named.c.d.level','named.c.d.x']
+['named.a.level','named.a.x','named.c%2Ed.level','named.c%2Ed.x']
