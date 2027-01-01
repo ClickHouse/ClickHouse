@@ -223,6 +223,7 @@ public:
     void checkAccessOnBuild() const override { function->checkAccessOnBuild(); }
     void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { function->checkArgumentsAccessOnBuild(arguments); }
     bool isStateful() const override { return function->isStateful(); }
+    bool isBlockDependent(const DataTypes & arguments) const override { return function->isBlockDependent(arguments); }
     bool isVariadic() const override { return function->isVariadic(); }
     bool isServerConstant() const override { return function->isServerConstant(); }
     bool isVolumeReducing() const override { return function->isVolumeReducing(); }
