@@ -37,7 +37,6 @@ namespace ErrorCodes
     extern const int RESOURCE_NOT_FOUND;
     extern const int FILE_ALREADY_EXISTS;
     extern const int CANNOT_DROP_FUNCTION;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int INCORRECT_DATA;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
 }
@@ -70,15 +69,11 @@ static String trimAndEscape(std::string_view name, size_t max_length = 128)
     return escapeForFileName(name);
 }
 
-static UInt256 calculateHash(std::string_view data [[maybe_unused]])
+static UInt256 calculateHash(std::string_view data)
 {
-#if USE_SSL
     UInt256 hash;
     encodeSHA256(data, reinterpret_cast<unsigned char *>(hash.items));
     return hash;
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SHA256 hash support is disabled, because ClickHouse was built without SSL library");
-#endif
 }
 
 static std::string hashToHex(const UInt256 & hash)
