@@ -370,35 +370,12 @@ VectorWithMemoryTracking<Names> LazyReadFromMergeTreeSource::splitColumnsIntoGro
     if (lazy_materializing_rows->projection_parts_by_parent_part_offsets)
         return column_groups;
 
-    /// Each reader would compute these values on its own instead of reading them.
-    if ((mutations_snapshot && mutations_snapshot->hasDataMutations())
-        || MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts_with_ranges, mutations_snapshot)
-        || parts_with_ranges.front().data_part->storage.hasEnabledMaskingPolicies(context))
-        return column_groups;
-
-    /// The columns of a compact part are read from one file, and each reader fills a column without data in the part from its default.
-    const auto & columns_description = storage_snapshot->metadata->getColumns();
-    for (const auto & part : parts_with_ranges)
-    {
-        if (!isWidePart(part.data_part))
-            return column_groups;
-
-        for (const auto & column : header)
-        {
-            if (!columns_description.hasPhysical(column.name))
-                continue;
-
-            const auto part_column = part.data_part->tryGetColumn(column.name);
-            if (!part_column || !part.data_part->hasColumnFiles(*part_column))
-                return column_groups;
-        }
-    }
-
     struct Column
     {
         UInt64 bytes = 0;
         size_t position = 0;
     };
+    const auto & columns_description = storage_snapshot->metadata->getColumns();
     VectorWithMemoryTracking<Column> columns_to_split;
     VectorWithMemoryTracking<size_t> other_columns;
     NameSet names;
@@ -408,16 +385,10 @@ VectorWithMemoryTracking<Names> LazyReadFromMergeTreeSource::splitColumnsIntoGro
         if (!names.insert(name).second)
             return column_groups;
 
-        if (!columns_description.hasPhysical(name))
-        {
+        if (columns_description.hasPhysical(name))
+            columns_to_split.push_back({.bytes = 0, .position = position});
+        else
             other_columns.push_back(position);
-            continue;
-        }
-
-        Column column{.bytes = 0, .position = position};
-        for (const auto & part : parts_with_ranges)
-            column.bytes += part.data_part->getColumnSize(name).data_uncompressed;
-        columns_to_split.push_back(column);
     }
 
     /// Every reader also finds the rows, so a column group gets at least eight physical columns.
@@ -429,6 +400,29 @@ VectorWithMemoryTracking<Names> LazyReadFromMergeTreeSource::splitColumnsIntoGro
          columns_to_split.size() / min_columns_in_column_group});
     if (column_group_count <= 1)
         return column_groups;
+
+    /// Each reader would compute these values on its own instead of reading them.
+    if ((mutations_snapshot && mutations_snapshot->hasDataMutations())
+        || MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts_with_ranges, mutations_snapshot)
+        || parts_with_ranges.front().data_part->storage.hasEnabledMaskingPolicies(context))
+        return column_groups;
+
+    /// The columns of a compact part are read from one file, and each reader fills a column without data in the part from its default.
+    for (const auto & part : parts_with_ranges)
+    {
+        if (!isWidePart(part.data_part))
+            return column_groups;
+
+        for (auto & column : columns_to_split)
+        {
+            const auto & name = header.getByPosition(column.position).name;
+            const auto part_column = part.data_part->tryGetColumn(name);
+            if (!part_column || !part.data_part->hasColumnFiles(*part_column))
+                return column_groups;
+
+            column.bytes += part.data_part->getColumnSize(name).data_uncompressed;
+        }
+    }
 
     std::ranges::stable_sort(columns_to_split, std::ranges::greater{}, &Column::bytes);
     VectorWithMemoryTracking<UInt64> column_group_bytes(column_group_count, 0);
