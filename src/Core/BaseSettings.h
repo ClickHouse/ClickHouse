@@ -62,6 +62,8 @@ struct BaseSettingsHelpers
     [[noreturn]] static void throwValuelessSettingIsNotBool(std::string_view name);
     [[noreturn]] static void throwValuelessSettingHasValue(std::string_view name);
     static void warningSettingNotFound(std::string_view name);
+    static constexpr size_t MAX_UNKNOWN_SETTINGS_FOR_LOGGING = 3;
+    static constexpr size_t MAX_UNKNOWN_SETTING_NAME_SIZE_FOR_LOGGING = 128;
     /// Returns true (and logs a warning) if `e` is `BAD_ARGUMENTS` or a parse error (`isParseError`); other errors are not skipped.
     static bool skipInvalidSettingValue(std::string_view name, const Exception & e);
     static void flushWarnings();
@@ -337,7 +339,9 @@ public:
 
     /// Read settings written by `write`.
     /// With `skip_invalid_values`, a non-important setting whose value is rejected keeps its default instead of failing the read.
-    void read(ReadBuffer & in, bool skip_invalid_values = false);
+    /// Non-important settings with unknown names are skipped: the first few names go to `unknown_names` if given,
+    /// otherwise a warning is logged. Returns the number of skipped settings.
+    size_t read(ReadBuffer & in, bool skip_invalid_values = false, Strings * unknown_names = nullptr);
 
     /// Write only changed settings in binary format.
     /// Used for serialization of object storage settings (`S3Settings`, `DataLakeStorageSettings`),
@@ -851,18 +855,20 @@ void BaseSettings<TTraits>::readBinary(ReadBuffer & in)
 }
 
 template <typename TTraits>
-void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
+size_t BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values, Strings * unknown_names)
 {
     resetToDefault();
     const auto & accessor = Traits::Accessor::instance();
     size_t num_settings = 0;
+    size_t num_unknown = 0;
     while (true)
     {
         String read_name = BaseSettingsHelpers::readName(in);
         if (read_name.empty() /* empty string is a marker of the end of settings */)
             break;
 
-        if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
+        ++num_settings;
+        if (num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("settings");
 
         std::string_view name = TTraits::resolveName(read_name);
@@ -907,11 +913,16 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
         }
         else
         {
-            BaseSettingsHelpers::warningSettingNotFound(name);
+            ++num_unknown;
+            if (!unknown_names)
+                BaseSettingsHelpers::warningSettingNotFound(name);
+            else if (unknown_names->size() < BaseSettingsHelpers::MAX_UNKNOWN_SETTINGS_FOR_LOGGING)
+                unknown_names->emplace_back(name.substr(0, BaseSettingsHelpers::MAX_UNKNOWN_SETTING_NAME_SIZE_FOR_LOGGING));
             BaseSettingsHelpers::readString(in);
         }
     }
     BaseSettingsHelpers::flushWarnings();
+    return num_unknown;
 }
 
 template <typename TTraits>
@@ -1404,7 +1415,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         { \
             SettingsLayout layout; \
             for (size_t i = 0; i < static_cast<size_t>(SettingID::NUM_SETTINGS); ++i) \
-                layout.local_index[i] = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]++; \
+            { \
+                size_t & type_count = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]; \
+                layout.local_index[i] = type_count; \
+                ++type_count; \
+            } \
             return layout; \
         } \
         constexpr SettingsLayout settings_layout = computeSettingsLayout(); \

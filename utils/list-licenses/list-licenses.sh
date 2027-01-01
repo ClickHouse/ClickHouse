@@ -286,7 +286,7 @@ ${FIND_CMD} "${LIBS_PATH}/rust_vendor/" -name 'Cargo.toml' -print0 | xargs -0 -P
 rust_pid=$!
 
 # Process C/C++ libraries in parallel
-libs=$(echo "${ROOT_PATH}/base/poco"; (${FIND_CMD} "${LIBS_PATH}" -mindepth 1 -maxdepth 1 -type d -not -name '*-cmake' -not -name 'rust_vendor' | LC_ALL=C sort) )
+libs=$(echo "${ROOT_PATH}/base/poco"; (${FIND_CMD} "${LIBS_PATH}" -mindepth 1 -maxdepth 1 -type d -not -name '*-cmake' -not -name 'rust_vendor' -not -name 'target' | LC_ALL=C sort) )
 
 # Process in parallel and preserve deterministic output.
 c_cpp_output=$(printf '%s\n' "$libs" | xargs -P "${JOBS}" -I {} bash -c 'process_library "$@"' _ {})

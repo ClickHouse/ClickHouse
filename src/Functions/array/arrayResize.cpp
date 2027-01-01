@@ -153,16 +153,18 @@ REGISTER_FUNCTION(ArrayResize)
     FunctionDocumentation::Arguments arguments = {
         {"arr", "Array to resize.", {"Array(T)"}},
         {"size", R"(
--The new length of the array.
-If `size` is less than the original size of the array, the array is truncated from the right.
-If `size` is larger than the initial size of the array, the array is extended to the right with `extender` values or default values for the data type of the array items.
+The absolute value of `size` is the new length of the array.
+For a non-negative size, the array is truncated or extended on the right. For a negative size, the array is truncated or extended on the left.
+When extending the array, new elements are set to `extender` or the default value for the array element type. A size of zero returns an empty array.
 )"},
         {"extender", "Value to use for extending the array. Can be `NULL`."}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"An array of length `size`.", {"Array(T)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"An array of length `abs(size)`.", {"Array(T)"}};
     FunctionDocumentation::Examples examples = {
         {"Example 1", "SELECT arrayResize([1], 3);", "[1,0,0]"},
         {"Example 2", "SELECT arrayResize([1], 3, NULL);", "[1,NULL,NULL]"},
+        {"Truncate on the left", "SELECT arrayResize([1, 2, 3], -2);", "[2,3]"},
+        {"Extend on the left", "SELECT arrayResize([1, 2], -4, 0);", "[0,0,1,2]"},
     };
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;

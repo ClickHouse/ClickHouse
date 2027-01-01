@@ -37,7 +37,7 @@ void GatherReceiveStep::initializePipeline(QueryPipelineBuilder & pipeline, cons
             std::make_shared<MergingSortedTransform>(
                 output_header,
                 num_buckets,
-                *maintain_sort_description,
+                bindSortDescription(*maintain_sort_description, *output_header),
                 /* merge_block_size_rows */ DEFAULT_BLOCK_SIZE,
                 /* merge_block_size_bytes */ 0,
                 /* max_dynamic_subcolumns */ std::nullopt,
