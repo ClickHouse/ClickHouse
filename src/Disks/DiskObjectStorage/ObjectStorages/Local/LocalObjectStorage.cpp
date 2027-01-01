@@ -414,7 +414,8 @@ void stampMTimeAfterReplacedVersion(const String & temp_path, const struct stat 
     /// served by the second candidate instead.
     std::array<struct timespec, 2> candidates = {replaced_mtime, replaced_mtime};
 
-    if (++candidates[0].tv_nsec >= 1'000'000'000)
+    ++candidates[0].tv_nsec;
+    if (candidates[0].tv_nsec >= 1'000'000'000)
     {
         candidates[0].tv_nsec = 0;
         ++candidates[0].tv_sec;
@@ -791,7 +792,8 @@ void LocalObjectStorage::removeObject(const StoredObject & object) const
         if (0 != platformRmdir(dir_str))
         {
             /// ENOENT: the directory was already removed together with its last object by another remover.
-            if (errno == ENOTDIR || errno == ENOTEMPTY || errno == ENOENT)
+            /// EEXIST: POSIX allows it instead of ENOTEMPTY for a non-empty directory.
+            if (errno == ENOTDIR || errno == ENOTEMPTY || errno == EEXIST || errno == ENOENT)
                 break;
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, dir_str, "Cannot remove directory {}", dir_str);
         }

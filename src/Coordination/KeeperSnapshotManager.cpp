@@ -42,6 +42,8 @@
 #include <Common/thread_local_rng.h>
 
 #include <city.h>
+/// For `ZSTD_getCParams`.
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
 namespace ProfileEvents
@@ -69,6 +71,7 @@ namespace CoordinationSetting
 {
     extern const CoordinationSettingsUInt64 snapshot_load_read_ahead_chunks;
     extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
+    extern const CoordinationSettingsUInt64 snapshot_zstd_window_log;
 }
 
 namespace
@@ -254,6 +257,9 @@ namespace
     {
         size_t data_size = 0;
         readVarUInt(data_size, in);
+        /// `alloc` adds a header to the size, which wraps around near 2^64.
+        if (data_size > static_cast<size_t>(INT32_MAX))
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Snapshot metadata size is too big: {}", data_size);
         auto buffer = nuraft::buffer::alloc(data_size);
         in.readStrict(reinterpret_cast<char *>(buffer->data_begin()), data_size);
         buffer->pos(0);
@@ -392,12 +398,15 @@ namespace
     constexpr size_t CHUNKED_SNAPSHOT_TRAILER_SIZE = sizeof(UInt64) + sizeof(UInt32);
     constexpr size_t CHUNKED_SNAPSHOT_MAX_CHUNK_BYTES = 32_MiB;
 
+    /// The hash table of level 1 (2^14 entries) is too small to index a wide window.
+    constexpr unsigned SNAPSHOT_ZSTD_MIN_HASH_LOG = 16;
+
     /// Compresses into `out` with ZSTD. `endFrame` closes the current frame, so that every part of the
     /// data between two calls is an independent ZSTD frame. Does not own, finalize or sync `out`.
     class ZstdFramesWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
     {
     public:
-        ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level)
+        ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level, int window_log)
             : out(out_)
         {
             cctx.reset(ZSTD_createCCtx());
@@ -405,6 +414,13 @@ namespace
                 throw Exception(ErrorCodes::ZSTD_ENCODER_FAILED, "Cannot create a ZSTD compression context");
             setParameter(ZSTD_c_compressionLevel, compression_level);
             setParameter(ZSTD_c_checksumFlag, 1);
+            if (window_log != 0)
+            {
+                /// Never narrower than the window of the level, which is 128 MiB at level 22.
+                const auto level_params = ZSTD_getCParams(compression_level, /*estimatedSrcSize=*/ 0, /*dictSize=*/ 0);
+                setParameter(ZSTD_c_windowLog, std::max(window_log, static_cast<int>(level_params.windowLog)));
+                setParameter(ZSTD_c_hashLog, static_cast<int>(std::max(level_params.hashLog, SNAPSHOT_ZSTD_MIN_HASH_LOG)));
+            }
         }
 
         /// Does nothing if nothing was written since the previous frame.
@@ -521,7 +537,8 @@ size_t KeeperStorageSnapshot::serializeChunked(
 {
     chassert(nodes_per_chunk > 0);
     const size_t out_begin = out.count();
-    ZstdFramesWriteBuffer frames(out, zstd_level);
+    const auto window_log = static_cast<int>(keeper_context->getCoordinationSettings()[CoordinationSetting::snapshot_zstd_window_log]);
+    ZstdFramesWriteBuffer frames(out, zstd_level, window_log);
 
     serializeSnapshotHeader(snapshot, frames, keeper_context);
     frames.endFrame();
@@ -1315,7 +1332,8 @@ std::vector<SnapshotFileInfoPtr> KeeperSnapshotManager::detachOutdatedSnapshotsI
             ++candidate;
             continue;
         }
-        auto to_remove = candidate++;
+        auto to_remove = candidate;
+        ++candidate;
         auto detached = detachSnapshotForRemoval(to_remove);
         retired_snapshots.insert(
             retired_snapshots.end(), std::make_move_iterator(detached.begin()), std::make_move_iterator(detached.end()));
@@ -1772,7 +1790,8 @@ void KeeperSnapshotReader::readACLMapAndNodeCount()
                 /// V1-V6 stored acl_id as uint64_t (8 bytes)
                 uint64_t acl_id_64 = 0;
                 readBinary(acl_id_64, *in);
-                chassert(acl_id_64 <= std::numeric_limits<ACLId>::max());
+                if (acl_id_64 > std::numeric_limits<ACLId>::max())
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "ACL ID in snapshot is too large: {}", acl_id_64);
                 acl_id = static_cast<ACLId>(acl_id_64);
             }
 
@@ -1795,6 +1814,9 @@ void KeeperSnapshotReader::readACLMapAndNodeCount()
     }
 
     readBinary(node_count, *in);
+    /// The loaders reserve hash tables for this many nodes, and the size of a table wraps around near 2^62.
+    if (node_count > (1ULL << 40))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node count in snapshot is too big: {}", node_count);
 }
 
 bool KeeperSnapshotReader::detectChunks(std::shared_ptr<const SnapshotSource> source_)
@@ -2092,7 +2114,10 @@ bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
 
     ++nodes_read;
     readVarUInt(out_path_size, *in);
-    chassert(out_path_size != 0);
+    if (out_path_size == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Snapshot contains an empty node path");
+    if (out_path_size > static_cast<size_t>(INT32_MAX))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path size in snapshot is too big: {}", out_path_size);
     return true;
 }
 
@@ -2102,7 +2127,7 @@ void KeeperSnapshotReader::Stream::readNodePathAndDataSize(char * out_path, size
     readVarUInt(out_data_size, *in);
 
     if (out_data_size > static_cast<size_t>(INT32_MAX))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Node data size in snapshot is too big: {}", out_data_size);
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node data size in snapshot is too big: {}", out_data_size);
 }
 
 void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, char * out_data, size_t data_size, KeeperNodeStats & out_stats)
@@ -2127,7 +2152,8 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
         if (acl_id_64 == std::numeric_limits<uint64_t>::max())
             acl_id_64 = 0;
 
-        chassert(acl_id_64 <= std::numeric_limits<ACLId>::max());
+        if (acl_id_64 > std::numeric_limits<ACLId>::max())
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "ACL ID in snapshot is too large: {}", acl_id_64);
         out_stats.acl_id = static_cast<ACLId>(acl_id_64);
     }
     else if (version == SnapshotVersion::V0)
@@ -2175,6 +2201,11 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     readBinary(out_stats.mzxid, *in);
     int64_t ctime = 0;
     readBinary(ctime, *in);
+    if (!KeeperNodeStats::isValidCTime(ctime))
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Node {} of the snapshot has ctime {}, which does not fit in {} bits",
+            path, ctime, 64 - KeeperNodeStats::NUM_FLAGS);
     out_stats.setCTime(ctime);
     readBinary(out_stats.mtime, *in);
     readBinary(out_stats.version, *in);
@@ -2190,6 +2221,9 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     }
     int32_t num_children = 0;
     readBinary(num_children, *in);
+    /// A wrong number of children, also a negative one, is loaded, but it must leave room for later changes.
+    if (num_children > INT32_MAX / 2 || num_children < INT32_MIN / 2)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node {} of the snapshot has an impossible number of children: {}", path, num_children);
 
     if (ephemeral_owner == KeeperNodeStats::CONTAINER_EPHEMERAL_OWNER)
         out_stats.makeContainer();
@@ -2227,21 +2261,36 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
         {
             int64_t ttl_ms = 0;
             readBinary(ttl_ms, *in);
+            if (ephemeral_owner != 0)
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA,
+                    "Node {} of the snapshot has both a TTL and an ephemeral owner ({})",
+                    path, ephemeral_owner);
             out_stats.makeTTL(ttl_ms);
         }
     }
 
+    /// A snapshot written by a release build can have a wrong, even negative, number of children.
     if (!out_stats.isEphemeral() && !out_stats.isTTL())
-        out_stats.setNumChildren(num_children);
+        out_stats.num_children = num_children;
+
+    /// `//b` is accepted: a client can create it, as a child of the root.
+    if (!path.starts_with('/') || (path.size() > 1 && path.ends_with('/')))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node path {} of the snapshot does not start with '/' or ends with '/'", path);
+    if (path == "/" && (out_stats.isEphemeral() || out_stats.isTTL()))
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Root node {} of the snapshot has an ephemeral owner ({}) or a TTL ({})",
+            path, out_stats.getEphemeralOwner(), out_stats.getTTL());
 
     /// Refuse to load system nodes from snapshot.
     auto match_result = Coordination::matchPath(path, keeper_system_path);
     if (match_result == Coordination::PathMatchResult::IS_CHILD)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot contains system node: {}", path);
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Snapshot contains system node: {}", path);
     if (match_result == Coordination::PathMatchResult::EXACT &&
         (out_stats.data_size != 0 || out_stats.mzxid != 0))
         throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
+            ErrorCodes::CORRUPTED_DATA,
             "Snapshot contains system root node {} with unexpected data ({} bytes) or stats (mzxid={})",
             path, out_stats.data_size, out_stats.mzxid);
 }
@@ -2287,6 +2336,9 @@ void KeeperSnapshotReader::readSessionsAndClusterConfig(KeeperStorage & storage)
         int64_t timeout = 0;
         readBinary(active_session_id, *in);
         readBinary(timeout, *in);
+        /// A timeout fits in the microseconds of a `Poco::Timespan`. `SessionExpiryQueue` adds the current time to it.
+        if (timeout > std::numeric_limits<int64_t>::max() / 1000)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Session {} of the snapshot has timeout {} ms, which is too big", active_session_id, timeout);
         storage.addSessionID(active_session_id, timeout);
 
         if (current_version >= SnapshotVersion::V1)
@@ -2317,6 +2369,8 @@ void KeeperSnapshotReader::readSessionsAndClusterConfig(KeeperStorage & storage)
     {
         size_t data_size = 0;
         readVarUInt(data_size, *in);
+        if (data_size > static_cast<size_t>(INT32_MAX))
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Cluster config size in snapshot is too big: {}", data_size);
         auto buffer = nuraft::buffer::alloc(data_size);
         in->readStrict(reinterpret_cast<char *>(buffer->data_begin()), data_size);
         buffer->pos(0);

@@ -16,6 +16,9 @@ inline void unsetEnvironmentVariable(const char * name)
     char ** to = environ;
     for (char ** from = environ; *from; ++from)
         if (!(0 == strncmp(*from, name, name_size) && (*from)[name_size] == '='))
-            *to++ = *from;
+        {
+            *to = *from;
+            ++to;
+        }
     *to = nullptr;
 }
