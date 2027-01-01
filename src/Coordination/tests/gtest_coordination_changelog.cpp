@@ -311,10 +311,20 @@ public:
         auto buf = DB::DiskLocal::writeFile(path, buf_size, mode, settings);
         if (!path.starts_with("tmp_changelog_"))
             return buf;
+        /// Put a copy of the source at the destination when the marker is written, so that a destination exists
+        /// when the synchronization of the marker fails.
+        if (destination_source_disk)
+        {
+            const auto destination = path.substr(std::string_view("tmp_").size());
+            destination_source_disk->copyFile(destination, *this, destination, {});
+            destination_source_disk.reset();
+        }
         return std::make_unique<SyncFailingWriteBuffer>(std::move(buf), failed_marker_syncs);
     }
 
     std::atomic<size_t> failed_marker_syncs{0};
+    /// If set, the next marker write puts a copy of the destination from this disk at the destination.
+    DB::DiskPtr destination_source_disk;
 
 private:
     class SyncFailingWriteBuffer final : public DB::WriteBufferFromFileDecorator
@@ -7551,14 +7561,18 @@ TYPED_TEST(CoordinationChangelogTest, StartupRemovesPreexistingDestinationOfActi
         marker->finalize();
     }
 
-    /// Moving the active log onto the retained copy replaces the marker with one the copy matches,
-    /// but the marker cannot be synchronized, so the writer continues on the source.
+    /// Moving the active log onto the retained copy archives the copy first. The move then writes a marker, and a
+    /// destination that the marker matches is at its path, but the marker cannot be synchronized, so the writer
+    /// continues on the source and the destination must be removed: otherwise restart would select it and lose
+    /// the entries appended to the source.
+    failing_latest_disk->destination_source_disk = regular_disk;
     this->keeper_context->setLatestLogDisk(failing_latest_disk);
     {
         DB::Changelog recovered(
             this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
         ASSERT_NO_THROW(recovered.readChangelogAndInitWriter(0, 0));
         EXPECT_EQ(failing_latest_disk->failed_marker_syncs.load(), 1);
+        EXPECT_EQ(failing_latest_disk->destination_source_disk, nullptr);
         EXPECT_FALSE(latest_disk->existsFile(String(path)));
 
         for (uint64_t index = 4; index <= 5; ++index)

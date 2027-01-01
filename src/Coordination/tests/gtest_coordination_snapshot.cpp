@@ -4381,6 +4381,11 @@ TEST_P(CoordinationTestWithCompression, OrphanRemovalArchivesRetainedCopyAtMoveD
         ASSERT_FALSE(state_machine.findOrphanConflictInLogTail(3, 3).has_value());
     }
 
+    /// Both originals are archived on their own disks. The copies have the same bytes, so the restart below would
+    /// pass even if one of them was overwritten or removed instead of archived.
+    EXPECT_TRUE(fs::exists(fs::path("./snapshots") / ("orphaned_" + name)));
+    EXPECT_TRUE(fs::exists(fs::path("./latest_snapshots") / ("orphaned_" + name)));
+
     ctx->setRemoveOrphanedNodesOnStartup(false);
     DB::KeeperStateMachine restarted(nullptr, queue, ctx, nullptr);
     ASSERT_NO_THROW(restarted.init());
