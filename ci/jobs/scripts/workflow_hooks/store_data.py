@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from ci.defs.defs import is_official_build_branch
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts.find_tests import Targeting
@@ -411,7 +412,12 @@ if __name__ == "__main__":
     master_commits = raw.splitlines()
     info.store_kv_data("master_commits", master_commits)
 
-    if info.git_branch == "master" and info.repo_name == "ClickHouse/ClickHouse":
+    if (
+        info.repo_name == "ClickHouse/ClickHouse"
+        and not info.pr_number
+        and not info.is_merge_queue_event
+        and (info.git_branch == "master" or not is_official_build_branch(info.git_branch))
+    ):
         # Store the previous commits for perf tests. The raw listing above is
         # not usable here: it interleaves merged PRs' side-branch commits, so a
         # consumer walking it commit by commit can run out of entries before
@@ -419,6 +425,13 @@ if __name__ == "__main__":
         # from the commit under test instead - every entry is a master commit,
         # and starting at `info.sha` also drops the commits pushed after this
         # run was triggered.
+        #
+        # Also covers a feature/test branch that runs MasterCI (a non-release,
+        # non-PR branch): its first-parent chain from `info.sha` walks back through
+        # its own commits (which have no master build) into master, so the perf job
+        # finds the branch's fork-point master build as the reference. Release
+        # branches are excluded - they compare against a release baseline, not the
+        # master chain (find_base_release_build).
         commits = get_master_first_parent_commits(info.sha, MASTER_TRACK_COMMITS + 1)
 
         # Drop the current commit itself so the performance test compares against
