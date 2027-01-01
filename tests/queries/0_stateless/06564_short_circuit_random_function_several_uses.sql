@@ -72,10 +72,11 @@ SELECT 'force_enable', countIf(a != b AND a != 0 AND b != 0) FROM
 )
 SETTINGS short_circuit_function_evaluation = 'force_enable';
 
-SELECT 'seed', countIf(a != b AND a != 0 AND b != 0) FROM
+-- With a seed the value also depends on the rows before, so a condition that selects all rows gives the values of a use without a condition.
+SELECT 'seed', countIf(b != arrayShuffle([number, number + 1], 42::UInt16)[1]) + (sum(a) = 0) FROM
 (
     WITH arrayShuffle([number, number + 1], 42) AS s
-    SELECT if(number != 7, s[1], 0) AS a, if(number > 100, s[1], 0) AS b FROM numbers(1000)
+    SELECT number, if(number % 3 = 0, s[1], 0) AS a, if(number >= 0, s[1], 0) AS b FROM numbers(1000)
 );
 
 -- A function that describes the block is executed for all rows that the condition selects.

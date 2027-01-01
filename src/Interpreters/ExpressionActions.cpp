@@ -428,7 +428,7 @@ static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWi
 /// Each execution of a random function returns another value, and of an expensive one like `aiGenerate` sends requests to a service.
 static bool mustBeExecutedOncePerRow(const ActionsDAG::Node * node)
 {
-    /// The result of a block-dependent function like `blockSize` describes all rows it is executed for, so it is not a value of the row.
+    /// The result of a block-dependent function (`blockSize`, `arrayShuffle` with a seed) depends on the other rows it is executed with.
     auto is_excluded = [](const IFunctionBase & function)
         { return !function.isExpensive() && (function.isDeterministicInScopeOfQuery() || function.isBlockDependent()); };
 
@@ -1031,7 +1031,8 @@ namespace
             {
                 auto & position = value_positions[row_numbers[i]];
                 is_new_row[i] = position == value_positions.size();
-                position = is_new_row[i] ? num_values++ : position;
+                position = is_new_row[i] ? num_values : position;
+                num_values += is_new_row[i];
                 positions->getData()[i] = position;
                 is_same_order &= position == i;
             }
