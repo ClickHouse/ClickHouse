@@ -23,7 +23,7 @@
 <create_query>CREATE TABLE IF NOT EXISTS table_row_ends_values_json (s String) ENGINE = File(Values)</create_query>
 
 <fill_query>INSERT INTO table_row_ends_{format} SELECT number, concat('value ', toString(number % 1000)), number * 3 FROM numbers(20000000)</fill_query>
-<fill_query>INSERT INTO table_row_ends_values_json SELECT concat('{"id":', toString(number), ',"name":"value","region":"us-east","enabled":true}') FROM numbers(5000000)</fill_query>
+<fill_query>INSERT INTO table_row_ends_values_json SELECT concat('{{"id":', toString(number), ',"name":"value","region":"us-east","enabled":true}}') FROM numbers(5000000)</fill_query>
 
 <query>SELECT count() FROM table_row_ends_{format}</query>
 <query>SELECT count() FROM table_row_ends_values_json</query>
