@@ -7121,6 +7121,8 @@ Possible values:
 )", 0) \
     DECLARE(UInt64, max_parser_backtracks, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, R"(
 Maximum parser backtracking (how many times it tries different alternatives in the recursive descend parsing process).
+
+Since version 27.1, the size of the left operand of each `BETWEEN` counts too: the operand is in the AST twice, so nested `BETWEEN` would make the AST grow exponentially.
 )", 0, \
         {"24.3", 0, 1000000, "Limiting the complexity of parsing"}) \
     DECLARE(UInt64, max_recursive_cte_evaluation_depth, DBMS_RECURSIVE_CTE_MAX_EVALUATION_DEPTH, R"(
@@ -11743,6 +11745,8 @@ Populate constant comparison in AND chains to enhance filtering ability. Support
         {"25.2", false, true, "A new setting"}) \
     DECLARE(Bool, optimize_redundant_comparisons, true, R"(
 Detect conflicting and redundant comparison conditions on the same expression within AND chains. For example, `a < 1 AND a > 5` would be rewritten to `false`, and so would `a > 1 AND a < 2` for an expression whose values are integers (a number, a date, a time in seconds, an enum). A contradiction between two `equals` on the same expression (for example, `a = 1 AND a = 2`) is detected independently of this setting.
+
+The same is done within OR chains: a comparison that another one covers is removed, and a chain that covers every value is rewritten to `true`. For example, `a < 3 OR a < 7` would be rewritten to `a < 7`, and `a > 5 OR a <= 5` to `true`.
 )", 0, \
         {"26.7", false, true, "New setting to detect conflicting and redundant comparison conditions on the same expression within AND chains."}) \
     DECLARE(UInt64, optimize_and_compare_chain_max_hash_work, 5'000'000, R"(
