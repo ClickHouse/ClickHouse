@@ -129,6 +129,9 @@ public:
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
 
+    /// Lets the dynamic predicate prune whole parts using column statistics.
+    void setStatisticsPruning() { prune_statistics = true; }
+
     /// Lets the pool rebuild a result built before the JOIN runtime filters were ready, once they are. Without it a result
     /// is never rebuilt. Only the tasks of the part that start after the filters are ready see the rebuilt result: the
     /// ranges of the tasks that already started are not narrowed, and a part whose last task started before is not
@@ -152,6 +155,7 @@ private:
 
     DynamicPredicateBuilder dynamic_predicate_builder;
     bool prune_primary_key = false;
+    bool prune_statistics = false;
     /// Builds the predicate on `_part_starting_offset + _part_offset`, the global row index of the read: a granule is
     /// dropped if the range of global row indexes of its rows does not satisfy it. Unset if not pruned this way.
     DynamicPredicateBuilder global_row_index_predicate_builder;
@@ -385,6 +389,8 @@ public:
         std::shared_future<MergeTreeIndexReadResultPtr> future;
         /// Set whenever there is a projection index reader.
         std::shared_ptr<ProjectionIndexReadSharing> sharing;
+        /// The value of `future` once it is set, unless the result may have to be built again with the JOIN runtime filters.
+        MergeTreeIndexReadResultPtr result;
 
         explicit IndexReadResultEntry(std::shared_ptr<ProjectionIndexReadSharing> sharing_)
             : promise(std::make_shared<std::promise<MergeTreeIndexReadResultPtr>>())
@@ -437,6 +443,9 @@ public:
     void cancel() noexcept;
 
 private:
+    void keepBuiltResult(
+        size_t part_index, const std::shared_ptr<std::promise<MergeTreeIndexReadResultPtr>> & promise, const MergeTreeIndexReadResultPtr & result);
+
     MergeTreeSkipIndexReaderPtr skip_index_reader;
     MergeTreeProjectionIndexReaderPtr projection_index_reader;
 

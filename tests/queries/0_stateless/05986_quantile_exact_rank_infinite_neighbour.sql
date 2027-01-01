@@ -33,7 +33,7 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('v', {'test':'-Inf at the rank','point':'b'}, [(fromUnixTimestamp64Milli(0), -inf)]),
     ('v', {'test':'-Inf at the rank','point':'c'}, [(fromUnixTimestamp64Milli(0), 3)]);
 
-SELECT tags, value FROM prometheusQuery(ts, 'quantile without (point) (0.5, v)', 60) ORDER BY toString(tags);
-SELECT tags, value FROM prometheusQuery(ts, 'quantile without (point) (scalar(vector(0.5)), v)', 60) ORDER BY toString(tags);
+SELECT tags, value FROM prometheusQuery(ts, 'quantile without (point) (0.5, v)', time = 60) ORDER BY toString(tags);
+SELECT tags, value FROM prometheusQuery(ts, 'quantile without (point) (scalar(vector(0.5)), v)', time = 60) ORDER BY toString(tags);
 
 DROP TABLE ts;

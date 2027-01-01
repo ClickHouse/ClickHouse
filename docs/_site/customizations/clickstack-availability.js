@@ -265,6 +265,12 @@
       "/clickstack/observability/features/dashboards/overview"
     ]
   ],
+  "/clickstack/features/dashboards/promql": [
+    [
+      "Open Source",
+      "/clickstack/features/dashboards/promql"
+    ]
+  ],
   "/clickstack/features/dashboards/release-markers": [
     [
       "Open Source",
@@ -809,6 +815,12 @@
     [
       "ClickHouse Observability",
       "/clickstack/observability/integration-partners/telflo"
+    ]
+  ],
+  "/clickstack/managed-onboarding/building-your-first-app-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/building-your-first-app-serverless"
     ]
   ],
   "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless": [

@@ -6,6 +6,8 @@
 #include <Common/re2.h>
 #include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
 
+#include <span>
+
 
 /// Transformations of a set of tags to another set of tags.
 /// The sets of tags are sorted by tag name and contain no tags with empty values.
@@ -130,8 +132,10 @@ private:
     {
         String text;
         int capturing_group = -1;
+        std::span<const int> named_groups = {};
     };
 
+    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<int>> groups_by_name;
     VectorWithMemoryTracking<ReplacementFragment> replacement_fragments;
     VectorWithMemoryTracking<std::string_view> submatches;
 };
