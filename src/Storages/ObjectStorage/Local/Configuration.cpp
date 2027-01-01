@@ -32,7 +32,11 @@ void LocalStorageParsedArguments::fromNamedCollection(const NamedCollection & co
 {
     path = collection.get<String>("path");
     format = collection.getOrDefault<String>("format", "auto");
-    compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+    if (collection.hasAny({"compression_method", "compression"}))
+    {
+        compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+        compression_method_user_provided = true;
+    }
     structure = collection.getOrDefault<String>("structure", "auto");
 }
 
@@ -50,7 +54,7 @@ void LocalStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
 }
 
 ObjectStoragePtr StorageLocalConfiguration::createObjectStorage(
-    ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback /*refresh_credentials_callback*/)
+    ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr /*credentials_provider*/)
 {
     String path_prefix;
     if (context->getApplicationType() == Context::ApplicationType::LOCAL)
@@ -97,11 +101,13 @@ void LocalStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool 
         if (args.size() > 3)
         {
             compression_method = checkAndGetLiteralArgument<String>(args[3], "compression_method");
+            compression_method_user_provided = true;
         }
     }
     else if (args.size() > 2)
     {
         compression_method = checkAndGetLiteralArgument<String>(args[2], "compression_method");
+        compression_method_user_provided = true;
     }
 }
 

@@ -200,7 +200,9 @@ ActionsDAG buildAboveLimitDAG(
 
             if (frame.next_child < node->children.size())
             {
-                stack.push_back({node->children[frame.next_child++]});
+                const auto * child = node->children[frame.next_child];
+                ++frame.next_child;
+                stack.push_back({child});
                 continue;
             }
 
@@ -361,23 +363,12 @@ ActionsDAG makeAboveReadDAG(
 /// output comes after them.
 void appendOutputToStep(IQueryPlanStep & step, const ActionsDAG::Node & step_node, const String & name)
 {
-    ActionsDAG * dag = nullptr;
-    if (auto * expression = typeid_cast<ExpressionStep *>(&step))
-        dag = &expression->getExpression();
-    else
-        dag = &typeid_cast<FilterStep &>(step).getExpression();
-
-    const auto input_header = step.getInputHeaders().front();
     const auto former_header = step.getOutputHeader();
 
-    const auto header_columns = mapHeaderColumnsToInputs(dag->getInputs(), *input_header);
-    auto & outputs = dag->getOutputs();
-    for (size_t position = 0; position < header_columns.size(); ++position)
-        if (header_columns.passesThrough(position))
-            outputs.push_back(&dag->addInput(input_header->getByPosition(position)));
-    outputs.push_back(&dag->addAlias(step_node, name));
-
-    step.updateInputHeader(input_header);
+    if (auto * expression = typeid_cast<ExpressionStep *>(&step))
+        expression->appendOutputAfterPassThroughColumns(step_node, name);
+    else
+        typeid_cast<FilterStep &>(step).appendOutputAfterPassThroughColumns(step_node, name);
 
     /// The steps above match the columns by position.
     const auto & header = *step.getOutputHeader();
@@ -1048,9 +1039,32 @@ private:
         return {child.dropped_positions, std::make_shared<const Block>(std::move(pruned_header))};
     }
 
+    /// Input header positions `step_node` is computed from, folding constants as `ExpressionStep::getUnneededColumns` does.
+    static VectorWithMemoryTracking<size_t> findPositionsComputedFrom(const QueryPlan::Node & node, const ActionsDAG::Node & step_node)
+    {
+        const auto & step = *node.step;
+        const BoundActions * actions = nullptr;
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+            actions = &expression->getBoundExpression();
+        else
+            actions = &typeid_cast<const FilterStep &>(step).getBoundExpression();
+
+        const auto is_folded_constant = [](const ActionsDAG::Node * dag_node) { return dag_node->column && !dag_node->children.empty(); };
+        const auto reachable = findReachableNodes({&step_node}, is_folded_constant);
+        const auto & inputs = actions->dag.getInputs();
+        const auto header_columns = actions->headerColumns(step.getInputHeaders().front()->columns());
+
+        VectorWithMemoryTracking<size_t> positions;
+        for (size_t position = 0; position < header_columns.size(); ++position)
+            if (!header_columns.passesThrough(position) && reachable.contains(inputs[header_columns.read_by[position]]))
+                positions.push_back(position);
+        return positions;
+    }
+
     /// What each node between `chain_top` and the sources, `top_down_nodes`, need not output, top-down, as `assemble`
-    /// prunes them: what the step above does not need of it, less the columns values are carried from. The chain hands
-    /// over the sort keys and the copies of the values crossing the `LIMIT`; its header is the outputs of the merged DAG.
+    /// prunes them: what the step above does not need of it, less the columns values are carried from, or computed from
+    /// for a value its step does not output. The chain hands over the sort keys and the copies of the values crossing the
+    /// `LIMIT`; its header is the outputs of the merged DAG.
     [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns() const
     {
         VectorWithMemoryTracking<size_t> chain_top_unneeded;
@@ -1077,6 +1091,14 @@ private:
                 continue;
 
             auto child_unneeded = node->step->getUnneededColumns(node_unneeded);
+
+            /// `apply` makes the step output a carried value it computes but does not output, so the child keeps its inputs.
+            if (const auto it = carried_from.find(node); it != carried_from.end())
+                for (size_t index : it->second)
+                    if (const auto * step_node = carried[index].step_node)
+                        for (size_t position : findPositionsComputedFrom(*node, *step_node))
+                            std::erase(child_unneeded.front(), position);
+
             for (size_t child = 0; child < node->children.size(); ++child)
                 unneeded_of[node->children[child]] = std::move(child_unneeded.at(child));
         }
@@ -1169,9 +1191,13 @@ private:
         if (auto * join = typeid_cast<JoinStepLogical *>(step))
         {
             for (size_t side = 0; side < 2; ++side)
-                for (const auto & column : *children[side].plan.getCurrentHeader())
-                    if (isAddedColumn(column.name))
-                        join->addPassThroughColumn(column, side == 0 ? JoinTableSide::Left : JoinTableSide::Right);
+            {
+                const auto & header = *children[side].plan.getCurrentHeader();
+                for (size_t position = 0; position < header.columns(); ++position)
+                    if (isAddedColumn(header.getByPosition(position).name))
+                        join->addPassThroughColumn(
+                            header.getByPosition(position), side == 0 ? JoinTableSide::Left : JoinTableSide::Right, position);
+            }
 
             join->updateInputHeaders({children[0].plan.getCurrentHeader(), children[1].plan.getCurrentHeader()});
         }
@@ -1725,9 +1751,10 @@ bool optimizeLazyMaterialization3(
         if (!settings.lazy_materialization_with_ties || !sorting_step)
             return false;
 
-        const auto & sort_description = sorting_step->getSortDescription();
-        for (const auto & column : limit_step->getTiesDescription())
-            if (!std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name))
+        /// The sorting is the input of the limit, so both have positions in the same header.
+        for (const auto & column : limit_step->getPositionalTiesDescription())
+            if (!std::ranges::contains(
+                    sorting_step->getPositionalSortDescription(), column.column_number, &PositionalSortColumnDescription::column_number))
                 return false;
     }
 

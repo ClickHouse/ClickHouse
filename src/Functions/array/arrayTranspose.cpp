@@ -454,7 +454,8 @@ private:
 
                     memcpySmallAllowReadWriteOverflow15(&res_chars[result_chars_offset], &src_chars[src_start], string_size);
                     result_chars_offset += string_size;
-                    res_string_offsets[result_string_idx++] = result_chars_offset;
+                    res_string_offsets[result_string_idx] = result_chars_offset;
+                    ++result_string_idx;
                 }
             }
         }
