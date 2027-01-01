@@ -229,6 +229,27 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE dst_ext SYNC;
 "
 
+echo "a TTL extended while the move waits before its commit stops it (ReplicatedMergeTree)"
+$CLIENT -q "
+    CREATE TABLE dst_ext_r (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_dst_ext', 'r1') PARTITION BY d ORDER BY x;
+    CREATE TABLE src_ext_r (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_ext', 'r1') PARTITION BY d ORDER BY x
+        TTL d + INTERVAL 1 DAY TO TABLE dst_ext_r;
+    SYSTEM STOP MOVES src_ext_r;
+    INSERT INTO src_ext_r VALUES ('2020-01-01', 1);
+    SYSTEM ENABLE FAILPOINT rmt_move_partition_pause_before_commit;
+    SYSTEM START MOVES src_ext_r;
+    SYSTEM WAIT FAILPOINT rmt_move_partition_pause_before_commit PAUSE;
+    ALTER TABLE src_ext_r MODIFY TTL d + INTERVAL 100000 DAY TO TABLE dst_ext_r SETTINGS materialize_ttl_after_modify = 0, alter_sync = 1;
+    SYSTEM NOTIFY FAILPOINT rmt_move_partition_pause_before_commit;
+"
+wait_for_moves_to_finish
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'src', groupArraySorted(10)(x) FROM src_ext_r;
+    SELECT 'dst', groupArraySorted(10)(x) FROM dst_ext_r;
+    DROP TABLE src_ext_r SYNC;
+    DROP TABLE dst_ext_r SYNC;
+"
+
 echo "a row that has not expired, inserted after the move was scheduled, stops it (ReplicatedMergeTree)"
 # The executor processes its queue before the move goes on, so the move checks the rows, not the queue.
 $CLIENT -q "

@@ -139,6 +139,43 @@ echo "RENAME of the source keeps the destination"
 $CLICKHOUSE_CLIENT -q "RENAME TABLE src TO src_renamed"
 destination src_renamed
 
+echo "an unqualified destination is bound to the current database, not to the database of the source"
+$CLIENT -q "
+    CREATE DATABASE ${CLICKHOUSE_DATABASE_1};
+    CREATE TABLE dst_db (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE ${CLICKHOUSE_DATABASE_1}.dst_db (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE ${CLICKHOUSE_DATABASE_1}.src_create (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst_db;
+    CREATE TABLE ${CLICKHOUSE_DATABASE_1}.src_alter (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    ALTER TABLE ${CLICKHOUSE_DATABASE_1}.src_alter MODIFY TTL d + INTERVAL 1 DAY TO TABLE dst_db;
+    INSERT INTO ${CLICKHOUSE_DATABASE_1}.src_create VALUES ('2020-01-01', 1);
+    INSERT INTO ${CLICKHOUSE_DATABASE_1}.src_alter VALUES ('2020-01-01', 2);
+"
+wait_for "SELECT count() FROM ${CLICKHOUSE_DATABASE_1}.src_create" 0
+wait_for "SELECT count() FROM ${CLICKHOUSE_DATABASE_1}.src_alter" 0
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'current database', groupArraySorted(10)(x) FROM dst_db;
+    SELECT 'database of the source', groupArraySorted(10)(x) FROM ${CLICKHOUSE_DATABASE_1}.dst_db;
+    DROP DATABASE ${CLICKHOUSE_DATABASE_1};
+    DROP TABLE dst_db;
+"
+
+echo "RESTORE of both tables under new names binds the rule to the new destination"
+backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_ttl_renamed')"
+$CLIENT -q "
+    CREATE TABLE dst_bk (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE src_bk (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst_bk;
+    BACKUP TABLE src_bk, TABLE dst_bk TO $backup SETTINGS structure_only = 1 FORMAT Null;
+    RESTORE TABLE src_bk AS src_bk_new, TABLE dst_bk AS dst_bk_new FROM $backup FORMAT Null;
+    INSERT INTO src_bk_new VALUES ('2020-01-01', 1);
+"
+destination src_bk_new
+wait_for "SELECT count() FROM src_bk_new" 0
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'new destination', groupArraySorted(10)(x) FROM dst_bk_new;
+    SELECT 'old destination', groupArraySorted(10)(x) FROM dst_bk;
+    DROP TABLE src_bk; DROP TABLE dst_bk; DROP TABLE src_bk_new; DROP TABLE dst_bk_new;
+"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE src_renamed; DROP TABLE src_m; DROP TABLE src2; DROP TABLE src3; DROP TABLE src_bk1; DROP TABLE src_bk3; DROP TABLE src_rs2;
     DROP TABLE dst; DROP TABLE dst_m; DROP TABLE dst2; DROP TABLE dst3;

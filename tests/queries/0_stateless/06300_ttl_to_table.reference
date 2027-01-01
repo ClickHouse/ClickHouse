@@ -39,3 +39,10 @@ restored with the grants	1
 ACCESS_DENIED
 RENAME of the source keeps the destination
 TO TABLE db.dst
+an unqualified destination is bound to the current database, not to the database of the source
+current database	[1,2]
+database of the source	[]
+RESTORE of both tables under new names binds the rule to the new destination
+TO TABLE db.dst_bk_new
+new destination	[1]
+old destination	[]
