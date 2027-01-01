@@ -154,15 +154,15 @@ public:
         return nested;
     }
 
-    void addCast(DataTypePtr from, DataTypePtr to)
+    void addCast(DataTypePtr from, DataTypePtr to, const ContextPtr & context)
     {
         chassert(from_blob_task);
-        from_blob_task = [from_task = std::move(from_blob_task), from, to](const BLOB & blob_arg)
+        from_blob_task = [from_task = std::move(from_blob_task), from, to, context](const BLOB & blob_arg)
         {
             ColumnWithTypeAndName col;
             col.column = from_task(blob_arg);
             col.type = from;
-            return castColumn(col, to);
+            return castColumn(col, to, context);
         };
     }
 

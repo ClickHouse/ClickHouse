@@ -78,13 +78,19 @@ void TextCanvas::box(
     put(x, y, "┌" + horizontal + "┐");
     size_t line_y = y + 1;
     for (const auto & line : text_lines)
-        put_line(line_y++, line);
+    {
+        put_line(line_y, line);
+        ++line_y;
+    }
     if (!details.empty())
     {
         put(x, line_y, "├" + horizontal + "┤");
         ++line_y;
         for (const auto & detail : details)
-            put_line(line_y++, detail);
+        {
+            put_line(line_y, detail);
+            ++line_y;
+        }
     }
     put(x, line_y, "└" + horizontal + "┘");
 }

@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<config>
+    <ssh-key-passphrase>passphrase</ssh-key-passphrase>
+</config>
