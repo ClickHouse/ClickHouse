@@ -273,18 +273,6 @@ Allow parsing Iceberg `geometry` and `geography` field types as ClickHouse `Geom
 
 Allow to use the function `getClientHTTPHeader` which lets to obtain a value of the current HTTP request's header. It is not enabled by default for security reasons, because some headers, such as `Cookie`, could contain sensitive info. Note that the `X-ClickHouse-*`, `Authentication` and `Authorization` headers are always restricted and cannot be obtained with this function.
 
-## allow_hash_functions {#allow_hash_functions}
-
-<ExperimentalBadge/>
-
-**Aliases**: `allow_experimental_hash_functions`
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_hash_functions`."}]}]}/>
-
-Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
-
 ## allow_hyperscan {#allow_hyperscan}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

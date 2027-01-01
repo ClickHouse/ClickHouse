@@ -77,7 +77,7 @@ ObjectStoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_l
     if (!object_storage || (object_storage_is_readonly && !create_readonly))
     {
         configuration->belongs_to_table = creates_table;
-        object_storage = configuration->createObjectStorage(context, create_readonly, std::nullopt);
+        object_storage = configuration->createObjectStorage(context, create_readonly, /* credentials_provider */ nullptr);
         object_storage_is_readonly = create_readonly;
     }
     return object_storage;

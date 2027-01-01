@@ -172,7 +172,7 @@ void StorageWebConfiguration::checkHeaders(ContextPtr context, IObjectStorage &)
     }
 }
 
-ObjectStoragePtr StorageWebConfiguration::createObjectStorage(ContextPtr context, bool, CredentialsConfigurationCallback) /// NOLINT
+ObjectStoragePtr StorageWebConfiguration::createObjectStorage(ContextPtr context, bool, StorageCredentialsProviderPtr) /// NOLINT
 {
     assertInitialized();
     return std::make_shared<WebObjectStorage>(

@@ -17,6 +17,9 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/BucketedMetricLog.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 
 #include <limits>
 
@@ -92,27 +95,23 @@ ColumnsDescription BucketedMetricLogElement::getColumnsDescription()
 }
 
 
-NamesAndAliases BucketedMetricLogElement::getNamesAndAliases()
+void BucketedMetricLogElement::addMetricColumns(ColumnsDescription & columns, ColumnDefaultKind kind)
 {
-    NamesAndAliases result;
-    result.reserve(numberOfMetrics());
-
     const size_t num_profile_events = ProfileEvents::end();
+    const DataTypePtr profile_event_type = make_intrusive<DataTypeUInt64>();
+    const DataTypePtr current_metric_type = make_intrusive<DataTypeInt64>();
 
+    /// Build `metrics['...']` directly. Parsing one expression per metric for both
+    /// `system.metric_log` and `system.all_metric_log` takes time at every startup.
     for (size_t i = 0, end = numberOfMetrics(); i < end; ++i)
     {
-        auto name = getMetricName(i);
-        DataTypePtr type = i < num_profile_events
-            ? DataTypePtr(make_intrusive<DataTypeUInt64>())
-            : DataTypePtr(make_intrusive<DataTypeInt64>());
-        auto expression = fmt::format("metrics['{}']", name);
-        /// The alias columns are the per-metric interface of this table, so they carry the
-        /// documentation of the metric, the same way the columns of the `wide` schema do.
-        auto comment = getMetricDocumentation(i);
-        result.emplace_back(std::move(name), std::move(type), std::move(expression), std::move(comment));
+        ColumnDescription column(
+            getMetricName(i), i < num_profile_events ? profile_event_type : current_metric_type, getMetricDocumentation(i));
+        column.default_desc.kind = kind;
+        column.default_desc.expression = makeASTOperator(
+            "arrayElement", make_intrusive<ASTIdentifier>("metrics"), make_intrusive<ASTLiteral>(column.name));
+        columns.add(std::move(column));
     }
-
-    return result;
 }
 
 
