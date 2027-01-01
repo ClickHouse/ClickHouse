@@ -3,11 +3,10 @@ id	Tuple(UInt64, LowCardinality(UUID))
 tags	Map(String, String)					
 id	Tuple(UInt64, LowCardinality(UUID))					
 tags	Map(String, String)					
--- the database, the table and the selector by name
+-- the table given with its database, as a string, without a time range
+3
+3
 1
-3
-3
-3
 -- the series with their tags: metric name and tag columns
 {'__name__':'http_errors','code':'500','instance':'host1:8080','job':'api'}
 {'__name__':'http_requests','instance':'host1:8080','job':'crawler','region':'eu'}
