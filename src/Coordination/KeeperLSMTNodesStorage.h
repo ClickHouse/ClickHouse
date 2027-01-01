@@ -61,7 +61,9 @@ struct KeeperLSMTNodesStorage final : public KeeperNodesStorage
     void prepareUpdateNodeDataAndStat(
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & new_stats,
         std::string_view new_data, KeeperStagingTransaction & staging);
-    void prepareCreateNodeWithoutUpdatingParent(
+    /// Updates the parent's stats and creates the node.
+    void prepareCreateNode(
+        std::string_view parent_path, UncommittedNodeRef && parent_node, const KeeperNodeStats & new_parent_stats,
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & stats,
         std::string_view data, KeeperStagingTransaction & staging);
     void prepareRemoveNodeWithoutUpdatingParent(

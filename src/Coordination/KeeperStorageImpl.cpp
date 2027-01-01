@@ -595,9 +595,8 @@ static Coordination::Error preprocess(
     else if (zk_request.is_container)
         stats.makeContainer();
 
-    storage.nodes.prepareUpdateNodeStat(
-        parent_path, std::move(parent_node_ref), new_parent_stats, storage.staging);
-    storage.nodes.prepareCreateNodeWithoutUpdatingParent(
+    storage.nodes.prepareCreateNode(
+        parent_path, std::move(parent_node_ref), new_parent_stats,
         path_created, std::move(child_node_ref), stats, zk_request.data, storage.staging);
 
     return Coordination::Error::ZOK;

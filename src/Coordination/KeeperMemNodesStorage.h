@@ -145,7 +145,9 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     void prepareUpdateNodeDataAndStat(
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & new_stats,
         std::string_view new_data, KeeperStagingTransaction & staging);
-    void prepareCreateNodeWithoutUpdatingParent(
+    /// Updates the parent's stats and creates the node.
+    void prepareCreateNode(
+        std::string_view parent_path, UncommittedNodeRef && parent_node, const KeeperNodeStats & new_parent_stats,
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & stats,
         std::string_view data, KeeperStagingTransaction & staging);
     void prepareRemoveNodeWithoutUpdatingParent(
@@ -162,6 +164,10 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     using Container = SnapshotableHashTable<KeeperMemNode>;
 
+    struct UncommittedNode;
+    /// An element of `uncommitted_nodes`. Elements do not move, also when the map rehashes.
+    using UncommittedNodesEntry = std::pair<const std::string, UncommittedNode>;
+
     struct UncommittedNode
     {
         std::shared_ptr<Node> node{nullptr};
@@ -172,6 +178,16 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
         /// uses std::erase (removes all matches) and only emptiness is checked.
         /// 0 means the node was read by the currently prepared transaction but not necessarily mutated.
         std::vector<uint64_t> applied_zxids{};
+
+        /// Children that uncommitted transactions created, as an intrusive list: `first_created_child` of the parent, then
+        /// `next_sibling`. RemoveRecursive finds in it the children that the committed parent does not list yet.
+        /// A create also writes the parent, so the parent's entry outlives every create that is not committed. An entry
+        /// leaves the list when it or its parent's entry is erased. If the node still exists then, the committed parent
+        /// lists it.
+        UncommittedNodesEntry * parent = nullptr; /// Null if not in the list of the parent.
+        UncommittedNodesEntry * first_created_child = nullptr;
+        UncommittedNodesEntry * prev_sibling = nullptr;
+        UncommittedNodesEntry * next_sibling = nullptr;
     };
 
     /// zxid_to_nodes stores iterators of nodes map
@@ -215,18 +231,9 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     /// No commit can add these paths while the request runs: a commit only changes paths that are in `uncommitted_nodes`.
     AbslFlatHashSet<std::string_view> prefetched_absent;
 
-    /// Uncommitted nodes grouped by parent path. Lets RemoveRecursive find the uncommitted
-    /// children of a node without scanning all uncommitted nodes. Kept in sync with
-    /// `uncommitted_nodes` by addUncommittedNode() and eraseUncommittedNode(), which are the
-    /// only functions that insert into or erase from `uncommitted_nodes`.
-    using UncommittedChildrenByParent = std::unordered_map<
-        std::string,
-        std::unordered_set<UncommittedNodesIterator, UncommittedNodesIteratorHash>,
-        StringHashForHeterogeneousLookup,
-        StringHashForHeterogeneousLookup::transparent_key_equal>;
-    UncommittedChildrenByParent uncommitted_children_by_parent;
-
-    std::pair<UncommittedNodesIterator, bool> addUncommittedNode(std::string path, UncommittedNode node);
+    /// Adds `child` to the list of children created under `parent`, if it is not there yet.
+    static void linkCreatedChild(UncommittedNodesEntry & parent, UncommittedNodesEntry & child);
+    /// The only function that erases from `uncommitted_nodes`: takes the entry out of the lists it is in.
     void eraseUncommittedNode(UncommittedNodesIterator it);
 
     /// Mapping of uncommitted transaction to all it's modified nodes for a faster cleanup.
