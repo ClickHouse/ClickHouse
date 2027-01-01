@@ -1211,6 +1211,7 @@ message CTEquery {
     required SQLIdentifier table = 2;
     required Select query = 3;
     optional bool is_materialized = 4;
+    repeated Column key_columns = 5; /// USING KEY
 }
 
 message CTEexpr {
@@ -1277,6 +1278,7 @@ message BackupOut {
     repeated BackupParam out_params = 2;
     /// Need to know backup number
     required uint32 backup_number = 3;
+    optional bool is_archive = 4;
 }
 
 message DatabaseEngineParam {
@@ -1404,6 +1406,7 @@ enum GeoTypes {
     MultiPolygon = 6;
     Geometry = 7;
     MultiPoint = 8;
+    GeometryCollection = 9;
 }
 
 message BottomTypeName {
@@ -1795,6 +1798,8 @@ message CreateTable {
     optional string comment = 11;
     /// ATTACH with a full definition instead of CREATE
     optional bool is_attach = 12;
+    /// For the streaming engines
+    optional SQLSecurityClause sql_security = 13;
 }
 
 enum SQLObject {
@@ -2144,6 +2149,7 @@ message CreateView {
     optional bool empty = 12;
     required SelectParen select = 13;
     optional string comment = 14;
+    optional SQLSecurityClause sql_security = 15;
 }
 
 message DictionaryColumn {
@@ -2250,6 +2256,7 @@ message CreateDictionary {
     optional DictionaryLifetime lifetime = 12;
     optional SettingValues setting_values = 13;
     optional string comment = 14;
+    optional SQLSecurityClause sql_security = 15;
 }
 
 message OptionalPartitionExpr {
@@ -2340,6 +2347,11 @@ message SQLSecurityClause {
     optional SQLSecurityType security = 2;
 }
 
+message PrewarmVectorSimilarityIndexCache {
+    required ExprSchemaTable est = 1;
+    optional SQLIdentifier idx = 2;
+}
+
 message AlterItem {
     optional bool paren = 1;
     oneof alter_oneof {
@@ -2413,6 +2425,8 @@ message AlterItem {
         OptionalPartitionExpr materialize_ttl = 63;
         /// For views
         SQLSecurityClause modify_sql_security = 64;
+        /// `DROP DETACHED PART LIKE 'pattern'`
+        string drop_detached_part_like = 65;
     }
 }
 
@@ -2637,6 +2651,8 @@ message SystemCommand {
         ResetFileLog reset_filelog = 127;
         bool drop_ai_call_result_cache = 128;
         bool drop_vortex_metadata_cache = 130;
+        bool drop_automatic_parallel_replicas_caches = 131;
+        PrewarmVectorSimilarityIndexCache prewarm_vector_similarity_index_cache = 132;
     }
     /// The optional `FOR <storage>` clause of `DROP SCHEMA CACHE`
     enum SchemaCacheStorage {
@@ -2737,6 +2753,12 @@ message ShowDictionaries {
     optional SQLIdentifier database = 1;
 }
 
+message ShowViews {
+    optional bool full = 1;
+    optional bool materialized = 2;
+    optional SQLIdentifier database = 3;
+}
+
 message ShowColumns {
     optional bool extended = 1;
     optional bool full = 2;
@@ -2779,6 +2801,7 @@ message ShowStatement {
         bool engines = 20;
         bool functions = 21;
         bool merges = 22;
+        ShowViews views = 24;
     }
     optional SettingValues setting_values = 23;
 }
@@ -2894,6 +2917,7 @@ message ExplainQuery {
         CURRENT_TRANSACTION = 8;
         WHATIF = 9;
         ANALYZE = 10;
+        SUBSTRAIT = 11;
     }
     optional bool is_explain = 1;
     optional ExplainValues expl = 2;

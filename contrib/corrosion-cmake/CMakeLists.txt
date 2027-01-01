@@ -344,8 +344,14 @@ endif()
 # Note: "no sanitizer" must be tested with CMake truthiness, not `STREQUAL ""`: in build
 # directories configured before SANITIZE became a STRING cache variable, the cache holds
 # the BOOL value `OFF`, which is not equal to the empty string (see cmake/sanitize.cmake).
-if (SANITIZE)
+#
+# With the bundled musl, the libc backend is required in every build: musl translates file
+# descriptors (see `contrib/musl/src/internal/fdmap.h`), so descriptors created by raw syscalls
+# (e.g. `memfd_create` for wasmtime memory images) would not be usable through `std`, and vice versa.
+if (SANITIZE OR USE_MUSL)
     list(APPEND RUSTFLAGS "--cfg" "rustix_use_libc")
+endif()
+if (SANITIZE)
     # Check the preconditions of unsafe std functions (alignment, overlap, ...). A violation aborts, so not in production.
     list(APPEND RUSTFLAGS "-Zub-checks=yes")
 endif()
@@ -358,8 +364,7 @@ else()
 endif()
 
 # Use v0 symbol mangling for shorter symbol names.
-# The legacy mangling produces extremely long symbols (up to 165 KB) from deeply nested
-# generic types in parser combinator libraries like chumsky (used by prqlc).
+# The legacy mangling produces very long symbols from deeply nested generic types.
 # v0 mangling uses backreference compression for repeated type paths.
 list(APPEND RUSTFLAGS "-C" "symbol-mangling-version=v0")
 
@@ -681,14 +686,6 @@ function(clickhouse_postprocess_rust_lib target_name)
     ")
 endfunction()
 
-# The build script of `prqlc` takes its version from `git describe --tags --dirty` of the repository around it, which is ours:
-# the binary would depend on the commit, the tags that the clone has and the changes in the working tree, and `prqlc` would
-# report a version derived from ours. With `VERGEN_GIT_DESCRIBE` set, it is the version of the crate.
-file(READ "${ClickHouse_SOURCE_DIR}/contrib/Cargo.lock" _cargo_lock)
-string(REGEX MATCH "name = \"prqlc\"\nversion = \"([^\"]+)\"" _prqlc_version_match "${_cargo_lock}")
-set(RUST_PRQLC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "Rust config")
-unset(_cargo_lock)
-
 # Not the target directory of cargo (corrosion passes `--target-dir`): only build scripts read it, the one of
 # `delta_kernel_ffi` writes its headers there. With RUST_BUILD_CACHE_DIR they are in the cache, one directory per key and
 # checkout like the Cargo build directory, which says whether they are current.
@@ -760,9 +757,6 @@ function(clickhouse_config_crate_env target_name)
     #
     # Refs: https://github.com/rust-lang/cargo/issues/15099#issuecomment-2732847355
     corrosion_set_env_vars(${target_name} "CARGO_NET_OFFLINE=true")
-    if (RUST_PRQLC_VERSION)
-        corrosion_set_env_vars(${target_name} "VERGEN_GIT_DESCRIBE=${RUST_PRQLC_VERSION}")
-    endif()
     # Build scripts must not depend on the Git repository around the sources: the one of `cranelift-codegen` appends
     # `git rev-parse HEAD` to its version, which is the commit of the submodule, of ClickHouse for a copy of the sources
     # without the `.git` of the submodule, or nothing without Git. With `GIT_DIR` set to something that is not a
