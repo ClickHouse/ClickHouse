@@ -65,7 +65,8 @@ same "$u_none" "SELECT * FROM %D.%T(p = 1)" hid_param hid_view hid_mt
 same "$u_none" "DESCRIBE %D.%T(p = 1)" hid_param hid_view hid_mt
 same "$u_none" "CREATE VIEW $own.v AS SELECT * FROM %D.%T"
 same "$u_none" "CREATE TABLE $own.c ENGINE = Memory AS SELECT * FROM %D.%T"
-same "$u_none" "SELECT * FROM prometheusQuery(%D.%T, 'up', 0)" hid_ts hid_mt
+same "$u_none" "SELECT * FROM prometheusQuery(%D.%T, 'up', time = 0)" hid_ts hid_mt
+same "$u_none" "SELECT * FROM prometheusQuery(database = '%D', table = '%T', query = 'up', time = 0)" hid_ts hid_mt
 same "$u_none" "SELECT * FROM timeSeriesSelector(%D.%T, 'up', min_time = 0, max_time = 1)" hid_ts hid_mt
 same "$u_none" "SELECT * FROM timeSeriesSamples(%D.%T)" hid_ts hid_mt
 same "$u_none" "SELECT * FROM timeSeriesFindMetricFamilies(%D.%T)" hid_ts hid_mt

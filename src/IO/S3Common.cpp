@@ -63,6 +63,32 @@ bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_st
     }
 }
 
+bool isCredentialsRejectedError(const Aws::S3::S3Error & error)
+{
+    switch (error.GetErrorType())
+    {
+        case Aws::S3::S3Errors::ACCESS_DENIED:
+        case Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID:
+        case Aws::S3::S3Errors::INVALID_SIGNATURE:
+        case Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH:
+            return true;
+        default:
+            break;
+    }
+
+    const auto status = error.GetResponseCode();
+    if (status == Aws::Http::HttpResponseCode::UNAUTHORIZED)
+        return true;
+
+    const auto & name = error.GetExceptionName();
+    /// The error response to `HEAD` has no body, so there is only the status, which is 400 for an expired token.
+    if (name.empty())
+        return status == Aws::Http::HttpResponseCode::BAD_REQUEST;
+
+    /// `InvalidClientTokenId` is the error of STS for an unknown access key.
+    return name == "ExpiredToken" || name == "InvalidToken" || name == "TokenRefreshRequired" || name == "InvalidClientTokenId";
+}
+
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)
 {
     return error.GetErrorType() == Aws::S3::S3Errors::NO_SUCH_KEY

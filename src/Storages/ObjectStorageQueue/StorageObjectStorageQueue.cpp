@@ -452,7 +452,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         "s3_allow_server_credentials_in_user_queries",
         allow_server_credentials_in_user_queries_);
 
-    object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, std::nullopt);
+    object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, /* credentials_provider */ nullptr);
     FormatFactory::instance().checkFormatName(configuration->format);
     configuration->check(context_);
 
@@ -579,7 +579,8 @@ StorageObjectStorageQueue::StreamingTasks StorageObjectStorageQueue::createStrea
     for (size_t i = 0; i < count; ++i)
     {
         auto * task = tasks.emplace_back(std::make_unique<StreamingTask>()).get();
-        task->holder = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
+        /// Message-broker streaming loops run on the dedicated MessageBrokerSchedulePool, like RabbitMQ/NATS/Kafka.
+        task->holder = getContext()->getMessageBrokerSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
         /// Otherwise `SYSTEM START`/`SYSTEM REFRESH` can schedule the task before the caller is ready.
         task->holder->deactivate();
     }
