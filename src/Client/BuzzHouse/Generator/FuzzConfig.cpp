@@ -544,6 +544,7 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
         {"enable_backups", [&](const JSONValue & v) { enable_backups = v.getBool(); }},
         {"enable_renames", [&](const JSONValue & v) { enable_renames = v.getBool(); }},
         {"enable_failpoints", [&](const JSONValue & v) { enable_failpoints = v.getBool(); }},
+        {"enable_http_client", [&](const JSONValue & v) { enable_http_client = v.getBool(); }},
         {"dolor_spark_tables", [&](const JSONValue & v) { dolor_spark_tables = v.getBool(); }},
         {"allow_nasty_identifiers", [&](const JSONValue & v) { allow_nasty_identifiers = v.getBool(); }},
         {"random_limited_values", [&](const JSONValue & v) { random_limited_values = v.getBool(); }},
@@ -640,7 +641,9 @@ void FuzzConfig::logRestorePlan(const RandomGenerator & rg, const SQLBase & obj,
         return;
 
     /// Read the original seed without advancing the query generator.
-    writeRestorePlan(restore_plan_log, rg.getSeed() + restore_plan_index++);
+    const uint64_t current_restore_plan_index = restore_plan_index;
+    ++restore_plan_index;
+    writeRestorePlan(restore_plan_log, rg.getSeed() + current_restore_plan_index);
     restore_plan_log.flush();
     if (!restore_plan_log)
         throw DB::Exception(DB::ErrorCodes::BUZZHOUSE_ORACLE, "Cannot write restore plan");
@@ -689,9 +692,12 @@ const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
        {"timeout_overflow_mode", "'throw'"},
        {"timeout_overflow_mode_leaf", "'throw'"},
        {"max_estimated_execution_time", "0"},
+       {"max_execution_time", "10"}, /// The most the CI profile allows
+       {"max_execution_time_leaf", "0"},
        {"force_optimize_skip_unused_shards", "0"},
        {"format_tsv_null_representation", "'\\\\N'"},
-       {"output_format_tsv_crlf_end_of_line", "0"}};
+       {"output_format_tsv_crlf_end_of_line", "0"},
+       {"output_format_write_utf8_bom", "0"}};
 
 String FuzzConfig::helperQuery(const String & query, const String & format, const String & settings) const
 {
@@ -1142,25 +1148,35 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
     loadServerSettings<String>(this->caches, "caches", "SHOW FILESYSTEM CACHES");
     if (enable_failpoints)
     {
-        /// Only fail points that throw an exception, or fail a Keeper operation once, in background work and writes.
+        /// Only fail points that throw an exception, or fail an operation once, in background work and writes.
         /// Others sleep, pause, abort, wedge a queue entry, change results, or fail every merge with an ordinary code.
         static const DB::Strings allowed_failpoints
             = {"azure_inject_auth_failure_on_request_once",
                "azure_inject_poco_network_error_once",
                "azure_inject_poco_timeout_once",
+               "backup_coordination_fail_reading_file_infos",
+               "backup_fail_before_removing_lock_file",
                "backup_fail_before_writing_metadata",
                "backup_fail_lock_file_check_after_creation",
                "backup_fail_lock_file_write_after_commit",
                "backup_fail_lock_file_write_after_open",
                "backup_fail_reading_archive_size",
+               "backup_fail_while_finalizing_archive",
+               "backup_fail_writing_file",
+               "backup_metadata_finder_fail_to_track_task",
                "check_table_inject_retryable_zk_error",
                "compact_part_writer_fail_in_add_streams",
                "deduplication_log_fail_durable_drop_sync",
                "delta_lake_commit_fail_before_log_write",
-               "disk_object_storage_fail_commit_metadata_transaction",
+               "delta_lake_write_throw_before_commit",
                "disk_object_storage_fail_precommit_metadata_transaction",
+               "drop_table_fail_after_metadata_drop",
+               "drop_table_fail_before_metadata_drop",
                "file_cache_slru_downgrade_fail_before_finalize",
+               "iceberg_mutation_lose_metadata_commit_request",
+               "iceberg_mutation_lose_metadata_commit_response",
                "iceberg_writes_cleanup",
+               "iceberg_writes_lose_statistics_write_response",
                "keepermap_fail_drop_data",
                "local_directory_sync_fail",
                "local_object_storage_network_error_during_remove",
@@ -1183,6 +1199,7 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
                "object_storage_queue_fail_commit_once",
                "object_storage_queue_fail_delete",
                "object_storage_queue_fail_in_the_middle_of_file",
+               "object_storage_queue_fail_register_once",
                "object_storage_queue_fail_tags_fetch",
                "plain_object_storage_copy_fail_on_file_move",
                "plain_object_storage_copy_temp_source_file_fail_on_file_move",
@@ -1195,12 +1212,15 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
                "replicated_merge_tree_commit_zk_fail_after_op",
                "replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault",
                "replicated_merge_tree_insert_quorum_fail_0",
+               "rest_catalog_lose_request_response",
                "restore_part_inject_no_space_error",
                "rocksdb_rename_throw_filesystem_error",
                "s3_read_buffer_throw_expired_token",
                "s3_send_request_throw_expired_token",
+               "serialization_spill_reserve_more_refused",
                "smt_insert_fake_hardware_error",
                "stripe_log_sink_write_fallpoint",
+               "unique_key_merge_throw_before_publish",
                "wide_part_writer_fail_in_add_streams",
                "write_through_cache_fail"};
         /// A build without one of them rejects its `SYSTEM ENABLE FAILPOINT`, which is harmless
@@ -1532,6 +1552,12 @@ void FuzzConfig::validateClickHouseHealth()
     /// `UNKNOWN_ELEMENT_OF_ENUM` (`MODIFY COLUMN` to an `Enum` without the value) and `throwIf`
     static const String data_conversion_errors
         = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 395, 407, 427, 441, 467, 675, 676, 691, 1016)";
+    /// `TYPE_MISMATCH` thrown by a cast to `JSON`, `Array`, `Map`, `Tuple` or `QBit`, in any function: a value in a `Variant` or `Dynamic`
+    /// column has a type that cannot be cast to it. Other functions throw it for a mutation that should have been refused, e.g. `equals`
+    /// of a `Nullable(Int8)` column and `'2024-01-01'`
+    static const String cast_type_mismatch
+        = R"('^Code: 53[.] DB::Exception: )"
+          R"((CAST AS|Unsupported types to CAST AS|Cast to .+ can be performed only from) .*while executing.*FUNCTION')";
     /// Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
     /// `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
     /// `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
@@ -1557,6 +1583,7 @@ void FuzzConfig::validateClickHouseHealth()
         + data_conversion_errors + ") "
         + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract("last_exception", '^Code: ([0-9]+)[.]')) IN )"
         + data_function_errors + " AND \"last_exception\" LIKE '%while executing%FUNCTION%') "
+        + R"(AND NOT match("last_exception", )" + cast_type_mismatch + ") "
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
@@ -1576,6 +1603,7 @@ void FuzzConfig::validateClickHouseHealth()
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
+        + " AND NOT match(exception, " + cast_type_mismatch + ")"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         /// A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         + " AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]'))"
@@ -1586,19 +1614,27 @@ void FuzzConfig::validateClickHouseHealth()
         + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
     /// So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
-    /// of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
+    /// of the target at the same path. `SharedMergeTree` reports the path of the table instead of the replica.
+    /// In a `Replicated` database, the `CREATE OR REPLACE TABLE` of the copy logs the error too.
+    /// `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
     /// So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
     /// original still holds it, e.g. after a `RENAME`. In a `Replicated` database, the internal `CREATE` logs the error first, without
-    /// the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`
+    /// the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`.
+    /// So does an `ATTACH TABLE` after a Keeper interruption: Keeper keeps the `is_active` node of the old session until it times out.
+    /// `SYSTEM RESTART REPLICA` retries this, and only its final failure counts, since that leaves the table detached
     static const String expected_replica_already_exists
         = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'"
-          " AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
-          "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%')"
+          " AND NOT ((msg ILIKE '%Replica /%/replicas/% already exists.%'"
+          " OR msg ILIKE '%Table with ZooKeeper path % already exists%') AND ("
+          "(msg ILIKE '%(comment: refresh of %' AND (message ILIKE '%(in query: (create target table))%'"
+          " OR message ILIKE '%(in query: %CREATE OR REPLACE TABLE %'))"
           " OR (msg ILIKE '%Refresh failed%' AND position(msg, '(REFRESH_FAILED)') > 0)))"
           " AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')"
           " AND NOT (message ILIKE '%(in query: /* ddl_entry=%' AND \"query_id\" IN (SELECT \"query_id\" FROM \"system\".\"text_log\""
           " WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information'"
-          " AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %'))";
+          " AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %'))"
+          " AND NOT (msg ILIKE '%There already is an active replica with this replica path %'"
+          " AND message NOT ILIKE '%(in query: %SYSTEM RESTART REPLICA%')";
 
     if (processServerQuery(
             false,

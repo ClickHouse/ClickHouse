@@ -374,7 +374,8 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
                         return haystack;
                 }
 
-                haystack += std::min<size_t>(UTF8::seqLength(*haystack), haystack_end - haystack);
+                /// The haystack can span several rows, and each row can end in the middle of a UTF-8 character.
+                ++haystack;
                 continue;
             }
         }
@@ -388,7 +389,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
                 return haystack;
         }
 
-        haystack += std::min<size_t>(UTF8::seqLength(*haystack), haystack_end - haystack);
+        ++haystack;
     }
 
     return haystack_end;
@@ -406,7 +407,7 @@ scalar:
                 return haystack;
         }
 
-        haystack += std::min<size_t>(UTF8::seqLength(*haystack), haystack_end - haystack);
+        ++haystack;
     }
 
     return haystack_end;

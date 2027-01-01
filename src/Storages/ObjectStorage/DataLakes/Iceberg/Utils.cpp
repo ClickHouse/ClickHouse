@@ -1,6 +1,8 @@
 
 #include <charconv>
 #include <memory>
+#include <ranges>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <config.h>
@@ -14,7 +16,9 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/NestedUtils.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>
@@ -1373,7 +1377,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             for (const auto & element : type_tuple->getElements())
             {
                 Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-                field->set(Iceberg::f_id, ++iter_fields);
+                ++iter_fields;
+                field->set(Iceberg::f_id, iter_fields);
                 field->set(Iceberg::f_name, type_tuple->getNameByPosition(iter_names));
                 /// Recurse on the element itself: `getNormalizedType` would rename a nested
                 /// tuple's elements to "1", "2", ... (`DataTypeTuple::getNormalizedType`).
@@ -1392,7 +1397,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "list");
-            field->set(Iceberg::f_element_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_element_id, iter);
             auto child_type = getIcebergType(type_array->getNestedType(), iter);
             field->set(Iceberg::f_element, child_type.first);
             field->set(Iceberg::f_element_required, child_type.second);
@@ -1404,8 +1410,10 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "map");
-            field->set(Iceberg::f_key_id, ++iter);
-            field->set(Iceberg::f_value_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_key_id, iter);
+            ++iter;
+            field->set(Iceberg::f_value_id, iter);
 
             field->set(Iceberg::f_key, getIcebergType(type_map->getKeyType(), iter).first);
             auto value_type = getIcebergType(type_map->getValueType(), iter);
@@ -1505,7 +1513,7 @@ void checkIcebergTypeSupportedByFormatVersion(const Poco::Dynamic::Var & type, I
             column_name, format_version);
 }
 
-Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
+Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary)
 {
     switch (type->getTypeId())
     {
@@ -1542,7 +1550,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
         case TypeIndex::Float64:
             return "double";
         case TypeIndex::String:
-            return "string";
+            return is_binary ? "bytes" : "string";
         case TypeIndex::UUID:
         {
             Poco::JSON::Object::Ptr uuid_type = new Poco::JSON::Object;
@@ -1579,7 +1587,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
             auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             Poco::JSON::Array::Ptr union_array = new Poco::JSON::Array;
             union_array->add("null");
-            union_array->add(getAvroType(type_nullable->getNestedType(), field_id));
+            union_array->add(getAvroType(type_nullable->getNestedType(), field_id, is_binary));
             return union_array;
         }
         default:
@@ -1606,7 +1614,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", field);
         result->set(Iceberg::f_name, field);
         result->set(Iceberg::f_source_id, it->second);
-        result->set(Iceberg::f_field_id, ++partition_iter);
+        ++partition_iter;
+        result->set(Iceberg::f_field_id, partition_iter);
         result->set(Iceberg::f_transform, "identity");
         return result;
     }
@@ -1644,7 +1653,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
     if (!column_name_to_source_id.contains(*field))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", *field);
     result->set(Iceberg::f_source_id, column_name_to_source_id.at(*field));
-    result->set(Iceberg::f_field_id, ++partition_iter);
+    ++partition_iter;
+    result->set(Iceberg::f_field_id, partition_iter);
 
     const String function_name = normalizeIcebergTransformFunctionName(partition_function->name);
     if (function_name == "identity")
@@ -1922,7 +1932,8 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     for (const auto & column : columns)
     {
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-        field->set(Iceberg::f_id, ++iter_for_initial_columns);
+        ++iter_for_initial_columns;
+        field->set(Iceberg::f_id, iter_for_initial_columns);
         field->set(Iceberg::f_name, column.name);
         auto type = getIcebergType(column.type, iter);
         checkIcebergTypeSupportedByFormatVersion(type.first, format_version, column.name);
@@ -3111,10 +3122,121 @@ PartitionColumnValues getIdentityPartitionColumnValues(
 
         Field value = convertFieldToTypeOrThrow(
             normalizePartitionValue(partition_key_value[partition_field.tuple_index], name_and_type->type), *name_and_type->type);
-        result.emplace_back(name_and_type->name, std::move(value));
+
+        const Int32 schema_id = manifest_file_entry.resolved_schema_id;
+        const Names path = schema_processor.getFieldPath(schema_id, partition_field.source_id);
+
+        /// A reader header may carry the field flattened or any of its ancestor tuples: one site per prefix.
+        std::vector<std::pair<String, Names>> injection_sites;
+        String joined;
+        for (size_t k = 0; k < path.size(); ++k)
+        {
+            if (k)
+                joined += '.';
+            joined += path[k];
+            /// An identifier resolves a top-level column before a subcolumn, so `path[0]` is unambiguous;
+            /// a deeper prefix shared with another column or subcolumn denotes neither.
+            if (k > 0 && !schema_processor.flatNameIdentifiesOneColumn(schema_id, joined))
+                continue;
+            injection_sites.emplace_back(joined, Names(path.begin() + k + 1, path.end()));
+        }
+        std::ranges::reverse(injection_sites);
+
+        result.push_back(IdentityPartitionColumn{name_and_type->name, std::move(injection_sites), std::move(value)});
     }
 
     return result;
+}
+
+std::optional<Int32> tryGetIdentityPartitionSourceId(
+    const IdentityPartitionColumn & column, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+{
+    if (column.injection_sites.empty())
+        return {};
+
+    /// The site of the top-level column has the whole element path of the field.
+    const auto & [column_name, element_path]
+        = *std::ranges::max_element(column.injection_sites, {}, [](const auto & site) { return site.second.size(); });
+    Names path{column_name};
+    path.insert(path.end(), element_path.begin(), element_path.end());
+    if (auto source_id = schema_processor.tryGetFieldIdByPath(schema_id, path))
+        return source_id;
+
+    /// An initiator that does not send the sites names a field of a struct by the dot-joined name alone.
+    if (element_path.empty())
+        return schema_processor.tryGetColumnIDByName(schema_id, column_name);
+    return {};
+}
+
+void addDefaultsOfStructsWithIdentityPartitionValues(
+    ColumnMapper & column_mapper,
+    const PartitionColumnValues & identity_partition_columns,
+    const IcebergSchemaProcessor & schema_processor,
+    Int32 schema_id)
+{
+    /// The element paths of the structs that have a non-NULL partition value. A struct goes before the structs in it.
+    std::set<Names> struct_paths;
+    for (const auto & column : identity_partition_columns)
+    {
+        if (column.value.isNull())
+            continue;
+        const auto source_id = tryGetIdentityPartitionSourceId(column, schema_processor, schema_id);
+        const auto path = source_id ? schema_processor.tryGetFieldPath(schema_id, *source_id) : std::nullopt;
+        if (!path)
+            continue;
+        for (size_t size = 1; size < path->size(); ++size)
+            struct_paths.emplace(path->begin(), path->begin() + size);
+    }
+
+    /// The defaults are keyed by the dot-joined names, which several fields can have: the default of the field at `field_path`.
+    auto find_default = [&](const String & name, const Names & field_path) -> const ColumnMapper::IcebergInitialDefault *
+    {
+        const auto * initial_defaults = column_mapper.getIcebergInitialDefaultsOfName(name);
+        if (!initial_defaults)
+            return nullptr;
+        for (const auto & initial_default : *initial_defaults)
+            if (schema_processor.tryGetFieldPath(schema_id, static_cast<Int32>(initial_default.field_id)) == field_path)
+                return &initial_default;
+        return nullptr;
+    };
+
+    /// The structs in a struct go first: its default has theirs.
+    for (const auto & path : struct_paths | std::views::reverse)
+    {
+        const auto struct_id = schema_processor.tryGetFieldIdByPath(schema_id, path);
+        if (!struct_id)
+            continue;
+        const auto name_and_type = schema_processor.tryGetFieldCharacteristics(schema_id, *struct_id);
+        const auto * tuple_type = name_and_type ? typeid_cast<const DataTypeTuple *>(name_and_type->type.get()) : nullptr;
+        if (!tuple_type || !tuple_type->hasExplicitNames())
+            continue;
+
+        /// The default of a struct that has one is made of the defaults of its fields already, but a struct in it
+        /// that has no default of its own is NULL there.
+        const auto * own_default = find_default(name_and_type->name, path);
+        const Tuple * own_value = own_default ? &own_default->value.safeGet<Tuple>() : nullptr;
+
+        Tuple value;
+        value.reserve(tuple_type->getElements().size());
+        Names element_path = path;
+        element_path.emplace_back();
+        for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
+        {
+            const String & element_name = tuple_type->getElementNames()[i];
+            element_path.back() = element_name;
+            const auto * element_default = find_default(Nested::concatenateName(name_and_type->name, element_name), element_path);
+
+            if (element_default && (!own_value || struct_paths.contains(element_path)))
+                value.push_back(element_default->value);
+            else if (own_value)
+                value.push_back(own_value->at(i));
+            else
+                value.push_back(tuple_type->getElement(i)->getDefault());
+        }
+        column_mapper.setIcebergInitialDefault(
+            name_and_type->name,
+            ColumnMapper::IcebergInitialDefault{std::move(value), name_and_type->type, *struct_id, /*is_column=*/ path.size() == 1});
+    }
 }
 
 }

@@ -10,6 +10,7 @@
 #include <Common/StringUtils.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
@@ -77,7 +78,8 @@ void startMessage(WriteBuffer & buf, const String & message_name, size_t indent)
 void writeFieldDefinition(WriteBuffer & buf, const String & type_name, const String & column_name, size_t & field_index, size_t indent)
 {
     writeIndent(buf, indent);
-    writeString(fmt::format("{} {} = {};\n", type_name, getSchemaFieldName(column_name), field_index++), buf);
+    writeString(fmt::format("{} {} = {};\n", type_name, getSchemaFieldName(column_name), field_index), buf);
+    ++field_index;
 }
 
 String prepareAndGetProtobufTypeName(WriteBuffer & buf, const DataTypePtr & data_type, const String & column_name, size_t indent);
@@ -173,6 +175,8 @@ String prepareEnumAndGetProtobufTypeName(WriteBuffer & buf, const DataTypePtr & 
 
 String prepareAndGetProtobufTypeName(WriteBuffer & buf, const DataTypePtr & data_type, const String & column_name, size_t indent)
 {
+    checkStackSize();
+
     TypeIndex type_id = data_type->getTypeId();
 
     switch (data_type->getTypeId())

@@ -29,10 +29,14 @@ class ConditionSelectivityEstimator : public WithContext
     {
         Float64 true_sel;
         Float64 null_sel;
+        /// A default factor stood in for statistics somewhere in this selectivity.
+        bool uses_default = false;
 
         Selectivity() : true_sel(0), null_sel(0) {}
         explicit Selectivity(Float64 true_sel_) : true_sel(true_sel_), null_sel(0) {}
-        Selectivity(Float64 true_sel_, Float64 null_sel_) : true_sel(true_sel_), null_sel(null_sel_) {}
+        Selectivity(Float64 true_sel_, Float64 null_sel_, bool uses_default_ = false)
+            : true_sel(true_sel_), null_sel(null_sel_), uses_default(uses_default_) {}
+        [[nodiscard]] static Selectivity fromDefaultFactor(Float64 true_sel_) { return {true_sel_, 0, true}; }
         [[nodiscard]] Selectivity applyNot() const;
         [[nodiscard]] Selectivity applyOr(const Selectivity & other) const;
         [[nodiscard]] Selectivity applyAnd(const Selectivity & other) const;
@@ -201,7 +205,10 @@ public:
     void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
+    /// The estimator, or nullptr if no statistics were added.
     [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
+    /// The estimator also when no statistics were added: it knows the rows and estimates every condition by a default factor.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimatorWithoutColumnStatistics() const { return estimator; }
 
 private:
     bool has_data = false;

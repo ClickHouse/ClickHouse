@@ -1,6 +1,8 @@
+#include <Common/StringUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Planner/PlannerExpressionAnalysis.h>
 
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/FilterDescription.h>
 
@@ -19,6 +21,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/ValidationUtils.h>
 #include <Analyzer/WindowNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/InterpolateNode.h>
@@ -45,7 +48,12 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsUInt64 automatic_parallel_replicas_mode;
+    extern const SettingsBool make_distributed_plan;
 }
 
 namespace ErrorCodes
@@ -157,6 +165,49 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
     return true;
 }
 
+/// A function of constants only. After aggregation such a key is computed again from the expression.
+bool isFunctionOfConstants(const QueryTreeNodePtr & key)
+{
+    if (!key->as<FunctionNode>())
+        return false;
+
+    std::stack<const IQueryTreeNode *> nodes;
+    nodes.push(key.get());
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+
+        if (node->as<ConstantNode>())
+            continue;
+
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isOrdinaryCall() || function_node->getFunctionName() == "arrayJoin"
+            || !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
+            return false;
+
+        for (const auto & child : function_node->getArguments())
+            nodes.push(child.get());
+        for (const auto & child : function_node->getParameters())
+            nodes.push(child.get());
+    }
+
+    return true;
+}
+
+/// A key that is a constant expression the analyzer has not folded, which it does not do for a value of 1 MiB or more.
+bool isUnfoldedConstantKey(const QueryTreeNodePtr & key, const ActionsDAG::NodeRawConstPtrs & dag_nodes)
+{
+    if (dag_nodes.size() != 1)
+        return false;
+
+    const auto * column_const = dag_nodes[0]->column ? typeid_cast<const ColumnConst *>(dag_nodes[0]->column.get()) : nullptr;
+    if (!column_const || column_const->getDataColumn().isDummy())
+        return false;
+
+    return isFunctionOfConstants(key);
+}
+
 /** Construct aggregation analysis result if query tree has GROUP BY or aggregates.
   * Actions before aggregation are added into actions chain, if result is not null optional.
   */
@@ -170,6 +221,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     auto & query_node = query_tree->as<QueryNode &>();
 
     auto aggregate_function_nodes = collectAggregateFunctionNodes(query_tree);
+    validateAggregateAndWindowFunctionArguments(aggregate_function_nodes);
     auto aggregates_descriptions = extractAggregateDescriptions(aggregate_function_nodes, *planner_context);
 
     ColumnsWithTypeAndName available_columns_after_aggregation;
@@ -193,12 +245,24 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);
 
     /// Add expressions from GROUP BY
+    /// WITH TOTALS produces an extra summary row in which all GROUP BY keys are meaningless and
+    /// must be reported as NULL when group_by_use_nulls is enabled, so the keys become Nullable too.
     bool group_by_use_nulls = planner_context->getQueryContext()->getSettingsRef()[Setting::group_by_use_nulls]
-        && (query_node.isGroupByWithGroupingSets() || query_node.isGroupByWithRollup() || query_node.isGroupByWithCube());
+        && (query_node.isGroupByWithGroupingSets() || query_node.isGroupByWithRollup() || query_node.isGroupByWithCube()
+            || (query_node.isGroupByWithTotals()
+                && planner_context->getQueryContext()->getSettingsRef()[Setting::group_by_use_nulls_with_totals]));
 
     bool is_secondary_query = planner_context->getQueryContext()->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
     bool is_distributed_query = planner_context->getQueryContext()->isDistributed();
     bool check_constants_for_group_by_key = is_secondary_query || is_distributed_query;
+
+    /// Removing a key changes the keys of this plan only, so it is done only when no other server runs a part of the aggregation.
+    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
+    bool aggregation_is_local = !check_constants_for_group_by_key
+        && planner_context->getQueryContext()->getClientInfo().distributed_depth == 0
+        && !settings[Setting::allow_experimental_parallel_reading_from_replicas]
+        && !settings[Setting::automatic_parallel_replicas_mode]
+        && !settings[Setting::make_distributed_plan];
 
     if (query_node.hasGroupBy())
     {
@@ -210,6 +274,11 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                 grouping_sets_parameters_list.emplace_back();
                 auto & grouping_sets_parameters = grouping_sets_parameters_list.back();
 
+                /// An unfolded constant key is removed only when another key of the set stays: whether a set
+                /// without keys returns a row for empty input is decided for the whole aggregation.
+                bool another_key_stays = std::ranges::any_of(grouping_set_keys_list_node_typed.getNodes(),
+                    [](const QueryTreeNodePtr & key) { return !key->as<ConstantNode>() && !isFunctionOfConstants(key); });
+
                 for (auto & grouping_set_key_node : grouping_set_keys_list_node_typed.getNodes())
                 {
                     const auto * constant_key = grouping_set_key_node->as<ConstantNode>();
@@ -220,6 +289,14 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
                     auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, grouping_set_key_node);
                     correlated_subtrees.assertEmpty("in aggregation keys");
+
+                    if (!constant_key && aggregation_is_local && isUnfoldedConstantKey(grouping_set_key_node, expression_dag_nodes))
+                    {
+                        group_by_with_constant_keys = true;
+                        if (!group_by_use_nulls && !aggregates_descriptions.empty() && another_key_stays)
+                            continue;
+                    }
+
                     aggregation_keys.reserve(expression_dag_nodes.size());
 
                     for (auto & expression_dag_node : expression_dag_nodes)
@@ -267,6 +344,10 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
             /// `GROUPING` is resolved against the full key list, so dropping a constant key here would
             /// lose grouping levels: `GROUP BY CUBE(1, number)` would produce the sets of a single key.
             bool keep_constant_keys = query_node.isGroupByWithRollup() || query_node.isGroupByWithCube();
+            /// Without aggregate functions such a key is removed only when another key stays, so that rows are still grouped.
+            bool remove_unfolded_constant_keys = !keep_constant_keys
+                && (!aggregates_descriptions.empty()
+                    || std::ranges::any_of(query_node.getGroupBy().getNodes(), [](const auto & key) { return !isFunctionOfConstants(key); }));
 
             for (auto & group_by_key_node : query_node.getGroupBy().getNodes())
             {
@@ -279,6 +360,14 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
                 auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, group_by_key_node);
                 correlated_subtrees.assertEmpty("in aggregation keys");
+
+                if (!constant_key && aggregation_is_local && isUnfoldedConstantKey(group_by_key_node, expression_dag_nodes))
+                {
+                    group_by_with_constant_keys = true;
+                    if (remove_unfolded_constant_keys)
+                        continue;
+                }
+
                 aggregation_keys.reserve(expression_dag_nodes.size());
 
                 for (auto & expression_dag_node : expression_dag_nodes)
@@ -366,6 +455,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
     if (window_function_nodes.empty())
         return {};
 
+    validateAggregateAndWindowFunctionArguments(window_function_nodes);
     auto window_descriptions = extractWindowDescriptions(window_function_nodes, *planner_context);
 
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);
@@ -996,9 +1086,14 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
         auto project_names = projection_analysis_result.projection_column_names_with_display_aliases;
         const auto & interpolated_column_names = sort_analysis_result_optional->interpolated_column_names;
         /// A result column takes the interpolated values only if it is the column the target interpolates.
+        /// The target is lower-cased with `enable_case_insensitive_syntax`, a result column of `*` keeps its real name.
+        const bool ignore_case = query_node.getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
         for (auto & [name, alias] : project_names)
-            if (auto it = interpolated_column_names.find(alias); it != interpolated_column_names.end() && it->second == name)
-                name = sort_analysis_result_optional->interpolate_target_column_names.at(alias);
+        {
+            auto it = interpolated_column_names.find(ignore_case ? toLowerCopyASCII(alias) : alias);
+            if (it != interpolated_column_names.end() && it->second == name)
+                name = sort_analysis_result_optional->interpolate_target_column_names.at(it->first);
+        }
 
         project_names_actions->dag.project(project_names, keep_inputs);
     }
