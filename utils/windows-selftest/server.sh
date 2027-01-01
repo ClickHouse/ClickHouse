@@ -233,6 +233,20 @@ run()
     check "a query over HTTP" "1" \
         "$(curl --silent --show-error --max-time 60 "http://127.0.0.1:$http_port/?query=SELECT%201")"
 
+    # Set the default ports in the config. With no explicit port or TLS mode, the client probes
+    # both ports with `Socket::select`. A numeric host gives each port just one address to try,
+    # so the wait uses the full connection timeout, which exceeds a signed 32-bit count of seconds.
+    cat > probe.xml << EOF
+<clickhouse>
+    <tcp_port>$tcp_port</tcp_port>
+    <tcp_port_secure>29420</tcp_port_secure>
+</clickhouse>
+EOF
+    local result
+    result=$(timeout "$timeout" "${command[@]}" client --config-file="$binary_dir/probe.xml" --host=127.0.0.1 \
+        --connect_timeout=3000000000 --tcp_keep_alive_timeout=0 --query "SELECT 1") || return 1
+    check "automatic port selection with a large timeout" "1" "${result//$'\r'/}"
+
     check "queries over the native protocol" $'1000\t499500' \
         "$(query "
             CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;

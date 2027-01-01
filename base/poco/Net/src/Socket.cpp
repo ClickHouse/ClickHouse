@@ -14,16 +14,15 @@
 
 #include "Poco/Net/Socket.h"
 #include "Poco/Net/StreamSocketImpl.h"
+#include "Poco/Net/WaitUntilDeadline.h"
 #include "Poco/Timestamp.h"
 #include <algorithm>
 #include <string.h> // FD_SET needs memset on some platforms, so we can't use <cstring>
 #if defined(POCO_HAVE_FD_EPOLL)
 #include <sys/epoll.h>
-#include "Poco/Net/WaitUntilDeadline.h"
 #elif defined(POCO_HAVE_FD_POLL)
 #include "Poco/SharedPtr.h"
 #include <poll.h>
-#include "Poco/Net/WaitUntilDeadline.h"
 #endif
 
 
@@ -306,9 +305,7 @@ int Socket::select(SocketList& readList, SocketList& writeList, SocketList& exce
 	int rc;
 	do
 	{
-		struct timeval tv;
-		tv.tv_sec  = (long) remainingTime.totalSeconds();
-		tv.tv_usec = (long) remainingTime.useconds();
+		auto tv = socketTimeoutToTimeval(remainingTime);
 		Poco::Timestamp start;
 		rc = ::select(nfd + 1, &fdRead, &fdWrite, &fdExcept, &tv);
 		if (rc < 0 && SocketImpl::lastError() == POCO_EINTR)

@@ -11,6 +11,7 @@
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
+#include <Poco/Net/WaitUntilDeadline.h>
 #include <Poco/Timespan.h>
 
 #include <Poco/Process.h>
@@ -36,6 +37,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <thread>
@@ -62,6 +64,38 @@ struct SocketPair
     Poco::Net::StreamSocket client{server.address()};
     Poco::Net::StreamSocket accepted{server.acceptConnection()};
 };
+
+
+/// The client's port probe waits for writability with `Socket::select`. Converting the timeout
+/// through a signed 32-bit count of seconds would give Winsock a negative `tv_sec`.
+void largeSocketTimeouts()
+{
+    SocketPair pair;
+    const Poco::Timespan timeout(3'000'000'000 * Poco::Timespan::SECONDS + 500'000);
+    /// Wine can return a ready socket even for an invalid timeout, so check the conversion too.
+    const auto tv = Poco::Net::socketTimeoutToTimeval(timeout);
+    check(tv.tv_sec == std::numeric_limits<long>::max() && tv.tv_usec == 500'000, "select gets a valid timeval");
+
+    Poco::Net::Socket::SocketList read_list;
+    Poco::Net::Socket::SocketList write_list{pair.client};
+    Poco::Net::Socket::SocketList except_list{pair.client};
+    check(Poco::Net::Socket::select(read_list, write_list, except_list, timeout) == 1 && !write_list.empty(),
+        "select accepts a timeout above 2^31 seconds on a writable socket");
+
+    auto remaining = timeout;
+    constexpr int select_write = Poco::Net::Socket::SELECT_WRITE;
+    check(pair.client.impl()->waitForSendOrReceive(remaining, select_write) == select_write,
+        "waitForSendOrReceive accepts a timeout above 2^31 seconds");
+
+    pair.client.setReceiveTimeout(timeout);
+    Poco::Timespan actual;
+    pair.client.getOption(SOL_SOCKET, SO_RCVTIMEO, actual);
+    check(actual.totalMilliseconds() == std::numeric_limits<DWORD>::max(), "the Winsock receive timeout saturates in milliseconds");
+
+    pair.client.setReceiveTimeout(Poco::Timespan(500));
+    pair.client.getOption(SOL_SOCKET, SO_RCVTIMEO, actual);
+    check(actual.totalMilliseconds() == 1, "a sub-millisecond receive timeout rounds up to one millisecond");
+}
 
 
 /// Winsock has no per-call `MSG_DONTWAIT`; ClickHouse's Poco defines the flag anyway and strips
@@ -580,6 +614,7 @@ int main(int, char **)
     /// which is where the server does it.
     Poco::Net::initializeNetwork();
 
+    largeSocketTimeouts();
     dontWaitOnIdleSocketReportsWouldBlock();
     dontWaitOnReadySocketReceives();
     dontWaitOnWritableSocketSends();
