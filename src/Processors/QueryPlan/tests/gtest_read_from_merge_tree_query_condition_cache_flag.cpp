@@ -402,6 +402,8 @@ TEST(ReadFromMergeTreeRowLevelFilterSteps, RoundTripKeepsRowPolicyStep)
     TableFixture fixture;
 
     auto read = fixture.makeRead(makePolicyAndAdditionalFilters(fixture));
+    /// The field of an earlier version of the step, written next to the filter.
+    read->setParallelReplicasReadSuffix(1);
 
     String bytes = serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
     auto restored = deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
