@@ -44,6 +44,7 @@ fail_next_bucket_metadata = [False]  # set by the test: the next `buckets.get` a
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True  # the headers and the body are separate writes: do not wait for a delayed ACK between
     def log_message(self, *args):  # the fake service is silent, the test owns stderr
         return
     def reply(self, code, body=b"", content_type="application/json", headers=()):
@@ -219,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
     def handle_request(self):
         url = urlsplit(self.path)
         query = parse_qs(url.query, keep_blank_values=True)
+        if url.path in ("/stats", "/fail_bucket_metadata") and self.command != "GET":
+            return self.reply(200, b"", "text/plain")  # a `HEAD` of the `url` table function must not reset anything
         if url.path == "/stats":  # for the test itself: what has happened since the last such request
             with lock:
                 line = "server-side copies: %s, refused: %s, data files downloaded: %d, uploaded: %d\n" % (
@@ -266,19 +269,27 @@ cat > "${DIR}/config.xml" <<EOF
 </clickhouse>
 EOF
 
-# The tables and the disk are kept in `--path` between the calls.
+# All the queries run in a single `clickhouse-local` process: every start of it loads all the tables from their disks,
+# which would make the test too slow. A failed query prints its error and the session goes on with the next one.
 run() {
     # shellcheck disable=SC2086 # CLICKHOUSE_LOCAL includes arguments.
     env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
-        ${CLICKHOUSE_LOCAL} --config-file "${DIR}/config.xml" --path "${DIR}/local" --use_native_gcs 1 --async_insert 0 --query "$1" 2>&1
+        ${CLICKHOUSE_LOCAL} --config-file "${DIR}/config.xml" --path "${DIR}/local" --use_native_gcs 1 --async_insert 0 \
+        --ignore-error --query "$1" 2>&1
 }
 
+QUERIES=""
+# Asks the fake service for something, the answer is not printed.
+ask() {
+    QUERIES+="SELECT * FROM url('${URL}/$1', RawBLOB) FORMAT Null;"
+}
 # Arguments: the title, the query. Prints the outcome of the query and what the fake service saw meanwhile.
 check() {
-    local out
-    out=$(run "$2")
-    echo "$1: $(grep -o -m 1 -E 'BACKUP_CREATED|RESTORED|S3_ERROR|GOOGLE_CLOUD_ERROR' <<< "${out}" || echo "${out}")"
-    echo "    $(${CLICKHOUSE_CURL} -sS "${URL}/stats")"
+    QUERIES+="SELECT 'title: $1' FORMAT TSVRaw; $2 FORMAT TSVRaw; SELECT * FROM url('${URL}/stats', RawBLOB) FORMAT RawBLOB;"
+}
+# The same, but only the outcome of the query is printed.
+check_outcome() {
+    QUERIES+="SELECT 'title: $1' FORMAT TSVRaw; $2 FORMAT TSVRaw;"
 }
 
 GCS_DISK="disk(name = 'native_gcs', type = object_storage, object_storage_type = gcs, metadata_type = local,
@@ -289,19 +300,19 @@ HEADERS_DISK="disk(name = 'headers_gcs', type = object_storage, object_storage_t
     endpoint = '${URL}/bucket/headers_disk/', no_sign_request = true, header0 = 'x-goog-meta-test: 1')"
 
 for table_and_disk in "data ${GCS_DISK}" "encrypted ${ENCRYPTED_DISK}" "nested ${NESTED_DISK}" "headers ${HEADERS_DISK}"; do
-    run "
+    QUERIES+="
 CREATE TABLE ${table_and_disk%% *} (n UInt64, s String CODEC(NONE)) ENGINE = MergeTree ORDER BY n
 SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, disk = ${table_and_disk#* };
 INSERT INTO ${table_and_disk%% *} SELECT number, randomString(1000) FROM numbers(2000);
 "
 done
-${CLICKHOUSE_CURL} -sS "${URL}/stats" > /dev/null
+ask stats
 
 # A single retry is allowed by the backup settings, even though the disk itself allows none. It applies to the rewrites
 # and to the request for the storage class of the destination bucket.
-${CLICKHOUSE_CURL} -sS "${URL}/fail_bucket_metadata"
+ask fail_bucket_metadata
 check "backup" "BACKUP TABLE data TO S3('${URL}/backups/backup', 'key', 'secret') SETTINGS backup_restore_s3_retry_attempts = 1"
-${CLICKHOUSE_CURL} -sS "${URL}/fail_bucket_metadata"
+ask fail_bucket_metadata
 check "restore" "RESTORE TABLE data AS restored FROM S3('${URL}/backups/backup', 'key', 'secret') SETTINGS backup_restore_s3_retry_attempts = 1"
 check "restore without a generation" \
     "RESTORE TABLE data AS restored_unversioned FROM S3('${URL}/backups/backup', 'unversioned', 'secret')"
@@ -341,15 +352,29 @@ check "restore from a bucket the disk cannot access" \
     "RESTORE TABLE data AS restored_through_buffers FROM S3('${URL}/forbidden/backup', 'key', 'secret')"
 
 # The disk can read the data file, but the credentials of the query cannot: the disk must not read it for the query.
-check "restore with credentials that cannot read the data" \
-    "RESTORE TABLE data AS stolen FROM S3('${URL}/backups/backup', 'limited', 'secret')" | sed -n '1p'
-check "restore after the data file was replaced" \
-    "RESTORE TABLE data AS replaced FROM S3('${URL}/backups/archive', 'stale', 'secret')" | sed -n '1p'
+check_outcome "restore with credentials that cannot read the data" \
+    "RESTORE TABLE data AS stolen FROM S3('${URL}/backups/backup', 'limited', 'secret')"
+check_outcome "restore after the data file was replaced" \
+    "RESTORE TABLE data AS replaced FROM S3('${URL}/backups/archive', 'stale', 'secret')"
 
-echo "the restored tables are equal to the original one:"
-checks=""
+QUERIES+="SELECT 'the restored tables are equal to the original one:' FORMAT TSVRaw;"
 for pair in "data restored" "data restored_unversioned" "data restored_through_buffers" "encrypted restored_encrypted" "nested restored_nested" \
     "nested restored_nested_streamed" "headers restored_headers"; do
-    checks+="SELECT '${pair#* }', (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair%% *}) = (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair#* });"
+    QUERIES+="SELECT '${pair#* }', (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair%% *}) = (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair#* });"
 done
-run "${checks}"
+
+# A title is followed by the outcome of its query: the status of the backup or the restore, or the error. The answer of
+# the fake service about what it saw meanwhile follows the outcome.
+run "${QUERIES}" | awk '
+    /^title: / { title = substr($0, 8); next }
+    /^Received exception:$|^\(query: / { next }
+    title != "" {
+        if (match($0, /BACKUP_CREATED|RESTORED|S3_ERROR|GOOGLE_CLOUD_ERROR/))
+            print title ": " substr($0, RSTART, RLENGTH)
+        else
+            print title ": " $0
+        title = ""
+        next
+    }
+    /^server-side copies: / { print "    " $0; next }
+    { print }'
