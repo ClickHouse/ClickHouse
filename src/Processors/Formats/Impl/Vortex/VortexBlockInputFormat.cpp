@@ -2,11 +2,15 @@
 
 #if USE_VORTEX
 
+#include <Core/Settings.h>
 #include <DataTypes/TypeTree.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
+#include <IO/CompressedReadBufferWrapper.h>
 #include <IO/ReadBuffer.h>
 #include <IO/SharedThreadPools.h>
+#include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCSchemaReader.h>
@@ -20,6 +24,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <Processors/Formats/Impl/Vortex/VortexColumnExporter.h>
 #include <Processors/Formats/Impl/Vortex/VortexFFIHelpers.h>
+#include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <Processors/Port.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -31,6 +36,7 @@
 #include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
@@ -55,6 +61,9 @@ namespace ProfileEvents
 extern const Event VortexScanSplits;
 extern const Event VortexPrewhereStepRows;
 extern const Event VortexScanEmptySplits;
+extern const Event VortexPrunedFiles;
+extern const Event VortexPrunedSplits;
+extern const Event VortexDecodeMicroseconds;
 extern const Event VortexConvertMicroseconds;
 extern const Event VortexReadWaitMicroseconds;
 extern const Event VortexReadMinMaxFromStatistics;
@@ -63,6 +72,11 @@ extern const Event VortexScanSkippedBuckets;
 
 namespace DB
 {
+
+namespace Setting
+{
+extern const SettingsBool use_vortex_metadata_cache;
+}
 
 namespace ErrorCodes
 {
@@ -129,6 +143,14 @@ extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * spli
 extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t row_begin, uint64_t row_end)
 {
     return static_cast<VortexBlockInputFormat *>(context)->onChunk(split, split_index, row_begin, row_end);
+}
+
+extern "C" void vortexFFIUsageCallback(void * context, FFI_VortexScanUsage usage);
+extern "C" void vortexFFIUsageCallback(void *, FFI_VortexScanUsage usage)
+{
+    ProfileEvents::increment(ProfileEvents::VortexPrunedFiles, usage.pruned_files);
+    ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits, usage.empty_splits);
+    ProfileEvents::increment(ProfileEvents::VortexPrunedSplits, usage.pruned_splits);
 }
 
 extern "C" void vortexFFIFinishCallback(void * context, const char * error);
@@ -243,6 +265,12 @@ void VortexBlockInputFormat::onNotify(FFI_VortexTaskQueue queue) noexcept
     }
 }
 
+static int64_t runDecodeTasks(const FFI_VortexRuntime * runtime, uint32_t max_tasks, char ** error)
+{
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::VortexDecodeMicroseconds);
+    return vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, max_tasks, error);
+}
+
 void VortexBlockInputFormat::driveQueue(FFI_VortexTaskQueue queue) noexcept
 {
     /// With one shared pool the CPU drivers run the reads as well; otherwise a file that got no
@@ -257,7 +285,7 @@ void VortexBlockInputFormat::driveQueue(FFI_VortexTaskQueue queue) noexcept
         char * error = nullptr;
         int64_t tasks = 0;
         if (drive_cpu)
-            tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 16, &error);
+            tasks = runDecodeTasks(runtime, /* max_tasks */ 16, &error);
         if (tasks >= 0 && drive_io)
         {
             int64_t io_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 16, &error);
@@ -382,9 +410,16 @@ bool VortexBlockInputFormat::applyFilterSteps(DeliveredPiece & piece) const
         if (kept.empty())
             kept.assign(mask.begin(), mask.end());
         else
+        {
             for (size_t row = 0, step_row = 0; row < num_rows; ++row)
+            {
                 if (kept[row])
-                    kept[row] = mask[step_row++];
+                {
+                    kept[row] = mask[step_row];
+                    ++step_row;
+                }
+            }
+        }
         rows = passed;
     }
 
@@ -455,11 +490,11 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
 {
     try
     {
-        ProfileEvents::increment(ProfileEvents::VortexScanSplits);
-
         DeliveredSplit split;
         if (source)
         {
+            ProfileEvents::increment(ProfileEvents::VortexScanSplits);
+
             Stopwatch convert_watch;
             SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::VortexConvertMicroseconds, convert_watch.elapsedMicroseconds()); });
 
@@ -473,10 +508,6 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
 
             if (scan_has_buckets && std::ranges::any_of(split.pieces, [](const auto & piece) { return piece.chunk.getNumRows() > 0; }))
                 recordRowsOfBuckets(row_begin, row_end, split);
-        }
-        else
-        {
-            ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits);
         }
 
         {
@@ -634,9 +665,19 @@ void VortexBlockInputFormat::prepareReader()
     const size_t io_threads = std::max<size_t>(maxDrivers(FFI_VortexTaskQueue::IO), 1);
 
     read_context = std::make_unique<VortexReadContext>();
-    reader = openVortexReader(runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs);
+    VortexMetadataCache::MappedPtr cached_footer;
+    if (metadata_cache)
+        cached_footer = metadata_cache->getFooter(metadata_cache_key);
+    reader = openVortexReader(
+        runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs, cached_footer.get());
     if (!reader)
         return;
+    if (metadata_cache && !cached_footer)
+    {
+        /// Null for a file that is not worth opening with its footer.
+        if (VortexFooterPtr footer{vortex_ffi_reader_footer(reader)})
+            metadata_cache->set(metadata_cache_key, std::move(footer));
+    }
 
     if (format_settings.parquet.allow_geoparquet_parser)
     {
@@ -798,6 +839,7 @@ void VortexBlockInputFormat::prepareReader()
     FFI_VortexScanCallbacks callbacks{};
     callbacks.context = this;
     callbacks.on_chunk = vortexFFIChunkCallback;
+    callbacks.on_usage = vortexFFIUsageCallback;
     callbacks.on_finish = vortexFFIFinishCallback;
 
     /// A split can reach `onChunk` before `vortex_ffi_scan_create` has returned, so the schema it
@@ -935,7 +977,8 @@ VortexBlockInputFormat::readMinMaxFromStatistics(const VectorWithMemoryTracking<
 Chunk VortexBlockInputFormat::takePendingPiece()
 {
     auto & split = *pending_split;
-    DeliveredPiece piece = std::move(split.pieces[split.next_piece++]);
+    DeliveredPiece piece = std::move(split.pieces[split.next_piece]);
+    ++split.next_piece;
 
     if (split.next_piece == split.pieces.size())
     {
@@ -1094,7 +1137,7 @@ Chunk VortexBlockInputFormat::read()
         {
             lock.unlock();
             char * error = nullptr;
-            int64_t cpu_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 8, &error);
+            int64_t cpu_tasks = runDecodeTasks(runtime, /* max_tasks */ 8, &error);
             int64_t io_tasks = cpu_tasks < 0 ? 0 : vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 8, &error);
             if (cpu_tasks < 0 || io_tasks < 0)
                 throwVortexError(error, read_context->getException());
@@ -1150,11 +1193,20 @@ Chunk VortexBlockInputFormat::read()
     }
 }
 
+void VortexBlockInputFormat::setMetadataCache(std::shared_ptr<Vortex::VortexMetadataCache> cache, String key)
+{
+    metadata_cache = std::move(cache);
+    metadata_cache_key = std::move(key);
+}
+
 void VortexBlockInputFormat::resetParser()
 {
     /// The scan tasks read through the buffer the base class is about to drain.
     closeReader();
     IInputFormat::resetParser();
+
+    /// The next buffer can be another file.
+    metadata_cache.reset();
 
     pending_rows_without_columns = 0;
     rows_without_columns_selection = nullptr;
@@ -1186,6 +1238,8 @@ void VortexBlockInputFormat::resetReadBuffer()
     /// Same here: the buffer the scan tasks read through is about to be released.
     closeReader();
     IInputFormat::resetReadBuffer();
+    /// The next buffer can be another file.
+    metadata_cache.reset();
 }
 
 const BlockMissingValues * VortexBlockInputFormat::getMissingValues() const
@@ -1244,11 +1298,16 @@ void VortexFileBucketInfo::serialize(WriteBuffer & buffer, size_t /*protocol_ver
 
 void VortexFileBucketInfo::deserialize(ReadBuffer & buffer, size_t /*protocol_version*/)
 {
+    /// The count comes from the peer, so the list grows as the elements arrive.
     size_t size = 0;
     readVarUInt(size, buffer);
-    bucket_ids.resize(size);
-    for (auto & bucket : bucket_ids)
+    bucket_ids.clear();
+    for (size_t i = 0; i < size; ++i)
+    {
+        size_t bucket = 0;
         readVarUInt(bucket, buffer);
+        bucket_ids.push_back(bucket);
+    }
 }
 
 String VortexFileBucketInfo::getIdentifier() const
@@ -1304,7 +1363,8 @@ void VortexSchemaReader::initializeIfNeeded()
         *read_context,
         file_schema,
         /* io_threads */ 1,
-        /* is_remote_fs */ false);
+        /* is_remote_fs */ false,
+        /* footer */ nullptr);
 }
 
 NamesAndTypesList VortexSchemaReader::readSchema()
@@ -1339,6 +1399,38 @@ std::optional<size_t> VortexSchemaReader::readNumberOrRows()
 void registerInputFormatVortex(FormatFactory & factory);
 void registerInputFormatVortex(FormatFactory & factory)
 {
+    /// With the path and the version of the file, its footer can be cached.
+    factory.registerRandomAccessInputFormatWithMetadata(
+        "Vortex",
+        [](ReadBuffer & buf,
+           const Block & sample,
+           const FormatSettings & settings,
+           const ReadSettings & /* read_settings */,
+           bool is_remote_fs,
+           FormatParserSharedResourcesPtr parser_shared_resources,
+           FormatFilterInfoPtr format_filter_info,
+           const std::optional<RelativePathWithMetadata> & object_with_metadata,
+           const ContextPtr & context) -> InputFormatPtr
+        {
+            auto format = std::make_shared<VortexBlockInputFormat>(
+                buf,
+                std::make_shared<const Block>(sample),
+                settings,
+                std::move(parser_shared_resources),
+                std::move(format_filter_info),
+                is_remote_fs);
+            /// The version identifies the bytes of the file, not the bytes decompressed from them.
+            if (object_with_metadata && context->getSettingsRef()[Setting::use_vortex_metadata_cache]
+                && !dynamic_cast<const CompressedReadBufferWrapper *>(&buf))
+            {
+                /// A zero-sized cache keeps nothing, so it is not even looked up.
+                auto cache = context->tryGetVortexMetadataCache();
+                auto key = VortexMetadataCache::makeKey(*object_with_metadata);
+                if (cache && cache->maxSizeInBytes() != 0 && key)
+                    format->setMetadataCache(std::move(cache), std::move(*key));
+            }
+            return format;
+        });
     factory.registerRandomAccessInputFormat(
         "Vortex",
         [](ReadBuffer & buf,
@@ -1456,6 +1548,7 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 | `output_format_vortex_parallel_encoding` | Compress in up to [max_threads](/reference/settings/session-settings/max-threads#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled. | `1` |
 | `max_parsing_threads`                    | The number of threads that decode Vortex files (shared by the files read in parallel by one query). `1` disables the thread pool: the file is then read inside `read`, on the thread of the query pipeline. | number of cores |
 | `max_download_threads`                   | The number of threads that read the file. `0` makes the reads share the decoding threads. | `4` |
+| `use_vortex_metadata_cache`              | Take the parsed footer of a file from a cache of the server, so that a file read again is opened without a read of its footer. | `1` |
 
 As in other columnar formats, only the columns used by the query are read from the file, and
 columns missing in the file are filled with default values.

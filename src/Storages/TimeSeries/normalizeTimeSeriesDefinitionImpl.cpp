@@ -20,7 +20,9 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/hasNullable.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/StorageFactory.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -667,18 +669,37 @@ namespace
         return result;
     }
 
-    /// The value of `index_granularity` of an inner samples table generated for `settings`: the `*_index_granularity` setting if set,
-    /// otherwise the default of the setting for a table with buckets of samples (its rows are much bigger than the rows
-    /// of the tables of earlier versions, so the default is smaller), or the default of the earlier versions.
+    /// `index_granularity` of an inner samples or tags table: the `*_index_granularity` setting if set, else its default for the table's version.
     UInt64 getIndexGranularityFromSettings(const TimeSeriesSettings & settings, ViewTarget::Kind inner_table_kind)
     {
-        chassert((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples));
+        chassert((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples) || (inner_table_kind == ViewTarget::Tags));
+        const bool is_tags = (inner_table_kind == ViewTarget::Tags);
         const bool is_samples = (inner_table_kind == ViewTarget::Samples);
 
-        const auto & setting = settings[is_samples ? TimeSeriesSetting::samples_index_granularity : TimeSeriesSetting::recent_samples_index_granularity];
-        if (setting.isChanged() || settings.hasBucketedSamples())
+        const auto & setting = is_tags ? settings[TimeSeriesSetting::tags_index_granularity]
+            : is_samples ? settings[TimeSeriesSetting::samples_index_granularity]
+            : settings[TimeSeriesSetting::recent_samples_index_granularity];
+        const UInt64 version = settings[TimeSeriesSetting::version];
+
+        if (setting.isChanged())
             return setting.value;
-        return is_samples ? 32768 : 8192;
+
+        if (is_tags)
+        {
+            if (version < TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES)
+                return 8192;
+        }
+        else
+        {
+            /// The rows of a table with buckets of samples are much bigger, so its default is smaller.
+            if (!settings.hasBucketedSamples())
+                return is_samples ? 32768 : 8192;
+
+            if (is_samples && (version < TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES))
+                return 256;
+        }
+
+        return setting.value;
     }
 
     ASTPtr getDefaultTagsIndex()
@@ -1613,7 +1634,7 @@ namespace
                 }
 
                 remove_settings({
-                    {"index_granularity", settings[TimeSeriesSetting::tags_index_granularity].value},
+                    {"index_granularity", getIndexGranularityFromSettings(settings, ViewTarget::Tags)},
                     {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}});
 
                 /// The partition key of a table with a row per time bucket is the `tags_partition_by` setting if set, otherwise the default one.
@@ -1668,13 +1689,15 @@ namespace
 
     /// Adds missing required columns to an inner table's column list, building them in canonical order.
     /// Existing columns are taken from `inner_table_columns`; missing columns are created with the given type.
+    /// `generate_codecs` is false if the inner engine doesn't apply column codecs.
     /// Returns true if the column list was modified.
     bool normalizeInnerColumns(
         ASTColumns & inner_table_columns,
         ViewTarget::Kind inner_table_kind,
         const TimeSeriesSettings & time_series_settings,
         const ResolvedTimeSeriesTypes & resolved_types,
-        const StorageID & table_id)
+        const StorageID & table_id,
+        bool generate_codecs)
     {
         /// Build a map of the existing inner columns by name.
         std::map<String, ASTPtr> original;
@@ -1761,9 +1784,11 @@ namespace
                 }
 
                 /// Generated `timestamp` and `value` columns get the generated codecs, explicitly declared columns keep the user's codecs.
-                if (auto * timestamp_decl = add_column_if_missing(TimeSeriesColumnNames::Timestamp, dataTypeToAST(resolved_types.timestamp_type)))
+                auto * timestamp_decl = add_column_if_missing(TimeSeriesColumnNames::Timestamp, dataTypeToAST(resolved_types.timestamp_type));
+                if (timestamp_decl && generate_codecs)
                     timestamp_decl->setCodec(getDefaultTimestampCodec());
-                if (auto * value_decl = add_column_if_missing(TimeSeriesColumnNames::Value, dataTypeToAST(resolved_types.value_type)))
+                auto * value_decl = add_column_if_missing(TimeSeriesColumnNames::Value, dataTypeToAST(resolved_types.value_type));
+                if (value_decl && generate_codecs)
                     value_decl->setCodec(getDefaultValueCodec(time_series_settings));
 
                 break;
@@ -2438,7 +2463,7 @@ namespace
                     set_sorting_key(std::move(key_columns));
                 }
 
-                set_merge_tree_setting("index_granularity", settings[TimeSeriesSetting::tags_index_granularity], settings[TimeSeriesSetting::tags_index_granularity].value);
+                set_merge_tree_setting("index_granularity", settings[TimeSeriesSetting::tags_index_granularity], getIndexGranularityFromSettings(settings, ViewTarget::Tags));
 
                 /// The TimeSeries `tags` inner table keeps the tag columns (and the `tags` Map) outside
                 /// the sorting key, but they are functionally dependent on `id`, which is part of it: every group of
@@ -2799,6 +2824,73 @@ namespace
         }
     }
 
+    /// Whether a trailing `NULL` or `DEFAULT NULL` makes the declared `type` `Nullable` when the column is created.
+    bool declaresNullableType(const ASTColumnDeclaration & column_declaration, const ASTPtr & type)
+    {
+        if (column_declaration.null_modifier)
+        {
+            if (!*column_declaration.null_modifier)
+                return false;
+            auto data_type = DataTypeFactory::instance().tryGet(type);
+            return data_type && !data_type->isNullable();
+        }
+        const auto * literal = column_declaration.getDefaultExpression() ? column_declaration.getDefaultExpression()->as<ASTLiteral>() : nullptr;
+        if (column_declaration.default_specifier != ColumnDefaultSpecifier::Default || !literal || !literal->value.isNull())
+            return false;
+        auto data_type = DataTypeFactory::instance().tryGet(type);
+        return data_type && !hasNullable(data_type);
+    }
+
+    /// `DEFAULT NULL` made the dictionary type of a declared `LowCardinality` `Nullable`, and any other declared type `Nullable`.
+    ASTPtr makeDeclaredNullableType(const ASTColumnDeclaration & column_declaration, const ASTPtr & type)
+    {
+        const auto * declared = column_declaration.getType()->as<ASTDataType>();
+        if (!column_declaration.null_modifier && declared && declared->name == "LowCardinality" && declared->getArguments()
+            && declared->getArguments()->children.size() == 1)
+            return makeASTDataType("LowCardinality", makeASTDataType("Nullable", declared->getArguments()->children[0]));
+        return makeASTDataType("Nullable", type);
+    }
+
+    /// Reads the types of a stored definition (its inner columns and the `id_type` setting) as `getStoredDataType` does,
+    /// and the type of an inner column made `Nullable` by a trailing `NULL` or `DEFAULT NULL` as a stored `Nullable(...)`.
+    void rewriteStoredTypes(ASTCreateQuery & create_query)
+    {
+        if (create_query.storage && create_query.storage->settings)
+        {
+            for (auto & change : create_query.storage->settings->changes)
+            {
+                if (change.name == "id_type" && change.value.getType() == Field::Types::String
+                    && isRewrittenStoredDataType(change.value.safeGet<String>()))
+                    change.value = getStoredDataType(change.value.safeGet<String>())->getName();
+            }
+        }
+
+        for (auto kind : getTargetKinds())
+        {
+            auto * inner_columns = create_query.getTargetInnerColumns(kind);
+            if (!inner_columns || !inner_columns->columns)
+                continue;
+            for (const auto & column : inner_columns->columns->children)
+            {
+                auto & column_declaration = column->as<ASTColumnDeclaration &>();
+                if (!column_declaration.getType())
+                    continue;
+                ASTPtr type = getStoredDataTypeAST(column_declaration.getType());
+                if (declaresNullableType(column_declaration, type))
+                {
+                    const ASTPtr nullable = makeDeclaredNullableType(column_declaration, type);
+                    const ASTPtr stored = getStoredDataTypeAST(nullable);
+                    if (stored != nullable && DataTypeFactory::instance().tryGet(stored))
+                    {
+                        type = stored;
+                        column_declaration.null_modifier.reset();
+                    }
+                }
+                column_declaration.setType(std::move(type));
+            }
+        }
+    }
+
     /// Normalizes the definition of the table from the clause `AS <other_table>`:
     /// the stored metadata of the old table can be written by an older version.
     boost::intrusive_ptr<const ASTCreateQuery> normalizeASCreateQuery(const ASTCreateQuery & as_create_query)
@@ -3029,6 +3121,11 @@ namespace
 }
 
 
+void rewriteTimeSeriesStoredTypes(ASTCreateQuery & create_query)
+{
+    rewriteStoredTypes(create_query);
+}
+
 void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const NormalizeTimeSeriesDefinitionParams & params)
 {
     chassert(create_query.is_time_series_table);
@@ -3039,6 +3136,9 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     /// Whether the create query may come from an older version, so it can be converted to the current form.
     /// A fresh definition is excluded: it must be written in the current form already.
     bool can_convert = !isFreshDefinition(params.mode) || params.is_restore_from_backup;
+
+    if (can_convert)
+        rewriteStoredTypes(create_query);
 
     /// Convert the create_query if it was created before the `version` setting was introduced.
     if (can_convert && !hasExplicitTimeSeriesVersion(create_query))
@@ -3231,7 +3331,15 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                 auto inner_columns = create_query.getTargetInnerColumns(kind)
                     ? boost::static_pointer_cast<ASTColumns>(create_query.getTargetInnerColumns(kind)->clone())
                     : make_intrusive<ASTColumns>();
-                if (normalizeInnerColumns(*inner_columns, kind, settings, resolved_types, table_id))
+                /// A generated inner engine is of the MergeTree family.
+                bool generate_codecs = true;
+                if (const auto * declared_inner_engine = create_query.getTargetInnerEngine(kind); declared_inner_engine && declared_inner_engine->engine)
+                {
+                    const auto & storages = StorageFactory::instance().getAllStorages();
+                    auto it = storages.find(declared_inner_engine->engine->name);
+                    generate_codecs = (it == storages.end()) || it->second.features.applies_column_codecs;
+                }
+                if (normalizeInnerColumns(*inner_columns, kind, settings, resolved_types, table_id, generate_codecs))
                     create_query.setTargetInnerColumns(kind, inner_columns);
 
                 /// Validate the user-provided types of the inner columns the same way external targets are validated.

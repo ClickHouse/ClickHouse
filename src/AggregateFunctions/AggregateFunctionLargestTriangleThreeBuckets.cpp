@@ -181,50 +181,19 @@ public:
 
     static DataTypePtr createResultType(const DataTypes & arguments)
     {
-        TypeIndex x_type = arguments[0]->getTypeId();
-        TypeIndex y_type = arguments[1]->getTypeId();
-
-        UInt32 x_scale = 0;
-        UInt32 y_scale = 0;
-
-        if (const auto * datetime64_type = typeid_cast<const DataTypeDateTime64 *>(arguments[0].get()))
-        {
-            x_scale = datetime64_type->getScale();
-        }
-
-        if (const auto * datetime64_type = typeid_cast<const DataTypeDateTime64 *>(arguments[1].get()))
-        {
-            y_scale = datetime64_type->getScale();
-        }
-
-        DataTypes types = {getDataTypeFromTypeIndex(x_type, x_scale), getDataTypeFromTypeIndex(y_type, y_scale)};
+        DataTypes types = {getResultElementType(arguments[0]), getResultElementType(arguments[1])};
 
         auto tuple = make_intrusive<DataTypeTuple>(std::move(types));
 
         return make_intrusive<DataTypeArray>(tuple);
     }
 
-    static DataTypePtr getDataTypeFromTypeIndex(TypeIndex type_index, UInt32 scale)
+    /// Date and time arguments keep their own type, so the time zone and the scale of `DateTime64` are preserved.
+    static DataTypePtr getResultElementType(const DataTypePtr & type)
     {
-        DataTypePtr data_type;
-        switch (type_index)
-        {
-            case TypeIndex::Date:
-                data_type = make_intrusive<DataTypeDate>();
-                break;
-            case TypeIndex::Date32:
-                data_type = make_intrusive<DataTypeDate32>();
-                break;
-            case TypeIndex::DateTime:
-                data_type = make_intrusive<DataTypeDateTime>();
-                break;
-            case TypeIndex::DateTime64:
-                data_type = make_intrusive<DataTypeDateTime64>(scale);
-                break;
-            default:
-                data_type = make_intrusive<DataTypeNumber<Float64>>();
-        }
-        return data_type;
+        if (isDateOrDate32(type) || isDateTime(type) || isDateTime64(type))
+            return type;
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -431,7 +400,7 @@ largestTriangleThreeBuckets(n)(x, y)
     FunctionDocumentation::Parameters parameters = {
         {"n", "Number of points in the resulting series.", {"UInt64"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with two elements..", {"Array(Tuple(Float64, Float64))"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with two elements. `Date`, `Date32`, `DateTime` and `DateTime64` coordinates keep the type of the argument, including the time zone; other coordinates are returned as `Float64`.", {"Array(Tuple(Float64, Float64))"}};
     FunctionDocumentation::Examples examples = {
     {
         "Downsampling time series data",

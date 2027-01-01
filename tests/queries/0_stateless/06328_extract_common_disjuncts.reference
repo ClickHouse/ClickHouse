@@ -1,0 +1,47 @@
+-- the rest of the conjuncts is a contradiction
+WHERE __table1.id = 7
+WHERE (__table1.id = 7) AND (__table1.y > 0)
+WHERE ((__table1.id = 7) OR (__table1.s = \'a\')) AND (__table1.y >= 0)
+WHERE __table1.id = 7
+-- the contradiction follows from a chain of comparisons
+WHERE __table1.id = 7
+-- the factored disjunct contradicts another conjunct
+WHERE 0
+-- a conjunct that is the shared disjunct implies the others
+WHERE (__table1.id = 7) AND (__table1.y = 0)
+WHERE (__table1.id = 7) OR (__table1.s = \'a\')
+-- PREWHERE
+PREWHERE __table1.id = 7
+-- the shared disjunct can be NULL: the filter is NULL for the same rows as before
+WHERE __table1.n = 7
+-- kept: the rest can be true together, can be NULL, has a non-deterministic function, or the shared disjunct has one
+WHERE ((__table1.x > 5) OR (__table1.id = 7)) AND ((__table1.x > 3) OR (__table1.id = 7))
+WHERE ((__table1.n > 5) OR (__table1.id = 7)) AND ((__table1.n < 3) OR (__table1.id = 7))
+WHERE (((rand() % 9) > 5) OR (__table1.id = 7)) AND (((rand() % 9) < 3) OR (__table1.id = 7))
+WHERE ((__table1.x > 5) OR (rand() = 7)) AND ((__table1.x < 3) OR (rand() = 7))
+WHERE ((__table1.x > 5) OR (__table1.id = 7) OR (__table1.s = \'a\')) AND ((__table1.x > 3) OR (__table1.id = 7) OR (__table1.s = \'a\'))
+-- kept: a String is compared with a FixedString after padding, so `s >= toFixedString(\'9\', 2) AND s <= \'9\'` holds for 9
+WHERE ((__table1.s >= _CAST(\'9\\0\', \'FixedString(2)\')) OR (__table1.id = 7)) AND ((__table1.s <= \'9\') OR (__table1.id = 7))
+2
+-- kept: a FixedString is padded to the length of another FixedString, and it is compared with the name of an Enum
+-- without the padding: the comparisons below hold for the row
+WHERE ((__table1.s >= _CAST(\'a\\0\\0\', \'FixedString(3)\')) OR (__table1.id = 7)) AND ((__table1.s <= _CAST(\'a\\0\', \'FixedString(2)\')) OR (__table1.id = 7))
+1
+1
+-- kept: the values of composite types are not compared in the order of the constants, as a NULL in an array is
+-- its greatest element, and a String in a tuple is padded too: the comparisons below hold for the row
+WHERE ((__table1.a = _CAST([1], \'Array(UInt8)\')) OR (__table1.id = 7)) AND ((__table1.a < _CAST([NULL], \'Array(Nullable(Nothing))\')) OR (__table1.id = 7))
+1
+WHERE ((tuple(__table1.s) >= _CAST(tuple(\'9\\0\'), \'Tuple(FixedString(2))\')) OR (__table1.id = 7)) AND ((tuple(__table1.s) <= _CAST(tuple(\'9\'), \'Tuple(String)\')) OR (__table1.id = 7))
+1
+-- the factored disjunct is of a composite type: nothing is decided about the new conjunction
+WHERE (__table1.a = _CAST([1], \'Array(UInt8)\')) AND (__table1.a < _CAST([NULL], \'Array(Nullable(Nothing))\'))
+1
+-- kept without the setting
+WHERE ((__table1.x > 5) OR (__table1.id = 7)) AND ((__table1.x < 3) OR (__table1.id = 7))
+-- the primary key is used for the factored disjunct
+Condition: (id in [7, 7])
+Condition: true
+-- the results are the same with and without the optimization
+1	1	1	0	1	1	100	700	1
+1	1	1	0	1	1	100	700	1
