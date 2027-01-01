@@ -12,13 +12,16 @@ builds MasterCI made for that commit through the job cache.
     head with a green one.
 
   - `wait_for_master_builds` (pre-hook of MasterTests) waits until MasterCI has
-    finished the builds the test jobs need for the head commit. The cache lookup
-    runs after the pre-hooks, so once the builds are done they are cache hits and
-    are not built a second time. If one of them failed in MasterCI the run fails:
-    there is nothing to test. If MasterCI never shows a run on the commit it fails
-    after a short creation budget: GitHub creates the run seconds after the push,
-    so an absence that long is permanent. A run seen once keeps the full build
-    wait, since a later empty answer is not a dispatch that never happened. It
+    finished the builds the test jobs need for the head commit. MasterCI runs on
+    the native Praktika engine, so the statuses are read from its workflow result
+    JSON in the report bucket (`_master_ci_report`), not from a GitHub Actions
+    run. The cache lookup runs after the pre-hooks, so once the builds are done
+    they are cache hits and are not built a second time. If one of them failed in
+    MasterCI the run fails: there is nothing to test. If MasterCI never shows a
+    report for the commit it fails after a creation budget: the orchestrator
+    writes the initial report minutes after picking up the push, so an absence
+    that long means the run was never triggered. A report seen once keeps the full
+    build wait, since a later missing read is not a run that never happened. It
     also sets the commit authors of the batch, so that the Slack feed notifies
     everyone whose commit the run tests, not only the head commit's author.
 
@@ -29,16 +32,25 @@ This is the same gate as `PrivateMasterTests` uses in the private repository,
 except that there the hourly skip is decided inside the run.
 """
 
+import gzip
+import json
 import time
+from pathlib import Path
 
 from praktika._environment import _Environment
 from praktika.gh import GH
-from praktika.gh_auth import GHAuth
+from praktika.info import Info
+from praktika.s3 import S3
+from praktika.settings import Settings
+from praktika.utils import Utils
 
 from ci.defs.defs import BASE_BRANCH
 from ci.workflows.master import master_test_build_jobs
 
-MASTER_WORKFLOW_FILE = "master.yml"
+# MasterCI runs on the native Praktika engine (no GitHub Actions `master.yml` run),
+# so its per-job statuses are read from its workflow result JSON in the report
+# bucket, not from the Actions API.
+MASTER_WORKFLOW_NAME = "MasterCI"
 TESTS_WORKFLOW_FILE = "master_tests.yml"
 CONFIG_JOB_NAME = "Config Workflow"
 ROBOT_TOKEN_SECRET_NAME = "ROBOT_CLICKHOUSE_COMMIT_TOKEN"
@@ -49,14 +61,13 @@ ROBOT_TOKEN_SECRET_NAME = "ROBOT_CLICKHOUSE_COMMIT_TOKEN"
 # after the push). The Config Workflow timeout (WAIT_TIMEOUT_SEC + 30 minutes) must
 # stay below the GitHub default job timeout of 6 hours.
 WAIT_TIMEOUT_SEC = 5 * 3600
-# GitHub creates the run itself within seconds of the push, long before its builds
-# start: of the 1001 master commits of 2026-11-16..2026-11-23, 999 got one at 6
-# seconds at p50 and 26 at most. One still missing this long was never created.
-RUN_ABSENT_TIMEOUT_SEC = 10 * 60
+# The native orchestrator writes MasterCI's initial workflow report (every job
+# PENDING) as soon as it picks up the push and runs its Config Workflow, a few
+# minutes after the push. No report for this long means MasterCI was never
+# triggered for the commit (e.g. the push was not enqueued), so there is nothing
+# to wait for. Generous because native orchestrator pickup can lag when backed up.
+RUN_ABSENT_TIMEOUT_SEC = 30 * 60
 POLL_INTERVAL_SEC = 60
-# `gh` below holds the one installation token the Config Workflow minted before
-# the pre-hooks, and installation tokens expire in about an hour.
-GH_AUTH_REFRESH_SEC = 30 * 60
 # The GitHub API answers 5xx and 429 now and then (a single HTTP 502 failed run
 # 38248084450), so retry them with a backoff from 4 s up to 60 s.
 GH_API_ATTEMPTS = 5
@@ -83,20 +94,26 @@ def _run_jobs(repo, run_id):
     return jobs
 
 
-def _master_run(repo, sha):
-    """(run id, status) of the MasterCI run of the commit, None if not created yet."""
-    runs = _gh_api_lines(
-        f"repos/{repo}/actions/workflows/{MASTER_WORKFLOW_FILE}/runs?head_sha={sha}&event=push&per_page=100",
-        ".workflow_runs[] | [.id, .status] | @tsv",
-    )
-    if len(runs) > 1:
-        raise RuntimeError(
-            f"Expected at most one MasterCI run for [{sha}], found [{runs}]"
-        )
-    if not runs:
+def _master_ci_report(branch, sha):
+    """(top-level status, {job name: status}) of the native MasterCI workflow
+    result for `sha`, or None if its report does not exist yet. Statuses are
+    `Result.Status` values (OK/SKIPPED/PENDING/RUNNING/FAIL/ERROR). MasterCI runs
+    on the native Praktika engine, so there is no GitHub Actions run to query; the
+    per-job statuses live in its result JSON in the report bucket, written and
+    updated by the orchestrator as jobs progress."""
+    norm = Utils.normalize_string(MASTER_WORKFLOW_NAME)
+    s3_path = f"{Settings.S3_REPORT_BUCKET}/REFs/{branch}/{sha}/{norm}/result_{norm}.json"
+    local = Path(Settings.TEMP_DIR) / f"masterci_result_{sha}.json"
+    if not S3.copy_file_from_s3(s3_path=s3_path, local_path=str(local), no_strict=True):
         return None
-    run_id, status = runs[0].split("\t")
-    return run_id, status
+    raw = local.read_bytes()
+    # Reports are uploaded gzip-encoded (Result.copy_result_to_s3); the S3 read
+    # returns the stored bytes, so gunzip when the gzip magic is present.
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    data = json.loads(raw)
+    statuses = {r.get("name", ""): r.get("status", "") for r in data.get("results", [])}
+    return data.get("status", ""), statuses
 
 
 def _tests_runs(repo):
@@ -172,63 +189,61 @@ def wait_for_master_builds():
     env.JOB_KV_DATA["changed_files"] = []
     env.dump()
     _set_batch_authors(env, runs)
-    return _wait_for_builds(repo, sha, [j.name for j in master_test_build_jobs])
+    return _wait_for_builds(env.BRANCH, sha, [j.name for j in master_test_build_jobs])
 
 
-def _wait_for_builds(repo, sha, build_job_names):
+def _wait_for_builds(branch, sha, build_job_names):
     required = [CONFIG_JOB_NAME, *build_job_names]
+    # A required build is satisfied by OK or SKIPPED (a cache hit in MasterCI is
+    # skipped there), the Config Workflow by OK only; FAIL/ERROR means there is
+    # nothing to test. PENDING/RUNNING/missing means not finished yet.
+    failed = ("FAIL", "ERROR")
+    report_url = Info.get_specific_report_url_static(
+        0, branch, sha, "", MASTER_WORKFLOW_NAME
+    )
     deadline = time.monotonic() + WAIT_TIMEOUT_SEC
-    # The budget ends at the first sighting: an empty answer after one is a
-    # deleted run or a transient list read, not a dispatch that never happened,
-    # and the builds of such a run are owed the full wait.
+    # The budget ends at the first sighting: a missing report after one is a
+    # transient read, not a run that never happened, and its builds are owed the
+    # full wait.
     absent_deadline = time.monotonic() + RUN_ABSENT_TIMEOUT_SEC
-    run_seen = False
-    next_gh_auth = time.monotonic() + GH_AUTH_REFRESH_SEC
+    report_seen = False
     while True:
-        if time.monotonic() >= next_gh_auth:
-            # `GHAuth.auth` mints at most once per process, so force it. No
-            # workflow: resolving one here re-mangles the shared jobs and
-            # changes their cache keys.
-            if GHAuth.auth(force=True, no_strict=True):
-                next_gh_auth = time.monotonic() + GH_AUTH_REFRESH_SEC
-        master_run = _master_run(repo, sha)
-        if master_run is None:
-            if not run_seen and time.monotonic() > absent_deadline:
+        report = _master_ci_report(branch, sha)
+        if report is None:
+            if not report_seen and time.monotonic() > absent_deadline:
                 raise RuntimeError(
-                    f"GitHub created no MasterCI run for [{sha}] within "
+                    f"No MasterCI report for [{sha}] within "
                     f"{RUN_ABSENT_TIMEOUT_SEC // 60} minutes of this gate starting, "
                     "so there will be no builds to test. Once master advances to a "
                     "head that has one, its run tests this commit in that batch."
                 )
-            run_id, pending = None, ["MasterCI run"]
+            pending = ["MasterCI report"]
         else:
-            run_seen = True
-            run_id, run_status = master_run
-            run_url = f"https://github.com/{repo}/actions/runs/{run_id}"
-            jobs = _run_jobs(repo, run_id)
+            report_seen = True
+            top_status, jobs = report
+            # The whole run (perf, clickbench, ...) may still be RUNNING while the
+            # builds are done - only treat a missing required job as fatal once the
+            # run itself has reached a terminal status.
+            run_terminal = top_status not in ("PENDING", "RUNNING", "")
             pending = []
             for name in required:
-                if name not in jobs and run_status == "completed":
-                    raise RuntimeError(
-                        f"MasterCI run {run_url} for [{sha}] has no job [{name}]"
-                    )
-                status, conclusion = jobs.get(name, ("", ""))
-                if status != "completed":
-                    pending.append(name)
+                status = jobs.get(name, "")
+                allowed = ("OK",) if name == CONFIG_JOB_NAME else ("OK", "SKIPPED")
+                if status in allowed:
                     continue
-                allowed = ["success"]
-                if name != CONFIG_JOB_NAME:
-                    # A build that was a cache hit in MasterCI is skipped there.
-                    allowed.append("skipped")
-                if conclusion not in allowed:
+                if status in failed:
                     raise RuntimeError(
-                        f"MasterCI job [{name}] concluded [{conclusion}] for [{sha}] "
-                        f"in {run_url}, there are no builds to test"
+                        f"MasterCI job [{name}] concluded [{status}] for [{sha}] "
+                        f"in {report_url}, there are no builds to test"
                     )
+                if not status and run_terminal:
+                    raise RuntimeError(
+                        f"MasterCI run for [{sha}] finished [{top_status}] with no "
+                        f"job [{name}] in {report_url}"
+                    )
+                pending.append(name)
         if not pending:
-            print(
-                f"MasterCI run [{run_id}] has finished the required builds for [{sha}]"
-            )
+            print(f"MasterCI has finished the required builds for [{sha}] ({report_url})")
             return True
         if time.monotonic() > deadline:
             raise TimeoutError(
