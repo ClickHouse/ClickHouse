@@ -43,8 +43,9 @@ static std::pair<Block, Block> getHeaders(const StorageSnapshotPtr & storage_sna
 static Block getSampleBlock(const Block & non_virtual_header, const Block & virtual_header)
 {
     auto header = non_virtual_header;
+    /// A physical column overrides the virtual column with the same name.
     for (const auto & column : virtual_header)
-        header.insert(column);
+        header.insertUnique(column);
 
     return header;
 }
@@ -357,8 +358,9 @@ Chunk NATSSource::generateImpl(std::unique_lock<std::mutex> & consumer_lock)
         return {};
 
     auto result_columns = executor.getResultColumns();
-    for (auto & column : virtual_columns)
-        result_columns.push_back(std::move(column));
+    for (size_t i = 0; i < virtual_columns.size(); ++i)
+        if (!non_virtual_header.has(virtual_header.getByPosition(i).name))
+            result_columns.push_back(std::move(virtual_columns[i]));
 
     return Chunk(std::move(result_columns), total_rows);
 }

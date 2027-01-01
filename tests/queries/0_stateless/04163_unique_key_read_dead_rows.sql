@@ -8,6 +8,7 @@
 --   6. make_distributed_plan: the read falls back to local execution, which applies the bitmap
 --   7. top-k: a skip-index top-k read returns the live top row, not the dead one its minmax holds
 --   8. vector index: a nearest-neighbour read returns the live nearest row, not the dead one the index shortlists
+--   9. transactions: a read is refused after the transaction failed, also when it failed setting a snapshot below the watermark
 
 SET enable_unique_key = 1;
 
@@ -222,3 +223,24 @@ SELECT 'vector' AS step, k, L2Distance(vec, [0., 0.]) AS d FROM uk_vector ORDER 
 SETTINGS vector_search_with_rescoring = 0, vector_search_index_fetch_multiplier = 1;  -- 2 1
 
 DROP TABLE uk_vector;
+
+-- 9. transactions: red if either read runs (no error). Snapshots up to 32 are reserved, so 33 is the first one a commit
+-- gets: below the watermark after the writes above, so `SET TRANSACTION SNAPSHOT` fails and the transaction with it.
+DROP TABLE IF EXISTS uk_snapshot;
+
+CREATE TABLE uk_snapshot (k UInt64)
+ENGINE = MergeTree
+UNIQUE KEY (k)
+ORDER BY (k);
+
+BEGIN TRANSACTION;
+SET TRANSACTION SNAPSHOT 33;  -- { serverError INVALID_TRANSACTION }
+SELECT count() FROM uk_snapshot;  -- { serverError INVALID_TRANSACTION }
+ROLLBACK;
+
+BEGIN TRANSACTION;
+SELECT throwIf(1);  -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+EXPLAIN SELECT count() FROM uk_snapshot;  -- { serverError INVALID_TRANSACTION }
+ROLLBACK;
+
+DROP TABLE uk_snapshot;

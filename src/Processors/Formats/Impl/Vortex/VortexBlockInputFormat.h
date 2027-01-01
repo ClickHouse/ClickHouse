@@ -19,6 +19,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
+#include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <mutex>
 #include <optional>
 
@@ -34,6 +35,7 @@ namespace DB::Vortex
 {
 struct VortexReadContext;
 class VortexFile;
+class VortexMetadataCache;
 }
 
 namespace DB::ArrowIPC
@@ -103,6 +105,9 @@ public:
     VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override;
     bool isTopKFilterApplied() const override;
 
+    /// Takes the footer of the file from `cache` under `key`, or puts it there once it is read. Until the buffer is reset.
+    void setMetadataCache(std::shared_ptr<Vortex::VortexMetadataCache> cache, String key);
+
     void resetParser() override;
 
     void resetReadBuffer() override;
@@ -146,10 +151,15 @@ private:
     {
         VectorWithMemoryTracking<DeliveredPiece> pieces;
         size_t next_piece = 0;
+        /// The scan delivered rows, so its permit is released when the split is handed out, even with no piece left.
+        bool holds_permit = false;
     };
 
     /// Converts one block of a split into pieces and appends them to `split`.
     void exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split);
+
+    /// Keeps the rows of `piece` that pass `filter_steps`, in the columns of the header. False if no row is left.
+    bool applyFilterSteps(DeliveredPiece & piece) const;
 
     /// Records that the buckets of the rows `[row_begin, row_end)` returned the rows of `split`, see `getMatchedBuckets`.
     void recordRowsOfBuckets(UInt64 row_begin, UInt64 row_end, const DeliveredSplit & split);
@@ -217,6 +227,11 @@ private:
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
     /// The requested types of the header columns, keyed by `RecordBatchDecoder::bindRequestedTypes`: the hints the decoder reads the batches with.
     UnorderedMapWithMemoryTracking<String, DataTypePtr> requested_types;
+    /// The header and then the inputs of `filter_steps` that it does not have.
+    Block read_header;
+    VectorWithMemoryTracking<Vortex::VortexFilterStep> filter_steps;
+    /// For each of `filter_steps`, the columns of `read_header` that the header or a later step reads.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<UInt8>> columns_read_after_step;
 
     /// Cancellation can arrive on any thread, so the lifetime of the scan handle is serialized.
     std::mutex scan_mutex;
@@ -287,6 +302,10 @@ private:
     FormatFilterInfoPtr format_filter_info;
     const bool is_remote_fs;
     const LoggerPtr log = getLogger("VortexBlockInputFormat");
+
+    /// See `setMetadataCache`.
+    std::shared_ptr<Vortex::VortexMetadataCache> metadata_cache;
+    String metadata_cache_key;
 
     std::atomic<int> is_stopped{0};
     bool preserve_order = false;

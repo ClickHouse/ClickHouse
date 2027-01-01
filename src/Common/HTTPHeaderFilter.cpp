@@ -18,6 +18,9 @@ namespace ErrorCodes
 
 void HTTPHeaderFilter::checkHeaders(const HTTPHeaderEntries & entries) const
 {
+    if (entries.empty())
+        return;
+
     std::lock_guard guard(mutex);
 
     for (const auto & entry : entries)

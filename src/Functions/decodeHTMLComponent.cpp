@@ -86,6 +86,9 @@ namespace
                 dst_pos += bytes_to_copy;
                 src_pos = entity_pos;
 
+                if (entity_pos == src_end)
+                    break;
+
                 ++entity_pos;
 
                 const char * entity_end = find_first_symbols<';'>(entity_pos, src_end);
@@ -186,7 +189,7 @@ namespace
 
         [[maybe_unused]] static bool isValidNumericEntity(const char * src, const char * end, uint32_t & code_point)
         {
-            if (src + strlen("#") >= end)
+            if (static_cast<size_t>(end - src) <= strlen("#"))
                 return false;
             if (src[0] != '#' || (end - src > 1 + max_decimal_length_of_unicode_point))
                 return false;
