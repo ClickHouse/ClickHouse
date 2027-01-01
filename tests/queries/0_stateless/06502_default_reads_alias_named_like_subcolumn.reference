@@ -15,6 +15,9 @@ PREWHERE on the ALIAS	11	11	11
 PREWHERE on the ALIAS	11	11	11
 PREWHERE on the twin	11	11	11
 PREWHERE on the twin	11	11	11
+-- an ALIAS column without such a subcolumn: the part stores no other column, so it is read to know the number of rows
+[8,10]
+[8,10]
 -- the stored subcolumn is read for the keys of the table
 FINAL	11	11	11
 SAMPLE	11	11	11

@@ -3,6 +3,7 @@
 -- The queries print both, and they must be equal.
 
 DROP TABLE IF EXISTS t_old;
+DROP TABLE IF EXISTS t_only_column;
 DROP TABLE IF EXISTS t_keys;
 DROP TABLE IF EXISTS t_horizontal;
 DROP TABLE IF EXISTS t_vertical;
@@ -56,6 +57,14 @@ SELECT 'with the stored columns', p_quoted, p_unquoted, p_twin, size_quoted, siz
 SELECT 'PREWHERE on the tuple', p_quoted, p_unquoted, p_twin FROM t_old PREWHERE tupleElement(tup, 'p') = 777 ORDER BY id;
 SELECT 'PREWHERE on the ALIAS', p_quoted, p_unquoted, p_twin FROM t_old PREWHERE `tup.p` = 11 ORDER BY id;
 SELECT 'PREWHERE on the twin', p_quoted, p_unquoted, p_twin FROM t_old PREWHERE twin_p = 11 ORDER BY id;
+
+SELECT '-- an ALIAS column without such a subcolumn: the part stores no other column, so it is read to know the number of rows';
+CREATE TABLE t_only_column (a UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_only_column VALUES (7), (9);
+ALTER TABLE t_only_column ADD COLUMN one UInt8 DEFAULT 1, ADD COLUMN b UInt64 DEFAULT a + 1;
+ALTER TABLE t_only_column MODIFY COLUMN a UInt64 ALIAS 100;
+SELECT arraySort(groupArray(b)) FROM t_only_column;
+SELECT arraySort(groupArray(b)) FROM t_only_column PREWHERE one = 1;
 
 SELECT '-- the stored subcolumn is read for the keys of the table';
 CREATE TABLE t_keys (id UInt64, public UInt64, tup Tuple(p UInt64))
@@ -286,6 +295,7 @@ SELECT countIf(explain ILIKE '%lazily read columns:%id%') > 0 AS id_is_lazy, cou
 FROM (EXPLAIN actions = 1 SELECT id, p_quoted, p_copy FROM t_lazy ORDER BY p_copy LIMIT 5);
 
 DROP TABLE t_old;
+DROP TABLE t_only_column;
 DROP TABLE t_keys;
 DROP TABLE t_horizontal;
 DROP TABLE t_vertical;

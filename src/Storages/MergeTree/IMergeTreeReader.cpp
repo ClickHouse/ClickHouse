@@ -579,10 +579,14 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         /// A subcolumn with the name of an `ALIAS` or `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`)
         /// is not that column. In the default expressions the name means the column, as on insert, so the subcolumn
         /// is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
-        auto is_named_as_not_stored = [&](const String & name) { return combined_columns.has(name) && !combined_columns.hasPhysical(name); };
+        /// If the table has no such subcolumn, the name is of the column itself, which can be read to know the number of rows.
+        auto is_named_as_not_stored = [&](const String & name)
+        {
+            return combined_columns.has(name) && !combined_columns.hasPhysical(name)
+                && combined_columns.hasSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name);
+        };
 
-        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `ALIAS` or
-        /// `EPHEMERAL` column is never read, so a column with its name there is such a subcolumn.
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`).
         /// The block may become empty, the number of rows is passed to the expressions separately.
         for (const auto & name : additional_columns.getNames())
             if (is_named_as_not_stored(name))
