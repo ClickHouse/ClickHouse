@@ -240,13 +240,13 @@ bool limitsPartitionsToRead(const StorageTimeSeries & storage, const ContextPtr 
             }
             if (auto distributed = castStorage<StorageDistributed>(target, DeferredTable::Load))
             {
-                /// A same-named local table proves nothing about the remote table's settings: only look it
-                /// up when this server is one of the cluster's shards, and treat remote-only targets as limited.
+                /// A same-named local table proves nothing about a remote shard's settings. Only a purely
+                /// local cluster can be checked through the coordinator's DatabaseCatalog.
                 auto cluster = distributed->tryGetCluster();
-                const bool is_local_cluster = cluster && std::any_of(
+                const bool has_remote_shard = !cluster || std::any_of(
                     cluster->getShardsInfo().begin(), cluster->getShardsInfo().end(),
-                    [](const auto & shard) { return shard.isLocal(); });
-                if (!is_local_cluster)
+                    [](const auto & shard) { return shard.hasRemoteConnections(); });
+                if (has_remote_shard)
                     return true;
                 auto remote = DatabaseCatalog::instance().tryGetTable(
                     StorageID{distributed->getRemoteDatabaseName(), distributed->getRemoteTableName()}, context);

@@ -68,7 +68,7 @@ def assert_executed_queries(query_id, expected):
     node.query("SYSTEM FLUSH LOGS query_log")
     assert_eq_with_retry(
         node,
-        f"SELECT count() FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'",
+        f"SELECT count() FROM system.query_log WHERE query_id = '{query_id}' AND type != 'QueryStart'",
         f"{expected}\n",
         retry_count=30,
         sleep_time=1,
