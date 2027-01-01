@@ -24,6 +24,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
 }
 
 namespace
@@ -107,7 +108,8 @@ public:
         QueryFolding folding;
         folding.skip = ifConstantConditionFoldingMergesGroupingKeys(*query_node, getContext());
         if (!folding.skip && getSettings()[Setting::group_by_use_nulls]
-            && (query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets()))
+            && (query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets()
+                || (query_node->isGroupByWithTotals() && getSettings()[Setting::group_by_use_nulls_with_totals])))
             folding.nullable_keys = collectGroupByKeyNodesAfterAggregation(*query_node, isFoldableIf);
         query_folding.push_back(std::move(folding));
     }
@@ -147,8 +149,8 @@ public:
         if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
             return;
 
-        /// After aggregation the planner finds a `Nullable` ROLLUP, CUBE or GROUPING SETS key by name, both for the key's copies
-        /// and for equal constants, so such a key does not become a constant.
+        /// After aggregation the planner finds a `Nullable` ROLLUP, CUBE, GROUPING SETS or WITH TOTALS key by name, both for the
+        /// key's copies and for equal constants, so such a key does not become a constant.
         if (argument_node->getNodeType() == QueryTreeNodeType::CONSTANT && folding.nullable_keys.contains(node))
             return;
 

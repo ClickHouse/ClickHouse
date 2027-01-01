@@ -1,6 +1,6 @@
 -- Tags: shard
--- ROLLUP, CUBE and GROUPING SETS keys `if` / `multiIf` with a constant condition the analyzer does not fold and a constant
--- chosen branch, with `group_by_use_nulls`.
+-- ROLLUP, CUBE, GROUPING SETS and WITH TOTALS keys `if` / `multiIf` with a constant condition the analyzer does not fold and
+-- a constant chosen branch, with `group_by_use_nulls`.
 
 SET group_by_use_nulls = 1;
 
@@ -15,3 +15,8 @@ SELECT count() + 1048576 AS s, toTypeName(s) FROM system.one GROUP BY if(toLowCa
 SELECT 1048576 AS a, leadInFrame(a) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS w, toTypeName(w) FROM system.one GROUP BY if(toLowCardinality(7), a, toString(dummy) >= 'x') WITH CUBE ORDER BY ALL;
 SELECT if(toLowCardinality(7), 1048576, toString(dummy) >= 'x') AS k, count() FROM system.one GROUP BY k WITH CUBE ORDER BY ALL;
 SELECT 1048576 AS a, arrayMap(x -> intDiv(a, x), [1, 2, 3]) AS m FROM remote('127.0.0.{1,2}', system.one) GROUP BY if(toLowCardinality(7), a, toString(dummy) >= 'x') WITH CUBE ORDER BY ALL;
+
+SELECT if(toLowCardinality(7), 1048576, toString(dummy) >= 'x') AS k, count() FROM system.one GROUP BY k WITH TOTALS;
+SELECT multiIf(toNullable(1), 1048576, toString(dummy) >= 'x') AS k, count() FROM system.one GROUP BY k WITH TOTALS;
+SELECT 1048576 AS a, arrayMap(x -> intDiv(a, x), [1, 2, 3]) AS m FROM system.one GROUP BY if(toLowCardinality(7), a, toString(dummy) >= 'x') WITH TOTALS;
+SELECT if(toLowCardinality(7), 1048576, toString(dummy) >= 'x') AS k, count() FROM remote('127.0.0.{1,2}', system.one) GROUP BY k WITH TOTALS;
