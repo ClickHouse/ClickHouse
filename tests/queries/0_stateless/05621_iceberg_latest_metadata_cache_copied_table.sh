@@ -29,6 +29,17 @@ ${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 --use_iceberg_metadata_files_c
     SELECT 'original', c0 FROM original ORDER BY c0;
 " -- --user_files_path="${DIR}"
 
+# A table created where the files of a dropped table were deleted does not open the dropped table's latest metadata file.
+${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 --iceberg_delete_data_on_drop=1 --use_iceberg_metadata_files_cache=1 --iceberg_metadata_staleness_ms=600000 -m -q "
+    CREATE TABLE recreated (c0 Int32) ENGINE = IcebergLocal('${DIR}/recreated/');
+    INSERT INTO recreated VALUES (4);
+    SELECT 'recreated', c0 FROM recreated;
+    DROP TABLE recreated SYNC;
+    CREATE TABLE recreated (c0 Int32) ENGINE = IcebergLocal('${DIR}/recreated/');
+    INSERT INTO recreated VALUES (5);
+    SELECT 'recreated', c0 FROM recreated;
+" -- --user_files_path="${DIR}"
+
 # Spellings of one directory open the same files: an insert through one is seen through the others,
 # and each keeps its own cached path, so a fresh open does not read through a removed symlink.
 TABLE_PATH="${USER_FILES_PATH}/${CLICKHOUSE_TEST_UNIQUE_NAME}/"
@@ -56,3 +67,10 @@ ${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 -m -q "
     INSERT INTO writer VALUES (3);
 "
 ${CLIENT} -q "SELECT 'plain', count() FROM plain"
+
+${CLIENT} -m -q "
+    DROP TABLE plain;
+    DROP TABLE dotted;
+    DROP TABLE linked;
+    DROP TABLE reopened;
+"
