@@ -56,6 +56,8 @@ SELECT 'gt 70000', count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_h
 SELECT 'top-K by the bounded count';
 SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c > 20000 ORDER BY c DESC, k LIMIT 3 SETTINGS query_plan_aggregation_having_count_pruning = 0, query_plan_aggregation_bucket_top_k = 1;
 SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c > 20000 ORDER BY c DESC, k LIMIT 3 SETTINGS query_plan_aggregation_having_count_pruning = 1, query_plan_aggregation_bucket_top_k = 1;
+-- The top-K holds the bound, so the prefilter has none.
+SELECT countIf(explain LIKE '%Top-K HAVING bound%'), countIf(explain LIKE '%HAVING pre-filter%') FROM (EXPLAIN actions = 1 SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c > 20000 ORDER BY c DESC, k LIMIT 3) SETTINGS query_plan_aggregation_having_count_pruning = 1, query_plan_aggregation_bucket_top_k = 1;
 -- An upper bound on the count, and a bound on another aggregate, say nothing about the least count.
 SELECT count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c < 20001 ORDER BY c LIMIT 1500) SETTINGS query_plan_aggregation_having_count_pruning = 0, query_plan_aggregation_bucket_top_k = 1;
 SELECT count(), sum(k), sum(c) FROM (SELECT k, count() AS c FROM t_having_pk GROUP BY k HAVING c < 20001 ORDER BY c LIMIT 1500) SETTINGS query_plan_aggregation_having_count_pruning = 1, query_plan_aggregation_bucket_top_k = 1;
