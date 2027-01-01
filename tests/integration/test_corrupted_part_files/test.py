@@ -16,6 +16,7 @@ Converted from stateless tests (which must not modify the server's data on disk)
 
 import base64
 import shlex
+import struct
 
 import pytest
 
@@ -652,6 +653,145 @@ def test_text_index_cached_segment_of_another_token(started_cluster):
     finally:
         bash(node1, f"rm -f {dct_backup} {dct_patched}")
         node1.query("DROP TABLE IF EXISTS t_alias SYNC")
+
+
+def test_vector_similarity_index_damaged(started_cluster):
+    # The search follows the slots, levels and sizes stored in the index file, so the load must refuse each damaged one.
+    node1.query("DROP TABLE IF EXISTS t_vector SYNC")
+
+    # Two connections per node put a part of the 40 nodes on upper levels. 'NONE' keeps the size of the file.
+    node1.query(
+        """
+        CREATE TABLE t_vector
+        (
+            k UInt64,
+            v Array(Float32),
+            INDEX idx v TYPE vector_similarity('hnsw', 'L2Distance', 4, 'bf16', 2, 32)
+        )
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+                 packed_skip_index_max_bytes = 0, replace_long_file_name_to_hash = 0, default_compression_codec = 'NONE'
+        """
+    )
+
+    backup = "/tmp/t_vector_index.orig"
+    try:
+        node1.query("INSERT INTO t_vector SELECT number, [number, number + 1, number * 2, 40 - number] FROM numbers(40)")
+        search = (
+            "SYSTEM DROP VECTOR SIMILARITY INDEX CACHE;"
+            " SELECT k FROM t_vector ORDER BY L2Distance(v, [1., 2, 3, 4]) LIMIT 3"
+        )
+        expected = cold_query(node1, search, {})
+        assert len(expected.splitlines()) == 3
+
+        index = get_active_part_path(node1, "t_vector") + "skp_idx_idx.idx"
+        bash(node1, f"cp {index} {backup}")
+        raw = base64.b64decode(bash(node1, f"/usr/bin/clickhouse compressor --decompress < {index} | base64 -w0"))
+
+        def write_index(data):
+            # The recompressed block carries a valid checksum.
+            bash(
+                node1,
+                f"echo {base64.b64encode(data).decode()} | base64 -d"
+                f" | /usr/bin/clickhouse compressor --codec NONE > {index}",
+            )
+
+        # The same bytes come back, so every damaged file below keeps the size too.
+        write_index(raw)
+        bash(node1, f"cmp {index} {backup}")
+
+        # The number of rows and the bytes per vector, the vectors, a 64-byte header, the graph header, the level of
+        # each node, the nodes.
+        rows, cols = struct.unpack_from("<2I", raw, 16)
+        head = 24 + rows * cols
+        graph = head + 64
+        size, connectivity, connectivity_base, _, entry = struct.unpack_from("<5Q", raw, graph)
+        levels_begin = graph + 40
+        levels = struct.unpack_from(f"<{size}h", raw, levels_begin)
+
+        # A node is its key (8 bytes), its level (2) and one list per level: the number of neighbors and their slots.
+        nodes, end = [], levels_begin + 2 * size
+        for level in levels:
+            nodes.append(end)
+            end += 10 + 4 + 4 * connectivity_base + level * (4 + 4 * connectivity)
+        assert end == len(raw)
+
+        def count(offset):
+            return struct.unpack_from("<I", raw, offset)[0]
+
+        # The first non-empty lists on level 0 and on level 1, and a node that has only level 0.
+        base = next(node + 10 for node in nodes if count(node + 10))
+        upper_lists = [node + 14 + 4 * connectivity_base for node, level in zip(nodes, levels) if level]
+        upper = next(offset for offset in upper_lists if count(offset))
+        low = levels.index(0)
+
+        def load_error(data):
+            write_index(data)
+            # Every allocation is tracked, or the query log can show 0 bytes for such a small query.
+            return cold_query_error(node1, search, {"log_comment": "t_vector_damaged", "max_untracked_memory": 0})
+
+        def damaged_error(offset, field, *values):
+            damaged = bytearray(raw)
+            struct.pack_into(field, damaged, offset, *values)
+            return load_error(damaged)
+
+        no_count = 2**64 - 1
+        for offset, field, values, message in [
+            (base + 4, "<I", [size], "neighbor slot exceeds node count"),
+            (base, "<I", [0xFFFF], "neighbors count exceeds connectivity"),
+            (nodes[0] + 8, "<h", [levels[0] + 1], "node level does not match the levels list"),
+            (graph + 32, "<Q", [size], "entry slot exceeds node count"),
+            (graph + 24, "<Q", [levels[entry] + 1], "max level exceeds entry node level"),
+            (levels_begin + 2 * low, "<h", [-1], "node level is out of range"),
+            (upper + 4, "<I", [low], "neighbor is not on the level"),
+            (head + 33, "<Q", [8], "vector size does not match the dimensions"),
+            (head + 13, "<B", [0xEE], "unknown metric or scalar kind"),
+            (graph + 8, "<2Q", [no_count, no_count], "connectivity exceeds the neighbors count range"),
+            # The size in bytes wraps around to the right one.
+            (head + 33, "<Q", [2**60 + 4], "vector size does not match the dimensions"),
+            (head + 41, "<B", [54], "the multi flag is not a boolean"),
+            (16, "<2I", [2**28, 0], "stored vectors are empty"),
+        ]:
+            error = damaged_error(offset, field, *values)
+            assert "INCORRECT_DATA" in error and f"Error: File is corrupted: {message}" in error
+
+        # usearch loads these: hamming over u16, which it cannot convert the reference vector to, and cosine over bf16.
+        for kinds, message in [
+            ((ord("b"), 16), "The scalar kind is not supported"),
+            ((ord("c"), 4), "The metric of the stored vector similarity index (cos) does not match the index definition (l2sq)"),
+        ]:
+            error = damaged_error(head + 13, "<2B", *kinds)
+            assert "INCORRECT_DATA" in error and message in error
+
+        # The key of a node is the number of its row.
+        nearest = int(expected.splitlines()[0])
+        node = next(node for node in nodes if struct.unpack_from("<Q", raw, node)[0] == nearest)
+        error = damaged_error(node, "<Q", size)
+        assert "INCORRECT_DATA" in error and f"returned row {size}, but its granule has {rows} rows" in error
+
+        # Declared sizes far beyond the end of the file: the rows, the nodes, the neighbor slots of a node.
+        for offset, field, value in [(16, "<I", 2**29), (graph, "<Q", 3 * 2**40), (graph + 16, "<Q", 2**29)]:
+            assert "CANNOT_READ_ALL_DATA" in damaged_error(offset, field, value)
+
+        # No rows, but 512 MiB per vector. The vectors are cut out, and the padding keeps the size of the file.
+        vector_size = 2**29 - 2
+        empty = bytearray(raw[:16] + struct.pack("<2I", 0, vector_size) + raw[head:] + bytes(rows * cols))
+        struct.pack_into("<Q", empty, 24 + 33, vector_size // 2)  # dimensions, 2 bytes each
+        struct.pack_into("<Q", empty, 24 + 64, 0)  # the number of nodes
+        error = load_error(empty)
+        assert "INCORRECT_DATA" in error and "The index has no vectors" in error
+
+        # The declared sizes were not allocated. Sanitizer builds do not track the memory of usearch and cannot show it.
+        node1.query("SYSTEM FLUSH LOGS query_log")
+        memory = node1.query("SELECT max(memory_usage) FROM system.query_log WHERE log_comment = 't_vector_damaged'")
+        assert 0 < int(memory) < 100 * 2**20
+
+        # Restored: the search works again, so the failures came from the index file, not a broken table.
+        bash(node1, f"cp {backup} {index}")
+        assert cold_query(node1, search, {}) == expected
+    finally:
+        bash(node1, f"rm -f {backup}")
+        node1.query("DROP TABLE IF EXISTS t_vector SYNC")
 
 
 def test_packed_part_fetch_checksum(started_cluster):

@@ -62,6 +62,8 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('KILL PART_MOVE_TO_SHARD WHE
 -- ---------------------------------------------------------------------------
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM ZKPATH \'aux:/clickhouse/foo\''), '"zk_name":"aux"', '"zk_name":"other"')); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('SYSTEM DROP REPLICA \'r\''), '"is_drop_whole_replica":true', '"zk_name":"x","is_drop_whole_replica":true')); -- { serverError BAD_ARGUMENTS }
+-- `FROM TABLE` exists only for `SYSTEM DROP REPLICA`; `SYSTEM DROP DATABASE REPLICA` ignores `table`.
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SYSTEM DROP REPLICA \'r\' FROM TABLE db.t'), '"query_type":"DROP_REPLICA"', '"query_type":"DROP_DATABASE_REPLICA"')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------
 -- ProjectionDeclaration has two parser-produced shapes: a `(SELECT ...)` projection (`query` set)

@@ -376,7 +376,7 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
     const char * output_end = dest + output_size;
     const char * const original_dest = dest;
 
-    if (source + sizeof(UInt32) > source_end)
+    if (static_cast<size_t>(source_end - source) < sizeof(UInt32))
         return 0;
 
     const UInt32 items_count = unalignedLoadLittleEndian<UInt32>(source);
@@ -386,11 +386,11 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
     UnsignedDeltaType prev_delta{};
 
     // decoding first item
-    if (source + sizeof(ValueType) > source_end || items_count < 1)
+    if (static_cast<size_t>(source_end - source) < sizeof(ValueType) || items_count < 1)
         return 0;
 
     prev_value = unalignedLoadLittleEndian<ValueType>(source);
-    if (dest + sizeof(prev_value) > output_end)
+    if (static_cast<size_t>(output_end - dest) < sizeof(prev_value))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
     unalignedStoreLittleEndian<ValueType>(dest, prev_value);
 
@@ -398,12 +398,12 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
     dest += sizeof(prev_value);
 
     // decoding second item
-    if (source + sizeof(UnsignedDeltaType) > source_end || items_count < 2)
+    if (static_cast<size_t>(source_end - source) < sizeof(UnsignedDeltaType) || items_count < 2)
         return static_cast<UInt32>(dest - original_dest);
 
     prev_delta = unalignedLoadLittleEndian<UnsignedDeltaType>(source);
     prev_value = prev_value + static_cast<ValueType>(prev_delta);
-    if (dest + sizeof(prev_value) > output_end)
+    if (static_cast<size_t>(output_end - dest) < sizeof(prev_value))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
     unalignedStoreLittleEndian<ValueType>(dest, prev_value);
 
@@ -436,7 +436,7 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
 
         prev_delta += double_delta;
         prev_value += prev_delta;
-        if (dest + sizeof(prev_value) > output_end)
+        if (static_cast<size_t>(output_end - dest) < sizeof(prev_value))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
         unalignedStoreLittleEndian<ValueType>(dest, prev_value);
         dest += sizeof(prev_value);
@@ -473,7 +473,7 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
 
         const UnsignedDeltaType delta = double_delta + prev_delta;
         const ValueType curr_value = prev_value + delta;
-        if (dest + sizeof(curr_value) > output_end)
+        if (static_cast<size_t>(output_end - dest) < sizeof(curr_value))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
         unalignedStoreLittleEndian<ValueType>(dest, curr_value);
         dest += sizeof(curr_value);
