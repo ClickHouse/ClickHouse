@@ -170,7 +170,7 @@ void MergeSorter::insertRowsMaterializing(IColumn & merged, Source & source, siz
 }
 
 MergeSorter::MergeSorter(
-    SharedHeader header, Chunks chunks_, const SortDescription & description,
+    SharedHeader header, Chunks chunks_, const PositionalSortDescription & description,
     size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_,
     size_t max_reserved_rows_)
     : chunks(std::move(chunks_))
@@ -187,7 +187,7 @@ MergeSorter::MergeSorter(
     const bool materialize_everything = !limit;
     VectorWithMemoryTracking<bool> is_sort_key(header->columns(), false);
     for (const auto & column_desc : description)
-        is_sort_key[header->getPositionByName(column_desc.column_name)] = true;
+        is_sort_key[column_desc.column_number] = true;
 
     for (size_t chunk_index = 0; chunk_index < chunks_size; ++chunk_index)
     {
@@ -218,12 +218,12 @@ MergeSorter::MergeSorter(
         /// Sort cursors compare materialized keys; replicated payloads retain their representation.
         for (const auto & column_desc : description)
         {
-            size_t column_number = header->getPositionByName(column_desc.column_name);
+            size_t column_number = column_desc.column_number;
             columns[column_number] = columns[column_number]->convertToFullColumnIfReplicated();
         }
         chunk.setColumns(std::move(columns), num_rows);
 
-        cursors.emplace_back(*header, chunk.getColumns(), chunk.getNumRows(), description, chunk_index);
+        cursors.emplace_back(chunk.getColumns(), chunk.getNumRows(), description, chunk_index);
 
         nonempty_chunks.emplace_back(std::move(chunk));
     }
@@ -526,7 +526,7 @@ bool MergeSorter::canCountRowBytes(const Block & header)
 size_t MergeSorter::byteSizeOfMergedRows(
     const Block & header,
     const Chunks & chunks,
-    const SortDescription & description,
+    const PositionalSortDescription & description,
     size_t rows,
     size_t max_bytes)
 {
@@ -535,7 +535,7 @@ size_t MergeSorter::byteSizeOfMergedRows(
     /// full threshold.
     VectorWithMemoryTracking<bool> is_sort_key(header.columns(), false);
     for (const auto & column_desc : description)
-        is_sort_key[header.getPositionByName(column_desc.column_name)] = true;
+        is_sort_key[column_desc.column_number] = true;
     for (const auto & chunk : chunks)
         for (size_t position = 0; position < chunk.getNumColumns(); ++position)
         {
@@ -906,7 +906,7 @@ void MergeSorterSource::cancel(CancelReason reason) noexcept
 
 SortingTransform::SortingTransform(
     SharedHeader header,
-    const SortDescription & description_,
+    const PositionalSortDescription & description_,
     size_t max_merged_block_size_,
     UInt64 limit_,
     bool increase_sort_description_compile_attempts)
@@ -919,44 +919,39 @@ SortingTransform::SortingTransform(
 
     /// Remove constants from header and map old indexes to new.
     size_t num_columns = sample.columns();
-    ColumnNumbers map(num_columns, num_columns);
+    positions_without_constants.assign(num_columns, num_columns);
     const_columns_to_remove.assign(num_columns, true);
     for (size_t pos = 0; pos < num_columns; ++pos)
     {
         const auto & column = sample.getByPosition(pos);
         if (!(column.column && isColumnConst(*column.column)))
         {
-            map[pos] = header_without_constants.columns();
+            positions_without_constants[pos] = header_without_constants.columns();
             header_without_constants.insert(column);
             const_columns_to_remove[pos] = false;
         }
     }
 
+    description = removeConstantsFromDescription(description);
+
     DataTypes sort_description_types;
     sort_description_types.reserve(description.size());
-
-    /// Remove constants from column_description and remap positions.
-    SortDescription description_without_constants;
-    description_without_constants.reserve(description.size());
-    for (const auto & column_description : description)
-    {
-        auto old_pos = header->getPositionByName(column_description.column_name);
-        auto new_pos = map[old_pos];
-
-        if (new_pos < num_columns)
-        {
-            sort_description_types.emplace_back(sample.safeGetByPosition(old_pos).type);
-            description_without_constants.push_back(column_description);
-        }
-    }
-
-    description.swap(description_without_constants);
+    for (const auto & column : description)
+        sort_description_types.emplace_back(header_without_constants.getByPosition(column.column_number).type);
 
     if (SortQueueVariants(sort_description_types, description).variantSupportJITCompilation())
         compileSortDescriptionIfNeeded(description, sort_description_types, increase_sort_description_compile_attempts /*increase_compile_attempts*/);
 }
 
 SortingTransform::~SortingTransform() = default;
+
+PositionalSortDescription SortingTransform::removeConstantsFromDescription(PositionalSortDescription sort_description) const
+{
+    std::erase_if(sort_description, [&](const auto & column) { return const_columns_to_remove.at(column.column_number); });
+    for (auto & column : sort_description)
+        column.column_number = positions_without_constants[column.column_number];
+    return sort_description;
+}
 
 IProcessor::Status SortingTransform::prepare()
 {

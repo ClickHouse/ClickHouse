@@ -516,8 +516,8 @@ public:
         const UInt8 * null_map,
         Extract && extract,
         Same && same,
-        [[maybe_unused]] Defer && defer = nullptr,
-        [[maybe_unused]] ExtractDeferred && extract_deferred = nullptr)
+        Defer && defer = nullptr,
+        ExtractDeferred && extract_deferred = nullptr)
     {
         constexpr bool has_deferred = !std::is_same_v<std::decay_t<Defer>, std::nullptr_t>;
         auto & stream = streams[stream_index];
@@ -1848,13 +1848,43 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
     {
         const char * chars = reinterpret_cast<const char *>(column_string->getChars().data());
         const auto * offsets = column_string->getOffsets().data();
+        /// When most strings in the first batch are empty, drop repeated offsets without branching on
+        /// each string in `routeRows`. Empty strings occupy no bytes, so the remaining offsets still
+        /// index the original chars. A null map needs the original row numbers.
+        size_t num_rows = column_string->size();
+        ColumnString::Offsets compact_offsets;
+        if (!null_map && num_rows >= KEYS_BATCH_SIZE)
+        {
+            size_t num_empty = 0;
+            for (size_t i = 0; i < KEYS_BATCH_SIZE; ++i)
+                num_empty += column_string->isDefaultAt(i);
+            if (num_empty > KEYS_BATCH_SIZE / 2)
+            {
+                /// Keep one empty string at the front, even if the first string was nonempty.
+                size_t count = 1;
+                if (!column_string->hasOnlyTypeDefaults())
+                {
+                    compact_offsets.resize_exact(num_rows + 1);
+                    compact_offsets[0] = 0;
+                    for (size_t i = 0; i < num_rows; ++i)
+                    {
+                        compact_offsets[count] = offsets[i];
+                        count += !column_string->isDefaultAt(i);
+                    }
+                    offsets = compact_offsets.data();
+                }
+                rows.fetch_add(num_rows - count, std::memory_order_relaxed);
+                num_rows = count;
+            }
+        }
+
         /// The offsets are padded on the left, and the offset before the first row is 0, as in `ColumnString::offsetAt`;
         /// the index is signed so that the row 0 does not wrap around.
         auto start_of = [offsets](size_t row) { return offsets[static_cast<ssize_t>(row) - 1]; };
         auto size_of = [offsets, start_of](size_t row) { return offsets[row] - start_of(row); };
         bool & routed_empty_string = streams[stream].routed_empty_string;
         routeRows(
-            stream, column.size(), null_map,
+            stream, num_rows, null_map,
             [&](size_t row)
             {
                 const size_t size = size_of(row);

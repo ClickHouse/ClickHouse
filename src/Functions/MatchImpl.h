@@ -243,9 +243,9 @@ struct MatchImpl
         ColumnString::CharsView haystack_data,
         ColumnString::OffsetsView haystack_offsets,
         const String & needle,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count,
         size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
         bool regexp_jit_bitstream = false)
@@ -518,7 +518,7 @@ struct MatchImpl
         size_t N,
         const String & needle,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -770,9 +770,9 @@ struct MatchImpl
         ColumnString::OffsetsView haystack_offsets,
         ColumnString::CharsView needle_data,
         ColumnString::OffsetsView needle_offset,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -815,9 +815,9 @@ struct MatchImpl
         size_t N,
         ColumnString::CharsView needle_data,
         ColumnString::OffsetsView needle_offset,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -859,9 +859,9 @@ struct MatchImpl
         const String & haystack,
         ColumnString::CharsView needle_data,
         ColumnString::OffsetsView needle_offsets,
-        [[maybe_unused]] const ColumnPtr & start_pos_,
+        const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         chassert(!res_null);

@@ -39,7 +39,7 @@ public:
     /// `max_reserved_rows` caps the rows the merged columns reserve; 0 leaves them to grow as they are filled.
     /// The sparse columns of the keys are materialized; of a payload, with a `limit`, only as its rows are copied.
     MergeSorter(
-        SharedHeader header, Chunks chunks_, const SortDescription & description,
+        SharedHeader header, Chunks chunks_, const PositionalSortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
         size_t group_limit_ = 1, size_t max_reserved_rows_ = std::numeric_limits<size_t>::max());
 
@@ -66,7 +66,7 @@ public:
     static size_t byteSizeOfMergedRows(
         const Block & header,
         const Chunks & chunks,
-        const SortDescription & description,
+        const PositionalSortDescription & description,
         size_t rows,
         size_t max_bytes);
 
@@ -182,7 +182,7 @@ class MergeSorterSource final : public ISource
 {
 public:
     MergeSorterSource(
-        SharedHeader header, Chunks chunks, const SortDescription & description, size_t max_merged_block_size,
+        SharedHeader header, Chunks chunks, const PositionalSortDescription & description, size_t max_merged_block_size,
         UInt64 limit, MergeSorter::Mode mode = MergeSorter::Mode::PreserveRows, size_t preferred_block_bytes = 0,
         size_t group_limit = 1)
         : ISource(header)
@@ -211,7 +211,7 @@ class SortingTransform : public IProcessor
 public:
     /// A nonzero `limit_` allows returning only that many rows from the beginning of the sorted result.
     SortingTransform(SharedHeader header,
-        const SortDescription & description_,
+        const PositionalSortDescription & description_,
         size_t max_merged_block_size_,
         UInt64 limit_,
         bool increase_sort_description_compile_attempts);
@@ -227,7 +227,7 @@ protected:
     virtual void serialize();
     virtual Status prepareSerialize();
 
-    SortDescription description;
+    PositionalSortDescription description;
     size_t max_merged_block_size;
     const UInt64 limit;
 
@@ -238,6 +238,11 @@ protected:
 
     /// Marks columns that are constant in the input header and must be removed from incoming chunks.
     VectorWithMemoryTracking<bool> const_columns_to_remove;
+    /// The position in `header_without_constants` of each column of the input header that is not constant.
+    ColumnNumbers positions_without_constants;
+
+    /// Drops the constant columns and moves the others to their positions in `header_without_constants`.
+    [[nodiscard]] PositionalSortDescription removeConstantsFromDescription(PositionalSortDescription sort_description) const;
 
     void removeConstColumns(Chunk & chunk);
     void enrichChunkWithConstants(Chunk & chunk);
