@@ -549,7 +549,8 @@ bool RemoteDescriptionGenerator::next(String & out)
     while (position > 0)
     {
         --position;
-        if (++digits[position] < factors[position].size())
+        ++digits[position];
+        if (digits[position] < factors[position].size())
             return true;
         digits[position] = 0;
     }

@@ -37,6 +37,11 @@ struct GenericExclusionSearchSettings
     /// Set when the caller only needs to know whether some mark can match. Once a range is accepted, no
     /// range is split anymore: each remaining one receives its one check and is dropped or accepted whole.
     bool stop_at_first_match = false;
+
+    /// If not nullptr, the search stops once it points to true, for example when the query reaches its
+    /// execution deadline with `timeout_overflow_mode = 'break'`: every remaining range is accepted whole,
+    /// without a check and not as an exact range. The flag is read before and after each check.
+    const bool * stop_requested = nullptr;
 };
 
 struct GenericExclusionSearchResult
@@ -55,6 +60,9 @@ struct GenericExclusionSearchResult
     /// Set when the step budget forced at least one range to be accepted whole instead of being
     /// split. Merely spending the whole budget on checks does not set it.
     bool reached_step_limit = false;
+
+    /// Set when `stop_requested` interrupted the search and the remaining ranges were accepted whole.
+    bool stopped = false;
 };
 
 /// Returns a BoolMask telling whether the condition can be true and whether it can be false for the
