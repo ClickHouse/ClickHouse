@@ -1,6 +1,7 @@
 -- Tags: atomic-database
 -- A materialized view that depends on the target of an incremental refreshable materialized view reads a bounded stream
--- of another table. Its cursor must not get into the cursor of the refresh: the next refresh would resume the source at the
+-- of another table through a view (`STREAM` directly in the query of a materialized view that is filled by inserts is
+-- rejected). Its cursor must not get into the cursor of the refresh: the next refresh would resume the source at the
 -- position of the other table and skip (or read again) the rows of the source.
 
 SET enable_analyzer = 1; -- streaming queries require the analyzer (CI randomizes this setting)
@@ -18,8 +19,10 @@ INSERT INTO lookup VALUES (0);
 INSERT INTO lookup VALUES (1);
 INSERT INTO lookup VALUES (2);
 
+CREATE VIEW lookup_stream AS SELECT x FROM lookup STREAM BOUNDED;
+
 CREATE MATERIALIZED VIEW dep_mv TO dep
-    AS SELECT x FROM tgt WHERE x IN (SELECT x FROM lookup STREAM BOUNDED);
+    AS SELECT x FROM tgt WHERE x IN (SELECT x FROM lookup_stream);
 
 CREATE MATERIALIZED VIEW mv
     REFRESH EVERY 10 YEAR SETTINGS refresh_retries = 0 APPEND INCREMENTAL
@@ -50,6 +53,7 @@ SELECT 'dependent', count() FROM dep;
 DROP TABLE mv;
 DROP TABLE dep_mv;
 DROP TABLE dep;
+DROP TABLE lookup_stream;
 DROP TABLE tgt;
 DROP TABLE lookup;
 DROP TABLE src;
