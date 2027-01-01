@@ -126,7 +126,7 @@ private:
                     if (function_arguments.empty())
                         return false;
                     const auto & function_base = function_node->getFunction();
-                    if (!function_base || !function_base->isDeterministicInScopeOfQuery())
+                    if (!function_base || !function_base->isDeterministicInScopeOfQuery() || function_base->isStateful())
                         return false;
 
                     // Process arguments in order

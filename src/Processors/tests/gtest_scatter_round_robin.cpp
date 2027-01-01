@@ -6,10 +6,12 @@
 #include <Processors/ISink.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/assert_cast.h>
 #include <Common/iota.h>
 
 #include <algorithm>
+#include <unordered_set>
 
 using namespace DB;
 using namespace DB::Runtime::V1;
@@ -72,7 +74,7 @@ std::vector<UInt64> collectedValues(const Chunks & chunks)
 class OneChunkSink final : public IProcessor
 {
 public:
-    explicit OneChunkSink(SharedHeader header_) : IProcessor({header_}, {}) { }
+    explicit OneChunkSink(SharedHeader header_) : IProcessor({std::move(header_)}, {}) { }
 
     String getName() const override { return "OneChunkSink"; }
 
@@ -180,7 +182,9 @@ TEST(ScatterRoundRobin, FinishedOutputDoesNotWedgeThePipeline)
     size_t bucket = 0;
     for (auto & output : scatter->getOutputs())
     {
-        if (bucket++ == 1)
+        const size_t current_bucket = bucket;
+        ++bucket;
+        if (current_bucket == 1)
         {
             connect(output, early_finisher->getInputs().front());
             processors.push_back(early_finisher);
@@ -217,7 +221,8 @@ TEST(ScatterByPartition, DoesNotPullAnotherChunkWhileOneIsPending)
     InputPort accepting(header);
     InputPort refusing(header);
     auto output_it = scatter->getOutputs().begin();
-    connect(*output_it++, accepting);
+    connect(*output_it, accepting);
+    ++output_it;
     connect(*output_it, refusing);
 
     /// `refusing` never asks for data, so the scatter cannot hand over its bucket.
@@ -265,7 +270,8 @@ TEST(ScatterByPartition, WaitsForDownstreamDemand)
         InputPort first(header);
         InputPort second(header);
         auto output = scatter->getOutputs().begin();
-        connect(*output++, first);
+        connect(*output, first);
+        ++output;
         connect(*output, second);
 
         EXPECT_EQ(scatter->prepare(), IProcessor::Status::PortFull);
@@ -308,7 +314,8 @@ TEST(ScatterByPartition, BroadcastsRowlessChunkInfo)
         InputPort first(header);
         InputPort second(header);
         auto output = scatter->getOutputs().begin();
-        connect(*output++, first);
+        connect(*output, first);
+        ++output;
         connect(*output, second);
         first.setNeeded();
         second.setNeeded();
@@ -328,5 +335,84 @@ TEST(ScatterByPartition, BroadcastsRowlessChunkInfo)
             EXPECT_EQ(chunk.getNumRows(), 0);
             EXPECT_TRUE(chunk.getChunkInfos().has<TestChunkInfo>());
         }
+    }
+}
+
+namespace
+{
+
+/// The key columns of the rows that `scatter` sends to its first output.
+Columns rowsOfFirstOutput(const std::shared_ptr<ScatterByPartitionTransform> & scatter, const SharedHeader & header, Chunk chunk)
+{
+    OutputPort upstream(header);
+    connect(upstream, scatter->getInputs().front());
+    InputPorts downstream(scatter->getOutputs().size(), header);
+    auto port = downstream.begin();
+    for (auto & output : scatter->getOutputs())
+    {
+        connect(output, *port);
+        port->setNeeded();
+        ++port;
+    }
+
+    scatter->prepare();
+    upstream.push(std::move(chunk));
+    scatter->prepare();
+    scatter->work();
+    scatter->prepare();
+    return downstream.front().pull().detachColumns();
+}
+
+}
+
+/// The rows of one output of a scatter with `mix_hash` are spread evenly when they are hashed by the same keys again: by
+/// another scatter, and by the CRC32 hash tables of `GROUP BY` and `JOIN`.
+TEST(ScatterByPartition, MixedHashIsIndependentOfTheNextHash)
+{
+    constexpr size_t rows = 1 << 18;
+    constexpr size_t output_count = 8;
+
+    for (size_t key_count = 1; key_count <= 4; ++key_count)
+    {
+        SCOPED_TRACE(key_count);
+
+        /// The first of several keys is constant, as after a filter by this key.
+        ColumnsWithTypeAndName header_columns;
+        ColumnNumbers key_columns;
+        Columns columns;
+        for (size_t key = 0; key < key_count; ++key)
+        {
+            auto column = ColumnUInt64::create();
+            for (size_t row = 0; row < rows; ++row)
+                column->insertValue(key == 0 && key_count > 1 ? 2000 : intHash64(row + key * rows) % 1000000);
+            columns.push_back(std::move(column));
+            header_columns.emplace_back(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "k" + std::to_string(key));
+            key_columns.push_back(key);
+        }
+        const auto header = std::make_shared<const Block>(header_columns);
+
+        auto shuffle = std::make_shared<ScatterByPartitionTransform>(
+            header, output_count, key_columns, DataTypes{}, /*mix_hash_=*/ true);
+        const auto shuffled = rowsOfFirstOutput(shuffle, header, Chunk(columns, rows));
+        const size_t shuffled_rows = shuffled.front()->size();
+        EXPECT_NEAR(static_cast<double>(shuffled_rows), static_cast<double>(rows) / output_count, 2000);
+
+        auto next_scatter = std::make_shared<ScatterByPartitionTransform>(header, output_count, key_columns);
+        const auto scattered = rowsOfFirstOutput(next_scatter, header, Chunk(shuffled, shuffled_rows));
+        EXPECT_NEAR(static_cast<double>(scattered.front()->size()), static_cast<double>(shuffled_rows) / output_count, 1000);
+
+        /// A hash table with twice as many cells as rows. Random places give about 79% different places.
+        std::unordered_set<size_t> keys_hashes;
+        std::unordered_set<size_t> places;
+        for (size_t row = 0; row < shuffled_rows; ++row)
+        {
+            UInt256 packed_keys = 0;
+            for (size_t key = 0; key < key_count; ++key)
+                packed_keys.items[UInt256::_impl::little(static_cast<unsigned>(key))] = shuffled[key]->getUInt(row);
+            const size_t hash_value = UInt256HashCRC32()(packed_keys);
+            keys_hashes.insert(hash_value);
+            places.insert(hash_value & (2 * rows / output_count - 1));
+        }
+        EXPECT_GT(static_cast<double>(places.size()), 0.7 * static_cast<double>(keys_hashes.size()));
     }
 }

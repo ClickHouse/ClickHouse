@@ -6,8 +6,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A posting list of more than one segment is applied lazily: PostingListCursor builds one segment at
 # a time and checks the segment metadata of the .pst against the row range the .dct records for that
-# segment before it decodes a block (PostingListCursor::buildPostingSegment in
-# src/Storages/MergeTree/PostingListCursor.cpp). Each of those checks must surface as CORRUPTED_DATA,
+# segment before it decodes a block (PostingListCursor::buildPostingSegment and
+# PostingListCursor::prepareSegment in src/Storages/MergeTree/PostingListCursor.cpp, with
+# TokenPostingsInfo::checkSegmentRowRange). Each of those checks must surface as CORRUPTED_DATA,
 # so corrupted metadata cannot produce a wrong result, a huge allocation or an out-of-bounds read.
 # The two layouts are specified in the format comment of src/Storages/MergeTree/MergeTreeIndexText.h:
 #   .pst, per segment: the codec type, the payload bytes, the cardinality, the first row id, the

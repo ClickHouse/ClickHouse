@@ -1,7 +1,7 @@
 -- Tags: no-fasttest
 -- no-fasttest: NLP functions are not built in the fast test
 
-SET allow_experimental_nlp_functions = 1;
+SET allow_nlp_functions = 1;
 
 -- Non-constant argument, including an empty string.
 SELECT w, lemmatize('en', w), length(lemmatize('en', w)) FROM (SELECT arrayJoin(['wolves', 'children', 'mice', 'went', 'studies', '']) AS w);

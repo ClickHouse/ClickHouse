@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Core/Names.h>
+#include <Core/QualifiedTableName.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Formats/FormatSettings.h>
 #include <Parsers/IdentifierQuotingStyle.h>
@@ -11,6 +13,14 @@ namespace DB
 struct DictionaryStructure;
 class WriteBuffer;
 
+
+/** Splits a dictionary source's `table` setting into its schema and table parts.
+  *
+  * An unqualified `table` may be written as `schema.table`, in which case the schema it carries
+  * overrides the `schema` setting. An empty `table` is left alone: the source is then configured
+  * with `query` instead, and there is nothing to split.
+  */
+QualifiedTableName makeQualifiedTableName(const std::string & schema, const std::string & table);
 
 /** Builds a query to load data from external database.
   */
@@ -25,6 +35,8 @@ struct ExternalQueryBuilder
 
     IdentifierQuotingStyle quoting_style;
 
+    /// PostgreSQL only: key columns of the type `bytea`, whose values are written as `bytea` constants.
+    NameSet bytea_key_columns;
 
     ExternalQueryBuilder(
         const DictionaryStructure & dict_struct_,
@@ -62,6 +74,7 @@ struct ExternalQueryBuilder
         AND_OR_CHAIN,
         IN_WITH_TUPLES,
         CASSANDRA_SEPARATE_PARTITION_KEY,
+        CLICKHOUSE_IN_WITH_TUPLES,
     };
 
     [[nodiscard]] std::string composeLoadKeysQuery(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, size_t partition_key_prefix = 0) const;
