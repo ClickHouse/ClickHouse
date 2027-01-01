@@ -44,6 +44,7 @@ public:
     void truncateImpl(UInt64 size);
     void discardBufferImpl();
     UInt64 sizeImpl() const;
+    bool isRegularImpl() const { return _regular; }
     Timestamp creationDateImpl() const;
     const std::string & pathImpl() const;
 
@@ -62,6 +63,7 @@ private:
     std::string _buffer;
     /// What is not written to the file yet.
     Timestamp _creationDate;
+    bool _regular;
 };
 
 

@@ -157,6 +157,7 @@ DECLARE_SETTING_MULTI_ENUM_WITH_RENAME(JoinAlgorithm, QueryPlanJoinAlgorithm)
 DECLARE_SETTING_MULTI_ENUM(JoinOrderAlgorithm)
 DECLARE_SETTING_ENUM(JoinOrderConflictDetector)
 DECLARE_SETTING_ENUM(HashJoinLayout)
+DECLARE_SETTING_ENUM(JoinRuntimeBloomFilterBuiltByJoin)
 DECLARE_SETTING_ENUM(HashJoinAmacMode)
 
 /// Which rows should be included in TOTALS.
@@ -338,9 +339,9 @@ DECLARE_SETTING_ENUM(SnappyMode)
 
 enum class TransactionsWaitCSNMode : uint8_t
 {
-    ASYNC,
-    WAIT,
+    WAIT_COMMIT,
     WAIT_UNKNOWN,
+    WAIT_VISIBLE,
 };
 
 DECLARE_SETTING_ENUM(TransactionsWaitCSNMode)
@@ -371,7 +372,7 @@ enum class Dialect : uint8_t
 {
     clickhouse,
     kusto,
-    prql,
+    prql, /// Removed. The value is kept so that settings profiles which contain it still load.
     promql,
     polyglot,
     clickhouse_json,
@@ -585,6 +586,7 @@ DECLARE_SETTING_ENUM(MergeTreeObjectSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeObjectSharedDataSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeDynamicSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeObjectTypedSharedDataSerializationVersion)
+DECLARE_SETTING_ENUM(MergeTreeSerializationSpillErrorMode)
 DECLARE_SETTING_ENUM(MergeTreePatchPartsVersion)
 DECLARE_SETTING_ENUM(MergeTreeMapSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeMapBucketsStrategy)
@@ -615,6 +617,7 @@ enum class MergeTreeTextIndexSerializationVersion : uint8_t
     V0_Initial = 0,
     V1_WithCodec = 1,
     V2_WithPositions = 2,
+    V3_WithScoring = 3,
 };
 
 DECLARE_SETTING_ENUM(MergeTreeTextIndexSerializationVersion)
@@ -731,5 +734,14 @@ enum class FileLikeEngineDefaultPartitionStrategy : uint8_t
     HIVE,
 };
 DECLARE_SETTING_ENUM(FileLikeEngineDefaultPartitionStrategy)
+
+enum class FramingOutputFormat : uint8_t
+{
+    None,
+    EventStream,
+    JSONEachPacketBase64,
+    JSONEachPacketString,
+};
+DECLARE_SETTING_ENUM(FramingOutputFormat)
 
 }

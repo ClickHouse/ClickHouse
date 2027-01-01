@@ -104,3 +104,17 @@ DROP TABLE nz_dynamic;
 
 SELECT '-- A typed path of JSON';
 SELECT count() FROM (SELECT j.a AS a FROM (SELECT ('{"a" : ' || arrayJoin(['0.0', '-0.0']) || '}')::JSON(a Float64) AS j) GROUP BY a);
+
+SELECT '-- Functions of the keys';
+-- A function of a key can tell apart `-0.` and `0.` of one group, so it is not removed from the keys.
+SELECT 1 / x, count() FROM (SELECT arrayJoin([0., -0.]) AS x) GROUP BY x, 1 / x ORDER BY 1 SETTINGS optimize_group_by_function_keys = 1;
+SELECT 1 / x, count() FROM (SELECT arrayJoin([0., -0.]) AS x) GROUP BY x, 1 / x ORDER BY 1 SETTINGS optimize_group_by_function_keys = 0;
+SELECT count() FROM (SELECT x FROM (SELECT arrayJoin([0., -0.]) AS x) GROUP BY x, reinterpretAsUInt64(x)) SETTINGS optimize_group_by_function_keys = 1;
+SELECT count() FROM (SELECT x FROM (SELECT arrayJoin([0., -0.])::Nullable(Float32) AS x) GROUP BY x, toString(x)) SETTINGS optimize_group_by_function_keys = 1;
+SELECT count() FROM (SELECT t FROM (SELECT tuple(arrayJoin([0., -0.])) AS t) GROUP BY t, toString(t)) SETTINGS optimize_group_by_function_keys = 1;
+SELECT count() FROM (SELECT v FROM (SELECT arrayJoin([0., -0.])::Variant(Float64, String) AS v) GROUP BY v, toString(v)) SETTINGS optimize_group_by_function_keys = 1, allow_suspicious_types_in_group_by = 1;
+SELECT (1 / x) > 0 AS s, count() FROM (SELECT arrayJoin([-0., 0., 1.]) AS x) GROUP BY s, x ORDER BY ALL SETTINGS optimize_group_by_function_keys = 1;
+SELECT count() FROM (SELECT x FROM (SELECT arrayJoin([0., -0.]) AS x) LIMIT 1 BY x, 1 / x) SETTINGS optimize_limit_by_function_keys = 1;
+SELECT count() FROM (SELECT x FROM (SELECT arrayJoin([0., -0.]) AS x) LIMIT 1 BY x, 1 / x) SETTINGS optimize_limit_by_function_keys = 0;
+-- A float key that is a function of an integer key is still removed, and so is a function of it.
+SELECT countIf(explain ILIKE '%toFloat64%') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT count() FROM (SELECT arrayJoin([1, 2]) AS y) GROUP BY y, toFloat64(y), toString(toFloat64(y)) SETTINGS optimize_group_by_function_keys = 1, optimize_injective_functions_in_group_by = 0);

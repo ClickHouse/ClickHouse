@@ -248,7 +248,7 @@ void DPHypJoinOrderOptimizer::buildHyperedges()
     using ConstClassPtr = EquivalenceClasses<JoinActionRef>::ConstClassPtr;
     UnorderedSetWithMemoryTracking<ConstClassPtr> processed_classes;
 
-    for (const auto & [member, equiv_class] : query_graph.column_equivalences.getMemberToClassMap())
+    for (const auto & [member, equiv_class] : query_graph.column_equivalences.getMembersInOrder())
     {
         if (!equiv_class || !processed_classes.insert(equiv_class).second)
             continue;

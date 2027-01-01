@@ -24,35 +24,35 @@ INSERT INTO ts_u32 (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [(10
 INSERT INTO ts_tokyo (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [(toDateTime64(1000, 3, 'Asia/Tokyo'), 1), (toDateTime64(1015, 3, 'Asia/Tokyo'), 2), (toDateTime64(1030, 3, 'Asia/Tokyo'), 3)]);
 
 SELECT '-- DateTime and UInt32 timestamps are returned as DateTime64(3)';
-DESCRIBE prometheusQuery(ts_dt, 'up', 1030);
-DESCRIBE prometheusQuery(ts_dt, 'up[1m]', 1030);
-DESCRIBE prometheusQuery(ts_u32, 'up', 1030);
-DESCRIBE prometheusQuery(ts_u32, 'up[1m]', 1030);
+DESCRIBE prometheusQuery(ts_dt, 'up', time = 1030);
+DESCRIBE prometheusQuery(ts_dt, 'up[1m]', time = 1030);
+DESCRIBE prometheusQuery(ts_u32, 'up', time = 1030);
+DESCRIBE prometheusQuery(ts_u32, 'up[1m]', time = 1030);
 
 SELECT '-- Sub-second evaluation times and offsets work with DateTime and UInt32 timestamps';
-SELECT * FROM prometheusQuery(ts_dt, 'up', 1030.5) FORMAT TSVWithNamesAndTypes;
-SELECT * FROM prometheusQuery(ts_dt, 'up[1m]', 1029.999) FORMAT TSVWithNamesAndTypes;
-SELECT * FROM prometheusQuery(ts_dt, 'up offset 500ms', 1030) FORMAT TSVWithNamesAndTypes;
-SELECT * FROM prometheusQuery(ts_dt, 'up[1m] offset 500ms', 1030.5) FORMAT TSVWithNamesAndTypes;
-SELECT * FROM prometheusQuery(ts_u32, 'rate(up[1m] offset 500ms)', 1030.5) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt, 'up', time = 1030.5) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt, 'up[1m]', time = 1029.999) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt, 'up offset 500ms', time = 1030) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_dt, 'up[1m] offset 500ms', time = 1030.5) FORMAT TSVWithNamesAndTypes;
+SELECT * FROM prometheusQuery(ts_u32, 'rate(up[1m] offset 500ms)', time = 1030.5) FORMAT TSVWithNamesAndTypes;
 
 SELECT '-- Arguments without a time zone: the time zone of the table is used';
-DESCRIBE prometheusQuery(ts_tokyo, 'up', 1030);
-DESCRIBE prometheusQuery(ts_dt, 'up', toDateTime64(1030, 3));
-DESCRIBE prometheusQueryRange(ts_u32, 'up', toDateTime(1000), toDateTime64(1030, 3), 15);
+DESCRIBE prometheusQuery(ts_tokyo, 'up', time = 1030);
+DESCRIBE prometheusQuery(ts_dt, 'up', time = toDateTime64(1030, 3));
+DESCRIBE prometheusQuery(ts_u32, 'up', start_time = toDateTime(1000), end_time = toDateTime64(1030, 3), step = 15);
 
 SELECT '-- Arguments with the same time zone: that time zone is used';
-DESCRIBE prometheusQuery(ts_dt, 'up', toDateTime(1030, 'Asia/Tokyo'));
-DESCRIBE prometheusQuery(ts_u32, 'up', toDateTime64(1030, 3, 'Asia/Tokyo'));
-DESCRIBE prometheusQuery(ts_tokyo, 'up[1m]', toDateTime64(1030, 3, 'UTC'));
-DESCRIBE prometheusQueryRange(ts_dt, 'up', toDateTime64(1000, 3, 'Asia/Tokyo'), toDateTime64(1030, 3, 'Asia/Tokyo'), 15);
-DESCRIBE prometheusQueryRange(ts_dt, 'up', toDateTime64(1000, 3, 'Asia/Tokyo'), 1030, 15);
-DESCRIBE prometheusQueryRange(ts_u32, 'up', 1000, toDateTime(1030, 'Asia/Tokyo'), 15);
-SELECT * FROM prometheusQueryRange(ts_tokyo, 'up', toDateTime64(1000, 3, 'UTC'), toDateTime64(1030, 3, 'UTC'), 15) FORMAT TSVWithNamesAndTypes;
+DESCRIBE prometheusQuery(ts_dt, 'up', time = toDateTime(1030, 'Asia/Tokyo'));
+DESCRIBE prometheusQuery(ts_u32, 'up', time = toDateTime64(1030, 3, 'Asia/Tokyo'));
+DESCRIBE prometheusQuery(ts_tokyo, 'up[1m]', time = toDateTime64(1030, 3, 'UTC'));
+DESCRIBE prometheusQuery(ts_dt, 'up', start_time = toDateTime64(1000, 3, 'Asia/Tokyo'), end_time = toDateTime64(1030, 3, 'Asia/Tokyo'), step = 15);
+DESCRIBE prometheusQuery(ts_dt, 'up', start_time = toDateTime64(1000, 3, 'Asia/Tokyo'), end_time = 1030, step = 15);
+DESCRIBE prometheusQuery(ts_u32, 'up', start_time = 1000, end_time = toDateTime(1030, 'Asia/Tokyo'), step = 15);
+SELECT * FROM prometheusQuery(ts_tokyo, 'up', start_time = toDateTime64(1000, 3, 'UTC'), end_time = toDateTime64(1030, 3, 'UTC'), step = 15) FORMAT TSVWithNamesAndTypes;
 
 SELECT '-- Arguments with different time zones: the time zone of the table is used';
-DESCRIBE prometheusQueryRange(ts_dt, 'up', toDateTime64(1000, 3, 'Asia/Tokyo'), toDateTime64(1030, 3, 'Europe/Amsterdam'), 15);
-DESCRIBE prometheusQueryRange(ts_u32, 'up', toDateTime64(1000, 3, 'Asia/Tokyo'), toDateTime64(1030, 3, 'Europe/Amsterdam'), 15);
+DESCRIBE prometheusQuery(ts_dt, 'up', start_time = toDateTime64(1000, 3, 'Asia/Tokyo'), end_time = toDateTime64(1030, 3, 'Europe/Amsterdam'), step = 15);
+DESCRIBE prometheusQuery(ts_u32, 'up', start_time = toDateTime64(1000, 3, 'Asia/Tokyo'), end_time = toDateTime64(1030, 3, 'Europe/Amsterdam'), step = 15);
 
 DROP TABLE ts_dt;
 DROP TABLE ts_u32;

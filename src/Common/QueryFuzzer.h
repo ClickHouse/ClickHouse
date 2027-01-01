@@ -42,11 +42,13 @@ class ASTFunctionWithKeyValueArguments;
 class ASTIndexDeclaration;
 class ASTProjectionDeclaration;
 class ASTRefreshStrategy;
+class ASTSQLSecurity;
 class ASTSetQuery;
 class ASTStorage;
 struct ASTTableExpression;
 struct ASTTableJoin;
 struct ASTWindowDefinition;
+class ASTWithElement;
 
 class SettingsChanges;
 
@@ -85,6 +87,9 @@ public:
     /// (removing GROUP BY, WHERE, converting to EXPLAIN) to preserve
     /// query structure for oracle correctness testing.
     bool oracle_mode = false;
+
+    /// When false, the tables a fuzzed `CREATE` names are not used as targets of later queries.
+    bool register_fuzzed_tables = true;
 
     /// The queries repeating `full_query` on the fuzzed copies of its table (or database)
     ASTs getQueriesForFuzzedTables(const IAST & ast, std::string_view full_query);
@@ -343,6 +348,7 @@ private:
     void fuzzCreateQuery(ASTCreateQuery & create);
     void fuzzOnCluster(IAST & ast);
     void fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_incremental);
+    void fuzzSQLSecurity(ASTSQLSecurity & sql_security);
     void fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_list);
     void fuzzExplainQuery(ASTExplainQuery & explain);
     ASTExplainQuery::ExplainKind fuzzExplainKind(ASTExplainQuery::ExplainKind kind = ASTExplainQuery::ExplainKind::QueryPipeline);
@@ -412,6 +418,7 @@ private:
     ASTPtr addArrayJoinClause();
     ASTPtr generatePredicate();
     void addOrReplacePredicate(ASTSelectQuery * sel, ASTSelectQuery::Expression expr);
+    void fuzzKeyColumns(ASTWithElement & with_elem);
     void addStreamTimeAttribute(ASTSelectQuery & select);
     void fuzzMandatoryPredicate(ASTPtr & predicate, ASTs & children);
     void fuzzAssignments(ASTs & assignments);

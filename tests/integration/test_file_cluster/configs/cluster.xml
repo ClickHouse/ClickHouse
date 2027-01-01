@@ -19,5 +19,32 @@
                 </replica>
             </shard>
         </my_cluster>
+        <no_archive_syntax_cluster>
+            <shard>
+                <replica>
+                    <host>s0_1_0</host>
+                    <port>9000</port>
+                    <user>no_archive_syntax</user>
+                </replica>
+            </shard>
+        </no_archive_syntax_cluster>
+        <archive_syntax_cluster>
+            <shard>
+                <replica>
+                    <host>s0_1_0</host>
+                    <port>9000</port>
+                    <user>archive_syntax</user>
+                </replica>
+            </shard>
+        </archive_syntax_cluster>
+        <old_compatibility_cluster>
+            <shard>
+                <replica>
+                    <host>s0_1_0</host>
+                    <port>9000</port>
+                    <user>old_compatibility</user>
+                </replica>
+            </shard>
+        </old_compatibility_cluster>
     </remote_servers>
 </clickhouse>

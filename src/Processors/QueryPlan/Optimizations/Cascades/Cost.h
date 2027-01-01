@@ -141,13 +141,15 @@ struct ExpressionProperties;
 /// access, so operator costing stays a pure function of statistics and configuration.
 struct CostInputs
 {
-    /// The plan step; used by the type dispatcher, ignored by the strategy cost functions.
+    /// The plan step; used by the type dispatcher. The cost function of an aggregation reads its keys and
+    /// its aggregate functions.
     const IQueryPlanStep * step = nullptr;
     const ExpressionStatistics & output_stats;
     /// Per-input statistics, aligned with the expression inputs; an entry is null when the
     /// input group has no derived statistics.
     VectorWithMemoryTracking<const ExpressionStatistics *> input_stats;
-    /// Partitioned = node_count per node; replicated = 1 (each node does the full work).
+    /// The count of the nodes that share the work. Partitioned = the nodes that can get rows, which is less than
+    /// `node_count` if the distribution columns have only a few values; replicated = 1 (each node does the full work).
     Float64 parallelism = 1.0;
     /// Node count of the expression's own distribution property.
     Float64 node_count = 1.0;
