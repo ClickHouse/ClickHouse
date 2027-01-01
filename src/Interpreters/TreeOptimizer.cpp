@@ -121,7 +121,8 @@ void optimizeGroupBy(ASTSelectQuery * select_query, const NamesAndTypesList & so
         return ast->as<ASTLiteral>();
     };
 
-    auto & group_exprs = select_query->groupBy()->children;
+    const auto group_by = select_query->groupBy();
+    auto & group_exprs = group_by->children;
 
     /// removes expression at index idx by making it last one and calling .pop_back()
     const auto remove_expr_at_index = [&group_exprs] (const size_t idx)
@@ -286,7 +287,8 @@ void optimizeAggregateFunctionsOfGroupByKeys(ASTSelectQuery * select_query, ASTP
     if (!select_query->groupBy())
         return;
 
-    const auto & group_by_keys = select_query->groupBy()->children;
+    const auto group_by = select_query->groupBy();
+    const auto & group_by_keys = group_by->children;
     GroupByKeysInfo group_by_keys_data = getGroupByKeysInfo(group_by_keys);
 
     SelectAggregateFunctionOfGroupByKeysVisitor::Data visitor_data{group_by_keys_data.key_names};
@@ -303,7 +305,8 @@ void optimizeDuplicatesInOrderBy(const ASTSelectQuery * select_query)
     using NameAndLocale = std::pair<String, String>;
     std::set<NameAndLocale> elems_set;
 
-    ASTs & elems = select_query->orderBy()->children;
+    const auto order_by = select_query->orderBy();
+    ASTs & elems = order_by->children;
     ASTs unique_elems;
     unique_elems.reserve(elems.size());
 
@@ -327,7 +330,8 @@ const ASTSelectQuery * getSimpleSubselect(const ASTSelectQuery & select)
     if (!select.tables())
         return nullptr;
 
-    const auto & tables = select.tables()->children;
+    const auto tables_ast = select.tables();
+    const auto & tables = tables_ast->children;
     if (tables.empty() || tables.size() != 1)
         return nullptr;
 
@@ -464,7 +468,8 @@ void optimizeLimitBy(const ASTSelectQuery * select_query)
 
     std::set<String> elems_set;
 
-    ASTs & elems = select_query->limitBy()->children;
+    const auto limit_by = select_query->limitBy();
+    ASTs & elems = limit_by->children;
     ASTs unique_elems;
     unique_elems.reserve(elems.size());
 

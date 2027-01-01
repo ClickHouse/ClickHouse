@@ -3907,7 +3907,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             auto insert_column_names_end = insert_column_names.end();  /// end iterator of the range covered by possible asterisk
             auto virtual_column_names = table_function_ptr->getVirtualsToCheckBeforeUsingStructureHint();
             bool asterisk = false;
-            const auto & expression_list = select_query_hint->select()->as<ASTExpressionList>()->children;
+            const auto select_list = select_query_hint->select();
+            const auto & expression_list = select_list->as<ASTExpressionList>()->children;
             auto expression = expression_list.begin();
 
             /// We want to go through SELECT expression list and correspond each expression to column in insert table

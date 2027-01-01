@@ -2834,7 +2834,8 @@ namespace
             auto data_type = DataTypeFactory::instance().tryGet(type);
             return data_type && !data_type->isNullable();
         }
-        const auto * literal = column_declaration.getDefaultExpression() ? column_declaration.getDefaultExpression()->as<ASTLiteral>() : nullptr;
+        const auto default_expression = column_declaration.getDefaultExpression();
+        const auto * literal = default_expression ? default_expression->as<ASTLiteral>() : nullptr;
         if (column_declaration.default_specifier != ColumnDefaultSpecifier::Default || !literal || !literal->value.isNull())
             return false;
         auto data_type = DataTypeFactory::instance().tryGet(type);
@@ -2844,7 +2845,8 @@ namespace
     /// `DEFAULT NULL` made the dictionary type of a declared `LowCardinality` `Nullable`, and any other declared type `Nullable`.
     ASTPtr makeDeclaredNullableType(const ASTColumnDeclaration & column_declaration, const ASTPtr & type)
     {
-        const auto * declared = column_declaration.getType()->as<ASTDataType>();
+        const auto declared_type = column_declaration.getType();
+        const auto * declared = declared_type->as<ASTDataType>();
         if (!column_declaration.null_modifier && declared && declared->name == "LowCardinality" && declared->getArguments()
             && declared->getArguments()->children.size() == 1)
             return makeASTDataType("LowCardinality", makeASTDataType("Nullable", declared->getArguments()->children[0]));

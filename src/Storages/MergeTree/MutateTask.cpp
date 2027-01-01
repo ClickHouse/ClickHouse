@@ -225,7 +225,8 @@ static const ASTLiteral * getSingletonUInt128ArrayJoin(const ASTPtr & rhs)
         || select->limit_with_ties || select->limit_by_all || select->limit_after_all)
         return nullptr;
 
-    const auto * projections = select->select()->as<ASTExpressionList>();
+    const auto select_list = select->select();
+    const auto * projections = select_list->as<ASTExpressionList>();
     if (!projections || projections->children.size() != 1)
         return nullptr;
 
@@ -266,7 +267,8 @@ static std::optional<SingletonRowMaskUpdate> getSingletonRowMaskUpdate(
         return std::nullopt;
 
     const auto * assignment = alter->update_assignments->children[0]->as<ASTAssignment>();
-    const auto * assigned_value = assignment ? assignment->expression()->as<ASTLiteral>() : nullptr;
+    const auto assigned_expression = assignment ? assignment->expression() : nullptr;
+    const auto * assigned_value = assigned_expression ? assigned_expression->as<ASTLiteral>() : nullptr;
     if (!assignment || assignment->column_name != RowExistsColumn::name
         || !assigned_value || assigned_value->value != Field(UInt64(0))
         || !assigned_value->tryGetAlias().empty())
@@ -435,7 +437,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
                 auto * union_query = subquery->children[0]->as<ASTSelectWithUnionQuery>();
                 auto * selects = union_query->list_of_selects->as<ASTExpressionList>();
                 auto * select = selects->children[0]->as<ASTSelectQuery>();
-                auto * projections = select->select()->as<ASTExpressionList>();
+                const auto select_list = select->select();
+                auto * projections = select_list->as<ASTExpressionList>();
                 auto * conversion = projections->children[0]->as<ASTFunction>();
                 auto * array_join = conversion->arguments->children[0]->as<ASTFunction>();
                 Array values;

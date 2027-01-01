@@ -266,10 +266,10 @@ void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_desc
     aggregation_in_order_enforced = true;
 }
 
-static ASTSelectQuery & getSelectQuery(ASTPtr ast)
+static ASTSelectQuery & getSelectQuery(const ASTPtr & ast)
 {
     if (const auto * explain = ast->as<ASTExplainQuery>())
-        ast = explain->getExplainedQuery();
+        return explain->getExplainedQuery()->as<ASTSelectQuery &>();
 
     return ast->as<ASTSelectQuery &>();
 }

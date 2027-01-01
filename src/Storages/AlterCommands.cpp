@@ -351,9 +351,9 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             command.default_expression = ast_col_decl.getDefaultExpression();
         }
 
-        if (ast_col_decl.getComment())
+        if (const auto comment = ast_col_decl.getComment())
         {
-            const auto & ast_comment = typeid_cast<ASTLiteral &>(*ast_col_decl.getComment());
+            const auto & ast_comment = typeid_cast<ASTLiteral &>(*comment);
             command.comment = ast_comment.value.safeGet<String>();
         }
 
@@ -428,9 +428,9 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             command.ephemeral_default = ast_col_decl.ephemeral_default;
         }
 
-        if (ast_col_decl.getComment())
+        if (const auto comment = ast_col_decl.getComment())
         {
-            const auto & ast_comment = ast_col_decl.getComment()->as<ASTLiteral &>();
+            const auto & ast_comment = comment->as<ASTLiteral &>();
             command.comment.emplace(ast_comment.value.safeGet<String>());
         }
 
