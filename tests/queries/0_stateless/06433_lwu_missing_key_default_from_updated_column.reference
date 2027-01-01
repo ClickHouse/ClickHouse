@@ -1,0 +1,7 @@
+v	100
+v, w	100	100
+v, k	100	200
+v, from_k	100	200
+prewhere	100	100	100
+merged	200	100	200	200
+sorted	0
