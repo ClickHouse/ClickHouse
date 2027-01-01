@@ -4979,18 +4979,13 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                   * which is a much more helpful error message.
                   * Example: SELECT number AS num, num * 1 AS num FROM numbers(10)
                   */
-                if (scope.expressions_in_resolve_process_stack.getExpressionWithAlias(unresolved_identifier.getFullName()) != nullptr)
+                if (scope.expressions_in_resolve_process_stack.getExpressionWithAlias(unresolved_identifier.getFullName()) != nullptr
+                    && scope.aliases.alias_name_to_other_definitions.contains(unresolved_identifier.getFullName()))
                 {
-                    for (const auto & node_with_duplicated_alias : scope.aliases.nodes_with_duplicated_aliases)
-                    {
-                        if (node_with_duplicated_alias->getAlias() == unresolved_identifier.getFullName())
-                        {
-                            throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
-                                "Multiple expressions with the same alias {}. In scope {}",
-                                backQuote(unresolved_identifier.getFullName()),
-                                scope.scope_node->formatASTForErrorMessage());
-                        }
-                    }
+                    throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                        "Multiple expressions with the same alias {}. In scope {}",
+                        backQuote(unresolved_identifier.getFullName()),
+                        scope.scope_node->formatASTForErrorMessage());
                 }
 
                 std::string message_clarification;
@@ -7971,10 +7966,14 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 return nullptr;
 
             /// Do not pick an arbitrary expression among duplicated aliases, unless all of them are the same expression.
-            for (const auto & duplicated_node : aliases.nodes_with_duplicated_aliases)
+            auto other_definitions_it = aliases.alias_name_to_other_definitions.find(identifier_full_name_);
+            if (other_definitions_it != aliases.alias_name_to_other_definitions.end())
             {
-                if (duplicated_node->hasAlias() && duplicated_node->getAlias() == identifier_full_name_ && !duplicated_node->isEqual(*it->second))
-                    return nullptr;
+                for (const auto & other_definition : other_definitions_it->second)
+                {
+                    if (other_definition->hasAlias() && !other_definition->isEqual(*it->second))
+                        return nullptr;
+                }
             }
 
             non_top_level_alias_matched = true;
@@ -9222,7 +9221,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /** Resolve nodes with duplicate aliases.
       * Table expressions cannot have duplicate aliases.
       *
-      * Such nodes during scope aliases collection are placed into duplicated array.
+      * During scope aliases collection the definitions of an alias after the first one are collected separately.
       * After scope nodes are resolved, we can compare node with duplicate alias with
       * node from scope alias table.
       */
@@ -9231,90 +9230,90 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// see the renaming of colliding projection columns below.
     bool has_unused_duplicated_aliases = false;
 
-    for (const auto & node_with_duplicated_alias : scope.aliases.nodes_with_duplicated_aliases)
+    for (const auto & [node_alias, other_definitions] : scope.aliases.alias_name_to_other_definitions)
     {
-        auto node = node_with_duplicated_alias;
-        auto node_alias = node->getAlias();
-
-        /** The alias might have already been removed by another scope's duplicate processing.
-          * This happens because when global_with_aliases is copied between scopes,
-          * the QueryTreeNodePtr smart pointers reference the same underlying nodes.
-          * If a child scope processes a duplicate and removes its alias, the parent scope's
-          * reference to the same node will also see the empty alias.
-          */
-        if (node_alias.empty())
-            continue;
-
-        /** Conflicting expressions for an alias are an error only if the alias is actually used:
-          * either it was looked up to resolve some identifier, or it names a projection column
-          * (and therefore becomes a column name of the result). An alias can also just give a name
-          * to a nested expression without being referenced anywhere, e.g. a name of a tuple element in
-          * SELECT tuple(1 AS x), tuple(2 AS x)
-          * (see the setting enable_named_columns_in_function_tuple), and such queries are valid.
-          * If the alias is used, the check below is preserved: whichever expression a reference
-          * resolved to, conflicting definitions make the reference ambiguous.
-          */
-        if (!scope.used_alias_names.contains(node_alias) && !projection_alias_names.contains(node_alias))
+        for (auto node : other_definitions)
         {
-            has_unused_duplicated_aliases = true;
-            continue;
-        }
+            /** The alias might have already been removed by another scope's duplicate processing.
+              * This happens because when global_with_aliases is copied between scopes,
+              * the QueryTreeNodePtr smart pointers reference the same underlying nodes.
+              * If a child scope processes a duplicate and removes its alias, the parent scope's
+              * reference to the same node will also see the empty alias.
+              */
+            if (!node->hasAlias())
+                continue;
 
-        resolveExpressionNode(node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
+            /** Conflicting expressions for an alias are an error only if the alias is actually used:
+              * either it was looked up to resolve some identifier, or it names a projection column
+              * (and therefore becomes a column name of the result). An alias can also just give a name
+              * to a nested expression without being referenced anywhere, e.g. a name of a tuple element in
+              * SELECT tuple(1 AS x), tuple(2 AS x)
+              * (see the setting enable_named_columns_in_function_tuple), and such queries are valid.
+              * If the alias is used, the check below is preserved: whichever expression a reference
+              * resolved to, conflicting definitions make the reference ambiguous.
+              */
+            if (!scope.used_alias_names.contains(node_alias) && !projection_alias_names.contains(node_alias))
+            {
+                has_unused_duplicated_aliases = true;
+                continue;
+            }
 
-        bool has_node_in_alias_table = false;
+            resolveExpressionNode(node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
 
-        auto it = scope.aliases.alias_name_to_expression_node.find(node_alias);
-        if (it != scope.aliases.alias_name_to_expression_node.end())
-        {
-            has_node_in_alias_table = true;
+            bool has_node_in_alias_table = false;
 
-            auto original_node = it->second;
-            resolveExpressionNode(original_node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
+            auto it = scope.aliases.alias_name_to_expression_node.find(node_alias);
+            if (it != scope.aliases.alias_name_to_expression_node.end())
+            {
+                has_node_in_alias_table = true;
 
-            bool matched = original_node->isEqual(*node);
-            if (!matched)
-                /// Table expression could be resolved as scalar subquery,
-                /// but for duplicating alias we allow table expression to be returned.
-                /// So, check constant node source expression as well.
-                if (const auto * constant_node = original_node->as<ConstantNode>())
-                    if (const auto & source_expression = constant_node->getSourceExpression())
-                        matched = source_expression->isEqual(*node);
+                auto original_node = it->second;
+                resolveExpressionNode(original_node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
 
-            if (!matched)
-                throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
-                    "Multiple expressions {} and {} for alias {}. In scope {}",
+                bool matched = original_node->isEqual(*node);
+                if (!matched)
+                    /// Table expression could be resolved as scalar subquery,
+                    /// but for duplicating alias we allow table expression to be returned.
+                    /// So, check constant node source expression as well.
+                    if (const auto * constant_node = original_node->as<ConstantNode>())
+                        if (const auto & source_expression = constant_node->getSourceExpression())
+                            matched = source_expression->isEqual(*node);
+
+                if (!matched)
+                    throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                        "Multiple expressions {} and {} for alias {}. In scope {}",
+                        node->formatASTForErrorMessage(),
+                        original_node->formatASTForErrorMessage(),
+                        node_alias,
+                        scope.scope_node->formatASTForErrorMessage());
+            }
+
+            it = scope.aliases.alias_name_to_lambda_node.find(node_alias);
+            if (it != scope.aliases.alias_name_to_lambda_node.end())
+            {
+                has_node_in_alias_table = true;
+
+                auto original_node = it->second;
+                resolveExpressionNode(original_node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
+
+                if (!original_node->isEqual(*node))
+                    throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                        "Multiple expressions {} and {} for alias {}. In scope {}",
+                        node->formatASTForErrorMessage(),
+                        original_node->formatASTForErrorMessage(),
+                        node_alias,
+                        scope.scope_node->formatASTForErrorMessage());
+            }
+
+            if (!has_node_in_alias_table)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Node {} with duplicate alias {} does not exist in alias table. In scope {}",
                     node->formatASTForErrorMessage(),
-                    original_node->formatASTForErrorMessage(),
                     node_alias,
                     scope.scope_node->formatASTForErrorMessage());
+
+            node->removeAlias();
         }
-
-        it = scope.aliases.alias_name_to_lambda_node.find(node_alias);
-        if (it != scope.aliases.alias_name_to_lambda_node.end())
-        {
-            has_node_in_alias_table = true;
-
-            auto original_node = it->second;
-            resolveExpressionNode(original_node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
-
-            if (!original_node->isEqual(*node))
-                throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
-                    "Multiple expressions {} and {} for alias {}. In scope {}",
-                    node->formatASTForErrorMessage(),
-                    original_node->formatASTForErrorMessage(),
-                    node_alias,
-                    scope.scope_node->formatASTForErrorMessage());
-        }
-
-        if (!has_node_in_alias_table)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Node {} with duplicate alias {} does not exist in alias table. In scope {}",
-                node->formatASTForErrorMessage(),
-                node_alias,
-                scope.scope_node->formatASTForErrorMessage());
-
-        node->removeAlias();
     }
 
     const bool was_group_by_all = query_node_typed.isGroupByAll();

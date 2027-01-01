@@ -2,6 +2,7 @@
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Resolve/IdentifierLookup.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
@@ -18,8 +19,8 @@ struct ScopeAliases
     /// Alias name to table expression node
     std::unordered_map<std::string, QueryTreeNodePtr> alias_name_to_table_expression_node;
 
-    /// Nodes with duplicated aliases
-    QueryTreeNodes nodes_with_duplicated_aliases;
+    /// Alias name to its definitions after the first one. Ordered, so that the alias reported in an error is deterministic.
+    MapWithMemoryTracking<std::string, QueryTreeNodes> alias_name_to_other_definitions;
 
     /// Cloned resolved expressions with aliases that must be removed
     QueryTreeNodes node_to_remove_aliases;
