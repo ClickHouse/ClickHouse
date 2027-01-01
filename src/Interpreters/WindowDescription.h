@@ -130,7 +130,7 @@ struct PositionalWindowDescription
 {
     String window_name;
     PositionalSortDescription partition_by;
-    PositionalSortDescriptionWithFill order_by;
+    SortDescriptionWithFill order_by;
     WindowFrame frame;
     VectorWithMemoryTracking<PositionalWindowFunctionDescription> functions;
 

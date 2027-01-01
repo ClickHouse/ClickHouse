@@ -43,13 +43,13 @@ public:
 private:
     FillingStep(
         SharedHeader input_header_,
-        PositionalSortDescriptionWithFill sort_description_,
+        SortDescriptionWithFill sort_description_,
         std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix_);
 
     void updateOutputHeader() override;
 
-    PositionalSortDescriptionWithFill sort_description;
+    SortDescriptionWithFill sort_description;
     std::optional<InterpolateDescription> interpolate_description;
     const bool use_with_fill_by_sorting_prefix;
 };

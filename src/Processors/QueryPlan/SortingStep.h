@@ -266,9 +266,9 @@ private:
     Type type;
 
     /// The positions are in the input header. The sort does not use `WITH FILL`, but `EXPLAIN` and the serialized plan have it.
-    PositionalSortDescriptionWithFill prefix_description;
-    PositionalSortDescriptionWithFill result_description;
-    PositionalSortDescriptionWithFill partition_by_description;
+    SortDescriptionWithFill prefix_description;
+    SortDescriptionWithFill result_description;
+    SortDescriptionWithFill partition_by_description;
     /// When > 0, `scatterByPartitionIfNeeded` scatters into exactly this many partitions (instead of the
     /// pipeline's thread count), so both sides of a hash-sharded merge join get the same shard count.
     size_t scatter_partitions = 0;

@@ -700,7 +700,7 @@ static void checkFillBoundsFitColumnType(const FillColumnDescription & descr, co
     }
 }
 
-static FillingColumns getFillingColumns(const PositionalSortDescriptionWithFill & sort_description, const Block & header)
+static FillingColumns getFillingColumns(const SortDescriptionWithFill & sort_description, const Block & header)
 {
     FillingColumns fill_columns;
     fill_columns.reserve(sort_description.fills.size());
@@ -715,7 +715,7 @@ static FillingColumns getFillingColumns(const PositionalSortDescriptionWithFill 
 
 FillingTransform::FillingTransform(
     SharedHeader header_,
-    const PositionalSortDescriptionWithFill & sort_description,
+    const SortDescriptionWithFill & sort_description,
     std::optional<InterpolateDescription> interpolate_description_,
     const bool use_with_fill_by_sorting_prefix_,
     QueryStatusPtr process_list_element_)
@@ -731,7 +731,7 @@ FillingTransform::FillingTransform(
 
 FillingTransform::FillingTransform(
     SharedHeader header_,
-    const PositionalSortDescriptionWithFill & sort_description,
+    const SortDescriptionWithFill & sort_description,
     const FillingColumns & fill_columns,
     std::optional<InterpolateDescription> interpolate_description_,
     const bool use_with_fill_by_sorting_prefix_,

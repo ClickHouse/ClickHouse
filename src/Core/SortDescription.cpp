@@ -127,7 +127,7 @@ rebindSortDescription(const PositionalSortDescription & description, const Block
     return bindSortDescription(getNamedSortDescription(description, old_header), new_header);
 }
 
-PositionalSortDescriptionWithFill::PositionalSortDescriptionWithFill(const SortDescription & description, const Block & header)
+SortDescriptionWithFill::SortDescriptionWithFill(const SortDescription & description, const Block & header)
     : columns(bindSortDescription(description, header))
 {
     for (size_t i = 0; i < description.size(); ++i)
@@ -139,7 +139,7 @@ PositionalSortDescriptionWithFill::PositionalSortDescriptionWithFill(const SortD
     }
 }
 
-ColumnNumbers PositionalSortDescriptionWithFill::getFillPositions() const
+ColumnNumbers SortDescriptionWithFill::getFillPositions() const
 {
     ColumnNumbers positions;
     positions.reserve(fills.size());
@@ -148,7 +148,7 @@ ColumnNumbers PositionalSortDescriptionWithFill::getFillPositions() const
     return positions;
 }
 
-SortDescription PositionalSortDescriptionWithFill::getNamed(const Block & header) const
+SortDescription SortDescriptionWithFill::getNamed(const Block & header) const
 {
     auto description = getNamedSortDescription(columns, header);
     for (const auto & [index, fill] : fills)
@@ -161,7 +161,7 @@ SortDescription PositionalSortDescriptionWithFill::getNamed(const Block & header
     return description;
 }
 
-void PositionalSortDescriptionWithFill::rebind(const Block & old_header, const Block & new_header)
+void SortDescriptionWithFill::rebind(const Block & old_header, const Block & new_header)
 {
     columns = rebindSortDescription(columns, old_header, new_header);
 }

@@ -311,7 +311,7 @@ SortDescription SortingStep::getPartitionByDescription() const
 
 void SortingStep::setPartitionByDescription(const SortDescription & partition_by_description_)
 {
-    partition_by_description = PositionalSortDescriptionWithFill(partition_by_description_, getHeader());
+    partition_by_description = SortDescriptionWithFill(partition_by_description_, getHeader());
 }
 
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
@@ -419,7 +419,7 @@ void SortingStep::setLimitWithTies(UInt64 limit_with_ties_)
 void SortingStep::convertToFinishSorting(const SortDescription & prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
 {
     type = Type::FinishSorting;
-    prefix_description = PositionalSortDescriptionWithFill(prefix_description_, getHeader());
+    prefix_description = SortDescriptionWithFill(prefix_description_, getHeader());
     use_buffering = use_buffering_;
     apply_virtual_row_conversions = apply_virtual_row_conversions_;
 }

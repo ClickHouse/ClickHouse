@@ -38,7 +38,7 @@ static bool fillValueMayRound(const Block & header, size_t position)
 /// filled key loses its order: past the last filled key, a generated row already differs from its neighbours on a filled key.
 /// A filled key whose generated value may round onto an original one does not separate the rows, so the prefix ends at it.
 static size_t preservedSortPrefixSize(
-    const Block & header, const PositionalSortDescriptionWithFill & sort_description, bool use_with_fill_by_sorting_prefix)
+    const Block & header, const SortDescriptionWithFill & sort_description, bool use_with_fill_by_sorting_prefix)
 {
     size_t begin = 0;
     if (use_with_fill_by_sorting_prefix)
@@ -65,7 +65,7 @@ static size_t preservedSortPrefixSize(
 }
 
 static bool sortingIsPreserved(
-    const Block & header, const PositionalSortDescriptionWithFill & sort_description, bool use_with_fill_by_sorting_prefix)
+    const Block & header, const SortDescriptionWithFill & sort_description, bool use_with_fill_by_sorting_prefix)
 {
     return preservedSortPrefixSize(header, sort_description, use_with_fill_by_sorting_prefix) == sort_description.columns.size();
 }
@@ -86,7 +86,7 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
 }
 
 /// A constant `ORDER BY` column stays constant.
-static ColumnNumbers getSortPositions(const PositionalSortDescriptionWithFill & sort_description)
+static ColumnNumbers getSortPositions(const SortDescriptionWithFill & sort_description)
 {
     ColumnNumbers positions;
     positions.reserve(sort_description.columns.size());
@@ -102,7 +102,7 @@ FillingStep::FillingStep(
     bool use_with_fill_by_sorting_prefix_)
     : FillingStep(
           input_header_,
-          PositionalSortDescriptionWithFill(sort_description_, *input_header_),
+          SortDescriptionWithFill(sort_description_, *input_header_),
           std::move(interpolate_description_),
           use_with_fill_by_sorting_prefix_)
 {
@@ -110,7 +110,7 @@ FillingStep::FillingStep(
 
 FillingStep::FillingStep(
     SharedHeader input_header_,
-    PositionalSortDescriptionWithFill sort_description_,
+    SortDescriptionWithFill sort_description_,
     std::optional<InterpolateDescription> interpolate_description_,
     bool use_with_fill_by_sorting_prefix_)
     : ITransformingStep(

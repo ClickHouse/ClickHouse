@@ -180,16 +180,16 @@ public:
 };
 
 /// `PositionalSortDescription` with the rest of `SortDescription`: `WITH FILL` and the aliases. The sort does not use them.
-struct PositionalSortDescriptionWithFill
+struct SortDescriptionWithFill
 {
     PositionalSortDescription columns;
     /// The keys are indexes in `columns`.
     MapWithMemoryTracking<size_t, FillColumnDescription> fills;
     MapWithMemoryTracking<size_t, String> aliases;
 
-    PositionalSortDescriptionWithFill() = default;
+    SortDescriptionWithFill() = default;
     /// Finds the columns as `bindSortDescription` does.
-    PositionalSortDescriptionWithFill(const SortDescription & description, const Block & header);
+    SortDescriptionWithFill(const SortDescription & description, const Block & header);
 
     [[nodiscard]] ColumnNumbers getFillPositions() const;
 

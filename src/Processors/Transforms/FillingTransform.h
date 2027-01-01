@@ -28,7 +28,7 @@ class FillingTransform final : public ISimpleTransform
 public:
     FillingTransform(
         SharedHeader header_,
-        const PositionalSortDescriptionWithFill & sort_description,
+        const SortDescriptionWithFill & sort_description,
         std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix_,
         QueryStatusPtr process_list_element_);
@@ -97,7 +97,7 @@ private:
 
     FillingTransform(
         SharedHeader header_,
-        const PositionalSortDescriptionWithFill & sort_description,
+        const SortDescriptionWithFill & sort_description,
         const FillingColumns & fill_columns,
         std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix_,
@@ -134,7 +134,7 @@ private:
 class FillingNoopTransform final : public ISimpleTransform
 {
 public:
-    FillingNoopTransform(SharedHeader header, const PositionalSortDescriptionWithFill & sort_description)
+    FillingNoopTransform(SharedHeader header, const SortDescriptionWithFill & sort_description)
         : ISimpleTransform(
             header,
             std::make_shared<const Block>(FillingTransform::transformHeader(*header, sort_description.getFillPositions())),
