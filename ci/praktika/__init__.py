@@ -7,6 +7,7 @@ from .artifact import Artifact
 from .docker import Docker
 from .job import Job
 from .secret import Secret, SecretFetchFailed, SecretMisconfigured
+from .slack import Slack, SlackError
 from .workflow import Workflow
 
 __all__ = [
@@ -16,5 +17,7 @@ __all__ = [
     "Secret",
     "SecretFetchFailed",
     "SecretMisconfigured",
+    "Slack",
+    "SlackError",
     "Workflow",
 ]

@@ -49,12 +49,15 @@ namespace Setting
 /// The serialized plan may come from a client, and the deserialization is recursive.
 static constexpr size_t MAX_SUBQUERY_PLAN_NESTING_DEPTH = 1000;
 
+namespace
+{
 enum class SetSerializationKind : UInt8
 {
     StorageSet = 1,
     TupleValues = 2,
     SubqueryPlan = 3,
 };
+}
 
 QueryPlanAndSets::QueryPlanAndSets() = default;
 QueryPlanAndSets::~QueryPlanAndSets() = default;
