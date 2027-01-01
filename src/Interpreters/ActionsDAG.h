@@ -528,8 +528,8 @@ public:
     /// Apply materialize() function to node. Unlike for materializeNodeWithoutRename, result node has the same name.
     const Node & materializeNode(const Node & node, bool materialize_sparse = true);
 
-    /// Remove materialize() and identity() wrapper functions from the DAG.
-    /// These are transparent wrappers that don't change values. Removing them helps projection matching for queries through views.
+    /// Remove materialize() and identity() wrapper functions from the DAG. It helps projection matching for queries through views.
+    /// materialize() of a constant stays: functions can fail or return another value when an argument is a constant.
     void removeTrivialWrappers();
 
     enum class MatchColumnsMode : uint8_t

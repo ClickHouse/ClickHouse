@@ -3067,10 +3067,18 @@ const ActionsDAG::Node & ActionsDAG::materializeNode(const Node & node, bool mat
 
 void ActionsDAG::removeTrivialWrappers()
 {
-    auto is_trivial_wrapper = [](const Node * node)
+    auto is_constant = [](const Node * node)
     {
-        return node->type == ActionType::FUNCTION && node->children.size() == 1
-            && (node->function_base->getName() == "materialize" || node->function_base->getName() == "identity");
+        return node->column || !anyReachableNode({node}, [](const Node * arg) { return arg->type == ActionType::INPUT; });
+    };
+
+    /// A function can fail or return another value when an argument becomes a constant.
+    auto is_trivial_wrapper = [&](const Node * node)
+    {
+        if (node->type != ActionType::FUNCTION || node->children.size() != 1)
+            return false;
+        const auto name = node->function_base->getName();
+        return name == "identity" || (name == "materialize" && !is_constant(node->children[0]));
     };
 
     for (auto & node : nodes)
