@@ -1,8 +1,9 @@
--- Random settings limits: optimize_use_projections=(1, 1)
+-- Random settings limits: optimize_use_projections=(1, 1); index_granularity_bytes=(1048576, None)
 -- Whether a key of an aggregate projection that is the time rounded to a part of a day computes a function of time depends
 -- on the time zones: a part of the key must not contain a moment where the function changes its value, such as the midnight
 -- of the time zone of the function, or the moment when the clock is moved.
 -- Every query names the projection it has to read, and the results are the same as without projections.
+-- A small random `index_granularity_bytes` makes the projection need more marks than the table, so it is not used.
 
 -- With parallel replicas, a query cannot name the projection it has to read.
 SET enable_parallel_replicas = 0;

@@ -1048,7 +1048,7 @@ void ReadFromRemote::addPipe(
 
             pipes.emplace_back(
                 createRemoteSourcePipe(remote_query_executor, add_agg_info, add_totals, add_extremes, async_read, async_query_sending, parallel_marshalling_threads));
-            addConvertingActions(pipes.back(), *output_header, context);
+            addConvertingActions(pipes.back(), *out_header, context);
         }
     }
     else
@@ -1217,7 +1217,12 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
             size_t num_rows = col->size();
 
             for (size_t row = 0; row < num_rows; ++row)
-                settings.out << prefix << col->getDataAt(row) << '\n';
+            {
+                const auto line = col->getDataAt(row);
+                if (!line.empty())
+                    settings.out << prefix;
+                settings.out << line << '\n';
+            }
         }
     }
 }
