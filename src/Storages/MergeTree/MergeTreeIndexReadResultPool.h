@@ -138,6 +138,9 @@ public:
         std::optional<UInt64> query_condition_cache_hash,
         String condition);
 
+    /// Lets the dynamic predicate prune whole parts using column statistics.
+    void setStatisticsPruning() { prune_statistics = true; }
+
     /// Lets the pool rebuild a result built before the JOIN runtime filters were ready, once they are. Without it a result
     /// is never rebuilt. Only the tasks of the part that start after the filters are ready see the rebuilt result: the
     /// ranges of the tasks that already started are not narrowed, and a part whose last task started before is not
@@ -164,6 +167,7 @@ private:
 
     DynamicPredicateBuilder dynamic_predicate_builder;
     bool prune_primary_key = false;
+    bool prune_statistics = false;
     /// Builds the predicate on `_part_starting_offset + _part_offset`, the global row index of the read: a granule is
     /// dropped if the range of global row indexes of its rows does not satisfy it. Unset if not pruned this way.
     DynamicPredicateBuilder global_row_index_predicate_builder;

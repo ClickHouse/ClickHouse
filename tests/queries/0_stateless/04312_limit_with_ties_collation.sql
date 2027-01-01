@@ -37,4 +37,9 @@ SELECT k, x FROM (SELECT k, x FROM (SELECT arrayJoin([(0, '1'), (1, '3'), (1, '0
 -- negative limit, constant collated sort key
 SELECT x FROM (SELECT x FROM test ORDER BY 'k' COLLATE 'en-u-kn-true', x COLLATE 'en-u-kn-true' LIMIT -1 WITH TIES) ORDER BY x;
 
+-- a key replicated by a JOIN, every row in a chunk of its own
+SELECT x FROM (SELECT x FROM (SELECT arrayJoin(['1', '01', '2', '3', '03']) AS x) AS l LEFT JOIN (SELECT arrayJoin(['1', '1', '03', '03']) AS x) AS r USING (x) ORDER BY x COLLATE 'en-u-kn-true' LIMIT 1 WITH TIES) ORDER BY x SETTINGS enable_lazy_columns_replication = 1, max_block_size = 1;
+SELECT x FROM (SELECT x FROM (SELECT arrayJoin(['1', '01', '2', '3', '03']) AS x) AS l LEFT JOIN (SELECT arrayJoin(['1', '1', '03', '03']) AS x) AS r USING (x) ORDER BY x COLLATE 'en-u-kn-true' LIMIT 0.1 WITH TIES) ORDER BY x SETTINGS enable_lazy_columns_replication = 1, max_block_size = 1;
+SELECT x FROM (SELECT x FROM (SELECT arrayJoin(['1', '01', '2', '3', '03']) AS x) AS l LEFT JOIN (SELECT arrayJoin(['1', '1', '03', '03']) AS x) AS r USING (x) ORDER BY x COLLATE 'en-u-kn-true' LIMIT -1 WITH TIES) ORDER BY x SETTINGS enable_lazy_columns_replication = 1, max_block_size = 1;
+
 DROP TABLE test;

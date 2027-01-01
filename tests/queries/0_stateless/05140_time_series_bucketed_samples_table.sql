@@ -41,7 +41,7 @@ SELECT metric_name, tags, samples FROM ts ORDER BY tags, samples;
 SELECT metric_name, tags, samples FROM ts FINAL ORDER BY tags, samples;
 SELECT '-- timeSeriesSelector and PromQL merge the rows of the unmerged parts too (the greatest value wins for the duplicate timestamp 100)';
 SELECT timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts, 'm{env="prod"}', min_time = 0, max_time = 200, return_columns = 'id_samples') GROUP BY id;
-SELECT * FROM prometheusQuery(ts, 'm{env="prod"}[5m]', 200);
+SELECT * FROM prometheusQuery(ts, 'm{env="prod"}[5m]', time = 200);
 
 OPTIMIZE TABLE ts FINAL;
 SELECT count() FROM timeSeriesSamples(ts);
