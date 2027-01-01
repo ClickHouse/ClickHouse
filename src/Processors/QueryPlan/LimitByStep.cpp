@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Formats/FormatSettings.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -137,19 +138,19 @@ void LimitByStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & 
 LimitByStep::LimitByStep(
     const SharedHeader & input_header_,
     Settings settings_,
-    size_t group_length_, size_t group_offset_, Names columns_, bool always_read_till_end_)
+    size_t group_length_, size_t group_offset_, const Names & columns_, bool always_read_till_end_)
     : ITransformingStep(input_header_, input_header_, getTraits())
     , settings(std::move(settings_))
     , group_length(group_length_)
     , group_offset(group_offset_)
-    , columns(std::move(columns_))
+    , columns(bindColumnNames(columns_, *input_header_))
     , always_read_till_end(always_read_till_end_)
 {
 }
 
 void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
-    const auto sort_description = bindSortDescription(sorted_columns_descr, pipeline.getHeader());
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before LimitByStep");
 
     /// Here's what each variable means:
     /// `sorted_columns_descr` (non-empty): every stream is sorted by the LIMIT BY keys, in that key order. This can happen for two reasons
@@ -174,7 +175,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                     return nullptr;
 
                 return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_length, group_offset, sort_description, always_read_till_end);
+                    header, group_length, group_offset, sorted_columns_descr, always_read_till_end);
             });
         return;
     }
@@ -251,7 +252,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                     return nullptr;
 
                 return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_limit_end, 0, sort_description, always_read_till_end);
+                    header, group_limit_end, 0, sorted_columns_descr, always_read_till_end);
             });
 
         /// Now we need to dedup. If LIMIT 1 BY ..., that means the same key can exist in multiple streams but in the final output that key can only appear once.
@@ -295,7 +296,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
 
             if (!sorted_columns_descr.empty())
                 return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_length, group_offset, sort_description, always_read_till_end);
+                    header, group_length, group_offset, sorted_columns_descr, always_read_till_end);
 
             return create_hash_transform(header);
         });
@@ -312,7 +313,7 @@ void LimitByStep::describeActions(FormatSettings & format_settings) const
     else
     {
         bool first = true;
-        for (const auto & column : columns)
+        for (const auto & column : getColumns())
         {
             if (!first)
                 format_settings.out << ", ";
@@ -336,7 +337,7 @@ void LimitByStep::describeActions(FormatSettings & format_settings) const
 void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & column : columns)
+    for (const auto & column : getColumns())
         columns_array->add(column);
 
     map.add("Columns", std::move(columns_array));
@@ -369,7 +370,7 @@ void LimitByStep::serialize(Serialization & ctx) const
     writeVarUInt(group_offset, ctx.out);
 
     writeVarUInt(columns.size(), ctx.out);
-    for (const auto & column : columns)
+    for (const auto & column : getColumns())
         ctx.writeColumnName(column);
 
     if (write_input_order)
@@ -402,7 +403,7 @@ QueryPlanStepPtr LimitByStep::deserialize(Deserialization & ctx)
         readStringBinary(columns.emplace_back(), ctx.in);
 
     auto step = std::make_unique<LimitByStep>(
-        ctx.input_headers.front(), Settings(ctx.settings), group_length, group_offset, std::move(columns), always_read_till_end);
+        ctx.input_headers.front(), Settings(ctx.settings), group_length, group_offset, columns, always_read_till_end);
     step->input_order_unknown = ctx.step_version < 1;
     if (preserve_input_order)
     {
@@ -423,7 +424,20 @@ void LimitByStep::updateLimitHint(UInt64 hint)
 
 void LimitByStep::applyOrder(const SortDescription & sort_description)
 {
-    sorted_columns_descr = sort_description;
+    sorted_columns_descr = bindSortDescription(sort_description, *input_headers.front());
+}
+
+Names LimitByStep::getColumns() const
+{
+    return getNamesByPositions(columns, *input_headers.front());
+}
+
+void LimitByStep::updateOutputHeader()
+{
+    /// The output header is still the previous input header here.
+    columns = rebindColumnPositions(columns, *output_header, *input_headers.front());
+    sorted_columns_descr = rebindSortDescription(sorted_columns_descr, *output_header, *input_headers.front());
+    output_header = input_headers.front();
 }
 
 QueryPlanStepPtr LimitByStep::clone() const
