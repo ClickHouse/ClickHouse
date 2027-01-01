@@ -13,7 +13,7 @@ INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t_src (id) VALUES (1), (2), (3);
 CREATE TABLE t_src (id UInt64, s String DEFAULT 'x') ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_src (id) VALUES (9);
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut (id UInt64, s String, db String ALIAS currentDatabase()) ENGINE = MergeTree ORDER BY id SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
-INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t_mut SELECT number, '' FROM numbers(12);
+INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t_mut SELECT number, '' FROM numbers(13);
 CREATE TABLE t_alias ENGINE = Alias({CLICKHOUSE_DATABASE_1:String}, 't_mut');
 
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut DELETE WHERE id IN (SELECT id FROM merge('', '^t_src$') WHERE id = 1) SETTINGS mutations_sync = 2;
@@ -27,6 +27,8 @@ ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut UPDATE s = currentDatabase(
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut ON CLUSTER test_shard_localhost UPDATE s = currentDatabase() WHERE id = 7 SETTINGS mutations_sync = 2, alter_update_mode = 'heavy';
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut UPDATE s = currentDatabase WHERE id = 10 SETTINGS mutations_sync = 2, alter_update_mode = 'heavy';
 UPDATE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut SET s = currentDatabase() WHERE id = 11 SETTINGS enable_lightweight_update = 1;
+UPDATE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut ON CLUSTER test_shard_localhost SET s = currentDatabase() WHERE id = 0 SETTINGS enable_lightweight_update = 1;
+DELETE FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_mut ON CLUSTER test_shard_localhost WHERE id = 12 AND currentDatabase() = {CLICKHOUSE_DATABASE_1:String} SETTINGS lightweight_deletes_sync = 2, enable_lightweight_update = 1;
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_mut DELETE WHERE db != currentDatabase() SETTINGS mutations_sync = 2;
 ALTER TABLE t_alias DELETE WHERE db != currentDatabase() SETTINGS mutations_sync = 2;
 -- An alias of `currentDatabase()` (also in `merge`) or of an empty database of `merge` keeps its value, which hides the column `s`: nothing is deleted.
