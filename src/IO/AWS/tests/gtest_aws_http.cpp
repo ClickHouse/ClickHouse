@@ -195,6 +195,23 @@ TEST(AWSHTTP, SetEndpoint)
         EXPECT_EQ(request.getTarget(), "/glue/?tenant=c&x=1");
     }
     {
+        /// The parameters of the endpoint are sent in the encoding they were written in, with the escape sequences
+        /// normalized. A plus sign is kept as it is, as the AWS SDK did: a gateway that decodes the query as a form
+        /// takes it for a space, and `%2B` would be a plus for it.
+        AWS::HTTPRequest request;
+        request.setEndpoint("http://127.0.0.1:9000/glue?tenant=a+b&c%2b=d%2fe%41,f&flag+x&tenant=%2B");
+        ASSERT_EQ(request.query.size(), 4u);
+        EXPECT_EQ(request.query.at("tenant"), "a+b");
+        EXPECT_EQ(request.query.at("c+"), "d/eA,f");
+        EXPECT_EQ(request.query.at("flag+x"), std::nullopt);
+        EXPECT_EQ(request.getTarget(), "/glue?c%2B=d%2FeA%2Cf&flag+x&tenant=a+b&tenant=%2B");
+        /// A parameter that is added or set by ClickHouse is encoded in the usual way.
+        request.query.add("tenant", "x+y");
+        EXPECT_EQ(request.getTarget(), "/glue?c%2B=d%2FeA%2Cf&flag+x&tenant=a+b&tenant=%2B&tenant=x%2By");
+        request.query["tenant"] = "p+q";
+        EXPECT_EQ(request.getTarget(), "/glue?c%2B=d%2FeA%2Cf&flag+x&tenant=p%2Bq");
+    }
+    {
         AWS::HTTPRequest request;
         request.setEndpoint("http://[::1]:9000/x");
         EXPECT_EQ(request.host, "[::1]");

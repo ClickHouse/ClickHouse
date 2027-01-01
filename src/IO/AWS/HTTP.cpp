@@ -108,6 +108,30 @@ String decodeURIComponent(std::string_view value)
     return res;
 }
 
+String normalizeEncodedURIComponent(std::string_view value)
+{
+    String res;
+    res.reserve(value.size());
+    for (size_t i = 0; i < value.size(); ++i)
+    {
+        if (value[i] == '+')
+        {
+            res += '+';
+        }
+        else if (value[i] == '%' && i + 2 < value.size() && isHexDigit(value[i + 1]) && isHexDigit(value[i + 2]))
+        {
+            char c = static_cast<char>(unhex2(value.data() + i + 1));
+            appendEncoded(res, std::string_view(&c, 1));
+            i += 2;
+        }
+        else
+        {
+            appendEncoded(res, value.substr(i, 1));
+        }
+    }
+    return res;
+}
+
 String getHostOfURL(std::string_view url)
 {
     if (size_t pos = url.find("://"); pos != std::string_view::npos)
@@ -244,11 +268,7 @@ void HTTPRequest::setEndpoint(const String & endpoint)
         std::string_view parameter = rest.substr(0, ampersand);
         if (!parameter.empty())
         {
-            size_t equals = parameter.find('=');
-            if (equals == std::string_view::npos)
-                query.add(decodeURIComponent(parameter), std::nullopt);
-            else
-                query.add(decodeURIComponent(parameter.substr(0, equals)), decodeURIComponent(parameter.substr(equals + 1)));
+            query.addEncoded(parameter);
         }
         if (ampersand == std::string_view::npos)
             break;
@@ -297,15 +317,40 @@ std::optional<String> & HTTPQuery::operator[](const String & name)
 {
     auto [first, last] = parameters.equal_range(name);
     if (first == last)
-        return parameters.emplace_hint(last, name, std::nullopt)->second;
+        return parameters.emplace_hint(last, name, HTTPQueryParameter{})->second.value;
     parameters.erase(std::next(first), last);
-    return first->second;
+    /// The value is going to be set by the caller: it is encoded in the usual way then.
+    first->second.encoded_name.clear();
+    first->second.encoded_value.reset();
+    return first->second.value;
 }
 
 void HTTPQuery::add(String name, std::optional<String> value)
 {
     /// The new value goes after the other values of the name.
-    parameters.emplace(std::move(name), std::move(value));
+    HTTPQueryParameter parameter;
+    parameter.value = std::move(value);
+    parameters.emplace(std::move(name), std::move(parameter));
+}
+
+void HTTPQuery::addEncoded(std::string_view parameter)
+{
+    HTTPQueryParameter res;
+    size_t equals = parameter.find('=');
+    std::string_view name = parameter.substr(0, equals);
+    res.encoded_name = normalizeEncodedURIComponent(name);
+    if (equals != std::string_view::npos)
+    {
+        std::string_view value = parameter.substr(equals + 1);
+        res.value = decodeURIComponent(value);
+        res.encoded_value = normalizeEncodedURIComponent(value);
+    }
+
+    /// A parameter with an empty name, such as `=x`, has nothing to keep: it is encoded in the usual way.
+    if (res.encoded_name.empty())
+        res.encoded_value.reset();
+
+    parameters.emplace(decodeURIComponent(name), std::move(res));
 }
 
 const std::optional<String> & HTTPQuery::at(const String & name) const
@@ -313,7 +358,7 @@ const std::optional<String> & HTTPQuery::at(const String & name) const
     auto it = parameters.find(name);
     if (it == parameters.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No parameter {} in the query", name);
-    return it->second;
+    return it->second.value;
 }
 
 String HTTPRequest::getAuthority() const
@@ -326,14 +371,26 @@ String HTTPRequest::getAuthority() const
 String HTTPRequest::getQueryString() const
 {
     String res;
-    for (const auto & [name, value] : query)
+    for (const auto & [name, parameter] : query)
     {
         res += res.empty() ? '?' : '&';
-        appendEncoded(res, name);
-        if (value)
+        if (parameter.isEncoded())
         {
-            res += '=';
-            appendEncoded(res, *value);
+            res += parameter.encoded_name;
+            if (parameter.encoded_value)
+            {
+                res += '=';
+                res += *parameter.encoded_value;
+            }
+        }
+        else
+        {
+            appendEncoded(res, name);
+            if (parameter.value)
+            {
+                res += '=';
+                appendEncoded(res, *parameter.value);
+            }
         }
     }
     return res;

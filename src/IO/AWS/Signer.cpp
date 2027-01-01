@@ -87,8 +87,13 @@ String canonicalizeQuery(const HTTPQuery & query)
     /// The parameters are ordered by their encoded names, and then by their encoded values.
     VectorWithMemoryTracking<std::pair<String, String>> parameters;
     parameters.reserve(query.size());
-    for (const auto & [name, value] : query)
-        parameters.emplace_back(encodeURIComponent(name), value ? encodeURIComponent(*value) : String{});
+    for (const auto & [name, parameter] : query)
+    {
+        if (parameter.isEncoded())
+            parameters.emplace_back(parameter.encoded_name, parameter.encoded_value.value_or(String{}));
+        else
+            parameters.emplace_back(encodeURIComponent(name), parameter.value ? encodeURIComponent(*parameter.value) : String{});
+    }
     std::sort(parameters.begin(), parameters.end());
 
     String res;

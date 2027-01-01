@@ -44,13 +44,29 @@ std::string_view toString(HTTPMethod method);
 /// The names are in lower case.
 using HTTPHeaders = MapWithMemoryTracking<String, String, std::less<>>;
 
+/// A parameter of the query string: the value, not encoded, and maybe the encoded form to send.
+struct HTTPQueryParameter
+{
+    /// Without a value, the parameter is sent as a bare name.
+    std::optional<String> value;
+
+    /// The name and the value as they were written in the query string of an endpoint, with the escape sequences
+    /// normalized: the parameter is sent and signed in this form. It keeps a plus sign as it is, as the AWS SDK did:
+    /// a gateway that decodes the query as a form takes it for a space, and `%2B` would be a plus for it.
+    /// Empty if the parameter is encoded with `encodeURIComponent`.
+    String encoded_name;
+    std::optional<String> encoded_value;
+
+    [[nodiscard]] bool isEncoded() const { return !encoded_name.empty(); }
+};
+
 /// The parameters of the query string, not encoded. A parameter without a value is sent as a bare name.
 /// A name can repeat, as in `?tenant=a&tenant=b` of an endpoint behind a gateway: all of its values are sent and
 /// signed, in the order they were added. The parameters that ClickHouse sets itself are unique, and are set with `operator[]`.
 class HTTPQuery
 {
 public:
-    using Container = MultiMapWithMemoryTracking<String, std::optional<String>>;
+    using Container = MultiMapWithMemoryTracking<String, HTTPQueryParameter>;
     using value_type = Container::value_type;
     using const_iterator = Container::const_iterator;
     using node_type = Container::node_type;
@@ -59,6 +75,8 @@ public:
     std::optional<String> & operator[](const String & name);
     /// Adds one more value of the name, and keeps the ones there are.
     void add(String name, std::optional<String> value);
+    /// Adds a parameter as it is written in a query string, such as `a+b=c%2Fd`: it is sent in this form.
+    void addEncoded(std::string_view parameter);
 
     /// The first value of the name. Throws if there is no such parameter.
     [[nodiscard]] const std::optional<String> & at(const String & name) const;
@@ -86,6 +104,11 @@ String encodePath(std::string_view path);
 
 /// The reverse of `encodeURIComponent`. A malformed escape sequence is left as is. The plus sign is not a space.
 String decodeURIComponent(std::string_view value);
+
+/// Brings a component of a query string that is encoded already to the encoding of `encodeURIComponent`, but keeps
+/// the plus sign: the escape sequences of unreserved characters are decoded, the other escape sequences get
+/// upper case hex digits, and the other characters that are not unreserved are percent-encoded.
+String normalizeEncodedURIComponent(std::string_view value);
 
 /// The host of a URL, or of a host with a port, that a server has sent, such as the endpoint that a redirect names:
 /// a name, an IPv4 address, or an IPv6 address in its square brackets. The port is not a part of it.
@@ -134,7 +157,8 @@ struct HTTPRequest
     UInt16 port = 0;
     /// Percent-encoded already, begins with a slash. It is sent and signed as it is.
     String path = "/";
-    /// Neither the names nor the values are encoded. A parameter without a value, such as the `uploads` of
+    /// Neither the names nor the values are encoded, except the parameters of the endpoint, which are sent as they
+    /// were written (see `HTTPQueryParameter`). A parameter without a value, such as the `uploads` of
     /// `POST /key?uploads`, is sent without the equals sign. The parameters are sent in the order of their names.
     HTTPQuery query;
 

@@ -83,12 +83,12 @@ namespace
         /// The signature goes after the parameters that it signs, and the user agent,
         /// which is not signed, goes after the signature.
         auto signature = request.query.extract("X-Amz-Signature");
-        if (signature.empty() || !signature.mapped())
+        if (signature.empty() || !signature.mapped().value)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot sign a token for AWS MSK IAM: no AWS credentials");
 
         String presigned_url = request.getURL();
         presigned_url += "&X-Amz-Signature=";
-        presigned_url += *signature.mapped();
+        presigned_url += *signature.mapped().value;
         presigned_url += "&User-Agent=clickhouse-msk-iam";
 
         return base64Encode(presigned_url, /* url_encoding */ true, /* no_padding */ true);

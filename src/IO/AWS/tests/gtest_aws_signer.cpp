@@ -211,6 +211,21 @@ TEST(AWSSigner, SuiteGetVanilla)
         suiteAuthorization("host;x-amz-date", "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"));
 }
 
+/// The parameters of a custom endpoint are signed in the encoding they are sent in: a plus sign stays as it is,
+/// as the AWS SDK did. The expected signature is of the canonical query `c%2B=d%2FeA%2Cf&tenant=a+b`.
+TEST(AWSSigner, EndpointQueryKeepsPlusSign)
+{
+    AWS::HTTPRequest request;
+    request.setEndpoint("https://example.amazonaws.com/glue?tenant=a+b&c%2b=d%2fe%41,f");
+    EXPECT_EQ(request.getTarget(), "/glue?c%2B=d%2FeA%2Cf&tenant=a+b");
+
+    AWS::signRequest(request, suite_credentials, suiteParameters());
+
+    EXPECT_EQ(
+        request.getHeader("authorization"),
+        suiteAuthorization("host;x-amz-date", "acc93aabb8ab76729919ea8c2d690d6f7c89948098e31fa232b25027f301dd5b"));
+}
+
 TEST(AWSSigner, SuiteGetVanillaQueryOrderKeyCase)
 {
     auto request = suiteRequest(AWS::HTTPMethod::Get, "/");
