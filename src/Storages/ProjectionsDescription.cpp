@@ -147,7 +147,7 @@ ProjectionDescription ProjectionDescription::clone() const
     other.name = name;
     other.type = type;
     other.required_columns = required_columns;
-    other.column_read_only_to_count_rows = column_read_only_to_count_rows;
+    other.first_required_column_read_only_to_count_rows = first_required_column_read_only_to_count_rows;
     other.source_column_types = source_column_types;
     other.stored_expressions = stored_expressions;
     other.sample_block = sample_block;
@@ -300,11 +300,11 @@ std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
         | std::views::filter([&](const auto & name) { return !ephemeral_columns.contains(name); })
         | std::ranges::to<Names>();
     /// one column is needed to count the rows
-    result.column_read_only_to_count_rows.clear();
+    result.first_required_column_read_only_to_count_rows = false;
     if (result.required_columns.empty())
     {
-        result.column_read_only_to_count_rows = ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name;
-        result.required_columns.push_back(result.column_read_only_to_count_rows);
+        result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);
+        result.first_required_column_read_only_to_count_rows = true;
     }
 
     return {std::move(planner), std::move(source_columns)};
@@ -654,8 +654,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             if (columns.hasPhysical(name) && required.insert(name).second)
                 result.required_columns.push_back(name);
         /// The stored states depend on a column the query references, also when it was taken to count the rows.
-        if (referenced_table_columns.contains(result.column_read_only_to_count_rows))
-            result.column_read_only_to_count_rows.clear();
+        if (result.first_required_column_read_only_to_count_rows
+            && referenced_table_columns.contains(result.required_columns.front()))
+            result.first_required_column_read_only_to_count_rows = false;
 
         /// A query can read the states of such a function for its own null check, which is folded into a constant,
         /// only from the projection parts whose states were computed while the column was not nullable.
@@ -673,7 +674,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         {
             for (const auto & name : result.required_columns)
             {
-                if (name == result.column_read_only_to_count_rows)
+                if (result.isColumnReadOnlyToCountRows(name))
                     continue;
                 /// A source column can be a subcolumn (`v.a`), whose type can change without a change of the
                 /// nullability of the column (`Tuple(a Nullable(UInt64))` into `Tuple(a UInt64)`).

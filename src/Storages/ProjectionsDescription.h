@@ -54,14 +54,22 @@ struct ProjectionDescription
     /// Projection type (normal, aggregate, etc.)
     Type type = Type::Normal;
 
+    /// Whether the first column of `required_columns` is read only to count the rows, when the query reads no column
+    /// of the table (`SELECT count()`). The stored data does not depend on this column.
+    /// A flag instead of the name of the column, so that the description (and `StorageInMemoryMetadata`, which holds one)
+    /// does not grow: it fits in the padding after `type`.
+    bool first_required_column_read_only_to_count_rows = false;
+
     /// Columns which are required for query_ast.
     Names required_columns;
 
     [[nodiscard]] Names getRequiredColumns() const { return required_columns; }
 
-    /// The column of `required_columns` which is read only to count the rows, when the query reads no column of
-    /// the table (`SELECT count()`). The stored data does not depend on this column. Empty otherwise.
-    String column_read_only_to_count_rows;
+    /// Whether `column_name` is the column of `required_columns` which is read only to count the rows.
+    [[nodiscard]] bool isColumnReadOnlyToCountRows(const String & column_name) const
+    {
+        return first_required_column_read_only_to_count_rows && !required_columns.empty() && required_columns.front() == column_name;
+    }
 
     /// For a function of the query of an aggregate projection (by its column name): the physical column `c` of each
     /// argument which is `isNull(c)` or `isNotNull(c)` for a `c` that is not nullable in `columns`, and an empty
@@ -70,7 +78,7 @@ struct ProjectionDescription
     [[nodiscard]] static NullCheckArguments getNullCheckArguments(const ASTPtr & query_ast, const ColumnsDescription & columns);
 
     /// If the projection has a column of `getNullCheckArguments`: each column of `required_columns` (except
-    /// `column_read_only_to_count_rows`) with the name of its type in the columns of the table the projection was
+    /// the column read only to count the rows) with the name of its type in the columns of the table the projection was
     /// analyzed with, otherwise empty. Sorted by name. A query whose null check over such a column is folded into
     /// a constant can read the states only if they were computed while the column was not nullable, so every projection
     /// part records these types when it is written (see `IMergeTreeDataPart::getSourceColumnTypes`). The types of the

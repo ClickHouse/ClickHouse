@@ -3391,7 +3391,7 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
             for (const auto & projection : original_metadata.projections)
                 if (std::ranges::any_of(projection.required_columns, [&](const String & name)
                     {
-                        return name != projection.column_read_only_to_count_rows && is_dropped_column(name);
+                        return !projection.isColumnReadOnlyToCountRows(name) && is_dropped_column(name);
                     }))
                     projections_to_clear.insert(projection.name);
         }
