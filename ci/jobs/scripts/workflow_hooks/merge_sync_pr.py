@@ -17,9 +17,62 @@ SYNC_REPO = "ClickHouse/clickhouse-private"
 MERGE_COMMIT_RE = re.compile(r"^Merge pull request #(\d+)")
 
 
+def _pushed_commit_subjects():
+    """Subject line of every commit introduced by this push, oldest first.
+
+    Returns the list of subjects, or ``None`` when the source that should carry
+    them could not be read (a real retrieval failure, surfaced as a warning). An
+    empty list means the push introduced no commits we can see.
+
+    The same data has two sources depending on the engine:
+
+      * GitHub Actions — the push event payload (``GITHUB_EVENT_PATH``) lists the
+        whole batch under ``commits``.
+      * Native Praktika engine — there is no ``GITHUB_EVENT_PATH``; reconstruct the
+        ``before..head`` range from the GitHub compare API (``gh`` is authenticated
+        on the runner). ``before`` is the branch head before the push
+        (``_Environment.PUSH_BEFORE_SHA``). ``message | split("\\n")[0]`` keeps only
+        the subject, matching the event-payload path where ``MERGE_COMMIT_RE`` is
+        anchored at the start of each commit message.
+    """
+    event_file_path = os.getenv("GITHUB_EVENT_PATH", "")
+    if event_file_path and Path(event_file_path).is_file():
+        with open(event_file_path, "r", encoding="utf-8") as f:
+            github_event = json.load(f)
+        return [c.get("message", "").split("\n", 1)[0] for c in github_event.get("commits", [])]
+
+    # Native engine: no GITHUB_EVENT_PATH. Reconstruct the pushed commits via the
+    # compare API. On a fast-forward push to a branch `before` is an ancestor of
+    # `head`, so `before...head` returns exactly the pushed commits, oldest first.
+    info = Info()
+    before = (info.env.PUSH_BEFORE_SHA or "").strip()
+    head = (info.sha or "").strip()
+    repo = info.repo_name
+    # The first push to a branch has an all-zero `before` (no ancestor to diff):
+    # nothing to sync, so treat it as an empty push rather than an error.
+    if not before or set(before) <= {"0"} or not head or not repo:
+        return []
+
+    raw = Shell.get_output(
+        f"gh api repos/{repo}/compare/{before}...{head} "
+        f"--jq '.commits[].commit.message | split(\"\\n\")[0]'",
+        verbose=True,
+        retries=5,
+    )
+    if not raw:
+        msg = (
+            f"Failed to list pushed commits for {before}...{head} via the compare "
+            "API - skipping Sync PR merge"
+        )
+        print(f"WARNING: {msg}")
+        Info().add_workflow_warning(msg)
+        return None
+    return raw.splitlines()
+
+
 def get_linked_pr_numbers():
     """
-    Extract linked PR numbers from the GitHub push event payload.
+    Extract linked PR numbers from the commits this push introduced.
 
     The merge queue can merge several PRs in a single batch, so a single push to
     master may contain multiple merge commits, each corresponding to a different
@@ -42,26 +95,13 @@ def get_linked_pr_numbers():
     oldest-to-newest (public batch merge order), so the Sync PRs are replayed into
     the private repo in the same order they were merged into public master.
     """
-    event_file_path = os.getenv("GITHUB_EVENT_PATH", "")
-    if not event_file_path or not Path(event_file_path).is_file():
-        msg = f"GITHUB_EVENT_PATH is not set or missing: '{event_file_path}' - skipping Sync PR merge"
-        print(f"WARNING: {msg}")
-        Info().add_workflow_warning(msg)
-        return []
-
-    with open(event_file_path, "r", encoding="utf-8") as f:
-        github_event = json.load(f)
-
-    commits = github_event.get("commits", [])
-    if not commits:
-        msg = "No commits found in the push event payload - skipping Sync PR merge"
-        print(f"WARNING: {msg}")
-        Info().add_workflow_warning(msg)
+    subjects = _pushed_commit_subjects()
+    if subjects is None:
         return []
 
     pr_numbers = []
-    for commit in commits:
-        match = MERGE_COMMIT_RE.match(commit.get("message", ""))
+    for subject in subjects:
+        match = MERGE_COMMIT_RE.match(subject)
         if not match:
             continue
         pr_number = int(match.group(1))
