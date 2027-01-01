@@ -27,6 +27,7 @@
 #include <IO/GCPOAuth.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <IO/copyData.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -292,6 +293,7 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
     , publish_connection_info(client_configuration.publish_connection_info)
     , request_throttler(client_configuration.request_throttler)
     , extra_headers(client_configuration.extra_headers)
+    , bearer_token_provider(client_configuration.bearer_token_provider)
     , http_header_filter(client_configuration.http_header_filter)
     , headers_to_check(client_configuration.headers_to_check)
 {
@@ -359,6 +361,8 @@ std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
 {
     try
     {
+        /// Refuse a forbidden header before the `gcp_oauth` client requests its token and before a connection is made.
+        /// `makeRequestInternalImpl` checks again right before each send, as a config reload or a `307` can come in between.
         if (http_header_filter)
             http_header_filter->checkHeaders(headers_to_check);
 
@@ -541,6 +545,12 @@ void PocoHTTPClient::makeRequestInternal(
     Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
     Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const
 {
+    if (bearer_token_provider)
+    {
+        const auto token = std::get<BearerToken>(bearer_token_provider->get().value).token;
+        checkGCPOAuthAccessToken(token);
+        request.SetHeaderValue("Authorization", awsFormat("Bearer {}", token));
+    }
     makeRequestInternalImpl(request, response, readLimiter, writeLimiter);
 }
 
@@ -754,6 +764,20 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 }
             }
 
+            if (http_header_filter)
+            {
+                try
+                {
+                    http_header_filter->checkHeaders(headers_to_check);
+                }
+                catch (...)
+                {
+                    /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+                    session->reset();
+                    throw;
+                }
+            }
+
             const Poco::Net::HTTPHeaderLimits response_header_limits{
                 .fields = static_cast<int>(http_max_fields),
                 .name_length = static_cast<int>(http_max_field_name_size),
@@ -895,6 +919,10 @@ void PocoHTTPClient::makeRequestInternalImpl(
             {
                 response->AddHeader(Aws::String(transcoding_marker_header), Aws::String("true"));
             }
+
+            /// Let callers inspect response headers that the SDK does not expose in its result types.
+            if (const auto & handler = request.GetHeadersReceivedEventHandler())
+                handler(&request, response.get());
 
             /// Request is successful but for some special requests we can have actual error message in body
             if (status_code >= SUCCESS_RESPONSE_MIN && status_code <= SUCCESS_RESPONSE_MAX && checkRequestCanReturn2xxAndErrorInBody(request))

@@ -23,9 +23,9 @@ ColumnsWithTypeAndName getStreamColumnsAfterAggregation(const QueryNode & query_
 void addStreamingAggregationStep(
     QueryPlan & query_plan,
     PlannerExpressionsAnalysisResult & expression_analysis_result,
-    const PlannerContextPtr & planner_context,
-    const SelectQueryOptions & select_query_options,
     UsefulSets & useful_sets,
-    const QueryNode & query_node);
+    const PlannerContextPtr & planner_context,
+    const QueryNode & query_node,
+    const SelectQueryOptions & select_query_options);
 
 }

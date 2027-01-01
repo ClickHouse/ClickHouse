@@ -18,47 +18,47 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
 
 SELECT 'or keeps the left series when they are present';
 SELECT tags, value
-FROM prometheusQuery('prometheus', 'sum(m) by (pod) or on() vector(0)', 100)
+FROM prometheusQuery('prometheus', 'sum(m) by (pod) or on() vector(0)', time = 100)
 ORDER BY tags;
 
 SELECT 'or fills an empty left side with vector(0)';
 SELECT tags, value
-FROM prometheusQuery('prometheus', 'sum(nope) by (pod) or on() vector(0)', 100)
+FROM prometheusQuery('prometheus', 'sum(nope) by (pod) or on() vector(0)', time = 100)
 ORDER BY tags;
 
 SELECT 'or range fills only the steps where the left side is absent';
 SELECT tags, samples
-FROM prometheusQueryRange(
+FROM prometheusQuery(
     'prometheus',
     'sum by (pod) (last_over_time(m[5])) or on() vector(0)',
-    100, 120, 10)
+    start_time = 100, end_time = 120, step = 10)
 ORDER BY tags;
 
 SELECT 'and keeps the left series when the right side is present';
 SELECT tags, value
-FROM prometheusQuery('prometheus', 'sum(m) by (pod) and on() vector(1)', 100)
+FROM prometheusQuery('prometheus', 'sum(m) by (pod) and on() vector(1)', time = 100)
 ORDER BY tags;
 
 SELECT 'and with an empty right side returns no series';
 SELECT count()
-FROM prometheusQuery('prometheus', 'sum(m) by (pod) and on() (vector(1) == 0)', 100);
+FROM prometheusQuery('prometheus', 'sum(m) by (pod) and on() (vector(1) == 0)', time = 100);
 
 SELECT 'unless drops the left series when the right side is present';
 SELECT count()
-FROM prometheusQuery('prometheus', 'sum(m) by (pod) unless on() vector(1)', 100);
+FROM prometheusQuery('prometheus', 'sum(m) by (pod) unless on() vector(1)', time = 100);
 
 SELECT 'unless keeps the left series when the right side is empty';
 SELECT tags, value
-FROM prometheusQuery('prometheus', 'sum(m) by (pod) unless on() (vector(1) == 0)', 100)
+FROM prometheusQuery('prometheus', 'sum(m) by (pod) unless on() (vector(1) == 0)', time = 100)
 ORDER BY tags;
 
 SELECT 'or drops the right side when the left side is present';
 SELECT tags, value
-FROM prometheusQuery('prometheus', 'vector(1) or on() sum(m) by (pod)', 100)
+FROM prometheusQuery('prometheus', 'vector(1) or on() sum(m) by (pod)', time = 100)
 ORDER BY tags;
 
 SELECT 'on(pod) still removes every tag except pod';
 SELECT countIf(explain LIKE '%timeSeriesRemoveAllTagsExcept%') > 0
-FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum(m) by (pod) or on(pod) vector(0)', 100));
+FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum(m) by (pod) or on(pod) vector(0)', time = 100));
 
 DROP TABLE prometheus;

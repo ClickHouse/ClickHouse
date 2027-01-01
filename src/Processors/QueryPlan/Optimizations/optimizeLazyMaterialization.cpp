@@ -138,14 +138,14 @@ static void updateRequiredColumnsForFilterDAG(VectorWithMemoryTracking<bool> & r
     required_output_positions[i] = true;
 }
 
-/// A function whose result depends on the block it runs on: a stateful one (`rowNumberInAllBlocks`,
-/// `runningDifference`) or one not deterministic within a query (`rowNumberInBlock`, `blockSize`, `rand`).
+/// A function whose result depends on the block it runs on (`IFunctionBase::isBlockDependent`: `rowNumberInAllBlocks`,
+/// `runningDifference`, `blockSize`), or one not deterministic within a query (`rand`).
 /// Such a function must not be moved into the lazy half, because there it would run on the rows that
 /// survived the `LIMIT` instead of the original blocks, and return different values.
 static bool dependsOnItsBlock(const ActionsDAG::Node & node)
 {
     return node.type == ActionsDAG::ActionType::FUNCTION
-        && (node.function_base->isStateful() || !node.function_base->isDeterministicInScopeOfQuery());
+        && (node.function_base->isBlockDependent() || !node.function_base->isDeterministicInScopeOfQuery());
 }
 
 /// Mark as required the outputs of the DAG that are computed from a node for which `must_be_main` is true, so that they
@@ -458,10 +458,11 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
 /// Whether every column `LIMIT WITH TIES` compares rows by is a key of the sorting below it.
 static bool sortKeysContainTiesColumns(const LimitStep & limit_step, const SortingStep & sorting_step)
 {
-    const auto & sort_description = sorting_step.getSortDescription();
-    return std::ranges::all_of(limit_step.getTiesDescription(), [&](const auto & column)
+    /// The sorting is the input of the limit, so both have positions in the same header.
+    return std::ranges::all_of(limit_step.getPositionalTiesDescription(), [&](const auto & column)
     {
-        return std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name);
+        return std::ranges::contains(
+            sorting_step.getPositionalSortDescription(), column.column_number, &PositionalSortColumnDescription::column_number);
     });
 }
 

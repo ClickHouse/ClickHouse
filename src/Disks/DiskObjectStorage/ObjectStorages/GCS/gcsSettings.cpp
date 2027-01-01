@@ -268,7 +268,7 @@ static ProxyConfiguration::Protocol otherGCSProxyProtocol(ProxyConfiguration::Pr
 /// over any `RestEndpointOption`, an explicit endpoint override included (see `GetEmulator` and
 /// `MakeOptions` in `google/cloud/storage/client_options.cc`), so the host filter and the choice of the
 /// proxy have to look at the same value, or they would vet a destination the requests never go to.
-static String resolveGCSEndpoint(const String & endpoint_override)
+String resolveGCSEndpoint(const String & endpoint_override)
 {
     for (const char * name : {"CLOUD_STORAGE_EMULATOR_ENDPOINT", "CLOUD_STORAGE_TESTBENCH_ENDPOINT"})
     {
