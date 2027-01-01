@@ -9394,7 +9394,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (!is_secondary_replay && share_nested_offsets)
         checkTTLGroupBySetOfNestedArrays(new_metadata, modifies_ttl ? nullptr : &old_metadata);
 
-    /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     if (!is_secondary_replay && modifies_ttl)
     {
         if (new_metadata.table_ttl.getTTLToTable() && !supportsTTLToTable())
@@ -9411,6 +9410,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
+    /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     if (!is_secondary_replay && modifies_ttl && new_metadata.table_ttl.definition_ast)
     {
         const auto global_context = local_context->getGlobalContext();
