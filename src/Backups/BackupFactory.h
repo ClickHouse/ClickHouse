@@ -45,6 +45,7 @@ public:
         int compression_level = -1;
         String password;
         String s3_storage_class;
+        bool s3_backup_lock_file_use_conditional_write = true;
         ContextPtr context;
         bool is_internal_backup = false;
         bool is_lightweight_snapshot = false;

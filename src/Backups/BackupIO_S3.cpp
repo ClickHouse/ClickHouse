@@ -798,6 +798,7 @@ BackupWriterS3::BackupWriterS3(
     const std::optional<S3::S3AuthSettings> & named_collection_auth,
     bool allow_s3_native_copy,
     const String & storage_class_name,
+    bool use_conditional_write_for_lock_,
     const ReadSettings & read_settings_,
     const WriteSettings & write_settings_,
     const ContextPtr & context_,
@@ -805,6 +806,7 @@ BackupWriterS3::BackupWriterS3(
     : BackupWriterDefault(read_settings_, write_settings_, getLogger("BackupWriterS3"))
     , s3_uri(s3_uri_)
     , data_source_description{DataSourceType::ObjectStorage, ObjectStorageType::S3, MetadataStorageType::None, s3_uri.endpoint, false, false, ""}
+    , use_conditional_write_for_lock(use_conditional_write_for_lock_)
     , s3_capabilities(getCapabilitiesFromConfig(context_->getConfigRefSlow(), "s3"))
     , disk_client_factory(S3BackupClientCreator(context_))
 {
@@ -1009,6 +1011,9 @@ std::unique_ptr<WriteBuffer> BackupWriterS3::writeFile(const String & file_name)
 
 std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileIfNotExists(const String & file_name)
 {
+    if (!supportsAtomicCreateIfNotExists())
+        return writeFile(file_name);
+
     WriteSettings conditional_write_settings = write_settings;
     conditional_write_settings.object_storage_write_if_none_match = "*";
     return writeFileImpl(file_name, conditional_write_settings);

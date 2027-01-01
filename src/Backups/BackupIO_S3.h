@@ -106,6 +106,7 @@ public:
         const std::optional<S3::S3AuthSettings> & named_collection_auth,
         bool allow_s3_native_copy,
         const String & storage_class_name,
+        bool use_conditional_write_for_lock_,
         const ReadSettings & read_settings_,
         const WriteSettings & write_settings_,
         const ContextPtr & context_,
@@ -116,8 +117,7 @@ public:
     UInt64 getFileSize(const String & file_name) override;
     std::unique_ptr<WriteBuffer> writeFile(const String & file_name) override;
     std::unique_ptr<WriteBuffer> writeFileIfNotExists(const String & file_name) override;
-    /// `writeFileIfNotExists` writes with `If-None-Match: *`, so it cannot replace an existing object.
-    bool supportsAtomicCreateIfNotExists() const override { return true; }
+    bool supportsAtomicCreateIfNotExists() const override { return use_conditional_write_for_lock; }
 
     void copyDataToFile(const String & path_in_backup, const CreateReadBufferFunction & create_read_buffer, UInt64 start_pos, UInt64 length) override;
     bool copyFileFromDiskNatively(
@@ -153,6 +153,7 @@ private:
     const DataSourceDescription data_source_description;
     S3Settings s3_settings;
     std::shared_ptr<S3::Client> client;
+    const bool use_conditional_write_for_lock;
     S3Capabilities s3_capabilities;
     S3BackupDiskClientFactory disk_client_factory;
 #if USE_GOOGLE_CLOUD
