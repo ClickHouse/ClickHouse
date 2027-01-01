@@ -111,8 +111,13 @@ bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortDistinctAsBitmap(PaddedPODArray<T> & d
 
     T * out = data.data();
     for (size_t word = 0; word < bits.size(); ++word)
+    {
         for (UInt64 mask = bits[word]; mask; mask &= mask - 1)
-            *out++ = static_cast<T>(static_cast<Unsigned>(base + word * 64 + std::countr_zero(mask)));
+        {
+            *out = static_cast<T>(static_cast<Unsigned>(base + word * 64 + std::countr_zero(mask)));
+            ++out;
+        }
+    }
     return true;
 }
 
@@ -353,7 +358,7 @@ size_t ExternalGroupLimitTransform<Traits>::spill(size_t at_least_bytes)
             ProfileEvents::increment(Traits::tailSpilledRowsEvent(), rows);
 
         auto run = prepareRun(spill_layout->getInputRunHeader(), std::move(chunks), bytes,
-            spill_layout->getKeySortDescription(), MergeSorter::Mode::LimitGroupRows);
+            spill_layout->getInputRunSortDescription(), MergeSorter::Mode::LimitGroupRows);
         spillRun(std::move(run), input_runs);
     }
 
@@ -942,7 +947,7 @@ void ExternalGroupLimitTransform<Traits>::flushSortingUnit(CollectingInput & col
     /// chunk boundaries and moves each row's arrival number and other service columns with it. Rows past
     /// the window end of their key can never be emitted, so they are dropped here.
     sortBlockAndLimitGroupRows(
-        block, spill_layout->getKeySortDescription(), params.group_limit_end, IColumn::PermutationSortStability::Stable);
+        block, spill_layout->getInputRunSortDescription(), params.group_limit_end, IColumn::PermutationSortStability::Stable);
     const auto rows = block.rows();
     Chunk sorted(block.detachColumns(), rows);
     collecting.sorted_bytes += sorted.allocatedBytes();
@@ -1022,7 +1027,7 @@ void ExternalGroupLimitTransform<Traits>::collectInput(CollectingInput & collect
     {
         chassert(pending.chunks.empty());
         auto run = prepareRun(spill_layout->getInputRunHeader(), std::move(collecting.sorted_chunks), collecting.sorted_bytes,
-            spill_layout->getKeySortDescription(), MergeSorter::Mode::LimitGroupRows);
+            spill_layout->getInputRunSortDescription(), MergeSorter::Mode::LimitGroupRows);
         auto & connecting = state.template emplace<ConnectingInputRun>(std::move(run));
         readRun(connecting.run.progress);
     }
@@ -1030,7 +1035,7 @@ void ExternalGroupLimitTransform<Traits>::collectInput(CollectingInput & collect
 
 template <typename Traits>
 typename ExternalGroupLimitTransform<Traits>::PreparedRun ExternalGroupLimitTransform<Traits>::prepareRun(
-    SharedHeader run_header, Chunks chunks, size_t bytes, const SortDescription & description, MergeSorter::Mode mode)
+    SharedHeader run_header, Chunks chunks, size_t bytes, const PositionalSortDescription & description, MergeSorter::Mode mode)
 {
     LOG_TRACE(log, "Will dump {} {} run to disk "
         "(finished runs: {}, chunks: {}, buffered memory: {}, query memory: {}, spill threshold: {})",
@@ -1216,7 +1221,7 @@ void ExternalGroupLimitTransform<Traits>::prepareTail(PreparingTail & tail)
             formatReadableSizeWithBinarySuffix(max_bytes_before_external));
 
         auto run = prepareRun(spill_layout->getInputRunHeader(), std::move(prefix), prefix_bytes,
-            spill_layout->getKeySortDescription(), MergeSorter::Mode::LimitGroupRows);
+            spill_layout->getInputRunSortDescription(), MergeSorter::Mode::LimitGroupRows);
         auto remaining = std::move(tail.collecting);
         auto & connecting = state.template emplace<ConnectingTailRun>(std::move(run), std::move(remaining));
         readRun(connecting.run.progress);
@@ -1293,7 +1298,7 @@ Pipe ExternalGroupLimitTransform<Traits>::createMergePipe(Chunks tail)
     SourcePtr tail_source;
     if (!tail.empty())
         tail_source = std::make_shared<MergeSorterSource>(
-            input_run_header, std::move(tail), key_description, max_block_size_rows, /*limit=*/ 0,
+            input_run_header, std::move(tail), spill_layout->getInputRunSortDescription(), max_block_size_rows, /*limit=*/ 0,
             MergeSorter::Mode::LimitGroupRows, preferred_block_bytes, params.group_limit_end);
 
     /// The merges take the files in no particular order, so they rank the input rows of a group by the order that
@@ -1351,13 +1356,14 @@ Pipe ExternalGroupLimitTransform<Traits>::createMergePipe(Chunks tail)
         /// form the result's prefix and reduce the remaining hint.
         chassert(!params.limit_hint || result_rows < params.limit_hint);
         const UInt64 remaining_limit_hint = params.limit_hint ? params.limit_hint - result_rows : 0;
-        pipe.addTransform(std::make_shared<PartialSortingTransform>(merged_header, input_order, remaining_limit_hint));
+        const auto merged_order = bindSortDescription(input_order, *merged_header);
+        pipe.addTransform(std::make_shared<PartialSortingTransform>(merged_header, merged_order, remaining_limit_hint));
 
         /// Remerge at the run-size threshold before considering another spill. The sorter stops
         /// remerging when it cannot halve retained memory, avoiding repeated unproductive merges.
         pipe.addTransform(std::make_shared<MergeSortingTransform>(
             merged_header,
-            input_order,
+            merged_order,
             max_block_size_rows,
             preferred_block_bytes,
             remaining_limit_hint,

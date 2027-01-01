@@ -101,7 +101,8 @@ protected:
         /// where keys_filter drops every row, instead of returning an empty chunk for them.
         while (part_index < data_parts.size())
         {
-            const auto & part = data_parts[part_index++];
+            const auto & part = data_parts[part_index];
+            ++part_index;
             /// TODO: mutating an old Wide part that has no columns_substreams.txt leaves the rewritten part without one too.
             /// Yet the rewritten columns may hold adaptively-selected codecs. This part is omitted here until next merge records substreams.
             if (part->getColumnsSubstreams().empty())

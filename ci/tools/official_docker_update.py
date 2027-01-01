@@ -301,8 +301,8 @@ def update_ldf_repo(repos: LibraryRepos, dry_run: bool = True) -> None:
     run(f"{GIT_PREFIX} clone {repos.ldf.ssh_url}", cwd=temp_path)
 
     generate_tree_cmd = (
-        f"{executable} ci/tools/official_docker.py generate-tree --build --fetch-tags "
-        f"--directory {ldf_dir} --dockerfile-glob Dockerfile.ubuntu --image-type server"
+        f"{executable} ci/tools/official_docker.py generate-tree --build-images --fetch-tags "
+        f"--directory {ldf_dir} --image-type server"
     )
 
     logging.info(
@@ -330,7 +330,7 @@ def update_ldf_repo(repos: LibraryRepos, dry_run: bool = True) -> None:
 
     generate_ldf_cmd = (
         f"{executable} ci/tools/official_docker.py generate-ldf -vvv "
-        f"--directory {ldf_dir} --dockerfile-glob Dockerfile.ubuntu --image-type server"
+        f"--directory {ldf_dir} --image-type server"
     )
     if dry_run:
         generate_ldf_cmd = f"{generate_ldf_cmd} --no-check-changed"

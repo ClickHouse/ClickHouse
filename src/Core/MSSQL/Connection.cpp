@@ -21,14 +21,12 @@
 #include <Poco/Net/IPAddress.h>
 #include <Poco/Net/NetException.h>
 
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/DistrustedCertificates.h>
-#    include <Poco/Net/SSLManager.h>
-#    include <openssl/err.h>
-#    include <openssl/ssl.h>
-#    include <openssl/x509v3.h>
-#endif
+#include <Poco/Net/Context.h>
+#include <Poco/Net/DistrustedCertificates.h>
+#include <Poco/Net/SSLManager.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 
 namespace DB
@@ -43,7 +41,6 @@ namespace ErrorCodes
     extern const int OPENSSL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int SOCKET_TIMEOUT;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
@@ -121,7 +118,6 @@ void writePacketHeader(char * header, PacketType type, UInt8 status, size_t pack
     header[7] = 0;
 }
 
-#if USE_SSL
 String getOpenSSLErrors()
 {
     String res;
@@ -157,7 +153,6 @@ int trustingVerifyCallback(int, X509_STORE_CTX *)
 {
     return 1;
 }
-#endif
 
 /// Reads the values of the rows that nobody needs.
 struct RowSkipper
@@ -617,7 +612,6 @@ void Connection::disconnect()
     socket_in_with_timeout = nullptr;
     socket_in.reset();
 
-#if USE_SSL
     if (ssl)
     {
         /// Frees the memory buffers of the session too.
@@ -626,7 +620,6 @@ void Connection::disconnect()
         tls_read_bio = nullptr;
         tls_write_bio = nullptr;
     }
-#endif
 
     closeSocket();
 
@@ -703,11 +696,9 @@ bool Connection::isUsable()
     if (state != State::Idle)
         return false;
 
-#if USE_SSL
     /// What the server sent after the end of the last response and what is already inside the TLS session.
     if (ssl && (SSL_has_pending(ssl) || BIO_ctrl_pending(tls_read_bio) > 0))
         return false;
-#endif
 
     std::lock_guard lock(socket_mutex);
     if (cancelled || !socket_is_open)
@@ -797,7 +788,6 @@ UInt8 Connection::receivePreLogin()
 
 void Connection::startTLS(const String & host)
 {
-#if USE_SSL
     SSL_CTX * context = Poco::Net::SSLManager::instance().defaultClientContext()->sslContext();
 
     ssl = SSL_new(context);
@@ -887,15 +877,10 @@ void Connection::startTLS(const String & host)
     }
 
     encryption_is_on = true;
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-        "Cannot connect to SQL Server at {}: the login requires TLS, and ClickHouse is built without it", host);
-#endif
 }
 
 size_t Connection::readEncrypted(char * to, size_t size)
 {
-#if USE_SSL
     while (true)
     {
         ERR_clear_error();
@@ -926,15 +911,10 @@ size_t Connection::readEncrypted(char * to, size_t size)
 
         throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot read from the TLS session with SQL Server at {}: {}", getDescription(), getOpenSSLErrors());
     }
-#else
-    UNUSED(to, size);
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ClickHouse is built without TLS");
-#endif
 }
 
 void Connection::flushEncryptedOutput()
 {
-#if USE_SSL
     char * data = nullptr;
     const long pending = BIO_get_mem_data(tls_write_bio, &data); // NOLINT(google-runtime-int)
     if (pending > 0)
@@ -942,7 +922,6 @@ void Connection::flushEncryptedOutput()
         socket_out->write(data, static_cast<size_t>(pending));
         BIO_reset(tls_write_bio);
     }
-#endif
 }
 
 void Connection::transportWrite(const char * data, size_t size)
@@ -953,7 +932,6 @@ void Connection::transportWrite(const char * data, size_t size)
         return;
     }
 
-#if USE_SSL
     while (size)
     {
         ERR_clear_error();
@@ -965,7 +943,6 @@ void Connection::transportWrite(const char * data, size_t size)
         size -= static_cast<size_t>(res);
         flushEncryptedOutput();
     }
-#endif
 }
 
 void Connection::transportFlush()
