@@ -163,6 +163,23 @@ int executeCommand(char * const argv[])
     /// that hands the buffer to another program: `EDITOR`.
     throw std::runtime_error(fmt::format("Running '{}' is not implemented on Windows", argv[0]));
 #else
+    /// Job control: an editor suspends itself on Ctrl+Z with `kill(0, SIGTSTP)` (vim does), and that hits
+    /// the whole process group, us included. Our own SIGTSTP handler only dumps stack traces and returns,
+    /// so the client kept blocking in `waitpid` on a stopped child and the terminal hung. Use the default
+    /// action while the child runs: both processes stop together, the shell gets the terminal back,
+    /// and `fg` resumes both.
+    struct sigaction default_tstp{};
+    /// glibc and the Emscripten libc define `sa_handler` as a self-referential macro.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+    default_tstp.sa_handler = SIG_DFL;
+#pragma clang diagnostic pop
+    sigemptyset(&default_tstp.sa_mask);
+    struct sigaction saved_tstp{};
+    if (0 != sigaction(SIGTSTP, &default_tstp, &saved_tstp))
+        throw std::runtime_error(fmt::format("Cannot reset SIGTSTP handler: {}", errnoToString()));
+    SCOPE_EXIT({ sigaction(SIGTSTP, &saved_tstp, nullptr); });
+
 #if defined(OS_DARWIN)
     /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
     /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.

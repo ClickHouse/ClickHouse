@@ -2,11 +2,13 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeCustom.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -109,6 +111,18 @@ ContextPtr getStructureContext(const ContextPtr & context)
 
 void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidationSettings & settings)
 {
+    if (settings.validate_type_name_depth)
+    {
+        const auto type_name = type_to_check->getName();
+        if (DataTypeFactory::isTypeNameTooDeep(type_name))
+            throw Exception(
+                ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot create column with type '{}' because it is nested too deep: the data type parser would not read its "
+                "name back (maximum depth {})",
+                type_name,
+                DataTypeFactory::data_type_max_parse_depth);
+    }
+
     auto validate_callback = [&](const IDataType & data_type)
     {
         if (!settings.allow_suspicious_low_cardinality_types)
@@ -157,8 +171,10 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
                         if (isBool(variants[i]) || isBool(variants[j]))
                             continue;
 
+                        /// The alternatives of `Geometry` and of the members of a `GeometryCollection` are similar on purpose
+                        /// (for example, `LineString` and `MultiPoint` are both `Array(Point)`): they are told apart by the name.
                         const auto * custom_name = variant_type->getCustomName();
-                        if (custom_name && custom_name->getName() == "Geometry")
+                        if ((custom_name && custom_name->getName() == "Geometry") || isGeometryCollectionMemberType(*variant_type))
                             continue;
 
                         if (auto supertype = tryGetLeastSupertype(DataTypes{variants[i], variants[j]}))

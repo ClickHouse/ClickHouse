@@ -1,0 +1,14 @@
+merge of the partial sums of one block
+2.8
+1
+1
+1
+a row added after the partial sums were merged
+10000000000000002
+merge of states, in both orders
+1
+1
+a stored state: sum 1e16, compensation 1, as older versions write it after a merge
+1
+the same state is written for rows that were only added
+0080E03779C34143000000000000F03F
