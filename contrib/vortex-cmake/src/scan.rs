@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arrow_array::ffi::FFI_ArrowSchema;
@@ -25,10 +25,11 @@ use vortex::dtype::{FieldName, FieldPath, Nullability};
 use vortex::error::{vortex_bail, vortex_err, VortexResult};
 use vortex::expr::stats::{Precision, Stat};
 use vortex::expr::{merge, pack, root, select, Expression};
-use vortex::file::{OpenOptionsSessionExt, VortexFile};
+use vortex::file::{Footer, OpenOptionsSessionExt, VortexFile, EOF_SIZE, MAX_POSTSCRIPT_SIZE};
 use vortex::io::runtime::{Handle, Task};
 use vortex::io::{CoalesceConfig, VortexReadAt};
 use vortex::layout::layouts::row_idx::row_idx;
+use vortex::layout::scan::metrics::ScanUsage;
 use vortex::layout::scan::repeated_scan::RepeatedScan;
 use vortex::scan::selection::Selection;
 use vortex::scan::strict_sorted_buffer::StrictSortedBuffer;
@@ -49,6 +50,9 @@ pub struct FFI_VortexReader {
     session: VortexSession,
     runtime: Arc<HostRuntime>,
     file: VortexFile,
+    file_size: u64,
+    /// The bytes that the open read, none with a footer.
+    footer_read_bytes: u64,
     schema: SchemaRef,
     /// Taken while a scan of this reader is alive. Sibling scans would share the read callback's
     /// context and would each get the reader's whole `io_concurrency`, so a reader that was
@@ -119,6 +123,7 @@ struct CallbackReader {
     /// When to merge neighbouring segment reads into one call. `None` asks for one call apiece.
     coalesce: Option<CoalesceConfig>,
     handle: Handle,
+    bytes_read: Arc<AtomicU64>,
 }
 
 impl VortexReadAt for CallbackReader {
@@ -165,6 +170,7 @@ impl VortexReadAt for CallbackReader {
                     return Err(vortex_err!("ClickHouse read callback failed"));
                 }
                 unsafe { buffer.set_len(length) };
+                this.bytes_read.fetch_add(length as u64, Ordering::Relaxed);
                 Ok(BufferHandle::new_host(buffer.freeze()))
             })
             .boxed()
@@ -182,7 +188,23 @@ pub struct FFI_VortexReaderOptions {
     /// merging.
     pub coalesce_max_gap_bytes: u64,
     pub coalesce_max_read_bytes: u64,
+    /// The footer of this file from `vortex_ffi_reader_footer`, or null. With a footer the open reads
+    /// nothing.
+    pub footer: *const FFI_VortexFooter,
 }
+
+/// The parsed footer of a file. The readers opened with it share it, also on several threads.
+pub struct FFI_VortexFooter {
+    footer: Footer,
+    /// See `vortex_ffi_footer_memory_estimate`.
+    memory_estimate: u64,
+}
+
+// Readers on several threads share a footer through a raw pointer, which the compiler does not check.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FFI_VortexFooter>();
+};
 
 /// Opens a file for reading. It is accessed through `read` with the given `context`; `file_size`
 /// has to be the exact size of the file, and `options` may be null. Reading the footer happens on
@@ -201,6 +223,7 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
             let runtime = (*runtime).host();
             let mut concurrency = 1usize;
             let mut coalesce = None;
+            let mut footer = None;
             if !options.is_null() {
                 let options = &*options;
                 concurrency = std::cmp::max(options.io_concurrency, 1) as usize;
@@ -210,8 +233,12 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
                         options.coalesce_max_read_bytes,
                     ));
                 }
+                if !options.footer.is_null() {
+                    footer = Some((*options.footer).footer.clone());
+                }
             }
             let session = shared_session();
+            let bytes_read = Arc::new(AtomicU64::new(0));
             let source = CallbackReader {
                 context: context as usize,
                 read,
@@ -219,14 +246,15 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
                 concurrency,
                 coalesce,
                 handle: runtime.handle(),
+                bytes_read: Arc::clone(&bytes_read),
             };
+            let mut open_options = session.open_options().with_file_size(file_size);
+            if let Some(footer) = footer {
+                // Vortex checks that every segment of the footer lies within `file_size`.
+                open_options = open_options.with_footer(footer);
+            }
             let file = runtime
-                .block_on(
-                    session
-                        .open_options()
-                        .with_file_size(file_size)
-                        .open_read(source),
-                )
+                .block_on(open_options.open_read(source))
                 .map_err(|e| e.to_string())?;
             let schema = Arc::new(
                 session
@@ -238,6 +266,8 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
                 session,
                 runtime,
                 file,
+                file_size,
+                footer_read_bytes: bytes_read.load(Ordering::Relaxed),
                 schema,
                 scan_slot: Arc::new(AtomicBool::new(false)),
             })))
@@ -249,6 +279,82 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_reader_row_count(reader: *const FFI_VortexReader) -> u64 {
     unsafe { (*reader).file.row_count() }
+}
+
+/// Returns the footer of the file for `FFI_VortexReaderOptions::footer`, to free with
+/// `vortex_ffi_footer_free`. It outlives the reader. Null for a reader opened with a footer, and for
+/// a file that the first read of the open brings whole, which a footer does not open faster.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_reader_footer(
+    reader: *const FFI_VortexReader,
+) -> *mut FFI_VortexFooter {
+    let reader = unsafe { &*reader };
+    if reader.file_size <= FIRST_READ_SIZE || reader.footer_read_bytes == 0 {
+        return std::ptr::null_mut();
+    }
+    let footer = reader.file.footer().clone();
+    let memory_estimate =
+        footer_memory_estimate(&footer, reader.file_size, reader.footer_read_bytes);
+    Box::into_raw(Box::new(FFI_VortexFooter {
+        footer,
+        memory_estimate,
+    }))
+}
+
+/// An estimate of the memory that the footer keeps, in bytes. Readers add to the footer the layouts
+/// they build, so the estimate counts the layouts of every column.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_footer_memory_estimate(footer: *const FFI_VortexFooter) -> u64 {
+    unsafe { (*footer).memory_estimate }
+}
+
+/// What Vortex reads from the end of a file to find its footer.
+const FIRST_READ_SIZE: u64 = MAX_POSTSCRIPT_SIZE as u64 + EOF_SIZE as u64;
+
+/// The footer keeps the serialized type and layout, and what it parses from them takes about twice
+/// as much.
+const SERIALIZED_FOOTER_COPIES: u64 = 3;
+
+/// The entry of a segment in the segment map and the layouts over the segment once they are built.
+const BYTES_PER_SEGMENT: u64 = 1536;
+
+/// The state and the value of each statistics aggregate of a field.
+const BYTES_PER_FIELD: u64 = 2048;
+
+/// The footer itself and the root of its layout.
+const FOOTER_BYTES: u64 = 16384;
+
+fn footer_memory_estimate(footer: &Footer, file_size: u64, read_bytes: u64) -> u64 {
+    // The serialized footer is what the open read, or the part of the first read after the last
+    // segment if it came whole with it. A file can place its segments anywhere, so neither the file
+    // size nor the end of the segments bounds it alone. The arithmetic saturates, because a panic
+    // here aborts the host.
+    let serialized = if read_bytes > FIRST_READ_SIZE.min(file_size) {
+        read_bytes
+    } else {
+        file_size
+            .saturating_sub(footer.segments_end().unwrap_or(0))
+            .min(read_bytes)
+    }
+    .max(footer.approx_byte_size().unwrap_or(0) as u64);
+    let segments = footer.segment_map().len() as u64;
+    let fields = footer
+        .statistics()
+        .map_or(0, |statistics| statistics.aggregates().len()) as u64;
+    SERIALIZED_FOOTER_COPIES
+        .saturating_mul(serialized)
+        .saturating_add(BYTES_PER_SEGMENT.saturating_mul(segments))
+        .saturating_add(BYTES_PER_FIELD.saturating_mul(fields))
+        .saturating_add(FOOTER_BYTES)
+}
+
+/// Frees a footer returned by `vortex_ffi_reader_footer`. Null is allowed.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_footer_free(footer: *mut FFI_VortexFooter) {
+    if !footer.is_null() {
+        let _drop_deferred = DropDeferredOnExit;
+        unsafe { drop(Box::from_raw(footer)) };
+    }
 }
 
 /// Exports the file schema into `out_schema`, which the caller then owns and has to release.
@@ -414,8 +520,20 @@ pub struct FFI_VortexScanOptions {
     pub num_buckets: u64,
 }
 
-/// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
-/// time. The chunk callback can read its column exporters. Neither callback may call scan or
+/// What a scan skipped since the previous report.
+#[repr(C)]
+#[derive(Default)]
+pub struct FFI_VortexScanUsage {
+    /// 1 if the file statistics ruled out all rows, so the scan has no splits.
+    pub pruned_files: u64,
+    /// Splits without rows.
+    pub empty_splits: u64,
+    /// Splits that the zone statistics ruled out. They are also empty splits.
+    pub pruned_splits: u64,
+}
+
+/// The callbacks a scan reports to. They run on the caller's own threads, possibly several at a
+/// time. The chunk callback can read its column exporters. No callback may call scan or
 /// runtime functions. Chunks can arrive before `vortex_ffi_scan_create` returns the scan handle,
 /// so the chunk callback stops the scan by returning nonzero. The finish callback runs
 /// inside the scan's own driver task, which `vortex_ffi_scan_cancel` would drop from under itself.
@@ -437,6 +555,9 @@ pub struct FFI_VortexScanCallbacks {
         row_begin: u64,
         row_end: u64,
     ) -> i32,
+    /// Reports a pruned file inside `vortex_ffi_scan_create` and an empty split when its task ends,
+    /// also without `report_empty_splits`.
+    pub on_usage: unsafe extern "C" fn(context: *mut c_void, usage: FFI_VortexScanUsage),
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one
@@ -453,6 +574,7 @@ pub struct FFI_VortexScanCallbacks {
 struct ScanCallbacks {
     context: usize,
     on_chunk: unsafe extern "C" fn(*mut c_void, *mut FFI_VortexSplit, u64, u64, u64) -> i32,
+    on_usage: unsafe extern "C" fn(*mut c_void, FFI_VortexScanUsage),
     on_finish: unsafe extern "C" fn(*mut c_void, *const c_char),
     report_empty_splits: bool,
 }
@@ -490,6 +612,10 @@ impl ScanCallbacks {
         Ok(())
     }
 
+    fn report_usage(&self, usage: FFI_VortexScanUsage) {
+        unsafe { (self.on_usage)(self.context as *mut c_void, usage) };
+    }
+
     fn finish(&self, error: Option<String>) {
         match error {
             None => unsafe { (self.on_finish)(self.context as *mut c_void, std::ptr::null()) },
@@ -500,6 +626,42 @@ impl ScanCallbacks {
                 unsafe { (self.on_finish)(self.context as *mut c_void, message.as_ptr()) };
             }
         }
+    }
+}
+
+/// Reports what a scan skips as soon as it is known.
+struct UsageReporter {
+    callbacks: ScanCallbacks,
+    usage: Arc<ScanUsage>,
+    reported_pruned_splits: AtomicU64,
+}
+
+impl UsageReporter {
+    fn new(callbacks: ScanCallbacks, usage: Arc<ScanUsage>) -> Self {
+        Self {
+            callbacks,
+            usage,
+            reported_pruned_splits: AtomicU64::new(0),
+        }
+    }
+
+    fn file_pruned(&self) {
+        self.callbacks.report_usage(FFI_VortexScanUsage {
+            pruned_files: 1,
+            ..Default::default()
+        });
+    }
+
+    fn split_empty(&self) {
+        let pruned = self.usage.snapshot().splits_pruned;
+        let reported = self
+            .reported_pruned_splits
+            .fetch_max(pruned, Ordering::Relaxed);
+        self.callbacks.report_usage(FFI_VortexScanUsage {
+            empty_splits: 1,
+            pruned_splits: pruned.saturating_sub(reported),
+            ..Default::default()
+        });
     }
 }
 
@@ -636,6 +798,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
             // One scan per reader: everything that bounds the reads - the concurrency the read
             // callback was promised above all - is set up per scan, so a second one would double it.
             let scan_slot = ScanSlotGuard::take(&reader.scan_slot)?;
+            let usage = Arc::new(ScanUsage::default());
             let mut builder = reader.file.scan().map_err(|e| e.to_string())?;
 
             let mut schema = reader.schema.clone();
@@ -703,6 +866,8 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                             .bind(reader.file.dtype())
                             .map_err(|e| e.to_string())?,
                     );
+                    // Counting keeps every dictionary in memory, and only a filter skips splits.
+                    builder = builder.with_usage(usage.clone());
                 }
 
                 if options.row_range_begin != 0 || options.row_range_end != 0 {
@@ -769,6 +934,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 ScanCallbacks {
                     context: callbacks.context as usize,
                     on_chunk: callbacks.on_chunk,
+                    on_usage: callbacks.on_usage,
                     on_finish: callbacks.on_finish,
                     report_empty_splits,
                 }
@@ -822,6 +988,12 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 Some(plan) => bucket_tasks(&scan, plan, &split_boundaries, row_count)
                     .map_err(|e| e.to_string())?,
             };
+            // Vortex counts a pruned file once for each run of buckets.
+            let file_pruned = tasks.is_empty() && usage.snapshot().file_scans_pruned != 0;
+            let usage_reporter = Arc::new(UsageReporter::new(callbacks, usage));
+            if file_pruned {
+                usage_reporter.file_pruned();
+            }
 
             let max_splits_in_flight = std::cmp::max(max_splits_in_flight, 1);
             // Closing this channel is what cancels the scan.
@@ -867,10 +1039,12 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
 
                     let split_index = split_index as u64;
                     let permits = permits_for_tasks.clone();
+                    let usage_reporter = usage_reporter.clone();
                     let task = spawner.spawn(async move {
                         match task.await {
                             Ok(Some(array)) => callbacks.deliver(Some(array), split_index, rows),
                             Ok(None) => {
+                                usage_reporter.split_empty();
                                 // Nothing was delivered, so the permit is returned here.
                                 let result = callbacks.deliver(None, split_index, rows);
                                 let _ = permits.try_recv();

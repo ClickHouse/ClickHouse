@@ -9,6 +9,8 @@
 namespace DB
 {
 
+struct FormatSettings;
+
 struct RequestedTypeCastSettings
 {
     bool null_as_default = false;
@@ -20,6 +22,9 @@ struct RequestedTypeCastSettings
     bool tuple_elements_by_name = true;
     /// Otherwise no value is converted: the types may differ only by Nullable, removed with `null_as_default`, and LowCardinality.
     bool allow_types_conversion = true;
+    bool check_conversion_from_numbers_to_enum = true;
+    /// The format settings of the reader, to parse a `String` with, e.g. into a `JSON` column.
+    const FormatSettings * format_settings = nullptr;
 };
 
 /// Convert a column produced by an input format to the type the caller requested in the header.
@@ -27,7 +32,8 @@ struct RequestedTypeCastSettings
 /// before it leaves the format. Otherwise it contradicts the type it is declared with, and every
 /// reader downstream interprets its memory as the wrong type.
 /// Named tuples are matched by name, as a file is read by its schema: a missing element gets its type's default, others are dropped.
-/// A NULL row's value is never converted: the row gets the requested type's default, at the top level marked in `block_missing_values`.
+/// A NULL row's value is never converted: the row gets the requested type's default, at the top level marked in `block_missing_values`
+/// unless the type holds NULL itself (`Dynamic`, `Variant`).
 /// Does nothing when the types already match. On failure the column name and both types are added
 /// to the message.
 void castColumnToRequestedType(ColumnWithTypeAndName & column, const DataTypePtr & requested_type,

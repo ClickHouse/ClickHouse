@@ -156,6 +156,7 @@ void MergeTreeSink::consume(Chunk & chunk)
     const Settings & settings = context->getSettingsRef();
     size_t total_streams = 0;
     bool support_parallel_write = false;
+    size_t max_insert_delayed_streams_for_parallel_write = 0;
 
     auto process_list_element = context->getProcessListElement();
 
@@ -242,8 +243,6 @@ void MergeTreeSink::consume(Chunk & chunk)
         if (!support_parallel_write && temp_part->part->getDataPartStorage().supportParallelWrite())
             support_parallel_write = true;
 
-        size_t max_insert_delayed_streams_for_parallel_write = 0;
-
         if (settings[Setting::max_insert_delayed_streams_for_parallel_write].changed)
             max_insert_delayed_streams_for_parallel_write = settings[Setting::max_insert_delayed_streams_for_parallel_write];
         else if (support_parallel_write)
@@ -296,6 +295,12 @@ void MergeTreeSink::consume(Chunk & chunk)
         finishDelayedChunk();
 
     if (synchronously_commit_part_for_dependent_views)
+        finishDelayedChunk();
+
+    /// Delaying the final part flush lets it overlap with writing the next part, which helps only where writes are parallel
+    /// (e.g. S3). With `max_insert_delayed_streams_for_parallel_write` = 0 (the default otherwise) nothing is delayed, so do
+    /// not keep the just-written part, with its whole block and its write buffers, until the next `consume()`.
+    if (max_insert_delayed_streams_for_parallel_write == 0)
         finishDelayedChunk();
 
     ++num_blocks_processed;
@@ -459,6 +464,15 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
     MergeTreeData::Transaction transaction(storage, context->getCurrentTransaction().get());
     {
         auto lock = storage.lockParts();
+
+        /// Under `leader_election`, check that this node is still the writable leader BEFORE anything in this
+        /// critical section touches shared object storage (the part rename below). `transaction.commit`
+        /// re-checks the lease, but by then the rename has already happened, so the check must be here.
+        /// The lease alone is not enough: while a takeover sync is in progress, the block number counter
+        /// that `fillNewPartName` reads is not yet advanced past the parts of the previous leader.
+        if (storage.hasLeaderElection())
+            storage.assertNotReadonly();
+
         auto block_holder = storage.fillNewPartName(part, lock);
 
         /// Check the size limits of a temporary table under the same lock as the deduplication and the commit,

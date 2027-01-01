@@ -48,8 +48,7 @@ bool decode(const std::vector<char> & block, size_t source_size, size_t output_s
     std::vector<char> source(block);
     source.resize(source.size() + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER, '\xA5');
     output.assign(output_size + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER + 32, '\xCD');
-    LZ4::PerformanceStatistics statistics;
-    const bool success = LZ4::decompress(source.data(), output.data(), source_size, output_size, statistics);
+    const bool success = LZ4::decompress(source.data(), output.data(), source_size, output_size);
     EXPECT_TRUE(std::all_of(
         output.begin() + output_size + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER,
         output.end(),
@@ -74,7 +73,6 @@ TEST(LZ4ShortSequences, LiteralMatchPairsAndOverlapBoundaries)
                 const auto block = makeBlock(literals, match_length, offset);
                 const size_t output_size = 1024 + 8 + literals + match_length + 64;
                 ASSERT_GE(output_size, size_t(1024));
-                ASSERT_LT(output_size, LZ4::MIN_BLOCK_SIZE_TO_CHOOSE_VARIANT);
                 ASSERT_GE(block.size(), output_size / 2);
                 std::vector<char> expected(output_size);
                 ASSERT_EQ(

@@ -1,6 +1,5 @@
 #include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/ListWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -42,7 +41,6 @@
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
-#include <Common/re2.h>
 #include <Common/iota.h>
 #include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>
@@ -227,6 +225,7 @@ struct DecodeContext
     const Metadata & metadata;
     size_t max_depth;
     bool escape_dots_in_json_keys;
+    bool check_conversion_from_numbers_to_enum;
     TypedPathCasts * typed_path_casts;
 };
 
@@ -249,30 +248,25 @@ class JSONPathsFilter
 public:
     JSONPathsFilter(const DataTypeObject & type_, bool use_partial_match_)
         : type(type_)
-        , sorted_paths_to_skip(type.getPathsToSkip().begin(), type.getPathsToSkip().end())
         , use_partial_match(use_partial_match_)
         , typed_paths_have_trivial_defaults(type.isDefaultInsertTrivial())
     {
-        std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
-        for (const auto & regexp : type.getPathRegexpsToSkip())
-            path_regexps_to_skip.emplace_back(regexp);
     }
 
-    [[nodiscard]] bool shouldSkip(const String & path) const
+    /// Objects are decoded level by level, so only the key starting at `key_start` is left to check,
+    /// which is several objects deep if it contains dots.
+    [[nodiscard]] bool shouldSkip(const String & path, size_t key_start) const
     {
-        if (type.getPathsToSkip().contains(path))
-            return true;
+        return type.getPathsToSkip()->shouldSkipKey(path, key_start, use_partial_match);
+    }
 
-        auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-        if (it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it) + "."))
-            return true;
-
-        for (const auto & regexp : path_regexps_to_skip)
-        {
-            if (use_partial_match ? re2::RE2::PartialMatch(path, regexp) : re2::RE2::FullMatch(path, regexp))
-                return true;
-        }
-        return false;
+    /// Whether an object holds typed paths; the root (an empty path) holds all of them.
+    [[nodiscard]] bool hasTypedPathsInside(const String & path) const
+    {
+        if (path.empty())
+            return !type.getTypedPaths().empty();
+        const String prefix = path + ".";
+        return std::ranges::any_of(type.getTypedPaths(), [&](const auto & typed_path) { return typed_path.first.starts_with(prefix); });
     }
 
     [[nodiscard]] const DataTypePtr * findTypedPath(const String & path) const
@@ -286,8 +280,6 @@ public:
 
 private:
     const DataTypeObject & type;
-    VectorWithMemoryTracking<String> sorted_paths_to_skip;
-    ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
     bool use_partial_match;
     bool typed_paths_have_trivial_defaults;
 };
@@ -717,7 +709,8 @@ void decodeValueIntoTypedPath(
     /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
-    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type).first->second;
+    const InternalCastSettings cast_settings{.check_conversion_from_numbers_to_enum = context.check_conversion_from_numbers_to_enum};
+    auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type, cast_settings).first->second;
     const ColumnPtr casted = cast({std::move(value_column), type, ""});
     target.insertFrom(*casted, 0);
 }
@@ -741,7 +734,8 @@ void insertObjectPaths(
     ColumnObject & column,
     const JSONPathsFilter * filter,
     size_t prev_size,
-    VectorWithMemoryTracking<SharedDataValue> & shared_data_values)
+    VectorWithMemoryTracking<SharedDataValue> & shared_data_values,
+    bool inside_skipped_object)
 {
     const ObjectLayout layout = ObjectLayout::deserialize(data, pos, value_header);
 
@@ -751,7 +745,11 @@ void insertObjectPaths(
         if (context.escape_dots_in_json_keys)
             name = escapeDotInJSONKey(name);
         String path = is_root ? std::move(name) : prefix + "." + name;
-        if (filter && filter->shouldSkip(path))
+        /// Typed paths are never skipped, so a skipped object is still decoded for the typed paths inside it.
+        const DataTypePtr * typed_type = filter ? filter->findTypedPath(path) : nullptr;
+        const size_t key_start = is_root ? 0 : prefix.size() + 1;
+        const bool skipped = !typed_type && filter && (inside_skipped_object || filter->shouldSkip(path, key_start));
+        if (skipped && !filter->hasTypedPathsInside(path))
             continue;
 
         const size_t value_pos = layout.valuePos(data, i);
@@ -761,7 +759,7 @@ void insertObjectPaths(
         if (header == UInt8(PrimitiveType::Null) << 2)
             continue;
 
-        if (const DataTypePtr * typed_type = filter ? filter->findTypedPath(path) : nullptr)
+        if (typed_type)
         {
             auto & typed_column = *column.getTypedPaths().at(path);
             if (typed_column.size() > prev_size)
@@ -776,9 +774,12 @@ void insertObjectPaths(
         {
             checkDepth(context, depth + 1);
             insertObjectPaths(
-                data, value_pos + 1, header >> 2, context, depth + 1, path, false, column, filter, prev_size, shared_data_values);
+                data, value_pos + 1, header >> 2, context, depth + 1, path, false, column, filter, prev_size, shared_data_values, skipped);
             continue;
         }
+
+        if (skipped)
+            continue;
 
         ColumnDynamic * dynamic_column = nullptr;
         auto & dynamic_paths = column.getDynamicPathsPtrs();
@@ -817,7 +818,9 @@ void decodeObjectIntoJSON(
     const size_t prev_size = column.size();
 
     VectorWithMemoryTracking<SharedDataValue> shared_data_values;
-    insertObjectPaths(data, pos, value_header, context, depth, "", true, column, filter, prev_size, shared_data_values);
+    /// The parser checks the root object too.
+    const bool root_skipped = filter && filter->shouldSkip("", 0);
+    insertObjectPaths(data, pos, value_header, context, depth, "", true, column, filter, prev_size, shared_data_values, root_skipped);
 
     /// Paths in shared data must be sorted.
     std::sort(
@@ -1069,7 +1072,8 @@ WrittenTypesOfVariantMembers getWrittenTypesOfVariantMembers(const DataTypeVaria
 
 /// Converts the values read as `Dynamic` to an ordinary `Variant`, putting every value into the member
 /// chosen for its type by `getWrittenTypesOfVariantMembers`.
-ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVariant & type, std::string_view column_name)
+ColumnPtr convertDynamicToVariant(
+    const ColumnPtr & dynamic, const DataTypeVariant & type, std::string_view column_name, const VariantSettings & settings)
 {
     const auto [written_types, member_of_written_type] = getWrittenTypesOfVariantMembers(type, column_name);
     const auto written_variant_type = make_intrusive<DataTypeVariant>(written_types);
@@ -1086,7 +1090,10 @@ ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVaria
         const auto & written_type = written_variant_type->getVariant(
             written_variant.globalDiscriminatorByLocal(static_cast<ColumnVariant::Discriminator>(local)));
         const size_t member = member_of_written_type.at(written_type->getName());
-        variants[local] = castColumnAccurate({written_variant.getVariantPtrByLocalDiscriminator(local), written_type, ""}, members[member]);
+        variants[local] = castColumnAccurate(
+            {written_variant.getVariantPtrByLocalDiscriminator(local), written_type, ""},
+            members[member],
+            InternalCastSettings{.check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum});
         local_to_global[local] = static_cast<ColumnVariant::Discriminator>(member);
         member_used[member] = true;
     }
@@ -1582,6 +1589,7 @@ VariantSettings::VariantSettings(const FormatSettings & format_settings)
     : max_depth(format_settings.max_parser_depth)
     , escape_dots_in_json_keys(format_settings.json.json_type_escape_dots_in_keys)
     , use_partial_match_to_skip_paths_by_regexp(format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp)
+    , check_conversion_from_numbers_to_enum(format_settings.check_conversion_from_numbers_to_enum)
 {
 }
 
@@ -1618,6 +1626,7 @@ void VariantValueDecoder::decode(std::string_view metadata_blob, std::string_vie
         .metadata = parsed_metadata,
         .max_depth = settings.max_depth,
         .escape_dots_in_json_keys = settings.escape_dots_in_json_keys,
+        .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
         .typed_path_casts = &typed_path_casts};
 
     /// `Nullable(JSON)`: values are decoded into the nested column, nulls (of the whole group or a variant
@@ -1668,7 +1677,7 @@ void decodeVariantColumn(
         const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
         auto dynamic = dynamic_type->createColumn();
         decodeVariantColumn(metadata, value, *dynamic, dynamic_type, column_name, num_rows, settings);
-        const ColumnPtr converted = convertDynamicToVariant(std::move(dynamic), *variant_type, column_name);
+        const ColumnPtr converted = convertDynamicToVariant(std::move(dynamic), *variant_type, column_name, settings);
         output.insertRangeFrom(*converted, 0, converted->size());
         return;
     }

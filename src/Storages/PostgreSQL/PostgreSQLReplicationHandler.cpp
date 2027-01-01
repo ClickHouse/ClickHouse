@@ -306,6 +306,20 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
 }
 
 
+PostgreSQLReplicationHandler::~PostgreSQLReplicationHandler()
+{
+    /// The task holders are declared before the members their callbacks use, so their own destructors stop them too late.
+    try
+    {
+        shutdown();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log);
+    }
+}
+
+
 void PostgreSQLReplicationHandler::addStorage(const std::string & table_name, StorageMaterializedPostgreSQL * storage)
 {
     materialized_storages[table_name] = storage;
@@ -562,6 +576,7 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 {
     postgres::Connection replication_connection(connection_info, /* replication */true);
     pqxx::nontransaction tx(replication_connection.getRef());
+
     adoptLegacyReplicationIdentityIfNeeded(tx);
     createPublicationIfNeeded(tx);
 
@@ -711,6 +726,10 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
     /// slot it is `materialized_postgresql_snapshot` verbatim, so it has to be sent as data.
     std::string query_str = fmt::format("SET TRANSACTION SNAPSHOT {}", quoteStringPostgreSQL(snapshot_name));
     tx->exec(query_str);
+
+    /// The transaction stays idle while the nested table is created, so do not let PostgreSQL terminate it
+    /// due to `idle_in_transaction_session_timeout` before the copy starts. `SET LOCAL` affects only this transaction.
+    tx->exec("SET LOCAL idle_in_transaction_session_timeout = 0");
 
     PostgreSQLTableStructurePtr table_structure;
     try
@@ -988,6 +1007,12 @@ void PostgreSQLReplicationHandler::createReplicationSlot(
 
     try
     {
+        /// `EXPORT_SNAPSHOT` keeps a transaction open in this session, and the exported snapshot lives only
+        /// as long as that transaction. The session stays idle while the tables are copied through another
+        /// connection, so PostgreSQL may terminate it due to `idle_in_transaction_session_timeout`, after which
+        /// the copy fails with "invalid snapshot identifier". Disable the timeout for this session only.
+        tx.exec("SET idle_in_transaction_session_timeout = 0");
+
         pqxx::result result{tx.exec(query_str)};
         start_lsn = result[0][1].as<std::string>();
         snapshot_name = result[0][2].as<std::string>();

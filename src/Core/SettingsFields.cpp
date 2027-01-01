@@ -21,6 +21,7 @@
 #include <cctz/time_zone.h>
 #pragma clang diagnostic pop
 
+#include <atomic>
 #include <charconv>
 
 #include <cmath>
@@ -552,17 +553,47 @@ void SettingFieldTimezone::readBinary(ReadBuffer & in)
 {
     String str;
     readStringBinaryGrowing(str, in);
-    *this = std::move(str);
+    *this = str;
 }
 
-void SettingFieldTimezone::validateTimezone(const std::string & tz_str)
+namespace
+{
+    std::atomic<UInt64> timezone_value_version{0};
+}
+
+SettingFieldTimezone & SettingFieldTimezone::operator=(const SettingFieldTimezone & other)
+{
+    if (this == &other)
+        return *this;
+    assignValue(other.value);
+    changed = other.changed;
+    return *this;
+}
+
+void SettingFieldTimezone::assignValue(std::string_view new_value)
+{
+    if (value == new_value)
+        return;
+    value = new_value;
+    timezone_value_version.fetch_add(1, std::memory_order_relaxed);
+}
+
+UInt64 SettingFieldTimezone::getValueVersion()
+{
+    return timezone_value_version.load(std::memory_order_relaxed);
+}
+
+String SettingFieldTimezone::validatedTimezone(std::string_view tz_str)
 {
     if (tz_str.empty())
-        return;
+        return {};
 
+    /// The name can be an alias - an abbreviation or an offset - and `cctz` knows only canonical names.
+    String canonical_name = DateLUTImpl::normalizeTimeZoneName(tz_str);
     cctz::time_zone validated_tz;
-    if (!DateLUTImpl::isSupportedTimeZoneName(tz_str) || !cctz::load_time_zone(tz_str, &validated_tz))
+    if (canonical_name.empty() || !cctz::load_time_zone(canonical_name, &validated_tz))
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Invalid time zone: {}", tz_str);
+    return canonical_name;
 }
 
 String SettingFieldCustom::toString(bool show_secrets) const

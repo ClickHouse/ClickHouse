@@ -44,10 +44,15 @@ public:
     {
         FormatFactory::instance().checkFormatName(format_name);
 
+        /// In a binary format the last byte is data, even when it is equal to the newline character.
+        if (!FormatFactory::instance().checkIfOutputFormatIsText(format_name))
+            no_newline = false;
+
         /// We don't need handling exceptions while formatting as a row.
         /// But it can be enabled in query sent via http interface.
         format_settings.json.valid_output_on_exception = false;
         format_settings.xml.valid_output_on_exception = false;
+        format_settings.write_utf8_bom = false;
     }
 
     [[nodiscard]] String getName() const override { return function_name; }
@@ -56,6 +61,11 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+    /// The output formats with a header write the names of the columns, e.g. `TabSeparatedWithNames` and `JSONEachRow`.
+    /// It is true also for formats without names, e.g. `RowBinary`: `formatRow` is not useful in a key or an index,
+    /// and one rule for all formats is simpler than a list of formats that must be kept up to date.
+    [[nodiscard]] bool dependsOnArgumentNames() const override { return true; }
+    [[nodiscard]] std::optional<Names> getUsedArgumentNames() const override { return arguments_column_names; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -90,7 +100,7 @@ public:
         {
             row_output_format->writePrefixIfNeeded();
             row_output_format->writeRow(columns, i);
-            row_output_format->finalize();
+            row_output_format->finalizeUnlocked();
             if (no_newline)
             {
                 /// Strip a single trailing newline, but only when this row actually emitted at least one byte.
@@ -235,7 +245,8 @@ SETTINGS format_custom_result_before_delimiter='<prefix>\n', format_custom_resul
     FunctionDocumentation::Description formatRowNoNewline_description = R"(
 Same as [`formatRow`](#formatRow), but trims the newline character of each row.
 
-Converts arbitrary expressions into a string via given format, but removes any trailing newline characters from the result.
+Converts arbitrary expressions into a string via given format, but removes the trailing newline character from the result.
+Binary formats, such as `RowBinary`, `Protobuf` and `RawBLOB`, do not end a row with a newline, so their output is not changed.
     )";
     FunctionDocumentation::Syntax formatRowNoNewline_syntax = "formatRowNoNewline(format, x, y, ...)";
     FunctionDocumentation::Arguments formatRowNoNewline_arguments =

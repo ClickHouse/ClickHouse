@@ -19,15 +19,14 @@ using JoinPtr = std::shared_ptr<IJoin>;
 struct JoinAnalysisInputs
 {
     /// `BlockNestedLoopJoinStep` is a step of its own rather than an `IJoin`, so it states its kind
-    /// here; `JoinStep` and `FilledJoinStep` carry the join and read the kind from its `TableJoin`.
+    /// here; `JoinStep` and `FilledJoinStep` carry the join and read the kind from its `JoinSpec`.
     bool is_block_nested_loop = false;
 
     JoinPtr join;
     JoinKind block_nested_loop_kind = JoinKind::Inner;
     JoinStrictness block_nested_loop_strictness = JoinStrictness::Unspecified;
 
-    /// Set by `JoinStep` only: it is the only join step that swaps its inputs or has an estimation.
-    bool swapped = false;
+    /// Set by `JoinStep` only: it is the only join step that has an estimation.
     bool has_estimation = false;
     JoinEstimation estimation;
 

@@ -3,7 +3,10 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/StringUtils.h>
+#include <Poco/Exception.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -34,8 +37,16 @@ void InterserverCredentials::checkBasicAuthentication(const HTTPServerRequest & 
         if (scheme != "Basic")
             throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Server requires HTTP Basic authentication but client provides another method");
 
-        Poco::Net::HTTPBasicCredentials credentials(info);
-        result = server_credentials->isValidUser(credentials.getUsername(), credentials.getPassword());
+        std::optional<Poco::Net::HTTPBasicCredentials> credentials;
+        try
+        {
+            credentials.emplace(info);
+        }
+        catch (const Poco::DataFormatException &)
+        {
+            throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Malformed credentials in the `Authorization` HTTP header for the `Basic` scheme");
+        }
+        result = server_credentials->isValidUser(credentials->getUsername(), credentials->getPassword());
     }
     if (!result.second)
         throw Exception(ErrorCodes::REQUIRED_PASSWORD, "{}", result.first);
