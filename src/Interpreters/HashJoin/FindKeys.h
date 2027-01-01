@@ -2,6 +2,7 @@
 
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
+#include <Interpreters/joinDispatch.h>
 
 #include <type_traits>
 #include <utility>
@@ -131,7 +132,7 @@ ALWAYS_INLINE MatchWord matchWordOf(const FindResult & result)
 
 /// Writes only the slots of the rows that `Lookup` visits, when it visits them, so `Lookup` may visit the rows in any order.
 template <HashJoin::Type TYPE, typename Maps, bool fast_path, FindKeysMode mode, LookupMethod Lookup>
-NO_INLINE size_t findKeys(const FindKeysArgs & args)
+size_t findKeys(const FindKeysArgs & args)
 {
     constexpr bool row_list = mode == FindKeysMode::WordsOfRowList;
     constexpr bool records_key_offsets = mode == FindKeysMode::WordsAndKeyOffsetsUpToRowLimit;
@@ -147,7 +148,7 @@ NO_INLINE size_t findKeys(const FindKeysArgs & args)
 
     return Lookup::template run<TYPE, Maps, fast_path, row_list>(
         args,
-        [&](size_t i, size_t ind [[maybe_unused]], const auto & result) ALWAYS_INLINE
+        [&](size_t i, size_t ind, const auto & result) ALWAYS_INLINE
         {
             /// A range starts at block row `base`, so the position `i` of a row is its slot.
             const size_t slot = row_list ? ind - base : i;

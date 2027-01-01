@@ -1,0 +1,5 @@
+The calling thread throws while a thread waits for a slot
+TOO_MANY_ROWS
+Slots that arrive during the analysis of the first part are used
+4	4	4
+1	1
