@@ -35,6 +35,7 @@
 #include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
 #include <Common/FloatUtils.h>
+#include <Common/StringUtils.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/transformEndianness.h>
 #include <Functions/DateTimeTransforms.h>
@@ -3615,6 +3616,47 @@ void RecordBatchDecoder::collectDictionaryUses(
     }
 }
 
+namespace
+{
+
+/// Whether `subcolumn` starts with the name of a subcolumn the field `field` has that is not a field of it: the null
+/// map (`null`), the size of a string (`size`), the sizes of a list (`size0`), the keys and the values of a map and a
+/// key lookup (`keys`, `values`, `key_1`). These names are spelled exactly, as the types of the decoded columns
+/// declare them.
+bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn)
+{
+    const std::string_view part = subcolumn.substr(0, subcolumn.find('.'));
+    const bool names_sizes = part.starts_with("size") && part.size() > 4
+        && std::ranges::all_of(part.substr(4), [](char c) { return isNumericASCII(c); });
+    if (part == "null")
+        return field.nullable;
+    const ArrowType * type = &field.type;
+    while (type->kind == TypeKind::RunEndEncoded)
+        type = &type->children.at(1).type;
+    switch (type->kind)
+    {
+        case TypeKind::Utf8:
+        case TypeKind::LargeUtf8:
+        case TypeKind::Binary:
+        case TypeKind::LargeBinary:
+        case TypeKind::BinaryView:
+        case TypeKind::Utf8View:
+            return part == "size";
+        case TypeKind::List:
+        case TypeKind::LargeList:
+        case TypeKind::FixedSizeList:
+        case TypeKind::ListView:
+        case TypeKind::LargeListView:
+            return names_sizes;
+        case TypeKind::Map:
+            return part == "keys" || part == "values" || part.starts_with("key_") || names_sizes;
+        default:
+            return false;
+    }
+}
+
+}
+
 RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) const
 {
     RequestedTypes types;
@@ -3647,6 +3689,8 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     struct FieldSet
     {
         UnorderedSetWithMemoryTracking<String> fields;
+        /// The first field at each path, for the subcolumns it has that are not fields (see `namesDerivedSubcolumn`).
+        UnorderedMapWithMemoryTracking<String, const ArrowField *> field_by_path;
         UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
         bool indexed = false;
 
@@ -3704,6 +3748,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
                     if (decoded)
                         decoded_fields[child_path].push_back({&type.children[i], list_depth});
                     self(type.children[i].type, child_path, list_depth, decoded, nested_fields);
+                    nested_fields.field_by_path.try_emplace(child_path, &type.children[i]);
                     nested_fields.fields.insert(std::move(child_path));
                 }
                 break;
@@ -3747,6 +3792,20 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
                 continue;
             const String prefix = *root + ".";
             FieldSet & nested_fields = nested_fields_by_root[*root];
+            /// A name spelled exactly as a subcolumn of the root is taken before any that differs from it only by
+            /// case, as `NestedColumnExtractHelper` resolves it: `s.size` is the size of the string field `s`, not a
+            /// field `S.size` of the same struct.
+            for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
+            {
+                const String exact = prefix + String(rest.substr(0, end));
+                if (!nested_fields.fields.contains(exact))
+                    continue;
+                if (end == rest.size())
+                    return exact;
+                const auto field_it = nested_fields.field_by_path.find(exact);
+                if (field_it != nested_fields.field_by_path.end() && namesDerivedSubcolumn(*field_it->second, rest.substr(end + 1)))
+                    return exact + String(rest.substr(end));
+            }
             for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
             {
                 if (auto path = nested_fields.find(prefix, rest.substr(0, end)))

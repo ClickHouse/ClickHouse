@@ -1499,9 +1499,9 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
 /// type `type` from which the subcolumn `subcolumn` of the type `subcolumn_type` is requested: a `Tuple` with only
 /// the field the next part of the name selects, for each struct along the name, an `Array` for each list it goes
 /// through, and `subcolumn_type` at the selected field. So the requested field keeps its own null map when
-/// `subcolumn_type` is `Nullable` (`t.NULL Nullable(String)`, `t.1.NULL`, `t.values.NULL`), and the structs above it
-/// do not keep theirs. Null if the name does not go through the fields of the type (a key lookup of a map, the null
-/// map of a field, a key of a map), so that the null maps of all the structs are dropped then.
+/// `subcolumn_type` is `Nullable` (`t.NULL Nullable(String)`, `t.1.NULL`, `t.keys.NULL`, `t.values.NULL`), and the
+/// structs above it do not keep theirs. Null if the name does not go through the fields of the type (a key lookup of a
+/// map, the null map of a field), so that the null maps of all the structs are dropped then.
 DataTypePtr requestedSubcolumnPathType(
     const DataTypePtr & type, std::string_view subcolumn, const DataTypePtr & subcolumn_type, bool case_insensitive)
 {
@@ -1523,21 +1523,26 @@ DataTypePtr requestedSubcolumnPathType(
     }
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
     {
-        /// Only the fields of the values are followed (`t.values.NULL`). The keys, the key lookups and `size0` do
-        /// not go through the fields of the values, so the null maps of all the structs are dropped then.
+        /// The fields of the keys and of the values are followed (`t.keys.NULL`, `t.values.NULL`). The key lookups
+        /// and `size0` do not go through the fields, so the null maps of all the structs are dropped then.
         const size_t dot = subcolumn.find('.');
         const std::string_view part = subcolumn.substr(0, dot);
-        if (!(part == "values" || (case_insensitive && boost::iequals(part, "values"))))
+        auto part_is = [&](std::string_view name) { return part == name || (case_insensitive && boost::iequals(part, name)); };
+        const bool keys = part_is("keys");
+        if (!keys && !part_is("values"))
             return nullptr;
         const auto * array_subcolumn_type = typeid_cast<const DataTypeArray *>(subcolumn_type.get());
         if (!array_subcolumn_type)
             return nullptr;
         const std::string_view rest = dot == std::string_view::npos ? std::string_view{} : subcolumn.substr(dot + 1);
-        auto value = requestedSubcolumnPathType(map->getValueType(), rest, array_subcolumn_type->getNestedType(), case_insensitive);
-        if (!value)
+        auto element = requestedSubcolumnPathType(
+            keys ? map->getKeyType() : map->getValueType(), rest, array_subcolumn_type->getNestedType(), case_insensitive);
+        if (!element)
             return nullptr;
-        /// The key type requests no null map: the structs of the keys lose theirs.
-        return make_intrusive<DataTypeMap>(make_intrusive<DataTypeUInt8>(), value);
+        /// The other part of the entries is requested as a type that asks for no null map: its structs lose theirs.
+        if (keys)
+            return make_intrusive<DataTypeMap>(element, make_intrusive<DataTypeUInt8>());
+        return make_intrusive<DataTypeMap>(make_intrusive<DataTypeUInt8>(), element);
     }
     const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
     if (!tuple)
