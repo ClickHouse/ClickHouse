@@ -202,6 +202,7 @@ protected:
         else
         {
             unprotect();
+            unpoisonStorage();
             TAllocator::free(c_start - pad_left, allocated_bytes());
         }
     }

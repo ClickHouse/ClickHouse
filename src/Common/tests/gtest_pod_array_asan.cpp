@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <new>
+#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 #include <string>
 #include <string_view>
@@ -174,6 +175,19 @@ TEST(PODArrayASan, StackMemory)
             checkAnnotations(lhs);
         }
     }
+}
+
+TEST(PODArrayASan, ReuseStackMemoryAfterDestruction)
+{
+    using Array = PODArrayWithStackMemory<UInt64, 64>;
+    alignas(Array) unsigned char storage[sizeof(Array)];
+    auto * arr = new (storage) Array;
+    arr->push_back(1);
+    checkAnnotations(*arr);
+    arr->~Array();
+
+    /// The next object in this storage can use the whole inline buffer.
+    EXPECT_EQ(__asan_region_is_poisoned(storage, sizeof(storage)), nullptr);
 }
 
 /// Resizing within the capacity is linear in the size change under ASan, so appending a value must not take all of
