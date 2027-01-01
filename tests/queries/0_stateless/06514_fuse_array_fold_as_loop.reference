@@ -1,0 +1,60 @@
+The accumulator is a tensor
+Known values
+[12,6]	[19,25]	[1,2]	[12,24]
+Folds that are computed as one graph
+fused	1	arrayFold((h, i) -> arrayMap(z -> 1 / (1 + exp(-z)), einsum(k,kj->j, h, w) + b), range(3), a)
+fused	1	arrayFold((h, i) -> einsum(k,kj->j, h, w) * i, [0.5, 0.25], a)
+fused	1	arrayFold((h, i) -> h * 0.5, range(3), d)
+fused	1	arrayFold((h, i) -> h * h[1], [1, 2], a)
+fused	1	arrayFold((h, x) -> arrayFold((g, i) -> arrayMap(z -> 1 / (1 + exp(-z)), einsum(k,kj->j, g, x)), [1, 2], h), ws, a)
+fused	1	arrayFold((h, x) -> arrayMap((y, z) -> y * f + z, h, b), ws, a)
+fused	1	arrayFold((h, x) -> arrayMap(y -> 1 / (1 + exp(-y)), einsum(k,kj->j, h, x)), ws, a)
+fused	1	arrayFold((h, x) -> arrayMap(z -> 1 / (1 + exp(-z)), einsum(k,kj->j, h, x)), ws, a)
+fused	1	arrayFold((h, x) -> einsum(k,kj->j, h, m) * 0.5, ws, a)
+fused	1	arrayFold((h, x, i) -> arrayMap(z -> 1 / (1 + exp(-z)), einsum(k,kj->j, h, x) + b * i), wa, [1, 2], a)
+fused	1	arrayMap(z -> 1 / (1 + exp(-z)), arrayFold((h, x) -> einsum(k,kj->j, h, x), ws, a + b))
+separate	1	arrayFold((h, i) -> a, [1, 2], a)
+separate	1	arrayFold((h, i) -> arrayMap(z -> 1 / (1 + exp(-z)), h), range(i % 3), a)
+The same results with and without a graph, except for rounding
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+1	4000	4000
+Errors
+The accumulator is a tuple
+Known values
+([8,16],[[1,2],[2,4],[4,8]])	Tuple(FixedArray(2, Float32), Array(FixedArray(2, Float32)))
+The same results as without the loop, except for rounding
+generation	7	387	0
+tokens only	7	76	0
+until a token	7	13	0
+until one token, different numbers of steps	7	102	0
+array of tensors	7	388	0
+two arrays	7	108	0
+position from 1	7	76	0
+names of the elements	7	136	0
+layers	7	52	0
+uses the elements	7	52	0
+appends different numbers of elements	7	220	0
+What is computed as a loop
+fold	1	appends different numbers of elements
+fold	1	uses the elements
+loop	1	array of tensors
+loop	1	generation
+loop	1	layers
+loop	1	names of the elements
+loop	1	position from 1
+loop	1	tokens only
+loop	1	two arrays
+loop	1	until a token
+loop	1	until one token, different numbers of steps
+Errors

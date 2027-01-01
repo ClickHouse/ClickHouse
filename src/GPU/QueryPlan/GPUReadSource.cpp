@@ -41,7 +41,7 @@ public:
         , pool(std::move(pool_))
         , settings(std::move(settings_))
         , query_status(std::move(query_status_))
-        , batches(settings->column_types)
+        , batches(settings->column_types, settings->column_widths)
     {
     }
 

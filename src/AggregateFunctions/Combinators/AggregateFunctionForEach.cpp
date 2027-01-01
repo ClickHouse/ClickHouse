@@ -2,6 +2,7 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionForEach.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <Common/typeid_cast.h>
 
 
@@ -31,7 +32,7 @@ public:
     {
         for (size_t i = 0; i < nested_arguments.size(); ++i)
             if (!converted_nested_arguments[i]->equals(*nested_arguments[i]))
-                arguments[i] = make_intrusive<DataTypeArray>(converted_nested_arguments[i]);
+                arguments[i] = arguments[i]->cloneWithChildren({converted_nested_arguments[i]});
     }
 
     [[nodiscard]] DataTypes transformArguments(const DataTypes & arguments) const override
@@ -41,6 +42,8 @@ public:
         {
             if (const DataTypeArray * array = typeid_cast<const DataTypeArray *>(type.get()))
                 nested_arguments.push_back(array->getNestedType());
+            else if (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get()))
+                nested_arguments.push_back(fixed_array->getNestedType());
             else
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for "
                                 "aggregate function with {} suffix. Must be array.", type->getName(), getName());

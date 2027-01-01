@@ -128,6 +128,7 @@ storage_connections_sndbuf
 stream_kafka_locks_refresh_polls
 streaming_exchange_rcvbuf
 streaming_exchange_sndbuf
+tensor_weight_cache_size
 text_index_header_cache_max_entries
 text_index_header_cache_size
 text_index_postings_cache_max_entries

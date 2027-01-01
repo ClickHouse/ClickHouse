@@ -177,6 +177,11 @@
     M(OneLakeAccessTokenRequestFailures, "Number of failed access token requests issued by the OneLake catalog via the Entra ID refresh token grant (including expired or revoked refresh tokens).", ValueType::Number) \
     M(OneLakeAccessTokenRequestMicroseconds, "Total time spent requesting access tokens via the Entra ID refresh token grant in the OneLake catalog.", ValueType::Microseconds) \
     M(OneLakeAccessTokenExpirations, "Number of times the cached OneLake access token was found expired and renewed transparently.", ValueType::Number) \
+    M(TensorWeightCacheHits, "Number of times the tensor of a scalar subquery has been found in the cache.", ValueType::Number) \
+    M(TensorWeightCacheMisses, "Number of times the tensor of a scalar subquery has not been found in the cache and had to be read from the table.", ValueType::Number) \
+    M(TensorGraphCalls, "Number of calls of the tensor library to compute functions of tensors. One call computes all functions of a graph for a block of rows, or for a part of it.", ValueType::Number) \
+    M(TensorGraphPeakHostBytes, "The largest host memory that one call of the tensor library used for intermediate results, transfers and the workspace of kernels, without arguments, results and weights. For a query it is the maximum of its calls. In `system.events`, the maxima of the queries are added up. It is not a part of the memory usage of the query.", ValueType::Bytes) \
+    M(TensorGraphPeakGPUBytes, "The largest GPU memory that one call of the tensor library used for intermediate results, transfers and the workspace of kernels, without the weights that stay on the GPU (see the metric `TensorGraphGPUWeightBytes`). For a query it is the maximum of its calls. In `system.events`, the maxima of the queries are added up.", ValueType::Bytes) \
     M(VectorSimilarityIndexCacheHits, "Number of times an index granule has been found in the vector index cache.", ValueType::Number) \
     M(VectorSimilarityIndexCacheMisses, "Number of times an index granule has not been found in the vector index cache and had to be read from disk.", ValueType::Number) \
     M(VectorSimilarityIndexCacheWeightLost, "Approximate number of bytes evicted from the vector index cache.", ValueType::Number) \

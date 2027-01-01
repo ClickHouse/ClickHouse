@@ -183,6 +183,7 @@ namespace ServerSetting
     extern const ServerSettingsString public_macros;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
+    extern const ServerSettingsUInt64 tensor_weight_cache_size;
     extern const ServerSettingsString vector_similarity_index_cache_policy;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_size;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_max_entries;
@@ -1905,6 +1906,14 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered statistics cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(statistics_cache_size));
     }
     global_context->setStatisticsCache(statistics_cache_policy, statistics_cache_size, statistics_cache_size_ratio);
+
+    size_t tensor_weight_cache_size = server_settings[ServerSetting::tensor_weight_cache_size];
+    if (tensor_weight_cache_size > max_cache_size)
+    {
+        tensor_weight_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered tensor weight cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(tensor_weight_cache_size));
+    }
+    global_context->setTensorWeightCache(tensor_weight_cache_size);
 
     String vector_similarity_index_cache_policy = server_settings[ServerSetting::vector_similarity_index_cache_policy];
     size_t vector_similarity_index_cache_size = server_settings[ServerSetting::vector_similarity_index_cache_size];

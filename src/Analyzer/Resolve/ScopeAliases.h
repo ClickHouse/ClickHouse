@@ -54,6 +54,9 @@ struct ScopeAliases
     QueryTreeNodePtr * find(const IdentifierLookup & lookup, FindOption find_option)
     {
         auto & alias_map = getAliasMap(lookup.lookup_context);
+        if (alias_map.empty())
+            return {};
+
         const std::string * key = &getKey(lookup.identifier, find_option);
 
         auto it = alias_map.find(*key);

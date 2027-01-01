@@ -37,6 +37,7 @@
 #include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Core/Settings.h>
+#include <Common/quoteString.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -62,12 +63,15 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStreamColumnAccessor.h>
 #include <Functions/grouping.h>
+#include <Functions/TensorGraph.h>
+#include <Functions/TensorLayout.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
 
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/getOrdinaryFunction.h>
+#include <Interpreters/ExplainedTensorFunctions.h>
 
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -126,6 +130,55 @@ void checkFunctionNodeHasEmptyNullsAction(FunctionNode const & node)
             backQuote(node.getFunctionName()),
             node.getNullsAction() == NullsAction::IGNORE_NULLS ? "IGNORE" : "RESPECT");
 }
+
+#if USE_TENSOR_ENGINE
+
+/// All arguments of a higher-order function except for the lambda function.
+bool areFloat32Tensors(const DataTypes & argument_types, size_t lambda_argument_index)
+{
+    for (size_t i = 0; i < argument_types.size(); ++i)
+        if (i != lambda_argument_index
+            && !(isTensorType(argument_types[i]) && tryGetTensorLayout(argument_types[i])->element_type == TypeIndex::Float32))
+            return false;
+    return true;
+}
+
+enum class LambdaExpressionKind
+{
+    IndependentOfArguments,
+    /// Consists of functions like `plus` and `exp`, which Tensor Engine computes, of the arguments and other numbers.
+    TensorArithmetic,
+    Other,
+};
+
+LambdaExpressionKind getLambdaExpressionKind(const QueryTreeNodePtr & node, const LambdaArgumentsNode & lambda_arguments)
+{
+    checkStackSize();
+
+    if (const auto * column = node->as<ColumnNode>())
+        return column->getColumnSourceOrNull().get() == &lambda_arguments ? LambdaExpressionKind::TensorArithmetic
+                                                                        : LambdaExpressionKind::IndependentOfArguments;
+
+    bool is_independent = true;
+    bool is_arithmetic = true;
+    const auto * function = node->as<FunctionNode>();
+    const auto & children = function ? function->getArguments().getNodes() : node->getChildren();
+    for (const auto & child : children)
+    {
+        if (!child)
+            continue;
+        const auto kind = getLambdaExpressionKind(child, lambda_arguments);
+        is_independent &= kind == LambdaExpressionKind::IndependentOfArguments;
+        is_arithmetic &= kind != LambdaExpressionKind::Other;
+    }
+    if (is_independent)
+        return LambdaExpressionKind::IndependentOfArguments;
+    if (is_arithmetic && function && function->getFunction() && !tryGetElementwiseTensorOperation(function->getFunctionName()).empty())
+        return LambdaExpressionKind::TensorArithmetic;
+    return LambdaExpressionKind::Other;
+}
+
+#endif
 
 /** The number of arguments of `function_name` when it is a `groupConcat` alias, possibly with combinators,
   * called with the separator as its second argument. Nothing for any other name.
@@ -1063,6 +1116,62 @@ static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodeP
     return result;
 }
 
+/// The name and the subscript of `'name' = subscript`.
+static std::optional<std::pair<String, QueryTreeNodePtr>> tryGetNamedSubscript(const QueryTreeNodePtr & node)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || !function->isOperator() || function->getFunctionName() != "equals" || function->getArguments().getNodes().size() != 2)
+        return {};
+    const auto & arguments = function->getArguments().getNodes();
+    const auto * name = arguments[0]->as<ConstantNode>();
+    if (!name || !isString(name->getResultType()))
+        return {};
+    return std::pair{name->getValue().safeGet<String>(), arguments[1]};
+}
+
+/// The first argument of `einsum` for the sum of products over the dimensions with the same names. Empty if a dimension has no name.
+static String getEinsumForDotProduct(const DataTypePtr & left, const DataTypePtr & right, const IdentifierResolveScope & scope)
+{
+    static constexpr std::string_view letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+    const auto left_names = getDimensionNames(left);
+    const auto right_names = getDimensionNames(right);
+    if (left_names.empty() || right_names.empty() || std::ranges::contains(left_names, "") || std::ranges::contains(right_names, ""))
+        return {};
+
+    VectorWithMemoryTracking<String> names;
+    auto get_letters = [&](const auto & names_of_argument)
+    {
+        String result;
+        for (const auto & name : names_of_argument)
+        {
+            const size_t index = std::ranges::find(names, name) - names.begin();
+            if (index == letters.size())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many dimensions in {} and {}", left->getName(), right->getName());
+            if (index == names.size())
+                names.push_back(name);
+            if (result.contains(letters[index]))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are several dimensions with the name {} in {} or {}. In scope {}",
+                    quoteString(name), left->getName(), right->getName(), scope.scope_node->formatASTForErrorMessage());
+            result += letters[index];
+        }
+        return result;
+    };
+    const String left_letters = get_letters(left_names);
+    const String right_letters = get_letters(right_names);
+    String output;
+    for (char letter : left_letters)
+        if (!right_letters.contains(letter))
+            output += letter;
+    for (char letter : right_letters)
+        if (!left_letters.contains(letter))
+            output += letter;
+    if (output.size() == left_letters.size() + right_letters.size())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are no dimensions with the same name in {} and {}. In scope {}",
+            left->getName(), right->getName(), scope.scope_node->formatASTForErrorMessage());
+    return fmt::format("{},{}->{}", left_letters, right_letters, output);
+}
+
 /// The number of dimensions of an `Array` or a `FixedArray`, which are both collections of elements on the right of IN,
 /// counting the nested `Array` and `FixedArray` alike. Zero for other types.
 static size_t getArrayOrFixedArrayDepth(const DataTypePtr & type)
@@ -1697,6 +1806,52 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
     }
 
+    /// `image['x' = 10]` selects the dimension of a `FixedArray` by its name. For another dimension than the first, it is
+    /// `arrayMap(element -> element['x' = 10], image)`.
+    if (function_name == "arrayElement"
+        && function_node_ptr->isOperator()
+        && function_node_ptr->getArguments().getNodes().size() == 2)
+    {
+        auto & arguments = function_node_ptr->getArguments().getNodes();
+        if (const auto named_subscript = tryGetNamedSubscript(arguments[1]))
+        {
+            resolveExpressionNode(arguments[0], scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+            const auto names = getDimensionNames(arguments[0]->getResultType());
+            if (std::ranges::any_of(names, [](const auto & name) { return !name.empty(); }))
+            {
+                const auto & [name, subscript] = *named_subscript;
+                const auto dimension = std::ranges::find(names, name);
+                if (std::ranges::count(names, name) != 1)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} with the name {} in {}. In scope {}",
+                        dimension == names.end() ? "There is no dimension" : "There are several dimensions", quoteString(name),
+                        arguments[0]->getResultType()->getName(), scope.scope_node->formatASTForErrorMessage());
+
+                std::shared_ptr<FunctionNode> result;
+                if (dimension == names.begin())
+                {
+                    result = std::make_shared<FunctionNode>("arrayElement");
+                    result->getArguments().getNodes() = {arguments[0], subscript};
+                }
+                else
+                {
+                    /// Nested lambda functions have different names, otherwise they look like a recursion.
+                    const String element_name = fmt::format("__element_of_{}_dimensions", names.size());
+                    auto element = std::make_shared<FunctionNode>("arrayElement");
+                    element->markAsOperator();
+                    element->getArguments().getNodes() = {std::make_shared<IdentifierNode>(Identifier{element_name}), arguments[1]};
+                    auto lambda = std::make_shared<LambdaNode>(
+                        std::make_shared<LambdaArgumentsNode>(Names{element_name}), std::move(element), /*is_operator=*/ true);
+                    result = std::make_shared<FunctionNode>("arrayMap");
+                    result->getArguments().getNodes() = {std::move(lambda), arguments[0]};
+                }
+                result->setAlias(node->getAlias());
+                result->setOriginalAST(node->getOriginalAST());
+                node = std::move(result);
+                return resolveFunction(node, scope, allow_niladic_functions);
+            }
+        }
+    }
+
     /// The lambda form of `einsum` with the indices as the arguments of the lambda is rewritten to the form with subscripts.
     if (function_name == "einsum"
         && !function_node_ptr->isWindowCall()
@@ -2311,8 +2466,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     && !UserDefinedExecutableFunctionFactory::has(name, scope.context);
             };
 
+#if USE_TENSOR_ENGINE
+            const bool is_only_described = scope.context->getExplainedSubqueries() && callsTensorEngine(*new_exists_argument);
+#else
+            const bool is_only_described = false;
+#endif
+
             /// Under a local outer `LIMIT 0` the IN set is never built, while the scalar subquery would run during analysis.
-            if (only_analyze || !scope.context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery]
+            if (only_analyze || is_only_described || !scope.context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery]
                 || isExistsResultDiscardedByLimitZero(scope, function_node_ptr.get(), is_builtin_function))
             {
                 /// Rewrite EXISTS (subquery) into 1 IN (SELECT 1 FROM (subquery) LIMIT 1).
@@ -3535,6 +3696,22 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         return result_projection_names;
     }
 
+    /// With names of all dimensions, the dot product is a sum over the dimensions with the same names.
+    if ((function_name == "dotProduct" || function_name == "arrayDotProduct") && argument_types.size() == 2)
+    {
+        if (String subscripts = getEinsumForDotProduct(argument_types[0], argument_types[1], scope); !subscripts.empty())
+        {
+            auto einsum = std::make_shared<FunctionNode>("einsum");
+            einsum->getArguments().getNodes()
+                = {std::make_shared<ConstantNode>(std::move(subscripts)), function_arguments[0], function_arguments[1]};
+            einsum->setAlias(node->getAlias());
+            einsum->setOriginalAST(node->getOriginalAST());
+            node = std::move(einsum);
+            resolveFunction(node, scope, allow_niladic_functions);
+            return result_projection_names;
+        }
+    }
+
     /** For lambda arguments we need to initialize lambda argument types DataTypeFunction using `getLambdaArgumentTypes` function.
       * Then each lambda arguments are initialized with columns, where column source is lambda.
       * This information is important for later steps of query processing.
@@ -3578,7 +3755,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         for (auto & function_lambda_argument_index : function_lambda_arguments_indexes)
         {
             auto & lambda_argument = function_arguments[function_lambda_argument_index];
-            auto lambda_to_resolve = lambda_argument->clone();
+
+            /** A lambda that is written in place and that nothing else refers to is resolved without a copy, because
+              * copies of nested lambdas take quadratic time. The references are this argument and `resolved_expressions`.
+              * A lambda with an alias or from another place can be used again, so its original must not change.
+              */
+            const bool is_used_once = lambda_argument->hasOriginalAST() && !lambda_argument->hasAlias() && lambda_argument.use_count() <= 2;
+            auto lambda_to_resolve = is_used_once ? lambda_argument : lambda_argument->clone();
             auto & lambda_to_resolve_typed = lambda_to_resolve->as<LambdaNode &>();
             validateLambdaArgumentNames(lambda_to_resolve_typed, scope);
 
@@ -3651,6 +3834,20 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                 lambda_to_resolve_typed.getExpression() = lambda_list_node_result->getNodes().front();
             }
+
+#if USE_TENSOR_ENGINE
+            /// The numbers of a tensor keep their type, like in arithmetic with a tensor and a number: `arrayMap(x -> x * 2, tensor)`
+            /// has the type of `tensor * 2`, although the product of `Float32` and an integer is `Float64`.
+            if (function->getName() == "arrayMap"
+                && areFloat32Tensors(argument_types, function_lambda_argument_index)
+                && WhichDataType(lambda_to_resolve_typed.getExpression()->getResultType()).isFloat64()
+                && getLambdaExpressionKind(lambda_to_resolve_typed.getExpression(), lambda_to_resolve_typed.getArguments())
+                    == LambdaExpressionKind::TensorArithmetic)
+            {
+                lambda_to_resolve_typed.getExpression()
+                    = createCastFunction(lambda_to_resolve_typed.getExpression(), make_intrusive<DataTypeFloat32>(), scope.context);
+            }
+#endif
 
             if (arguments_projection_names.at(function_lambda_argument_index) == PROJECTION_NAME_PLACEHOLDER)
             {
@@ -3765,6 +3962,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
         else
             function_base = function->build(argument_columns);
+
+#if USE_TENSOR_ENGINE
+        if (scope.context->getExplainedSubqueries())
+            function_base = describeOnly(std::move(function_base), argument_columns);
+#endif
 
         /// Disable constant folding for ASOF JOIN ON expressions.
         /// In ASOF JOIN, comparison functions like >= or <= are not evaluated normally.

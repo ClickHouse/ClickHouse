@@ -1,0 +1,116 @@
+Known values, and the types do not depend on the graph
+7	68	44	[5,9]	[-2,-2]	120	Float64	Float64	FixedArray(2, Float32)	Array(Float64)
+5	25	10.440307	109	[0.6,0.8]	0.0128	[10,20]	[[0.6,0.8],[0.6,0.8]]	[[12,16]]	[10]	Float32	Float32	Array(Float64)	Array(Array(Float64))	Array(Float32)
+7	68	44	[5,9]	[-2,-2]	120	Float64	Float64	FixedArray(2, Float32)	Array(Float64)
+5	25	10.440307	109	[0.6,0.8]	0.0128	[10,20]	[[0.6,0.8],[0.6,0.8]]	[[12,16]]	[10]	Float32	Float32	Array(Float64)	Array(Array(Float64))	Array(Float32)
+Whether it is one graph
+graph	(d - e) - (d * e)
+graph	L1Normalize(arrayMap(x -> exp(x), (a - b)::FixedArray(512, Float32)))
+graph	L1Normalize(arrayMap(x -> exp(x), L2Normalize(a + b)::FixedArray(512, Float32)))
+graph	L1Normalize(arrayMap(x -> exp(x), arraySlice(d * e, 1, 30)))
+graph	L1Normalize(arrayMap(x -> exp(x), d - e))
+graph	L2Distance(a + b, b * 2)
+graph	L2Distance(arraySlice(a + b, 2, 300), arraySlice(b, -300))
+graph	L2Norm(a * b)
+graph	L2SquaredDistance(a - b, b)
+graph	L2SquaredNorm(d - e)
+graph	a * L2Norm(b)
+graph	a * arraySum(b)
+graph	arrayMap(r -> L2Distance(r, b), m * 2)
+graph	arrayMap(r -> cosineDistance(r, r * b), m * 2)
+graph	arrayMap(x -> x * x, d - e)
+graph	arrayMap(x -> x / arraySum(a * a), a + b)
+graph	arraySum((x, y) -> x * y, a + b, b * 2)
+graph	arraySum((x, y) -> x * y, s * 2, [1., 2., 3., 4.]::FixedArray(4, Float32))
+graph	arraySum(L1Normalize(arrayMap(x -> exp(x / 100), einsum(k,jk->j, a, m))))
+graph	arraySum(L2Normalize(d))
+graph	arraySum(a + b)
+graph	arraySum(d * e)
+graph	arraySum(r -> L2Norm(r), m * 2) + L2Norm(s)
+graph	arraySum(r -> arraySum(L2Normalize(r)), m * 2)
+graph	arraySum(r -> arraySum(arraySlice(r, 2)), arraySlice(m * 2, -2))
+graph	arraySum(r -> arraySum(r), m * 2)
+graph	arraySum(r -> arraySum(x -> x * x, r * b), m * 2)
+graph	arraySum(r -> r[1], m * 2)
+graph	arraySum(x -> x * f + i, a + b)
+graph	arraySum(x -> x * x, a + b)
+graph	arraySum(x -> x * x, a - b) + arraySum(a * b)
+graph	arraySum(x -> x * x, d - e)
+graph	arraySum(x -> x > 0, a + b)
+graph	cosineDistance(a + b, einsum(jk,j->k, m, [1., 2., 3.]::FixedArray(3, Float32)))
+graph	cosineDistance(d - e, e)
+graph	einsum(k,k->, d - e, e)
+separate	(a + b) - b
+separate	(a + b)::FixedArray(512, Float32)
+separate	L2Distance(a + b, d)
+separate	L2Distance(a, b)
+separate	L2Distance(arrayMap(x -> x * 2, v), v)
+separate	arrayMap(x -> toFloat64(x) * 2, a + b)
+separate	arraySum(arrayMap(x -> x * 2, v))
+separate	arraySum(arraySlice(a + b, i % 3 + 1))
+separate	arraySum(arraySlice(a, 1, NULL))
+separate	arraySum(arraySlice(a, 513))
+separate	cosineDistance(s * 2, s)
+separate	d * arraySum(a)
+The same results with and without a graph, except for rounding
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+Slices with all offsets and lengths
+-6	30	0	2	30	14	2	0	0
+-5	30	0	6	30	14	2	0	0
+-4	30	2	14	30	14	2	0	0
+-2	24	8	24	24	8	0	0	0
+-1	16	16	16	16	0	0	0	0
+1	30	2	14	30	14	2	0	0
+2	28	4	28	28	12	0	0	0
+4	16	16	16	16	0	0	0	0
+5	0	0	0	0	0	0	0	0
+Vectors of zeros, and different sizes
+nan	1	0
+nan	1	0

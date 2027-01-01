@@ -28,6 +28,7 @@
 #include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
+#include <Interpreters/TensorWeightCache.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
@@ -818,6 +819,12 @@ This setting can be modified at runtime and will take effect immediately.
     DECLARE(UInt64, vortex_metadata_cache_size, DEFAULT_VORTEX_METADATA_CACHE_MAX_SIZE, "Maximum size in bytes of the cache of parsed footers of Vortex files, see the setting `use_vortex_metadata_cache`. A footer counts with an estimate of its memory, including the layouts that queries build from it later. Zero means disabled.", 0) \
     DECLARE(UInt64, vortex_metadata_cache_max_entries, DEFAULT_VORTEX_METADATA_CACHE_MAX_ENTRIES, "Maximum number of files in the cache of parsed footers of Vortex files. Zero means no limit.", 0) \
     DECLARE(String, allowed_disks_for_table_engines, "", "List of disks allowed for use with Iceberg", 0) \
+    DECLARE(UInt64, tensor_weight_cache_size, DEFAULT_TENSOR_WEIGHT_CACHE_MAX_SIZE, R"(Maximum size in bytes of the cache of the results of scalar subqueries that read one `FixedArray` from a `MergeTree` table, for example, a matrix of weights. Results that do not fit are read for every query. Zero means disabled.
+
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
+)", 0) \
     DECLARE(String, vector_similarity_index_cache_policy, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_POLICY, "Vector similarity index cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_size, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_SIZE, R"(Size of cache for vector similarity indexes. Zero means disabled.
 
@@ -1981,6 +1988,7 @@ If enabled, every ZooKeeper request must have a component name set via `Coordina
     DECLARE(Bool, allow_experimental_webassembly_udf, false, R"(Enable experimental support for WebAssembly UDFs)", EXPERIMENTAL) \
     DECLARE(Bool, enable_silk_runtime, false, R"(Enable experimental support for the silk fiber runtime: initialize the silk fiber scheduler at server startup, so that subsystems supporting it can run their jobs on fibers)", EXPERIMENTAL) \
     DECLARE(Bool, enable_gpu, false, R"(Take the GPU at the start of the server to run queries on it. The server refuses to start if it is built without GPU support or there is no CUDA device.)", EXPERIMENTAL) \
+    DECLARE(Bool, enable_tensor_gpu, false, R"(Compute functions of tensors on the CUDA device 0 of the server. If there is no such device, they are computed on the CPU, and the server starts. The server refuses to start if it is built without GPU support.)", EXPERIMENTAL) \
     DECLARE(UInt64, gpu_pinned_memory_pool_release_threshold, 1024UL * 1024 * 1024, R"(The maximum size of freed pinned host memory that the GPU's pool of pinned host memory keeps for reuse instead of returning it to the system.)", EXPERIMENTAL) \
     DECLARE(UInt64, gpu_expression_kernel_cache_size, 256UL * 1024 * 1024, R"(The maximum size, in bytes of the PTX, of the cache of the kernels that the GPU engine compiles for expressions. The kernels over the limit are unloaded from the device. The change takes effect without a restart.)", EXPERIMENTAL) \
     DECLARE(UInt64, gpu_expression_kernel_cache_elements_size, DEFAULT_COMPILED_EXPRESSION_CACHE_MAX_ENTRIES, R"(The maximum number of kernels in the cache of the kernels that the GPU engine compiles for expressions. The change takes effect without a restart.)", EXPERIMENTAL) \
@@ -4217,6 +4225,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"primary_index_cache_size", {cache_max_size(context->getPrimaryIndexCache()), ChangeableWithoutRestart::Yes}},
             {"statistics_cache_size", {cache_max_size(context->getStatisticsCache()), ChangeableWithoutRestart::Yes}},
             {"columns_cache_size", {std::to_string(context->getColumnsCache() ? context->getColumnsCache()->configuredMaxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
+            {"tensor_weight_cache_size", {cache_max_size(context->getTensorWeightCache()), ChangeableWithoutRestart::Yes}},
             {"vector_similarity_index_cache_size", {cache_max_size(context->getVectorSimilarityIndexCache()), ChangeableWithoutRestart::Yes}},
             {"vector_similarity_index_cache_max_entries", {cache_max_count(context->getVectorSimilarityIndexCache()), ChangeableWithoutRestart::Yes}},
             {"text_index_tokens_cache_size", {cache_max_size(context->getTextIndexTokensCache()), ChangeableWithoutRestart::Yes}},

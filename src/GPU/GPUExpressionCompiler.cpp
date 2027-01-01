@@ -149,16 +149,27 @@ struct DeviceDAG
 {
     CompileDAG dag;
     std::vector<NameAndTypePair> columns;
+    /// The types that the expression expects. A computed column of `Float32` can be a `Float64` in the expression.
+    DataTypes types;
 };
 
-std::optional<DeviceDAG> deviceDAGOf(const ActionsDAG::Node & root, String & refusal)
+std::optional<DeviceDAG> deviceDAGOf(const ActionsDAG::Node & root, String & refusal, const GPUComputedInput & computed_input)
 {
     ActionsDAG::NodeRawConstPtrs inputs;
-    DeviceDAG result{.dag = getCompilableDAG(&root, inputs, {}), .columns = {}};
+    DeviceDAG result{.dag = getCompilableDAG(&root, inputs, {}), .columns = {}, .types = {}};
 
     for (const auto * input : inputs)
     {
         const ActionsDAG::Node & node = *withoutAliases(input);
+        if (node.type == ActionsDAG::ActionType::FUNCTION && computed_input)
+        {
+            if (auto computed = computed_input(node))
+            {
+                result.columns.push_back(std::move(*computed));
+                result.types.push_back(node.result_type);
+                continue;
+            }
+        }
         if (node.type == ActionsDAG::ActionType::FUNCTION)
             refusal = "a function that does not compile: `" + node.function_base->getName() + "`";
         else if (node.type != ActionsDAG::ActionType::INPUT)
@@ -168,6 +179,7 @@ std::optional<DeviceDAG> deviceDAGOf(const ActionsDAG::Node & root, String & ref
         else
         {
             result.columns.emplace_back(node.result_name, node.result_type);
+            result.types.push_back(node.result_type);
             continue;
         }
         return {};
@@ -218,7 +230,10 @@ void emitKernel(llvm::Module & module, const DeviceDAG & device_dag, const DataT
     {
         const DataTypePtr & type = device_dag.columns[i].type;
         llvm::Type * element = toNativeType(builder, type);
-        values.emplace_back(builder.CreateLoad(element, builder.CreateInBoundsGEP(element, kernel->getArg(static_cast<unsigned>(i)), row)), type);
+        llvm::Value * loaded = builder.CreateLoad(element, builder.CreateInBoundsGEP(element, kernel->getArg(static_cast<unsigned>(i)), row));
+        if (!type->equals(*device_dag.types[i]))
+            loaded = nativeCast(builder, type, loaded, device_dag.types[i]);
+        values.emplace_back(loaded, device_dag.types[i]);
     }
     /// The same code that the CPU's JIT emits for one row.
     llvm::Value * value = device_dag.dag.compile(builder, values).value;
@@ -312,7 +327,8 @@ std::optional<std::string> emitPTX(llvm::Module & module, llvm::TargetMachine & 
     return std::string(ptx.str());
 }
 
-std::optional<CompiledGPUExpression> compile(const ActionsDAG & dag, const String & output_name, GPUExpressionResult output, String & refusal)
+std::optional<CompiledGPUExpression> compile(
+    const ActionsDAG & dag, const String & output_name, GPUExpressionResult output, String & refusal, const GPUComputedInput & computed_input)
 {
     const ActionsDAG::Node * output_node = dag.tryFindInOutputs(output_name);
     if (!output_node)
@@ -324,7 +340,7 @@ std::optional<CompiledGPUExpression> compile(const ActionsDAG & dag, const Strin
     ActionsDAG expression = ActionsDAG::cloneSubDAG({output_node}, true);
     const ActionsDAG::Node * root = withoutAliases(expression.getOutputs().front());
 
-    auto compiled_dag = deviceDAGOf(*root, refusal);
+    auto compiled_dag = deviceDAGOf(*root, refusal, computed_input);
     if (!compiled_dag)
         return {};
     DeviceDAG & device_dag = *compiled_dag;
@@ -348,6 +364,9 @@ std::optional<CompiledGPUExpression> compile(const ActionsDAG & dag, const Strin
     hash.update(dag_hash);
     hash.update(output);
     hash.update(deviceArchitecture());
+    /// The kernel reads the columns as they are stored, and converts them to the types of the expression, which are of its hash.
+    for (const auto & column : device_dag.columns)
+        hash.update(*filterElementTypeOf(*column.type));
     const UInt128 key = hash.get128();
     const std::string name = "clickhouse_gpu_" + getHexUIntLowercase(key);
 
@@ -391,12 +410,13 @@ std::optional<CompiledGPUExpression> compile(const ActionsDAG & dag, const Strin
 
 std::optional<CompiledGPUExpression> compileGPUFilter(const ActionsDAG & dag, const String & filter_column_name, String & refusal)
 {
-    return compile(dag, filter_column_name, GPUExpressionResult::Bitmask, refusal);
+    return compile(dag, filter_column_name, GPUExpressionResult::Bitmask, refusal, {});
 }
 
-std::optional<CompiledGPUExpression> compileGPUExpression(const ActionsDAG & dag, const String & output_name, String & refusal)
+std::optional<CompiledGPUExpression> compileGPUExpression(
+    const ActionsDAG & dag, const String & output_name, String & refusal, const GPUComputedInput & computed_input)
 {
-    return compile(dag, output_name, GPUExpressionResult::Value, refusal);
+    return compile(dag, output_name, GPUExpressionResult::Value, refusal, computed_input);
 }
 
 }

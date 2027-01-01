@@ -182,6 +182,8 @@ struct DeviceFixedColumn
     const GPUElementType element_type = GPUElementType::UInt8;
     const char * const data = nullptr;
     const size_t rows = 0;
+    /// The elements of a row, one after another: more than one of a `FixedArray`, which only `GPUTensorStep` reads.
+    const size_t width = 1;
 };
 
 /// `offsets` holds `rows + 1` values, and may be null when `rows` is 0. `chars_bytes` is at least where the last row ends:

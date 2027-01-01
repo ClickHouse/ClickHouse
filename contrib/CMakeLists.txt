@@ -182,6 +182,7 @@ elseif (ENABLE_RUST)
     add_contrib (vortex-cmake)
     add_contrib (wasmtime-cmake)
     add_contrib (dwarf-cmake)
+    add_contrib (tensor-engine-cmake)
 endif()
 
 if (ENABLE_FUZZING)

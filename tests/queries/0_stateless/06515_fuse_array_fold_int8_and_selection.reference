@@ -1,0 +1,10 @@
+The same results as without the loop, except for rounding
+Int8 matrix	7	237	0
+experts	7	237	0
+given tokens	7	286	0
+What is computed as a loop
+loop	Int8 matrix
+loop	experts
+loop	given tokens
+Elements are not rounded to 8 bits for an Int8 matrix
+1

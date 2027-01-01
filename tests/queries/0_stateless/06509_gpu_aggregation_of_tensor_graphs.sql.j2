@@ -1,0 +1,68 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs the tensor library
+
+-- Expressions of functions of tensors on the rows that the filter keeps, aggregated without leaving the GPU.
+-- Every query runs on the GPU and then on the CPU, with the same rounded results in the reference.
+-- A build without GPU support runs both on the CPU, so the last query checks the aggregation only where there is a GPU.
+
+SET allow_experimental_fixed_array_type = 1;
+SET max_bytes_ratio_before_external_group_by = 0;
+SET log_queries = 1;
+-- The GPU does not take a read distributed across replicas.
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+
+DROP TABLE IF EXISTS gpu_tensors;
+CREATE TABLE gpu_tensors (id UInt64, k UInt8, flag UInt8, x Float32, v FixedArray(3, Float32), m FixedArray(2, 3, Float32), d FixedArray(3, Float64), u FixedArray(2, 4, 3, UInt8), i FixedArray(8, Int8)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1;
+INSERT INTO gpu_tensors SELECT
+    number, number % 3, number % 10, (number % 11) / 11, [number % 7 / 7, 1, number % 5 / 5], [[number % 3, 1, 0], [number % 4, number % 2, 1]], [number % 7, 1, number % 5],
+    arrayMap(y -> arrayMap(x -> arrayMap(c -> (number * 7 + y * 31 + x * 5 + c) % 256, range(3)), range(4)), range(2)),
+    arrayMap(x -> (number + x * 40) % 256 - 128, range(8))
+FROM numbers(100000);
+
+{% set queries = [
+    ("layer", "sum(arrayMap(z -> 1 / (1 + exp(-z)), einsum('k,kj->j', v, w) + b)[1]), avg(arrayMap(z -> 1 / (1 + exp(-z)), einsum('k,kj->j', v, w) + b)[-1])", 1),
+    ("layers", "sum(arrayMap(z -> 1 / (1 + exp(-z)), einsum('k,kj->j', arrayMap(x -> 1 / (1 + exp(-x)), einsum('k,kj->j', v, w) + b), w) + b)[2])", 1),
+    ("products", "sum(einsum('k,kj->j', einsum('k,kj->j', v, w), w)[3]), avg(arrayMap(z -> 1 / (1 + exp(-z)), einsum('k,kj->j', v, w))[1] * 2 + x)", 1),
+    ("number", "sum(einsum('k,k->', arrayMap(z -> 1 / (1 + exp(-z)), v * 2), b)), avg(einsum('k,k,k->', v, v, b))", 1),
+    ("columns", "sum(arrayMap((y, z) -> y * z + x, v + b, v * x)[2])", 1),
+    ("matrix", "sum(arrayMap(r -> arrayMap(z -> 1 / (1 + exp(-z)), r), einsum('ik,kj->ij', m, w) * 0.5)[2][3]), sum(einsum('ik,k->i', m, v)[1])", 1),
+    ("float64", "sum(arrayMap(z -> 1 / (1 + exp(-z)), d * 2)[1])", 0),
+    ("element", "sum(arrayMap(z -> 1 / (1 + exp(-z)), v * v[1])[1])", 1),
+    ("array_sum", "sum(arraySum(v)), avg(arraySum(v * 2))", 1),
+    ("sum_of_squares", "sum(arraySum(e -> e * e, v - b)), avg(arraySum((e, g) -> e * g, v, b) * 2 + x)", 1),
+    ("sum_of_matrix", "sum(arraySum(r -> arraySum(r), m * 2)), avg(arraySum(arrayMap(z -> 1 / (1 + exp(-z)), einsum('ij,j->i', m, v))))", 1),
+    ("distances", "sum(L2Distance(v, b)), avg(cosineDistance(v * 2, b))", 1),
+    ("norms", "sum(L2Norm(v - b)), sum(L2SquaredNorm(v)), sum(arraySum(arrayMap(z -> 1 / (1 + exp(-z)), L2Normalize(v)::FixedArray(3, Float32))))", 1),
+    ("slices", "sum(L2SquaredDistance(arraySlice(v, 2), arraySlice(b, 1, 2))), sum(arraySum(r -> arraySum(arraySlice(r, -2)), m))", 1),
+    ("reductions", "sum(arrayAvg(v * 2)), sum(arrayDotProduct(v + b, b)), sum(arraySum(arrayDifference(v * v)))", 1),
+    ("elements", "sum((v * b)[2]), sum(arraySum(m[2] + v)), sum(arraySum(arrayTopK(2, v * b)))", 1),
+    ("orders", "sum(arrayDotProduct(arrayReverse(v), b)), sum(L2Distance(arrayRotateLeft(v, 1), arrayShiftRight(b, 1))), sum(arraySum(arrayTranspose(m)[1]))", 1),
+    ("sizes", "sum(L2Norm(arrayConcat(v, b, [1, 2]))), sum(L2Norm(arrayPushBack(arrayPopFront(v), 3))), sum(L2Norm(arrayResize(v * 2, 5, 1)))", 1),
+    ("uint8", "sum(arraySum(arrayFlatten(u::FixedArray(2, 4, 3, Float32) * 2))), avg(arraySum(r -> arraySum(p -> toFloat32(p[1] / 2), r), u::FixedArray(2, 4, 3, Float32)))", 1),
+    ("int8", "sum(arraySum(i::FixedArray(8, Float32) * 0.5))", 1),
+    ("int8_as_float64", "sum(arraySum(arrayMap(x -> x / 2, i)))", 0),
+] -%}
+{% for name, query, is_on_gpu in queries -%}
+{% for is_gpu in [1, 0] -%}
+SELECT '{{ name }}, {{ "GPU" if is_gpu else "CPU" }}';
+WITH [[1, 2, -1], [0.5, 0.25, 1], [-1, 0, 2]]::FixedArray(3, 3, Float32) AS w, [0.5, -0.5, 1]::FixedArray(3, Float32) AS b
+SELECT k, count(), arrayMap(x -> round(x, 1), [{{ query }}]) FROM gpu_tensors WHERE flag < 3 GROUP BY k ORDER BY k
+SETTINGS allow_experimental_gpu_aggregation = {{ is_gpu }}{% if is_gpu %}, log_comment = '06509_gpu_tensors_{{ name }}'{% endif %};
+{% endfor -%}
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'aggregated on the GPU as expected, if there is one';
+SELECT
+    log_comment,
+    (ProfileEvents['GPUAggregationBatches'] > 0) = (log_comment NOT IN ({% for name, query, is_on_gpu in queries if not is_on_gpu %}'06509_gpu_tensors_{{ name }}'{{ ", " if not loop.last }}{% endfor %}))
+        OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06509\_gpu\_tensors\_%'
+    AND event_date >= yesterday()
+ORDER BY log_comment, event_time_microseconds DESC
+LIMIT 1 BY log_comment;
+
+DROP TABLE gpu_tensors;

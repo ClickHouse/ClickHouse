@@ -141,7 +141,15 @@ public:
     {
         auto return_type = getReturnTypeForArrays(removeFixedArrayFromArguments(arguments));
         if (auto size = getSizeOfFixedArrayResult(arguments))
-            return make_intrusive<DataTypeFixedArray>(*size, assert_cast<const DataTypeArray &>(*return_type).getNestedType());
+        {
+            /// The dimension keeps its name if it is the same in all arguments.
+            auto get_name = [&](size_t i) { return assert_cast<const DataTypeFixedArray &>(*arguments[i].type).getDimensionName(); };
+            String dimension_name = get_name(1 + num_fixed_params);
+            for (size_t i = 2 + num_fixed_params; i < arguments.size(); ++i)
+                if (get_name(i) != dimension_name)
+                    dimension_name.clear();
+            return make_intrusive<DataTypeFixedArray>(*size, assert_cast<const DataTypeArray &>(*return_type).getNestedType(), std::move(dimension_name));
+        }
         return return_type;
     }
 

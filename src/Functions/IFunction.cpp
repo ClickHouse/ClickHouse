@@ -991,7 +991,11 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 {
     if (useDefaultImplementationForFixedArray())
         if (auto converted_arguments = FunctionBaseFixedArrayAdaptor::convertArguments(arguments))
+        {
+            if (auto specialization = getSpecializationForFixedArray(arguments))
+                return specialization->getReturnType(arguments);
             return getReturnType(*converted_arguments);
+        }
 
     if (useDefaultImplementationForLowCardinalityColumns())
     {
@@ -1050,6 +1054,14 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
         if (auto converted_arguments = FunctionBaseFixedArrayAdaptor::convertArguments(arguments))
         {
             checkNumberOfArguments(arguments.size());
+
+            if (auto specialization = getSpecializationForFixedArray(arguments))
+            {
+                base = specialization->build(arguments);
+                if (factory_handle)
+                    base->setFactoryHandle(factory_handle);
+                return base;
+            }
 
             DataTypes argument_types(arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i)

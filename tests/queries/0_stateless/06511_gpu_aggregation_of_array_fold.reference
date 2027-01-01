@@ -1,0 +1,28 @@
+shared, GPU
+0	10000	[8360.9]
+1	10000	[8360.9]
+2	10000	[8360.9]
+shared, CPU
+0	10000	[8360.9]
+1	10000	[8360.9]
+2	10000	[8360.9]
+layers, GPU
+0	10000	[6463,-0.7]
+1	10000	[6463.1,-0.7]
+2	10000	[6463.1,-0.7]
+layers, CPU
+0	10000	[6463,-0.7]
+1	10000	[6463.1,-0.7]
+2	10000	[6463.1,-0.7]
+not_constant, GPU
+0	10000	[4285]
+1	10000	[6035.1]
+2	10000	[6463.1]
+not_constant, CPU
+0	10000	[4285]
+1	10000	[6035.1]
+2	10000	[6463.1]
+aggregated on the GPU as expected, if there is one
+06511_gpu_tensors_layers	1
+06511_gpu_tensors_not_constant	1
+06511_gpu_tensors_shared	1

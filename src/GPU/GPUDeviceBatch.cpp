@@ -70,6 +70,7 @@ bool GPUDeviceColumn::isVariable() const
 
 GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch & decompression, cuda::stream_ref stream)
     : type(host.type)
+    , width(host.width)
     , values_memory(stream)
     , offsets_memory(stream)
 {
@@ -80,7 +81,7 @@ GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch 
     char * const base = values_memory.grow(padding + host_values.expandedBytes());
     values = base + padding + host_values.skippedBytes();
     values_bytes = host_values.keptBytes();
-    decompression.add(host_values, base + padding);
+    decompression.add(host_values, type, base + padding);
 
     if (!isVariable())
         return;
@@ -92,16 +93,16 @@ GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch 
     char * const sizes_base = offsets_memory.grow(before + host_sizes.expandedBytes());
     offsets = reinterpret_cast<uint64_t *>(sizes_base + before + host_sizes.skippedBytes()) - 1;
     sizes_bytes = host_sizes.keptBytes();
-    decompression.add(host_sizes, sizes_base + before);
+    decompression.add(host_sizes, GPUElementType::UInt64, sizes_base + before);
 }
 
 void GPUDeviceColumn::finish(size_t rows, uint64_t * end, cuda::stream_ref stream)
 {
     if (!isVariable())
     {
-        if (values_bytes != rows * sizeOf(type))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU column of {} bytes of a batch of {} rows of {} bytes", values_bytes, rows, sizeOf(type));
-        column_view.emplace(DeviceFixedColumn{.element_type = type, .data = values, .rows = rows});
+        if (values_bytes != rows * width * sizeOf(type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU column of {} bytes of a batch of {} rows of {} bytes", values_bytes, rows, width * sizeOf(type));
+        column_view.emplace(DeviceFixedColumn{.element_type = type, .data = values, .rows = rows, .width = width});
         return;
     }
 

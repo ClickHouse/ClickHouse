@@ -128,6 +128,7 @@
 #include <WindowFunctions/registerWindowFunctions.h>
 #include <Functions/UserDefined/IUserDefinedSQLObjectsStorage.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/TensorEngine.h>
 #include <Functions/pointInPolygon.h>
 #include <Functions/registerFunctions.h>
 #include <Parsers/registerParsers.h>
@@ -310,6 +311,7 @@ namespace ServerSetting
     extern const ServerSettingsBool enable_azure_sdk_logging;
     extern const ServerSettingsBool enable_silk_runtime;
     extern const ServerSettingsBool enable_gpu;
+    extern const ServerSettingsBool enable_tensor_gpu;
     extern const ServerSettingsUInt64 global_profiler_cpu_time_period_ns;
     extern const ServerSettingsUInt64 global_profiler_real_time_period_ns;
     extern const ServerSettingsUInt64 http_connections_soft_limit;
@@ -321,6 +323,7 @@ namespace ServerSetting
     extern const ServerSettingsString index_mark_cache_policy;
     extern const ServerSettingsUInt64 index_mark_cache_size;
     extern const ServerSettingsDouble index_mark_cache_size_ratio;
+    extern const ServerSettingsUInt64 tensor_weight_cache_size;
     extern const ServerSettingsString vector_similarity_index_cache_policy;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_size;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_max_entries;
@@ -2454,6 +2457,23 @@ try
 #endif
     }
 
+#if USE_TENSOR_ENGINE
+    /// Before the global context shuts down its GPU, Tensor Engine must not use a stream or memory of the device.
+    SCOPE_EXIT({ TensorEngine::releaseGPU(); });
+#endif
+
+    if (server_settings[ServerSetting::enable_tensor_gpu])
+    {
+#if USE_TENSOR_ENGINE && USE_GPU
+        if (server_settings[ServerSetting::enable_gpu])
+            TensorEngine::useGPUStream(global_context->takeGPUStreamForTensorEngine());
+        else
+            TensorEngine::useGPU(0);
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server setting `enable_tensor_gpu` is set, but the server is built without GPU support or without the tensor library");
+#endif
+    }
+
     String mark_cache_policy = server_settings[ServerSetting::mark_cache_policy];
     size_t mark_cache_size = server_settings[ServerSetting::mark_cache_size];
     double mark_cache_size_ratio = server_settings[ServerSetting::mark_cache_size_ratio];
@@ -2557,6 +2577,14 @@ try
         LOG_INFO(log, "Lowered index mark cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(index_mark_cache_size));
     }
     global_context->setIndexMarkCache(index_mark_cache_policy, index_mark_cache_size, index_mark_cache_size_ratio);
+
+    size_t tensor_weight_cache_size = server_settings[ServerSetting::tensor_weight_cache_size];
+    if (tensor_weight_cache_size > max_cache_size)
+    {
+        tensor_weight_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered tensor weight cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(tensor_weight_cache_size));
+    }
+    global_context->setTensorWeightCache(tensor_weight_cache_size);
 
     String vector_similarity_index_cache_policy = server_settings[ServerSetting::vector_similarity_index_cache_policy];
     size_t vector_similarity_index_cache_size = server_settings[ServerSetting::vector_similarity_index_cache_size];
@@ -3311,6 +3339,7 @@ try
                 global_context->updateStatisticsCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateIndexUncompressedCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateIndexMarkCacheConfiguration(config(), max_cache_size_in_bytes);
+                global_context->updateTensorWeightCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateVectorSimilarityIndexCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateTextIndexTokensCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateTextIndexHeaderCacheConfiguration(config(), max_cache_size_in_bytes);

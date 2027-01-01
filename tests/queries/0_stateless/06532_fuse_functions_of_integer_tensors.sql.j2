@@ -1,0 +1,59 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs the tensor library
+
+-- Tensors of `UInt8` and `Int8` are inputs of graphs, which convert the elements to floating point where the query computes with them.
+-- If the result is also an integer, it is not a graph, because the functions are faster.
+
+SET allow_experimental_fixed_array_type = 1, enable_analyzer = 1, fuse_tensor_functions_of_arrays = 1;
+
+DROP TABLE IF EXISTS images;
+CREATE TABLE images (id UInt32, k UInt8, u FixedArray(8, 16, 3, UInt8), v FixedArray(64, UInt8), w FixedArray(64, Float32), i FixedArray(64, Int8), a Array(UInt8)) ENGINE = Memory;
+INSERT INTO images SELECT
+    number,
+    number,
+    arrayMap(y -> arrayMap(x -> arrayMap(c -> cityHash64(number, y, x, c), range(3)), range(16)), range(8)),
+    arrayMap(x -> if(x = 5, 0, cityHash64(number, x)), range(64)),
+    arrayMap(x -> x / 3, range(64)),
+    arrayMap(x -> cityHash64(number, x), range(64)),
+    arrayMap(x -> cityHash64(number, x), range(40))
+FROM numbers(300);
+
+{% set expressions = [
+    ("gray", "0.299 * u[][][1] + 0.587 * u[][][2] + 0.114 * u[][][3]"),
+    ("gray, Float32", "0.299 * u::FixedArray(8, 16, 3, Float32)[][][1] + 0.587 * u::FixedArray(8, 16, 3, Float32)[][][2]"),
+    ("transposed", "0.5 * einsum('ijk->kji', u)"),
+    ("sums of rows", "arraySum(einsum('ij->i', arrayMap(r -> arrayMap(p -> p[1] / 2, r), u)))"),
+    ("scaled", "arraySum(arrayMap(x -> x / 255, v))"),
+    ("scaled, Float32", "arraySum(arrayMap(x -> toFloat32(x / 255), v))"),
+    ("scaled, Int8", "arraySum(arrayMap(x -> x / 128, i))"),
+    ("scaled, Array", "arraySum(arrayMap(x -> x / 255, a))"),
+    ("with a Float32 tensor", "arraySum(arrayMap((x, y) -> toFloat32(x * y), v, w))"),
+    ("integers that become negative", "arrayReverse(arrayMap(x -> (x - 128) / 128, v))"),
+    ("no -0", "arrayReverse(arrayMap(x -> toFloat64(x * -3), v))"),
+    ("no -0 of negate", "arrayReverse(arrayMap(x -> toFloat64(-x), v))"),
+    ("not Bool", "arraySum(arrayMap(x -> CAST(x, 'Bool'), arraySlice(v, 1, 10)))"),
+    ("squares", "arraySum(x -> x * x, arraySlice(v, 3, 20))"),
+    ("condition", "arraySum(arrayMap(x -> x > 100, v))"),
+    ("choice", "arraySum(arrayMap(x -> if(x > 100, x, 0), v))"),
+    ("maximum", "arrayMax(arraySlice(v, 2, 9))"),
+    ("average", "arrayAvg(arrayReverse(v))"),
+    ("sorted", "arraySort(arraySlice(v, 1, 9))"),
+    ("sum, Int8", "arraySum(arraySlice(i, 1, 30))"),
+    ("a number at the end", "arraySum(arrayPushBack(arraySlice(v, 1, 5), k))"),
+    ("a constant tensor", "arraySum(arrayMap((x, y) -> x * y / 2, v, arrayMap(x -> x * 3, range(64))::FixedArray(64, UInt8)))"),
+] -%}
+
+SELECT 'Whether it is a graph, the type, and the largest relative difference from the separate functions';
+{% for name, expression in expressions -%}
+SELECT '{{ name }}', (SELECT countIf(explain LIKE '%Tensor graph%') FROM (EXPLAIN SELECT {{ expression }} FROM images SETTINGS fuse_tensor_functions = 1)) AS is_graph,
+    any(toTypeName(l.r)), max(arrayMax(arrayMap((x, y) -> abs(x - y) / greatest(abs(y), 1), arrayFlatten([l.r]), arrayFlatten([s.r])))) < 2e-6 AS is_close,
+    countIf(toString(l.r) LIKE '%-0,%') AS negative_zeros
+FROM (SELECT id, {{ expression }} AS r FROM images SETTINGS fuse_tensor_functions = 1) AS l
+INNER JOIN (SELECT id, {{ expression }} AS r FROM images SETTINGS fuse_tensor_functions = 0) AS s ON l.id = s.id;
+{% endfor -%}
+
+SELECT 'Integers are converted after they are moved';
+SELECT extract(explain, '(slice.*)$') AS operators FROM (EXPLAIN SELECT 0.299 * u[][][1] + 0.587 * u[][][2] FROM images) WHERE operators != '';
+SELECT extract(explain, '((?:gather|slice).*)$') AS operators FROM (EXPLAIN SELECT arrayAvg(arrayReverse(v)) FROM images) WHERE operators != '';
+
+DROP TABLE images;

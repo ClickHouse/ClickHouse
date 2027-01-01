@@ -49,6 +49,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
+#include <Functions/TensorGraph.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/convertArgumentsFor512BitKernels.h>
 #include <Interpreters/Context_fwd.h>
@@ -5428,6 +5429,16 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
     bool isVariadic() const override { return false; }
+
+#if USE_TENSOR_ENGINE
+    FunctionOverloadResolverPtr getSpecializationForFixedArray(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if constexpr (IsOperation<Op>::plus || IsOperation<Op>::multiply)
+            return tryGetTensorArithmetic(name, arguments);
+        else
+            return nullptr;
+    }
+#endif
 
     /// Per-Op opt-in to declarative signatures:
     /// - `Op<UInt8, UInt8>::signature` (authoritative): the DSL is used for

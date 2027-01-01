@@ -1,0 +1,65 @@
+-- Blocks of the codec `T64`, which `enable_adaptive_codec_selection` chooses for integers, are expanded on the GPU: of all its
+-- variants, alone and followed by a general-purpose codec, of values of one sign and of both.
+-- Each group is one row, so that its sum is the value as it was stored.
+-- A row of the result is a query on the GPU and on the CPU, which have the same values.
+
+SET max_bytes_ratio_before_external_group_by = 0;
+SET allow_suspicious_codecs = 1, enable_t64_codec_mask_variants = 1;
+SET log_queries = 1;
+-- The GPU does not take a read distributed across replicas.
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+
+{% set codecs = ["T64", "T64('bit')", "T64('byte_mask')", "T64('bit_mask')", "T64, LZ4", "T64('bit'), ZSTD", "T64('byte_mask'), LZ4"] -%}
+{% set values = {
+    "small": "number * 7 % 100",
+    "signed": "toInt64(number * 7 % 25 * 8) - 100",
+    "flag": "number % 3 = 0",
+    "constant": "42",
+    "random": "sipHash64(number)",
+} -%}
+
+{% for type in ["UInt8", "UInt16", "UInt32", "UInt64", "Int8", "Int16", "Int32", "Int64"] -%}
+DROP TABLE IF EXISTS gpu_t64;
+CREATE TABLE gpu_t64
+(
+    id UInt32 CODEC(LZ4),
+{% for codec in codecs -%}
+{% set number = loop.index -%}
+{% for name in values -%}
+    {{ name }}_{{ number }} {{ type }} CODEC({{ codec }}),
+{% endfor -%}
+{% endfor -%}
+{% for name in values -%}
+    {{ name }}_0 {{ type }}{{ "," if not loop.last }}
+{% endfor -%}
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1, index_granularity = 8192,
+    enable_adaptive_codec_selection = 1, default_compression_codec = 'LZ4';
+INSERT INTO gpu_t64 (id{% for name in values %}, {{ name }}_0{% for codec in codecs %}, {{ name }}_{{ loop.index }}{% endfor %}{% endfor %})
+SELECT number{% for name in values %}, {{ name }}{% for codec in codecs %}, {{ name }}{% endfor %}{% endfor %}
+
+FROM (SELECT number{% for name, value in values.items() %}, ({{ value }})::{{ type }} AS {{ name }}{% endfor %} FROM numbers(50001));
+OPTIMIZE TABLE gpu_t64 FINAL;
+
+{% for number in range(codecs | length + 1) -%}
+{% for is_gpu in [1, 0] -%}
+{# Batches of a few granules, which start and end within blocks. #}
+SELECT '{{ type }}, {{ codecs[number - 1] | replace("'", "") if number else "adaptive" }}', count(), groupBitXor(sipHash64(id{% for name in values %}, x_{{ name }}{% endfor %}))
+FROM (SELECT id{% for name in values %}, sum({{ name }}_{{ number }}) AS x_{{ name }}{% endfor %} FROM gpu_t64 GROUP BY id)
+SETTINGS allow_experimental_gpu_aggregation = {{ is_gpu }}, gpu_aggregation_readers = 2, gpu_aggregation_batch_bytes = 200000{% if is_gpu %}, log_comment = '06538_t64'{% endif %};
+{% endfor -%}
+{% endfor -%}
+DROP TABLE gpu_t64;
+
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'on the GPU, which expands all blocks, if there is one';
+SELECT
+    count(),
+    countIf(ProfileEvents['GPUAggregationRows'] = 50001 AND ProfileEvents['GPUDecompressionHostBytes'] = 0) = count()
+        OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06538_t64' AND event_date >= yesterday();

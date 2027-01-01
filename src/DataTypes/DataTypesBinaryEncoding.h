@@ -80,10 +80,12 @@ enum class BinaryTypeIndex : uint8_t
     Int512 = 0x39,
     Decimal512 = 0x3A,
     FixedArray = 0x3B,
+    /// With a name of the dimension or a stride.
+    FixedArrayWithNameAndStride = 0x3C,
 };
 
 /// Maximum value of BinaryTypeIndex + 1, used for sizing the index array in SimpleDataTypesCache.
-inline constexpr size_t BINARY_TYPE_INDEX_SIZE = 0x3C;
+inline constexpr size_t BINARY_TYPE_INDEX_SIZE = 0x3D;
 
 /**
 

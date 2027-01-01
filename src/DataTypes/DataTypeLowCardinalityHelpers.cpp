@@ -65,7 +65,8 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
         auto nested_no_lc = recursiveRemoveLowCardinality(nested);
         if (nested_no_lc.get() == nested.get())
             return type;
-        return make_intrusive<DataTypeFixedArray>(fixed_array_type->getArraySize(), std::move(nested_no_lc));
+        return make_intrusive<DataTypeFixedArray>(
+            fixed_array_type->getArraySize(), std::move(nested_no_lc), fixed_array_type->getDimensionName(), fixed_array_type->getStride());
     }
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))

@@ -1,0 +1,15 @@
+Whether it is a graph, the type, and the largest difference from the separate functions
+blocks	1	FixedArray(4, 4, 2, 3, Float32)	1
+blocks of integers	1	Array(Array(Array(Array(Array(Float64)))))	1
+blocks of lines	1	FixedArray(2, 4, 12, Float32)	1
+means of blocks	1	FixedArray(2, 3, Float32)	1
+blocks in a lambda function	1	FixedArray(8, 4, 3, Float32)	1
+windows	1	FixedArray(16, 5, Float32)	1
+windows with steps	1	FixedArray(6, 5, Float32)	1
+windows with large steps	1	FixedArray(3, 2, Float32)	1
+windows of an image	1	Array(Array(Array(Array(Array(Float64)))))	1
+windows in a lambda function	1	FixedArray(8, 5, 4, Float32)	1
+moving average	1	FixedArray(17, Float32)	1
+convolution	1	FixedArray(6, 10, Float32)	1
+Array	1	Float64	1
+an error is the same in a graph

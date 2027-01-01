@@ -1,0 +1,46 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs the tensor library
+
+-- Products of vectors and constant matrices of the rows that the filter keeps, aggregated without leaving the GPU.
+-- Every query runs on the GPU and then on the CPU, with the same results in the reference.
+-- A build without GPU support runs both on the CPU, so the last query checks the aggregation only where there is a GPU.
+
+SET allow_experimental_fixed_array_type = 1;
+SET max_bytes_ratio_before_external_group_by = 0;
+SET log_queries = 1;
+-- The GPU does not take a read distributed across replicas.
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+
+DROP TABLE IF EXISTS gpu_products;
+CREATE TABLE gpu_products (id UInt64, k UInt8, flag UInt8, v FixedArray(3, Float32)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1;
+INSERT INTO gpu_products SELECT number, number % 3, number % 10, [number % 7, 1, number % 5] FROM numbers(100000);
+
+{% set queries = [
+    ("subscripts", "sum(einsum('k,kj->j', v, w)[1]), sum(einsum('k,kj->j', v, w)[-1])"),
+    ("lambda", "sum(einsum((j, k) -> v[k] * w[k][j])[2])"),
+    ("transposed", "sum(einsum('jk,k->j', wt, v)[1]), sum(einsum('k,jk->j', v, wt)[2])"),
+    ("vectors", "sum(einsum('k,k->', v, q)), avg(einsum('k,k->', v, q))"),
+] -%}
+{% for name, query in queries -%}
+{% for is_gpu in [1, 0] -%}
+SELECT '{{ name }}, {{ "GPU" if is_gpu else "CPU" }}';
+WITH [[1, 2], [3, 4], [5, 6]]::FixedArray(3, 2, Float32) AS w, [[1, 3, 5], [2, 4, 6]]::FixedArray(2, 3, Float32) AS wt, [1, 2, 3]::FixedArray(3, Float32) AS q
+SELECT k, count(), {{ query }} FROM gpu_products WHERE flag < 3 GROUP BY k ORDER BY k
+SETTINGS allow_experimental_gpu_aggregation = {{ is_gpu }}{% if is_gpu %}, log_comment = '06503_gpu_products_{{ name }}'{% endif %};
+{% endfor -%}
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'aggregated on the GPU, if there is one';
+SELECT
+    log_comment,
+    ProfileEvents['GPUAggregationBatches'] > 0 OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06503\_gpu\_products\_%'
+    AND event_date >= yesterday()
+ORDER BY log_comment, event_time_microseconds DESC
+LIMIT 1 BY log_comment;
+
+DROP TABLE gpu_products;

@@ -1,0 +1,12 @@
+The number of different results, Float32
+0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+The number of different results, Float64
+0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+Fixed arrays, and constants on either side
+20000	0	0	0	0	0
+[3,4]	FixedArray(2, Float32)
+[9,12]	FixedArray(2, Float32)
+[15,20]	FixedArray(2, Float32)
+[3,4]	FixedArray(2, Float64)
+[9,12]	FixedArray(2, Float64)
+[15,20]	FixedArray(2, Float64)

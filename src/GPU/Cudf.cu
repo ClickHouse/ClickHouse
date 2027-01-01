@@ -203,6 +203,8 @@ __host__ cudf::column_view columnViewOf(const DeviceFixedColumn & column, GPUEle
 {
     if (columnKindOf(column.element_type) != GPUColumnKind::Fixed)
         throwGPUError("a column for cuDF arrived as fixed-width values of a type of varying width");
+    if (column.width != 1)
+        throwGPUError("a column for cuDF arrived with more than one element in a row");
 
     checkElementType(column.element_type, expected_type);
 

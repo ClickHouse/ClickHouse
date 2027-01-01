@@ -13,6 +13,7 @@
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExplainedTensorFunctions.h>
 #include <Interpreters/TableOverrideUtils.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Formats/FormatFactory.h>
@@ -1125,6 +1126,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     /// The queries planned here are only described, which `StorageView::readImpl` needs to know.
     auto explain_context = Context::createCopy(getContext());
     explain_context->setIsExplain(true);
+#if USE_TENSOR_ENGINE
+    if (ast.getKind() != ASTExplainQuery::Analyze)
+        explain_context->setExplainedSubqueries(std::make_shared<ExplainedSubqueries>());
+#endif
     ContextPtr query_context = explain_context;
 
     options.setExplain();
@@ -1296,6 +1301,28 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 plan = std::move(interpreter).extractQueryPlan();
             }
 
+#if USE_TENSOR_ENGINE
+            /// The optimization of a plan can add subqueries.
+            const auto for_each_subquery = [&](auto && callback)
+            {
+                const auto & subqueries = query_context->getExplainedSubqueries()->subqueries;
+                for (size_t i = 0; i < subqueries.size(); ++i)
+                {
+                    auto & subquery = *subqueries[i];
+                    if (settings.optimize)
+                    {
+                        auto optimization_settings = QueryPlanOptimizationSettings(subquery.context);
+                        optimization_settings.keep_logical_steps = settings.keep_logical_steps;
+                        optimization_settings.is_explain = true;
+                        optimization_settings.max_step_description_length
+                            = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
+                        subquery.plan.optimize(optimization_settings);
+                    }
+                    callback(subquery);
+                }
+            };
+#endif
+
             if (settings.optimize)
             {
                 auto optimization_settings = QueryPlanOptimizationSettings(context);
@@ -1345,10 +1372,32 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 /// Add extra layers to make plan look more like from postgres.
                 auto plan_map = std::make_unique<JSONBuilder::JSONMap>();
                 plan_map->add("Plan", plan.explainPlan(settings.query_plan_options));
+#if USE_TENSOR_ENGINE
+                auto subquery_array = std::make_unique<JSONBuilder::JSONArray>();
+                for_each_subquery([&](const auto & subquery)
+                {
+                    auto subquery_map = std::make_unique<JSONBuilder::JSONMap>();
+                    subquery_map->add("Name", subquery.name);
+                    subquery_map->add("Plan", subquery.plan.explainPlan(settings.query_plan_options));
+                    subquery_array->add(std::move(subquery_map));
+                });
+                if (!query_context->getExplainedSubqueries()->subqueries.empty())
+                    plan_map->add("Scalar Subqueries", std::move(subquery_array));
+#endif
                 write_json(std::move(plan_map), /*camel_case_keys=*/ false);
             }
             else
-                plan.explainPlan(buf, settings.query_plan_options, 0, query_context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
+            {
+                const size_t max_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
+                plan.explainPlan(buf, settings.query_plan_options, 0, max_description_length);
+#if USE_TENSOR_ENGINE
+                for_each_subquery([&](const auto & subquery)
+                {
+                    buf << "\nScalar subquery" << (subquery.name.empty() ? "" : " ") << subquery.name << " (not executed by EXPLAIN)\n";
+                    subquery.plan.explainPlan(buf, settings.query_plan_options, 0, max_description_length);
+                });
+#endif
+            }
             break;
         }
         case ASTExplainQuery::QueryPipeline:

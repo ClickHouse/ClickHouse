@@ -1,0 +1,27 @@
+The same query again takes the tensor from the cache
+[[1,0],[0,2]]
+[[1,0],[0,2]]
+1	1
+Loops with the same tensors
+[1,8]
+[1,8]
+[8,8]
+[8,64]
+[27,216]
+[27,27]
+[1,8]
+Another user
+ACCESS_DENIED
+[[1,0],[0,2]]
+A row policy
+1
+INCORRECT_RESULT_OF_SCALAR_SUBQUERY
+Filters in the settings
+INCORRECT_RESULT_OF_SCALAR_SUBQUERY
+Other data
+[[3,0],[0,3]]
+[27,27]
+[[1,0],[0,1]]
+[1,1]
+INCORRECT_RESULT_OF_SCALAR_SUBQUERY
+INCORRECT_RESULT_OF_SCALAR_SUBQUERY

@@ -1,0 +1,103 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs the tensor library
+
+-- Functions that select, move and append elements of tensors are parts of a graph.
+
+DROP TABLE IF EXISTS tensors;
+CREATE TABLE tensors (i Int32, f Float32, a FixedArray(512, Float32), b FixedArray(512, Float32), m FixedArray(3, 512, Float32), d FixedArray(512, Float64), s FixedArray(4, Float32), w FixedArray(2, 3, Float32)) ENGINE = Memory SETTINGS allow_experimental_fixed_array_type = 1;
+INSERT INTO tensors SELECT
+    number,
+    number / 1000,
+    arrayMap(x -> sin(number * 4 + x), range(512)),
+    arrayMap(x -> cos(number * 4 + x), range(512)),
+    arrayMap(x -> arrayMap(y -> sin(number + x * 4 + y), range(512)), range(3)),
+    arrayMap(x -> sin(number * 4 + x), range(512)),
+    arrayMap(x -> cos(number * 4 + x), range(4)),
+    [[number, 1, 2], [3, number % 7, 5]]
+FROM numbers(300);
+
+SELECT 'Known values, and the types do not depend on the graph';
+{% set known = [
+    "arrayAvg(x * 2)", "arrayDotProduct(x * 2, x)", "arrayDifference(x * x)", "(x * 2)[2]", "(x * 2)[-1]", "(w * 2)[2]", "(w * 2)[1][3]",
+    "arrayTopK(2, x * 2)", "arrayBottomK(2, x * 2)", "arrayConcat(x * 2, x, [0.5])", "arrayPushBack(x * 2, 7)", "arrayPushFront(x * 2, 1.5)",
+    "arrayPopBack(x * 2)", "arrayPopFront(x * 2)", "arrayResize(x * 2, 5)", "arrayResize(x * 2, 5, 9)", "arrayResize(x * 2, -5)", "arrayResize(x * 2, -2)",
+    "arrayShiftLeft(x * 2, 1)", "arrayShiftLeft(x * 2, -1, 7)", "arrayShiftRight(x * 2, 2, 7)", "arrayShiftRight(x * 2, 9)",
+    "arrayRotateLeft(x * 2, 1)", "arrayRotateLeft(x * 2, -1)", "arrayRotateRight(x * 2, 5)", "arrayReverse(x * 2)", "reverse(w * 2)",
+    "arrayRemoveAt(x * 2, 2)", "arrayShingles(x * 2, 2)", "arrayCombinations(x * 2, 2)", "arrayPermutations(arraySlice(x * 2, 1, 3))",
+    "arrayPartialPermutations(arraySlice(x * 2, 1, 3), 2)", "arrayTranspose(w * 2)", "arrayFlatten(w * 2)",
+    "arrayMap((e, n) -> e * n, x * 2, arrayEnumerate(x))", "arrayMap((e, n) -> e + n, x * 2, arrayWithConstant(4, 3))", "arrayMap(r -> arraySum(r) / length(r), w * 2)",
+    "arrayMap(r -> arrayReverse(r), w * 2)", "arrayMap(r -> r[2], w * 2)",
+] -%}
+{% for query in known -%}
+SELECT $${{ query }}$$, r, toTypeName(r) FROM (WITH materialize([4, 1, 3, 2]::FixedArray(4, Float32)) AS x, materialize([[1, 2, 3], [4, 5, 6]]::FixedArray(2, 3, Float32)) AS w SELECT {{ query }} AS r) SETTINGS fuse_tensor_functions = 1;
+{% endfor %}
+SELECT 'The same without a graph';
+{% for query in known -%}
+SELECT r1 = r2 OR arrayMax(arrayMap((x, y) -> abs(x - y), arrayFlatten([r1]), arrayFlatten([r2]))) < 1e-5, toTypeName(r1) = toTypeName(r2) FROM
+(
+    WITH materialize([4, 1, 3, 2]::FixedArray(4, Float32)) AS x, materialize([[1, 2, 3], [4, 5, 6]]::FixedArray(2, 3, Float32)) AS w
+    SELECT (SELECT {{ query }} SETTINGS fuse_tensor_functions = 1) AS r1, (SELECT {{ query }} SETTINGS fuse_tensor_functions = 0) AS r2
+);
+{% endfor %}
+{% set queries = [
+    "arrayAvg(a * 2)",
+    "arrayAvg(x -> x * x, a + b)",
+    "arrayDotProduct(a + b, b)",
+    "dotProduct(d * 2, d)",
+    "arraySum(arrayDifference(a * b))",
+    "L1Normalize(arrayMap(x -> exp(x), arrayDifference(x -> x * 2, a + b)::FixedArray(512, Float32)))",
+    "(a + b)[3]",
+    "m[2] + a",
+    "arrayTopK(5, a * b)",
+    "arrayBottomK(5, a * b)",
+    "arraySum(arrayConcat(a * 2, b))",
+    "arraySum(arrayPushBack(a * b, f))",
+    "L1Normalize(arrayMap(x -> exp(x), arrayPopFront(arrayPopBack(a * 2))))",
+    "L1Normalize(arrayMap(x -> exp(x), arrayResize(a * 2, 600)))",
+    "L2Distance(arrayShiftLeft(a * 2, 3), arrayRotateRight(b, 5))",
+    "arrayReverse(a * b)",
+    "arrayRemoveAt(a * b, 7)",
+    "arrayMap(r -> arraySum(r), arrayShingles(a * 2, 3))",
+    "arrayMap(r -> arraySum(r), arrayCombinations(s * 2, 2))",
+    "arrayPermutations(s * 2)",
+    "arrayMap(r -> arraySum(r), arrayTranspose(m * 2))",
+    "L1Normalize(arrayMap(x -> exp(x), arrayFlatten(w * 2)))",
+    "arraySum(arrayMap((x, n) -> x / n, a * b, arrayEnumerate(a)))",
+    "arraySum(r -> arraySum(r) / length(r), m * 2)",
+    "arraySum(arrayMap(r -> arraySum(r) / length(r), m * 2))",
+    "arrayMap(r -> arrayDotProduct(r, b), m * 2)",
+    "arrayMap(x -> x * 2, a * [1, 2, 3, 4]::Array(UInt8)[2])",
+    "arrayDifference(a * b)",
+    "(a + b)[i % 5 + 1]",
+    "arraySum(arrayResize(a * 2, i % 5))",
+    "arraySum(arrayRotateLeft(a, i))",
+    "arrayDifference(arraySlice(a, 1, 1))",
+    "arrayPopBack(arraySlice(a, 1, 1))",
+    "arrayDotProduct(a, b)",
+] -%}
+
+SELECT 'Whether it is one graph';
+{% for query in queries -%}
+{% for fuse in [0, 1] -%}
+SELECT ignore({{ query }}) FROM tensors FORMAT Null SETTINGS max_threads = 1, compile_expressions = 0, fuse_tensor_functions = {{ fuse }}, log_comment = 'graph_{{ "%02d" | format(loop.index0) }}_{{ query | replace("'", "") }}';
+{% endfor -%}
+{% endfor -%}
+SYSTEM FLUSH LOGS query_log;
+SELECT if(functions[1] = functions[2], 'separate', 'graph') AS kind, query
+FROM
+(
+    SELECT substring(log_comment, 10) AS query, arrayMap(x -> x.2, arraySort(groupArray((log_comment, ProfileEvents['FunctionExecute'])))) AS functions
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'graph\_%'
+    GROUP BY query
+)
+ORDER BY ALL;
+
+SELECT 'The same results with and without a graph, except for rounding';
+{% for query in queries -%}
+SELECT arrayMax(arrayMap((x, y) -> abs(x - y) / greatest(1, abs(y)), numbers[1], numbers[2])) < 1e-4, length(numbers[1]) = length(numbers[2]) FROM (SELECT [
+    (SELECT groupArrayArray(arrayFlatten([result])::Array(Float64)) FROM (SELECT {{ query }} AS result FROM tensors ORDER BY i) SETTINGS fuse_tensor_functions = 1),
+    (SELECT groupArrayArray(arrayFlatten([result])::Array(Float64)) FROM (SELECT {{ query }} AS result FROM tensors ORDER BY i) SETTINGS fuse_tensor_functions = 0)] AS numbers);
+{% endfor %}
+
+DROP TABLE tensors;

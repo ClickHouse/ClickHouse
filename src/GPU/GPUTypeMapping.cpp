@@ -6,6 +6,7 @@
 
 #include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <Compression/CompressionCodecMultiple.h>
 #include <Compression/CompressionInfo.h>
 #include <Compression/ICompressionCodec.h>
 #include <Common/Exception.h>
@@ -61,9 +62,25 @@ std::optional<GPUCodec> codecOf(UInt8 method_byte)
     return {};
 }
 
-std::optional<GPUCodec> deviceCodecOf(const ICompressionCodec & codec)
+bool isExpandedByTensorEngine([[maybe_unused]] UInt8 method_byte)
 {
-    return codecOf(codec.getMethodByte());
+#if USE_TENSOR_ENGINE
+    return method_byte == static_cast<UInt8>(CompressionMethodByte::ALP) || method_byte == static_cast<UInt8>(CompressionMethodByte::T64);
+#else
+    return false;
+#endif
+}
+
+bool deviceExpands(const ICompressionCodec & codec)
+{
+    if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(&codec))
+    {
+        const auto codecs = multiple->getCodecs();
+        if (codecs.empty() || codecs.size() > 2 || !isExpandedByTensorEngine(codecs.front()->getMethodByte()))
+            return false;
+        return codecs.size() == 1 || codecOf(codecs.back()->getMethodByte());
+    }
+    return isExpandedByTensorEngine(codec.getMethodByte()) || codecOf(codec.getMethodByte());
 }
 
 std::string_view rawValuesOf(const IColumn & column, size_t num_rows, size_t element_size)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnFixedArray.h>
 #include <Common/assert_cast.h>
 #include <Common/Arena.h>
 #include <Common/InlinedVectorWithMemoryTracking.h>
@@ -56,6 +57,37 @@ private:
     AggregateFunctionPtr nested_func;
     size_t nested_size_of_data = 0;
     size_t num_arguments;
+
+    /// The elements of all rows of an `Array` or a `FixedArray`.
+    static const IColumn & getElements(const IColumn & column)
+    {
+        if (const auto * fixed_array = typeid_cast<const ColumnFixedArray *>(&column))
+            return fixed_array->getData();
+        return assert_cast<const ColumnArray &>(column).getData();
+    }
+
+    /// The range of elements of each row.
+    class RowBoundaries
+    {
+    public:
+        explicit RowBoundaries(const IColumn & column)
+        {
+            if (const auto * fixed_array = typeid_cast<const ColumnFixedArray *>(&column))
+                fixed_size = fixed_array->getArraySize();
+            else
+                offsets = assert_cast<const ColumnArray &>(column).getOffsets().data();
+        }
+
+        /// `offsets[-1]` is the guaranteed zero of `PaddedPODArray`'s left padding;
+        /// an unsigned `row - 1` reaches the same byte only by wrapping twice.
+        size_t begin(size_t row) const { return fixed_size ? row * fixed_size : offsets[static_cast<ssize_t>(row) - 1]; }
+        size_t end(size_t row) const { return fixed_size ? (row + 1) * fixed_size : offsets[row]; }
+
+    private:
+        /// Zero for `Array`, because the size of a `FixedArray` is positive.
+        size_t fixed_size = 0;
+        const IColumn::Offset * offsets = nullptr;
+    };
 
     AggregateFunctionForEachData & ensureAggregateData(AggregateDataPtr __restrict place, size_t new_size, Arena & arena) const
     {
@@ -143,7 +175,7 @@ public:
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} require at least one argument", getName());
 
         for (const auto & type : arguments)
-            if (!isArray(type))
+            if (!isArray(type) && !isFixedArray(type))
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "All arguments for aggregate function {} must be arrays", getName());
     }
 
@@ -214,21 +246,18 @@ public:
         InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
 
         for (size_t i = 0; i < num_arguments; ++i)
-            nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
+            nested[i] = &getElements(*columns[i]);
 
-        const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        IColumn::OffsetsView offsets = first_array_column.getOffsets();
-
-        size_t begin = offsets[static_cast<ssize_t>(row_num) - 1];
-        size_t end = offsets[row_num];
+        const RowBoundaries boundaries(*columns[0]);
+        const size_t begin = boundaries.begin(row_num);
+        const size_t end = boundaries.end(row_num);
 
         /// Sanity check. NOTE We can implement specialization for a case with single argument, if the check will hurt performance.
         for (size_t i = 1; i < num_arguments; ++i)
         {
-            const ColumnArray & ith_column = assert_cast<const ColumnArray &>(*columns[i]);
-            IColumn::OffsetsView ith_offsets = ith_column.getOffsets();
+            const RowBoundaries ith_boundaries(*columns[i]);
 
-            if (ith_offsets[row_num] != end || (row_num != 0 && ith_offsets[static_cast<ssize_t>(row_num) - 1] != begin))
+            if (ith_boundaries.end(row_num) != end || ith_boundaries.begin(row_num) != begin)
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to {} aggregate function have different sizes", getName());
         }
 
@@ -246,22 +275,22 @@ public:
 
     /// The row-at-a-time `add` rejects a row whose array arguments do not share boundaries. The
     /// batch paths take the boundaries from the first argument alone, so they make the same check.
-    InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> collectTrailingOffsets(const IColumn ** columns) const
+    InlinedVectorWithMemoryTracking<RowBoundaries, 5> collectTrailingBoundaries(const IColumn ** columns) const
     {
-        InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> trailing_offsets;
+        InlinedVectorWithMemoryTracking<RowBoundaries, 5> trailing_boundaries;
         for (size_t i = 1; i < num_arguments; ++i)
-            trailing_offsets.push_back(assert_cast<const ColumnArray &>(*columns[i]).getOffsets());
-        return trailing_offsets;
+            trailing_boundaries.emplace_back(*columns[i]);
+        return trailing_boundaries;
     }
 
     void assertArraySizesMatch(
-        const InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> & trailing_offsets,
+        const InlinedVectorWithMemoryTracking<RowBoundaries, 5> & trailing_boundaries,
         size_t row,
         size_t begin,
         size_t end) const
     {
-        for (auto offsets : trailing_offsets)
-            if (offsets[row] != end || (row != 0 && offsets[static_cast<ssize_t>(row) - 1] != begin))
+        for (const auto & boundaries : trailing_boundaries)
+            if (boundaries.end(row) != end || boundaries.begin(row) != begin)
                 throw Exception(
                     ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                     "Arrays passed to {} aggregate function have different sizes", getName());
@@ -271,16 +300,14 @@ public:
     void addRowToPlace(
         AggregateDataPtr __restrict place,
         const IColumn ** nested,
-        IColumn::OffsetsView offsets,
-        const InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> & trailing_offsets,
+        const RowBoundaries & boundaries,
+        const InlinedVectorWithMemoryTracking<RowBoundaries, 5> & trailing_boundaries,
         size_t row,
         Arena * arena) const
     {
-        /// `offsets[-1]` is the guaranteed zero of `PaddedPODArray`'s left padding, as at `row_num`
-        /// above; an unsigned `row - 1` reaches the same byte only by wrapping twice.
-        size_t begin = offsets[static_cast<ssize_t>(row) - 1];
-        size_t end = offsets[row];
-        assertArraySizesMatch(trailing_offsets, row, begin, end);
+        const size_t begin = boundaries.begin(row);
+        const size_t end = boundaries.end(row);
+        assertArraySizesMatch(trailing_boundaries, row, begin, end);
         if (begin == end)
             return;
 
@@ -302,11 +329,10 @@ public:
     {
         InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
         for (size_t i = 0; i < num_arguments; ++i)
-            nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
+            nested[i] = &getElements(*columns[i]);
 
-        const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        IColumn::OffsetsView offsets = first_array_column.getOffsets();
-        const auto trailing_offsets = collectTrailingOffsets(columns);
+        const RowBoundaries boundaries(*columns[0]);
+        const auto trailing_boundaries = collectTrailingBoundaries(columns);
 
         /// Two loops rather than one with a flag test inside, so the unfiltered path stays
         /// branch-free; `IAggregateFunctionHelper` splits them for the same reason.
@@ -315,12 +341,12 @@ public:
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t row = row_begin; row < row_end; ++row)
                 if (flags[row])
-                    addRowToPlace(place, nested.data(), offsets, trailing_offsets, row, arena);
+                    addRowToPlace(place, nested.data(), boundaries, trailing_boundaries, row, arena);
         }
         else
         {
             for (size_t row = row_begin; row < row_end; ++row)
-                addRowToPlace(place, nested.data(), offsets, trailing_offsets, row, arena);
+                addRowToPlace(place, nested.data(), boundaries, trailing_boundaries, row, arena);
         }
     }
 
@@ -337,24 +363,23 @@ public:
     {
         InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
         for (size_t i = 0; i < num_arguments; ++i)
-            nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
+            nested[i] = &getElements(*columns[i]);
 
-        const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        IColumn::OffsetsView offsets = first_array_column.getOffsets();
-        const auto trailing_offsets = collectTrailingOffsets(columns);
+        const RowBoundaries boundaries(*columns[0]);
+        const auto trailing_boundaries = collectTrailingBoundaries(columns);
 
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t row = row_begin; row < row_end; ++row)
                 if (!null_map[row] && flags[row])
-                    addRowToPlace(place, nested.data(), offsets, trailing_offsets, row, arena);
+                    addRowToPlace(place, nested.data(), boundaries, trailing_boundaries, row, arena);
         }
         else
         {
             for (size_t row = row_begin; row < row_end; ++row)
                 if (!null_map[row])
-                    addRowToPlace(place, nested.data(), offsets, trailing_offsets, row, arena);
+                    addRowToPlace(place, nested.data(), boundaries, trailing_boundaries, row, arena);
         }
     }
 
@@ -370,24 +395,23 @@ public:
     {
         InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
         for (size_t i = 0; i < num_arguments; ++i)
-            nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
+            nested[i] = &getElements(*columns[i]);
 
-        const ColumnArray & first_array_column = assert_cast<const ColumnArray &>(*columns[0]);
-        IColumn::OffsetsView offsets = first_array_column.getOffsets();
-        const auto trailing_offsets = collectTrailingOffsets(columns);
+        const RowBoundaries boundaries(*columns[0]);
+        const auto trailing_boundaries = collectTrailingBoundaries(columns);
 
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t row = row_begin; row < row_end; ++row)
                 if (flags[row] && places[row])
-                    addRowToPlace(places[row] + place_offset, nested.data(), offsets, trailing_offsets, row, arena);
+                    addRowToPlace(places[row] + place_offset, nested.data(), boundaries, trailing_boundaries, row, arena);
         }
         else
         {
             for (size_t row = row_begin; row < row_end; ++row)
                 if (places[row])
-                    addRowToPlace(places[row] + place_offset, nested.data(), offsets, trailing_offsets, row, arena);
+                    addRowToPlace(places[row] + place_offset, nested.data(), boundaries, trailing_boundaries, row, arena);
         }
     }
 

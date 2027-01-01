@@ -446,6 +446,8 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         bool all_arrays = true;
         std::optional<size_t> common_fixed_size;
         bool all_fixed_of_same_size = true;
+        /// The name of the dimension, if it is the same in all types.
+        std::optional<String> common_dimension_name;
 
         DataTypes nested_types;
         nested_types.reserve(types.size());
@@ -464,6 +466,10 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 if (common_fixed_size && *common_fixed_size != type_fixed_array->getArraySize())
                     all_fixed_of_same_size = false;
                 common_fixed_size = type_fixed_array->getArraySize();
+                if (!common_dimension_name)
+                    common_dimension_name = type_fixed_array->getDimensionName();
+                else if (*common_dimension_name != type_fixed_array->getDimensionName())
+                    common_dimension_name->clear();
                 nested_types.emplace_back(type_fixed_array->getNestedType());
             }
             else
@@ -482,7 +488,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
                 return nullptr;
 
             if (all_fixed_of_same_size)
-                return make_intrusive<DataTypeFixedArray>(*common_fixed_size, nested_type);
+                return make_intrusive<DataTypeFixedArray>(*common_fixed_size, nested_type, *common_dimension_name);
             return make_intrusive<DataTypeArray>(nested_type);
         }
     }

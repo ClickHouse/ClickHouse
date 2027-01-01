@@ -433,6 +433,9 @@
     M(HiveFilesCacheFiles, "Number of cached files in the hive cache") \
     M(HiveMetadataFilesCacheBytes, "Size of the hive metadata cache in bytes") \
     M(HiveMetadataFilesCacheFiles, "Number of cached files in the hive metadata cache") \
+    M(TensorWeightCacheBytes, "Size of the cache of the tensors of scalar subqueries in bytes") \
+    M(TensorWeightCacheEntries, "Number of tensors in the cache of the tensors of scalar subqueries") \
+    M(TensorGraphGPUWeightBytes, "GPU memory of the weights and constant tensors that the tensor library keeps on the GPU between calls, in bytes") \
     M(VectorSimilarityIndexCacheBytes, "Size of the vector similarity index cache in bytes") \
     M(VectorSimilarityIndexCacheCells, "Number of entries in the vector similarity index cache") \
     M(TextIndexTokensCacheBytes, "Size of the text index tokens cache in bytes") \

@@ -12383,6 +12383,16 @@ Allows creation of columns of the experimental [FixedArray](/reference/data-type
 that already have such columns can be attached and used regardless of this setting.
 )", EXPERIMENTAL | FEATURE_GATE, \
         {"27.1", false, false, "New experimental setting for the `FixedArray` data type."}) \
+    DECLARE(Bool, fuse_tensor_functions, true, R"(
+Computes nested functions of tensors, for example, `exp(einsum('k,kj->j', x, w) + b)`, as one graph. The result is the same, except for rounding: a graph of tensors of `Float32` computes everything in `Float32`, also the sums of `arraySum`, which are otherwise computed in `Float64`.
+
+`arrayFold` with a tuple of tensors, `UInt32` and growing arrays as the accumulator becomes a loop, whose accumulator stays in the memory of the GPU. In a loop, `tensor[i]` outside of the tensor is an error instead of a default value.
+)", EXPERIMENTAL, \
+        {"27.1", false, true, "New setting to compute nested functions of tensors as one graph."}) \
+    DECLARE(Bool, fuse_tensor_functions_of_arrays, false, R"(
+Applies [fuse_tensor_functions](#fuse_tensor_functions) also to columns of `Array(Float32)` and `Array(Float64)`, not only to `FixedArray`. The functions are computed as one graph for the blocks where the arrays of each column have the same size in all rows, and as usual for others.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to compute nested functions of columns of `Array` as one graph."}) \
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL | FEATURE_GATE) \

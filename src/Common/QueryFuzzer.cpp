@@ -7347,6 +7347,8 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "arrayJaccardIndex",
              "arrayRandomSample",
              "arrayShingles",
+             "arrayBlocks",
+             "arraySlidingWindows",
              "arrayPermutations",
              "arrayPartialPermutations",
              "arrayCombinations",

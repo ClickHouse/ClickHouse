@@ -17,6 +17,7 @@ members = [
     "delta-kernel-rs-cmake",
     "chdig-cmake",
     "dwarf-cmake",
+    "tensor-engine-cmake",
 ]
 # Path dependencies inside the workspace directory become members automatically; these are the libraries themselves, with
 # their own workspaces.
@@ -24,6 +25,7 @@ exclude = [
     "chdig",
     "delta-kernel-rs",
     "pcodec",
+    "tensor-engine",
     "wasmtime",
 ]
 resolver = "2"

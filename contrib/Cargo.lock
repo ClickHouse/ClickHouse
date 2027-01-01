@@ -40,6 +40,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "_ch_rust_tensor_engine"
+version = "0.1.0"
+dependencies = [
+ "tensor-engine",
+]
+
+[[package]]
 name = "_ch_rust_vortex"
 version = "0.1.0"
 dependencies = [
@@ -73,6 +80,7 @@ dependencies = [
  "_ch_rust_dwarf",
  "_ch_rust_pco",
  "_ch_rust_polyglot",
+ "_ch_rust_tensor_engine",
  "_ch_rust_vortex",
  "_ch_rust_wasmtime",
 ]
@@ -1046,7 +1054,7 @@ checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
 dependencies = [
  "glob",
  "libc",
- "libloading",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -1442,6 +1450,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dd111b7b7f7d55b72c0a6ae361660ee5853c9af73f70c3c2ef6858b950e2e51"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-epoch"
 version = "0.9.21"
 source = "git+https://github.com/ClickHouse/crossbeam?branch=ClickHouse%2Fcrossbeam-epoch-0.9.21#6db9113e3aeff1d4f327c31522d73a73c2407c39"
@@ -1544,6 +1562,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
 dependencies = [
  "cipher",
+]
+
+[[package]]
+name = "cudarc"
+version = "0.19.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
+dependencies = [
+ "libloading 0.9.1",
 ]
 
 [[package]]
@@ -2859,6 +2886,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4023,6 +4060,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4661,10 +4708,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tensor-engine"
+version = "0.3.0"
+dependencies = [
+ "tensor-engine-core",
+ "tensor-engine-cpu",
+ "tensor-engine-cuda",
+ "tensor-engine-ir",
+ "tensor-engine-runtime",
+]
+
+[[package]]
+name = "tensor-engine-core"
+version = "0.3.0"
+
+[[package]]
+name = "tensor-engine-cpu"
+version = "0.3.0"
+dependencies = [
+ "tensor-engine-core",
+]
+
+[[package]]
+name = "tensor-engine-cuda"
+version = "0.3.0"
+dependencies = [
+ "cudarc",
+ "tensor-engine-core",
+ "tensor-engine-ir",
+ "tensor-engine-runtime",
+]
+
+[[package]]
+name = "tensor-engine-ir"
+version = "0.3.0"
+dependencies = [
+ "tensor-engine-core",
+]
+
+[[package]]
+name = "tensor-engine-runtime"
+version = "0.3.0"
+dependencies = [
+ "rayon-core",
+ "tensor-engine-core",
+ "tensor-engine-cpu",
+ "tensor-engine-ir",
 ]
 
 [[package]]
@@ -5042,7 +5138,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.9.5",
+ "rand 0.10.5",
 ]
 
 [[package]]

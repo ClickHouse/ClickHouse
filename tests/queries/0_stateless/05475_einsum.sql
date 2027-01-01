@@ -77,7 +77,7 @@ SELECT einsum('ij,jk->ik', [[1, 2]], [[1, 2]]); -- { serverError SIZES_OF_ARRAYS
 SELECT einsum('ij->ij', [[1, 2], [3]]); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
 SELECT einsum('ij', [1, 2]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT einsum('i,i', [1, 2]); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT einsum('...i->i', [1, 2]); -- { serverError BAD_ARGUMENTS }
+SELECT einsum('...i->i', [[1, 2]]); -- { serverError BAD_ARGUMENTS }
 SELECT einsum('i->ii', [1, 2]); -- { serverError BAD_ARGUMENTS }
 SELECT einsum('i->j', [1, 2]); -- { serverError BAD_ARGUMENTS }
 SELECT einsum('i,i', ['a'], ['b']); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

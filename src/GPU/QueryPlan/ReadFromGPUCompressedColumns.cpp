@@ -51,6 +51,10 @@ constexpr size_t batches_per_task = 4;
 /// TPC-H A15 that a skip index leaves made two tasks of the batches by bytes, which two of the 32 readers read in 1.1 s.
 constexpr size_t min_batch_rows = 1UL << 18;
 
+/// Or of fewer rows yet, if they are as wide as tensors: 200 thousand vectors of 4 KiB made three batches, which one reader of
+/// eight read most of.
+constexpr size_t min_batch_bytes = 8UL << 20;
+
 }
 
 /// The reader reads the columns of a part as they are stored. The read on the CPU changes them as it reads them where a
@@ -102,6 +106,8 @@ size_t partsReadInRanges(const RangesInDataParts & parts)
 
 /// The rows of a batch of at most `batch_bytes`, and fewer if the batches of all `readers` would take more than their share
 /// of the device. A `String` row takes its bytes and its size there, its bytes as many as an average row of the parts.
+///
+/// Also at least two batches a reader, unless they would be smaller than the least batch.
 size_t batchRowsOf(const RangesInDataParts & parts, const GPUReadSettings & read, size_t batch_bytes, size_t readers)
 {
     size_t free_bytes = 0;
@@ -118,7 +124,7 @@ size_t batchRowsOf(const RangesInDataParts & parts, const GPUReadSettings & read
     {
         if (read.column_types[i] != GPU::GPUElementType::String)
         {
-            row_bytes += static_cast<double>(GPU::sizeOf(read.column_types[i]));
+            row_bytes += static_cast<double>(GPU::sizeOf(read.column_types[i]) * read.column_widths[i]);
             continue;
         }
         size_t bytes = 0;
@@ -128,8 +134,11 @@ size_t batchRowsOf(const RangesInDataParts & parts, const GPUReadSettings & read
         row_bytes += std::max(average, 1.0 + sizeof(UInt64));
     }
 
-    const double batch_rows = static_cast<double>(batch_bytes) / std::max(row_bytes, 1.0);
-    return std::clamp<size_t>(static_cast<size_t>(batch_rows), 1, GPU::max_batch_rows);
+    row_bytes = std::max(row_bytes, 1.0);
+    const auto rows_of = [&](size_t bytes) { return static_cast<size_t>(static_cast<double>(bytes) / row_bytes); };
+    const size_t least_rows = std::min(min_batch_rows, rows_of(min_batch_bytes));
+    const size_t batch_rows = std::min(rows_of(batch_bytes), std::max(least_rows, parts.getRowsCountAllParts() / readers / 2));
+    return std::clamp<size_t>(batch_rows, 1, GPU::max_batch_rows);
 }
 
 /// The ranges of the parts cut into batches of at most `batch_rows` rows and at least a granule, so that every column of a
@@ -206,12 +215,12 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
     {
         read->columns.emplace_back(column.name, column.type);
         read->column_types.push_back(GPU::uploadTypeOrThrow(*column.type));
+        read->column_widths.push_back(GPU::uploadWidthOf(*column.type));
     }
 
     const size_t rows_to_read = parts.getRowsCountAllParts();
-    /// At least two batches a reader, and tasks of fewer batches where there would be fewer tasks than readers.
-    const size_t batch_rows
-        = std::min(batchRowsOf(parts, *read, batch_bytes, num_readers), std::max(min_batch_rows, rows_to_read / num_readers / 2));
+    const size_t batch_rows = batchRowsOf(parts, *read, batch_bytes, num_readers);
+    /// Tasks of fewer batches where there would be fewer tasks than readers.
     const size_t num_batches = (rows_to_read + batch_rows - 1) / batch_rows;
     const size_t task_batches = std::clamp<size_t>(num_batches / num_readers, 1, batches_per_task);
     RangesInDataParts tasks = tasksOf(parts, batch_rows, task_batches);

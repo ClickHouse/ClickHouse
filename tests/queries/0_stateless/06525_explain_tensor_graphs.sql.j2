@@ -1,0 +1,59 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs the tensor library
+
+-- `EXPLAIN` shows the calls of the tensor library with their operators, and does not run it.
+
+SET allow_experimental_fixed_array_type = 1, enable_analyzer = 1, fuse_tensor_functions = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, log_queries = 1, allow_experimental_gpu_aggregation = 0, make_distributed_plan = 0;
+
+{# The lines with the calls and their operators #}
+{% macro calls(query) -%}
+SELECT replaceRegexpAll(line, '\\d{15,}_\\d{15,}', 'HASH') FROM (SELECT explain AS line, lagInFrame(explain) OVER (ORDER BY n) AS previous FROM (SELECT explain, rowNumberInAllBlocks() AS n FROM ({{ query }}))) WHERE line LIKE '%Tensor graph:%' OR previous LIKE '%Tensor graph:%' OR line LIKE 'Scalar subquery%'
+{%- endmacro %}
+
+DROP TABLE IF EXISTS tensors;
+CREATE TABLE tensors (k UInt8, a FixedArray(300, Float32), b FixedArray(300, Float32), s FixedArray(4, Float32)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO tensors SELECT number, arrayMap(x -> x % 7, range(300)), arrayMap(x -> x % 5, range(300)), [1, 2, 3, number] FROM numbers(3);
+
+SET log_comment = '06525_explain';
+
+SELECT 'A chain of operators in one node';
+{{ calls("EXPLAIN SELECT L2Norm(arraySlice(a * 2, 1, 256)) FROM tensors") }};
+SELECT 'The other formats';
+{{ calls("EXPLAIN actions = 1, compact = 0, pretty = 0 SELECT L2Distance(a, b * 2) FROM tensors") }};
+SELECT countSubstrings(arrayStringConcat(groupArray(explain)), '"Operators": "mul × 2 → add') FROM (EXPLAIN actions = 1, json = 1 SELECT L2Distance(a, b * 2) FROM tensors);
+SELECT 'Without a graph of several functions, and in a filter';
+{{ calls("EXPLAIN SELECT arrayMap(z -> exp(z), a + b) FROM tensors") }} SETTINGS fuse_tensor_functions = 0;
+{{ calls("EXPLAIN SELECT k FROM tensors WHERE L2Distance(a + b, b * 2) < 100") }};
+SELECT 'No calls';
+{{ calls("EXPLAIN SELECT L2Distance(a, b) FROM tensors") }};
+SELECT 'A constant expression is not computed';
+{{ calls("EXPLAIN SELECT arrayMap(z -> exp(z), [1, 2, 3, 4]::FixedArray(4, Float32))") }};
+{{ calls("EXPLAIN SELECT arrayMap(x -> x * x, [[1, 2], [3, 4]]::FixedArray(2, 2, Float32))") }};
+{{ calls("EXPLAIN SELECT einsum('ij,jk->ik', [[1, 2], [3, 4]]::FixedArray(2, 2, Float32), [[1, 2], [3, 4]]::FixedArray(2, 2, Float32))") }};
+SELECT 'A loop with repeated operators';
+{{ calls("EXPLAIN SELECT arrayFold((acc, x) -> (arrayMap(z -> exp(z), arrayMap(z -> exp(z), arrayMap(z -> exp(z), acc.1 * 2) * 2) * 2)::FixedArray(4, Float32), arrayPushBack(acc.2, acc.1)::Array(FixedArray(4, Float32))), materialize([1, 2, 3]::Array(UInt32)), (s, []::Array(FixedArray(4, Float32)))) FROM tensors") }};
+SELECT 'A scalar subquery is not executed';
+{{ calls("EXPLAIN WITH (SELECT s * 2 AS x FROM tensors WHERE k = 1) AS doubled SELECT arrayMap(z -> exp(z), s + doubled) FROM tensors") }};
+{{ calls("EXPLAIN SELECT (SELECT arraySum(arrayMap(z -> exp(z), s)) FROM tensors WHERE k = 1) + 1") }};
+SELECT 'Nor are the sets and `EXISTS`';
+{{ calls("EXPLAIN SELECT k FROM tensors WHERE k IN (SELECT toUInt8(arraySum(arrayMap(z -> exp(z), s))) FROM tensors)") }};
+{{ calls("EXPLAIN SELECT k FROM tensors WHERE EXISTS (SELECT arrayMap(z -> exp(z), s) FROM tensors)") }};
+
+SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT arrayMap(z -> exp(z), [1, 2, 3, 4]::FixedArray(4, Float32)), (SELECT s * 2 FROM tensors WHERE k = 1));
+SELECT count() > 0 FROM (EXPLAIN SYNTAX SELECT arrayMap(z -> exp(z), [1, 2, 3, 4]::FixedArray(4, Float32)), (SELECT s * 2 FROM tensors WHERE k = 1));
+SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT arrayMap(z -> exp(z), [1, 2, 3, 4]::FixedArray(4, Float32)), (SELECT s * 2 FROM tensors WHERE k = 1));
+SELECT count() > 0 FROM (EXPLAIN ESTIMATE SELECT arrayMap(z -> exp(z), s), (SELECT s * 2 FROM tensors WHERE k = 1) FROM tensors);
+
+SET log_comment = '06525_analyze';
+SELECT 'EXPLAIN ANALYZE runs the query';
+SELECT count() > 0 FROM (EXPLAIN ANALYZE SELECT arrayMap(z -> exp(z), s), (SELECT s * 2 FROM tensors WHERE k = 1) FROM tensors);
+SET log_comment = '';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, sum(ProfileEvents['TensorGraphCalls']) > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06525_explain', '06525_analyze')
+GROUP BY log_comment ORDER BY log_comment;
+
+DROP TABLE tensors;
