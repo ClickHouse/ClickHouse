@@ -8,14 +8,15 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A default of a `Buffer` column that the destination lacks reads other columns of the destination: they need the grant too.
+# `other` is never granted: no query here reads it.
 
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 db=${CLICKHOUSE_DATABASE}
 
 ${CLICKHOUSE_CLIENT} <<SQL
-CREATE TABLE $db.dst (s String, secret String) ENGINE = MergeTree ORDER BY s;
-INSERT INTO $db.dst VALUES ('public', 'hidden');
-CREATE TABLE $db.buf (s String, secret String, x String DEFAULT secret)
+CREATE TABLE $db.dst (s String, secret String, other String) ENGINE = MergeTree ORDER BY s;
+INSERT INTO $db.dst VALUES ('public', 'hidden', '');
+CREATE TABLE $db.buf (s String, secret String, other String, x String DEFAULT secret)
 ENGINE = Buffer($db, dst, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 
 DROP USER IF EXISTS $user;
