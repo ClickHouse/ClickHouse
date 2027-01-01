@@ -29,9 +29,9 @@ enum class IcebergRESTOperation
     UnregisterTable,
     ReportMetrics,
     CommitTransaction,
+    LoadCredentials,
     /// The operations below are recognized so that they answer 406 instead of 404, but there are no plans to support them.
     GetToken,
-    LoadCredentials,
     SignRequest,
     PlanTableScan,
     FetchPlanningResult,

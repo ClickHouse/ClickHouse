@@ -18,6 +18,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <numeric>
 #include <typeindex>
@@ -103,10 +104,10 @@ IsShadowingColumn IMergeTreeIndex::getMapSubcolumnShadowingCheck() const
             return true;
 
         /// The name is answered by the index column only if the table reads it from that column.
-        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
         if (!column)
             return false;
-        auto map = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name.substr(0, column_name.find(".key_")));
+        auto map = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name.substr(0, column_name.find(".key_")));
         return !map || column->getNameInStorage() != map->getNameInStorage();
     };
 }
@@ -117,10 +118,10 @@ IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
     return [metadata = metadata_snapshot](std::string_view name, std::string_view json_column)
     {
         const auto & columns = metadata->getColumns();
-        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, String(name));
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, String(name));
         if (!column)
             return false;
-        auto json = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, String(json_column));
+        auto json = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, String(json_column));
         return !json || column->getNameInStorage() != json->getNameInStorage();
     };
 }
@@ -723,7 +724,12 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
 
 MergeTreeIndexFactory & MergeTreeIndexFactory::instance()
 {
-    static MergeTreeIndexFactory instance;
+    static MergeTreeIndexFactory instance = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return MergeTreeIndexFactory();
+    }();
     return instance;
 }
 

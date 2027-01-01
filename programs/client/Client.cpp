@@ -36,7 +36,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SharedThreadPools.h>
-#include <IO/WriteBufferFromOStream.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
@@ -64,6 +63,7 @@
 #include <Poco/URI.h>
 
 #include <filesystem>
+#include <iostream> /// For the streams of the query fuzzer.
 
 #include "config.h"
 
@@ -161,10 +161,10 @@ void Client::showWarnings()
         std::vector<String> messages = loadWarningMessages();
         if (!messages.empty())
         {
-            output_stream << "Warnings:" << std::endl;
+            output_stream << "Warnings:\n" << flush;
             for (const auto & message : messages)
-                output_stream << " * " << message << std::endl;
-            output_stream << std::endl;
+                output_stream << " * " << message << "\n" << flush;
+            output_stream << "\n" << flush;
         }
     }
     catch (const std::exception &) // NOLINT(bugprone-empty-catch)
@@ -197,7 +197,7 @@ std::vector<String> Client::loadWarningMessages()
     ///
     /// The override is unconditional: only changed settings are serialized, so leaving `dialect` alone
     /// when the local value is already `clickhouse` would let the server take the parser from the
-    /// effective `dialect` of the authenticated user, which a profile may default to Kusto or PRQL.
+    /// effective `dialect` of the authenticated user, which a profile may default to Kusto or PromQL.
     /// Sending the value a user already has is a no-op for setting constraints, so this does not trip a
     /// profile that pins `dialect` as read-only to `clickhouse`.
     Settings probe_settings = settingsWithoutCompatibilityDerived().value_or(client_context->getSettingsRef());
@@ -293,6 +293,20 @@ void Client::initialize(Poco::Util::Application & self)
         if (config().has("connection"))
             connection_name.emplace(config().getString("connection"));
 
+        const auto have_user = config().has("user");
+        const auto have_password_or_ssh_key = config().has("password") || config().has("ssh-key-file");
+
+        /// Top-level `<ssh_key_file/>` and `<ssh_key_passphrase/>` are the configuration file counterparts
+        /// of `--ssh-key-file` and `--ssh-key-passphrase`, like `<user/>` and `<password/>` are for `--user` and `--password`.
+        if (configuration.has("ssh_key_file"))
+        {
+            if (configuration.has("password"))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "<password/> and <ssh_key_file/> cannot be specified at the same time");
+            configuration.setString("ssh-key-file", configuration.getString("ssh_key_file"));
+        }
+        if (configuration.has("ssh_key_passphrase"))
+            configuration.setString("ssh-key-passphrase", configuration.getString("ssh_key_passphrase"));
+
         /// Connection credentials overrides should be set via loaded_config.configuration to have proper order.
         auto overrides = parseConnectionsCredentials(configuration, default_host, connection_name);
         if (overrides.hostname.has_value())
@@ -306,10 +320,30 @@ void Client::initialize(Poco::Util::Application & self)
             else
                 configuration.setBool("no-secure", true);
         }
-        if (overrides.user.has_value())
+        if (overrides.user.has_value() && !have_user)
             configuration.setString("user", overrides.user.value());
+        /// The password and the SSH key are mutually exclusive: the connection credentials replace
+        /// whichever of them is specified at the top level of the configuration file.
         if (overrides.password.has_value())
+        {
+            configuration.remove("ssh-key-file");
             configuration.setString("password", overrides.password.value());
+        }
+        if (overrides.ssh_key_file.has_value())
+        {
+            configuration.remove("password");
+            configuration.setString("ssh-key-file", overrides.ssh_key_file.value());
+        }
+        if (overrides.ssh_key_passphrase.has_value())
+            configuration.setString("ssh-key-passphrase", overrides.ssh_key_passphrase.value());
+
+        /// The password or the SSH key from the command line replaces both of them from the configuration file.
+        /// The passphrase is independent of the key path and can be overridden by `--ssh-key-passphrase`.
+        if (have_password_or_ssh_key)
+        {
+            configuration.remove("password");
+            configuration.remove("ssh-key-file");
+        }
         if (overrides.database.has_value())
             configuration.setString("database", overrides.database.value());
         if (overrides.history_file.has_value())
@@ -328,7 +362,7 @@ void Client::initialize(Poco::Util::Application & self)
 
         config().add(loaded_config.configuration);
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         /// If config file has user/password credentials, don't use auto-detected OAuth login for cloud endpoints
         if (login_was_auto_added &&
             (loaded_config.configuration->has("user") || loaded_config.configuration->has("password")))
@@ -365,7 +399,7 @@ void Client::initialize(Poco::Util::Application & self)
         config().setString("user", env_user);
 
     const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
-    if (env_password && !config().has("password"))
+    if (env_password && !config().has("password") && !config().has("ssh-key-file"))
         config().setString("password", env_password);
 
     if (env_host && !config().has("host"))
@@ -383,6 +417,14 @@ void Client::initialize(Poco::Util::Application & self)
         if (name == "format")
             continue;
         if (config().has(name))
+            client_context->setSetting(name, config().getString(name));
+    }
+
+    /// Read aliases last so command-line options and canonical config keys take precedence.
+    for (const auto alias : client_context->getSettingsRef().getAllAliasNames())
+    {
+        String name{alias};
+        if (config().has(name) && !client_context->getSettingsRef().isChanged(alias))
             client_context->setSetting(name, config().getString(name));
     }
 
@@ -419,9 +461,6 @@ try
 {
     setupSignalHandler();
 
-    output_stream << std::fixed << std::setprecision(3);
-    error_stream << std::fixed << std::setprecision(3);
-
     registerFormats();
     registerFunctions();
     registerAggregateFunctions();
@@ -447,7 +486,7 @@ try
         showClientVersion();
     }
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (config().getBool("login", false))
     {
         login();
@@ -569,7 +608,7 @@ catch (Exception & e)
         return 0;
 
     bool need_print_stack_trace = config().getBool("stacktrace", false) && e.code() != ErrorCodes::NETWORK_ERROR;
-    std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl << std::endl;
+    error_stream << getExceptionMessageForLogging(e, need_print_stack_trace, true) << "\n\n" << flush;
     /// If exception code isn't zero, we should return non-zero return code anyway.
     return static_cast<UInt8>(e.code()) ? e.code() : -1;
 }
@@ -578,11 +617,11 @@ catch (...)
     if (stdout_is_broken)
         return 0;
 
-    std::cerr << getCurrentExceptionMessage(false) << std::endl;
+    error_stream << getCurrentExceptionMessage(false) << "\n" << flush;
     return getCurrentExceptionCode();
 }
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
 void Client::login()
 {
     /// `hosts_and_ports` is filled from explicit --host arguments only; the default host is added
@@ -664,7 +703,7 @@ void Client::connect()
                 connection_parameters.security
                     = *hosts_and_ports[attempted_address_index].secure ? Protocol::Secure::Enable : Protocol::Secure::Disable;
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
             connection_parameters.jwt_provider = jwt_provider;
 #endif
 
@@ -702,15 +741,7 @@ void Client::connect()
             const bool secure_unspecified = !hosts_and_ports[attempted_address_index].secure.has_value() && !config().has("secure")
                 && !config().has("no-secure") && !isCloudEndpoint(host.toUnderType());
 
-            /// Without TLS support in the build there is nothing to choose between: probing the secure port
-            /// would only replace a working plain connection with `SUPPORT_IS_DISABLED`, which
-            /// `Connection::connect` throws for every secure connection in such a build.
-#if USE_SSL
-            const bool build_supports_tls = true;
-#else
-            const bool build_supports_tls = false;
-#endif
-            const bool detect_transport = port_unspecified && secure_unspecified && build_supports_tls;
+            const bool detect_transport = port_unspecified && secure_unspecified;
 
             if (detect_transport)
             {
@@ -844,7 +875,7 @@ void Client::connect()
                     if (announcement != announced_endpoint)
                     {
                         announced_endpoint = announcement;
-                        output_stream << announcement << std::endl;
+                        output_stream << announcement << "\n" << flush;
                     }
                 }
 
@@ -898,8 +929,8 @@ void Client::connect()
                         first_error = std::current_exception();
                         first_error_index = candidate_index;
                         if (is_interactive)
-                            std::cerr << "Connection to " << describe(candidate) << " failed, trying "
-                                      << describe(candidates[candidate_index + 1]) << "." << std::endl;
+                            error_stream << "Connection to " << describe(candidate) << " failed, trying "
+                                      << describe(candidates[candidate_index + 1]) << ".\n" << flush;
                         continue;
                     }
 
@@ -1002,10 +1033,10 @@ void Client::connect()
 
             if (is_interactive)
             {
-                std::cerr << "Connection attempt to database at " << connection_parameters.host << ":" << connection_parameters.port
-                          << " resulted in failure" << std::endl
-                          << getExceptionMessageForLogging(e, false) << std::endl
-                          << "Attempting connection to the next provided address" << std::endl;
+                error_stream << "Connection attempt to database at " << connection_parameters.host << ":" << connection_parameters.port
+                          << " resulted in failure\n"
+                          << getExceptionMessageForLogging(e, false) << "\n"
+                          << "Attempting connection to the next provided address\n" << flush;
             }
         }
     }
@@ -1028,7 +1059,7 @@ void Client::connect()
 
     if (is_interactive)
     {
-        output_stream << "Connected to " << server_name << " server version " << server_version << "." << std::endl << std::endl;
+        output_stream << "Connected to " << server_name << " server version " << server_version << ".\n\n" << flush;
 
 #if not CLICKHOUSE_CLOUD
         if (!config().has("no-server-client-version-message"))
@@ -1039,14 +1070,12 @@ void Client::connect()
             if (client_version_tuple < server_version_tuple)
             {
                 output_stream << "ClickHouse client version is older than ClickHouse server. "
-                          << "It may lack support for new features." << std::endl
-                          << std::endl;
+                          << "It may lack support for new features.\n\n" << flush;
             }
             else if (client_version_tuple > server_version_tuple && server_display_name != "clickhouse-cloud")
             {
                 output_stream << "ClickHouse server version is older than ClickHouse client. "
-                          << "It may indicate that the server is out of date and can be upgraded." << std::endl
-                          << std::endl;
+                          << "It may indicate that the server is out of date and can be upgraded.\n\n" << flush;
             }
         }
 #endif
@@ -1063,17 +1092,15 @@ void Client::connect()
             }
             catch (...)
             {
-                std::cerr << "Warning: could not switch to server time zone: " << time_zone
-                          << ", reason: " << getCurrentExceptionMessage(/* with_stacktrace = */ false) << std::endl
-                          << "Proceeding with local time zone." << std::endl
-                          << std::endl;
+                error_stream << "Warning: could not switch to server time zone: " << time_zone
+                          << ", reason: " << getCurrentExceptionMessage(/* with_stacktrace = */ false) << "\n"
+                          << "Proceeding with local time zone.\n\n" << flush;
             }
         }
         else
         {
-            std::cerr << "Warning: could not determine server time zone. "
-                      << "Proceeding with local time zone." << std::endl
-                      << std::endl;
+            error_stream << "Warning: could not determine server time zone. "
+                      << "Proceeding with local time zone.\n\n" << flush;
         }
     }
 
@@ -1112,8 +1139,8 @@ void Client::connect()
     }
 
     /// Substitute placeholders in the form of {name}.
-    /// The {display_name} placeholder is kept: it is substituted in getPrompt on every
-    /// call, because the current dialect is rendered next to the display name.
+    /// `getPrompt` substitutes `{display_name}` and `{database}` on each call because the
+    /// dialect shown next to the display name and the selected database can change.
     const std::map<String, String> prompt_substitutions{
         {"host", connection_parameters.host},
         {"port", toString(connection_parameters.port)},
@@ -1192,16 +1219,16 @@ void Client::printHelpMessage(const OptionsDescription & options_description)
 {
     output_stream << getHelpHeader() << "\n";
     if (options_description.main_description.has_value())
-        output_stream << options_description.main_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.main_description.value()) << "\n";
     if (options_description.external_description.has_value())
-        output_stream << options_description.external_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.external_description.value()) << "\n";
     if (options_description.hosts_and_ports_description.has_value())
-        output_stream << options_description.hosts_and_ports_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.hosts_and_ports_description.value()) << "\n";
 
     output_stream << "All settings are documented at https://clickhouse.com/docs/operations/settings/settings.\n";
     output_stream << getHelpFooter() << "\n";
     output_stream << "In addition, --param_name=value can be specified for substitution of parameters for parameterized queries.\n";
-    output_stream << "\nSee also: https://clickhouse.com/docs/en/integrations/sql-clients/cli\n";
+    output_stream << "\nSee also: https://clickhouse.com/docs/en/integrations/sql-clients/cli\n" << flush;
 }
 
 
@@ -1225,7 +1252,7 @@ void Client::addExtraOptions(OptionsDescription & options_description)
         ("quota_key", po::value<std::string>(), "A string to differentiate quotas when the user have keyed quotas configured on server")
         ("jwt", po::value<std::string>(), "Use JWT for authentication")
         ("one-time-password", po::value<std::string>(), "Time-based one-time password (TOTP) for two-factor authentication")
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         ("login", po::bool_switch(), "Use OAuth 2.0 device authorization grant to login")
         ("oauth-url", po::value<std::string>(), "OAuth / OIDC issuer base URL (used for endpoint discovery)")
         ("oauth-client-id", po::value<std::string>(), "The client ID for the OAuth 2.0 application")
@@ -1321,8 +1348,8 @@ void Client::processOptions(
         }
         catch (Exception & e)
         {
-            std::cerr << getExceptionMessageForLogging(e, false) << std::endl;
-            std::cerr << "Table №" << i << std::endl << std::endl;
+            error_stream << getExceptionMessageForLogging(e, false) << "\n";
+            error_stream << "Table №" << i << "\n\n" << flush;
             /// Avoid the case when error exit code can possibly overflow to normal (zero).
             auto exit_code = e.code() % 256;
             if (exit_code == 0)
@@ -1408,7 +1435,7 @@ void Client::processOptions(
         config().setString("jwt", options["jwt"].as<std::string>());
         config().setString("user", "");
     }
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (options["login"].as<bool>())
     {
         if (!options["user"].defaulted())
@@ -1442,6 +1469,9 @@ void Client::processOptions(
     }
     else
         config().setString("openSSL.client.invalidCertificateHandler.name", "RejectCertificateHandler");
+
+    if (config().has("password") && config().has("ssh-key-file"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--password' and '--ssh-key-file' cannot be specified at the same time");
 
     query_fuzzer_runs = options["query-fuzzer-runs"].as<int>();
     buzz_house_options_path = options.contains("buzz-house-config") ? options["buzz-house-config"].as<std::string>() : "";
@@ -1589,7 +1619,7 @@ void Client::readArguments(
 {
     // Default to oauth authentication for ClickHouse Cloud for a hostname argument.
     bool is_hostname_argument = false;
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (argc >= 2)
     {
         std::string_view first_arg(argv[1]);
@@ -1856,6 +1886,10 @@ int mainEntryClickHouseClient(int argc, char ** argv)
         GlobalThreadPool::shutdown();
     });
 
+    /// The client is destroyed by the time its exception is caught here, with its buffers:
+    /// the message about the exception is written to this one.
+    DB::MessageWriteBuffer error_stream(STDERR_FILENO);
+
     try
     {
         DB::Client client;
@@ -1865,18 +1899,18 @@ int mainEntryClickHouseClient(int argc, char ** argv)
     }
     catch (DB::Exception & e)
     {
-        std::cerr << DB::getExceptionMessageForLogging(e, false) << std::endl;
+        error_stream << DB::getExceptionMessageForLogging(e, false) << "\n" << DB::flush;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }
     catch (const boost::program_options::error & e)
     {
-        std::cerr << "Bad arguments: " << e.what() << std::endl;
+        error_stream << "Bad arguments: " << e.what() << "\n" << DB::flush;
         return DB::ErrorCodes::BAD_ARGUMENTS;
     }
     catch (...)
     {
-        std::cerr << DB::getCurrentExceptionMessage(true) << '\n';
+        error_stream << DB::getCurrentExceptionMessage(true) << '\n' << DB::flush;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }

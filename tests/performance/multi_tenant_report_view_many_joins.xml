@@ -1,0 +1,546 @@
+<test iceberg="0">
+    <!--
+        A reporting view over a multi-tenant schema, the way BI tools generate them: 30 joins at the top level and
+        57 joins in the query plan after the nested view and the subqueries are inlined.
+    -->
+
+    <substitutions>
+        <!-- Small dimensions with the same structure. `level` and `calendar` have no rows for the tenant of the view. -->
+        <substitution>
+            <name>dim</name>
+            <values>
+                <value>batch</value>
+                <value>absence_type</value>
+                <value>contract_type</value>
+                <value>level</value>
+                <value>period</value>
+                <value>rule</value>
+                <value>calendar</value>
+                <value>role</value>
+                <value>profile</value>
+                <value>state</value>
+                <value>country</value>
+            </values>
+        </substitution>
+        <!-- Tables that get a second, unmerged part with new versions of every tenth row. -->
+        <substitution>
+            <name>updated</name>
+            <values>
+                <value>task</value>
+                <value>plan</value>
+                <value>task_break</value>
+                <value>plan_break</value>
+                <value>custom_data</value>
+                <value>cycle</value>
+                <value>worker</value>
+                <value>contract</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE mtv_{dim} (host String, db String, id Int64, version UInt64, name Nullable(String), code Nullable(String), ref_id Nullable(Int64), amount Nullable(Decimal(20, 4)), exported Nullable(UInt8), created Nullable(DateTime64(3))) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_task (host String, db String, id Int64, version UInt64, plan_id Nullable(Int64), worker_id Nullable(Int64), creator_id Nullable(Int64), approver_id Nullable(Int64), contract_id Nullable(Int64), absence_id Nullable(Int64), absence_type_id Nullable(Int64), batch_id Nullable(Int64), unit_id Nullable(Int64), cycle_id Nullable(Int64), custom_id Nullable(Int64), cost Nullable(Decimal(19, 4)), total_time Nullable(Float64), is_absence Nullable(Int8), real_time Nullable(Int8), start_time Nullable(DateTime), end_time Nullable(DateTime), day Nullable(Date32), mealbreak Nullable(String), worker_comment Nullable(String), manager_comment Nullable(String), created Nullable(DateTime64(3)), modified Nullable(DateTime64(3))) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_plan (host String, db String, id Int64, version UInt64, unit_id Nullable(Int64), custom_id Nullable(Int64), cost Nullable(Decimal(19, 4)), total_time Nullable(Float64), published Nullable(UInt8), note Nullable(String), start_time Nullable(DateTime), end_time Nullable(DateTime), day Nullable(Date32), created Nullable(DateTime64(3)), modified Nullable(DateTime64(3))) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_task_break (host String, db String, task_id String, slot_index UInt8, id Int64, version UInt64, kind String, status Int32, minutes Int64, start_time Nullable(DateTime), end_time Nullable(DateTime)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, task_id, slot_index)</create_query>
+    <create_query>CREATE TABLE mtv_plan_break (host String, db String, plan_id String, slot_index UInt8, id Int64, version UInt64, kind String, status Int32, minutes Int64, start_time Nullable(DateTime), end_time Nullable(DateTime)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, plan_id, slot_index)</create_query>
+    <create_query>CREATE TABLE mtv_custom_data (host String, db String, id Int64, version UInt64, system String, f01 Nullable(String), f02 Nullable(String), f03 Nullable(String), f04 Nullable(String), f05 Nullable(String), f06 Nullable(String), f07 Nullable(String), f08 Nullable(String)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_custom_field (host String, db String, system String, id Int64, version UInt64, field Nullable(String), name Nullable(String), api_name Nullable(String), helptext Nullable(String)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, system, id)</create_query>
+    <create_query>CREATE TABLE mtv_worker (host String, db String, id Int64, version UInt64, user_id Nullable(Int64), company_id Nullable(Int64), contact_id Nullable(Int64), role_id Nullable(Int64), profile_id Nullable(Int64), address_id Nullable(Int64), postal_address_id Nullable(Int64), custom_id Nullable(Int64), first_name Nullable(String), last_name Nullable(String), display_name Nullable(String), position Nullable(String), active Nullable(Int32), gender Nullable(Int32), pronouns Nullable(Int32), start_date Nullable(Date32), termination_date Nullable(Date32), created Nullable(DateTime64(3)), modified Nullable(DateTime64(3))) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_contract (host String, db String, id Int64, version UInt64, worker_id Nullable(Int64), type_id Nullable(Int64), level_id Nullable(Int64), period_id Nullable(Int64), salary_rule_id Nullable(Int64), calendar_id Nullable(Int64), payroll_id Nullable(String), active Nullable(UInt8), created Nullable(DateTime64(3)), modified Nullable(DateTime64(3))) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_absence (host String, db String, id Int64, version UInt64, worker_id Nullable(Int64), approver_pay Nullable(Int64), approver_time Nullable(Int64), creator Nullable(Int64), days Nullable(Float64), hours Nullable(Float64), comment Nullable(String), date_start Nullable(Date32), date_end Nullable(Date32)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_cycle (host String, db String, id Int64, version UInt64, worker_id Nullable(Int64), period_id Nullable(Int64), paid Nullable(UInt8), paid_at Nullable(DateTime64(3))) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_company_period (host String, db String, id Int64, version UInt64, company_id Nullable(Int64), date_start Nullable(Date32), date_end Nullable(Date32)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_company (host String, db String, id Int64, version UInt64, name Nullable(String), code Nullable(String), parent_id Nullable(Int64), business_number Nullable(String)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_config_company (host String, db String, id Int64, version UInt64, company_id Nullable(Int64), key String, value Nullable(String)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_config (host String, db String, id Int64, version UInt64, key String, value Nullable(String)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_unit (host String, db String, id Int64, version UInt64, name Nullable(String), company_id Nullable(Int64)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_unit_company (_host String, _db String, unit_id Int64, unit_name Nullable(String), company_id Nullable(Int64), company_name Nullable(String), company_code Nullable(String)) ENGINE = MergeTree ORDER BY (_host, _db, unit_id)</create_query>
+    <create_query>CREATE TABLE mtv_workplace (host String, db String, id Int64, version UInt64, worker_id Nullable(Int64), company_id Nullable(Int64), contract1 Nullable(Int64), contract2 Nullable(Int64), contract3 Nullable(Int64)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_area_rate (host String, db String, id Int64, version UInt64, contract_id Nullable(Int64), type_id Nullable(Int64), unit_id Nullable(Int64), level_id Nullable(Int64), base_rate Nullable(Decimal(8, 2))) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_contact (host String, db String, id Int64, version UInt64, email Nullable(String), phone Nullable(String), emergency_name Nullable(String)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_address (host String, db String, id Int64, version UInt64, street Nullable(String), city Nullable(String), postcode Nullable(String), state_id Nullable(Int64), country_id Nullable(Int64)) ENGINE = ReplacingMergeTree(version) ORDER BY (host, db, id)</create_query>
+    <create_query>CREATE TABLE mtv_constant (kind String, code Int32, label String) ENGINE = MergeTree ORDER BY (kind, code)</create_query>
+    <create_query>CREATE TABLE mtv_directory (tenant_id String, version UInt64, payload String) ENGINE = ReplacingMergeTree(version) ORDER BY tenant_id</create_query>
+    <create_query>CREATE TABLE mtv_exclusion (tenant_id String, report_name String, id_value Nullable(String)) ENGINE = MergeTree ORDER BY (report_name, tenant_id)</create_query>
+
+    <!-- The nested view: one row per worker, with 14 joins. -->
+    <create_query>
+        CREATE VIEW mtv_worker_report AS
+        SELECT
+            e.host AS _host,
+            e.db AS _db,
+            e.id AS worker_id,
+            e.user_id AS user_id,
+            e.company_id AS worker_company_id,
+            e.first_name AS first_name,
+            e.last_name AS last_name,
+            e.display_name AS display_name,
+            concat(e.first_name, ' ', e.last_name) AS full_name,
+            e.position AS position,
+            e.start_date AS start_date,
+            e.termination_date AS termination_date,
+            e.created AS created,
+            e.modified AS modified,
+            esp.name AS profile_name,
+            esp.amount AS profile_max_hours,
+            er.name AS role_name,
+            ecomp.code AS company_code,
+            ecomp.name AS company_name,
+            ecomp.business_number AS company_business_number,
+            econt.email AS email,
+            econt.phone AS phone,
+            econt.emergency_name AS emergency_name,
+            concat(dema.street, ', ', dema.city, ' ', dema.postcode) AS main_address,
+            ma_state.name AS main_address_state,
+            ma_country.name AS main_address_country,
+            dpa.city AS postal_city,
+            cm_active.label AS status,
+            cm_gender.label AS gender,
+            cm_pronouns.label AS pronouns,
+            eap.payroll_ids AS active_payroll_ids,
+            ecf.custom_fields AS custom_fields
+        FROM (SELECT * FROM mtv_worker FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS e
+        LEFT JOIN (SELECT * FROM mtv_profile FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS esp ON (e.host = esp.host) AND (e.db = esp.db) AND (e.profile_id = esp.id)
+        LEFT JOIN (SELECT * FROM mtv_role FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS er ON (e.host = er.host) AND (e.db = er.db) AND (e.role_id = er.id)
+        LEFT JOIN (SELECT * FROM mtv_company FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS ecomp ON (e.host = ecomp.host) AND (e.db = ecomp.db) AND (e.company_id = ecomp.id)
+        LEFT JOIN (SELECT * FROM mtv_contact FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS econt ON (e.host = econt.host) AND (e.db = econt.db) AND (e.contact_id = econt.id)
+        LEFT JOIN (SELECT * FROM mtv_address FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS dema ON (e.host = dema.host) AND (e.db = dema.db) AND (e.address_id = dema.id)
+        LEFT JOIN (SELECT * FROM mtv_state FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS ma_state ON (e.host = ma_state.host) AND (e.db = ma_state.db) AND (dema.state_id = ma_state.id)
+        LEFT JOIN (SELECT * FROM mtv_country FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS ma_country ON (e.host = ma_country.host) AND (e.db = ma_country.db) AND (dema.country_id = ma_country.id)
+        LEFT JOIN (SELECT * FROM mtv_address FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}})) AS dpa ON (e.host = dpa.host) AND (e.db = dpa.db) AND (e.postal_address_id = dpa.id)
+        LEFT JOIN mtv_constant AS cm_active ON (cm_active.kind = 'worker_active') AND (e.active = cm_active.code)
+        LEFT JOIN mtv_constant AS cm_gender ON (cm_gender.kind = 'worker_gender') AND (e.gender = cm_gender.code)
+        LEFT JOIN mtv_constant AS cm_pronouns ON (cm_pronouns.kind = 'worker_pronouns') AND (e.pronouns = cm_pronouns.code)
+        LEFT JOIN
+        (
+            SELECT host, db, worker_id, arrayStringConcat(groupArray(payroll_id), ',') AS payroll_ids
+            FROM (SELECT * FROM mtv_contract FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}}))
+            WHERE active = 1
+            GROUP BY host, db, worker_id
+        ) AS eap ON (e.host = eap.host) AND (e.db = eap.db) AND (e.id = eap.worker_id)
+        LEFT JOIN
+        (
+            WITH
+                cf_defs_long AS
+                (
+                    SELECT
+                        host,
+                        db,
+                        system,
+                        toUInt16(substring(lower(field), 2, 3)) AS slot,
+                        max(replaceAll(replaceAll(concat(name, ' (', api_name, ')'), '\\', '\\\\'), '"', '\\"')) AS label,
+                        max(replaceAll(replaceAll(helptext, '\\', '\\\\'), '"', '\\"')) AS helptext
+                    FROM (SELECT * FROM mtv_custom_field FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}}) AND (system = 'Worker'))
+                    WHERE (field IS NOT NULL) AND match(lower(field), '^f[0-9]{{2,3}}$')
+                    GROUP BY host, db, system, slot
+                    HAVING label IS NOT NULL
+                ),
+                cf_defs AS
+                (
+                    SELECT host, db, system, arraySort(x -> (x.1), groupArray((slot, assumeNotNull(label), helptext))) AS fields
+                    FROM cf_defs_long
+                    GROUP BY host, db, system
+                )
+            SELECT
+                cfd.host AS host,
+                cfd.db AS db,
+                cfd.id AS cfd_id,
+                concat('{{', arrayStringConcat(arrayMap(f -> concat('"', f.2, ' - value":', if(isNull(cfd.vals[f.1]), 'null', concat('"', replaceAll(replaceAll(assumeNotNull(cfd.vals[f.1]), '\\', '\\\\'), '"', '\\"'), '"')), ',"', f.2, ' - helptext":', if(isNull(f.3), 'null', concat('"', assumeNotNull(f.3), '"'))), d.fields), ','), if(empty(d.fields), '', ','), '"__meta__": null', '}}') AS custom_fields
+            FROM (SELECT id, host, db, system, [f01, f02, f03, f04, f05, f06, f07, f08] AS vals FROM mtv_custom_data FINAL WHERE (db = {{v_db:String}}) AND (host = {{v_host:String}}) AND (system = 'Worker')) AS cfd
+            INNER JOIN cf_defs AS d ON (cfd.host = d.host) AND (cfd.db = d.db) AND (cfd.system = d.system)
+        ) AS ecf ON (e.host = ecf.host) AND (e.db = ecf.db) AND (e.custom_id = ecf.cfd_id)
+    </create_query>
+
+    <!-- The report: one row per task, with the tenant written into every subquery. -->
+    <create_query>
+        CREATE VIEW mtv_task_report AS
+        WITH
+            dir_details AS
+            (
+                SELECT
+                    tenant_id,
+                    splitByChar('.', assumeNotNull(coalesce(JSONExtractString(payload, 'dh', 'S'), JSONExtractString(payload, 'record', 'NewImage', 'dh', 'S'), '')))[1] AS db_host,
+                    coalesce(JSONExtractString(payload, 'dh', 'S'), JSONExtractString(payload, 'record', 'NewImage', 'dh', 'S')) AS original_db_host,
+                    coalesce(JSONExtractString(payload, 'dn', 'S'), JSONExtractString(payload, 'record', 'NewImage', 'dn', 'S')) AS db_name
+                FROM (SELECT * FROM mtv_directory FINAL)
+                WHERE coalesce(JSONExtractString(payload, 'sk', 'S'), JSONExtractString(payload, 'record', 'NewImage', 'sk', 'S')) = 'Tenant#Details'
+            ),
+            dir_kept AS
+            (
+                SELECT d.*
+                FROM dir_details AS d
+                LEFT JOIN mtv_exclusion AS ex ON (d.tenant_id = ex.tenant_id) AND (ex.report_name = 'tenant_details')
+                WHERE (d.db_host != 'host-sandbox') AND (ex.id_value IS NULL) AND (d.db_host = 'host-1') AND (d.db_name = 'tenant_1')
+            ),
+            dir_multi AS
+            (
+                SELECT db_host, db_name, count(*) AS tenant_count
+                FROM dir_kept
+                GROUP BY db_host, db_name
+                HAVING count(*) > 1
+            ),
+            dir_bridge AS
+            (
+                SELECT k.tenant_id, k.db_host, k.db_name
+                FROM dir_kept AS k
+                LEFT JOIN dir_multi AS m ON (k.db_host = m.db_host) AND (k.db_name = m.db_name)
+                WHERE (m.tenant_count IS NULL) OR ((m.tenant_count = 2) AND (lower(k.original_db_host) NOT LIKE '%-ro-%'))
+            )
+        SELECT
+            ts.id AS task_id,
+            ts.cost AS task_cost,
+            ts.plan_id AS plan_id,
+            ts.created AS task_created,
+            ts.modified AS task_modified,
+            ts.worker_id AS worker_id,
+            multiIf(ts.is_absence = 1, true, ts.is_absence = 0, false, NULL) AS task_is_absence,
+            multiIf(ts.real_time = 1, true, ts.real_time = 0, false, NULL) AS task_in_real_time,
+            ts.total_time AS task_total_time,
+            ts.worker_comment AS task_worker_comment,
+            ts.manager_comment AS task_manager_comment,
+            ts.day AS task_day,
+            ts.start_time AS task_start_time,
+            ts.end_time AS task_end_time,
+            if((ts.mealbreak IS NULL) OR (ts.mealbreak = ''), NULL, round(toInt32OrNull(splitByChar(':', assumeNotNull(ts.mealbreak))[1]) * 60 + toInt32OrNull(splitByChar(':', assumeNotNull(ts.mealbreak))[2]) + toInt32OrNull(splitByChar(':', assumeNotNull(ts.mealbreak))[3]) / 60., 2)) AS task_mealbreak_minutes,
+            stage.name AS batch_name,
+            stage.created AS batch_created,
+            lv.days AS absence_days,
+            lv.hours AS absence_hours,
+            lv.comment AS absence_comment,
+            lv.date_start AS absence_start,
+            lv.date_end AS absence_end,
+            lr.name AS absence_type_name,
+            lr.code AS absence_type_code,
+            multiIf(lr.exported = 1, true, lr.exported = 0, false, NULL) AS absence_type_exported,
+            ea.payroll_id AS contract_payroll_id,
+            ea.created AS contract_created,
+            ec.name AS contract_type_name,
+            ecl.name AS contract_level_name,
+            pp.name AS contract_period_name,
+            spr.name AS salary_rule_name,
+            spr.amount AS salary_rule_amount,
+            opr.name AS base_rule_name,
+            opr.code AS base_rule_code,
+            pcal.name AS calendar_name,
+            emp.display_name AS worker_display_name,
+            emp.full_name AS worker_full_name,
+            emp.position AS worker_position,
+            emp.start_date AS worker_start_date,
+            emp.profile_name AS worker_profile_name,
+            emp.role_name AS worker_role_name,
+            emp.company_name AS worker_company_name,
+            emp.email AS worker_email,
+            emp.emergency_name AS worker_emergency_name,
+            emp.main_address AS worker_main_address,
+            emp.main_address_state AS worker_main_address_state,
+            emp.main_address_country AS worker_main_address_country,
+            emp.postal_city AS worker_postal_city,
+            emp.status AS worker_status,
+            emp.gender AS worker_gender,
+            emp.pronouns AS worker_pronouns,
+            emp.active_payroll_ids AS worker_active_payroll_ids,
+            emp.custom_fields AS worker_custom_fields,
+            timeappr.display_name AS task_approved_by,
+            tscr.display_name AS task_created_by,
+            lvpayappr.display_name AS absence_pay_approved_by,
+            lvtimeappr.display_name AS absence_time_approved_by,
+            lvcreator.display_name AS absence_created_by,
+            touc.unit_name AS task_unit_name,
+            concat('[', touc.company_code, '] ', touc.unit_name) AS task_unit_name_with_company_code,
+            touc.company_name AS task_company_name,
+            dtctc.tzvalue AS task_company_timezone,
+            dectc.tzvalue AS worker_company_timezone,
+            r.cost AS plan_cost,
+            r.note AS plan_note,
+            r.published AS plan_published,
+            r.total_time AS plan_total_time,
+            r.day AS plan_day,
+            r.start_time AS plan_start_time,
+            r.end_time AS plan_end_time,
+            rouc.unit_name AS plan_unit_name,
+            rouc.company_name AS plan_company_name,
+            agg_comp.companies AS contract_companies,
+            tsl.rest_break_minutes AS task_rest_break_minutes,
+            tsl.meal_break_times AS task_meal_break_times,
+            tsl.rest_break_times AS task_rest_break_times,
+            tsl.meal_break_durations AS task_meal_break_durations,
+            tsl.rest_break_durations AS task_rest_break_durations,
+            rsl.rest_break_minutes AS plan_rest_break_minutes,
+            rsl.meal_break_times AS plan_meal_break_times,
+            rsl.rest_break_times AS plan_rest_break_times,
+            rsl.meal_break_durations AS plan_meal_break_durations,
+            rsl.rest_break_durations AS plan_rest_break_durations,
+            depc.paid AS cycle_paid,
+            depc.paid_at AS cycle_paid_at,
+            dcp.date_start AS cycle_period_start,
+            dcp.date_end AS cycle_period_end,
+            abr.base_rates AS contract_unit_rates,
+            tcf.custom_fields AS task_custom_fields,
+            rcf.custom_fields AS plan_custom_fields,
+            dir.tenant_id AS tenant_id
+        FROM (SELECT * FROM mtv_task FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS ts
+        LEFT JOIN (SELECT * FROM mtv_batch FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS stage ON (ts.host = stage.host) AND (ts.db = stage.db) AND (ts.batch_id = stage.id)
+        LEFT JOIN (SELECT * FROM mtv_absence FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS lv ON (ts.host = lv.host) AND (ts.db = lv.db) AND (ts.absence_id = lv.id)
+        LEFT JOIN (SELECT * FROM mtv_absence_type FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS lr ON (ts.host = lr.host) AND (ts.db = lr.db) AND (ts.absence_type_id = lr.id)
+        LEFT JOIN (SELECT * FROM mtv_contract FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS ea ON (ts.host = ea.host) AND (ts.db = ea.db) AND (ts.contract_id = ea.id)
+        LEFT JOIN (SELECT * FROM mtv_contract_type FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS ec ON (ts.host = ec.host) AND (ts.db = ec.db) AND (ea.type_id = ec.id)
+        LEFT JOIN (SELECT * FROM mtv_level FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS ecl ON (ts.host = ecl.host) AND (ts.db = ecl.db) AND (ea.level_id = ecl.id)
+        LEFT JOIN (SELECT * FROM mtv_period FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS pp ON (ts.host = pp.host) AND (ts.db = pp.db) AND (ea.period_id = pp.id)
+        LEFT JOIN (SELECT * FROM mtv_rule FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS spr ON (ts.host = spr.host) AND (ts.db = spr.db) AND (ea.salary_rule_id = spr.id)
+        LEFT JOIN (SELECT * FROM mtv_rule FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS opr ON (ts.host = opr.host) AND (ts.db = opr.db) AND (ec.ref_id = opr.id)
+        LEFT JOIN (SELECT * FROM mtv_calendar FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS pcal ON (ts.host = pcal.host) AND (ts.db = pcal.db) AND (ea.calendar_id = pcal.id)
+        LEFT JOIN (SELECT * FROM mtv_worker_report(v_db = 'tenant_1', v_host = 'host-1') WHERE (_db = 'tenant_1') AND (_host = 'host-1')) AS emp ON (ts.host = emp._host) AND (ts.db = emp._db) AND (ts.worker_id = emp.worker_id)
+        LEFT JOIN (SELECT * FROM mtv_worker FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS timeappr ON (ts.host = timeappr.host) AND (ts.db = timeappr.db) AND (ts.approver_id = timeappr.user_id)
+        LEFT JOIN (SELECT * FROM mtv_worker FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS tscr ON (ts.host = tscr.host) AND (ts.db = tscr.db) AND (ts.creator_id = tscr.user_id)
+        LEFT JOIN (SELECT * FROM mtv_worker FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS lvpayappr ON (ts.host = lvpayappr.host) AND (ts.db = lvpayappr.db) AND (lv.approver_pay = lvpayappr.user_id)
+        LEFT JOIN (SELECT * FROM mtv_worker FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS lvtimeappr ON (ts.host = lvtimeappr.host) AND (ts.db = lvtimeappr.db) AND (lv.approver_time = lvtimeappr.user_id)
+        LEFT JOIN (SELECT * FROM mtv_worker FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS lvcreator ON (ts.host = lvcreator.host) AND (ts.db = lvcreator.db) AND (lv.creator = lvcreator.user_id)
+        LEFT JOIN (SELECT * FROM mtv_unit_company WHERE (_db = 'tenant_1') AND (_host = 'host-1')) AS touc ON (ts.host = touc._host) AND (ts.db = touc._db) AND (ts.unit_id = touc.unit_id)
+        LEFT JOIN (SELECT * FROM mtv_plan FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS r ON (ts.host = r.host) AND (ts.db = r.db) AND (ts.plan_id = r.id)
+        LEFT JOIN (SELECT * FROM mtv_unit_company WHERE (_db = 'tenant_1') AND (_host = 'host-1')) AS rouc ON (ts.host = rouc._host) AND (ts.db = rouc._db) AND (r.unit_id = rouc.unit_id)
+        LEFT JOIN
+        (
+            SELECT
+                coalesce(multiIf(trimBoth(cf.value) IN ('#N/A', 'fake', 'EASTERN', 'Central/USA', 'Melbourne', 'New Zealand'), cef.value, cf.value), cef.value) AS tzvalue,
+                dc.host AS host,
+                dc.db AS db,
+                dc.id AS company
+            FROM (SELECT * FROM mtv_company FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS dc
+            LEFT JOIN (SELECT * FROM mtv_config_company FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS cf ON (dc.host = cf.host) AND (dc.db = cf.db) AND (dc.id = cf.company_id) AND (cf.key = 'TIMEZONE')
+            LEFT JOIN (SELECT * FROM mtv_config FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS cef ON (dc.host = cef.host) AND (dc.db = cef.db) AND (cef.key = 'TIMEZONE')
+        ) AS dtctc ON (ts.host = dtctc.host) AND (ts.db = dtctc.db) AND (touc.company_id = dtctc.company)
+        LEFT JOIN
+        (
+            SELECT
+                coalesce(multiIf(trimBoth(cf.value) IN ('#N/A', 'fake', 'EASTERN', 'Central/USA', 'Melbourne', 'New Zealand'), cef.value, cf.value), cef.value) AS tzvalue,
+                dc.host AS host,
+                dc.db AS db,
+                dc.id AS company
+            FROM (SELECT * FROM mtv_company FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS dc
+            LEFT JOIN (SELECT * FROM mtv_config_company FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS cf ON (dc.host = cf.host) AND (dc.db = cf.db) AND (dc.id = cf.company_id) AND (cf.key = 'TIMEZONE')
+            LEFT JOIN (SELECT * FROM mtv_config FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS cef ON (dc.host = cef.host) AND (dc.db = cef.db) AND (cef.key = 'TIMEZONE')
+        ) AS dectc ON (ts.host = dectc.host) AND (ts.db = dectc.db) AND (emp.worker_company_id = dectc.company)
+        LEFT JOIN
+        (
+            WITH
+                eaw_filtered AS
+                (
+                    SELECT host, db, company_id, contract1 AS contract_id
+                    FROM (SELECT * FROM mtv_workplace FINAL WHERE (db = 'tenant_1') AND (host = 'host-1'))
+                    WHERE (contract1 IS NOT NULL) AND (contract1 != 0)
+                    UNION ALL
+                    SELECT host, db, company_id, contract2 AS contract_id
+                    FROM (SELECT * FROM mtv_workplace FINAL WHERE (db = 'tenant_1') AND (host = 'host-1'))
+                    WHERE (contract2 IS NOT NULL) AND (contract2 != 0)
+                    UNION ALL
+                    SELECT host, db, company_id, contract3 AS contract_id
+                    FROM (SELECT * FROM mtv_workplace FINAL WHERE (db = 'tenant_1') AND (host = 'host-1'))
+                    WHERE (contract3 IS NOT NULL) AND (contract3 != 0)
+                ),
+                eaw_joined AS
+                (
+                    SELECT DISTINCT
+                        dea.host AS host,
+                        dea.db AS db,
+                        dea.id AS contract_id,
+                        dc.name AS company_name
+                    FROM (SELECT * FROM mtv_contract FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS dea
+                    INNER JOIN (SELECT DISTINCT host, db, company_id, contract_id FROM eaw_filtered) AS fw ON (dea.host = fw.host) AND (dea.db = fw.db) AND (dea.id = fw.contract_id)
+                    INNER JOIN (SELECT * FROM mtv_company FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS dc ON (dc.host = fw.host) AND (dc.db = fw.db) AND (dc.id = fw.company_id)
+                    WHERE (dc.name IS NOT NULL) AND (dc.name != '')
+                )
+            SELECT host, db, contract_id, arrayStringConcat(arraySort(groupUniqArray(company_name)), ',') AS companies
+            FROM eaw_joined
+            GROUP BY host, db, contract_id
+        ) AS agg_comp ON (ts.host = agg_comp.host) AND (ts.db = agg_comp.db) AND (ea.id = agg_comp.contract_id)
+        LEFT JOIN
+        (
+            SELECT
+                host,
+                db,
+                toInt64(task_id) AS task_id_int,
+                sum(multiIf(kind = 'rest', minutes, 0)) AS rest_break_minutes,
+                arrayStringConcat(groupArrayIf(concat(formatDateTime(assumeNotNull(start_time), '%H:%i'), '-', formatDateTime(assumeNotNull(end_time), '%H:%i')), (kind = 'meal') AND (status IN (0, 1, 2))), ',') AS meal_break_times,
+                arrayStringConcat(groupArrayIf(concat(formatDateTime(assumeNotNull(start_time), '%H:%i'), '-', formatDateTime(assumeNotNull(end_time), '%H:%i')), (kind = 'rest') AND (status IN (0, 1, 2))), ',') AS rest_break_times,
+                arrayStringConcat(groupArrayIf(toString(minutes), (kind = 'meal') AND (status IN (3, 4))), ',') AS meal_break_durations,
+                arrayStringConcat(groupArrayIf(toString(minutes), (kind = 'rest') AND (status IN (3, 4))), ',') AS rest_break_durations
+            FROM (SELECT id, task_id, db, host, slot_index, kind, status, minutes, start_time, end_time FROM mtv_task_break FINAL WHERE (db = 'tenant_1') AND (host = 'host-1'))
+            GROUP BY host, db, task_id
+        ) AS tsl ON (ts.host = tsl.host) AND (ts.db = tsl.db) AND (ts.id = tsl.task_id_int)
+        LEFT JOIN
+        (
+            SELECT
+                host,
+                db,
+                plan_id,
+                sum(multiIf(kind = 'rest', minutes, 0)) AS rest_break_minutes,
+                arrayStringConcat(groupArrayIf(concat(formatDateTime(assumeNotNull(start_time), '%H:%i'), '-', formatDateTime(assumeNotNull(end_time), '%H:%i')), (kind = 'meal') AND (status IN (0, 1, 2))), ',') AS meal_break_times,
+                arrayStringConcat(groupArrayIf(concat(formatDateTime(assumeNotNull(start_time), '%H:%i'), '-', formatDateTime(assumeNotNull(end_time), '%H:%i')), (kind = 'rest') AND (status IN (0, 1, 2))), ',') AS rest_break_times,
+                arrayStringConcat(groupArrayIf(toString(minutes), (kind = 'meal') AND (status IN (3, 4))), ',') AS meal_break_durations,
+                arrayStringConcat(groupArrayIf(toString(minutes), (kind = 'rest') AND (status IN (3, 4))), ',') AS rest_break_durations
+            FROM (SELECT * FROM mtv_plan_break FINAL WHERE (db = 'tenant_1') AND (host = 'host-1'))
+            GROUP BY host, db, plan_id
+        ) AS rsl ON (ts.host = rsl.host) AND (ts.db = rsl.db) AND (toString(r.id) = rsl.plan_id)
+        LEFT JOIN (SELECT * FROM mtv_cycle FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS depc ON (ts.host = depc.host) AND (ts.db = depc.db) AND (ts.cycle_id = depc.id)
+        LEFT JOIN (SELECT * FROM mtv_company_period FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS dcp ON (ts.host = dcp.host) AND (ts.db = dcp.db) AND (depc.period_id = dcp.id) AND (dcp.company_id = emp.worker_company_id)
+        LEFT JOIN
+        (
+            WITH abr_collapsed AS
+                (
+                    SELECT
+                        ar.host AS host,
+                        ar.db AS db,
+                        ar.contract_id AS contract_id,
+                        ar.type_id AS type_id,
+                        u.name AS unit_name,
+                        multiIf(ar.base_rate IS NOT NULL, ar.base_rate, ar.level_id IS NOT NULL, lvl.amount, NULL) AS base_rate,
+                        row_number() OVER (PARTITION BY u.name, ar.host, ar.db, ar.contract_id, ar.type_id ORDER BY multiIf(ar.base_rate IS NOT NULL, ar.base_rate, ar.level_id IS NOT NULL, lvl.amount, NULL) ASC) AS rn
+                    FROM (SELECT * FROM mtv_area_rate FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS ar
+                    INNER JOIN (SELECT * FROM mtv_unit FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS u ON (ar.host = u.host) AND (ar.db = u.db) AND (ar.unit_id = u.id)
+                    LEFT JOIN (SELECT * FROM mtv_level FINAL WHERE (db = 'tenant_1') AND (host = 'host-1')) AS lvl ON (ar.host = lvl.host) AND (ar.db = lvl.db) AND (ar.level_id = lvl.id)
+                )
+            SELECT
+                host,
+                db,
+                contract_id,
+                type_id,
+                concat('{{', arrayStringConcat(arrayMap(t -> (t.2), arraySort(t -> (t.1), groupArray((base_rate, concat('"', unit_name, '":"', coalesce(toString(CAST(base_rate, 'Nullable(Decimal(8, 2))')), ''), '"'))))), ','), '}}') AS base_rates
+            FROM abr_collapsed
+            WHERE rn = 1
+            GROUP BY host, db, contract_id, type_id
+        ) AS abr ON (ts.host = abr.host) AND (ts.db = abr.db) AND (ea.id = abr.contract_id) AND (ea.type_id = abr.type_id)
+        LEFT JOIN
+        (
+            WITH
+                cf_defs_long AS
+                (
+                    SELECT
+                        host,
+                        db,
+                        system,
+                        toUInt16(substring(lower(field), 2, 3)) AS slot,
+                        max(replaceAll(replaceAll(concat(name, ' (', api_name, ')'), '\\', '\\\\'), '"', '\\"')) AS label,
+                        max(replaceAll(replaceAll(helptext, '\\', '\\\\'), '"', '\\"')) AS helptext
+                    FROM (SELECT * FROM mtv_custom_field FINAL WHERE (db = 'tenant_1') AND (host = 'host-1') AND (system = 'Task'))
+                    WHERE (field IS NOT NULL) AND match(lower(field), '^f[0-9]{{2,3}}$')
+                    GROUP BY host, db, system, slot
+                    HAVING label IS NOT NULL
+                ),
+                cf_defs AS
+                (
+                    SELECT host, db, system, arraySort(x -> (x.1), groupArray((slot, assumeNotNull(label), helptext))) AS fields
+                    FROM cf_defs_long
+                    GROUP BY host, db, system
+                )
+            SELECT
+                cfd.host AS host,
+                cfd.db AS db,
+                cfd.id AS cfd_id,
+                concat('{{', arrayStringConcat(arrayMap(f -> concat('"', f.2, ' - value":', if(isNull(cfd.vals[f.1]), 'null', concat('"', replaceAll(replaceAll(assumeNotNull(cfd.vals[f.1]), '\\', '\\\\'), '"', '\\"'), '"')), ',"', f.2, ' - helptext":', if(isNull(f.3), 'null', concat('"', assumeNotNull(f.3), '"'))), d.fields), ','), if(empty(d.fields), '', ','), '"__meta__": null', '}}') AS custom_fields
+            FROM (SELECT id, host, db, system, [f01, f02, f03, f04, f05, f06, f07, f08] AS vals FROM mtv_custom_data FINAL WHERE (db = 'tenant_1') AND (host = 'host-1') AND (system = 'Task')) AS cfd
+            INNER JOIN cf_defs AS d ON (cfd.host = d.host) AND (cfd.db = d.db) AND (cfd.system = d.system)
+        ) AS tcf ON (tcf.host = ts.host) AND (tcf.db = ts.db) AND (tcf.cfd_id = ts.custom_id)
+        LEFT JOIN
+        (
+            WITH cf_defs_wide AS
+                (
+                    SELECT
+                        host,
+                        db,
+                        system,
+                        max(multiIf(lower(field) = 'f01', replaceAll(replaceAll(concat(name, ' (', api_name, ')'), '\\', '\\\\'), '"', '\\"'), NULL)) AS f01_label,
+                        max(multiIf(lower(field) = 'f01', replaceAll(replaceAll(helptext, '\\', '\\\\'), '"', '\\"'), NULL)) AS f01_helptext,
+                        max(multiIf(lower(field) = 'f02', replaceAll(replaceAll(concat(name, ' (', api_name, ')'), '\\', '\\\\'), '"', '\\"'), NULL)) AS f02_label,
+                        max(multiIf(lower(field) = 'f02', replaceAll(replaceAll(helptext, '\\', '\\\\'), '"', '\\"'), NULL)) AS f02_helptext,
+                        max(multiIf(lower(field) = 'f03', replaceAll(replaceAll(concat(name, ' (', api_name, ')'), '\\', '\\\\'), '"', '\\"'), NULL)) AS f03_label,
+                        max(multiIf(lower(field) = 'f03', replaceAll(replaceAll(helptext, '\\', '\\\\'), '"', '\\"'), NULL)) AS f03_helptext,
+                        max(multiIf(lower(field) = 'f04', replaceAll(replaceAll(concat(name, ' (', api_name, ')'), '\\', '\\\\'), '"', '\\"'), NULL)) AS f04_label,
+                        max(multiIf(lower(field) = 'f04', replaceAll(replaceAll(helptext, '\\', '\\\\'), '"', '\\"'), NULL)) AS f04_helptext
+                    FROM (SELECT * FROM mtv_custom_field FINAL WHERE (db = 'tenant_1') AND (host = 'host-1') AND (system = 'Plan'))
+                    WHERE field IS NOT NULL
+                    GROUP BY host, db, system
+                )
+            SELECT
+                cfd.host AS host,
+                cfd.db AS db,
+                cfd.id AS cfd_id,
+                concat('{{',
+                    coalesce(concat('"', d.f01_label, ' - value":', coalesce(concat('"', replaceAll(replaceAll(cfd.f01, '\\', '\\\\'), '"', '\\"'), '"'), 'null'), ','), ''),
+                    coalesce(concat('"', d.f01_label, ' - helptext":', coalesce(concat('"', d.f01_helptext, '"'), 'null'), ','), ''),
+                    coalesce(concat('"', d.f02_label, ' - value":', coalesce(concat('"', replaceAll(replaceAll(cfd.f02, '\\', '\\\\'), '"', '\\"'), '"'), 'null'), ','), ''),
+                    coalesce(concat('"', d.f02_label, ' - helptext":', coalesce(concat('"', d.f02_helptext, '"'), 'null'), ','), ''),
+                    coalesce(concat('"', d.f03_label, ' - value":', coalesce(concat('"', replaceAll(replaceAll(cfd.f03, '\\', '\\\\'), '"', '\\"'), '"'), 'null'), ','), ''),
+                    coalesce(concat('"', d.f03_label, ' - helptext":', coalesce(concat('"', d.f03_helptext, '"'), 'null'), ','), ''),
+                    coalesce(concat('"', d.f04_label, ' - value":', coalesce(concat('"', replaceAll(replaceAll(cfd.f04, '\\', '\\\\'), '"', '\\"'), '"'), 'null'), ','), ''),
+                    coalesce(concat('"', d.f04_label, ' - helptext":', coalesce(concat('"', d.f04_helptext, '"'), 'null'), ','), ''),
+                    '"__meta__": null', '}}') AS custom_fields
+            FROM (SELECT * FROM mtv_custom_data FINAL WHERE (db = 'tenant_1') AND (host = 'host-1') AND (system = 'Plan')) AS cfd
+            INNER JOIN cf_defs_wide AS d ON (cfd.host = d.host) AND (cfd.db = d.db) AND (cfd.system = d.system)
+        ) AS rcf ON (rcf.host = ts.host) AND (rcf.db = ts.db) AND (rcf.cfd_id = r.custom_id)
+        INNER JOIN dir_bridge AS dir ON (ts.host = dir.db_host) AND (ts.db = dir.db_name)
+        SETTINGS join_use_nulls = 1
+    </create_query>
+
+    <!-- Four tenants of the same size on two hosts; the view reads `tenant_1` on `host-1`. `n` is the `id` within the tenant. -->
+    <fill_query>INSERT INTO mtv_{dim} WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, concat('{dim} ', toString(n)), toString(cityHash64(n, 1) % 1000), cityHash64(n, 2) % 8000, cityHash64(n, 3) % 1000000 / 100, n % 3 = 0, toDateTime64(1735689600 + n, 3) FROM numbers(32000) WHERE (number % 4 != 1) OR ('{dim}' NOT IN ('level', 'calendar'))</fill_query>
+    <fill_query>INSERT INTO mtv_task WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, if(n % 10 = 0, NULL, n % 400000), cityHash64(n, 1) % 20000, 1000000 + cityHash64(n, 2) % 20000, if(n % 3 = 0, NULL, 1000000 + cityHash64(n, 3) % 20000), cityHash64(n, 4) % 30000, if(n % 20 = 0, cityHash64(n, 5) % 70000, NULL), if(n % 20 = 0, cityHash64(n, 6) % 8000, NULL), if(n % 3 = 0, NULL, cityHash64(n, 7) % 8000), cityHash64(n, 8) % 5000, cityHash64(n, 1) % 20000 + 20000 * (cityHash64(n, 9) % 7), if(n % 2 = 0, 20000 + n, NULL), cityHash64(n, 10) % 1000000 / 100, cityHash64(n, 11) % 1000 / 100, n % 20 = 0, n % 7 = 0, toDateTime(1735689600 + n * 60), toDateTime(1735689600 + n * 60 + 28800), toDate32('2025-01-01') + intDiv(n, 3000), if(n % 4 = 0, NULL, concat('00:', leftPad(toString(cityHash64(n, 12) % 60), 2, '0'), ':00')), if(n % 5 = 0, concat('comment ', toString(cityHash64(n, 13))), NULL), if(n % 9 = 0, concat('approved with a note ', toString(cityHash64(n, 14))), NULL), toDateTime64(1735689600 + n * 60, 3), toDateTime64(1735689600 + n * 61, 3) FROM numbers_mt(2000000)</fill_query>
+    <fill_query>INSERT INTO mtv_plan WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, cityHash64(n, 21) % 5000, if(n % 2 = 0, 20001 + n, NULL), cityHash64(n, 22) % 1000000 / 100, cityHash64(n, 23) % 1000 / 100, n % 5 != 0, if(n % 6 = 0, concat('note ', toString(cityHash64(n, 24))), NULL), toDateTime(1735689600 + n * 60), toDateTime(1735689600 + n * 60 + 28800), toDate32('2025-01-01') + intDiv(n, 3000), toDateTime64(1735689600 + n * 60, 3), toDateTime64(1735689600 + n * 61, 3) FROM numbers_mt(1600000)</fill_query>
+    <fill_query>INSERT INTO mtv_task_break WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), toString(intDiv(n, 2) * 2), n % 2, n, 1, if(cityHash64(n, 31) % 3 = 0, 'rest', 'meal'), cityHash64(n, 32) % 5, 10 + cityHash64(n, 33) % 50, toDateTime(1735689600 + n * 60), toDateTime(1735689600 + n * 60 + 1800) FROM numbers_mt(1600000)</fill_query>
+    <fill_query>INSERT INTO mtv_plan_break WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), toString(intDiv(n, 2) * 2), n % 2, n, 1, if(cityHash64(n, 41) % 3 = 0, 'rest', 'meal'), cityHash64(n, 42) % 5, 10 + cityHash64(n, 43) % 50, toDateTime(1735689600 + n * 60), toDateTime(1735689600 + n * 60 + 1800) FROM numbers_mt(1600000)</fill_query>
+    <!-- Custom values of all entity types share one table: ids below 20000 belong to workers, then even ids to tasks and odd ids to plans. -->
+    <fill_query>INSERT INTO mtv_custom_data WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, multiIf(n &lt; 20000, 'Worker', n % 2 = 0, 'Task', 'Plan'), if(n % 3 = 0, NULL, toString(cityHash64(n, 51) % 100000)), if(n % 4 = 0, NULL, concat('value "', toString(cityHash64(n, 52) % 1000), '"')), toString(cityHash64(n, 53)), if(n % 5 = 0, NULL, toString(cityHash64(n, 54) % 100)), NULL, if(n % 2 = 0, NULL, toString(cityHash64(n, 56) % 10)), toString(cityHash64(n, 57) % 1000000), if(n % 7 = 0, 'yes', 'no') FROM numbers_mt(2080000)</fill_query>
+    <fill_query>INSERT INTO mtv_custom_field WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), ['Worker', 'Task', 'Plan'][n % 3 + 1], n, 1, if(n &lt; 24, concat('f', leftPad(toString(intDiv(n, 3) + 1), 2, '0')), NULL), concat('Field ', toString(n)), concat('field_', toString(n)), if(n % 2 = 0, concat('Help for "field ', toString(n), '"'), NULL) FROM numbers(120)</fill_query>
+    <fill_query>INSERT INTO mtv_worker WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, 1000000 + n, cityHash64(n, 61) % 2000, n * 3, cityHash64(n, 62) % 8000, cityHash64(n, 63) % 8000, cityHash64(n, 64) % 30000, if(n % 4 = 0, cityHash64(n, 65) % 30000, NULL), n, concat('First', toString(cityHash64(n, 66) % 500)), concat('Last', toString(cityHash64(n, 67) % 5000)), concat('Worker ', toString(n)), if(n % 3 = 0, NULL, concat('Position ', toString(cityHash64(n, 68) % 50))), cityHash64(n, 69) % 3, cityHash64(n, 70) % 4, cityHash64(n, 71) % 5, toDate32('2015-01-01') + cityHash64(n, 72) % 3650, if(n % 10 = 0, toDate32('2025-01-01') + n % 300, NULL), toDateTime64(1735689600 + n, 3), toDateTime64(1735689600 + n * 2, 3) FROM numbers(80000)</fill_query>
+    <fill_query>INSERT INTO mtv_contract WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, cityHash64(n, 81) % 20000, cityHash64(n, 82) % 8000, if(n % 4 = 0, cityHash64(n, 83) % 8000, NULL), cityHash64(n, 84) % 8000, if(n % 3 = 0, cityHash64(n, 85) % 8000, NULL), cityHash64(n, 86) % 8000, concat('P', toString(n)), n % 3 != 0, toDateTime64(1735689600 + n, 3), toDateTime64(1735689600 + n * 2, 3) FROM numbers(120000)</fill_query>
+    <fill_query>INSERT INTO mtv_absence WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, cityHash64(n, 91) % 20000, if(n % 2 = 0, 1000000 + cityHash64(n, 92) % 20000, NULL), 1000000 + cityHash64(n, 93) % 20000, 1000000 + cityHash64(n, 94) % 20000, 1 + n % 5, 8 * (1 + n % 5), if(n % 4 = 0, concat('absence ', toString(cityHash64(n, 95))), NULL), toDate32('2025-01-01') + n % 365, toDate32('2025-01-01') + n % 365 + n % 5 FROM numbers(280000)</fill_query>
+    <fill_query>INSERT INTO mtv_cycle WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, n % 20000, cityHash64(toUInt64(n % 20000), 61) % 2000 + 2000 * (cityHash64(n, 102) % 15), n % 2 = 0, if(n % 2 = 0, toDateTime64(1735689600 + n * 600, 3), NULL) FROM numbers(600000)</fill_query>
+    <fill_query>INSERT INTO mtv_company_period WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, n % 2000, toDate32('2025-01-01') + intDiv(n, 2000) * 14, toDate32('2025-01-01') + intDiv(n, 2000) * 14 + 13 FROM numbers(120000)</fill_query>
+    <fill_query>INSERT INTO mtv_company WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, if(n % 50 = 0, '', concat('Company ', toString(n))), concat('C', toString(n)), if(n % 10 = 0, NULL, n - n % 10), toString(cityHash64(n, 111) % 100000000) FROM numbers(8000)</fill_query>
+    <fill_query>INSERT INTO mtv_config_company WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, n % 2000, ['TIMEZONE', 'LOCALE', 'CURRENCY', 'WEEK_START', 'DATE_FORMAT'][intDiv(n, 2000) + 1], ['Europe/Berlin', 'America/New_York', ' Melbourne ', 'Asia/Tokyo', '#N/A', 'Australia/Sydney', 'fake'][cityHash64(n, 121) % 7 + 1] FROM numbers(40000)</fill_query>
+    <fill_query>INSERT INTO mtv_config WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, if(n = 0, 'TIMEZONE', concat('KEY_', toString(n))), if(n = 0, 'UTC', toString(n)) FROM numbers(200)</fill_query>
+    <fill_query>INSERT INTO mtv_unit WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, concat('Unit ', toString(n % 500)), n % 2000 FROM numbers(20000)</fill_query>
+    <fill_query>INSERT INTO mtv_unit_company WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, concat('Unit ', toString(n % 500)), n % 2000, concat('Company ', toString(n % 2000)), concat('C', toString(n % 2000)) FROM numbers(20000)</fill_query>
+    <fill_query>INSERT INTO mtv_workplace WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, cityHash64(n, 131) % 20000, cityHash64(n, 132) % 2000, cityHash64(n, 133) % 30000, if(n % 3 = 0, cityHash64(n, 134) % 30000, 0), if(n % 10 = 0, cityHash64(n, 135) % 30000, NULL) FROM numbers(240000)</fill_query>
+    <fill_query>INSERT INTO mtv_area_rate WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, cityHash64(n, 141) % 30000, cityHash64(toUInt64(cityHash64(n, 141) % 30000), 82) % 8000, cityHash64(n, 143) % 5000, if(n % 2 = 0, cityHash64(n, 144) % 8000, NULL), if(n % 3 = 0, NULL, cityHash64(n, 145) % 10000 / 100) FROM numbers(8000)</fill_query>
+    <fill_query>INSERT INTO mtv_contact WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, concat('user', toString(n), '@example.com'), concat('+1555', leftPad(toString(n), 7, '0')), if(n % 2 = 0, concat('Contact ', toString(n)), NULL) FROM numbers(240000)</fill_query>
+    <fill_query>INSERT INTO mtv_address WITH intDiv(number, 4) AS n SELECT concat('host-', toString(number % 2)), concat('tenant_', toString(number % 4)), n, 1, concat(toString(n % 300), ' Main Street'), concat('City ', toString(n % 700)), leftPad(toString(n % 100000), 5, '0'), cityHash64(n, 151) % 8000, cityHash64(n, 152) % 8000 FROM numbers(120000)</fill_query>
+    <fill_query>INSERT INTO mtv_constant SELECT ['worker_active', 'worker_gender', 'worker_pronouns', 'other'][number % 4 + 1], intDiv(number, 4), concat('label ', toString(number)) FROM numbers(200)</fill_query>
+    <!-- One JSON document per tenant in one of two layouts. `JSONExtractString` returns an empty string for a missing path, so
+         the `coalesce` calls of the view never reach the nested layout, and `tenant_1` is in the flat one. -->
+    <fill_query>INSERT INTO mtv_directory SELECT toString(number), 1, if(number % 2 = 1, toJSONString(map('sk', map('S', if(number % 3 = 0, 'Tenant#Other', 'Tenant#Details')), 'dh', map('S', concat('host-', toString(number % 2), '.db.example.com')), 'dn', map('S', concat('tenant_', toString(number))))), toJSONString(map('record', map('NewImage', map('sk', map('S', if(number % 3 = 0, 'Tenant#Other', 'Tenant#Details')), 'dh', map('S', concat('host-', toString(number % 2), '.db.example.com')), 'dn', map('S', concat('tenant_', toString(number)))))))) FROM numbers(100000)</fill_query>
+    <fill_query>INSERT INTO mtv_exclusion SELECT toString(1000 + number * 7), if(number % 2 = 0, 'tenant_details', 'other'), toString(1000 + number * 7) FROM numbers(300)</fill_query>
+
+    <!-- One merged part with all rows plus one unmerged part with new versions of every tenth row, so that `FINAL` has rows to replace. -->
+    <fill_query>OPTIMIZE TABLE mtv_{updated} FINAL</fill_query>
+    <fill_query>SYSTEM STOP MERGES mtv_{updated}</fill_query>
+    <fill_query>INSERT INTO mtv_{updated} SELECT * REPLACE (2 AS version) FROM mtv_{updated} WHERE id % 10 = 3</fill_query>
+
+    <query>SELECT * FROM mtv_task_report LIMIT 501 FORMAT Null</query>
+
+    <drop_query>DROP VIEW IF EXISTS mtv_task_report</drop_query>
+    <drop_query>DROP VIEW IF EXISTS mtv_worker_report</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_{dim}</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_task</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_plan</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_task_break</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_plan_break</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_custom_data</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_custom_field</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_worker</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_contract</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_absence</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_cycle</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_company_period</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_company</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_config_company</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_config</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_unit</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_unit_company</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_workplace</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_area_rate</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_contact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_address</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_constant</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_directory</drop_query>
+    <drop_query>DROP TABLE IF EXISTS mtv_exclusion</drop_query>
+</test>

@@ -1,6 +1,6 @@
 -- two coordinates and a value: a tile for every pair, with a tooltip and the key of the colors
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s0" d="M25 56h66v16h-66z" fill-opacity="0.66"><title>x: 0
@@ -52,7 +52,7 @@ value: 2</title></path>
 </svg>
 -- the density of the rows: the tiles are squares of about ten pixels
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s0" d="M32 56h15v16h-15z" fill-opacity="0.57"><title>x: 5
@@ -121,7 +121,7 @@ count: 2</title></path>
 </svg>
 -- the number of the tiles along the horizontal axis is requested
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s0" d="M32 56h38v16h-38z" fill-opacity="0.72"><title>x: 5 – 9
@@ -178,23 +178,23 @@ count: 3</title></path>
 </svg>
 -- two series: a tile with both of them is of a mix of their colors
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="144" viewBox="0 0 240 144" role="img" aria-label="Two values">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}.s1{fill:#f47230}.l1{stroke:#f47230}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}.s1{fill:#e76624}.l1{stroke:#e76624}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}.s1{fill:#008a17}.l1{stroke:#008a17}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}.s1{fill:#338ced}.l1{stroke:#338ced}.dbbd0bb{fill:#bbd0bb}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s1" d="M12 62h70v32h-70z"><title>x: 0
 second: 2</title></path>
-<path fill="#b578a7" d="M84 62h70v32h-70z" fill-opacity="0.57"><title>x: 1
+<path class="dbbd0bb" fill="#bc6493" d="M84 62h70v32h-70z" fill-opacity="0.57"><title>x: 1
 first: 1
 second: 1</title></path>
 <path class="s0" d="M156 62h70v32h-70z"><title>x: 2
 first: 2</title></path>
 </g>
 <path class="axis" d="M12 94H228M48 94v4M120 94v4M192 94v4"/>
-<rect class="s0" x="12" y="37" width="10" height="10" rx="2"/>
-<rect class="s1" x="79" y="37" width="10" height="10" rx="2"/>
+<rect class="s0 k0" x="12" y="37" width="10" height="10"/>
+<rect class="s1 k1" x="79" y="37" width="10" height="10"/>
 <text x="12" y="27.2" class="title">Two values</text>
-<text x="28" y="45.6">first</text>
-<text x="95" y="45.6">second</text>
+<text x="28" y="45.6" class="k0">first</text>
+<text x="95" y="45.6" class="k1">second</text>
 <text x="48" y="111.6" text-anchor="middle">0</text>
 <text x="120" y="111.6" text-anchor="middle">1</text>
 <text x="192" y="111.6" text-anchor="middle">2</text>
@@ -202,7 +202,7 @@ first: 2</title></path>
 </svg>
 -- a row for every category, over dates
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s0" d="M92 56h65v24h-65z" fill-opacity="0.32"><title>day: 2026-02-02
@@ -252,7 +252,7 @@ value: 5</title></path>
 </svg>
 -- a stripe
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s0" d="M12 40h52v50h-52z"><title>x: 0
@@ -292,14 +292,14 @@ count: 2</title></path>
 </svg>
 -- no data
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <text x="12" y="23.6">count</text>
 <text x="120" y="93.6" text-anchor="middle">No data</text>
 </svg>
 -- the text from the data is escaped
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s0" d="M102 56h61v34h-61z"><title>&lt;b&gt;x&lt;/b&gt;: 0

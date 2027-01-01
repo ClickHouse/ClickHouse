@@ -227,7 +227,7 @@ using MergeTextIndexesTaskPtr = std::unique_ptr<MergeTextIndexesTask>;
 MutableDataPartStoragePtr createTemporaryTextIndexStorage(const DiskPtr & disk, const String & part_relative_path);
 
 /// Opens a substream of a text index.
-/// If `expected_buffer_size` is set, the read buffer of the dictionary or postings is limited to it.
+/// If `expected_buffer_size` is set, the read buffer of the dictionary, postings or positions is limited to it.
 /// Callers that use `seekToMark` out of file order (e.g. by token cardinality) must pass
 /// `use_page_cache_lookahead = false`, so the page cache looks ahead by one block instead of
 /// abandoning a wider request.

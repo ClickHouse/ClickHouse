@@ -113,7 +113,7 @@ SELECT 'after reattach', arraySort(groupArray(a.b.x)) FROM t_declared;
 DROP TABLE t_declared;
 DROP TABLE t_declared_ttl;
 
-SELECT '-- an EPHEMERAL column never takes a name from a stored one';
+SELECT '-- an EPHEMERAL column never takes a name that a stored one registers';
 DROP TABLE IF EXISTS t_ephemeral_first;
 DROP TABLE IF EXISTS t_ephemeral_last;
 CREATE TABLE t_ephemeral_first (j JSON(`m.size0` UInt64) EPHEMERAL, `j.m` Map(String, UInt64), d UInt64 DEFAULT j.m.size0) ENGINE = MergeTree ORDER BY tuple();
@@ -124,6 +124,20 @@ SELECT 'ephemeral', j.m.size0, d FROM t_ephemeral_first;
 SELECT 'ephemeral', j.m.size0, d FROM t_ephemeral_last;
 DROP TABLE t_ephemeral_first;
 DROP TABLE t_ephemeral_last;
+
+-- A path of a JSON column is not registered: a DEFAULT expression takes the name that the EPHEMERAL column declares, and
+-- a read, which does not see that column, takes the path with the index on it.
+DROP TABLE IF EXISTS t_ephemeral_path;
+CREATE TABLE t_ephemeral_path
+(
+    a JSON, `a.b` Tuple(x UInt64) EPHEMERAL, d UInt64 DEFAULT a.b.x,
+    INDEX i JSONAllPaths(a) TYPE bloom_filter GRANULARITY 1
+) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_ephemeral_path (a, `a.b`) VALUES ('{"b":{"x":7}}', tuple(9)), ('{"c":1}', tuple(8));
+SELECT 'ephemeral', a.b.x, d FROM t_ephemeral_path WHERE a.b.x = 7;
+SELECT 'ephemeral pruned', count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ephemeral_path WHERE a.b.x = 7 SETTINGS use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0)
+WHERE explain ILIKE '%Granules: 1/2%';
+DROP TABLE t_ephemeral_path;
 
 SELECT '-- of two EPHEMERAL columns, by the same rules';
 DROP TABLE IF EXISTS t_ephemeral_two;

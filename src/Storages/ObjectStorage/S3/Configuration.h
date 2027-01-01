@@ -134,6 +134,7 @@ public:
 
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return url.storage_name; }
+    [[nodiscard]] bool isURLUserInfoIgnored() const override { return url.user_info_ignored; }
     [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override;
     [[nodiscard]] std::string getNamespaceType() const override { return namespace_name; }
 
@@ -156,10 +157,11 @@ public:
     [[nodiscard]] std::string getPathInArchive() const override;
 
     void check(ContextPtr context) override;
+    void checkHeaders(ContextPtr context, IObjectStorage & object_storage) const override;
     void validateNamespace(const String & name) const override;
     [[nodiscard]] bool isStaticConfiguration() const override { return static_configuration; }
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) override;
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override;
 
     void addStructureAndFormatToArgsIfNeeded(
         ASTs & args,

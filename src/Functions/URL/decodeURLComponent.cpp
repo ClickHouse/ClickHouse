@@ -73,8 +73,7 @@ static size_t decodeURL(const char * __restrict src, size_t src_size, char * __r
         }
         else if (src_end - src_curr_pos < 3)
         {
-            src_curr_pos = src_end;
-            break;
+            ++src_curr_pos;
         }
         else
         {
@@ -92,10 +91,14 @@ static size_t decodeURL(const char * __restrict src, size_t src_size, char * __r
                 *dst_pos = octet;
                 ++dst_pos;
 
-                src_prev_pos = src_curr_pos + 3;
+                src_curr_pos += 3;
+                src_prev_pos = src_curr_pos;
             }
-
-            src_curr_pos += 3;
+            else
+            {
+                /// Not a valid escape: the '%' is copied as is, and the next byte may start one.
+                ++src_curr_pos;
+            }
         }
     }
 

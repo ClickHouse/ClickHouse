@@ -33,9 +33,11 @@ primary key	1
 no primary key	1
 ttl	[2,3]
 after reattach	[1,2,3]
--- an EPHEMERAL column never takes a name from a stored one
+-- an EPHEMERAL column never takes a name that a stored one registers
 ephemeral	2	2
 ephemeral	2	2
+ephemeral	7	9
+ephemeral pruned	1
 -- of two EPHEMERAL columns, by the same rules
 two ephemeral	['2','2']
 two ephemeral	['2','2']
