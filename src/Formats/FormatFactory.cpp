@@ -10,6 +10,7 @@
 #include <Interpreters/ProcessList.h>
 #include <IO/ParallelReadBuffer.h>
 #include <IO/SharedThreadPools.h>
+#include <IO/WithFileSize.h>
 #include <IO/WriteHelpers.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <Processors/Formats/IRowInputFormat.h>
@@ -903,8 +904,15 @@ std::unique_ptr<ReadBuffer> FormatFactory::wrapReadBufferIfNeeded(
     {
         try
         {
-            file_size = getFileSizeFromReadBuffer(buf);
-            parallel_read = file_size / 2 >= settings[Setting::max_download_buffer_size];
+            /// Use the non-throwing variant: an unknown file size (e.g. a chunked HTTP response
+            /// without a Content-Length header) is an expected situation here, not an error,
+            /// and every constructed exception is counted in `system.errors`.
+            std::optional<size_t> maybe_file_size = tryGetFileSizeFromReadBuffer(buf);
+            if (!maybe_file_size.has_value())
+                LOG_TRACE(getLogger("FormatFactory"), "Not using ParallelReadBuffer because the file size is unknown");
+            parallel_read = maybe_file_size.has_value() && *maybe_file_size / 2 >= settings[Setting::max_download_buffer_size];
+            if (parallel_read)
+                file_size = *maybe_file_size;
         }
         catch (const Poco::Exception & e)
         {
@@ -1490,6 +1498,14 @@ void FormatFactory::markOutputFormatPrefersLargeBlocks(const String & name)
     target = true;
 }
 
+void FormatFactory::markOutputFormatWritesProgress(const String & name)
+{
+    auto & target = getOrCreateCreators(name).writes_progress;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as writing progress", name);
+    target = true;
+}
+
 void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
 {
     auto & target = getOrCreateCreators(name).is_tty_friendly;
@@ -1654,10 +1670,22 @@ bool FormatFactory::checkIfOutputFormatPrefersLargeBlocks(const String & name) c
     return target.prefers_large_blocks;
 }
 
+bool FormatFactory::checkIfOutputFormatWritesProgress(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.writes_progress;
+}
+
 bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
 {
     const auto & target = getCreators(name);
     return target.is_tty_friendly;
+}
+
+bool FormatFactory::checkIfOutputFormatIsText(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.is_tty_friendly && target.supports_utf8_bom;
 }
 
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
