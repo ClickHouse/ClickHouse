@@ -425,6 +425,9 @@ Block IndexDescription::calculateForWriter(const Block & written_block) const
     Block result;
     for (const auto & required_column : expression->getRequiredColumns())
         result.insert(written_block.getByName(required_column));
+    /// An expression such as `materialize(1) + 1` reads no column.
+    if (result.columns() == 0)
+        result.setRowsWithoutColumns(written_block.rows());
     expression->execute(result);
     materializeBlockInplace(result);
     return result;

@@ -22,6 +22,12 @@ function	1	1
 Aa	q
 Bb	r
 function	1	1
+-- an index that reads no column
+the index is stored	1
+the index is stored	1
+1	42
+2	43
+3	44
 -- text index
 Aa	q
 Bb	r

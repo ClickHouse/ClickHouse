@@ -45,6 +45,17 @@ INSERT INTO t_nested VALUES (1, 'Aa', 'q'), (2, 'Bb', 'r');
 SELECT x, `lower(x)` FROM t_nested ORDER BY id;
 SELECT 'function', (SELECT count() FROM t_nested WHERE upper(lower(x)) = 'AA'), (SELECT count() FROM t_nested WHERE upper(lower(x)) = 'AA' SETTINGS use_skip_indexes = 0);
 
+SELECT '-- an index that reads no column';
+CREATE TABLE t_no_source (x UInt64, `materialize(1)` UInt8, INDEX i materialize(1) + 1 TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_no_source SETTINGS materialize_skip_indexes_on_insert = 0 VALUES (1, 42), (2, 43);
+ALTER TABLE t_no_source MATERIALIZE INDEX i;
+SELECT 'the index is stored', data_uncompressed_bytes > 0 FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_no_source' AND name = 'i';
+INSERT INTO t_no_source VALUES (3, 44);
+OPTIMIZE TABLE t_no_source FINAL;
+SELECT 'the index is stored', data_uncompressed_bytes > 0 FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_no_source' AND name = 'i';
+SELECT x, `materialize(1)` FROM t_no_source ORDER BY x;
+
 SELECT '-- text index';
 CREATE TABLE t_text (id UInt64, x String, `lower(x)` String, INDEX i lower(x) TYPE text(tokenizer = 'splitByNonAlpha'))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1, allow_suspicious_indices = 1;
@@ -66,4 +77,4 @@ ALTER TABLE t_mutation DELETE WHERE id = 2;
 SELECT name, `length(name)` FROM t_mutation ORDER BY id;
 SELECT 'function', (SELECT count() FROM t_mutation WHERE length(name) = 3), (SELECT count() FROM t_mutation WHERE length(name) = 3 SETTINGS use_skip_indexes = 0);
 
-DROP TABLE t_key, t_summing, t_tuple, t_nested, t_text, t_mutation;
+DROP TABLE t_key, t_summing, t_tuple, t_nested, t_no_source, t_text, t_mutation;
