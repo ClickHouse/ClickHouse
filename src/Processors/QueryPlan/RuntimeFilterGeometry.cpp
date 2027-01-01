@@ -47,7 +47,7 @@ void RuntimeFilterGeometry::validateTransported() const
             exact_bytes_limit);
 }
 
-void RuntimeFilterGeometry::write(WriteBuffer & out) const
+void RuntimeFilterGeometry::write(WriteBuffer & out, [[maybe_unused]] UInt64 task_version) const
 {
     writeVarUInt(exact_values_limit, out);
     writeVarUInt(exact_bytes_limit, out);
@@ -58,7 +58,7 @@ void RuntimeFilterGeometry::write(WriteBuffer & out) const
     writeBinary(max_ratio_of_set_bits_in_bloom_filter, out);
 }
 
-RuntimeFilterGeometry RuntimeFilterGeometry::read(ReadBuffer & in)
+RuntimeFilterGeometry RuntimeFilterGeometry::read(ReadBuffer & in, [[maybe_unused]] UInt64 task_version)
 {
     RuntimeFilterGeometry geometry;
     readVarUInt(geometry.exact_values_limit, in);

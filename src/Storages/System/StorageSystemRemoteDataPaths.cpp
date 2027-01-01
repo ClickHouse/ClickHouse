@@ -13,6 +13,7 @@
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Cached/CachedObjectStorage.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/Context.h>
@@ -22,6 +23,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Common/typeid_cast.h>
 
 namespace fs = std::filesystem;
 
@@ -48,7 +50,7 @@ public:
         SharedHeader header_,
         UInt64 max_block_size_,
         ContextPtr context_)
-        : ISource(header_)
+        : ISource(std::move(header_))
         , max_block_size(max_block_size_)
         , context(std::move(context_))
     {
@@ -496,7 +498,9 @@ Chunk SystemRemoteDataPathsSource::generate()
 
             if (cache)
             {
-                auto cache_paths = cache->tryGetCachePaths(FileCacheKey::fromPath(object.remote_path));
+                const auto object_storage = disk->getObjectStorage();
+                const auto cache_key = typeid_cast<const CachedObjectStorage &>(*object_storage).getCacheKey(object.remote_path);
+                auto cache_paths = cache->tryGetCachePaths(cache_key);
                 col_cache_paths->insert(Array(cache_paths.begin(), cache_paths.end()));
             }
             else

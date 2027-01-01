@@ -1,3 +1,4 @@
+SYSTEM FLUSH LOGS query_log;
 SELECT length(thread_ids) > 0
 FROM system.query_log
 WHERE (current_database = currentDatabase()) AND (event_date >= (today() - 1)) AND (lower(query) LIKE '%abcd%') AND (type = 'QueryFinish')

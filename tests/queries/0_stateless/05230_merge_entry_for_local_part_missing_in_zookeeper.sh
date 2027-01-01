@@ -35,8 +35,9 @@ OPTIMIZE TABLE t_merge_missing_znode_r1 FINAL;
 SYSTEM SYNC REPLICA t_merge_missing_znode_r2;
 "
 
-read -r part_name partition_id min_block max_block level <<< "$(${CLICKHOUSE_CLIENT} -q "
-    SELECT any(name), any(partition_id), any(min_block_number), any(max_block_number), any(level)
+read -r part_name partition_id min_block max_block level part_type part_storage_type <<< "$(${CLICKHOUSE_CLIENT} -q "
+    SELECT any(name), any(partition_id), any(min_block_number), any(max_block_number), any(level),
+        any(part_type), any(part_storage_type)
     FROM system.parts
     WHERE database = currentDatabase() AND table = 't_merge_missing_znode_r2' AND active
     HAVING count() = 1 AND sum(rows) = 100")"
@@ -68,7 +69,8 @@ echo -n 'the node of the local part is gone: '
 ${CLICKHOUSE_KEEPER_CLIENT} -q "ls '$zk_path/replicas/r2/parts'" | grep -c "$part_name"
 
 # A merge entry producing the part the replica already holds, written by hand because this state is
-# not reachable through SQL.
+# not reachable through SQL. The entry names the format of the part, which decides the format of a
+# part merged from it.
 ${CLICKHOUSE_KEEPER_CLIENT} -q "create '$zk_path/log/log-' 'format version: 4
 create_time: 2026-01-01 00:00:00
 source replica: r1
@@ -78,6 +80,8 @@ $source_parts
 into
 $part_name
 deduplicate: 0
+part_type: $part_type
+storage_type: $part_storage_type
 ' PERSISTENT SEQUENTIAL"
 
 # The task names the state and waits for the part check thread instead of merging or fetching the

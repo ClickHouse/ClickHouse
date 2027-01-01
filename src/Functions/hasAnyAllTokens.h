@@ -2,7 +2,7 @@
 
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 
 namespace DB
 {
@@ -26,7 +26,7 @@ struct HasAllTokensTraits
 };
 
 /// Map needle into a position (for bitmap operations).
-using TokensWithPosition = absl::flat_hash_map<String, UInt64>;
+using TokensWithPosition = AbslFlatHashMap<String, UInt64>;
 
 struct ITokenizer;
 

@@ -1,5 +1,4 @@
--- Tags: no-old-analyzer, no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
+-- Tags: no-old-analyzer
 
 -- A query with secret arguments stores no plan in `system.query_log.query_plan`. The `query`
 -- column hides them by their position in the AST, but in the plan they are constants inside
