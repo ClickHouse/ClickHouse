@@ -16,6 +16,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowNode.h>
 
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/FieldToDataType.h>
@@ -56,6 +57,7 @@ namespace Setting
     extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsBool transform_null_in;
     extern const SettingsInt64 optimize_const_name_size;
+    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
 }
 
 namespace ErrorCodes
@@ -756,12 +758,20 @@ private:
 class ActionsScopeNode
 {
 public:
-    explicit ActionsScopeNode(ActionsDAG & actions_dag_, QueryTreeNodePtr scope_node_)
+    explicit ActionsScopeNode(ActionsDAG & actions_dag_, QueryTreeNodePtr scope_node_, bool is_owner_lazily_executed_ = true)
         : actions_dag(actions_dag_)
         , scope_node(std::move(scope_node_))
+        , is_owner_lazily_executed(is_owner_lazily_executed_)
     {
         for (const auto & node : actions_dag.getNodes())
-            node_name_to_node[node.result_name] = &node;
+        {
+            /// A header can have several columns of one name. A reference to the name reads the first of them,
+            /// as the analyzer resolves it, so an input does not replace an earlier node of its name.
+            if (node.type == ActionsDAG::ActionType::INPUT)
+                node_name_to_node.emplace(node.result_name, &node);
+            else
+                node_name_to_node[node.result_name] = &node;
+        }
     }
 
     ActionsScopeNode(const ActionsScopeNode &) = delete;
@@ -774,6 +784,9 @@ public:
     {
         return scope_node;
     }
+
+    /// Whether the function that takes this lambda is lazily executed even if none of its arguments is.
+    [[nodiscard]] bool isOwnerLazilyExecuted() const { return is_owner_lazily_executed; }
 
     [[nodiscard]] bool containsNode(const std::string & node_name) const
     {
@@ -892,23 +905,39 @@ public:
         return node;
     }
 
-    const ActionsDAG::Node * addArrayJoinIfNecessary(const std::string & node_name, const ActionsDAG::Node * child)
-    {
-        auto it = node_name_to_node.find(node_name);
-        if (it != node_name_to_node.end())
-            return it->second;
-
-        const auto * node = &actions_dag.addArrayJoin(*child, node_name);
-        node_name_to_node[node->result_name] = node;
-
-        return node;
-    }
-
 private:
     std::unordered_map<std::string_view, const ActionsDAG::Node *> node_name_to_node;
     ActionsDAG & actions_dag;
     QueryTreeNodePtr scope_node;
+    bool is_owner_lazily_executed;
 };
+
+DataTypesWithConstInfo getTypesWithConstInfo(const ColumnsWithTypeAndName & arguments)
+{
+    DataTypesWithConstInfo types;
+    for (const auto & argument : arguments)
+        types.push_back({argument.type, argument.column != nullptr});
+    return types;
+}
+
+/// Only numbers are accepted: a string or an array copied for every array element can take too much memory.
+bool canBeCalculatedPerArrayElement(const FunctionNode & function_node, const ColumnsWithTypeAndName & arguments)
+{
+    const auto function = function_node.getFunction();
+    if (!function || !function->isDeterministic() || function->isStateful() || function->hasObservableSideEffects())
+        return false;
+
+    auto is_number = [](const DataTypePtr & type) { return removeLowCardinalityAndNullable(type)->isValueRepresentedByNumber(); };
+    return is_number(function_node.getResultType())
+        && std::ranges::all_of(arguments, [&](const auto & argument) { return argument.column || is_number(argument.type); });
+}
+
+bool isThrowingAndLazilyExecuted(const IFunctionBase & function, const ColumnsWithTypeAndName & arguments, ShortCircuitFunctionEvaluation mode)
+{
+    const auto types = getTypesWithConstInfo(arguments);
+    return function.canThrow(types)
+        && (mode == ShortCircuitFunctionEvaluation::FORCE_ENABLE || function.isSuitableForShortCircuitArgumentsExecution(types));
+}
 
 class PlannerActionsVisitorImpl
 {
@@ -977,10 +1006,10 @@ private:
         const std::string & override_column_name = {},
         const std::string & override_column_name_in_lambdas = {});
 
-    /// Whether the expression refers to an argument of a lambda on the actions stack.
-    [[nodiscard]] bool dependsOnLambdaArguments(const QueryTreeNodePtr & node) const;
+    /// The innermost scope on the actions stack whose lambda arguments the expression refers to, 0 if there is none.
+    [[nodiscard]] size_t getLambdaArgumentsLevel(const QueryTreeNodePtr & node) const;
 
-    NodeNameAndNodeMinLevel visitLambda(const QueryTreeNodePtr & node);
+    NodeNameAndNodeMinLevel visitLambda(const QueryTreeNodePtr & node, bool is_owner_lazily_executed);
 
     NodeNameAndNodeMinLevel makeSetForInFunction(const QueryTreeNodePtr & node);
 
@@ -995,6 +1024,8 @@ private:
     NodeNameAndNodeMinLevel visitQuery(const QueryTreeNodePtr & node);
 
     std::vector<ActionsScopeNode> actions_stack;
+    /// The scope of the short-circuit function whose lazily executed argument is being visited, 0 outside of such arguments.
+    size_t guard_level = 0;
     std::unordered_map<QueryTreeNodePtr, std::string> node_to_node_name;
     /// A node that uses a column shadowed by a lambda argument, and such a column itself, are named differently
     /// in lambda scopes and in the outermost scope, which has no lambda arguments (see `ActionNodeNameHelper`).
@@ -1217,8 +1248,9 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     return {constant_node_name_in_lambdas, Levels(0)};
 }
 
-bool PlannerActionsVisitorImpl::dependsOnLambdaArguments(const QueryTreeNodePtr & node) const
+size_t PlannerActionsVisitorImpl::getLambdaArgumentsLevel(const QueryTreeNodePtr & node) const
 {
+    size_t level = 0;
     VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{node.get()};
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
     while (!nodes_to_visit.empty())
@@ -1241,7 +1273,7 @@ bool PlannerActionsVisitorImpl::dependsOnLambdaArguments(const QueryTreeNodePtr 
                     const auto & scope_node = actions_stack[i].getScopeNode();
                     if (scope_node && scope_node->getNodeType() == QueryTreeNodeType::LAMBDA
                         && &scope_node->as<LambdaNode &>().getArguments() == column_source.get())
-                        return true;
+                        level = std::max(level, i);
                 }
             }
         }
@@ -1253,10 +1285,10 @@ bool PlannerActionsVisitorImpl::dependsOnLambdaArguments(const QueryTreeNodePtr 
         }
     }
 
-    return false;
+    return level;
 }
 
-PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitLambda(const QueryTreeNodePtr & node)
+PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitLambda(const QueryTreeNodePtr & node, bool is_owner_lazily_executed)
 {
     auto & lambda_node = node->as<LambdaNode &>();
     auto result_type = lambda_node.getResultType();
@@ -1275,7 +1307,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         lambda_arguments_names_and_types.emplace_back(lambda_argument_names[i], lambda_argument_types[i]);
 
     ActionsDAG lambda_actions_dag;
-    actions_stack.emplace_back(lambda_actions_dag, node);
+    actions_stack.emplace_back(lambda_actions_dag, node, is_owner_lazily_executed);
     action_node_name_helper.enterLambda(lambda_node);
 
     auto [lambda_expression_node_name, levels] = visitImpl(lambda_node.getExpression());
@@ -1434,7 +1466,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
     ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
+    /// Name the columns of the hint as those around it: in `PREWHERE` they are the columns of the table, not identifiers. A
+    /// hint reads them from the same columns, and its inputs are compared with those of the same hint in another analysis,
+    /// whose identifiers can be numbered otherwise.
+    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, use_column_identifier_as_action_node_name);
 
     for (const auto & argument : function_node.getArguments())
     {
@@ -1487,7 +1522,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     correlated_column_identifiers.reserve(correlated_columns.size());
     for (const auto & column : correlated_columns)
     {
-        correlated_column_identifiers.push_back(action_node_name_helper.calculateColumnNodeName(column));
+        /// An ALIAS column can be already replaced by its expression here, e.g. in PREWHERE.
+        correlated_column_identifiers.push_back(action_node_name_helper.calculateActionNodeNameOutsideLambdas(column));
     }
 
     correlated_subtrees.subqueries.emplace_back(
@@ -1608,7 +1644,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
      */
     bool is_input_node = function_node.isAggregationCall() || function_node.isWindowCall()
         || (actions_stack.front().containsInputOrConstantNode(outer_function_node_name)
-            && (actions_stack.size() == 1 || !dependsOnLambdaArguments(node)));
+            && (actions_stack.size() == 1 || getLambdaArgumentsLevel(node) == 0));
     if (is_input_node)
     {
         size_t actions_stack_size = actions_stack.size();
@@ -1628,6 +1664,26 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     /// An in-function is resolved with exactly two arguments, so the left operand alone remains.
     size_t function_arguments_size = ignore_set ? 1 : function_arguments.size();
 
+    /// A short-circuit function in a lambda protects only what is calculated in the lambda.
+    auto short_circuit_mode = ShortCircuitFunctionEvaluation::DISABLE;
+    if (actions_stack.size() > 1)
+        short_circuit_mode = planner_context->getQueryContext()->getSettingsRef()[Setting::short_circuit_function_evaluation];
+    const auto function_base = function_node.getFunction();
+    IFunctionBase::ShortCircuitSettings short_circuit_settings;
+    const bool is_short_circuit = short_circuit_mode != ShortCircuitFunctionEvaluation::DISABLE && function_base
+        && function_base->isShortCircuit(short_circuit_settings, function_arguments_size);
+
+    const size_t outer_guard_level = guard_level;
+    const size_t lambda_level = is_short_circuit || outer_guard_level ? getLambdaArgumentsLevel(node) : 0;
+    const bool is_below_guard = lambda_level < outer_guard_level;
+    const auto argument_columns = is_below_guard ? function_node.getArgumentColumns() : ColumnsWithTypeAndName{};
+    /// A function like `mapExists` is lazily executed only while its lambda captures a lazily executed function.
+    const bool is_movable = is_below_guard && !is_short_circuit && canBeCalculatedPerArrayElement(function_node, argument_columns)
+        && (short_circuit_mode == ShortCircuitFunctionEvaluation::FORCE_ENABLE
+            || std::all_of(actions_stack.begin() + lambda_level + 1, actions_stack.begin() + outer_guard_level + 1,
+                [](const auto & scope) { return scope.isOwnerLazilyExecuted(); }));
+    const size_t arguments_guard_level = is_below_guard && !is_movable ? 0 : outer_guard_level;
+
     Names function_arguments_node_names;
     function_arguments_node_names.reserve(function_arguments_size);
 
@@ -1643,10 +1699,15 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         }
 
         const auto & argument = function_arguments[function_argument_index];
+        guard_level = arguments_guard_level;
+        if (is_short_circuit && !short_circuit_settings.arguments_with_disabled_lazy_execution.contains(function_argument_index))
+            guard_level = std::max(arguments_guard_level, lambda_level);
 
         if (argument->getNodeType() == QueryTreeNodeType::LAMBDA)
         {
-            auto [node_name, node_levels] = visitLambda(argument);
+            const bool is_lazily_executed = function_base
+                && function_base->isSuitableForShortCircuitArgumentsExecution(getTypesWithConstInfo(function_node.getArgumentColumns()));
+            auto [node_name, node_levels] = visitLambda(argument, is_lazily_executed);
             function_arguments_node_names.push_back(std::move(node_name));
             levels.add(node_levels);
             continue;
@@ -1656,6 +1717,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         function_arguments_node_names.push_back(std::move(node_name));
         levels.add(node_levels);
     }
+
+    guard_level = outer_guard_level;
+    if (is_movable && isThrowingAndLazilyExecuted(*function_base, argument_columns, short_circuit_mode))
+        levels.set(outer_guard_level);
 
     ActionsDAG::NodeRawConstPtrs children;
     children.reserve(function_arguments_size);
@@ -1677,43 +1742,36 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     if (!canDisplaySecrets(planner_context->getQueryContext()))
         markFoldedSecretConstants(function_node, children);
 
-    if (function_node.getFunctionName() == "arrayJoin")
-    {
-        if (level != 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Expression in arrayJoin cannot depend on lambda argument: {} ",
-                function_arguments_node_names.at(0));
+    if (function_node.getFunctionName() == "arrayJoin" && level != 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Expression in arrayJoin cannot depend on lambda argument: {} ",
+            function_arguments_node_names.at(0));
 
-        actions_stack[level].addArrayJoinIfNecessary(result_node_name, children.at(0));
+    /// When group_by_use_nulls wraps GROUP BY key constants in Nullable after aggregation,
+    /// the ActionsDAG may contain Nullable nodes where the query tree function expects
+    /// non-Nullable arguments (because the function was resolved with pre-aggregation types).
+    /// In this case, rebuild the function via FunctionFactory with the actual argument types
+    /// so that the result type is correct.
+    /// An `IgnoreSet` node has one child against two expected types, so the loop below cannot see the mismatch.
+    bool argument_types_match = !ignore_set;
+    if (function_base && argument_types_match)
+    {
+        const auto & expected_types = function_base->getArgumentTypes();
+        for (size_t i = 0; argument_types_match && i < children.size() && i < expected_types.size(); ++i)
+            argument_types_match = children[i]->result_type->equals(*expected_types[i]);
+    }
+
+    if (!argument_types_match)
+    {
+        if (auto resolver = FunctionFactory::instance().tryGet(
+                function_node.getFunctionName(), planner_context->getQueryContext()))
+            actions_stack[level].addFunctionIfNecessary(result_node_name, children, resolver);
+        else
+            actions_stack[level].addFunctionIfNecessary(result_node_name, children, function_node);
     }
     else
     {
-        /// When group_by_use_nulls wraps GROUP BY key constants in Nullable after aggregation,
-        /// the ActionsDAG may contain Nullable nodes where the query tree function expects
-        /// non-Nullable arguments (because the function was resolved with pre-aggregation types).
-        /// In this case, rebuild the function via FunctionFactory with the actual argument types
-        /// so that the result type is correct.
-        /// An `IgnoreSet` node has one child against two expected types, so the loop below cannot see the mismatch.
-        bool argument_types_match = !ignore_set;
-        if (auto function_base = function_node.getFunction(); function_base && argument_types_match)
-        {
-            const auto & expected_types = function_base->getArgumentTypes();
-            for (size_t i = 0; argument_types_match && i < children.size() && i < expected_types.size(); ++i)
-                argument_types_match = children[i]->result_type->equals(*expected_types[i]);
-        }
-
-        if (!argument_types_match)
-        {
-            if (auto resolver = FunctionFactory::instance().tryGet(
-                    function_node.getFunctionName(), planner_context->getQueryContext()))
-                actions_stack[level].addFunctionIfNecessary(result_node_name, children, resolver);
-            else
-                actions_stack[level].addFunctionIfNecessary(result_node_name, children, function_node);
-        }
-        else
-        {
-            actions_stack[level].addFunctionIfNecessary(result_node_name, children, function_node);
-        }
+        actions_stack[level].addFunctionIfNecessary(result_node_name, children, function_node);
     }
 
     size_t actions_stack_size = actions_stack.size();
@@ -1761,7 +1819,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     correlated_column_identifiers.reserve(correlated_columns.size());
     for (const auto & column : correlated_columns)
     {
-        correlated_column_identifiers.push_back(action_node_name_helper.calculateColumnNodeName(column));
+        correlated_column_identifiers.push_back(action_node_name_helper.calculateActionNodeNameOutsideLambdas(column));
     }
 
     correlated_subtrees.subqueries.emplace_back(

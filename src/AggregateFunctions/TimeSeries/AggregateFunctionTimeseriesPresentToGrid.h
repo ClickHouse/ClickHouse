@@ -113,7 +113,7 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesPresentToGrid, Traits>;
     using Base::Base;
 
-    typename Traits::Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
+    typename Traits::Aggregator createAggregator() const
     {
         return {};
     }

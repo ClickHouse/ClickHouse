@@ -43,7 +43,7 @@ SELECT blob_type, snapshot_id, sequence_number, fields, compression_codec, prope
 FROM file('$OUT/types.puffin', PuffinMetadata) ORDER BY offset
 "
 
-echo "--- NULLs and empty strings are skipped, empty inputs give empty sketches ---"
+echo "--- NULLs are skipped and empty strings count once, empty inputs give empty sketches ---"
 $CLICKHOUSE_LOCAL -q "
 INSERT INTO FUNCTION file('$OUT/skipped.puffin', Puffin) SETTINGS $THETA, output_format_puffin_field_ids = '1,2'
 SELECT if(number % 2 = 0, '', toString(number)) AS s, CAST(NULL AS Nullable(Int32)) AS n FROM numbers(10)
