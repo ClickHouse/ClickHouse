@@ -157,7 +157,6 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     void prepareUpdateNodeDataAndStat(
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & new_stats,
         std::string_view new_data, KeeperStagingTransaction & staging);
-    /// Updates the parent's stats and creates the node.
     void prepareCreateNode(
         std::string_view parent_path, UncommittedNodeRef && parent_node, const KeeperNodeStats & new_parent_stats,
         std::string_view path, UncommittedNodeRef && node, const KeeperNodeStats & stats,
@@ -183,15 +182,12 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     struct UncommittedNode
     {
         std::shared_ptr<Node> node{nullptr};
-        /// The transactions that wrote this node, in increasing order without duplicates. Typically 1-2 entries.
-        /// Empty if the node was only read by the currently prepared transaction.
+        /// The transactions that wrote this node, in increasing order without duplicates. Empty if the node was only read.
         absl::InlinedVector<int64_t, 2> applied_zxids{};
 
-        /// Children that uncommitted transactions created, as an intrusive list: `first_created_child` of the parent, then
-        /// `next_sibling`. RemoveRecursive finds in it the children that the committed parent does not list yet.
-        /// A create also writes the parent, so the parent's entry outlives every create that is not committed. An entry
-        /// leaves the list when it or its parent's entry is erased. If the node still exists then, the committed parent
-        /// lists it.
+        /// Intrusive list of the children that uncommitted transactions created: the committed parent may not list them yet.
+        /// A create also writes the parent, so the parent's entry outlives every create that is not committed. An entry leaves
+        /// the list when it or its parent's entry is erased. If the node still exists then, the committed parent lists it.
         UncommittedNodesEntry * parent = nullptr; /// Null if not in the list of the parent.
         UncommittedNodesEntry * first_created_child = nullptr;
         UncommittedNodesEntry * prev_sibling = nullptr;
@@ -228,19 +224,16 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     UncommittedNodesMap uncommitted_nodes;
 
-    /// The committed node of each path that prefetchCommittedNodes() did not copy: null if there is none, else a node that
-    /// the request only reads. The views point into the current request; clearPrefetched() clears them.
+    /// Committed nodes (null if absent) of the paths that prefetchCommittedNodes() did not copy; views into the current request.
     /// No commit can change these paths while the request runs: a commit only changes paths that are in `uncommitted_nodes`.
     AbslFlatHashMap<std::string_view, const Node *> prefetched;
 
-    /// Adds `child` to the list of children created under `parent`, if it is not there yet.
     static void linkCreatedChild(UncommittedNodesEntry & parent, UncommittedNodesEntry & child);
     /// The only function that erases from `uncommitted_nodes`: takes the entry out of the lists it is in.
     void eraseUncommittedNode(UncommittedNodesIterator it);
 
-    /// The nodes written by each uncommitted transaction, one entry per transaction and node, for a faster cleanup.
-    /// Sorted by zxid: transactions are prepared in increasing order, cleaned up from the front once they are committed,
-    /// and rolled back from the back.
+    /// One entry per uncommitted transaction and node that it wrote, sorted by zxid: transactions are prepared in increasing
+    /// order, cleaned up from the front once they are committed, and rolled back from the back.
     struct UncommittedWrite
     {
         int64_t zxid = 0;
@@ -253,7 +246,6 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     std::vector<UncommittedNodesIterator> uncommitted_read_nodes;
 
     void eraseUnwrittenReadNodes();
-    /// Removes `write.zxid` from the node's `applied_zxids` and erases the node if it was the last one.
     void eraseUncommittedWrite(UncommittedWrite write);
 
     /// Main hashtable with nodes. Contain all information about data.
