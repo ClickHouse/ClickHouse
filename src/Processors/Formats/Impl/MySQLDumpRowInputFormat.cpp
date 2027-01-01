@@ -167,10 +167,22 @@ static void copyQuotedString(ReadBuffer & in, String * text, bool backslash_esca
     }
 }
 
-/// Copy the code of a statement after `SET` up to its `;`, or of a versioned comment up to its `*/`, without them. As in MySQL,
-/// a quoted string or a comment can contain them, and a versioned comment is code in a statement but a comment in a versioned comment.
+enum class StatementEnd : uint8_t
+{
+    Semicolon,
+    /// `DELIMITER` of the `mysql` client after its first word.
+    DelimiterCommand,
+    /// Any other end.
+    Other,
+};
+
+/// Copy the code of a statement up to its `;`, or of a versioned comment up to its `*/`, without them. As in MySQL, a quoted string
+/// or a comment can contain them, and a versioned comment is code in a statement but a comment in a versioned comment.
 /// `names_variable` is set if the code has a `@` outside quoted strings and comments.
-static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comment, bool backslash_escapes, bool * names_variable = nullptr)
+/// If `delimiter` is not empty, it ends the statement too, and in a stored program instead of `;`.
+static StatementEnd copyStatement(
+    ReadBuffer & in, String * text, bool until_end_of_comment, bool backslash_escapes, bool * names_variable = nullptr,
+    std::string_view delimiter = {}, bool is_program = false)
 {
     auto append = [&](char c)
     {
@@ -180,7 +192,8 @@ static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comm
 
     while (!in.eof())
     {
-        char * pos = find_first_symbols<';', '*', '\'', '"', '`', '/', '#', '-', '@'>(in.position(), in.buffer().end());
+        char * pos = delimiter.empty()
+            ? find_first_symbols<';', '*', '\'', '"', '`', '/', '#', '-', '@'>(in.position(), in.buffer().end()) : in.position();
         if (text)
             text->append(in.position(), pos);
         in.position() = pos;
@@ -189,12 +202,23 @@ static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comm
 
         const char c = *in.position();
         ++in.position();
-        if (c == ';' && !until_end_of_comment)
-            return;
+        if (c == ';' && !until_end_of_comment && !is_program)
+            return StatementEnd::Semicolon;
         if (c == '*' && until_end_of_comment && checkChar('/', in))
-            return;
+            return StatementEnd::Other;
 
         append(c);
+        if (!delimiter.empty())
+        {
+            if (text->ends_with(delimiter))
+            {
+                text->resize(text->size() - delimiter.size());
+                return StatementEnd::Other;
+            }
+            if (isWhitespaceASCII(c) && boost::iends_with(std::string_view(*text).substr(0, text->size() - 1), "\ndelimiter"))
+                return StatementEnd::DelimiterCommand;
+        }
+
         if (c == '@' && names_variable)
             *names_variable = true;
         else if (c == '\'')
@@ -220,6 +244,7 @@ static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comm
                 copyUntilEndOfLine(in, text);
         }
     }
+    return StatementEnd::Other;
 }
 
 /// Read all data until ';' into a string.
@@ -505,59 +530,33 @@ std::optional<MySQLDumpSessionState> evaluateSetValue(std::span<const SetToken> 
     return {};
 }
 
-/// MySQL compares the names of user variables by `utf8mb3_general_ci`, so a name with an escape, a non-ASCII character or a space
-/// at its end can be another spelling of any name, e.g. `@'m\ode'` and `@'mode '` are `@mode`.
-void forgetVariable(const String & name, MySQLDumpSession & session)
-{
-    if (name.ends_with(' ') || std::ranges::any_of(name, [](char c) { return c == '\\' || !isASCII(c); }))
-        session.variables.clear();
-    else
-        session.variables.erase(name);
-}
-
-/// Forget the user variables that a statement names, e.g. `@mode` in `SET @unused = (@mode := '')` or `SELECT '' INTO @mode`.
-void forgetNamedVariables(const SetTokens & tokens, MySQLDumpSession & session)
-{
-    for (size_t i = 0; i + 1 < tokens.size(); ++i)
-    {
-        if (tokens[i].isSymbol('@') && tokens[i + 1].kind != SetToken::Symbol && (i == 0 || !tokens[i - 1].isSymbol('@')))
-            forgetVariable(tokens[i + 1].text, session);
-    }
-}
-
 void forgetSession(MySQLDumpSession & session)
 {
     session.state = MySQLDumpSessionState{std::nullopt, std::nullopt};
     session.variables.clear();
 }
 
-/// Forget the variables that a statement names, if the reader cannot tell which of them it assigns.
-void forgetNamedSettings(std::string_view text, const SetTokens & tokens, MySQLDumpSession & session)
+/// Forget the settings that a statement names, and all user variables, if the reader cannot tell what the statement assigns.
+void forgetNamedSettings(const SetTokens & tokens, MySQLDumpSession & session)
 {
-    const String lower = Poco::toLower(String(text));
-    if (lower.contains("names") || lower.contains("charset") || lower.contains("character"))
+    auto names = [&](std::string_view part)
+    {
+        return std::ranges::any_of(tokens, [&](const SetToken & token) { return token.text.contains(part); });
+    };
+    if (names("names") || names("charset") || names("character"))
         session.state.charset.reset();
-    if (lower.contains("sql_mode"))
+    if (names("sql_mode"))
         session.state.backslash_escapes.reset();
-    forgetNamedVariables(tokens, session);
+    session.variables.clear();
 }
 
-/// Apply a statement other than `SET`, whose first word is `first_word`. A prepared statement or a procedure can change any setting.
-void applyOtherStatement(std::string_view first_word, const SetTokens & tokens, MySQLDumpSession & session)
-{
-    if (first_word == "execute" || first_word == "call")
-        forgetSession(session);
-    else
-        forgetNamedVariables(tokens, session);
-}
-
-/// Apply a `SET` statement, from its token `first`, to `character_set_client`, `sql_mode` and user variables. MySQL changes nothing
-/// if one assignment fails, so the values that the statement assigns become unknown, unless the reader knows each assignment.
-void applySetStatement(std::string_view text, const SetStatement & statement, size_t first, MySQLDumpSession & session)
+/// Apply a `SET` statement to `character_set_client`, `sql_mode` and user variables. MySQL changes nothing if one assignment fails,
+/// so the values that the statement assigns become unknown, unless the reader knows each assignment.
+void applySetStatement(const SetStatement & statement, MySQLDumpSession & session)
 {
     const SetTokens & tokens = statement.tokens;
     size_t end = tokens.size();
-    if (end > first && tokens[end - 1].isSymbol(';'))
+    if (end > 1 && tokens[end - 1].isSymbol(';'))
         --end;
 
     enum class Target : uint8_t
@@ -594,7 +593,7 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
     bool parsed = true;
     bool certain = statement.certain;
     bool global = false;
-    for (size_t pos = first; parsed;)
+    for (size_t pos = 1; parsed;)
     {
         /// A modifier holds for the next assignments of the statement, and is followed by a variable name.
         bool has_modifier = true;
@@ -664,6 +663,10 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
                 break;
             }
 
+            /// An expression can assign a user variable, e.g. `(@mode := '')`, or call a stored function that does.
+            if (std::ranges::any_of(value, [](const SetToken & token) { return token.isSymbol('(') || token.isSymbol('='); }))
+                session.variables.clear();
+
             const auto result = evaluateSetValue(value, /*word_is_string=*/ !is_user_variable, session);
             if (is_user_variable)
             {
@@ -696,13 +699,9 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
 
     if (!parsed || !statement.certain)
     {
-        forgetNamedSettings(text, tokens, session);
+        forgetNamedSettings(tokens, session);
         return;
     }
-
-    /// An expression that the reader cannot evaluate can assign a variable, e.g. `(@mode := '')`.
-    if (!certain)
-        forgetNamedVariables(tokens, session);
 
     for (const auto & assignment : assignments)
     {
@@ -713,7 +712,12 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
         else if (assignment.target == Target::Variable)
         {
             static constexpr size_t max_variables = 1024;
-            forgetVariable(assignment.variable, session);
+            /// MySQL compares the names by `utf8mb3_general_ci`, so a name with an escape, a non-ASCII character or a space at its
+            /// end can be another spelling of any name, e.g. `@'m\ode'` and `@'mode '` are `@mode`.
+            if (assignment.variable.ends_with(' ')
+                || std::ranges::any_of(assignment.variable, [](char c) { return c == '\\' || !isASCII(c); }))
+                session.variables.clear();
+            session.variables.erase(assignment.variable);
             /// The tokenizer splits an unquoted name with a dot, e.g. `@a.b`, so an assignment to such a variable can be missed.
             if (certain && (assignment.value.charset || assignment.value.backslash_escapes) && session.variables.size() < max_variables
                 && std::ranges::all_of(assignment.variable, isWordCharASCII))
@@ -722,9 +726,105 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
     }
 }
 
+/// Whether the text defines a stored program, e.g. a trigger, which can have a `;` in its body.
+bool isProgramDefinition(const SetTokens & tokens, bool starts_statement)
+{
+    if (tokens.empty())
+        return false;
+    /// The text can be only the body, after `/*!50003 CREATE TRIGGER ... */`.
+    if (!starts_statement)
+        return !tokens[0].isWord("table") && !tokens[0].isWord("view");
+    if (!tokens[0].isWord("create") && !tokens[0].isWord("alter"))
+        return false;
+
+    for (const auto & token : tokens)
+    {
+        if (token.isWord("table") || token.isWord("view"))
+            return false;
+        if (token.isWord("procedure") || token.isWord("function") || token.isWord("trigger") || token.isWord("event"))
+            return true;
+    }
+    return false;
 }
 
-/// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and apply it if it is a whole `SET` statement.
+/// Whether nothing follows the outer block of a stored program, which is `BEGIN` ... `END` or a statement such as `IF` ... `END IF`.
+bool isOneProgram(const SetTokens & tokens)
+{
+    auto is_word = [&](size_t i, std::initializer_list<std::string_view> words)
+    {
+        return i < tokens.size() && std::ranges::any_of(words, [&](std::string_view word) { return tokens[i].isWord(word); });
+    };
+
+    Int64 depth = 0;
+    bool is_complete = true;
+    for (size_t i = 0; i < tokens.size(); ++i)
+    {
+        if (is_word(i, {"end"}))
+        {
+            /// `IF` can also be a function, so only its end is known.
+            if (!is_word(i + 1, {"if", "loop", "repeat", "while"}))
+                --depth;
+            else if (depth == 0)
+                is_complete = true;
+        }
+        else if (is_word(i, {"begin", "case"}) && (i == 0 || !is_word(i - 1, {"end"})))
+            ++depth;
+        else if (depth == 0 && tokens[i].isSymbol(';') && i + 1 < tokens.size() && !tokens[i + 1].isSymbol(';'))
+            is_complete = false;
+        else if (depth == 0 && i > 0 && is_word(i, {"create", "alter"}))
+            return false;
+    }
+    return is_complete && depth == 0;
+}
+
+/// Whether the statement fills the table that it creates by a query.
+bool isCreateTableFromQuery(const SetTokens & tokens)
+{
+    size_t pos = 0;
+    while (pos < tokens.size() && !tokens[pos].isWord("table"))
+        ++pos;
+    if (pos >= 5)
+        return false;
+
+    for (++pos; pos < tokens.size(); ++pos)
+    {
+        if (tokens[pos].isWord("select") || tokens[pos].isWord("table"))
+            return true;
+        /// Not `VALUES LESS THAN` or `VALUES IN` of a partition.
+        if (tokens[pos].isWord("values") && pos + 1 < tokens.size() && !tokens[pos + 1].isWord("less") && !tokens[pos + 1].isWord("in"))
+            return true;
+    }
+    return false;
+}
+
+/// Apply a statement, or a part of it if `starts_statement` is false.
+void applyStatement(const SetStatement & statement, bool starts_statement, MySQLDumpSession & session)
+{
+    const SetTokens & tokens = statement.tokens;
+    if (tokens.empty())
+        return;
+
+    const SetToken & first = tokens[0];
+    const bool is_definition = !starts_statement || first.isWord("create") || first.isWord("alter") || first.isWord("drop");
+    if (is_definition && std::ranges::any_of(tokens, [](const SetToken & token) { return token.isSymbol('@'); }))
+        session.has_program_with_variables = true;
+
+    /// MySQL restores `sql_mode` and `character_set_client` at the end of a stored program, so of the other statements only a prepared
+    /// one can change them. Any query can assign user variables, also by a stored program that it runs.
+    if (first.isWord("set") && starts_statement)
+        applySetStatement(statement, session);
+    else if (first.isWord("set"))
+        forgetNamedSettings(tokens, session);
+    else if (first.isWord("execute"))
+        forgetSession(session);
+    else if (is_definition ? isCreateTableFromQuery(tokens)
+                           : !first.isWord("lock") && !first.isWord("unlock") && !first.isWord("use") && !first.isWord("commit"))
+        session.variables.clear();
+}
+
+}
+
+/// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and apply it.
 /// `starts_statement` is false if its statement starts before it. Returns whether the text after it starts a statement.
 static bool readVersionedComment(ReadBuffer & in, bool starts_statement, MySQLDumpSession & session)
 {
@@ -751,24 +851,66 @@ static bool readVersionedComment(ReadBuffer & in, bool starts_statement, MySQLDu
 
     skipWhitespaceIfAny(in);
     const bool ends_statement = in.eof() || checkChar(';', in);
-    if (!statement.tokens[0].isWord("set"))
-        applyOtherStatement(statement.tokens[0].text, statement.tokens, session);
-    else if (!ends_statement)
+    if (statement.tokens[0].isWord("set") && !ends_statement)
     {
         /// The statement goes on after the comment, e.g. `/*!40101 SET */ sql_mode = ''`, so the reader cannot tell what it does.
         forgetSession(session);
     }
-    else if (!starts_statement || (session.has_custom_delimiter && !checkChar(';', in)))
-    {
-        /// It can be a part of a stored program, which does not run. `mysqldump --events` ends a whole statement with `;;`.
-        forgetNamedSettings(code, statement.tokens, session);
-    }
     else
     {
         statement.certain = statement.certain && runs;
-        applySetStatement(code, statement, 1, session);
+        applyStatement(statement, starts_statement, session);
     }
     return ends_statement || (starts_statement && !runs);
+}
+
+/// Read a `DELIMITER` command of the `mysql` client after its first word.
+static void readDelimiter(ReadBuffer & in, MySQLDumpSession & session)
+{
+    String line;
+    copyUntilEndOfLine(in, &line);
+    boost::trim(line);
+    line.resize(std::min(line.size(), line.find_first_of(" \t")));
+    session.delimiter = line == ";" ? "" : line;
+}
+
+/// Read the rest of a statement after its first characters `text`, and apply it. Returns its text.
+static String readStatement(ReadBuffer & in, String text, bool starts_statement, MySQLDumpSession & session)
+{
+    const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
+    auto copy = [&](bool is_program)
+    {
+        return copyStatement(
+            in, &text, /*until_end_of_comment=*/ false, backslash_escapes != false, nullptr, session.delimiter, is_program);
+    };
+    auto tokenize = [&] { return tokenizeSetStatement(text, /*inside_versioned_comment=*/ false, backslash_escapes); };
+
+    StatementEnd end = copy(/*is_program=*/ false);
+    SetStatement statement = tokenize();
+    if (end == StatementEnd::Semicolon && !session.delimiter.empty() && isProgramDefinition(statement.tokens, starts_statement))
+    {
+        text.push_back(';');
+        end = copy(/*is_program=*/ true);
+        statement = tokenize();
+        if (!isOneProgram(statement.tokens))
+            forgetSession(session);
+    }
+
+    applyStatement(statement, starts_statement, session);
+    if (end == StatementEnd::DelimiterCommand)
+        readDelimiter(in, session);
+    return text;
+}
+
+static String readWord(ReadBuffer & in)
+{
+    String word;
+    while (!in.eof() && (isAlphaASCII(*in.position()) || *in.position() == '_'))
+    {
+        word += *in.position();
+        ++in.position();
+    }
+    return word;
 }
 
 static bool skipUntilRowStartedWithOneOfKeywords(
@@ -783,26 +925,24 @@ static bool skipUntilRowStartedWithOneOfKeywords(
             return false;
 
         /// A comment or a `SET` statement can be followed by another statement on the same line.
-        if (checkString("/*", in))
+        if (checkChar('/', in))
         {
-            if (checkChar('!', in))
+            if (!checkChar('*', in))
+                readStatement(in, "/", starts_statement, session);
+            else if (checkChar('!', in))
                 starts_statement = readVersionedComment(in, starts_statement, session);
             else
                 copyComment(in, nullptr);
         }
         else if (checkString("--", in) || checkChar('#', in))
             skipToNextLineOrEOF(in);
+        else if (checkString("\\d", in))
+            readDelimiter(in, session);
         else if (checkChar(';', in))
             starts_statement = true;
         else
         {
-            String keyword;
-            while (!in.eof() && isSetWordChar(*in.position()))
-            {
-                keyword.push_back(*in.position());
-                ++in.position();
-            }
-            boost::to_lower(keyword);
+            const String keyword = boost::to_lower_copy(readWord(in));
             if ((in.eof() || isWhitespaceASCII(*in.position())) && keywords.contains(keyword))
             {
                 keyword_out = keyword;
@@ -811,29 +951,11 @@ static bool skipUntilRowStartedWithOneOfKeywords(
                 return true;
             }
 
-            String text;
-            const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
-            copyStatement(in, &text, /*until_end_of_comment=*/ false, backslash_escapes != false);
-            const SetStatement statement = tokenizeSetStatement(text, /*inside_versioned_comment=*/ false, backslash_escapes);
-            const SetTokens & tokens = statement.tokens;
-
-            /// After `DELIMITER $$` or `\d $$` of the `mysql` client, a `;` can end a part of a stored program, which does not run, and
-            /// the text before it can have several statements. The text of `DELIMITER ;` can end with the one before it.
-            const bool is_delimiter = keyword == "delimiter" || (keyword.empty() && text.starts_with("\\d"));
-            const bool may_be_part_of_statement = session.has_custom_delimiter || is_delimiter || !starts_statement;
+            if (keyword == "delimiter")
+                readDelimiter(in, session);
+            else
+                readStatement(in, keyword, starts_statement, session);
             starts_statement = true;
-            if (tokens.empty() ? is_delimiter : tokens.back().isWord("delimiter"))
-                session.has_custom_delimiter = !in.eof() && *in.position() == ';';
-            else if (is_delimiter)
-                session.has_custom_delimiter = true;
-
-            if (may_be_part_of_statement)
-                forgetNamedSettings(text, tokens, session);
-
-            if (keyword != "set")
-                applyOtherStatement(keyword, tokens, session);
-            else if (!may_be_part_of_statement)
-                applySetStatement(text, statement, 0, session);
         }
     }
 }
@@ -991,13 +1113,7 @@ static void skipInsertModifiersAndInto(ReadBuffer & in)
 {
     while (true)
     {
-        String word;
-        while (!in.eof() && (isAlphaASCII(*in.position()) || *in.position() == '_'))
-        {
-            word += *in.position();
-            ++in.position();
-        }
-
+        const String word = readWord(in);
         if (boost::iequals(word, "into"))
             return;
 
@@ -1032,12 +1148,18 @@ static MySQLQueryType skipToInsertOrCreateQuery(
         {
             skipInsertModifiersAndInto(in);
             type = MySQLQueryType::INSERT;
+            if (session.has_program_with_variables)
+                session.variables.clear();
         }
         else
         {
             /// Check that it's CREATE TABLE query.
-            if (!checkStringCaseInsensitive("table", in))
+            const String word = readWord(in);
+            if (!boost::iequals(word, "table"))
+            {
+                readStatement(in, "create " + word, /*starts_statement=*/ true, session);
                 continue;
+            }
             type = MySQLQueryType::CREATE;
         }
 
@@ -1049,8 +1171,14 @@ static MySQLQueryType skipToInsertOrCreateQuery(
         if (current_table_name == table_name)
             return type;
 
-        /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one. It is not copied,
-        /// because it can be large, so a user variable that it names makes every saved variable unknown.
+        /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one.
+        if (type == MySQLQueryType::CREATE || !session.delimiter.empty())
+        {
+            readStatement(in, type == MySQLQueryType::CREATE ? "create table " : "insert ", /*starts_statement=*/ true, session);
+            continue;
+        }
+
+        /// An `INSERT` can be large, so it is not copied.
         bool names_variable = false;
         copyStatement(in, nullptr, /*until_end_of_comment=*/ false, session.state.backslash_escapes != false, &names_variable);
         if (names_variable)
@@ -1071,13 +1199,18 @@ static void skipToDataInInsertQuery(ReadBuffer & in, Names * column_names = null
     skipWhitespaceIfAny(in);
 }
 
-static bool tryToExtractStructureFromCreateQuery(ReadBuffer & in, NamesAndTypesList & structure, NameSet * bit_columns)
+static bool tryToExtractStructureFromCreateQuery(
+    ReadBuffer & in, NamesAndTypesList & structure, NameSet * bit_columns, MySQLDumpSession & session)
 {
     /// To extract structure from CREATE query we read it all into a string and parse using MySQLParser
     /// and then extract columns names and types from MySQLParser::ASTCreateDefines
 
     /// Now position is located in CREATE query after table name and we need to write the beginning of CREATE query.
-    String create_query_str = "CREATE TABLE _dummy " + readUntilEndOfQuery(in);
+    String create_query_str = "CREATE TABLE _dummy ";
+    if (session.delimiter.empty())
+        create_query_str += readUntilEndOfQuery(in);
+    else
+        create_query_str = readStatement(in, create_query_str, /*starts_statement=*/ true, session);
     MySQLParser::ParserCreateQuery parser;
     String error;
     const char * start = create_query_str.data();
@@ -1085,7 +1218,12 @@ static bool tryToExtractStructureFromCreateQuery(ReadBuffer & in, NamesAndTypesL
     ASTPtr query = tryParseQuery(parser, start, end, error, false, "MySQL create query", false,
         DBMS_DEFAULT_MAX_QUERY_SIZE, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
     if (!query)
+    {
+        /// `CREATE TABLE ... SELECT` can assign any user variable.
+        if (Poco::toLower(create_query_str).contains("select"))
+            session.variables.clear();
         return false;
+    }
 
     const auto * create_query = assert_cast<MySQLParser::ASTCreateQuery *>(query.get());
     if (!create_query)
@@ -1313,7 +1451,7 @@ static void readFirstCreateAndInsertQueries(
         /// If we have CREATE query, we can extract columns names and types from it.
         /// `tryToExtractStructureFromCreateQuery` reads the CREATE query up to and including its `;`,
         /// so the next query must not be skipped: it can be the first INSERT query.
-        if (tryToExtractStructureFromCreateQuery(in, structure_from_create, bit_columns))
+        if (tryToExtractStructureFromCreateQuery(in, structure_from_create, bit_columns, session))
             column_names = structure_from_create.getNames();
         insert_query_present = skipToInsertQuery(table_name, in, session);
     }
