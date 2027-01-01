@@ -265,7 +265,9 @@ bool ConstantJoin::trySpillRightChunk(const Chunk & chunk)
 
     size_t max_bytes_in_join = parameters->getSizeLimits().max_bytes;
     size_t max_rows_in_join = parameters->getSizeLimits().max_rows;
-    bool limits_reached = (max_bytes_in_join && getTotalByteCount() + chunk.allocatedBytes() >= max_bytes_in_join)
+    /// As in `allocated_size`, aliases of one column count once.
+    bool limits_reached = (max_bytes_in_join
+            && getTotalByteCount() + StoredBlock(chunk.getColumns(), chunk.getNumRows()).allocatedBytes() >= max_bytes_in_join)
         || (max_rows_in_join && getTotalRowCount() + chunk.getNumRows() >= max_rows_in_join);
 
     if (!tmp_stream && !limits_reached)
