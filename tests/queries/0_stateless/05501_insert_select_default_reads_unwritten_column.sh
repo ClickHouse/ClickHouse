@@ -46,6 +46,7 @@ declare -A INPUT_OF INSERT_COLUMNS SELECT_LIST DIRECT_ROWS
 FILE_INSERTS=""
 S3CLUSTER_INSERTS=""
 PRINT=""
+DROP="DROP DICTIONARY kv_dictionary; DROP TABLE kv_source;"
 
 # check <name> <input> <columns> <INSERT column list> <SELECT list> [<rows of the direct insert>]
 function check()
@@ -58,7 +59,7 @@ function check()
     DIRECT_ROWS[${name}]=${6:-${INPUT[$2]}}
 
     SETUP+="
-        CREATE TABLE ${name}_direct ($3) ENGINE = MergeTree ORDER BY tuple();
+        CREATE TABLE ${name}_direct ($3) ENGINE = Memory;
         CREATE TABLE ${name}_file AS ${name}_direct;
         CREATE TABLE ${name}_s3cluster AS ${name}_direct;
         CREATE TABLE ${name}_input AS ${name}_direct;"
@@ -69,6 +70,7 @@ function check()
         SETTINGS parallel_distributed_insert_select = 0;"
     for path in direct file s3cluster input; do
         PRINT+="SELECT '${name}', '${path}', * FROM ${name}_${path} ORDER BY ALL;"
+        DROP+="DROP TABLE ${name}_${path};"
     done
 }
 
@@ -198,4 +200,7 @@ $CLICKHOUSE_CLIENT -q "
     INSERT INTO tuple_name SELECT * FROM file('${FILE_DIR}/rows.jsonl', 'JSONEachRow');
     SELECT 'tuple_name', * FROM tuple_name ORDER BY ALL;"
 
+$CLICKHOUSE_CLIENT -q "${DROP}
+    DROP TABLE volatile_default, alias_of_other_default, alias_in_value, lambda_capture, dotted_lambda_capture,
+        misbound_value, nested_member, typed_default, tuple_name;"
 rm -rf "${USER_FILES_PATH:?}/${FILE_DIR}"
