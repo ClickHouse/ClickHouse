@@ -1226,8 +1226,8 @@ def normalize_cache_properties(
     # `FileCacheSettings::validate` rejects an SLRU cache whose file segment does not fit
     # each SLRU queue (of both parts with `use_split_cache`), so shrink the file segment.
     if get_cache_setting(cache_element, "cache_policy", "SLRU") in ("SLRU", "SLRU_OVERCOMMIT"):
-        # The same rounding as `std::lround` and `std::clamp` in `FileCacheSettings::validate`.
-        get_ratio = lambda total, ratio: int(total * min(max(ratio, 0.0), 1.0) + 0.5)
+        # The same rounding as `FileCacheUtils::getRatio`.
+        get_ratio = lambda total, ratio: int(total * ratio + 0.5)
         ratio = float(get_cache_setting(cache_element, "slru_size_ratio", "0.6"))
         use_split_cache = get_cache_setting(cache_element, "use_split_cache", "0") == "1"
         system_ratio = float(get_cache_setting(cache_element, "split_cache_ratio", "0.1"))
@@ -1235,8 +1235,9 @@ def normalize_cache_properties(
         def get_smallest_queue(total: int) -> int:
             parts = [total]
             if use_split_cache:
-                parts = [get_ratio(total, 1 - system_ratio), get_ratio(total, system_ratio)]
-            return min(min(get_ratio(part, ratio), get_ratio(part, 1 - ratio)) for part in parts)
+                system_part = get_ratio(total, system_ratio)
+                parts = [total - system_part, system_part]
+            return min(min(get_ratio(part, ratio), part - get_ratio(part, ratio)) for part in parts)
 
         # `SLRUFileCachePriority` also rejects a queue without elements.
         max_elements = int(get_cache_setting(cache_element, "max_elements", "0"))
