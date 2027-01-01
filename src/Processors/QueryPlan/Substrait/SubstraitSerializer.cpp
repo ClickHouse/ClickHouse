@@ -592,52 +592,47 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
 {
     ConvertedRelation out;
 
-    const auto & params = aggregating.getParams();
-    const auto & input_header = *aggregating.getInputHeaders().front();
+    const AggregationDescription & aggregation = aggregating.getDescription();
+    const AggregationSettings & aggregation_settings = aggregating.getSettings();
+    const Names key_names = aggregation.getKeyNames();
+    const AggregateDescriptions aggregates = aggregation.getAggregateDescriptions();
 
     if (!aggregating.isFinal())
         return blocked("partial aggregation states have no Substrait representation");
     if (aggregating.isGroupingSets())
         return blocked("GROUPING SETS are not supported yet");
-    if (params.overflow_row)
+    if (aggregation.overflow_row)
         return blocked("aggregation with overflow row is not supported");
-    if (params.top_k.has_value())
+    if (aggregation.top_k.has_value())
         return blocked("top-K aggregation is not supported");
-    if (params.only_merge)
+    if (aggregation.only_merge)
         return blocked("merging pre-aggregated states is not supported");
-    if (params.keys.empty() && params.empty_result_for_aggregation_by_empty_set)
+    if (key_names.empty() && aggregation_settings.empty_result_for_aggregation_by_empty_set)
         return blocked("aggregation without keys that returns no rows over empty input is not supported");
-    if (truncatesResult({params.max_rows_to_group_by, 0, params.group_by_overflow_mode}))
+    if (truncatesResult({aggregation_settings.max_rows_to_group_by, 0, aggregation_settings.group_by_overflow_mode}))
         return blocked("max_rows_to_group_by with group_by_overflow_mode = 'any' or 'break' is not supported");
 
     substrait::Rel aggregate_rel;
     auto * aggregate = aggregate_rel.mutable_aggregate();
 
     auto * grouping = aggregate->add_groupings();
-    for (size_t i = 0; i < params.keys.size(); ++i)
+    for (size_t i = 0; i < key_names.size(); ++i)
     {
-        const auto position = input_header.findPositionByName(params.keys[i]);
-        if (!position)
-            return blocked(fmt::format("grouping key {} is not present in the child schema", params.keys[i]));
-        *aggregate->add_grouping_expressions() = makeColumnReference(*position);
+        const size_t position = aggregation.keys[i];
+        *aggregate->add_grouping_expressions() = makeColumnReference(position);
         grouping->add_expression_references(static_cast<UInt32>(i));
-        out.schema.append(params.keys[i], child.schema[*position].type);
+        out.schema.append(key_names[i], child.schema[position].type);
     }
 
-    for (const auto & description : params.aggregates)
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
-        VectorWithMemoryTracking<size_t> argument_positions;
+        const auto & description = aggregates[i];
+        const ColumnNumbers & argument_positions = aggregation.aggregates[i].arguments;
         VectorWithMemoryTracking<SubstraitType> argument_types;
-        for (const auto & argument : description.argument_names)
-        {
-            const auto position = input_header.findPositionByName(argument);
-            if (!position)
-                return blocked(fmt::format("aggregate argument {} is not present in the child schema", argument));
-            argument_positions.push_back(*position);
-            argument_types.push_back(child.schema[*position].type);
-        }
+        for (const size_t position : argument_positions)
+            argument_types.push_back(child.schema[position].type);
 
-        auto mapping = mapAggregateFunction(description, argument_types, !params.keys.empty());
+        auto mapping = mapAggregateFunction(description, argument_types, !key_names.empty());
         if (!mapping)
         {
             mapping.error().expression = description.column_name;
@@ -646,7 +641,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
 
         auto * measure = aggregate->add_measures()->mutable_measure();
         measure->set_function_reference(extensions.internFunction(mapping->urn, mapping->signature));
-        for (const auto position : argument_positions)
+        for (const size_t position : argument_positions)
             *measure->add_arguments()->mutable_value() = makeColumnReference(position);
         addFunctionOptions(mapping->options, *measure);
         measure->set_phase(substrait::AGGREGATION_PHASE_INITIAL_TO_RESULT);
@@ -787,10 +782,8 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, Converte
     /// DISTINCT over a subset of columns keeps arbitrary values of the others, which has no Substrait equivalent.
     /// TODO: come up with semantically honest translation.
     VectorWithMemoryTracking<bool> is_covered(child.schema.size(), false);
-    const auto & input_header = *distinct.getInputHeaders().front();
-    for (const auto & name : distinct.getColumnNames())
-        if (const auto position = input_header.findPositionByName(name))
-            is_covered[*position] = true;
+    for (const auto position : distinct.getColumnPositions())
+        is_covered.at(position) = true;
     for (size_t i = 0; i < child.schema.size(); ++i)
         if (!is_covered[i])
             return blocked(fmt::format("DISTINCT does not cover column {}", child.schema[i].name));
