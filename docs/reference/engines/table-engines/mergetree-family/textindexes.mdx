@@ -1406,7 +1406,8 @@ On such paths, and on paths with a `Variant` type hint, the index is used:
 
 - for `equals` with a string constant, unless the constant converts to a value whose text does not have its tokens, such as `'01'` for `1` or `'1'` for `true`,
 - for a cast to `String`, if the path type has no `FixedString` or `JSON` and the settings that change the text of a value have their default values. These include `bool_true_representation`, `output_format_float_precision`, `date_time_output_format`, `json_type_escape_dots_in_keys` and the `output_format_json_*` settings that change how an object is written, such as `output_format_json_quote_64bit_integers`, because a value can be an array of objects,
-- for the functions that take only a string haystack: `LIKE`, `ILIKE` (also as the [`position` comparisons](#functions-example-position)), `match`, `fullMatch`, `startsWith`, `endsWith`, `hasToken` and `hasTokenOrNull`.
+- for the functions that take only a string haystack: `match`, `fullMatch`, `startsWith`, `endsWith`, `hasToken`, `hasTokenOrNull` and the [`position` comparisons](#functions-example-position),
+- for `LIKE` and `ILIKE`, unless the tokenizer is `array` and the path can hold an array or an object. They match each element of such a value, but the index holds it as one text.
 
 Other comparisons on such paths, such as with a number or after a cast to another type, do not use the index.
 

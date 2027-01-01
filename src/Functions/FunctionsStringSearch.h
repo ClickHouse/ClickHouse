@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/LikeOverElements.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
@@ -218,6 +219,12 @@ private:
         }
     }
 
+    /// Not inlined, to keep this case out of the code of the search.
+    NO_INLINE ColumnPtr executeOverElements(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    {
+        return executeLikeOverElements(std::make_shared<FunctionsStringSearch>(*this), Impl::negate, arguments, input_rows_count);
+    }
+
 public:
     static constexpr auto name = Impl::name;
 
@@ -240,6 +247,16 @@ public:
             regexp_jit_min_count = context->getSettingsRef()[Setting::min_count_to_compile_regular_expression];
             regexp_jit_bitstream = context->getSettingsRef()[Setting::compile_regular_expressions_to_bitstreams];
         }
+    }
+
+    /// The implicit one is deprecated, because `IFunction` declares a destructor.
+    FunctionsStringSearch(const FunctionsStringSearch & other)
+        : IFunction()
+        , argument_order(other.argument_order)
+        , allow_implicit_string_conversion(other.allow_implicit_string_conversion)
+        , regexp_jit_min_count(other.regexp_jit_min_count)
+        , regexp_jit_bitstream(other.regexp_jit_bitstream)
+    {
     }
 
     [[nodiscard]] String getName() const override { return name; }
@@ -356,6 +373,12 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        if constexpr (ImplIsLike<Impl>::value)
+        {
+            if (isLikeMatchedByElements(*arguments[0].type))
+                return executeOverElements(arguments, input_rows_count);
+        }
+
         auto & haystack_argument = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[0] : arguments[1];
         ColumnPtr column_haystack = haystack_argument.column;
         const ColumnPtr & column_needle = (argument_order == ArgumentOrder::HaystackNeedle) ? arguments[1].column : arguments[0].column;
