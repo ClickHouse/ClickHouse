@@ -263,6 +263,41 @@ public:
     {
         return parts[part_idx].data_part->index_granularity->getMarkRows(mark);
     }
+
+    /// Ignores the columns after the first one that changes between at least 90% of the neighbouring marks to read:
+    /// they hardly move the borders of the layers, but the filters of the layers compare them for every row.
+    void ignoreColumnsAfterSelectiveOne()
+    {
+        for (size_t i = 0; i + 1 < loaded_columns; ++i)
+        {
+            size_t pairs = 0;
+            size_t changes = 0;
+            for (size_t part_idx = 0; part_idx < parts.size(); ++part_idx)
+            {
+                const auto & column = *indices[part_idx]->at(i);
+                std::optional<size_t> previous_mark;
+                for (const auto & range : parts[part_idx].ranges)
+                {
+                    for (size_t mark = range.begin; mark < range.end; ++mark)
+                    {
+                        if (previous_mark)
+                        {
+                            ++pairs;
+                            changes += column.compareAt(*previous_mark, mark, column, 1) != 0;
+                        }
+                        previous_mark = mark;
+                    }
+                }
+            }
+
+            if (pairs && changes * 10 >= pairs * 9)
+            {
+                loaded_columns = i + 1;
+                return;
+            }
+        }
+    }
+
 private:
     const RangesInDataParts & parts;
     VectorWithMemoryTracking<IMergeTreeDataPart::IndexPtr> indices;
@@ -845,6 +880,7 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
       * before Range End event and it is possible to encounter overlapping Range Start events for the same part.
       */
     IndexAccess index_access(ranges_in_data_parts, max_columns_in_index);
+    index_access.ignoreColumnsAfterSelectiveOne();
 
     using PartsRangesIteratorWithIndex = std::pair<PartsRangesIterator, PartRangeIndex>;
     std::priority_queue<PartsRangesIteratorWithIndex, VectorWithMemoryTracking<PartsRangesIteratorWithIndex>, std::greater<>> parts_ranges_queue;
