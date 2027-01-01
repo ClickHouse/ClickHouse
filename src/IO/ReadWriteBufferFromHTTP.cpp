@@ -311,10 +311,10 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     if (http_header_filter)
         headers_to_check = http_header_entries;
 
-    // Configure User-Agent if it not already set.
+    // Configure User-Agent if it is not already set. HTTP header names are case-insensitive.
     const std::string user_agent = "User-Agent";
     auto iter = std::find_if(http_header_entries.begin(), http_header_entries.end(),
-        [&user_agent] (const HTTPHeaderEntry & entry) { return entry.name == user_agent; });
+        [&user_agent] (const HTTPHeaderEntry & entry) { return equalsCaseInsensitive(entry.name, user_agent); });
 
     if (iter == http_header_entries.end())
     {
