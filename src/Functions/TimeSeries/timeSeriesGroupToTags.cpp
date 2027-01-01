@@ -23,7 +23,7 @@ public:
     static constexpr auto name = "timeSeriesGroupToTags";
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesGroupToTags>(context); }
-    explicit FunctionTimeSeriesGroupToTags(ContextPtr context) : tags_collector(context->getQueryContext()->getTimeSeriesTagsCollector()) {}
+    explicit FunctionTimeSeriesGroupToTags(ContextPtr context) : tags_collector(TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context)) {}
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -49,7 +49,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)

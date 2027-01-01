@@ -20,8 +20,8 @@ ColumnsDescription StorageSystemBuildOptions::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the build option."},
-        {"value", std::make_shared<DataTypeString>(), "Value of the build option."},
+        {"name", make_intrusive<DataTypeString>(), "Name of the build option."},
+        {"value", make_intrusive<DataTypeString>(), "Value of the build option."},
     };
 }
 

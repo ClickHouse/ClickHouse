@@ -465,6 +465,8 @@ ranked = cte(sa_select(book.c.book_id), "ranked", materialized=True)
 
 يوفّر ClickHouse Connect أنواع بيانات ClickHouse، ومحركات الجداول، وبُنى القواميس، وDDL لقواعد البيانات، واستكشاف بنية الجداول.
 
+يُرسل `metadata.create_all()` و`Table.create()` الأسماء، وعبارات المحرك، وتعريفات الفهارس والإسقاطات، وعبارات القواميس إلى الخادم كما هي مكتوبة. مرّر علامة `%` واحدة للحصول على علامة نسبة مئوية واحدة. أما DDL المُصرَّف لمحرك يستخدم أسلوب pyformat، مثل `str(CreateTable(table).compile(engine))`، فيضاعف كل علامة نسبة مئوية، كما تفعل لهجات SQLAlchemy الأخرى التي تستخدم pyformat. ولإنتاج DDL قابل للتشغيل في مكان آخر، صرّفه باستخدام لهجة مُنشأة بالإعداد `paramstyle="named"` أو استخدم `create_mock_engine`.
+
 يتضمن `Inspector.get_table_names()` جميع أنواع العروض حفاظًا على التوافق. كما يتضمنها `MetaData.reflect()` افتراضيًا، ويمكن استخدام `only` لاختيار عرض بعينه حسب اسمه. استخدم `Inspector.get_view_names()` للعروض غير المُجسَّدة (non-materialized)، و`Inspector.get_materialized_view_names()` للعروض المُجسَّدة. تقبل كلتا الطريقتين `schema`، وتعملان مع SQLAlchemy 1.4.40 والإصدارات الأحدث، بما فيها 2.x. تُعيد `Inspector.get_view_definition()` استعلام `SELECT` المخزَّن للعرض أو العرض المُجسَّد، وتُطلق `NoSuchTableError` عند تمرير أسماء جداول أو أسماء غير موجودة. لا يملك العرض المنعكس محركًا، ويحمل كائن `Table` الخاص به الخيار `clickhousedb_table_type` مضبوطًا على `view` أو `materialized_view` أو `window_view` أو `live_view`.
 
 تقبل الدالتان `Nullable()` و`LowCardinality()` من `clickhouse_connect.cc_sqlalchemy.datatypes.sqltypes` صنف نوع SQLAlchemy خاصًا بـ ClickHouse أو مثيلًا منه، وتحافظان على نوعه الفعلي لكي تتعرّف عليه أدوات التحقق من الأنواع. على سبيل المثال، تُعيد `Nullable(String)` مثيلًا من `String` يمكن تمريره مباشرةً إلى `Column`. وتستنتج أدوات التحقق من الأنواع النوع `list[String]` للتعبير `[Nullable(String)]`. وإذا كانت القائمة تحتوي أيضًا على أنواع ClickHouse أخرى، فحدّد نوعها صراحةً بالتعليق التوضيحي `list[ChSqlaType]` واستورد `ChSqlaType` من `clickhouse_connect.cc_sqlalchemy.datatypes.base`.
@@ -520,9 +522,11 @@ SQLAlchemy المنعكسة خيارات خاصة بكل لهجة مثل `clickh
 
 تستخدم قيم السلاسل النصية في عبارات `DEFAULT` و`MATERIALIZED` و`ALIAS` و`TTL` إفلات السلاسل النصية في ClickHouse. وينطبق الإفلات نفسه على تعليقات الجداول والقواميس والأعمدة، بما في ذلك التعليقات التي يصدرها Alembic.
 
-تقبل وسائط مفاتيح MergeTree مثل `order_by` و`partition_by` و`primary_key` و`sample_by` و`ttl` أعمدة SQLAlchemy وتعبيرات SQL، بالإضافة إلى السلاسل النصية العادية.
+تقبل وسائط مفاتيح MergeTree، مثل `order_by` و`partition_by` و`primary_key` و`sample_by` و`ttl`، أعمدة SQLAlchemy وتعابير SQL، إضافةً إلى السلاسل النصية العادية.
 
-يمكن استدعاء `Memory()` و`Log()` و`StripeLog()` و`TinyLog()` و`Null()` و`Set()` دون أي وسائط، وتبقى بنيتها سليمة عند كتابتها ثم قراءتها عبر التوليد التلقائي في Alembic. ولا تزال وسيطة القاموس الحالية مدعومة. استخدم `settings={...}` لتمرير إعدادات المحرك.
+تستخدم وسائط المحرك النصية، مثل `zk_path` و`replica` و`config_section`، آلية إفلات السلاسل النصية في ClickHouse، وتُستعاد دون تغيير عند استكشاف البنية. مرّر القيم الخام. يجب أن تكون أسماء إعدادات المحرك والجدول معرّفات ClickHouse صالحة، وإلا فسيُثار الخطأ `ValueError`.
+
+تقبل `Memory()` و`Log()` و`StripeLog()` و`TinyLog()` و`Null()` و`Set()` استدعاءها دون أي وسائط، وتحافظ على بنيتها في دورة الذهاب والإياب عبر التوليد التلقائي في Alembic. ولا تزال وسيطة القاموس الحالية مدعومة. استخدم `settings={...}` لتمرير إعدادات المحرك.
 
 يقبل `SummingMergeTree` و`ReplicatedSummingMergeTree` وسيطة `columns` اختيارية لا تُمرَّر إلا بالاسم (keyword-only). وتحتفظ الوسائط الموضعية الحالية بمعناها، لذا لا يزال `SummingMergeTree("id")` يضبط `ORDER BY id`.
 
@@ -583,6 +587,23 @@ with Session(engine) as session:
     session.commit()
 ```
 
+## القواميس {#sqlalchemy-dictionaries}
+
+يدعم `Dictionary` من `clickhouse_connect.cc_sqlalchemy.ddl.dictionary` كلاً من
+`metadata.create_all()` و`metadata.drop_all()`، وطرق الإنشاء والحذف الفردية
+مع `checkfirst=True`، و`select(dictionary)`. لتنفيذ DDL بشكل غير متزامن، استخدم
+`await connection.run_sync(metadata.create_all)` أو الاستدعاء نفسه مع `metadata.drop_all`.
+
+استدعِ `dictionary.add_is_dependent_on(source_table)` عندما يستخدم كلاهما البيانات الوصفية نفسها،
+لضمان إنشاء المصدر أولاً وحذف القاموس أولاً.
+تدعم الأعمدة الأسماء والأنواع وقيمة حرفية لـ `server_default`. أما تعليقات الأعمدة و`CODEC` و`TTL`
+و`MATERIALIZED` و`ALIAS` فتُثير الخطأ `sqlalchemy.exc.CompileError` قبل التنفيذ،
+حتى في إخراج Alembic في وضع عدم الاتصال. في المقابل، يُدعم `comment` على مستوى القاموس.
+تنطبق هذه القيود أيضاً على الصيغتين `Table(..., clickhousedb_table_type="dictionary")`
+و`op.create_clickhouse_dictionary(...)`.
+يُعيد استبطان القاموس أسماء الأعمدة وأنواعها و`server_default`، لكنه لا يحتفظ
+بخيارات الـ attribute ‏`EXPRESSION` و`HIERARCHICAL` و`BIDIRECTIONAL` و`INJECTIVE` و`IS_OBJECT_ID`.
+
 ## العروض ودوال SQL {#sqlalchemy-views-functions}
 
 يوفّر Alembic دوالَّ مساعدة صريحة لإنشاء العروض العادية والدوال المعرّفة من قِبل المستخدم بلغة SQL واستبدالها وحذفها:
@@ -590,7 +611,14 @@ with Session(engine) as session:
 ```python
 from alembic import op
 
-op.create_clickhouse_view("active_events", "SELECT id FROM analytics.events", schema="analytics")
+from sqlalchemy import Column
+from clickhouse_connect.cc_sqlalchemy.datatypes.sqltypes import UInt32
+
+op.create_clickhouse_view(
+    "active_events", "SELECT id FROM analytics.events", schema="analytics",
+    columns=[Column("id", UInt32)], definer="CURRENT_USER", sql_security="DEFINER",
+)
+op.modify_clickhouse_view_sql_security("active_events", "INVOKER", schema="analytics")
 op.create_clickhouse_view("active_events", "SELECT id FROM analytics.events WHERE id > 13", schema="analytics", or_replace=True)
 op.drop_clickhouse_view("active_events", schema="analytics", if_exists=True)
 
@@ -600,6 +628,16 @@ op.drop_clickhouse_function("analytics_increment_v1", if_exists=True)
 ```
 
 تقبل كلتا الدالتين المساعدتين للإنشاء الوسيطتين `if_not_exists=False` و`or_replace=False`. ويؤدي تمرير كلتيهما بالقيمة `True` إلى إثارة `ValueError`. ومتن SQL عبارة عن سلاسل نصية تُمرَّر كما هي إلى ClickHouse. تُحاط الأسماء بعلامات اقتباس بوصفها معرّفات ما لم تكن محاطة بها مسبقًا؛ ويُعدّ اسم الدالة معرّفًا واحدًا حتى لو احتوى على نقطة. دوال SQL عامة على مستوى الخادم، لذا لا تقبل الدوال المساعدة الخاصة بالدوال وطرق الفحص وسيطة `schema`. استخدم أسماء دوال فريدة على المستوى العام أو ذات إصدار محدد عبر قواعد البيانات وتدفقات الترحيل. تدعم هذه العمليات التنفيذ المباشر وتصيير SQL دون اتصال، بما في ذلك اتصالات SQLAlchemy غير المتزامنة عبر `run_sync`.
+
+بالنسبة إلى العروض العادية والعروض المُجسَّدة، تقبل `columns` تسلسلًا غير فارغ من كائنات `Column` في SQLAlchemy. وتُصرِّف اللهجة كل عمود بالطريقة نفسها المتبعة في `op.create_table`. احذف `columns` لتترك ClickHouse يستنتج أعمدة الإخراج.
+
+تقبل `sql_security` القيم `DEFINER` أو `INVOKER` أو `NONE`، بأي حالة أحرف. ولا تقبل `INVOKER` سوى العروض العادية. اضبط `definer` على اسم مستخدم أو على `"CURRENT_USER"` للإشارة إلى المستخدم الذي يشغّل الترحيل. ويؤدي تحديد المُعرِّف وحده إلى اختيار `SQL SECURITY DEFINER`. ويتطلب تعيين مستخدم آخر مُعرِّفًا امتياز `SET DEFINER` لذلك المستخدم. أما `NONE` فيتطلب `ALLOW SQL SECURITY NONE`.
+
+احذف كلا الخيارين لاستبعاد بند الأمان من عبارة CREATE. ويمكن لـ ClickHouse أن يتركه دون تعيين للعروض العادية والعروض المُجسَّدة التزايدية، وذلك بحسب `ignore_empty_sql_security_in_create_view_query`. وعندما يطبّق الخادم القيم الافتراضية، فإنه يقرأ `default_normal_view_sql_security` أو `default_materialized_view_sql_security` و`default_view_definer`.
+
+استخدم `op.modify_clickhouse_view_sql_security` مع أي من نوعي العروض. ويتطلب ذلك امتياز `ALTER VIEW MODIFY SQL SECURITY`. مرِّر وضعًا أو مُعرِّفًا أو كليهما. ويؤدي تعيين الوضع `DEFINER` وحده إلى اختيار المستخدم الذي يشغّل الترحيل. مرِّر اسم المستخدم للإبقاء على مُعرِّف محدد بالاسم. ولا تقبل أيٌّ من دالتي الإنشاء المساعدتين ولا الدالة المساعدة لتعديل الأمان الوسيطة `clickhouse_settings`.
+
+للعكس التلقائي، مرِّر القيمة السابقة لـ `existing_sql_security` أو `existing_definer` أو كليهما إلى المُنشئ `ModifyClickHouseViewSQLSecurityOp`. ويتطلب العكس إلى `DEFINER` معرفة المُعرِّف السابق. وفي عملية الرجوع إلى إصدار أقدم المكتوبة يدويًا، مرِّر اسم المستخدم الأصلي إلى `op.modify_clickhouse_view_sql_security`، إذ تُحَل `"CURRENT_USER"` من جديد عند تشغيل الرجوع إلى إصدار أقدم.
 
 تطلب `or_replace=True` الاستبدال صراحةً. إذ يمكن لـ ClickHouse أن يستبدل بجدول موجود أو بعرض مُجسَّد عرضًا عاديًا يحمل الاسم نفسه، مع التخلص من بيانات الكائن السابق. يرفض `DROP VIEW` حذف الجداول الأساسية، لكنه يستطيع حذف العروض المُجسَّدة. ويُبقي `IF NOT EXISTS` التعريف الموجود كما هو دون أن يتحقق منه. لا يمكن استنتاج عملية رجوع آمنة إلى إصدار أقدم من الاستبدال أو الإنشاء المشروط؛ لذا اكتبها صراحةً باستخدام التعريف السابق. وتحتاج عمليات الحذف كذلك إلى تعريفات صريحة للرجوع إلى إصدار أقدم. ولا تؤدي استعادة التعريف إلى استعادة البيانات التي تم التخلص منها. يتطلب استبدال دالة SQL امتيازَي `CREATE FUNCTION` و`DROP FUNCTION` معًا.
 
@@ -617,9 +655,51 @@ create_sql = inspector.get_clickhouse_function_definition("analytics_increment_v
 
 يقتصر فحص الدوال على دوال `SQLUserDefined`، مع استبعاد الدوال المضمّنة والدوال القابلة للتنفيذ. وتُعاد الأسماء مرتّبة. والتعريف هو عبارة `CREATE FUNCTION` الكاملة المخزَّنة، وليس متن تعبير لامبدا فحسب؛ وتؤدي الأسماء المفقودة إلى إثارة `sqlalchemy.exc.NoResultFound`. أما أخطاء الوصول إلى الكتالوج فتُنقل كما هي. ويظل ناتج فحص البيانات الوصفية نصيًا حتى عندما تطلب صيغ استعلامات المستخدم بايتات. ولا تضيف هذه الدوال المساعدة كيانات تصريحية للعروض أو الدوال، ولا مقارنة التوليد التلقائي، ولا ترتيب التبعيات. لذا رتّب عمليات الترحيل الصريحة وفق التبعيات، واستخدم `render_as_batch=False` عند تصييرها.
 
+## العروض المُجسَّدة {#sqlalchemy-materialized-views}
+
+ينشئ Alembic العروض المُجسَّدة إما باستخدام جدول الهدف أو بمحرك داخلي. لاستخدام محرك داخلي، مرِّر `None` بوصفها الوسيطة الموضعية الثانية:
+
+```python
+from alembic import op
+from clickhouse_connect.cc_sqlalchemy import ClickHouseRefresh, engines
+
+op.create_clickhouse_materialized_view(
+    "events_mv", "events_rollup", "SELECT id FROM analytics.events",
+    schema="analytics", to_schema="analytics",
+)
+op.create_clickhouse_materialized_view(
+    "events_refresh_mv", None, "SELECT id FROM analytics.events",
+    schema="analytics", engine=engines.MergeTree(order_by="id"),
+    refresh=ClickHouseRefresh(every="1 HOUR"), empty=True,
+    comment="Hourly events",
+)
+op.modify_clickhouse_materialized_view_refresh(
+    "events_refresh_mv", ClickHouseRefresh(every="2 HOUR"), schema="analytics",
+)
+op.modify_clickhouse_materialized_view_query(
+    "events_refresh_mv", "SELECT id FROM analytics.events WHERE id > 13",
+    schema="analytics",
+)
+op.drop_clickhouse_materialized_view("events_refresh_mv", schema="analytics")
+```
+
+يجب تحديد واحد فقط من `to_table` و`engine`. ويتطلب `to_schema` وجود `to_table`. تحتوي سلاسل المحرك على النص الذي يلي `ENGINE =`، مثل `"MergeTree ORDER BY id"`. يعمل `refresh` مع أيٍّ من الصيغتين. يتطلب `empty=True` تحديد تحديث، ويتخطى تشغيله الأولي. تنتمي التعليقات إلى العرض، لا إلى جدوله الداخلي. لا تدعم العملية المساعدة `POPULATE` ولا `clickhouse_settings`. تنتمي الإعدادات الواردة بعد `AS SELECT` إلى عبارة SELECT.
+
+تدعم جميع صيغ materialized-view كلًّا من `columns` و`definer` و`sql_security`. استخدم `DEFINER` أو `NONE` لتحديد الوضع. راجع [العروض ودوال SQL](#sqlalchemy-views-functions) للاطلاع على الخيارات وعملية التعديل المشتركة.
+
+يتطلب `ClickHouseRefresh` تحديد واحد فقط من `every` و`after`، في صورة نص فاصل زمني بصيغة SQL الخام. كما يقبل `offset` مع `every`، و`randomize_for`، و`depends_on`، و`settings` الخاصة بالتحديث، و`append`. تُقسَّم سلاسل التبعيات عند أول نقطة إلى اسم قاعدة البيانات واسم العرض. استخدم إدخالًا على شكل tuple مثل `depends_on=(("analytics", "view.with.dot"),)` للمعرّفات التي تحتوي على نقاط. تُحَلّ التبعيات غير المؤهلة بالرجوع إلى قاعدة بيانات الجلسة، لا إلى `schema` الخاص بالعملية. ويحدد الخادم ما إذا كان `depends_on` صالحًا مع `after`. تختلف إعدادات التحديث مثل `refresh_retries` عن إعدادات SELECT.
+
+في العروض القابلة للتحديث من غير نوع APPEND، يجب أن يتوافق النسخ المتماثل للهدف مع قاعدة البيانات. فقاعدة بيانات `Replicated` تتطلب محرك هدف من نوع `Replicated*` أو `Shared*`، أما قاعدة البيانات غير Replicated فترفض محركات الهدف هذه في هذه الصيغة. وينطبق ذلك على المحركات الداخلية وأهداف TO على حدٍّ سواء.
+
+يستبدل `MODIFY REFRESH` الجدول الزمني والإزاحة والعشوائية والتبعيات والإعدادات بالكامل، لذا مرِّر المواصفات المطلوبة كاملةً. ويتطلب تغيير `append` أو `all_replicas`، أو إضافة سلوك التحديث أو إزالته، حذف العرض ثم إنشاءه من جديد. لا يملأ `MODIFY QUERY` البيانات السابقة بأثر رجعي، ويعمل أيضًا على العروض القابلة للتحديث. في العروض بصيغة TO، قد يقبل ClickHouse أعمدة إخراج لا تطابق الهدف ويستخدم القيم الافتراضية للهدف عند الإدراج التالي، أما العروض ذات المحرك الداخلي فترفض أعمدة الإخراج غير المعروفة. لذا تحقّق من توافق الأعمدة قبل تعديل الاستعلام.
+
+يؤدي حذف عرض ذي محرك داخلي إلى حذف جدوله الداخلي وبياناته، بينما يُبقي حذف عرض بصيغة TO على الهدف. يستخدم العكس التلقائي لعملية الإنشاء حذفًا محميًا، وهو يحذف أيضًا بيانات الجدول الداخلي. وترفض عمليات إنشاء العروض ذات المحرك الداخلي أو القابلة للتحديث مع `if_not_exists=True` العكسَ التلقائي، في حين تحتفظ عمليات إنشاء العروض العادية بصيغة TO بالحذف المحمي كعملية عكسية. للعكس التلقائي، مرِّر الاستعلام السابق أو الجدول الزمني للتحديث أو تعريف الأمان إلى مُنشئ صنف العملية المقابل. تُغفل العمليات المساعدة `op.*` والمراجعات المُولَّدة حقول `existing_*`، لذا مرِّر التعريف السابق صراحةً في دالة downgrade المكتوبة يدويًا.
+
+تدعم هذه العمليات التنفيذ المباشر، وإنشاء SQL في الوضع غير المتصل، و`run_sync` غير المتزامن. لكنها لا تضيف مقارنة autogenerate ولا ترتيب التبعيات. استخدم `op.execute` لأوامر `SYSTEM ... VIEW`. راجع [مثال Alembic التطبيقي](https://github.com/ClickHouse/clickhouse-connect/blob/main/clickhouse_connect/cc_sqlalchemy/alembic/WORKED_EXAMPLE.md) للاطلاع على خطافات السياسات وعمليات الترحيل الصريحة.
+
 ## فهارس تخطي البيانات {#sqlalchemy-skip-indexes}
 
-عرّف فهارس تخطي البيانات في ClickHouse بوصفها وسيطات للجدول. تتطلب واجهة برمجة التطبيقات هذه SQLAlchemy، وتعمل دون الحاجة إلى Alembic:
+عرّف فهارس تخطي البيانات في ClickHouse بوصفها وسيطات للجدول. تتطلب واجهة برمجة التطبيقات هذه SQLAlchemy، وتعمل دون الحاجة إلى Alembic. تصل تعبيرات الفهارس إلى الخادم كما كُتبت تمامًا، لذا مرّر `%` واحدة لتمثيل علامة نسبة مئوية واحدة:
 
 ```python
 from sqlalchemy import Column, MetaData, Table, inspect
@@ -658,7 +738,7 @@ reflected = Table(
 
 ## الإسقاطات {#sqlalchemy-projections}
 
-يمكنك تعريف إسقاطات SELECT بوصفها وسيطات للجدول، دون الحاجة إلى Alembic:
+يمكنك تعريف إسقاطات SELECT بوصفها وسيطات للجدول، دون الحاجة إلى Alembic. تصل استعلامات الإسقاط إلى الخادم كما كُتبت تمامًا، لذا مرّر `%` واحدة لتمثيل علامة نسبة مئوية واحدة:
 
 ```python
 from sqlalchemy import Column, MetaData, Table, inspect
@@ -728,6 +808,8 @@ alembic init -t async alembic
 
 العروض والعروض المُجسَّدة المنعكسة ليست جداول، إذ يستبعدها `include_object`، لذا لا يقترح التوليد التلقائي أبدًا `drop_table` لعرض غير موجود في البيانات الوصفية. أدِرها باستخدام الأدوات المساعدة المعتادة للعروض أو العروض المُجسَّدة.
 
+يقبل `op.create_table` محرك جدول و`ClickHouseIndex` و`ClickHouseProjection` وسيطاتٍ موضعية، تمامًا كما يقبلها `sa.Table`. ويتقدّم المحرك المُمرَّر وسيطةً موضعية على `clickhousedb_engine` و`clickhouse_engine`.
+
 تُصدِر `op.alter_column(..., server_default=None)` العبارة `MODIFY COLUMN ... REMOVE DEFAULT`، وهي الصيغة الوحيدة التي يقبلها الخادم. ويرفض الخادم هذه العبارة إذا لم يكن للعمود `DEFAULT` أو كان يستخدم `MATERIALIZED` أو `ALIAS`، لذا لا تطلب الإزالة إلا عند وجود قيمة افتراضية. أما تغيير النوع وحده فيُبقي على القيمة الافتراضية الموجودة. وتخضع خيارات الأعمدة الخاصة باللهجة للقاعدة نفسها: مرّر `clickhousedb_codec=None` أو `clickhousedb_ttl=None` أو `clickhousedb_alias=None` أو `clickhousedb_materialized=None` لإزالة الخاصية، أو مرّر قيمة لضبطها. ولا يتطلب ضبط هذه الخصائص أو إزالتها بمفردها تحديد `existing_type`. استخدم `text(...)` لتعبيرات SQL الخاصة بـ TTL والاسم البديل والأعمدة المُجسَّدة، على سبيل المثال `clickhousedb_ttl=text("ts + INTERVAL 7 DAY")`. وتبقى الخيارات التي لم تُمرَّر دون تغيير. وتُقبل الأسماء ذات البادئة `clickhousedb_` والأسماء القديمة ذات البادئة `clickhouse_` كلتاهما؛ وعند تمرير الاسمين معًا إلى `alter_column`، تكون الأولوية لقيمة `clickhousedb_` الصريحة، بما في ذلك `None`.
 
 عندما تُغفل البيانات الوصفية إصدار الحالة لـ `AggregateFunction`، يقبل التوليد التلقائي الإصدار المنعكس الموجود. على سبيل المثال، يتطابق `AggregateFunction(uniq, UInt32)` مع `AggregateFunction(1, uniq, UInt32)` المنعكس. وينطبق ذلك أيضًا داخل الأنواع المتداخلة. أما التغييرات على الدالة التجميعية أو معاملاتها أو أنواع وسيطاتها فلا تزال تُنتج تغييرًا في النوع.
@@ -742,8 +824,11 @@ alembic init -t async alembic
 * الإسقاطات، بما في ذلك عمليات الإضافة وmaterialize والحذف.
 * تعديل إعدادات جدول MergeTree وإعادة ضبطها.
 * إنشاء طرق العرض العادية ودوال SQL واستبدالها وإزالتها.
-* إنشاء materialized view وإزالتها.
+* إنشاء materialized view مع جداول هدف أو محركات داخلية، وجداول التحديث، وتعديل الاستعلام والتحديث، والإزالة.
+* قوائم الأعمدة والمُعرِّفين (definers) وأمان SQL في طرق العرض العادية والمُجسَّدة، وتعديل أمان SQL والمُعرِّف.
 * إنشاء القواميس وإزالتها وإعادة تحميلها.
+
+تحافظ جميع أدوات العمليات المساعدة الخاصة بـ ClickHouse على علامات النسبة المئوية في أجزاء SQL والتعليقات والإعدادات والمعرّفات، سواء في الترحيلات المتصلة أو دون اتصال. وينطبق ذلك أيضًا على بنود الفهارس والإسقاطات والمحركات وغيرها من بنود الجداول المضمّنة في `metadata.create_all` و`op.create_table`. مرّر SQL بالشكل الذي ينبغي أن يصل به إلى الخادم، ومرّر علامة نسبة مئوية واحدة لتمثيل علامة واحدة. ويُصيِّر SQL الخاص بـ Alembic دون اتصال، المهيأ بلهجة pyformat حية عبر `dialect=engine.dialect` أو `connection=`، علاماتِ النسبة المئوية كما كُتبت في كل عبارة. ويشمل ذلك نصوص `op.execute` والسلاسل الخام، والمعرّفات، و`bulk_insert`، والقيم الافتراضية والتعليقات في `add_column`، و`alter_column`، و`rename_table`، و`create_table_comment`. وتُصيَّر عناصر الربط النائبة بالشكل `:x`. كما تحافظ تهيئات URL القياسية في `env.py`، سواء مع `dialect_opts` المسماة أو بدونها، و`dialect_name=`، وتهيئات المعلمات من جانب الخادم، على علامات النسبة المئوية الحرفية.
 
 **ملاحظة حول الترقية:** يقارن Alembic افتراضيًا فهارس التخطي الصريحة وإسقاطات SELECT. وقد تُولِّد الكائنات التي أُنشئت عبر ترحيلات أمرية سابقة فقط عمليات حذف إذا لم تكن موجودة في البيانات الوصفية للجداول المُدارة. لذا، قبل الترقية، صرّح بها باستخدام `ClickHouseIndex` أو `ClickHouseProjection`، أو استبعد الكائنات غير المُدارة باستخدام `include_name` أو `include_object`، أو عطّل المقارنة المعنية في `context.configure()`:
 
@@ -756,11 +841,11 @@ context.configure(
 )
 ```
 
-يتخطى كل خيار عمليات القراءة من الـ catalog الخاصة به، ولقطات الرجوع إلى إصدار أقدم المرتبطة بحذف الجداول. تُولِّد التعديلات عمليتَي حذف وإضافة منفصلتين. يستعيد الرجوع إلى إصدار أقدم التعريفات، لكن لا يستعيد أيٌّ من الاتجاهين التجسيد السابق. يؤدي استبدال إسقاط إلى التخلص من أجزاء الإسقاط الموجودة الخاصة به. راجع تكلفة إعادة البناء هذه، وشغّل `MATERIALIZE PROJECTION` صراحةً عندما تحتاج الأجزاء الموجودة إلى الإسقاط البديل فورًا. كما يظل تجسيد الفهارس صريحًا.
+يتخطى كل خيار عمليات القراءة الخاصة به من catalog ولقطات التراجع الخاصة بحذف الجداول. وتُنشئ التعديلات عمليتي حذف وإضافة منفصلتين. يستعيد التراجع التعريفات، لكن لا يستعيد أيٌّ من الاتجاهين التجسيد السابق. ويؤدي استبدال الإسقاط إلى التخلص من أجزاء البيانات الحالية الخاصة به. راجع تكلفة إعادة البناء هذه، ونفّذ `MATERIALIZE PROJECTION` صراحةً عندما تحتاج أجزاء البيانات الحالية إلى الإسقاط البديل فورًا. كما يظل تجسيد الفهارس صريحًا.
 
-صرّح عن فهارس تخطي البيانات باستخدام `ClickHouseIndex` لدعم التوليد التلقائي، أو استخدم الدوال المساعدة الموجودة `op.add_clickhouse_index` و`op.drop_clickhouse_index` في المراجعات الصريحة. تظل عمليات الاستيراد من `clickhouse_connect.cc_sqlalchemy.alembic` و`.alembic.operations` مدعومة. ولا تزال `Index` و`Column(index=True)` و`op.create_index` و`op.drop_index` القياسية في SQLAlchemy مرفوضة.
+عرّف فهارس التخطي باستخدام `ClickHouseIndex` للاستفادة من دعم التوليد التلقائي، أو استخدم الدالتين المساعدتين الحاليتين `op.add_clickhouse_index` و`op.drop_clickhouse_index` في المراجعات الصريحة. وتظل عمليات الاستيراد من `clickhouse_connect.cc_sqlalchemy.alembic` و`.alembic.operations` مدعومة. بينما يظل كلٌّ من `Index` القياسي في SQLAlchemy و`Column(index=True)` و`op.create_index` و`op.drop_index` مرفوضًا.
 
-بالنسبة إلى الجداول المُدارة، تتحكم التصريحات افتراضيًا في مجموعة الفهارس الصريحة القائمة. يُنتج أي فهرس صريح غير مُصرَّح عنه عملية حذف، بما في ذلك الفهارس التي أُنشئت سابقًا عبر عمليات ترحيل إجرائية فقط. ويُنتج تغيير التعبير أو نوع الفهرس أو المَعلمة أو مستوى التفصيل الفعلي عملية حذف منفصلة تليها عملية إضافة. ويستعيد الرجوع إلى إصدار أقدم التعريف السابق. تظل العمليات مرئية لـ `process_revision_directives` قبل التصيير. ينبغي لخطافات السياسة أن تُقرن تعديلات الفهارس والإسقاطات حسب المخطط والجدول واسم الكائن، دون الاعتماد على التجاور. لا يستعيد أيٌّ من الاتجاهين التجسيد السابق، ولا تُولَّد أي عبارة `MATERIALIZE INDEX`. نفّذ التجسيد صراحةً إذا كانت أجزاء البيانات الموجودة تحتاج إلى الفهرس فورًا.
+بالنسبة إلى الجداول المُدارة، تتحكم التعريفات افتراضيًا في مجموعة الفهارس الصريحة الفعلية. ويُنتج أي فهرس صريح غير مُعرَّف عملية حذف، بما في ذلك الفهارس التي أُنشئت سابقًا عبر عمليات ترحيل إجرائية فقط. ويُنتج تغيير التعبير أو نوع الفهرس أو أحد معاملاته أو الدقة الفعلية عملية حذف منفصلة تتبعها عملية إضافة. ويستعيد التراجع التعريف السابق. وتظل العمليات مرئية لـ `process_revision_directives` قبل التصيير. ينبغي أن تربط خطافات السياسات تعديلات الفهارس والإسقاطات حسب المخطط والجدول واسم الكائن، دون الاعتماد على تجاورها. ولا يستعيد أيٌّ من الاتجاهين التجسيد السابق، ولا يُنشأ أي `MATERIALIZE INDEX`. جسّد الفهرس صراحةً إذا احتاجت أجزاء البيانات الحالية إليه فورًا.
 
 أنشئ عمليات إضافة الفهارس وإزالتها وتعديلها باستخدام `render_as_batch=False`. لا تدعم الدوال المساعدة لهذه العمليات قائمة انتظار الدفعات المؤجلة في Alembic، لذا يُثير `render_as_batch=True` خطأً أثناء التوليد. وتظل الفهارس المضمّنة في عمليات إنشاء الجداول ولقطات التراجع الخاصة بحذف الجداول مدعومة.
 
@@ -770,7 +855,7 @@ context.configure(
 
 تتلقى خطافات `include_name` و`include_object` القياسية القيمة `type_="index"`. وتنطبق عوامل التصفية حسب الاسم على المرشحين المنعكسين والمُعلَنين على حد سواء، بحيث يظل الاسم المستبعد خارج الإدارة. وتتلقى عوامل تصفية الكائنات القيمتين المعتادتين `reflected` و`compare_to`، وتكشف كائنات الفهارس التي تتلقاها عن حقول التعريف و`.table`. فعلى سبيل المثال، تحمي وصفة Alembic القياسية للكائنات غير المُدارة، `reflected and compare_to is None`، الفهارس المُعرَّفة إجرائيًا فقط. وتُطبَّق عوامل تصفية الجداول قبل عمليات القراءة من catalog الفهارس، كما تُصفّى الفهارس المضمّنة في الجداول المُنشأة حديثًا قبل خطافات السياسات.
 
-تعتمد المقارنة على التنسيق والتحليل اللذين يجريهما الخادم لمراعاة صيغ الكتابة والقيم الافتراضية في ClickHouse. ويعتمد تحليل التعبيرات على الجدول الحالي ودوال الخادم والإعدادات، ويتطلب المحلل ومخرجات `EXPLAIN` المتوقعة. وقد جرى التحقق من هذه الإمكانات على ClickHouse 26.8، مع مراجعة الشيفرة المصدرية للإصدار 26.6. ولا يكفي وجود حقل catalog وحده لإثبات دعم المقارنة على خادم أقدم. كما تتطلب تعديلات تعريفات `ALIAS` التي تؤثر في أحد الفهارس ترحيلًا صريحًا للعمود قبل مقارنة الفهارس.
+تعتمد المقارنة على التنسيق والتحليل اللذين يجريهما الخادم لمراعاة صيغ الكتابة والقيم الافتراضية في ClickHouse. وتحافظ مقارنة الفهارس على علامات النسبة المئوية الحرفية في التعبيرات. ويعتمد تحليل التعبيرات على الجدول الحالي ودوال الخادم والإعدادات، ويتطلب المحلل ومخرجات `EXPLAIN` المتوقعة. وقد جرى التحقق من هذه الإمكانات على ClickHouse 26.8، مع مراجعة الشيفرة المصدرية للإصدار 26.6. ولا يكفي وجود حقل catalog وحده لإثبات دعم المقارنة على خادم أقدم. كما تتطلب تعديلات تعريفات `ALIAS` التي تؤثر في أحد الفهارس ترحيلًا صريحًا للعمود قبل مقارنة الفهارس.
 
 يمكن أن يشير تعديل الفهرس إلى عمود فعلي مُضاف في المراجعة نفسها. فإذا أبلغ التحليل عن هذا العمود الجديد المُجدول بوصفه معرّفًا غير معروف، يتحقق التوليد التلقائي من التعبير كاملًا مع إتاحة الأعمدة المضافة، ثم يُصدر إضافة العمود قبل حذف الفهرس وإضافته. أما المعرّفات غير المعروفة الأخرى، بما فيها الأخطاء الإملائية والأعمدة التي استبعدتها عوامل التصفية، فتظل تُثير `IndexComparisonError`.
 
@@ -798,7 +883,7 @@ context.configure(
 
 ### تصنيف العمليات المُولَّدة قبل عرضها {#classify-generated-operations-before-rendering}
 
-جميع أصناف عمليات ترحيل ClickHouse البالغ عددها 21 متاحة للعموم من
+جميع أصناف عمليات ترحيل ClickHouse البالغ عددها 24 متاحة للعموم من
 `clickhouse_connect.cc_sqlalchemy.alembic` ومن الوحدة `operations` التابعة لها. استخدم
 `isinstance` لفحصها داخل `process_revision_directives` أو سجّلها
 باستخدام `Rewriter.rewrites` الخاصة بـ Alembic. تظل الأسماء القديمة التي تبدأ بالشرطة السفلية أسماءً بديلة
@@ -818,10 +903,17 @@ context.configure(
 يكشف `ModifyClickHouseTableSettingsOp` عن `settings` وعن `existing_settings` الاختياري.
 ويكشف `ResetClickHouseTableSettingsOp` عن Tuple من `names`.
 وتختلف إعدادات الجدول هذه عن مطابقة `clickhouse_settings` على مستوى الاستعلام.
-تكشف عمليات إنشاء العروض والدوال عن `name` و`select` أو `expression`
-و`if_not_exists` و`or_replace`. وتكشف العروض أيضًا عن `schema`. وتكشف عملية إنشاء
+تكشف عمليات إنشاء العروض العادية وعمليات إنشاء الدوال عن `name` و`select` أو `expression`
+و`if_not_exists` و`or_replace`. وتكشف العروض أيضًا عن `schema`. وتكشف كلتا عمليتي إنشاء
+العروض عن `columns` على هيئة Tuple أو `None`، وعن `definer` و`sql_security`.
+ويكشف `ModifyClickHouseViewSQLSecurityOp` عن `name` و`schema` و`definer`
+و`sql_security` و`existing_definer` و`existing_sql_security`. وتُكتب الأوضاع الصريحة
+بأحرف كبيرة. وإذا قدّمت `definer` فقط، يبقى الحقل `sql_security` الخاص بالعملية
+بقيمة `None` ويطبّق ClickHouse الوضع `DEFINER`. وتكشف عملية إنشاء
 العرض المُجسَّد عن `name` و`schema` و`to_table` و`to_schema` و`select`
-و`if_not_exists`. وتكشف عملية إنشاء القاموس عن `name` و`schema` وTuple باسم `columns`
+و`if_not_exists` و`engine` و`refresh` و`empty` و`comment`. وتكشف عملية تعديل التحديث
+عن `name` و`schema` و`refresh` وعن `existing_refresh` الاختياري. وتكشف عملية تعديل
+الاستعلام عن `name` و`schema` و`select` وعن `existing_select` الاختياري. وتكشف عملية إنشاء القاموس عن `name` و`schema` وTuple باسم `columns`
 و`primary_key` و`source` و`layout` و`lifetime` و`comment` و`if_not_exists`
 و`clickhouse_settings`. وتكشف عمليات حذف العروض والدوال والعروض المُجسَّدة والقواميس عن
 `name` و`if_exists`، إضافةً إلى `schema` و`clickhouse_settings` حيثما يقبلها
@@ -833,9 +925,12 @@ context.configure(
 يمثل هذا المثال سياسة على مستوى التطبيق، لا ضمانًا للأمان يقدّمه برنامج التشغيل. فهو لا يسمح
 إلا بشكل فهرس أو إعداد جدول مُختار صراحةً، ويُحيل عمليات الاستبدال
 والعمليات غير المعروفة إلى المراجعة، ويرفض عمليات حذف الفهارس المستقلة، وعمليات حذف الإسقاطات
-المستقلة، والعمليات المدمجة الهدّامة. عدّل هذه القواعد بما يناسب عملية النشر لديك. وحتى
+المستقلة، وعمليات حذف العروض المُجسَّدة، والعمليات المدمجة الهدّامة. عدّل هذه القواعد بما يناسب عملية النشر لديك. وحتى
 عمليات الإنشاء تتطلب فحص الحقول: إذ قد يؤدي `or_replace=True` على عرض إلى فقدان
 بيانات جدول يحمل الاسم نفسه، كما تحتاج نصوص SQL الخام ومصادر القواميس إلى مراجعة.
+وتستخدم جميع صيغ إنشاء العروض المُجسَّدة الصنف نفسه. افحص `engine` و
+`refresh` قبل الموافقة على أي عملية إنشاء. وتعامل مع عمليات حذف العروض المُجسَّدة على أنها قد تكون
+هدّامة، لأن حقولها لا تُبيّن ما إذا كان العرض يستخدم محركًا داخليًا.
 
 ```python
 import logging
@@ -875,6 +970,15 @@ def classify_tree(tree, direction):
         verdict, reason = "review", "operation needs explicit review"
         if isinstance(operation, (ops.DropTableOp, ops.DropColumnOp, ops.ExecuteSQLOp)):
             verdict, reason = "rejected", "destructive change or opaque SQL"
+        elif isinstance(operation, ch_alembic.DropClickHouseMaterializedViewOp):
+            verdict, reason = "rejected", "materialized-view drop can discard inner-table data"
+        elif isinstance(operation, ch_alembic.CreateClickHouseMaterializedViewOp):
+            if operation.engine is not None:
+                reason = "inner-engine materialized view needs review"
+            elif operation.refresh is not None:
+                reason = "refreshable materialized view needs review"
+            else:
+                reason = "target-table materialized view needs review"
         elif object_key(operation) in replacements:
             reason = "replacement can discard existing materialization"
         elif isinstance(operation, (ch_alembic.DropClickHouseIndexOp,

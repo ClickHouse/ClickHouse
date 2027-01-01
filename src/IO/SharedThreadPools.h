@@ -71,9 +71,10 @@ private:
     M(DatabaseCatalogDropTables, "DropTablesThreadPool", DatabaseCatalog) \
     M(DatabaseCatalogShutdownTables, "ShutdownTablesThreadPool", DatabaseCatalog) \
     M(MergeTreePrefixesDeserialization, "MergeTreePrefixesDeserializationThreadPool", MergeTreeSubcolumnsReader) \
+    M(MergeTreeIndexAnalysis, "MergeTreeIndexAnalysisThreadPool", MergeTreeIndexAnalysis) \
     M(DropDistributedCache, "DropDistributedCacheThreadPool", DropDistributedCache) \
     M(FormatParsing, "FormatParsingThreadPool", FormatParsing) \
-    M(ParquetEncoder, "ParquetEncoderThreadPool", ParquetEncoder) \
+    M(FormatEncoding, "FormatEncodingThreadPool", FormatEncoding) \
     M(AIRequest, "AIRequestThreadPool", AIRequest)
 
 #define DECLARE_STATIC_THREAD_POOL_GETTER(SUFFIX, NAME, METRIC) StaticThreadPool & get##SUFFIX##ThreadPool();

@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Common/SipHashStrings.h>
 
@@ -23,7 +24,7 @@ namespace
 
 /// Without NEON or AVX2 the kernel hashes the rows one by one, so copying them first would gain nothing. On big-endian
 /// platforms, `updateHashWithValue` swaps the bytes of a number to little-endian order before it hashes them.
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
 constexpr bool hashes_many_rows = std::endian::native == std::endian::little;
 #else
 constexpr bool hashes_many_rows = false;
@@ -31,8 +32,6 @@ constexpr bool hashes_many_rows = false;
 
 /// The kernel hashes up to this many rows in one chunk.
 constexpr size_t chunk_rows = 256;
-/// The most bytes that the `Rows` layout copies for one chunk. A longer row is hashed by `build`, without a copy.
-constexpr size_t max_chunk_bytes = 64 * 1024;
 
 template <typename... Columns>
 bool isOneOf(const IColumn & column)
@@ -51,12 +50,14 @@ bool isNumberColumn(const IColumn & column)
         ColumnVector<UInt64>,
         ColumnVector<UInt128>,
         ColumnVector<UInt256>,
+        ColumnVector<UInt512>,
         ColumnVector<Int8>,
         ColumnVector<Int16>,
         ColumnVector<Int32>,
         ColumnVector<Int64>,
         ColumnVector<Int128>,
         ColumnVector<Int256>,
+        ColumnVector<Int512>,
         ColumnVector<BFloat16>,
         ColumnVector<Float32>,
         ColumnVector<Float64>,
@@ -67,6 +68,7 @@ bool isNumberColumn(const IColumn & column)
         ColumnDecimal<Decimal64>,
         ColumnDecimal<Decimal128>,
         ColumnDecimal<Decimal256>,
+        ColumnDecimal<Decimal512>,
         ColumnDecimal<DateTime64>,
         ColumnDecimal<Time64>>(column);
 }
@@ -113,7 +115,7 @@ void copyValues(UInt8 * __restrict dst, size_t row_size, const UInt8 * __restric
 
 }
 
-bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts)
+bool Hash128ManyRows::addParts(const IColumn & column, Parts & parts)
 {
     /// `ColumnTuple::updateHashWithValue` hashes its elements one after another.
     if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
@@ -130,7 +132,7 @@ bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts
         const size_t nested_part = parts.size();
         if (!addParts(nullable->getNestedColumn(), parts) || parts.size() != nested_part + 1 || parts.back().null_map)
             return false;
-        parts.back().null_map = nullable->getNullMapData().data();
+        parts.back().null_map = nullable->getNullMapRawDataOrZeros();
         return true;
     }
     if (const auto * string = typeid_cast<const ColumnString *>(&column))
@@ -151,19 +153,21 @@ bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts
     return false;
 }
 
+Hash128ManyRows::Parts Hash128ManyRows::keyParts(std::span<const IColumn * const> columns)
+{
+    Parts result;
+    for (const auto * column : columns)
+        if (!addParts(*column, result))
+            return {};
+    return result;
+}
+
 Hash128ManyRows::Hash128ManyRows(const ColumnRawPtrs & key_columns_)
     : key_columns(key_columns_)
+    , parts(hashes_many_rows ? keyParts(key_columns) : Parts{})
 {
-    bool can_copy = hashes_many_rows;
-    for (size_t i = 0; can_copy && i < key_columns.size(); ++i)
-        can_copy = addParts(*key_columns[i], parts);
-
-    /// An empty `Tuple` has no bytes to copy.
-    if (!can_copy || parts.empty())
-    {
-        parts.clear();
+    if (parts.empty())
         return;
-    }
 
     bool all_fixed = true;
     for (const auto & part : parts)
@@ -321,6 +325,9 @@ void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) c
 template <typename RowAt>
 void Hash128ManyRows::buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys)
 {
+    /// Bound the scratch for wide fixed rows by the same byte limit as variable rows.
+    if (fixed_size > max_chunk_bytes / chunk_rows)
+        return buildRows(row_at, num_rows, keys);
     buffer.resize(num_rows * fixed_size);
     size_t part_offset = 0;
     for (const auto & part : parts)
@@ -360,7 +367,8 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
         {
             if (part.null_map)
             {
-                *pos++ = part.null_map[row];
+                *pos = part.null_map[row];
+                ++pos;
                 if (part.null_map[row])
                     continue;
             }

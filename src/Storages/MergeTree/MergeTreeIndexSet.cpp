@@ -7,7 +7,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -18,6 +18,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Storages/VirtualColumnUtils.h>
 
 namespace DB
@@ -25,8 +26,10 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_QUERY;
+    extern const int CORRUPTED_DATA;
 }
 
 /// 0b11 -- can be true and false at the same time
@@ -34,13 +37,6 @@ namespace ErrorCodes
 
 /// 0b10 -- can be false only
 [[clang::no_destroy]] static const Field FALSE_FIELD(2u);
-
-/// ColumnVariant::getExtremes, which ColumnDynamic delegates to, sets both bounds to Null without
-/// reading the rows, and a Null bound in Range means "unbounded", never "the value NULL".
-static bool hasMeaningfulFieldExtremes(const IDataType & type)
-{
-    return !anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
-}
 
 
 MergeTreeIndexGranuleSet::MergeTreeIndexGranuleSet(
@@ -82,12 +78,12 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
     if (max_rows != 0 && size() > max_rows)
     {
         UInt64 rows = 0;
-        writeBinary(rows, ostr);
+        writeBinaryLittleEndian(rows, ostr);
         return;
     }
 
     UInt64 rows = size();
-    writeBinary(rows, ostr);
+    writeBinaryLittleEndian(rows, ostr);
     size_t num_columns = block.columns();
 
     for (size_t i = 0; i < num_columns; ++i)
@@ -95,7 +91,7 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
         const auto & elem = block.getByPosition(i);
 
         ISerialization::SerializeBinaryBulkSettings settings;
-        settings.getter = [&ostr](ISerialization::SubstreamPath) -> WriteBuffer * { return &ostr; };
+        settings.getter = [&ostr](const ISerialization::SubstreamPath &) -> WriteBuffer * { return &ostr; };
         settings.position_independent_encoding = false;
         settings.low_cardinality_max_dictionary_size = 0;
 
@@ -108,21 +104,37 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
     }
 }
 
+/// The columns allocate memory for all rows of a granule before they read them.
+static UInt64 readNumberOfRows(ReadBuffer & istr)
+{
+    /// The same limit as for the total number of elements in the arrays of a stored column.
+    static constexpr UInt64 max_rows_in_granule = 1ULL << 40;
+
+    UInt64 rows = 0;
+    readBinaryLittleEndian(rows, istr);
+    if (rows > max_rows_in_granule)
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Too many rows in a granule of a skip index of type `set`: {} (maximum: {})", rows, max_rows_in_granule);
+    return rows;
+}
+
 void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version)
 {
     if (version != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
 
-    UInt64 rows_to_read = 0;
-    readBinary(rows_to_read, istr);
+    const UInt64 rows_to_read = readNumberOfRows(istr);
     if (rows_to_read == 0)
     {
-        block.clear();
+        /// Keep the columns: the reader reuses this object for the next granule of the part.
+        block = block.cloneEmpty();
+        set_hyperrectangle.clear();
         return;
     }
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
 
     size_t num_columns = block.columns();
@@ -139,6 +151,13 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
 
         serializations[i]->deserializeBinaryBulkStatePrefix(settings, state, nullptr);
         serializations[i]->deserializeBinaryBulkWithMultipleStreams(*mutable_col, rows_to_read, settings, state, nullptr);
+        if (mutable_col->size() != rows_to_read)
+            throw Exception(
+                ErrorCodes::CANNOT_READ_ALL_DATA,
+                "Cannot read all data of a granule of skip index {}: rows read: {}, expected: {}",
+                index_name,
+                mutable_col->size(),
+                rows_to_read);
         elem.column = std::move(mutable_col);
 
         if (!hasMeaningfulFieldExtremes(*elem.type))
@@ -174,7 +193,7 @@ MergeTreeIndexBulkGranulesSet::MergeTreeIndexBulkGranulesSet(
     block.insert(ColumnWithTypeAndName
     {
         ColumnUInt64::create(),
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeUInt64>(),
         "_granule_num"
     });
 }
@@ -192,13 +211,12 @@ void MergeTreeIndexBulkGranulesSet::deserializeBinary(size_t granule_num, ReadBu
     }
     max_granule = granule_num;
 
-    UInt64 rows_to_read = 0;
-    readBinary(rows_to_read, istr);
+    const UInt64 rows_to_read = readNumberOfRows(istr);
     if (rows_to_read == 0)
         return;
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
 
     size_t num_columns = block.columns() - 1;
@@ -213,6 +231,12 @@ void MergeTreeIndexBulkGranulesSet::deserializeBinary(size_t granule_num, ReadBu
 
         serializations[i]->deserializeBinaryBulkStatePrefix(settings, state, nullptr);
         serializations[i]->deserializeBinaryBulkWithMultipleStreams(*mutable_col, rows_to_read, settings, state, nullptr);
+        if (mutable_col->size() != rows_to_read)
+            throw Exception(
+                ErrorCodes::CANNOT_READ_ALL_DATA,
+                "Cannot read all data of a granule of a skip index: rows read: {}, expected: {}",
+                mutable_col->size(),
+                rows_to_read);
 
         {
             auto mutable_column = IColumn::mutate(std::move(block.getByPosition(i).column));
@@ -392,8 +416,11 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     /// `mayBeTrueOnGranule` uses it as a pre-check before the exact per-value evaluation.
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
 
+    /// The same name of such an index expression does not give the same value, so no condition can use it.
+    const NameSet name_dependent_columns = getNamesDependingOnArgumentNames(index_description.expression->getActionsDAG());
     for (const auto & column : index_description.sample_block)
-        key_columns.emplace(column.name, column.type);
+        if (!name_dependent_columns.contains(column.name))
+            key_columns.emplace(column.name, column.type);
 
     if (!filter_dag.predicate)
         return;
@@ -424,7 +451,24 @@ bool MergeTreeIndexConditionSet::alwaysUnknownOrTrue() const
     return isUseless();
 }
 
-bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+/// The condition runs on every stored value, also on those the filter's own guard excludes (`a != 0 AND intDiv(1, a) = 1`),
+/// so an error other than an outer guard of the query only means that the index cannot rule the granules out.
+static bool tryExecuteCondition(const ExpressionActions & actions, Block & block)
+{
+    try
+    {
+        actions.execute(block);
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return false;
+    }
+}
+
+bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
         return true;
@@ -439,7 +483,8 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx
         return false;
 
     Block result = granule.block;
-    actions->execute(result);
+    if (!tryExecuteCondition(*actions, result))
+        return true;
 
     const auto & column = result.getByName(actions_output_column_name).column;
     const bool nullable = column->isNullable();
@@ -489,7 +534,8 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     /// Calculate the condition expression on top of every element of every set.
-    actions->execute(block);
+    if (!tryExecuteCondition(*actions, block))
+        return whole_range();
 
     /// This is the UInt8 mask of elements that passed the condition.
     const auto & column = block.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
@@ -497,13 +543,13 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     const auto * col_uint8 = typeid_cast<const ColumnUInt8 *>(column.get());
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     bool nullable = false;
 
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(&*column))
     {
         col_uint8 = typeid_cast<const ColumnUInt8 *>(&col_nullable->getNestedColumn());
-        null_map = &col_nullable->getNullMapData();
+        null_map = col_nullable->tryGetNullMapData();
         nullable = true;
     }
 
@@ -607,9 +653,8 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
             /// granules holding `v = 0`, while `WHERE toUInt256(v)` is rejected, so no row-level
             /// filter corresponds to what was skipped.
             const auto & atom_result_type = atom_node_ptr->result_type;
-            const bool is_integer_atom = WhichDataType(atom_result_type).isLowCardinality()
-                ? WhichDataType(removeLowCardinality(atom_result_type)).isInteger()
-                : WhichDataType(removeNullable(atom_result_type)).isInteger();
+            /// `LowCardinality(Nullable(UInt8))` is the type of a comparison of a `LowCardinality(Nullable(...))` column.
+            const bool is_integer_atom = WhichDataType(removeLowCardinalityAndNullable(atom_result_type)).isInteger();
             if (is_integer_atom && atom_result_type->canBeUsedInBooleanContext())
             {
                 auto bit_wrapper_function = FunctionFactory::instance().get("__bitWrapperFunc", context);
@@ -619,7 +664,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
                 if (isNullableOrLowCardinalityNullable(result_node->result_type))
                 {
                     auto false_name = calculateConstantActionNodeName(FALSE_FIELD);
-                    auto false_type = std::make_shared<DataTypeUInt8>();
+                    auto false_type = make_intrusive<DataTypeUInt8>();
                     ColumnConstPtr false_column = false_type->createColumnConst(1, FALSE_FIELD);
                     const auto & false_node = result_dag.addColumn(std::move(false_column), std::move(false_type), std::move(false_name));
 
@@ -630,7 +675,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
             else
             {
                 auto name = calculateConstantActionNodeName(UNKNOWN_FIELD);
-                auto type = std::make_shared<DataTypeUInt8>();
+                auto type = make_intrusive<DataTypeUInt8>();
                 ColumnConstPtr column = type->createColumnConst(1, UNKNOWN_FIELD);
                 result_node = &result_dag.addColumn(std::move(column), std::move(type), std::move(name));
             }
@@ -638,13 +683,22 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
     }
     else
     {
-        auto unknown_field_type = std::make_shared<DataTypeUInt8>();
+        auto unknown_field_type = make_intrusive<DataTypeUInt8>();
         auto unknown_field_column = unknown_field_type->createColumnConst(0, UNKNOWN_FIELD);
         result_node = &result_dag.addColumn(std::move(unknown_field_column), unknown_field_type, calculateConstantActionNodeName(UNKNOWN_FIELD));
     }
 
     node_to_result_node.emplace(&node, result_node);
     return *result_node;
+}
+
+/// The index stores all NULLs of a granule as one entry, but `assumeNotNull` returns the value stored under each one.
+static bool readsValueUnderNull(const ActionsDAG::Node & node)
+{
+    /// a folded lambda still runs on the stored entries, any other constant does not
+    if (node.column && !WhichDataType(node.result_type).isFunction())
+        return false;
+    return QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(node);
 }
 
 const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDAG::Node & node, ActionsDAG & result_dag, const ContextPtr & context, std::unordered_map<String, const ActionsDAG::Node *> & key_column_inputs) const
@@ -657,6 +711,9 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
 
     if (node_to_check->column)
     {
+        if (readsValueUnderNull(*node_to_check))
+            return nullptr;
+
         /// A function folded to a constant still keeps its argument subtree, which may
         /// reference columns absent from this index's granule block. Re-add it as a leaf
         /// constant so cloneSubDAG does not pull those foreign inputs into `actions`. Reuse the
@@ -726,7 +783,7 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
         return result_node;
     }
 
-    if (node.type != ActionsDAG::ActionType::FUNCTION)
+    if (node.type != ActionsDAG::ActionType::FUNCTION || readsValueUnderNull(node))
         return nullptr;
 
     const auto & arguments = node.children;
@@ -840,7 +897,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
     }
     if (node.column)
     {
-        return !atomic && tryGetConstantCondition(node).value_or(true);
+        return readsValueUnderNull(*node_to_check) || (!atomic && tryGetConstantCondition(node).value_or(true));
     }
     if (node_to_check->type == ActionsDAG::ActionType::FUNCTION && !node_to_check->function_base->isDeterministicInScopeOfQuery())
         return true;
@@ -849,6 +906,8 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
         auto column_name = tree_node.getColumnName();
         if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
             return false;
+        if (readsValueUnderNull(node))
+            return true;
 
         auto function_name = node.function_base->getName();
         const auto & arguments = getArguments(node, nullptr, nullptr);

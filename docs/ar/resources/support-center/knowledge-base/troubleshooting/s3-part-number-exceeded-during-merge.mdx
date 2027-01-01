@@ -1,0 +1,126 @@
+---
+title: 'حل الخطأ "Part number exceeded 10000 while writing to S3" أثناء عمليات الدمج أو OPTIMIZE FINAL'
+sidebarTitle: 'تجاوز رقم جزء البيانات في S3 أثناء الدمج'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge
+description: 'لماذا تفشل عملية الدمج أو OPTIMIZE FINAL على قرص S3 مع الخطأ INVALID_CONFIG_PARAMETER "Part number exceeded"، وما الحد الأقصى لحجم الملف الواحد، وكيف تبقى دونه.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Managing Data']
+keywords: ['Part number exceeded', 'INVALID_CONFIG_PARAMETER', 'S3 multipart upload', 's3_max_part_number', 'max_bytes_to_merge_at_max_space_in_pool', 'OPTIMIZE FINAL']
+---
+
+يعني هذا الخطأ أن أحد ملفات جزء البيانات أصبح أكبر من أن يُحمَّل إلى S3 باستخدام إعدادات التحميل متعدد الأجزاء المُهيَّأة. وتشير كلمة &quot;part&quot; في الرسالة إلى جزء بيانات من عملية التحميل متعدد الأجزاء في S3، لا إلى جزء بيانات في ClickHouse. ولإصلاح ذلك، حافظ على صِغر حجم أجزاء البيانات (لا تشغّل `OPTIMIZE ... FINAL` على التقسيمات الكبيرة جدًا، وأبقِ `max_bytes_to_merge_at_max_space_in_pool` على قيمته الافتراضية)، أو عدّل إعدادات التحميل الخاصة بالقرص بما يسمح بزيادة حجم أجزاء بيانات التحميل.
+
+## الـ error {#the-error}
+
+تأتي الرسالة بالصيغة التالية (الرمز 318، `INVALID_CONFIG_PARAMETER`)، وتشير العناصر النائبة فيها إلى عدد البايتات المكتوبة حتى الآن وإلى الإعدادات الفعلية:
+
+```text
+Part number exceeded 10000 while writing <bytes> bytes to S3. Check min_upload_part_size = <...>, max_upload_part_size = <...>, upload_part_size_multiply_factor = <...>, upload_part_size_multiply_parts_count_threshold = <...>, max_single_part_upload_size = <...>
+```
+
+يظهر هذا الخطأ عندما تكتب عملية الدمج في الخلفية أو عملية `OPTIMIZE` نتيجتها إلى قرص يعتمد على S3 للتخزين. وإذا فشلت عملية الدمج في الخلفية، فإنها تُعاد محاولتها ثم تفشل مجددًا، فتبقى أجزاء البيانات التي كان يُفترض دمجها غير مدمجة. ويوضح دليل [كيفية العثور على عمليات الدمج والتعديل الفاشلة](/ar/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations) أين يمكنك البحث عن مثل هذه الإخفاقات.
+
+## سبب حدوث ذلك {#why-it-happens}
+
+على قرص S3، يُخزَّن كل ملف من ملفات جزء البيانات ككائن منفصل. وفي جزء البيانات من النوع `Wide` يكون لكل عمود ملف بيانات خاص به، ولذلك تكون أكبر الكائنات هي ملفات البيانات الخاصة بأكبر الأعمدة. ويُرسَل أي ملف يتجاوز حجمه `max_single_part_upload_size` عبر التحميل متعدد الأجزاء، علمًا بأن التحميل متعدد الأجزاء لا يمكن أن يضم أكثر من `max_part_number` من أجزاء البيانات. والقيمة الافتراضية 10000 هي الحد الذي تفرضه AWS S3 نفسها.
+
+يُحدَّد حجم أجزاء بيانات التحميل على النحو التالي:
+
+* يساوي حجم جزء البيانات الأول قيمة `max_single_part_upload_size` (32 MiB افتراضيًا).
+* تبدأ أجزاء البيانات التالية بحجم `min_upload_part_size` (16 MiB افتراضيًا). وبعد كل `upload_part_size_multiply_parts_count_threshold` من أجزاء البيانات (500 افتراضيًا)، يُضرب الحجم في `upload_part_size_multiply_factor` (2 افتراضيًا)، إلى أن يبلغ `max_upload_part_size` (5 GiB افتراضيًا).
+* إذا عُيِّن `strict_upload_part_size`، فسيكون لكل جزء بيانات هذا الحجم بالضبط دون أي زيادة.
+
+أكبر ملف يمكن استيعابه هو مجموع أحجام أجزاء البيانات هذه، ويمكنك حسابه وفقًا لإعداداتك. وفيما يلي القيم الافتراضية:
+
+```sql
+WITH
+    10000 AS max_part_number,
+    16777216 AS min_upload_part_size,
+    5368709120 AS max_upload_part_size,
+    2 AS upload_part_size_multiply_factor,
+    500 AS upload_part_size_multiply_parts_count_threshold,
+    33554432 AS max_single_part_upload_size
+SELECT formatReadableSize(sum(
+    if(part_number = 1,
+        greatest(min_upload_part_size, least(max_single_part_upload_size, max_upload_part_size)),
+        least(
+            min_upload_part_size * toUInt64(pow(upload_part_size_multiply_factor, intDiv(part_number - 1, upload_part_size_multiply_parts_count_threshold))),
+            max_upload_part_size)))) AS max_object_size
+FROM
+(
+    SELECT number + 1 AS part_number
+    FROM numbers(max_part_number)
+);
+```
+
+```text
+   ┌─max_object_size─┐
+1. │ 30.75 TiB       │
+   └─────────────────┘
+```
+
+مع القيم الافتراضية، يتجاوز هذا الحد بكثير حجم أي جزء بيانات معقول، ولا يصبح بلوغه ممكنًا إلا عندما لا يزداد حجم أجزاء بيانات التحميل. فعند ضبط `upload_part_size_multiply_factor = 1` يُعيد الاستعلام نفسه 156.27 GiB، وعند استخدام `strict_upload_part_size` يساوي الحد قيمة `max_part_number` مضروبةً في ذلك الحجم، أي 156.25 GiB لحجم 16 MiB.
+
+لذا لا يحدث هذا الخطأ إلا باجتماع شرطين: إعدادات تحميل تُبقي أجزاء بيانات التحميل صغيرة، وجزء بيانات يحتوي على ملف عمود كبير جدًا. تُقيِّد عمليات الدمج في الخلفية الحجم الإجمالي لأجزاء البيانات التي تدمجها عبر الإعداد [`max_bytes_to_merge_at_max_space_in_pool`](/ar/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool) (قيمته الافتراضية 150 GiB)، وهو ما يعادل تقريبًا أكبر جزء بيانات يمكنها إنتاجه. أما الملفات الكبيرة جدًا فتنشأ عن رفع قيمة هذا الإعداد، أو عن `OPTIMIZE ... FINAL` الذي يتجاهله ويدمج تقسيمًا كاملًا في جزء بيانات واحد.
+
+## العثور على أجزاء البيانات والأعمدة الكبيرة {#find-the-large-parts-and-columns}
+
+قارِن الإعدادات الواردة في رسالة الخطأ بحجم أكبر ملفات الأعمدة في الجدول. يعرض الاستعلام التالي هذه الملفات، بعد وضع اسمَي قاعدة البيانات والجدول الخاصين بك مكان `db` و`events`:
+
+```sql
+SELECT
+    partition,
+    name AS part,
+    column,
+    formatReadableSize(column_data_compressed_bytes) AS column_size
+FROM system.parts_columns
+WHERE database = 'db' AND table = 'events' AND active
+ORDER BY column_data_compressed_bytes DESC
+LIMIT 10;
+```
+
+تفشل عملية الدمج عندما يتجاوز ملف العمود في نتيجتها الحد المسموح به، أي تقريبًا عندما يتخطى مجموع أحجام ذلك العمود في أجزاء بيانات المصدر هذا الحد.
+
+## إبقاء أجزاء البيانات أصغر حجمًا {#keep-the-data-parts-smaller}
+
+* لا تشغّل `OPTIMIZE TABLE ... FINAL` على تقسيمات بهذا الحجم. راجع [تجنّب `OPTIMIZE FINAL`](/ar/concepts/best-practices/avoid-optimize-final).
+
+* إذا رُفعت قيمة `max_bytes_to_merge_at_max_space_in_pool` لهذا الجدول، فأعِدها إلى قيمتها الافتراضية، أو اخفضها أكثر حتى لا يقع الاختيار مجددًا على عملية الدمج الفاشلة:
+
+  ```sql
+  ALTER TABLE db.events RESET SETTING max_bytes_to_merge_at_max_space_in_pool;
+
+  ALTER TABLE db.events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 53687091200;
+  ```
+
+* إذا كنت تحتاج فعلًا إلى جزء بيانات واحد لكل تقسيم، فاختر مفتاح تقسيم يُبقي حجم التقسيمات دون هذا الحد.
+
+## أو اسمح بكائنات أكبر حجمًا {#or-allow-larger-objects}
+
+على خادم مُدار ذاتيًا، غيّر إعدادات التحميل. أما البيانات المكتوبة عبر عمليات الدمج، فتُستمد هذه الإعدادات من تهيئة قرص S3، حيث يبدأ كل إعداد بالبادئة `s3_`:
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <s3_disk>
+                <type>s3</type>
+                <endpoint>https://example-bucket.s3.amazonaws.com/data/</endpoint>
+                <!-- credentials and the other parameters of your disk -->
+                <s3_upload_part_size_multiply_factor>2</s3_upload_part_size_multiply_factor>
+                <s3_upload_part_size_multiply_parts_count_threshold>500</s3_upload_part_size_multiply_parts_count_threshold>
+                <s3_max_upload_part_size>5368709120</s3_max_upload_part_size>
+            </s3_disk>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+القيم المعروضة هي القيم الافتراضية. ابحث في تكوين القرص لديك عن قيم أخرى لهذه الإعدادات وعن `s3_strict_upload_part_size`. إذا كان التخزين يتطلب أجزاء بيانات متساوية الحجم وكنت تستخدم `s3_strict_upload_part_size`، فزِد قيمته حتى يصبح حاصل ضرب `s3_max_part_number` فيه أكبر من أكبر ملف عمود لديك. تتطلب أجزاء بيانات التحميل الأكبر مزيدًا من الذاكرة لكل ملف تجري كتابته؛ راجع [`s3_max_inflight_parts_for_one_file`](/ar/reference/settings/session-settings/s3-max#s3_max_inflight_parts_for_one_file).
+
+قد ينتج الخطأ نفسه عن استعلام يكتب ملفًا واحدًا كبيرًا جدًا إلى S3، مثل `INSERT INTO FUNCTION s3(...)`. وفي هذه الحالة تُطبَّق الإعدادات على مستوى الاستعلام: زِد قيمة [`s3_max_upload_part_size`](/ar/reference/settings/session-settings/s3-max#s3_max_upload_part_size) أو [`s3_upload_part_size_multiply_factor`](/ar/reference/settings/session-settings/s3-upload#s3_upload_part_size_multiply_factor)، كما هو موضح في [`s3_max_part_number`](/ar/reference/settings/session-settings/s3-max#s3_max_part_number).
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+في ClickHouse Cloud، تتولى المنصة إدارة تكوين الخادم نيابةً عنك، ولا يمكن تعديل [إعدادات النظام](/ar/products/cloud/guides/cloud-compatibility#system-settings)، لذا احرص على إبقاء أجزاء البيانات صغيرة الحجم كما هو موضح أعلاه. وإذا استمر فشل عمليات الدمج في الخلفية مع ظهور هذا الـ error، فتواصل مع ClickHouse Support.

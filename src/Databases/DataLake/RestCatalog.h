@@ -62,6 +62,8 @@ public:
 
     std::optional<StorageType> getStorageType() const override;
 
+    std::string getStorageEndpoint() const override;
+
     DB::DatabaseDataLakeCatalogType getCatalogType() const override
     {
         return DB::DatabaseDataLakeCatalogType::ICEBERG_REST;
@@ -106,8 +108,10 @@ public:
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
+    /// Loads the table again to get new vended credentials. `std::nullopt` if the catalog gives none.
+    std::optional<DB::StorageCredentials> fetchVendedCredentials(const String & namespace_name, const String & table_name) const;
+
+    void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
 
     struct Config
     {
@@ -120,6 +124,10 @@ public:
         /// `snapshot-loading-mode` from `defaults` and from `overrides`, empty if absent.
         std::string default_snapshot_loading_mode;
         std::string override_snapshot_loading_mode;
+        /// `uri` of the `overrides` with `v1` appended, if it is on the scheme, host and port of `base_url`.
+        std::filesystem::path uri;
+        /// `s3.endpoint`, the one from `overrides` takes precedence over the one from `defaults`.
+        std::string storage_endpoint;
 
         [[nodiscard]] std::string toString() const;
     };
@@ -171,6 +179,12 @@ protected:
     std::optional<std::string> getNamespaceLocation(const std::string & namespace_name) const;
 
     const std::filesystem::path base_url;
+
+    std::filesystem::path getBaseURL(const CatalogState & catalog_state) const
+    {
+        return catalog_state.config.uri.empty() ? base_url : catalog_state.config.uri;
+    }
+
     const LoggerPtr log;
 
     MultiVersion<CatalogState> state{std::make_unique<const CatalogState>()};
@@ -181,6 +195,7 @@ protected:
     std::string oauth_server_uri;
     bool oauth_server_use_request_body;
     bool flat_namespaces = false;
+    bool vended_credentials = true;
     const DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode;
     mutable MultiVersion<AccessToken> access_token;
 
@@ -190,7 +205,7 @@ protected:
     /// request never mixes the endpoint of one state version with the auth of another.
     /// Virtual so `S3TablesCatalog` can override the network primitive for SigV4 signing;
     /// default arguments are therefore omitted (clang-tidy `google-default-arguments`).
-    virtual DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
+    virtual std::unique_ptr<DB::ReadBuffer> createReadBuffer(
         const CatalogState & catalog_state,
         const std::string & endpoint,
         const Poco::URI::QueryParameters & params,
@@ -237,6 +252,7 @@ protected:
         TableMetadata & result) const;
 
     /// Load catalog config (special http handler) utilizing information from catalog_state and auth_headers.
+    /// `catalog_state.config` must not have a `uri`: the config is always requested from `base_url`.
     Config loadConfig(const CatalogState & catalog_state, const std::optional<DB::HTTPHeaderEntries> & auth_headers = std::nullopt);
     virtual DB::HTTPHeaderEntries getAuthHeaders(const CatalogState & catalog_state, bool update_token) const;
 
@@ -253,7 +269,9 @@ protected:
         bool ignore_result,
         bool allow_retries) const;
 
-    std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
+    class VendedCredentialsSource;
+
+    std::pair<std::optional<DB::StorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
 
     AccessToken retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const;
 

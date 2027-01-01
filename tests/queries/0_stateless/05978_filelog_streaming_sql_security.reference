@@ -1,0 +1,21 @@
+-- a table without SQL SECURITY needs no grant
+1
+-- SQL SECURITY INVOKER needs no grant
+1
+-- SQL SECURITY NONE is refused before its grant is checked
+SQL SECURITY NONE is not supported
+-- CREATE TABLE ... AS, which can't have SQL SECURITY, needs no grant
+1
+-- MODIFY SQL SECURITY requires the same grants as CREATE
+SET DEFINER ON
+SQL SECURITY NONE is not supported
+-- MODIFY SQL SECURITY changes the definer
+1
+-- RESTORE of a table without SQL SECURITY needs no grant, of a table of another definer SET DEFINER
+ACCESS_DENIED
+0
+-- with restore_replace_external_engines_to_null, SET DEFINER is not required
+null_definer	Null	0
+fl_definer	1
+fl_legacy	1
+dropped

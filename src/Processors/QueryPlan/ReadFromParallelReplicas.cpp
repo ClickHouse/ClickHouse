@@ -40,10 +40,12 @@
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/DistributedCreateLocalPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -95,7 +97,7 @@ String dumpQueryPlanShape(const QueryPlan & query_plan)
 }
 
 ReadFromParallelReplicasStep::ReadFromParallelReplicasStep(
-    std::shared_ptr<const QueryPlan> query_plan_,
+    std::shared_ptr<QueryPlan> query_plan_,
     ClusterPtr cluster_,
     ParallelReplicasReadingCoordinatorPtr coordinator_,
     ContextPtr context_,
@@ -108,7 +110,6 @@ ReadFromParallelReplicasStep::ReadFromParallelReplicasStep(
     , cluster(cluster_)
     , coordinator(std::move(coordinator_))
     , context(context_)
-    // , scalars(scalars_)
     , storage_limits(std::move(storage_limits_))
     , log(getLogger("ReadFromParallelReplicas"))
     , pools_to_use(std::move(pools_to_use_))
@@ -139,8 +140,68 @@ void ReadFromParallelReplicasStep::enableGroupByTopK(size_t top_k_limit)
     context = std::move(new_context);
 }
 
+/// The fragment ends with the partial aggregation, under `BlocksMarshallingStep` if the blocks are marshalled.
+static QueryPlan::Node & getFragmentTopNode(const QueryPlan & query_plan)
+{
+    auto * node = query_plan.getRootNode();
+    if (typeid_cast<const BlocksMarshallingStep *>(node->step.get()))
+        node = node->children.front();
+    return *node;
+}
+
+/// The partial aggregation, under the sorting that `enforceAggregationInOrder` adds, if it was called.
+static AggregatingStep & getFragmentAggregatingStep(const QueryPlan & query_plan)
+{
+    auto * node = &getFragmentTopNode(query_plan);
+    if (typeid_cast<const SortingStep *>(node->step.get()))
+        node = node->children.front();
+
+    auto * aggregating_step = typeid_cast<AggregatingStep *>(node->step.get());
+    if (!aggregating_step)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Cannot enable memory bound merging because the plan fragment does not end with Aggregating ({})",
+            node->step->getName());
+    return *aggregating_step;
+}
+
+void ReadFromParallelReplicasStep::enableMemoryBoundMerging()
+{
+    auto & aggregating_step = getFragmentAggregatingStep(*query_plan);
+    aggregating_step.enableMemoryBoundMerging();
+    aggregating_step.setProduceResultsInBucketOrder(true);
+}
+
+void ReadFromParallelReplicasStep::enforceAggregationInOrder(const SortDescription & sort_description)
+{
+    /// The plan can be optimized more than once.
+    if (typeid_cast<const SortingStep *>(getFragmentTopNode(*query_plan).step.get()))
+        return;
+
+    const auto & aggregating_step = getFragmentAggregatingStep(*query_plan);
+    auto sorting = std::make_unique<SortingStep>(
+        aggregating_step.getOutputHeader(), sort_description, 0, SortingStep::Settings(context->getSettingsRef()));
+    sorting->setStepDescription("Enforce aggregation in order");
+
+    /// The blocks are marshalled after the sorting, so the sorting takes the place of the marshalling, which is added again.
+    auto * root = query_plan->getRootNode();
+    if (typeid_cast<const BlocksMarshallingStep *>(root->step.get()))
+    {
+        root->step = std::move(sorting);
+        query_plan->addStep(std::make_unique<BlocksMarshallingStep>(query_plan->getCurrentHeader()));
+    }
+    else
+        query_plan->addStep(std::move(sorting));
+}
+
 void ReadFromParallelReplicasStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    /// Serialize the fragment once, after the plan is optimized, so that the optimizations can still change it, and
+    /// before the connections are made: every replica gets the same data, and a replica that cannot read it is not used
+    /// (see `RemoteQueryExecutor`). An `IN` subquery set that the fragment ships as its plan keeps a copy of the plan for
+    /// this, as the plan itself is consumed to build the set here, see `FutureSetFromSubquery::keepQueryPlanForShipping`.
+    query_plan->ensureSerialized();
+
     Pipes pipes = addPipes(output_header);
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
@@ -246,12 +307,46 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
             add_agg_info = !agg->getFinal();
     }
 
+    /// The fragment is what lies below the `ParallelReplicasSplitStep`, which is moved up the plan but never above a
+    /// `TotalsHavingStep`. So when an aggregation is divided between the replicas and the initiator, its totals are
+    /// computed on the initiator, after the merge, and a fragment has totals only in a part that every replica reads
+    /// whole, e.g. the broadcast side of a join with `WITH TOTALS`. Every replica then computes the same totals.
+    /// With a local plan (`exclude_pool_index`), the local branch runs this fragment too and produces those totals,
+    /// so the ones the replicas send are not used: the totals of the result have that single source.
     bool add_totals = false;
+    if (const auto * root = query_plan->getRootNode(); root && !exclude_pool_index.has_value())
+    {
+        VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
+        while (!stack.empty() && !add_totals)
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            const auto * step = node->step.get();
+            add_totals = typeid_cast<const TotalsHavingStep *>(step) != nullptr;
+            /// An aggregation drops the totals of its input, so a `WITH TOTALS` below it does not reach the output.
+            if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+                continue;
+            for (const auto * child : node->children)
+                stack.push_back(child);
+        }
+    }
+
     bool add_extremes = false;
     bool async_read = context->getSettingsRef()[Setting::async_socket_for_remote];
     bool async_query_sending = context->getSettingsRef()[Setting::async_query_sending_for_remote];
 
     chassert(output_header);
+
+    /// Only the shard scalars: scalar subquery values are already constants in the plan.
+    /// `_shard_num` of an enclosing distributed query is needed: without it a follower assumes the initiator
+    /// runs a local plan (see `canUseLocalPlanForParallelReplicas`) and skips its own index analysis.
+    Scalars scalars;
+    if (context->hasQueryContext())
+    {
+        for (const auto * name : {"_shard_num", "_shard_count"})
+            if (context->getQueryContext()->hasScalar(name))
+                scalars.emplace(name, context->getQueryContext()->getScalar(name));
+    }
 
     const size_t replica_number = replica_info.number_of_current_replica;
     auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
@@ -260,13 +355,11 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
         out_header,
         context,
         getThrottler(context),
-        /// Carries `_shard_num` of an enclosing distributed query: without it a follower assumes the initiator
-        /// runs a local plan (see `canUseLocalPlanForParallelReplicas`) and skips its own index analysis.
-        context->hasQueryContext() ? context->getQueryContext()->getScalars() : Scalars{},
+        scalars,
         context->getExternalTables(),
         QueryProcessingStage::QueryPlan,
         RemoteQueryExecutor::Extension{
-            .parallel_reading_coordinator = coordinator, .replica_info = std::move(replica_info), .skip_replica_without_table = true},
+            .parallel_reading_coordinator = coordinator, .replica_info = std::move(replica_info), .skip_replica_that_cannot_read_table = true},
         connection_pool_with_failover,
         query_plan);
 

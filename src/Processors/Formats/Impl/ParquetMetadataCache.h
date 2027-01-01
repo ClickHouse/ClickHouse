@@ -18,23 +18,21 @@
 #include <generated/parquet_types.h>
 
 #include <mutex>
+#include <optional>
+#include <tuple>
 
 #if USE_AWS_S3
 #include <IO/ReadBufferFromS3.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #endif
 
-namespace ProfileEvents
-{
-    extern const Event ParquetMetadataCacheMisses;
-    extern const Event ParquetMetadataCacheHits;
-}
-
 namespace DB::Parquet
 {
 struct FileFooter;
 struct FileColumnChunks;
 using FileColumnChunksPtr = std::shared_ptr<const FileColumnChunks>;
+struct SharedFileFooter;
+using SharedFileFooterPtr = std::shared_ptr<const SharedFileFooter>;
 }
 
 namespace DB
@@ -92,6 +90,8 @@ struct ParquetMetadataCacheCell : private boost::noncopyable
     std::shared_ptr<const Parquet::FileFooter> footer;
     /// By Parquet column index, nullptr for the columns not parsed yet; parsed from `footer`.
     VectorWithMemoryTracking<Parquet::FileColumnChunksPtr> column_chunks;
+    /// The part of `memory_bytes` taken by `footer`, see `footerMemorySize`.
+    UInt64 footer_memory_bytes;
     UInt64 memory_bytes;
     /// Counts in the weight of the cell (see `ParquetMetadataCache::keepStatistics`); shared with the cells that replace it.
     std::shared_ptr<ParquetKeptStatistics> kept_statistics;
@@ -101,7 +101,10 @@ struct ParquetMetadataCacheCell : private boost::noncopyable
         std::shared_ptr<const Parquet::FileFooter> footer_,
         VectorWithMemoryTracking<Parquet::FileColumnChunksPtr> column_chunks_ = {},
         std::shared_ptr<ParquetKeptStatistics> kept_statistics_ = nullptr,
-        Parquet::KeptOffsetIndexesPtr kept_offset_indexes_ = nullptr);
+        Parquet::KeptOffsetIndexesPtr kept_offset_indexes_ = nullptr,
+        std::optional<UInt64> footer_memory_bytes_ = std::nullopt);
+    /// The memory taken by `footer` without its column chunks: walks all row groups.
+    static UInt64 footerMemorySize(const Parquet::FileFooter & footer);
 private:
     static constexpr size_t SIZE_IN_MEMORY_OVERHEAD = 200;
     static constexpr size_t MIN_KEPT_STATISTICS_BYTES = 4096;
@@ -126,25 +129,50 @@ public:
     template <typename LoadFunc>
     std::pair<MappedPtr, bool> getOrSetMetadata(const ParquetMetadataCacheKey & key, LoadFunc && load_fn)
     {
-        auto load_fn_wrapper = [&]()
+        bool footer_read = false;
+        auto load_fn_wrapper = [&]() -> MappedPtr
         {
+            UInt64 footer_memory_bytes = 0;
+            if (auto shared = findSharedFooter(key, footer_memory_bytes))
+                return makeCellOfSharedFooter(shared, footer_memory_bytes);
             auto footer = load_fn();
             LOG_TRACE(log, "got metadata from cache {} | {}", key.file_path, key.etag);
+            footer_read = true;
             return std::make_shared<ParquetMetadataCacheCell>(std::move(footer));
         };
         auto result = Base::getOrSet(key, load_fn_wrapper);
-        if (result.second)
-        {
-            LOG_TRACE(log, "cache miss {} | {}", key.file_path, key.etag);
-            ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheMisses);
-        }
-        else
-        {
-            LOG_TRACE(log, "cache hit {} | {}", key.file_path, key.etag);
-            ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheHits);
-        }
+        countHitOrMiss(key, footer_read);
         return {result.first, !result.second};
     }
+
+    /// Like `getOrSetMetadata`, and also returns the shared footer of the file (see `Parquet::SharedFileFooter`), to hold
+    /// while reading the file. Its readers on the server share it while one of them holds it, even after the cache drops
+    /// the cell: a miss takes the footer from it instead of calling `load_fn`. Only for a key that identifies the content.
+    template <typename LoadFunc>
+    std::tuple<MappedPtr, bool, Parquet::SharedFileFooterPtr> getOrSetSharedFooter(const ParquetMetadataCacheKey & key, LoadFunc && load_fn)
+    {
+        Parquet::SharedFileFooterPtr shared;
+        bool footer_read = false;
+        auto load_fn_wrapper = [&]() -> MappedPtr
+        {
+            UInt64 footer_memory_bytes = 0;
+            if ((shared = findSharedFooter(key, footer_memory_bytes)))
+                return makeCellOfSharedFooter(shared, footer_memory_bytes);
+            auto cell = std::make_shared<ParquetMetadataCacheCell>(load_fn());
+            LOG_TRACE(log, "got metadata from cache {} | {}", key.file_path, key.etag);
+            shared = registerSharedFooter(key, cell->footer, cell->footer_memory_bytes);
+            footer_read = true;
+            return cell;
+        };
+        auto result = Base::getOrSet(key, load_fn_wrapper);
+        if (!shared)
+            shared = shareFileFooter(key, result.first);
+        countHitOrMiss(key, footer_read);
+        return {result.first, !result.second, shared};
+    }
+
+    /// The shared footer of the file of `cell`, as returned by `get` or `getOrSetMetadata` under `key`.
+    Parquet::SharedFileFooterPtr shareFileFooter(const ParquetMetadataCacheKey & key, const MappedPtr & cell);
 
     /// Replaces `cell`, as returned by getOrSetMetadata, with a cell that also has the non-null
     /// `column_chunks` it lacks. Does nothing if the cache no longer holds `cell` under `key`.
@@ -169,6 +197,25 @@ private:
     LoggerPtr log;
     /// Called for each individual entry being evicted from cache
     void onEntryRemoval(size_t weight_loss, const MappedPtr &) override;
+
+    void countHitOrMiss(const ParquetMetadataCacheKey & key, bool footer_read);
+    /// The live shared footer of `key`, if any, with the `footer_memory_bytes` of its footer.
+    Parquet::SharedFileFooterPtr findSharedFooter(const ParquetMetadataCacheKey & key, UInt64 & footer_memory_bytes);
+    /// The live shared footer of `key` if it has `footer`, else a new one that replaces it.
+    Parquet::SharedFileFooterPtr registerSharedFooter(
+        const ParquetMetadataCacheKey & key, std::shared_ptr<const Parquet::FileFooter> footer, UInt64 footer_memory_bytes);
+    static MappedPtr makeCellOfSharedFooter(const Parquet::SharedFileFooterPtr & shared, UInt64 footer_memory_bytes);
+
+    struct SharedFooterEntry
+    {
+        std::weak_ptr<const Parquet::SharedFileFooter> shared;
+        UInt64 footer_memory_bytes = 0;
+    };
+    std::mutex shared_footers_mutex;
+    /// Only the footers that readers hold: the map does not own them.
+    UnorderedMapWithMemoryTracking<ParquetMetadataCacheKey, SharedFooterEntry, ParquetMetadataCacheKeyHash> shared_footers
+        TSA_GUARDED_BY(shared_footers_mutex);
+    size_t shared_footers_after_cleanup TSA_GUARDED_BY(shared_footers_mutex) = 0;
 };
 
 using ParquetMetadataCachePtr = std::shared_ptr<ParquetMetadataCache>;

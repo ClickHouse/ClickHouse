@@ -38,9 +38,9 @@ std::unique_ptr<Poco::TemporaryFile> createTemporaryFile(const std::string & fol
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getBlockDeviceId([[maybe_unused]] const String & path);
+String getBlockDeviceId(const String & path);
 
-std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path);
+std::optional<String> tryGetBlockDeviceId(const String & path);
 
 enum class BlockDeviceType : uint8_t
 {
@@ -53,13 +53,13 @@ enum class BlockDeviceType : uint8_t
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id);
+BlockDeviceType getBlockDeviceType(const String & device_id);
 
 // Get size of read-ahead in bytes for specified block device
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id);
+UInt64 getBlockDeviceReadAheadBytes(const String & device_id);
 
 /// Returns mount point of filesystem where absolute_path (must exist) is located
 std::filesystem::path getMountPoint(std::filesystem::path absolute_path);
@@ -68,7 +68,7 @@ std::filesystem::path getMountPoint(std::filesystem::path absolute_path);
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getFilesystemName([[maybe_unused]] const String & mount_point);
+String getFilesystemName(const String & mount_point);
 
 struct statvfs getStatVFS(String path);
 
@@ -85,6 +85,18 @@ bool fileOrSymlinkPathStartsWith(const std::filesystem::path & path, const std::
 /// Same as pathStartsWith, but without canonization, i.e. allowed to check symlinks.
 /// (Path is made absolute and normalized.)
 bool fileOrSymlinkPathStartsWith(const String & path, const String & prefix_path);
+
+/// `fileOrSymlinkPathStartsWith` folds a `..` lexically, while opening the path resolves it against the
+/// target of a preceding symlink, so a path that can carry a `..` must be passed through this first.
+/// Splits `path` at its last `..`, resolves the head (up to and including that `..`) physically and
+/// appends the tail as written, because a symlink in the tail must stay unresolved to stay reachable.
+/// `ec` is set only if resolving fails.
+std::filesystem::path resolveDotDotForContainmentCheck(const std::filesystem::path & path, std::error_code & ec);
+
+/// Same as `fileOrSymlinkPathStartsWith`, but a path with a `..` is passed through `resolveDotDotForContainmentCheck`
+/// and then compared with the canonical `prefix_path`. A path with an embedded NUL byte is not inside.
+/// If resolving fails, `ec` is set and false is returned.
+bool fileOrSymlinkPathStartsWithResolvingDotDot(const String & path, const String & prefix_path, std::error_code & ec);
 
 size_t getSizeFromFileDescriptor(int fd, const String & file_name = "");
 

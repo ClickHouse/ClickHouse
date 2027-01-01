@@ -259,10 +259,7 @@
     M(KeeperStorageSharedLockWaitMicroseconds) \
     M(KeeperChangelogLockWaitMicroseconds) \
     M(KeeperServerWriteLockWaitMicroseconds) \
-    M(KeeperSessionCallbackLockWaitMicroseconds) \
-    M(KeeperReadRequestQueueLockWaitMicroseconds) \
     M(KeeperProcessAndResponsesLockWaitMicroseconds) \
-    M(KeeperCommitWaitElapsedMicroseconds) \
     M(KeeperLogStoreAppend) \
     M(KeeperLogStoreAppendMicroseconds) \
     M(KeeperSnapshotWriteMicroseconds) \
@@ -292,6 +289,7 @@
     M(KeeperCreateRequest) \
     M(KeeperRemoveRequest) \
     M(KeeperSetRequest) \
+    M(KeeperIncrementRequest) \
     M(KeeperReconfigRequest) \
     M(KeeperCheckRequest) \
     M(KeeperMultiRequest) \
@@ -311,10 +309,17 @@
     M(KeeperRejectedCommittedLogRollback) \
     M(KeeperChangelogWrittenBytes) \
     M(KeeperChangelogFileSyncMicroseconds) \
+    M(KeeperChangelogCompactions) \
+    M(KeeperChangelogCompactMicroseconds) \
     M(KeeperChangelogStartupReadMicroseconds) \
     M(KeeperChangelogStartupStitchMicroseconds) \
     M(KeeperChangelogStartupReadEntries) \
     M(KeeperChangelogStartupReadBytes) \
+    M(KeeperChangelogZeroFillBytes) \
+    M(KeeperChangelogZeroFillMicroseconds) \
+    M(KeeperChangelogPrefilledFiles) \
+    M(KeeperChangelogPrefilledFileNotReady) \
+    M(KeeperChangelogZeroTailTruncations) \
     M(KeeperSnapshotWrittenBytes) \
     M(KeeperSnapshotFileSyncMicroseconds) \
     M(KeeperSnapshotRemoteLoaderErrors) \
@@ -404,7 +409,6 @@
 \
     M(KeeperRequestRejectedDueToSoftMemoryLimitCount) \
     M(KeeperStaleRequestsSkipped) \
-    M(KeeperLiveSessionsLockWaitMicroseconds) \
 
 namespace ProfileEvents
 {

@@ -1,0 +1,90 @@
+---
+title: '내장 고급 대시보드를 사용하려면 사용자에게 어떤 권한 부여가 필요합니까?'
+sidebarTitle: '고급 대시보드에 필요한 권한 부여'
+slug: /resources/support-center/knowledge-base/security/grants-for-advanced-dashboard
+description: '내장 /dashboard 페이지는 입력한 데이터베이스 사용자(database user)의 권한으로 쿼리를 실행합니다. default 사용자를 공유하지 말고 system.dashboards 및 메트릭 로그 테이블에 대한 SELECT 권한을 가진 역할(role)을 생성하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Tools and Utilities']
+keywords: ['advanced dashboard', 'system.dashboards', 'metric_log', 'GRANT', 'monitoring']
+---
+
+HTTP 인터페이스의 `/dashboard` 페이지인 내장 [고급 대시보드](/ko/guides/oss/deployment-and-scaling/monitoring/monitoring#built-in-advanced-observability-dashboard)는 페이지에 입력한 이름과 비밀번호에 해당하는 데이터베이스 사용자(database user)의 권한으로 모든 쿼리를 실행합니다. 이 사용자가 반드시 `default`일 필요는 없으며, `system.dashboards`, `system.metric_log`, `system.asynchronous_metric_log`에 대한 `SELECT` 권한만 있으면 됩니다.
+
+## 대시보드용 역할(role) 생성 {#create-a-role-for-the-dashboard}
+
+```sql
+CREATE ROLE dashboard_viewer;
+
+GRANT SELECT ON system.dashboards TO dashboard_viewer;
+GRANT SELECT ON system.metric_log* TO dashboard_viewer;
+GRANT SELECT ON system.asynchronous_metric_log* TO dashboard_viewer;
+
+CREATE USER dashboard_user IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT dashboard_viewer TO dashboard_user;
+```
+
+대시보드(예: `http://localhost:8123/dashboard`)를 열고 `dashboard_user`와 해당 비밀번호를 입력하십시오. 자가 관리형 클러스터에서는 대시보드를 여는 모든 서버에 역할(role)과 사용자를 생성해야 합니다. 이때 [`ON CLUSTER`](/ko/reference/statements/distributed-ddl) 등을 사용할 수 있습니다.
+
+## 페이지가 읽는 데이터 {#what-the-page-reads}
+
+이 페이지는 [`system.dashboards`](/ko/reference/system-tables/dashboards)에서 차트 목록을 로드한 다음 각 차트의 쿼리를 실행합니다. ClickHouse 26.12에서는 모든 기본 차트가 `merge('system', '^metric_log')` 또는 `merge('system', '^asynchronous_metric_log')`에서 데이터를 읽습니다.
+
+[`merge`](/ko/reference/functions/table-functions/merge) 테이블 함수는 이름이 패턴과 일치하면서 사용자가 볼 수 있는 모든 테이블을 읽습니다. 패턴과 일치하더라도 사용자에게 해당 테이블에 대한 권한(privilege)이 전혀 없어 보이지 않는 테이블은 오류 없이 건너뜁니다. 반면 패턴과 일치하는 테이블을 사용자가 볼 수는 있지만 읽을 수 없으면 쿼리가 `ACCESS_DENIED`로 실패합니다. 이 역할(role)에서 [와일드카드 권한 부여](/ko/reference/statements/grant#wildcard-grants)를 사용하는 이유가 여기에 있습니다. 시스템 로그 테이블의 구조를 변경하는 업그레이드 이후에는 이전 데이터가 `metric_log_1`처럼 숫자 접미사가 붙은 테이블에 남습니다([여러 버전 쿼리 실행](/ko/reference/system-tables/overview#querying-multiple-versions) 참고). `GRANT SELECT ON system.metric_log*`는 이러한 테이블까지 포함합니다.
+
+`system.metric_log`에 대한 권한만 부여된 경우, 결과는 사용자가 보유한 다른 권한에 따라 달라집니다. `system` 데이터베이스에 대한 다른 권한(privilege)이 전혀 없는 사용자에게는 현재 테이블의 데이터만 차트에 표시됩니다. 반면 `GRANT SHOW ON *.*` 또는 `GRANT SHOW TABLES ON system.*` 등을 통해 이전 테이블을 볼 수 있는 사용자는 모든 차트에서 `ACCESS_DENIED` 오류가 발생합니다.
+
+## 모든 레플리카를 쿼리하는 대시보드 {#dashboards-that-query-all-replicas}
+
+`system.dashboards`에는 여러 대시보드가 포함되어 있으며, 페이지에서 원하는 대시보드를 선택할 수 있습니다. 그중 일부는 [`clusterAllReplicas`](/ko/reference/functions/table-functions/cluster) 테이블 함수를 사용하여 모든 레플리카의 메트릭을 수집합니다. ClickHouse 26.12 기준으로는 다음과 같습니다:
+
+```sql
+SELECT
+    dashboard,
+    countIf(query LIKE '%clusterAllReplicas%') > 0 AS reads_all_replicas
+FROM system.dashboards
+GROUP BY dashboard
+ORDER BY dashboard;
+```
+
+```text
+   ┌─dashboard────────────────────────┬─reads_all_replicas─┐
+1. │ Cloud Memory (host)              │                  1 │
+2. │ Cloud overview                   │                  1 │
+3. │ Cloud overview (host)            │                  1 │
+4. │ Filesystem cache overview        │                  1 │
+5. │ Filesystem cache overview (host) │                  1 │
+6. │ Memory (host)                    │                  0 │
+7. │ Overview                         │                  0 │
+8. │ Overview (host)                  │                  0 │
+   └──────────────────────────────────┴────────────────────┘
+```
+
+`Overview`는 자체 관리형 ClickHouse의 기본 대시보드이며, 이름이 `Cloud`로 시작하는 대시보드는 ClickHouse Cloud용으로 작성되었습니다. `clusterAllReplicas`를 통해 데이터를 읽는 대시보드에는 `REMOTE` [소스 권한(privilege)](/ko/reference/statements/grant#sources)도 필요합니다.
+
+```sql
+GRANT REMOTE ON *.* TO dashboard_viewer;
+```
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+ClickHouse Cloud 콘솔의 고급 대시보드 페이지는 [ClickHouse Cloud의 고급 대시보드](/ko/products/cloud/features/monitoring/advanced-dashboard)에서 설명합니다. 이 페이지에서 연결되는 네이티브 고급 대시보드에 접속하면 인증을 요구합니다. `Cloud` 대시보드는 모든 레플리카에서 데이터를 읽으므로, `REMOTE` 권한 부여를 포함해 위의 역할(role)이 부여된 데이터베이스 사용자(database user)로 인증하십시오.
+
+## 알아 두어야 할 사항 {#things-to-know}
+
+* 차트에 `ACCESS_DENIED` 오류가 표시되면 오류 메시지에 누락된 권한 부여가 표시됩니다. 해당 권한 부여를 역할(role)에 추가하십시오.
+
+* 대시보드 사용자에게 `readonly = 1`을 설정하지 마십시오. 이 페이지는 요청에 `add_http_cors_header` 설정을 추가하며, 일부 차트 쿼리에는 `SETTINGS` 절이 포함되어 있습니다. `readonly = 1`로 설정하면 이러한 요청은 `Cannot modify 'add_http_cors_header' setting in readonly mode`와 같은 오류와 함께 거부됩니다. 추가로 제한을 두려면 설정 변경을 허용하는 [`readonly = 2`](/ko/concepts/features/configuration/settings/permissions-for-queries#readonly)를 사용하십시오.
+
+  ```sql
+  ALTER USER dashboard_user SETTINGS readonly = 2;
+  ```
+
+* 이 페이지는 `system.dashboards`와 동일한 컬럼을 가진 다른 테이블의 차트도 렌더링할 수 있습니다. 사용자 정의 대시보드에서는 해당 테이블과 그 쿼리가 읽는 테이블에 대해 `SELECT` 권한을 부여하십시오.
+
+## 관련 문서 {#related-documentation}
+
+* [`system.dashboards`](/ko/reference/system-tables/dashboards)
+* [`system.metric_log`](/ko/reference/system-tables/metric_log) 및 [`system.asynchronous_metric_log`](/ko/reference/system-tables/asynchronous_metric_log)
+* [`GRANT`](/ko/reference/statements/grant)

@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   Lakekeeper 카탈로그와의 통합은 Iceberg 테이블에서만 작동합니다.
   이 통합은 AWS S3와 기타 클라우드 스토리지 제공업체를 모두 지원합니다.
@@ -27,7 +23,7 @@ Lakekeeper는 Apache Iceberg용 오픈 소스 REST 카탈로그 구현체로, �
 * S3 호환 스토리지와의 **클라우드 스토리지** 통합
 
 <Note>
-  이 기능은 베타 단계입니다. 다음 명령으로 활성화하십시오:
+  이 카탈로그는 버전 26.12부터 기본적으로 활성화되어 있습니다. 이전 버전을 사용하거나 `compatibility` 설정이 26.12보다 이전 버전으로 지정되어 있다면 다음 명령으로 활성화하십시오:
   `SET allow_database_iceberg = 1;`
 
   이 기능이 실험적 기능으로 제공되는 25.8 이전 버전에서는 `SET allow_experimental_database_iceberg = 1;`을 대신 사용하십시오.
@@ -241,8 +237,6 @@ docker exec -it lakekeeper-clickhouse clickhouse-client
 그런 다음 Lakekeeper 카탈로그에 대한 데이터베이스 연결을 생성합니다:
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE demo
 ENGINE = DataLakeCatalog('http://lakekeeper:8181/catalog', 'minio', 'ClickHouse_Minio_P@ssw0rd')
 SETTINGS catalog_type = 'rest', storage_endpoint = 'http://minio:9002/warehouse-rest', warehouse = 'demo'

@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
+#include <base/clickhouseGetEnv.h>
 #if defined(OS_WINDOWS)
 #  include <io.h>
 #  include <Poco/UnWindows.h>
@@ -23,9 +24,10 @@ namespace DB::ErrorCodes
 }
 
 /// `in_fd` is used on POSIX only: see the comment on the Windows branch below.
-std::pair<uint16_t, uint16_t> getTerminalSize([[maybe_unused]] int in_fd, int err_fd)
+std::pair<uint16_t, uint16_t> getTerminalSize(int in_fd, int err_fd)
 {
 #if defined(OS_WINDOWS)
+    UNUSED(in_fd);
     /// Windows has no `TIOCGWINSZ`; the size is in the console's screen-buffer info. Take it
     /// from `srWindow`, the visible window, and not from `dwSize`, the screen buffer - the
     /// latter includes the scrollback and is typically far taller than the terminal.
@@ -94,7 +96,7 @@ bool terminalSupportsUTF8()
     const char * locale = nullptr;
     for (const char * name : {"LC_ALL", "LC_CTYPE", "LANG"})
     {
-        const char * value = std::getenv(name); /// NOLINT(concurrency-mt-unsafe)
+        const char * value = clickhouseGetEnv(name);
         if (value && *value)
         {
             locale = value;

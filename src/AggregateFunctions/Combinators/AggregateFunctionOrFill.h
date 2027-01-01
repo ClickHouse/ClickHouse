@@ -350,7 +350,7 @@ public:
             if (!inner_type_->canBeInsideNullable())
                 return inner_type_;
 
-            return std::make_shared<DataTypeNullable>(inner_type_);
+            return make_intrusive<DataTypeNullable>(inner_type_);
         }
         else
         {

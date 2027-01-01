@@ -82,7 +82,7 @@ Estrutura da seção `users`:
 
 ### user_name/password {#user-namepassword}
 
-A senha pode ser especificada em texto simples ou em SHA256 (formato hexadecimal).
+A senha pode ser especificada em texto simples ou como um hash SHA256, SCRAM-SHA-256, SHA1 duplo ou bcrypt.
 
 * Para definir uma senha em texto simples (**não recomendado**), coloque-a em um elemento `password`.
 
@@ -104,7 +104,7 @@ A senha pode ser especificada em texto simples ou em SHA256 (formato hexadecimal
 
 <a id="password_double_sha1_hex" />
 
-* Para compatibilidade com clientes MySQL, a senha pode ser especificada como um hash double SHA1. Coloque-a em um elemento `password_double_sha1_hex`.
+* Para compatibilidade com clientes MySQL, a senha pode ser especificada como um hash SHA1 duplo. Coloque-a em um elemento `password_double_sha1_hex`.
 
   Por exemplo, `<password_double_sha1_hex>08b4a0f1de6ad37da17359e592c8d74788a83eb0</password_double_sha1_hex>`.
 
@@ -114,7 +114,21 @@ A senha pode ser especificada em texto simples ou em SHA256 (formato hexadecimal
   PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha1sum | tr -d '-' | xxd -r -p | sha1sum | tr -d '-'
   ```
 
-  A primeira linha do resultado é a senha. A segunda linha é o hash double SHA1 correspondente.
+  A primeira linha do resultado é a senha. A segunda linha é o hash SHA1 duplo correspondente.
+
+<a id="password_bcrypt_hash" />
+
+* Para definir uma senha usando seu hash bcrypt, coloque-a em um elemento `password_bcrypt_hash`.
+
+  Por exemplo, `<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>`.
+
+  Exemplo de como gerar uma senha no shell (requer o pacote Python `bcrypt`):
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  A primeira linha do resultado é a senha. A segunda linha é o hash bcrypt correspondente.
 
 ### Configuração da autenticação TOTP {#totp-authentication-configuration}
 
@@ -256,7 +270,8 @@ Os seguintes tipos de autenticação são suportados em `<auth_methods>`:
 * **`password`** — senha em texto simples
 * **`password_sha256_hex`** — hash de senha SHA256
 * **`password_scram_sha256_hex`** — hash de senha SCRAM-SHA-256
-* **`password_double_sha1_hex`** — hash de senha double SHA1
+* **`password_double_sha1_hex`** — hash de senha SHA1 duplo
+* **`password_bcrypt_hash`** - hash de senha bcrypt
 * **`ldap`** — autenticação de servidor LDAP
 * **`kerberos`** — autenticação Kerberos
 * **`ssl_certificates`** — autenticação por certificado SSL
@@ -267,7 +282,7 @@ Os seguintes tipos de autenticação são suportados em `<auth_methods>`:
 
 * `<auth_methods>` **não pode** ser usado junto com métodos de autenticação especificados no nível do usuário. Use um estilo ou outro, não os dois.
 * `<auth_methods>` deve conter pelo menos um método de autenticação.
-* Cada elemento wrapper em `<auth_methods>` deve conter exatamente um tipo de autenticação (com exceção de `<ssh_keys>`, que pode conter vários, para compatibilidade com versões anteriores).
+* Cada elemento contêiner em `<auth_methods>` deve conter exatamente um tipo de autenticação (com exceção de `<ssh_keys>`, que pode conter vários, para compatibilidade com versões anteriores).
 * TOTP (`<time_based_one_time_password>`) é especificado no nível do usuário (fora de `<auth_methods>`) e se aplica a todos os métodos baseados em senha da lista. Pelo menos um método baseado em senha é necessário quando o TOTP está habilitado.
 
 **Exemplo: `auth_methods` com TOTP**

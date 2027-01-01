@@ -1,18 +1,26 @@
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 
+#include <Processors/QueryPlan/BoundActions.h>
+
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/NestedUtils.h>
 
 #include <Core/Settings.h>
 
-#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+
+#include <ranges>
 
 namespace DB
 {
@@ -40,7 +48,11 @@ namespace Setting
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace
@@ -93,17 +105,37 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     time_t current_time_,
     bool force_,
     const Block & header_,
+    const NamesAndTypesList & part_columns_,
     const MergeTreeData & storage_,
     const StorageMetadataPtr & metadata_snapshot_)
     : ITTLAlgorithm(ttl_expressions_, addImplicitlyAggregatedColumns(description_, header_, storage_.getContext()), old_ttl_info_, current_time_, force_)
     , header(header_)
+    , group_by_columns(bindColumnNames(description.group_by_keys, header))
 {
+    set_columns.reserve(description.set_parts.size());
+    for (const auto & set_part : description.set_parts)
+        set_columns.push_back(header.getPositionByName(set_part.column_name));
+
+    if (header.has(RowExistsColumn::name))
+        row_exists_column = header.getPositionByName(RowExistsColumn::name);
+
     const auto & context = storage_.getContext();
     const auto & storage_columns = metadata_snapshot_->getColumns();
     Block header_of_stored_columns;
     for (const auto & column : header)
         if (storage_columns.hasPhysical(column.name))
             header_of_stored_columns.insert(column);
+
+    if ((*storage_.getSettings())[MergeTreeSetting::share_nested_offsets])
+    {
+        const NameSet stored_columns = part_columns_.getNameSet();
+        for (size_t i = 0; i < header.columns(); ++i)
+        {
+            const auto & column = header.getByPosition(i);
+            if (stored_columns.contains(column.name) && isArray(column.type) && !Nested::splitName(column.name).second.empty())
+                nested_array_columns.push_back(i);
+        }
+    }
 
     const auto & sorting_key = metadata_snapshot_->getSortingKey();
     if (!sorting_key.column_names.empty())
@@ -113,18 +145,44 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /// a subcolumn, e.g. `n.a` for `ORDER BY n.a`. It holds the value calculated before `SET`, so the subcolumn
         /// is extracted from the stored column instead.
         auto sorting_key_dag = sorting_key.expression->getActionsDAG().clone();
-        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, sorting_key_dag.getRequiredColumnsNames(), context);
+        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, sorting_key_dag.getRequiredColumnsNames(), context, &storage_columns);
         if (!extracting_subcolumns_dag.getNodes().empty())
             sorting_key_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(sorting_key_dag));
 
         sorting_key_expression = std::make_shared<ExpressionActions>(std::move(sorting_key_dag), ExpressionActionsSettings(context));
-        sorting_key_required_columns = sorting_key_expression->getRequiredColumns();
+        const Names required_names = sorting_key_expression->getRequiredColumns();
 
         /// Both a merge and a mutation that executes `TTL GROUP BY` process all columns of the table.
-        for (const auto & name : sorting_key_required_columns)
+        for (const auto & name : required_names)
             if (!header.has(name))
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Column {} is required to calculate the sorting key but is absent in the header of TTL GROUP BY", name);
+
+        sorting_key_required_columns = bindColumnNames(required_names, header);
+        columns_to_replace = sorting_key_required_columns;
+        if (!nested_array_columns.empty())
+        {
+            /// Replacing a sorting key column also replaces the sizes shared by its stored `Nested` siblings.
+            UnorderedSetWithMemoryTracking<String> nested_tables;
+            for (const size_t position : sorting_key_required_columns)
+            {
+                const auto & column = header.getByPosition(position);
+                if (!isArray(column.type))
+                    continue;
+
+                auto [table, member] = Nested::splitName(column.name);
+                if (!member.empty())
+                    nested_tables.insert(std::move(table));
+            }
+
+            for (const size_t position : nested_array_columns)
+                if (nested_tables.contains(Nested::extractTableName(header.getByPosition(position).name))
+                    && !std::ranges::contains(sorting_key_required_columns, position))
+                    columns_to_replace.push_back(position);
+        }
+
+        set_changes_sorting_key = std::ranges::any_of(description_.set_parts, [&](const TTLAggregateDescription & set_part)
+            { return std::ranges::contains(required_names, set_part.column_name); });
 
         for (size_t i = 0; i < sorting_key.column_names.size(); ++i)
         {
@@ -135,51 +193,12 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     current_key_value.resize(description.group_by_keys.size());
 
-    const auto & keys = description.group_by_keys;
-
     key_columns.resize(description.group_by_keys.size());
-    AggregateDescriptions aggregates = description.aggregate_descriptions;
-
     columns_for_aggregator.resize(description.aggregate_descriptions.size());
     const Settings & settings = storage_.getContext()->getSettingsRef();
 
-    Aggregator::Params params(
-        keys,
-        aggregates,
-        /*overflow_row_=*/false,
-        settings[Setting::max_rows_to_group_by],
-        settings[Setting::group_by_overflow_mode],
-        /*group_by_two_level_threshold*/ 0,
-        /*group_by_two_level_threshold_bytes*/ 0,
-        Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
-            settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
-        settings[Setting::min_bytes_before_external_group_by],
-        settings[Setting::empty_result_for_aggregation_by_empty_set],
-        storage_.getContext()->getTempDataOnDisk(),
-        settings[Setting::max_threads],
-        settings[Setting::min_free_disk_space_for_temporary_data],
-        settings[Setting::compile_aggregate_expressions],
-        settings[Setting::min_count_to_compile_aggregate_expression],
-        settings[Setting::max_block_size],
-        settings[Setting::enable_software_prefetch_in_aggregation],
-        /*only_merge=*/false,
-        settings[Setting::optimize_group_by_constant_keys],
-        settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        /*stats_collecting_params_=*/{},
-        settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        settings[Setting::serialize_string_in_memory_with_zero_byte],
-        /*enable_parallel_single_level_merge_=*/false,
-        /*enable_parallel_single_level_merge_by_index_=*/true,
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
-        /* enable_adaptive_aggregator */ false,
-        /* adaptive_aggregator_freeze_threshold */ 0,
-        /* adaptive_aggregator_freeze_threshold_bytes */ 0,
-        /* adaptive_aggregator_disable_thaw */ false,
-        /* adaptive_aggregator_combine_arg_min_max */ false,
-        /* use_aggregation_memory_tracker */ true);
-
-    aggregator_header = header;
+    /// `header` plus the aggregate function arguments that `argument_expressions` calculate from its columns.
+    Block aggregator_header = header;
     const bool has_calculated_arguments = std::ranges::any_of(description.aggregate_descriptions, [&](const AggregateDescription & aggregate)
         { return std::ranges::any_of(aggregate.argument_names, [&](const String & name) { return !header.has(name); }); });
     for (const auto & set_part : description.set_parts)
@@ -203,16 +222,49 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
             aggregator_header.insert({output->result_type->createColumn(), output->result_type, output->result_name});
         }
 
-        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, arguments_dag.getRequiredColumnsNames(), context);
+        auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(header_of_stored_columns, arguments_dag.getRequiredColumnsNames(), context, &storage_columns);
         if (!extracting_subcolumns_dag.getNodes().empty())
             arguments_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(arguments_dag));
 
-        argument_expressions.emplace_back(std::make_shared<ExpressionActions>(std::move(arguments_dag), ExpressionActionsSettings(context)), std::move(names));
+        auto expression = std::make_shared<ExpressionActions>(std::move(arguments_dag), ExpressionActionsSettings(context));
+        auto inputs = bindColumnNames(expression->getRequiredColumns(), header);
+        argument_expressions.push_back({std::move(expression), std::move(inputs), std::move(names)});
     }
 
-    aggregator = std::make_unique<Aggregator>(aggregator_header, params);
+    const AggregationSettings aggregation_settings{
+        .max_block_size = settings[Setting::max_block_size],
+        .max_rows_to_group_by = settings[Setting::max_rows_to_group_by],
+        .group_by_overflow_mode = settings[Setting::group_by_overflow_mode],
+        .max_bytes_before_external_group_by = Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
+            settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
+        .min_bytes_before_external_group_by = settings[Setting::min_bytes_before_external_group_by],
+        .min_free_disk_space = settings[Setting::min_free_disk_space_for_temporary_data],
+        .empty_result_for_aggregation_by_empty_set = settings[Setting::empty_result_for_aggregation_by_empty_set],
+        .compile_aggregate_expressions = settings[Setting::compile_aggregate_expressions],
+        .min_count_to_compile_aggregate_expression = settings[Setting::min_count_to_compile_aggregate_expression],
+        .enable_prefetch = settings[Setting::enable_software_prefetch_in_aggregation],
+        .optimize_group_by_constant_keys = settings[Setting::optimize_group_by_constant_keys],
+        .min_hit_rate_to_use_consecutive_keys_optimization = settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .enable_producing_buckets_out_of_order_in_aggregation = settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
+        .max_threads = settings[Setting::max_threads],
+        .tmp_data_scope = storage_.getContext()->getTempDataOnDisk()};
+    const AggregationMethods aggregation_methods{
+        .enable_packed_string_keys = settings[Setting::enable_packed_string_keys_in_aggregation],
+        .enable_fixed_and_packed_string_keys = settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]};
+    const AggregationDescription aggregation(
+        std::make_shared<const Block>(std::move(aggregator_header)),
+        description.group_by_keys,
+        description.aggregate_descriptions,
+        /*grouping_sets_=*/{},
+        AggregationDescription::Flags{.final = true},
+        aggregation_methods);
+    aggregator = std::make_unique<Aggregator>(
+        *aggregation.input_header, makeAggregatorParams(aggregation, aggregation_settings, /*hints=*/{}));
 
-    if (isMaxTTLExpired())
+    /// A `max` of 0 next to a nonzero `min` comes from a zero TTL, which never expires, next to TTLs before 1970,
+    /// or from TTLs all before 1970 written by older versions. Then the part is done once `min` has expired,
+    /// as in `getMinimalNonFinishedGroupByMaxTTL`.
+    if (isTTLExpired(old_ttl_info.max ? old_ttl_info.max : old_ttl_info.min))
         new_ttl_info.ttl_finished = true;
 }
 
@@ -220,13 +272,15 @@ void TTLAggregationAlgorithm::execute(Block & block)
 {
 
     bool some_rows_were_aggregated = false;
+    bool has_aggregated_rows = false;
     MutableColumns result_columns = header.cloneEmptyColumns();
 
     if (block.empty()) /// Empty block -- no more data, but we may still have some accumulated rows
     {
-        if (!aggregation_result.empty()) /// Still have some aggregated data, let's update TTL
+        if (!aggregation_result->empty() || !deleted_row_of_run.empty()) /// Still have some aggregated data, let's update TTL
         {
-            finalizeAggregates(result_columns);
+            has_aggregated_rows = finalizeAggregates(result_columns);
+            appendDeletedRowOfRun(result_columns);
             some_rows_were_aggregated = true;
         }
         else /// No block, all aggregated, just finish
@@ -236,7 +290,6 @@ void TTLAggregationAlgorithm::execute(Block & block)
     }
     else
     {
-        const auto & column_names = header.getNames();
         MutableColumns aggregate_columns = header.cloneEmptyColumns();
 
         auto ttl_column = executeExpressionAndGetColumn(ttl_expressions.expression, block, description.result_column);
@@ -244,16 +297,21 @@ void TTLAggregationAlgorithm::execute(Block & block)
         PaddedPODArray<Int64> timestamps;
         extractTimestamps(ttl_column.get(), timestamps);
 
-        /// Resolve columns by name once per block, not once per row.
-        VectorWithMemoryTracking<const IColumn *> key_columns_in_block;
-        key_columns_in_block.reserve(description.group_by_keys.size());
-        for (const auto & key_column : description.group_by_keys)
-            key_columns_in_block.push_back(block.getByName(key_column).column.get());
+        /// The columns of the block in the order of `header`. The names are necessary here, because `TTLTransform` adds the
+        /// expired columns to the block in any order.
+        VectorWithMemoryTracking<const IColumn *> columns_in_block;
+        columns_in_block.reserve(header.columns());
+        for (const auto & column : header)
+            columns_in_block.push_back(block.getByName(column.name).column.get());
 
-        VectorWithMemoryTracking<std::pair<const IColumn *, size_t>> columns_in_block_and_header;
-        columns_in_block_and_header.reserve(column_names.size());
-        for (const auto & name : column_names)
-            columns_in_block_and_header.emplace_back(block.getByName(name).column.get(), header.getPositionByName(name));
+        VectorWithMemoryTracking<const IColumn *> key_columns_in_block;
+        key_columns_in_block.reserve(group_by_columns.size());
+        for (const size_t position : group_by_columns)
+            key_columns_in_block.push_back(columns_in_block[position]);
+
+        /// A mutation also reads the rows removed by a lightweight delete. They are never aggregated, never end a run, and an
+        /// expired one starts a run.
+        const IColumn * row_exists = row_exists_column ? columns_in_block[*row_exists_column] : nullptr;
 
         size_t rows_aggregated = 0;
         size_t current_key_start = 0;
@@ -264,6 +322,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
             Int64 cur_ttl = timestamps[i];
             bool where_filter_passed = !where_column || where_column->getBool(i);
             bool ttl_expired = isTTLExpired(cur_ttl) && where_filter_passed;
+            const bool deleted = row_exists && !row_exists->getBool(i);
 
             bool same_as_current = true;
             for (size_t j = 0; j < key_columns_in_block.size(); ++j)
@@ -282,7 +341,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
             const bool observing_new_key = !same_as_current;
             /// We are observing the row with the same aggregation key, but TTL is not expired anymore.
             /// In this case we need to finish aggregation here. The current row has to be written as is.
-            const bool no_new_rows_to_aggregate_within_the_same_key = same_as_current && !ttl_expired;
+            const bool no_new_rows_to_aggregate_within_the_same_key = same_as_current && !ttl_expired && !deleted;
             /// The aggregation for this aggregation key is done.
             const bool need_to_flush_aggregation_state = observing_new_key || no_new_rows_to_aggregate_within_the_same_key;
 
@@ -293,23 +352,40 @@ void TTLAggregationAlgorithm::execute(Block & block)
                     some_rows_were_aggregated = true;
                     calculateAggregates(aggregate_columns, current_key_start, rows_with_current_key);
                 }
-                finalizeAggregates(result_columns);
+                if (finalizeAggregates(result_columns))
+                    has_aggregated_rows = true;
 
                 current_key_start = rows_aggregated;
                 rows_with_current_key = 0;
             }
 
-            if (ttl_expired)
+            const bool run_is_open = rows_with_current_key || !aggregation_result->empty() || (!deleted_row_of_run.empty() && !deleted_row_is_held);
+            if (deleted && (ttl_expired || run_is_open))
             {
+                /// Only one deleted row of a run is kept, a held one included, so that the mask still has a zero.
+                if (deleted_row_of_run.empty())
+                {
+                    deleted_row_of_run = header.cloneEmptyColumns();
+                    for (size_t position = 0; position < columns_in_block.size(); ++position)
+                        deleted_row_of_run[position]->insertFrom(*columns_in_block[position], i);
+                    deleted_row_precedes_aggregated_row = !rows_with_current_key && aggregation_result->empty();
+                }
+                deleted_row_is_held = false;
+            }
+            else if (ttl_expired && !deleted)
+            {
+                deleted_row_is_held = false;
                 ++rows_with_current_key;
                 ++rows_aggregated;
-                for (const auto & [values_column, position] : columns_in_block_and_header)
-                    aggregate_columns[position]->insertFrom(*values_column, i);
+                for (size_t position = 0; position < columns_in_block.size(); ++position)
+                    aggregate_columns[position]->insertFrom(*columns_in_block[position], i);
             }
             else
             {
-                for (const auto & [values_column, position] : columns_in_block_and_header)
-                    result_columns[position]->insertFrom(*values_column, i);
+                if (deleted_row_is_held)
+                    appendDeletedRowOfRun(result_columns);
+                for (size_t position = 0; position < columns_in_block.size(); ++position)
+                    result_columns[position]->insertFrom(*columns_in_block[position], i);
             }
         }
 
@@ -321,7 +397,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
     }
 
     block = header.cloneWithColumns(std::move(result_columns));
-    restoreSortOrder(block);
+    restoreSortOrder(block, has_aggregated_rows);
 
     /// If some rows were aggregated we have to recalculate ttl info's
     if (some_rows_were_aggregated)
@@ -342,23 +418,22 @@ void TTLAggregationAlgorithm::execute(Block & block)
 void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggregate_columns, size_t start_pos, size_t length)
 {
     Columns aggregate_chunk;
-    aggregate_chunk.reserve(aggregator_header.columns());
-    for (const auto & name : header.getNames())
+    aggregate_chunk.reserve(aggregate_columns.size());
+    for (const auto & column : aggregate_columns)
     {
-        const auto & column = aggregate_columns[header.getPositionByName(name)];
         ColumnPtr chunk_column = column->cut(start_pos, length);
         aggregate_chunk.emplace_back(std::move(chunk_column));
     }
 
-    for (const auto & [expression, names] : argument_expressions)
+    for (const auto & [expression, inputs, outputs] : argument_expressions)
     {
         Block arguments;
-        for (const auto & input : expression->getRequiredColumnsWithTypes())
-            arguments.insert({aggregate_chunk[header.getPositionByName(input.name)], input.type, input.name});
+        for (auto && [input, position] : std::views::zip(expression->getRequiredColumnsWithTypes(), inputs))
+            arguments.insert({aggregate_chunk[position], input.type, input.name});
         /// An argument may have no inputs, e.g. `sum(1)`, so the number of rows is passed explicitly.
         size_t num_rows = length;
         expression->execute(arguments, num_rows);
-        for (const auto & name : names)
+        for (const auto & name : outputs)
             aggregate_chunk.push_back(arguments.getByName(name).column);
     }
 
@@ -369,26 +444,48 @@ void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggrega
 
 }
 
-void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns)
+void TTLAggregationAlgorithm::appendDeletedRowOfRun(MutableColumns & result_columns)
 {
-    if (!aggregation_result.empty())
+    for (size_t i = 0; i < deleted_row_of_run.size(); ++i)
+        result_columns[i]->insertFrom(*deleted_row_of_run[i], 0);
+    deleted_row_of_run.clear();
+    deleted_row_is_held = false;
+}
+
+bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns)
+{
+    const bool has_rows = !aggregation_result->empty();
+    if (has_rows)
     {
-        auto aggregated_res = aggregator->convertToChunks(aggregation_result, true);
-        auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
+        auto aggregated_res = aggregator->convertToChunks(*aggregation_result, true);
+        auto res_header = aggregator->getParams().getHeader(/*final=*/true);
 
         for (auto & agg_chunk : aggregated_res)
         {
-            auto agg_block = res_header.cloneWithColumns(agg_chunk.chunk.detachColumns());
+            const Columns aggregated_columns = agg_chunk.chunk.detachColumns();
 
-            for (const auto & it : description.set_parts)
+            /// The rows in the layout of `header`. The aggregator returns the keys first.
+            Columns columns_of_rows(header.columns());
+            for (size_t i = 0; i < group_by_columns.size(); ++i)
+                columns_of_rows[group_by_columns[i]] = aggregated_columns[i];
+
+            auto agg_block = res_header.cloneWithColumns(aggregated_columns);
+
+            for (size_t i = 0; i < set_columns.size(); ++i)
             {
+                const auto & it = description.set_parts[i];
                 it.expression->execute(agg_block);
 
                 /// An aggregate is resolved on its argument types with `LowCardinality` removed
                 /// recursively, so a column aggregated implicitly by `any` comes back without the
                 /// wrappers `header` declares, at any depth. Restore them before appending it.
-                const auto & result_column_type = header.getByName(it.column_name).type;
+                const auto & result_column_type = header.getByPosition(set_columns[i]).type;
                 auto & column_with_type = agg_block.getByName(it.expression_result_column_name);
+
+                /// The expression can be a constant although it has an aggregate function,
+                /// e.g. `max(x) + NULL` or `toTypeName(count())`, while the rows are appended to a full column.
+                column_with_type.column = column_with_type.column->convertToFullColumnIfConst();
+
                 if (!column_with_type.type->equals(*result_column_type)
                     && recursiveRemoveLowCardinality(result_column_type)->equals(*column_with_type.type))
                 {
@@ -401,35 +498,65 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             /// Since there might be intersecting columns between GROUP BY and SET, we prioritize
             /// the SET values over the GROUP BY because doing it the other way causes unexpected
             /// results.
-            UnorderedSetWithMemoryTracking<String> columns_added;
-            for (const auto & it : description.set_parts)
+            for (size_t i = 0; i < set_columns.size(); ++i)
+                columns_of_rows[set_columns[i]]
+                    = agg_block.getByName(description.set_parts[i].expression_result_column_name).column->convertToFullColumnIfConst();
+
+            const Block aggregated_rows = header.cloneWithColumns(columns_of_rows);
+
+            if (!nested_array_columns.empty())
             {
-                const IColumn * values_column = agg_block.getByName(it.expression_result_column_name).column.get();
-                auto & result_column = result_columns[header.getPositionByName(it.column_name)];
-                result_column->insertRangeFrom(*values_column, 0, agg_block.rows());
-                columns_added.emplace(it.column_name);
+                Block nested_arrays;
+                for (const size_t position : nested_array_columns)
+                    nested_arrays.insert(aggregated_rows.getByPosition(position));
+                Nested::validateArraySizes(nested_arrays);
             }
 
-            for (const auto & name : description.group_by_keys)
-            {
-                if (!columns_added.contains(name))
-                {
-                    const IColumn * values_column = agg_block.getByName(name).column.get();
-                    auto & result_column = result_columns[header.getPositionByName(name)];
-                    result_column->insertRangeFrom(*values_column, 0, agg_block.rows());
-                }
-            }
+            /// Implicit `any` skips NULLs and `SET` may assign a key column, so the aggregated row's key is not its first live row's.
+            if (!deleted_row_of_run.empty() && isDeletedRowWrittenFirst(aggregated_rows))
+                appendDeletedRowOfRun(result_columns);
+
+            for (size_t i = 0; i < columns_of_rows.size(); ++i)
+                result_columns[i]->insertRangeFrom(*columns_of_rows[i], 0, aggregated_rows.rows());
         }
+
+        appendDeletedRowOfRun(result_columns);
+    }
+    else if (!deleted_row_of_run.empty())
+    {
+        /// Written with the next run's aggregated row, whose key `SET` may make less than its own.
+        deleted_row_is_held = true;
     }
 
-    aggregation_result.invalidate();
+    aggregation_result->invalidate();
+    return has_rows;
+}
+
+bool TTLAggregationAlgorithm::isDeletedRowWrittenFirst(const Block & aggregated_rows) const
+{
+    if (!sorting_key_expression || aggregated_rows.rows() == 0)
+        return deleted_row_precedes_aggregated_row;
+
+    Columns deleted_row;
+    for (const auto & column : deleted_row_of_run)
+        deleted_row.push_back(column->cloneResized(1));
+
+    const Columns deleted_row_sort_key = calculateSortingKey(header.cloneWithColumns(deleted_row));
+    const Columns aggregated_row_sort_key = calculateSortingKey(aggregated_rows);
+
+    int res = 0;
+    for (size_t j = 0; res == 0 && j < sort_description.size(); ++j)
+        res = sort_description[j].direction
+            * deleted_row_sort_key[j]->compareAt(0, 0, *aggregated_row_sort_key[j], sort_description[j].nulls_direction);
+
+    return res < 0 || (res == 0 && deleted_row_precedes_aggregated_row);
 }
 
 Columns TTLAggregationAlgorithm::calculateSortingKey(const Block & block) const
 {
     Block key_block;
-    for (const auto & name : sorting_key_required_columns)
-        key_block.insert(block.getByName(name));
+    for (const size_t position : sorting_key_required_columns)
+        key_block.insert(block.getByPosition(position));
 
     sorting_key_expression->execute(key_block);
 
@@ -439,42 +566,60 @@ Columns TTLAggregationAlgorithm::calculateSortingKey(const Block & block) const
     return sort_key;
 }
 
-void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
+void TTLAggregationAlgorithm::restoreSortOrder(Block & block, bool has_aggregated_rows)
 {
     size_t num_rows = block.rows();
     if (num_rows == 0 || !sorting_key_expression)
         return;
 
     Columns required_columns;
-    for (const auto & name : sorting_key_required_columns)
-        required_columns.push_back(block.getByName(name).column->convertToFullColumnIfSparse());
+    for (const size_t position : columns_to_replace)
+        required_columns.push_back(block.getByPosition(position).column->convertToFullColumnIfSparse());
 
     /// The sorting key is calculated from the data rather than taken from the header: a mutation does not have
     /// the sorting key columns beyond the primary key, and after `SET` the sorting key columns of a merge hold
     /// the values calculated before it.
     Columns sort_key = calculateSortingKey(block);
 
+    /// With a `SET` of a sorting key column, a deleted row in a block with aggregated rows takes the reference's key. It is
+    /// the reference only when no block was emitted before and its own block has no live row.
+    const IColumn * row_exists = nullptr;
+    if (set_changes_sorting_key && has_aggregated_rows && row_exists_column)
+        row_exists = block.getByPosition(*row_exists_column).column.get();
+    auto is_deleted = [&](size_t row) { return row_exists && !row_exists->getBool(row); };
+
     /// The row whose sorting key the previous row effectively has. A row with replaced columns never becomes
     /// the reference, because its key is equal to the key of the current reference row.
     const Columns * prev_sort_key = last_row_sort_key.empty() ? nullptr : &last_row_sort_key;
     const Columns * prev_required_columns = last_row_required_columns.empty() ? nullptr : &last_row_required_columns;
     size_t prev_row = 0;
-    /// Copies of the columns the sorting key is calculated from, with the replaced values. Created on the first violation.
+
+    if (!prev_sort_key && row_exists)
+    {
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            if (!is_deleted(i))
+            {
+                prev_sort_key = &sort_key;
+                prev_required_columns = &required_columns;
+                prev_row = i;
+                break;
+            }
+        }
+    }
+
+    /// Copies of `columns_to_replace`, with the replaced values. Created on the first violation.
     MutableColumns fixed_columns;
 
     for (size_t i = 0; i < num_rows; ++i)
     {
-        bool violated = false;
-        for (size_t j = 0; prev_sort_key && j < sort_key.size(); ++j)
-        {
-            int res = sort_description[j].direction
+        int res = 0;
+        for (size_t j = 0; prev_sort_key && res == 0 && j < sort_key.size(); ++j)
+            res = sort_description[j].direction
                 * (*prev_sort_key)[j]->compareAt(prev_row, i, *sort_key[j], sort_description[j].nulls_direction);
-            if (res != 0)
-            {
-                violated = res > 0;
-                break;
-            }
-        }
+
+        const bool deleted = is_deleted(i);
+        const bool violated = res > 0 || (res < 0 && deleted);
 
         if (violated && fixed_columns.empty())
         {
@@ -495,9 +640,12 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
             for (size_t j = 0; j < fixed_columns.size(); ++j)
                 fixed_columns[j]->insertFrom(*required_columns[j], i);
 
-            prev_sort_key = &sort_key;
-            prev_required_columns = &required_columns;
-            prev_row = i;
+            if (!deleted || !prev_sort_key)
+            {
+                prev_sort_key = &sort_key;
+                prev_required_columns = &required_columns;
+                prev_row = i;
+            }
         }
     }
 
@@ -506,7 +654,7 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
         for (size_t j = 0; j < fixed_columns.size(); ++j)
         {
             required_columns[j] = std::move(fixed_columns[j]);
-            block.getByName(sorting_key_required_columns[j]).column = required_columns[j];
+            block.getByPosition(columns_to_replace[j]).column = required_columns[j];
         }
 
         /// The sorting key is deterministic, so the replaced rows get the sorting key of their reference rows.
@@ -530,13 +678,16 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
         column.column = sort_key[j];
     }
 
-    last_row_sort_key.clear();
-    for (const auto & column : sort_key)
-        last_row_sort_key.push_back(column->cut(num_rows - 1, 1));
+    if (prev_sort_key == &sort_key)
+    {
+        last_row_sort_key.clear();
+        for (const auto & column : sort_key)
+            last_row_sort_key.push_back(column->cut(prev_row, 1));
 
-    last_row_required_columns.clear();
-    for (const auto & column : required_columns)
-        last_row_required_columns.push_back(column->cut(num_rows - 1, 1));
+        last_row_required_columns.clear();
+        for (const auto & column : required_columns)
+            last_row_required_columns.push_back(column->cut(prev_row, 1));
+    }
 }
 
 void TTLAggregationAlgorithm::finalize(const MutableDataPartPtr & data_part) const

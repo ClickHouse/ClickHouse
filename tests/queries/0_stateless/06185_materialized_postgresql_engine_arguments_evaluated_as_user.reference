@@ -1,0 +1,5 @@
+--- the user has no grant on the table used in the arguments
+(ACCESS_DENIED)
+--- the user has no grant on the named collection
+(ACCESS_DENIED)
+0

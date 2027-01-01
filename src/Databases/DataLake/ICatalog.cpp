@@ -226,7 +226,7 @@ std::string TableMetadata::getLocation() const
     if (path.empty())
         return location_without_path;
 
-    return appendObjectStorageKeySegment(location_without_path, path);
+    return location_without_path + "/" + path;
 }
 
 std::string TableMetadata::getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style) const
@@ -312,20 +312,29 @@ const DB::NamesAndTypesList & TableMetadata::getSchema() const
     return schema;
 }
 
-void TableMetadata::setStorageCredentials(std::shared_ptr<IStorageCredentials> credentials_)
+void TableMetadata::setStorageCredentials(DB::StorageCredentials credentials_, DB::CredentialsSourcePtr source)
 {
     if (!with_storage_credentials)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Storage credentials were not requested");
 
     storage_credentials = std::move(credentials_);
+    storage_credentials_source = std::move(source);
 }
 
-std::shared_ptr<IStorageCredentials> TableMetadata::getStorageCredentials() const
+const std::optional<DB::StorageCredentials> & TableMetadata::getStorageCredentials() const
 {
     if (!with_storage_credentials)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Data schema was not requested");
 
     return storage_credentials;
+}
+
+DB::StorageCredentialsProviderPtr TableMetadata::createStorageCredentialsProvider() const
+{
+    if (!storage_credentials || !storage_credentials_source || isEmpty(*storage_credentials))
+        return nullptr;
+
+    return std::make_shared<DB::StorageCredentialsProvider>(*storage_credentials, storage_credentials_source);
 }
 
 void TableMetadata::setDataLakeSpecificProperties(std::optional<DataLakeSpecificProperties> && metadata)
@@ -347,6 +356,15 @@ StorageType TableMetadata::getStorageType() const
     return parseStorageTypeFromLocation(location_without_path);
 }
 
+std::optional<StorageType> TableMetadata::tryGetStorageType() const
+{
+    if (!storage_type_str.empty())
+        return tryParseStorageTypeFromString(storage_type_str);
+    if (!location_without_path.contains("://"))
+        return {};
+    return tryParseStorageTypeFromString(location_without_path);
+}
+
 bool TableMetadata::isS3Location() const
 {
     return tryParseStorageTypeFromString(storage_type_str) == StorageType::S3;
@@ -362,7 +380,7 @@ bool TableMetadata::hasSchema() const
 }
 bool TableMetadata::hasStorageCredentials() const
 {
-    return storage_credentials != nullptr;
+    return storage_credentials.has_value();
 }
 
 bool TableMetadata::hasDataLakeSpecificProperties() const
@@ -401,12 +419,17 @@ std::string TableMetadata::getMetadataLocation(const std::string & iceberg_metad
     std::string metadata_location = iceberg_metadata_file_location;
     if (!metadata_location.empty())
     {
-        std::string data_location = getLocation();
+        /// The metadata location never contains the endpoint, so compare it with the table location without the endpoint.
+        /// `getLocation` puts the endpoint in front ("http://host:port/bucket/path/") and does not repeat the bucket when the
+        /// endpoint already names it ("http://host:port/bucket"), so removing the endpoint from it does not always leave
+        /// "bucket/path/".
+        std::string data_location = (!endpoint.empty() && azure_account_with_suffix.empty())
+            ? withTrailingSlash(appendObjectStorageKeySegment(location_without_path, path))
+            : getLocation();
 
         // Use the actual storage type prefix (e.g., s3://, file://, etc.)
         removeStorageScheme(metadata_location, storage_type_str);
-        if (!removeStorageScheme(data_location, storage_type_str) && !endpoint.empty() && data_location.starts_with(endpoint))
-            data_location = data_location.substr(endpoint.size());
+        removeStorageScheme(data_location, storage_type_str);
 
         if (metadata_location.starts_with(data_location))
         {

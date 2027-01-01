@@ -80,7 +80,8 @@ PartsRanges splitByMergePredicate(PartsRange && range, const MergePredicatePtr &
 {
     const auto & build_next_range = [&](PartsRange::iterator & current_it)
     {
-        PartsRange mergeable_range = {*current_it++};
+        PartsRange mergeable_range = {*current_it};
+        ++current_it;
 
         while (current_it != range.end())
         {
@@ -213,6 +214,13 @@ void MergeTreeDataMergerMutator::updateTTLMergeTimes(const MergeSelectorChoices 
                                (*settings)[MergeTreeSetting::merge_with_ttl_timeout].value);
                 break;
             }
+            case MergeType::TTLGroupBy:
+            {
+                last_group_by_ttl_merge_time_advance[partition_id]
+                    = {.installed = current_time, .previous = getTTLMergeTime(group_by_ttl_merge_times_by_partition, partition_id)};
+                group_by_ttl_merge_times_by_partition[partition_id] = current_time;
+                break;
+            }
             case MergeType::TTLRecompress:
             {
                 last_recompress_ttl_merge_time_advance[partition_id]
@@ -252,6 +260,9 @@ void MergeTreeDataMergerMutator::rollbackTTLMergeTime(const String & partition_i
         case MergeType::TTLDelete:
             restore(delete_ttl_merge_times_by_partition, last_delete_ttl_merge_time_advance);
             break;
+        case MergeType::TTLGroupBy:
+            restore(group_by_ttl_merge_times_by_partition, last_group_by_ttl_merge_time_advance);
+            break;
         case MergeType::TTLRecompress:
             restore(recompress_ttl_merge_times_by_partition, last_recompress_ttl_merge_time_advance);
             break;
@@ -273,6 +284,7 @@ CollectedPartsRanges MergeTreeDataMergerMutator::collectRangesAndStatistics(
     applyInMemoryTTLMergeTimes(
         collected.partitions_stats,
         delete_ttl_merge_times_by_partition,
+        group_by_ttl_merge_times_by_partition,
         recompress_ttl_merge_times_by_partition,
         /*use_stored_times=*/settings[MergeTreeSetting::persist_ttl_merge_times]);
 
@@ -515,35 +527,7 @@ MergeTaskPtr MergeTreeDataMergerMutator::mergePartsToTemporaryPart(
     const String & suffix)
 {
     if (future_part->isResultPatch())
-    {
         merging_params = MergeTreeData::getMergingParamsForPatchParts();
-
-        /** The synthetic metadata of a patch part describes only the patch's own structure and is shared by every
-          * patch of that structure, so it carries no metadata version, and the merged patch would be written at
-          * version 0: behind every metadata mutation there has ever been. `ReplicatedMergeTree` applies a pending
-          * `RENAME COLUMN` on read to every part whose metadata version predates it, so the merged patch would be
-          * looked up under the column's old name and the updates it carries would become invisible again until the
-          * rename materialized, which is the bug `updateLightweightImpl` avoids for a freshly written patch by
-          * stamping it with the table's version.
-          *
-          * The merged patch keeps the structure of its sources: a rename of a column that the patch stores puts
-          * patches written before and after it in different partitions, so all the sources are on the same side of
-          * every such rename, and so is any version between theirs. The lowest one is what the mutations snapshot
-          * of this merge takes for `min_part_metadata_version`, so the result carries exactly what its sources did.
-          *
-          * The exception is a name reused by `RENAME COLUMN a TO b, ADD COLUMN a`: patches of the old and of the new
-          * `a` of the same type share a partition. That case is already wrong for ordinary parts, because a pending
-          * rename does not fence its source name the way `DROP COLUMN` does in `AlterConversions`, and it is no worse
-          * here than with the version 0 the merged patch had before.
-          */
-        int32_t metadata_version = std::numeric_limits<int32_t>::max();
-        for (const auto & part : future_part->parts)
-            metadata_version = std::min(metadata_version, part->getMetadataVersion());
-
-        auto patch_metadata = std::make_shared<StorageInMemoryMetadata>(*future_part->parts.front()->getMetadataSnapshot());
-        patch_metadata->setMetadataVersion(metadata_version);
-        metadata_snapshot = std::move(patch_metadata);
-    }
 
     /// Root merges only: a projection sub-merge re-enters this under a running merge whose group is already
     /// attached, and an attach copies `shared_data` once, so a write here would not reach its threads.

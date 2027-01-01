@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
+#include <Analyzer/WindowNode.h>
+#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {
@@ -24,5 +26,10 @@ bool hasWindowFunctionNodes(const QueryTreeNodePtr & node);
   * Do not visit subqueries.
   */
 void assertNoWindowFunctionNodes(const QueryTreeNodePtr & node, const String & assert_no_window_functions_place_message);
+
+/** Assert that the frame of a resolved window node is valid: its offsets against each other,
+  * against the frame type and, for a RANGE frame, against the type of the ORDER BY key.
+  */
+void assertWindowFrameIsValid(const WindowNode & window_node, const ContextPtr & context);
 
 }

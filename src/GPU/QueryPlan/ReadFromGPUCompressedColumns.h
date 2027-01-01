@@ -19,6 +19,11 @@ namespace DB
   *
   * The rows stay on the device, see `GPUChunk`, for the steps on the GPU above it, up to `GPUToHostStep`.
   */
+/// Why the device does not read a table with `mutations`, or its part `part`, or `nullptr` if it does: it applies no
+/// mutation, patch or lightweight delete.
+const char * whyNotReadOnDevice(const MergeTreeData::IMutationsSnapshot & mutations);
+const char * whyNotReadOnDevice(const MergeTreeData::IMutationsSnapshot & mutations, const MergeTreeData::DataPartPtr & part);
+
 class ReadFromGPUCompressedColumns : public ISourceStep
 {
 public:

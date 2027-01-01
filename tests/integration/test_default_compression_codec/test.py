@@ -82,6 +82,7 @@ CODECS_MAPPING = {
 
 
 def test_default_codec_single(start_cluster):
+    # Adaptive codec selection is off because the test reads the codec of the first block after a merge.
     for i, node in enumerate([node1, node2]):
         node.query(
             """
@@ -89,10 +90,7 @@ def test_default_codec_single(start_cluster):
             key UInt64,
             data1 String CODEC(Default)
         ) ENGINE = ReplicatedMergeTree('/t', '{}') ORDER BY tuple() PARTITION BY key
-        -- The test pins the codec chosen by the `<compression>` size cases; an implicit
-        -- minmax index on `key` adds files to the part and pushes a tiny part over the
-        -- `min_part_size = 1024` boundary, so opt out of it here.
-        SETTINGS add_minmax_index_for_numeric_columns = 0;
+        SETTINGS enable_adaptive_codec_selection = 0, add_minmax_index_for_numeric_columns = 0;
         """.format(
                 i
             )

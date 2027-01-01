@@ -53,6 +53,7 @@ public:
         size_t num_streams) override;
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert) override;
+    bool locksTableUntilSinkFinishes() const override { return true; }
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
@@ -99,7 +100,7 @@ private:
     void updateTotalRows(const WriteLock &);
 
     /// Restores the data of this table from backup.
-    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout);
+    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout, bool check_columns);
 
     const DiskPtr disk;
     String table_path;

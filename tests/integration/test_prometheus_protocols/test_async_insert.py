@@ -117,7 +117,7 @@ def test_async_insert_acknowledged_after_flush():
     time_series = [
         (
             {"__name__": "async_metric", "job": "test"},
-            {1724112000: 1.5, 1724112015: 2.5},
+            {1724112015: 1.5, 1724112030: 2.5},
         )
     ]
     send_protobuf_to_remote_write(
