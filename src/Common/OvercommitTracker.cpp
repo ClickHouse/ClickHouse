@@ -129,7 +129,8 @@ void OvercommitTracker::admitWaiters(const MemoryTracker & limited_tracker, cons
     bool need_notify = false;
     for (auto it = waiters.begin(); it != waiters.end();)
     {
-        auto & waiter = *it++;
+        auto & waiter = *it;
+        ++it;
         if (limited_tracker.isHardLimitExceeded(/*excluded=*/ required_memory - waiter.amount))
             continue;
 
