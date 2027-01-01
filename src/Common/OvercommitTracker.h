@@ -78,6 +78,11 @@ struct OvercommitTracker : boost::noncopyable
     /// Call after the memory usage of `limited_tracker` has decreased.
     void tryContinueQueryExecutionAfterFree(const MemoryTracker & limited_tracker);
 
+    /// For an allocation that does not wait: whether the usage of `limited_tracker` plus `additional` bytes fits into its
+    /// hard limit when the waiting allocations are not counted. `tracker` is the query, or nullptr outside of a query.
+    /// Returns false if nobody waits, or if the others wait for this query to stop.
+    bool fitsWithoutWaiters(const MemoryTracker * tracker, const MemoryTracker & limited_tracker, Int64 additional = 0);
+
     void onQueryStop(MemoryTracker * tracker);
 
     virtual ~OvercommitTracker();

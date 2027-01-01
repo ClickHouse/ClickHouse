@@ -766,6 +766,72 @@ void free_above_limit_test(Int64 size)
 
 }
 
+/// A waiting allocation is not memory in use, so an allocation that cannot wait must not be refused because of it.
+TEST(OvercommitTracker, WaitersDoNotRefuseAllocationsThatDoNotWait)
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
+
+    MemoryTracker user(&total_memory_tracker, VariableContext::User, /*log_peak_memory_usage_in_destructor_=*/ false);
+    MemoryTracker picked(&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false);
+    MemoryTracker waiting(&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false);
+    MemoryTracker impatient(&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false);
+    waiting.setOvercommitWaitingTime(LONG_WAIT_TIME);
+    user.setHardLimit(100 * MEBIBYTE);
+    user.setOvercommitTracker(&overcommit_tracker);
+    overcommit_tracker.setCandidate(&picked);
+    picked.adjustWithUntrackedMemory(80 * MEBIBYTE);
+
+    /// Returns whether the allocation is allowed.
+    auto allocate = [](MemoryTracker & tracker, Int64 size)
+    {
+        return std::async(std::launch::async, [&tracker, size]
+        {
+            ThreadStatus thread_status;
+            MemoryTrackerSwitcher switcher(&tracker);
+            try
+            {
+                std::ignore = CurrentMemoryTracker::alloc(size);
+            }
+            catch (const Exception &)
+            {
+                return false;
+            }
+            std::ignore = CurrentMemoryTracker::free(size);
+            return true;
+        });
+    };
+
+    auto query_selected = overcommit_tracker.getSelectionFuture();
+    auto wait_result = allocate(waiting, 50 * MEBIBYTE);
+    EXPECT_EQ(query_selected.wait_for(10s), std::future_status::ready);
+
+    EXPECT_EQ(user.getInUse(), 80 * MEBIBYTE);
+    for (auto * tracker : {&user, &impatient})
+    {
+        EXPECT_TRUE(allocate(*tracker, 10 * MEBIBYTE).get());
+        EXPECT_FALSE(allocate(*tracker, 30 * MEBIBYTE).get());
+    }
+    /// An allocation that could wait does not have to.
+    EXPECT_TRUE(allocate(waiting, 10 * MEBIBYTE).get());
+    /// The others wait for this query to stop.
+    EXPECT_FALSE(allocate(picked, 10 * MEBIBYTE).get());
+
+    /// As `ProcessList::insert` moves a new query under its user.
+    MemoryTracker moved(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false);
+    moved.adjustWithUntrackedMemory(10 * MEBIBYTE);
+    {
+        OvercommitTrackerBlockerInThread blocker;
+        EXPECT_NO_THROW(moved.reparent(&user));
+    }
+    moved.adjustWithUntrackedMemory(-10 * MEBIBYTE);
+
+    EXPECT_EQ(wait_result.wait_for(100ms), std::future_status::timeout);
+    picked.adjustWithUntrackedMemory(-80 * MEBIBYTE);
+    EXPECT_TRUE(wait_result.get());
+}
+
 TEST(OvercommitTracker, FreeAboveLimitKeepsWaiting)
 {
     free_above_limit_test(10 * MEBIBYTE);

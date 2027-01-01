@@ -546,8 +546,16 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
             /// If that wasn't enough, try to stop some query.
             if (overcommit_result == OvercommitResult::NONE)
             {
-                if (auto * overcommit_tracker_ptr = overcommit_tracker.load(std::memory_order_relaxed); overcommit_tracker_ptr && query_tracker != nullptr)
-                    overcommit_result = overcommit_tracker_ptr->needToStopQuery(query_tracker, size, *this);
+                if (auto * overcommit_tracker_ptr = overcommit_tracker.load(std::memory_order_relaxed))
+                {
+                    if (query_tracker != nullptr)
+                        overcommit_result = overcommit_tracker_ptr->needToStopQuery(query_tracker, size, *this);
+
+                    /// Not waiting: outside of a query, or `memory_usage_overcommit_max_wait_microseconds` is 0.
+                    if ((overcommit_result == OvercommitResult::NONE || overcommit_result == OvercommitResult::DISABLED)
+                        && overcommit_tracker_ptr->fitsWithoutWaiters(query_tracker, *this))
+                        overcommit_result = OvercommitResult::MEMORY_FREED;
+                }
             }
 
             /// The decision is made, and the exception takes a while to build.
@@ -605,7 +613,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
             // This memory is already counted in variable `amount` in the moment of `will_be` initialization.
             // Now we just need to update value stored in `will_be`, because it should have changed.
             // The allocations of other threads that are still being refused do not belong to it.
-            will_be = amount.load(std::memory_order_relaxed) - refusing_amount.load(std::memory_order_relaxed);
+            will_be = getInUse();
         }
         else
         {
@@ -644,16 +652,16 @@ void MemoryTracker::notifyOvercommitTracker() noexcept
         overcommit_tracker_ptr->tryContinueQueryExecutionAfterFree(*this);
 }
 
-bool MemoryTracker::isHardLimitExceeded(Int64 excluded) const
+Int64 MemoryTracker::getHardLimitExcess() const
 {
     const Int64 limit = hard_limit.load(std::memory_order_relaxed);
     if (!limit)
-        return false;
+        return std::numeric_limits<Int64>::min();
 
     Int64 usage = amount.load(std::memory_order_relaxed);
     if (level == VariableContext::Global)
         usage = std::max(usage, rss.load(std::memory_order_relaxed));
-    return usage - excluded > limit;
+    return usage - limit;
 }
 
 Int64 MemoryTracker::decrementLocalUsage(Int64 size) noexcept
@@ -717,7 +725,7 @@ void MemoryTracker::commitAllocation(Int64 size, Int64 will_be, bool memory_limi
     /// allocations being refused at this moment. A refusal that ends between the two loads makes the peak slightly off,
     /// which is close enough for a peak, and much closer than ignoring these allocations.
     const Int64 peak_candidate = memory_limit_exceeded_ignored
-        ? amount.load(std::memory_order_relaxed) - refusing_amount.load(std::memory_order_relaxed)
+        ? getInUse()
         : will_be;
     const bool peak_updated = updatePeak(peak_candidate, enforce_memory_limit);
 
@@ -880,6 +888,10 @@ void MemoryTracker::reparent(MemoryTracker * new_parent)
         Int64 will_be = tracker->amount.load(std::memory_order_relaxed) + size;
         if (limit && will_be > limit)
         {
+            auto * overcommit_tracker_ptr = tracker->overcommit_tracker.load(std::memory_order_relaxed);
+            if (overcommit_tracker_ptr && overcommit_tracker_ptr->fitsWithoutWaiters(/*tracker=*/ nullptr, *tracker, size))
+                continue;
+
             const auto * description = tracker->description_ptr.load(std::memory_order_relaxed);
             throw DB::Exception(
                 DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED,

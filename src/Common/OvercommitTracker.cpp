@@ -57,6 +57,17 @@ OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int
 
     const auto start_time = std::chrono::steady_clock::now();
 
+    {
+        /// Does not have to wait if it fits, as the memory of the waiting allocations is not in use. But they were first.
+        std::shared_lock read_lock(overcommit_m);
+        /// Read once, so that both conditions see the same usage.
+        const Int64 excess = limited_tracker.getHardLimitExcess();
+        const bool fits = excess <= required_memory;
+        const bool earlier_waiter_may_fit = excess <= required_memory + amount - smallest_waiter;
+        if (!waiters.empty() && picked_tracker != tracker && fits && !earlier_waiter_may_fit)
+            return OvercommitResult::MEMORY_FREED;
+    }
+
     // NOTE: Do not change the order of locks
     //
     // global mutex must be acquired before overcommit_m, because
@@ -175,6 +186,16 @@ void OvercommitTracker::tryContinueQueryExecutionAfterFree(const MemoryTracker &
 
     std::lock_guard lk(overcommit_m);
     admitWaiters(limited_tracker);
+}
+
+bool OvercommitTracker::fitsWithoutWaiters(const MemoryTracker * tracker, const MemoryTracker & limited_tracker, Int64 additional)
+{
+    DENY_ALLOCATIONS_IN_SCOPE;
+
+    /// Also when `OvercommitTrackerBlockerInThread` is active: the mutex of the process list, which it protects, is not locked.
+    std::shared_lock lk(overcommit_m);
+    return !waiters.empty() && picked_tracker != tracker
+        && !limited_tracker.isHardLimitExceeded(/*excluded=*/ required_memory - additional);
 }
 
 void OvercommitTracker::onQueryStop(MemoryTracker * tracker)

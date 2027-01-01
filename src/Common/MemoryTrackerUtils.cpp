@@ -21,7 +21,7 @@ static std::optional<UInt64> getMostStrictAvailableMemory(MemoryTracker * memory
     {
         if (Int64 tracker_limit = memory_tracker->getHardLimit(); tracker_limit > 0)
         {
-            Int64 used = memory_tracker->get();
+            Int64 used = std::max<Int64>(memory_tracker->getInUse(), 0);
             if (const auto * page_cache = exclude_releasable_page_cache ? memory_tracker->getPageCache() : nullptr)
                 used = std::max<Int64>(used - static_cast<Int64>(page_cache->releasableSizeInBytes()), 0);
             UInt64 tracker_available = static_cast<UInt64>(std::max<Int64>(tracker_limit - used, 0));
@@ -146,7 +146,7 @@ std::optional<Int64> getServerFreeMemory()
     Int64 hard_limit = total_memory_tracker.getHardLimit();
     if (hard_limit <= 0)
         return std::nullopt;
-    return hard_limit - total_memory_tracker.get();
+    return hard_limit - std::max<Int64>(total_memory_tracker.getInUse(), 0);
 }
 
 static size_t getMaxThreadsForFreeMemoryImpl(size_t max_threads, UInt64 min_free_per_thread, std::optional<Int64> free_memory)
