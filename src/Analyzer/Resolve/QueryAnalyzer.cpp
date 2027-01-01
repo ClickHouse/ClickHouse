@@ -9310,7 +9310,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// Only in that case can two different projection expressions end up with the same column name,
     /// see the renaming of colliding projection columns below.
     bool has_unused_duplicated_aliases = false;
-    /// The same for an alias of a result column that is also defined inside of another expression.
+    /// The same for an alias of a result column, if its definitions differ and one of them is not a result column.
     bool has_unused_projection_aliases = false;
 
     for (const auto & [node_alias, other_definitions] : scope.aliases.alias_name_to_other_definitions)
@@ -9333,15 +9333,24 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * (see the setting enable_named_columns_in_function_tuple), and such queries are valid.
               * If the alias is used, the check below is preserved: whichever expression a reference
               * resolved to, conflicting definitions make the reference ambiguous.
+              *
+              * The definitions of an unused alias of a result column are also compared here, if one of them is not a result
+              * column: only if they differ, different expressions can get one name that is built from this alias.
+              * If all of them are result columns, they are compared after this loop.
               */
-            if (!scope.used_alias_names.contains(node_alias))
+            const bool is_used = scope.used_alias_names.contains(node_alias);
+            if (!is_used)
             {
                 if (!projection_alias_names.contains(node_alias))
+                {
                     has_unused_duplicated_aliases = true;
-                else if (auto it = alias_name_to_projection_nodes.find(node_alias);
-                         it != alias_name_to_projection_nodes.end() && other_definitions.size() >= it->second.size())
-                    has_unused_projection_aliases = true;
-                continue;
+                    continue;
+                }
+
+                auto projection_nodes_it = alias_name_to_projection_nodes.find(node_alias);
+                if (projection_nodes_it == alias_name_to_projection_nodes.end()
+                    || other_definitions.size() < projection_nodes_it->second.size())
+                    continue;
             }
 
             resolveExpressionNode(node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
@@ -9366,12 +9375,20 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                             matched = source_expression->isEqual(*node);
 
                 if (!matched)
+                {
+                    if (!is_used)
+                    {
+                        has_unused_projection_aliases = true;
+                        continue;
+                    }
+
                     throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
                         "Multiple expressions {} and {} for alias {}. In scope {}",
                         node->formatASTForErrorMessage(),
                         original_node->formatASTForErrorMessage(),
                         node_alias,
                         scope.scope_node->formatASTForErrorMessage());
+                }
             }
 
             it = scope.aliases.alias_name_to_lambda_node.find(node_alias);
@@ -9383,12 +9400,20 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 resolveExpressionNode(original_node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
 
                 if (!original_node->isEqual(*node))
+                {
+                    if (!is_used)
+                    {
+                        has_unused_projection_aliases = true;
+                        continue;
+                    }
+
                     throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
                         "Multiple expressions {} and {} for alias {}. In scope {}",
                         node->formatASTForErrorMessage(),
                         original_node->formatASTForErrorMessage(),
                         node_alias,
                         scope.scope_node->formatASTForErrorMessage());
+                }
             }
 
             if (!has_node_in_alias_table)

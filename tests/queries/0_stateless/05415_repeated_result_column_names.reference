@@ -29,6 +29,10 @@ col2	col2	x	x
 46	2	1	2
 y	y	x	x
 1	1	2	3
+y	(y)	x	x
+1	(1)	1	2
+y	y	x	x
+1	1	1	2
 5
 5
 -- An alias and a column with its name

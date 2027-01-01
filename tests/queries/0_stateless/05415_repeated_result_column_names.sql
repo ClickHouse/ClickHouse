@@ -18,6 +18,8 @@ SELECT 1 AS x, 2 AS x, toString(number) AS number, * FROM numbers(1) FORMAT TSVW
 SELECT 1 AS x, tuple(2 AS x), number + 1 AS number, * FROM numbers(1) FORMAT TSVWithNames;
 SELECT 46 * col1 AS col2, col2, 1 AS x, 2 AS x FROM (SELECT 1 AS col1, 2 AS col2) FORMAT TSVWithNames SETTINGS prefer_column_name_to_alias = 1;
 SELECT 1 AS y, 1 AS y, * REPLACE (x + 1 AS x), * REPLACE (x + 2 AS x) FROM (SELECT 1 AS x) FORMAT TSVWithNames;
+SELECT 1 AS y, tuple(1 AS y), t.* REPLACE (toUInt8(x + 1) AS x), t.* REPLACE (toUInt8(x + 2) AS x) FROM (SELECT number AS x FROM numbers(1)) AS t FORMAT TSVWithNames;
+SELECT 1 AS y, 1 AS y, t.* REPLACE (toUInt8(x + 1) AS x), t.* REPLACE (toUInt8(x + 2) AS x) FROM (SELECT number AS x FROM numbers(1)) AS t WHERE (1 AS y) = 1 FORMAT TSVWithNames;
 SELECT number FROM (SELECT 1 AS x, 2 AS x, number + 5 AS number, * FROM numbers(1));
 SELECT number FROM (SELECT number + 5 AS number, * FROM numbers(1));
 

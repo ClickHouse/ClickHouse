@@ -22,6 +22,10 @@ SELECT * FROM (SELECT a AS x, toString(a + 10) AS x FROM t UNION ALL SELECT a, t
 SELECT * FROM (SELECT a AS x, toString(a) AS x FROM t EXCEPT ALL SELECT a + 3, toString(a + 3) FROM t) ORDER BY ALL;
 SELECT l.* FROM (SELECT a AS x, a + 10 AS x, count() AS k FROM t GROUP BY a) AS l INNER JOIN t AS r ON l.k = r.a ORDER BY ALL;
 SELECT l.a AS x, toString(r.a + 10) AS x FROM t AS l INNER JOIN t AS r ON l.a = r.a ORDER BY ALL;
+-- The exchanges that these queries use. The outer query, which reads the plan, cannot be distributed itself.
+SELECT arrayDistinct(JSONExtract(explain, 1, 'exchanges', 'Array(Tuple(mode String))').mode) FROM (EXPLAIN fragments = 1, json = 1 SELECT a AS x, toString(count()) AS x FROM t GROUP BY a ORDER BY ALL) SETTINGS distributed_plan_fallback_to_local_execution = 1;
+SELECT arrayDistinct(JSONExtract(explain, 1, 'exchanges', 'Array(Tuple(mode String))').mode) FROM (EXPLAIN fragments = 1, json = 1 SELECT * FROM (SELECT a AS x, toString(a + 10) AS x FROM t UNION ALL SELECT a, toString(count()) FROM t GROUP BY a) ORDER BY ALL) SETTINGS distributed_plan_fallback_to_local_execution = 1;
+SELECT arrayDistinct(JSONExtract(explain, 1, 'exchanges', 'Array(Tuple(mode String))').mode) FROM (EXPLAIN fragments = 1, json = 1 SELECT l.a AS x, toString(r.a + 10) AS x FROM t AS l INNER JOIN t AS r ON l.a = r.a ORDER BY ALL) SETTINGS distributed_plan_fallback_to_local_execution = 1;
 
 SET distributed_plan_force_exchange_kind = 'Persisted';
 
@@ -31,5 +35,8 @@ SELECT * FROM (SELECT a AS x, toString(a + 10) AS x FROM t UNION ALL SELECT a, t
 SELECT * FROM (SELECT a AS x, toString(a) AS x FROM t EXCEPT ALL SELECT a + 3, toString(a + 3) FROM t) ORDER BY ALL;
 SELECT l.* FROM (SELECT a AS x, a + 10 AS x, count() AS k FROM t GROUP BY a) AS l INNER JOIN t AS r ON l.k = r.a ORDER BY ALL;
 SELECT l.a AS x, toString(r.a + 10) AS x FROM t AS l INNER JOIN t AS r ON l.a = r.a ORDER BY ALL;
+SELECT arrayDistinct(JSONExtract(explain, 1, 'exchanges', 'Array(Tuple(mode String))').mode) FROM (EXPLAIN fragments = 1, json = 1 SELECT a AS x, toString(count()) AS x FROM t GROUP BY a ORDER BY ALL) SETTINGS distributed_plan_fallback_to_local_execution = 1;
+SELECT arrayDistinct(JSONExtract(explain, 1, 'exchanges', 'Array(Tuple(mode String))').mode) FROM (EXPLAIN fragments = 1, json = 1 SELECT * FROM (SELECT a AS x, toString(a + 10) AS x FROM t UNION ALL SELECT a, toString(count()) FROM t GROUP BY a) ORDER BY ALL) SETTINGS distributed_plan_fallback_to_local_execution = 1;
+SELECT arrayDistinct(JSONExtract(explain, 1, 'exchanges', 'Array(Tuple(mode String))').mode) FROM (EXPLAIN fragments = 1, json = 1 SELECT l.a AS x, toString(r.a + 10) AS x FROM t AS l INNER JOIN t AS r ON l.a = r.a ORDER BY ALL) SETTINGS distributed_plan_fallback_to_local_execution = 1;
 
 DROP TABLE t;
