@@ -90,9 +90,9 @@ def connect(user):
     return sock
 
 
-def start_scram(sock):
+def start_scram(sock, client_first_bare=None):
     """Sends the first client message and returns it without the GS2 header, and the attributes of the server reply."""
-    client_first_bare = "n=,r=" + base64.b64encode(os.urandom(18)).decode()
+    client_first_bare = client_first_bare or "n=,r=" + base64.b64encode(os.urandom(18)).decode()
     client_first = ("n,," + client_first_bare).encode()
     send_password_message(sock, b"SCRAM-SHA-256\x00" + struct.pack(">i", len(client_first)) + client_first)
     message_type, body = read_message(sock)
@@ -115,7 +115,7 @@ def probe(user):
     return result
 
 
-def login(user, password):
+def login(user, password, client_first_bare=None):
     """The backend messages after the final client message of a SCRAM exchange. The server signature of
     `AuthenticationSASLFinal` is checked against the one computed from the password."""
     sock = connect(user)
@@ -123,7 +123,7 @@ def login(user, password):
     if describe(message) != "R 10":
         sock.close()
         return describe(message)
-    client_first_bare, server_first, attributes = start_scram(sock)
+    client_first_bare, server_first, attributes = start_scram(sock, client_first_bare)
     salted_password = hashlib.pbkdf2_hmac(
         "sha256", password.encode(), base64.b64decode(attributes["s"]), int(attributes["i"]))
     client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
@@ -159,7 +159,7 @@ if command == "probe":
 elif command == "salt":
     print(probe(sys.argv[2]).get("salt"))
 elif command == "login":
-    print(f"{sys.argv[2]}: {login(sys.argv[3], sys.argv[4])}")
+    print(f"{sys.argv[2]}: {login(*sys.argv[3:])}")
 PYTHON
 }
 
@@ -191,6 +191,9 @@ run_client login "scram_sha256_password, wrong password" "${USER_SCRAM}" "wrong"
 run_client login "plaintext_password, right password" "${USER_PLAINTEXT}" "plain_pass"
 run_client login "plaintext_password, wrong password" "${USER_PLAINTEXT}" "wrong"
 run_client login "plaintext_password, empty password" "${USER_PLAINTEXT_EMPTY}" ""
+# A nonce is any printable text without a comma (pgjdbc sends such nonces), and a name can end with the letter of an attribute.
+run_client login "plaintext_password, 'p=' in the client nonce" "${USER_PLAINTEXT}" "plain_pass" "n=,r=abcp=def"
+run_client login "plaintext_password, 'r=' in the client name" "${USER_PLAINTEXT}" "plain_pass" "n=user=3D,r=abcdef"
 run_client login "unknown" "${UNKNOWN_A}" "plain_pass"
 run_client login "no_password, denied" "${USER_NO_PASSWORD_DENIED}" "x"
 

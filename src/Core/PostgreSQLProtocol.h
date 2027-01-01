@@ -1737,14 +1737,14 @@ public:
     }
 };
 
-/// The position after the first occurrence of `pattern` (an attribute name with `=`, such as `r=`) in a SCRAM message
-/// of the client. Throws if there is none.
+/// The position after the first attribute `pattern` (a name with `=`, such as `r=`) in a SCRAM message of the client.
+/// Only a comma separates attributes: a client nonce can contain `p=`. Throws if there is none.
 inline size_t findScramAttributePosition(const String & key, const String & pattern)
 {
     size_t pos = key.size();
     for (size_t i = 0; i + 1 < key.size(); ++i)
     {
-        if (key.substr(i, 2) == pattern)
+        if ((i == 0 || key[i - 1] == ',') && key.substr(i, 2) == pattern)
         {
             pos = i + 2;
             break;
