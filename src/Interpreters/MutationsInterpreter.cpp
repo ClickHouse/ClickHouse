@@ -79,6 +79,7 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Common/logger_useful.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
@@ -961,46 +962,61 @@ MutationsInterpreter::MutationsInterpreter(
 }
 
 /// Collects the storage columns that a resolved expression reads, and throws if it depends on anything else.
-static void collectColumnsReadOnFly(const QueryTreeNodePtr & node, const ColumnsDescription & columns, SetWithMemoryTracking<String> & read_columns)
+static SetWithMemoryTracking<String> collectColumnsReadOnFly(const QueryTreeNodePtr & expression, const ColumnsDescription & columns)
 {
-    const auto node_type = node->getNodeType();
-    if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "ALTER UPDATE/ALTER DELETE statement that reads a table cannot be applied on fly: {}", node->formatASTForErrorMessage());
+    SetWithMemoryTracking<String> read_columns;
 
-    bool is_deterministic = true;
-    if (const auto * column_node = node->as<ColumnNode>())
+    /// A chain of constants folded one from another can be arbitrarily long, and its nodes can be shared.
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{expression.get()};
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
+
+    while (!nodes_to_visit.empty())
     {
-        /// An ALIAS column reads what its expression, a child of the node, reads. A lambda parameter reads nothing.
-        const auto column_source = column_node->getColumnSourceOrNull();
-        if (!column_node->hasExpression() && column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE)
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+
+        if (!node || !visited_nodes.insert(node).second)
+            continue;
+
+        const auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ALTER UPDATE/ALTER DELETE statement that reads a table cannot be applied on fly: {}", node->formatASTForErrorMessage());
+
+        bool is_deterministic = true;
+        if (const auto * column_node = node->as<ColumnNode>())
         {
-            const auto & name = column_node->getColumnName();
-            const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-            read_columns.insert(column ? column->getNameInStorage() : name);
+            /// An ALIAS column reads what its expression, a child of the node, reads. A lambda parameter reads nothing.
+            const auto column_source = column_node->getColumnSourceOrNull();
+            if (!column_node->hasExpression() && column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE)
+            {
+                const auto & name = column_node->getColumnName();
+                const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                read_columns.insert(column ? column->getNameInStorage() : name);
+            }
         }
-    }
-    else if (const auto * constant_node = node->as<ConstantNode>())
-    {
-        /// `currentDatabase()` or a scalar subquery is folded, and only the source expression shows it.
-        if (constant_node->hasSourceExpression())
-            collectColumnsReadOnFly(constant_node->getSourceExpression(), columns, read_columns);
-        is_deterministic = constant_node->isDeterministic();
-    }
-    else if (const auto * function_node = node->as<FunctionNode>())
-    {
-        const auto function = function_node->getFunction();
-        is_deterministic = !function || function->isDeterministic();
+        else if (const auto * constant_node = node->as<ConstantNode>())
+        {
+            /// `currentDatabase()` or a scalar subquery is folded, and only the source expression shows it.
+            nodes_to_visit.push_back(constant_node->getSourceExpression().get());
+            is_deterministic = constant_node->isDeterministic();
+        }
+        else if (const auto * function_node = node->as<FunctionNode>())
+        {
+            const auto function = function_node->getFunction();
+            is_deterministic = !function || function->isDeterministic();
+        }
+
+        if (!is_deterministic)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ALTER UPDATE/ALTER DELETE statement with a non-deterministic expression cannot be applied on fly: {}",
+                node->formatASTForErrorMessage());
+
+        for (const auto & child : node->getChildren())
+            nodes_to_visit.push_back(child.get());
     }
 
-    if (!is_deterministic)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "ALTER UPDATE/ALTER DELETE statement with a non-deterministic expression cannot be applied on fly: {}",
-            node->formatASTForErrorMessage());
-
-    for (const auto & child : node->getChildren())
-        if (child)
-            collectColumnsReadOnFly(child, columns, read_columns);
+    return read_columns;
 }
 
 SetWithMemoryTracking<String> getColumnsReadByCommandOnFly(
@@ -1020,9 +1036,7 @@ SetWithMemoryTracking<String> getColumnsReadByCommandOnFly(
         storage, TableLockHolder{}, storage->getStorageSnapshotWithoutData(metadata_snapshot, execution_context));
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression, table_node, execution_context);
 
-    SetWithMemoryTracking<String> read_columns;
-    collectColumnsReadOnFly(expression, metadata_snapshot->getColumns(), read_columns);
-    return read_columns;
+    return collectColumnsReadOnFly(expression, metadata_snapshot->getColumns());
 }
 
 static NameSet getKeyColumns(const MutationsInterpreter::Source & source, const StorageMetadataPtr & metadata_snapshot)
