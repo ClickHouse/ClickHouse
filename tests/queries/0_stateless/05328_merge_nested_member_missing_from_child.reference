@@ -18,6 +18,8 @@ WHERE
 the other member only in PREWHERE
 1	[NULL,NULL]
 2	[7]
+an ALIAS member is read, and a member with a default only in PREWHERE
+1	[1,2]	[0,0]
 the other member only in a row policy
 1	[NULL,NULL]
 2	[7]
@@ -34,3 +36,10 @@ the other member is a subcolumn of n
 6	[1,2]	[NULL,NULL]
 the other member is an array only in the Merge table, or only in the child
 7	[1,2]	[NULL,NULL]	[3]	[NULL]
+only a subcolumn of the converted member is read
+7	[0,0]	[NULL,NULL]
+the only other member is not an array in the Merge table
+7	[]
+the other member is an ALIAS
+8	1	\N
+8	2	\N
