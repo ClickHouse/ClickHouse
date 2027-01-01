@@ -317,6 +317,8 @@ struct AdaptiveSharedCombiner::Generation
             }
             if (hit)
             {
+                if (AdaptiveMissBatch::isSampledHash(hash)) [[unlikely]]
+                    producer.sampleSharedHit(hash, direct ? static_cast<UInt32>(input.first_row + i) : misses.getSourceRows()[i]);
                 if (producer.distinct_key_counter)
                     producer.distinct_key_counter->add(hash);
                 continue;
@@ -531,6 +533,7 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
         /// A batch has already counted the rows combined locally. A direct probe also combines
         /// adjacent rows, so every input row except the first of each retained run counts here.
         const size_t combined_rows = direct.keys ? direct.rows - producer.misses.size() : part.saved;
+        std::get<AdaptiveAggregationProducer::FrozenState>(producer.phase).shared_hits += part.saved;
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCombinedRows, combined_rows);
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerSavedRecords, part.saved);
     }

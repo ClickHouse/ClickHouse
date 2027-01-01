@@ -215,8 +215,14 @@ void Aggregator::executeFrozen(
     bool all_keys_are_const,
     MemoryTracker * local_memory_tracker) const
 {
-    /// The rows of the block are the base of the thaw's staged share (see `adaptiveStagingRepeats`).
-    std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).rows += row_end - row_begin;
+    auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
+    frozen.rows += row_end - row_begin;
+    if (adaptive_state_bytes_per_distinct_input && frozen.thaw_sample)
+    {
+        const size_t index = adaptive_distinct_input_aggregate;
+        chassert(index < aggregates_positions.size());
+        frozen.thaw_sample->arguments = {aggregate_instructions[index].arguments, aggregates_positions[index].size()};
+    }
 
     if (tryStageFrozenBlockDirectly(columns, row_begin, row_end, result, key_columns, aggregate_instructions, adaptive, all_keys_are_const))
         return;
@@ -259,7 +265,7 @@ void Aggregator::executeFrozenCountOfGroups(
 {
     chassert(is_simple_count);
 
-    /// The rows of the block, not its groups, are the base of the thaw's staged share, as in `executeFrozen`.
+    /// The thaw decision weighs misses against input rows even when the kernel probes whole groups.
     std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).rows += groups.group_of_row.size();
 
     PaddedPODArray<UInt32> rows_in_group(groups.num_groups, 0);
