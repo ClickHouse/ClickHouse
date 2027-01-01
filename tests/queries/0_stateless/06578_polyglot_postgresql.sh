@@ -15,3 +15,8 @@ $CLICKHOUSE_CLIENT "${POLYGLOT_OPTS[@]}" -q \
 $CLICKHOUSE_CLIENT "${POLYGLOT_OPTS[@]}" -q "SELECT 7 / 2, 7 / 2.0, NULL::integer IS NULL, 'ClickHouse' ~* '^click'"
 $CLICKHOUSE_CLIENT "${POLYGLOT_OPTS[@]}" -q \
     "SELECT COALESCE(7, 0) / 2, ABS(-7) / 2, CASE WHEN true THEN -7 ELSE 0 END / 2, x / 2, COALESCE(7, 0.5) / 2 FROM (SELECT 7 AS x) AS t"
+
+# The type annotations of a derived table must not make unrelated divisions integer.
+$CLICKHOUSE_CLIENT "${POLYGLOT_OPTS[@]}" -q "SELECT NULLIF(x, 0.5) / 2 FROM (SELECT 7 AS x) AS t"
+$CLICKHOUSE_CLIENT "${POLYGLOT_OPTS[@]}" -q "SELECT SIGN(7) / 2"
+$CLICKHOUSE_CLIENT "${POLYGLOT_OPTS[@]}" -q "SELECT SIGN(7) / 2, t.x FROM (SELECT 1 AS x) AS t"
