@@ -74,3 +74,25 @@ SELECT c FROM t_lambda_quoted_dotted_parameter WHERE c = 43 SETTINGS force_data_
 SELECT d FROM t_lambda_quoted_dotted_parameter WHERE d = 1000044;
 
 DROP TABLE t_lambda_quoted_dotted_parameter;
+
+-- A quoted column `a.b` is a column of its own, not a subcolumn of `a`: redefining `a` keeps the index of `c`.
+DROP TABLE IF EXISTS t_quoted_dotted_column;
+CREATE TABLE t_quoted_dotted_column
+(
+    arr Array(UInt64),
+    a UInt64 ALIAS arraySum(arr) + 1,
+    `a.b` Array(UInt64) ALIAS arr,
+    c UInt64 ALIAS arraySum(`a.b`) + 1
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS add_minmax_index_for_numeric_columns = 1, auto_statistics_types = '', index_granularity = 1000;
+
+INSERT INTO t_quoted_dotted_column (arr) SELECT [number] FROM numbers(100000);
+
+ALTER TABLE t_quoted_dotted_column MODIFY COLUMN a UInt64 ALIAS arraySum(arr) + 1000000;
+
+SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_quoted_dotted_column' ORDER BY name;
+
+SELECT c FROM t_quoted_dotted_column WHERE c = 43 SETTINGS force_data_skipping_indices = 'auto_minmax_index_c';
+
+DROP TABLE t_quoted_dotted_column;

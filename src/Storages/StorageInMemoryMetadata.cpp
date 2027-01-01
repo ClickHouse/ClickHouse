@@ -1256,7 +1256,7 @@ NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet &
     /// `arrayMap(a -> a.b, arr)` and `` `a.b` `` in ``arrayMap(`a.b` -> `a.b` + 1, arr)`` are local to the lambda and do
     /// not reference the columns `a` and `a.b`. The components of the identifier are taken from the AST, not from its
     /// text, because a quoted name may contain a dot.
-    const auto references_any = [](const IAST & ast, const NameSet & names, const NameSet & bound, const auto & self) -> bool
+    const auto references_any = [this](const IAST & ast, const NameSet & names, const NameSet & bound, const auto & self) -> bool
     {
         if (const auto * identifier = ast.as<ASTIdentifier>())
         {
@@ -1266,6 +1266,10 @@ NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet &
                 return false;
             if (names.contains(name))
                 return true;
+            /// A column of the table with a dot in its name, such as a quoted `a.b`, is resolved as itself, not as a
+            /// subcolumn of `a`.
+            if (columns.has(name))
+                return false;
             /// A subcolumn of the column, e.g. `b.size0`.
             for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
                 if (names.contains(name.substr(0, pos)))
