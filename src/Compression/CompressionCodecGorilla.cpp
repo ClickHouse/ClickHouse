@@ -135,6 +135,7 @@ private:
 
 namespace ErrorCodes
 {
+    extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int CANNOT_COMPRESS;
     extern const int CANNOT_DECOMPRESS;
     extern const int BAD_ARGUMENTS;
@@ -286,6 +287,14 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     source += sizeof(items_count) + sizeof(T);
     source_size -= sizeof(items_count) + sizeof(T);
 
+    /// The zero padding in the lookahead must not supply missing bits. Check
+    /// incomplete headers too, before reporting an invalid XOR window.
+    const auto check_available = [source_size](size_t end_bit)
+    {
+        if (end_bit > static_cast<size_t>(source_size) * 8) [[unlikely]]
+            throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Cannot decompress Gorilla-encoded data: unexpected end of input.");
+    };
+
     unsigned data_bits = 0;
     unsigned trailing_zero_bits = 0;
     size_t bit_offset = 0;
@@ -314,11 +323,12 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
             /// low end of the word, so only the original bits can belong to the run.
             const unsigned zeros = std::min<unsigned>(std::countl_zero(bits), buffer_bits - skip);
             const UInt32 run = std::min<UInt32>(zeros, remaining);
+            bit_offset += run;
+            check_available(bit_offset);
             for (UInt32 i = 0; i < run; ++i)
                 unalignedStoreLittleEndian<T>(dest + i * sizeof(T), prev_value);
             dest += run * sizeof(T);
             remaining -= run;
-            bit_offset += run;
         }
         else
         {
@@ -330,25 +340,32 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
                 const unsigned leading_zero_bits = (header >> length_bits) & ((1U << (length_bits - 1)) - 1);
                 data_bits = header & ((1U << length_bits) - 1);
                 if (data_bits == 0 || leading_zero_bits + data_bits > value_bits) [[unlikely]]
+                {
+                    check_available(bit_offset + header_bits);
                     throw Exception(ErrorCodes::CANNOT_DECOMPRESS,
                         "Cannot decompress Gorilla-encoded data: corrupted input data. "
                         "It has {} leading zero bits and {} data bits, which is not a valid split of {} bits",
                         leading_zero_bits, data_bits, value_bits);
+                }
 
                 trailing_zero_bits = value_bits - leading_zero_bits - data_bits;
                 prefix_bits = header_bits;
             }
             else if (data_bits == 0) [[unlikely]]
+            {
+                check_available(bit_offset + prefix_bits);
                 throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress Gorilla-encoded data: corrupted input data.");
+            }
 
             /// The 10 prefix reuses the previous window, including across runs of equal values.
+            const unsigned record_bits = prefix_bits + data_bits;
+            bit_offset += record_bits;
+            check_available(bit_offset);
             const auto data = static_cast<UInt64>((bits << prefix_bits) >> (buffer_bits - data_bits));
             prev_value ^= static_cast<T>(data << trailing_zero_bits);
             unalignedStoreLittleEndian<T>(dest, prev_value);
             dest += sizeof(T);
             --remaining;
-            const unsigned record_bits = prefix_bits + data_bits;
-            bit_offset += record_bits;
 
             /// A following 10 prefix reuses the same width and shift. Both XOR payloads
             /// can be extracted from this load, but the values must be restored in order.
@@ -359,19 +376,16 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
                 const BitBuffer next = bits << record_bits;
                 if (remaining && (next >> (buffer_bits - 2)) == 0b10)
                 {
+                    bit_offset += 2 + data_bits;
+                    check_available(bit_offset);
                     const auto next_data = static_cast<UInt64>((next << 2) >> (buffer_bits - data_bits));
                     prev_value ^= static_cast<T>(next_data << trailing_zero_bits);
                     unalignedStoreLittleEndian<T>(dest, prev_value);
                     dest += sizeof(T);
                     --remaining;
-                    bit_offset += 2 + data_bits;
                 }
             }
         }
-
-        /// Reject a record that used any of the zero padding in the temporary buffer.
-        if (bit_offset > static_cast<size_t>(source_size) * 8) [[unlikely]]
-            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress Gorilla-encoded data: unexpected end of input.");
     }
 
     return static_cast<UInt32>(items_count * sizeof(T));

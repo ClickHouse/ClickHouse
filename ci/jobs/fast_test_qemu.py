@@ -375,6 +375,8 @@ def run_instance(index, shard, total_shards, tests):
     )
     subprocess.run(["mount", "--bind", str(hosts), "/etc/hosts"], check=True)
     os.environ["PATH"] = f"{bin_dir}:{repo_path}/tests:{os.environ['PATH']}"
+    # The native limit of a `curl` request in the tests is 120 seconds. Here only the limit of the test counts.
+    os.environ["CLICKHOUSE_CURL_TIMEOUT"] = str(TEST_TIMEOUT_S)
     # QEMU dumps the whole address space of a server that died from a signal: about 80 GB.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     install_config()
