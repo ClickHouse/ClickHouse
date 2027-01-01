@@ -1,5 +1,8 @@
 #include <Client/BuzzHouse/Generator/SQLCatalog.h>
 #include <Client/BuzzHouse/Generator/StatementGenerator.h>
+#include <Core/ProtocolDefines.h>
+#include <Poco/URI.h>
+#include <Common/iota.h>
 
 namespace BuzzHouse
 {
@@ -130,10 +133,10 @@ void StatementGenerator::generateDerivedTable(
     const uint32_t allowed_clauses,
     const uint32_t ncols,
     const bool backup,
-    std::optional<String> recursive,
+    const std::optional<RecursiveCTE> & recursive,
     Select * sel)
 {
-    /// Built on the stack so an exception escaping `generateSelect` cannot leak it; `matchQueryAliases` swaps it into `sel`.
+    /// Built on the stack so an exception escaping `generateSelect` cannot leak it; it is swapped into `sel` afterwards.
     Select osel;
     const auto generate = [&]()
     {
@@ -152,7 +155,16 @@ void StatementGenerator::generateDerivedTable(
         generate();
     }
 
-    matchQueryAliases(ncols, osel, sel);
+    if (recursive.has_value())
+    {
+        /// The UNION must be the direct body of a recursive CTE, its first SELECT already has the aliases
+        chassert(osel.has_set_query());
+        sel->Swap(&osel);
+    }
+    else
+    {
+        matchQueryAliases(ncols, osel, sel);
+    }
     chassert(rel.cols.empty());
     for (uint32_t i = 0; i < ncols; i++)
     {
@@ -609,12 +621,10 @@ String StatementGenerator::getNextRandomServerAddresses(RandomGenerator & rg, co
     return address;
 }
 
-String StatementGenerator::getNextHTTPURL(RandomGenerator & rg, const bool secure)
+static String getNextHTTPParameters(RandomGenerator & rg)
 {
-    const auto & servers = secure ? fc.https_servers : fc.http_servers;
-    String ret = (servers.empty() || rg.nextBool()) ? fc.getHTTPURL(secure)
-                                                    : fmt::format("http{}://{}", secure ? "s" : "", rg.pickRandomly(servers));
-    ret += "/?";
+    String ret;
+
     if (rg.nextSmallNumber() < 4)
     {
         ret += "compress=1&";
@@ -636,11 +646,58 @@ String StatementGenerator::getNextHTTPURL(RandomGenerator & rg, const bool secur
         /// Small buffer sizes stress intermediate flushes in WriteBufferDecorator
         ret += "buffer_size=" + std::to_string(UINT32_C(1) << rg.randomInt<uint32_t>(0, 13)) + "&";
     }
+    return ret;
+}
+
+String StatementGenerator::getNextHTTPURL(RandomGenerator & rg, const bool secure)
+{
+    const auto & servers = secure ? fc.https_servers : fc.http_servers;
+    String ret = (servers.empty() || rg.nextBool()) ? fc.getHTTPURL(secure)
+                                                    : fmt::format("http{}://{}", secure ? "s" : "", rg.pickRandomly(servers));
+    ret += "/?" + getNextHTTPParameters(rg);
     if (rg.nextSmallNumber() < 4)
     {
+        /// Not for the statements the client sends over HTTP, it couldn't tell these exceptions from the result
         ret += "http_write_exception_in_output_format=" + std::to_string(static_cast<uint32_t>(rg.nextBool())) + "&";
     }
     return ret;
+}
+
+/// The comment that makes the client send a statement over HTTP. It has the URL parameters and then the headers to
+/// use, separated by spaces, so a replay of the log sends the same request
+String StatementGenerator::getNextHTTPPrefix(RandomGenerator & rg)
+{
+    String ret = "/*HTTP ?" + getNextHTTPParameters(rg);
+
+    if (rg.nextSmallNumber() < 4)
+    {
+        ret += "session_id=s" + std::to_string(rg.randomInt<uint32_t>(0, 2)) + "&";
+    }
+    if (rg.nextSmallNumber() < 4)
+    {
+        /// Changes what the `Native` format writes
+        ret += "client_protocol_version=" + std::to_string(rg.randomInt<uint32_t>(54400, DB::DBMS_TCP_PROTOCOL_VERSION)) + "&";
+    }
+    if (rg.nextSmallNumber() < 2)
+    {
+        /// The client leaves without waiting for the response. The server cancels only `readonly` queries then
+        ret += "readonly=2&cancel_http_readonly_queries_on_client_close=1& Connection:close";
+    }
+    if (rg.nextSmallNumber() < 8)
+    {
+        /// Overrides the `FORMAT` of the query, so rows are sent even with `FORMAT Null`
+        ret += " X-ClickHouse-Format:" + fc.pickFormat(rg, fc.out_formats);
+    }
+    TableFunction tf;
+    addRandomHTTPHeaders(rg, true, &tf);
+    for (const auto & header : tf.http_headers())
+    {
+        /// A database name can have spaces
+        ret += " " + header.name() + ":";
+        Poco::URI::encode(header.value(), "", ret);
+    }
+    /// Without the space, a value ending with `/` would start a nested comment
+    return ret + " */ ";
 }
 
 
@@ -2141,18 +2198,32 @@ void StatementGenerator::addCTEs(RandomGenerator & rg, const uint32_t allowed_cl
             ++this->levels[this->current_level].cte_counter;
             SQLRelation rel(name);
             const uint32_t ncols = std::max(std::min(remainingWidth(), rg.randomInt<uint32_t>(1, 5)), UINT32_C(1));
-            const bool recursive = fc.allow_infinite_tables && this->depth<this->fc.max_depth && this->fc.max_width> this->width + 1
-                && rg.nextSmallNumber() < 4;
+            const bool recursive = fc.allow_infinite_tables && (allowed_clauses & allow_set) && this->depth < this->fc.max_depth
+                && this->width + 1 < this->fc.max_width && rg.nextSmallNumber() < 4;
+
+            /// Which row of a key is kept may depend on the read order, unless every column is a key
+            const bool keyed = recursive && rg.nextBool();
 
             nqcte->set_recursive(recursive);
-            nqcte->set_is_materialized(rg.nextSmallNumber() < 4);
+            if (keyed)
+            {
+                const uint32_t nkeys = this->allow_not_deterministic ? rg.randomInt<uint32_t>(1, ncols) : ncols;
+                std::vector<uint32_t> keys(ncols);
+
+                DB::iota(keys.data(), keys.size(), UINT32_C(0));
+                std::shuffle(keys.begin(), keys.end(), rg.generator);
+                for (uint32_t j = 0; j < nkeys; j++)
+                    nqcte->add_key_columns()->set_column("c" + std::to_string(keys[j]));
+            }
+            /// Not supported for a recursive CTE
+            nqcte->set_is_materialized(!recursive && rg.nextSmallNumber() < 4);
             generateDerivedTable(
                 rg,
                 rel,
                 allowed_clauses,
                 ncols,
                 rg.nextSmallNumber() < 7,
-                recursive ? std::make_optional<String>(name) : std::nullopt,
+                recursive ? std::make_optional<RecursiveCTE>(name, keyed) : std::nullopt,
                 nqcte->mutable_query());
             nqcte->mutable_table()->set_value(name);
             this->ctes[this->current_level][name] = std::move(rel);
@@ -2270,13 +2341,23 @@ bool StatementGenerator::generateStarSelect(
     return true;
 }
 
+void StatementGenerator::addResultFilter(RandomGenerator & rg, std::optional<SQLRelation> rel, SettingValues * svs)
+{
+    Expr pred;
+    String filter;
+
+    generateTableExpressionWith(rg, rel, false, false, [&]() { generateWherePredicate(rg, &pred); });
+    SQLExprToString(filter, pred);
+    appendSetting(svs, "additional_result_filter", "'" + escapeSQLString(filter) + "'");
+}
+
 void StatementGenerator::generateSelect(
     RandomGenerator & rg,
     const bool top,
     bool force_global_agg,
     const uint32_t ncols,
     uint32_t allowed_clauses,
-    std::optional<String> recursive,
+    const std::optional<RecursiveCTE> & recursive,
     Select * sel)
 {
     CTEs * qctes = nullptr;
@@ -2345,13 +2426,20 @@ void StatementGenerator::generateSelect(
                 /// Add recursive CTE reference when that's the case
                 if (recursive.has_value())
                 {
-                    SQLRelation rel(recursive.value());
-
-                    for (uint32_t i = 0; i < ncols; i++)
+                    const auto add_table = [&](const String & name)
                     {
-                        rel.cols.emplace_back(SQLRelationCol(recursive.value(), {"c" + std::to_string(i)}));
-                    }
-                    this->ctes[this->current_level][recursive.value()] = std::move(rel);
+                        SQLRelation rel(name);
+
+                        for (uint32_t i = 0; i < ncols; i++)
+                        {
+                            rel.cols.emplace_back(SQLRelationCol(name, {"c" + std::to_string(i)}));
+                        }
+                        this->ctes[this->current_level][name] = std::move(rel);
+                    };
+                    add_table(recursive->name);
+                    /// The rows accumulated so far are visible as a second table
+                    if (recursive->keyed)
+                        add_table(recursive->name + "_settled");
                 }
                 generateSelect(rg, false, false, ncols, allowed_clauses, std::nullopt, tsel->mutable_sel());
             }
@@ -2522,6 +2610,23 @@ void StatementGenerator::generateSelect(
         if (this->allow_not_deterministic && !this->inside_projection && (top || sel->has_select_core()) && rg.nextMediumNumber() < 35)
         {
             generateSettingValues(rg, fc.allow_query_oracles ? serverSettings : formatSettings, sel->mutable_setting_values());
+        }
+        if (top && this->allow_not_deterministic && !this->inside_projection && sel->has_select_core() && rg.nextMediumNumber() < 6)
+        {
+            SQLRelation rel("");
+
+            /// The filter can only read the result columns, so give them names
+            for (auto & col : *sel->mutable_select_core()->mutable_result_columns())
+            {
+                if (col.has_eca())
+                {
+                    const String ncname = getNextAlias(rg);
+
+                    col.mutable_eca()->mutable_col_alias()->set_column(ncname);
+                    rel.cols.emplace_back(SQLRelationCol("", {ncname}));
+                }
+            }
+            addResultFilter(rg, std::move(rel), sel->mutable_setting_values());
         }
     }
     this->levels.erase(this->current_level);

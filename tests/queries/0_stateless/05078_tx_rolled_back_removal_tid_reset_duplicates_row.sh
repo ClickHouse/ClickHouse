@@ -28,6 +28,7 @@ FP_ROLLBACK=transaction_rollback_pause_after_mark
 cleanup() {
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP_SLOW" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP_ROLLBACK" 2>/dev/null
+    tx_rollback_all
 }
 trap cleanup EXIT
 
@@ -36,6 +37,7 @@ trap cleanup EXIT
 # a wrong answer rather than a slow test.
 tx_short() {
     local session="${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_tx$1"
+    echo "$session" >> "$TX_SESSIONS_FILE"
     ${CLICKHOUSE_CURL} --max-time 30 -sSk \
         "http://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/?session_id=$session&database=$CLICKHOUSE_DATABASE&max_execution_time=10" \
         --data "$2"
