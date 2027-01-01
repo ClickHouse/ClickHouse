@@ -1,8 +1,11 @@
 #include <DataTypes/Utils.h>
+#include <Columns/IColumn.h>
 #include <Core/DecimalFunctions.h>
+#include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -15,9 +18,8 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
-#include <Formats/FormatSettings.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
+#include <Formats/FormatSettings.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -428,6 +430,20 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
         return conversionPreservesOrder(*from_array->getNestedType(), *to_array->getNestedType());
 
     return false;
+}
+
+DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
+{
+    DataTypePtr number_type;
+    callOnBasicType<void, /*_int=*/true, /*_float=*/true, /*_decimal=*/false, /*_datetime=*/false>(
+        type.createColumn()->getDataType(),
+        [&](const auto & types)
+        {
+            number_type = make_intrusive<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
+            return true;
+        });
+
+    return number_type;
 }
 
 namespace

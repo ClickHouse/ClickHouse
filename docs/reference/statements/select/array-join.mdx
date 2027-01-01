@@ -99,11 +99,11 @@ This function is normally used with `ARRAY JOIN`. It allows counting something j
 SELECT
     count() AS Reaches,
     countIf(num = 1) AS Hits
-FROM test.hits
+FROM datasets.metrica_hits
 ARRAY JOIN
     GoalsReached,
     arrayEnumerate(GoalsReached) AS num
-WHERE CounterID = 160656
+WHERE CounterID = 170282
 LIMIT 10
 ```
 
@@ -119,8 +119,8 @@ In this example, Reaches is the number of conversions (the strings received afte
 SELECT
     sum(length(GoalsReached)) AS Reaches,
     count() AS Hits
-FROM test.hits
-WHERE (CounterID = 160656) AND notEmpty(GoalsReached)
+FROM datasets.metrica_hits
+WHERE (CounterID = 170282) AND notEmpty(GoalsReached)
 ```
 
 ```text
@@ -140,28 +140,28 @@ SELECT
     Goals.ID AS GoalID,
     sum(Sign) AS Reaches,
     sumIf(Sign, num = 1) AS Visits
-FROM test.visits
+FROM datasets.metrica_visits
 ARRAY JOIN
     Goals,
     arrayEnumerateUniq(Goals.ID) AS num
-WHERE CounterID = 160656
+WHERE CounterID = 235712
 GROUP BY GoalID
-ORDER BY Reaches DESC
+ORDER BY Reaches DESC, Visits DESC
 LIMIT 10
 ```
 
 ```text
 ┌──GoalID─┬─Reaches─┬─Visits─┐
-│   53225 │    3214 │   1097 │
-│ 2825062 │    3188 │   1097 │
-│   56600 │    2803 │    488 │
-│ 1989037 │    2401 │    365 │
-│ 2830064 │    2396 │    910 │
-│ 1113562 │    2372 │    373 │
-│ 3270895 │    2262 │    812 │
-│ 1084657 │    2262 │    345 │
-│   56599 │    2260 │    799 │
-│ 3271094 │    2256 │    812 │
+│   41937 │    3214 │   1097 │
+│ 3302195 │    3188 │   1097 │
+│   52272 │    2803 │    488 │
+│ 2067254 │    2401 │    365 │
+│ 3718198 │    2396 │    910 │
+│ 1682752 │    2372 │    373 │
+│ 3356218 │    2262 │    812 │
+│ 1808465 │    2262 │    345 │
+│   64754 │    2260 │    799 │
+│ 3275897 │    2256 │    812 │
 └─────────┴─────────┴────────┘
 ```
 

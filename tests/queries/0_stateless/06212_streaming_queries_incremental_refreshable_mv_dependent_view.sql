@@ -1,6 +1,6 @@
 -- Tags: atomic-database
--- A materialized view that depends on the target of an incremental refreshable materialized view can read a
--- bounded stream itself. Its read does not take part in the refresh: the refresh succeeds and both views get their rows.
+-- A materialized view that depends on the target of an incremental refreshable materialized view is filled by
+-- the refresh: the refresh succeeds and both views get their rows.
 
 SET enable_analyzer = 1; -- streaming queries require the analyzer (CI randomizes this setting)
 SET enable_streaming_queries = 1;
@@ -24,7 +24,7 @@ CREATE TABLE dep (x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO lookup VALUES (0);
 
 CREATE MATERIALIZED VIEW dep_mv TO dep
-    AS SELECT x FROM tgt WHERE x IN (SELECT x FROM lookup STREAM BOUNDED);
+    AS SELECT x FROM tgt WHERE x IN (SELECT x FROM lookup);
 
 -- The source is read in blocks of one row, so the dependent view runs many times while the source is still read.
 CREATE MATERIALIZED VIEW mv
