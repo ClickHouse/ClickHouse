@@ -51,7 +51,6 @@
             <allow_distributed_ddl>1</allow_distributed_ddl>
             <allow_drop_detached>1</allow_drop_detached>
             <allow_dynamic_type_in_join_keys>1</allow_dynamic_type_in_join_keys>
-            <allow_experimental_hash_functions>1</allow_experimental_hash_functions>
             <allow_experimental_iceberg_compaction>1</allow_experimental_iceberg_compaction>
             <allow_experimental_nlp_functions>1</allow_experimental_nlp_functions>
             <allow_expire_snapshots>1</allow_expire_snapshots>
@@ -93,6 +92,7 @@
             <enable_ipcrypt>1</enable_ipcrypt>
             <enable_json_ast_dialect>1</enable_json_ast_dialect>
             <enable_json_lazy_type_hints>1</enable_json_lazy_type_hints>
+            <enable_keyed_recursive_cte>1</enable_keyed_recursive_cte>
             <enable_kusto_dialect>1</enable_kusto_dialect>
             <enable_lateral_join>1</enable_lateral_join>
             <enable_lightweight_delete>1</enable_lightweight_delete>
@@ -110,11 +110,11 @@
             <enable_pco_codec>1</enable_pco_codec>
             <enable_polyglot_dialect>1</enable_polyglot_dialect>
             <enable_positional_arguments>1</enable_positional_arguments>
-            <enable_prql_dialect>1</enable_prql_dialect>
             <enable_pulsar>1</enable_pulsar>
             <enable_quantized_codec>1</enable_quantized_codec>
             <enable_streaming_queries>1</enable_streaming_queries>
             <enable_subcolumn_codecs>1</enable_subcolumn_codecs>
+            <enable_substrait>1</enable_substrait>
             <enable_sz3_codec>1</enable_sz3_codec>
             <enable_t64_codec_mask_variants>1</enable_t64_codec_mask_variants>
             <enable_table_namespaces>1</enable_table_namespaces>

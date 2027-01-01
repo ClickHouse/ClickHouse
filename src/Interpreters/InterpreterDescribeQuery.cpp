@@ -39,6 +39,7 @@ namespace Setting
     extern const SettingsBool describe_compact_output;
     extern const SettingsBool describe_include_subcolumns;
     extern const SettingsBool describe_include_virtual_columns;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool print_pretty_type_names;
 }
@@ -201,6 +202,8 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(current_context);
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             if (current_context->hasQueryContext())
                 current_context->getQueryContext()->addSQLSecurityOverriddenBody(storage_view->getStorageID(), view_context, query);
             fillColumnsFromSubqueryImpl(query, view_context);
@@ -221,7 +224,11 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
 
     table_function_ptr->parseArguments(table_expression.table_function, current_context);
 
-    auto column_descriptions = table_function_ptr->getActualTableStructureWithAccess(current_context, /*is_insert_query*/ true);
+    /// DESCRIBE only reads: resolve the structure the same way a SELECT from the table function
+    /// would. Passing `is_insert_query = true` here would make table functions apply insert-time
+    /// restrictions (e.g. `url(...)` rejects schema inference with a `body(...)` argument for
+    /// insert-style queries because inserting cannot use `body`, while DESCRIBE legitimately can).
+    auto column_descriptions = table_function_ptr->getActualTableStructureWithAccess(current_context, /*is_insert_query*/ false);
     for (const auto & column : column_descriptions)
         columns.emplace_back(column);
 

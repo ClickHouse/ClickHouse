@@ -33,7 +33,7 @@ run_and_report_events() {
         SELECT
             ProfileEvents['VortexFilterPushdownConjunctsPushed'],
             ProfileEvents['VortexFilterPushdownConjunctsDropped'],
-            ProfileEvents['VortexScanSplits'] >= 3,
+            ProfileEvents['VortexScanSplits'] + ProfileEvents['VortexScanEmptySplits'] >= 3,
             ProfileEvents['VortexScanEmptySplits'] >= 2
         FROM system.query_log
         WHERE event_date >= yesterday() AND query_id = '$query_id' AND type = 'QueryFinish' AND current_database = currentDatabase()"

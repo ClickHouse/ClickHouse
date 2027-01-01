@@ -11,7 +11,6 @@
 #include <Common/Arena.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Common/CurrentThread.h>
-#include <Core/ProtocolDefines.h>
 #include <Formats/NativeReader.h>
 #include <Processors/Chunk.h>
 #include <Processors/ISource.h>
@@ -30,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <utility>
 
 namespace CurrentMetrics
 {
@@ -443,7 +443,7 @@ public:
         parallel_merge.taken = &shared_data->next_bucket_to_merge;
         parallel_merge.total = claims;
         if (resultSquashesWithoutStates(*params))
-            squashing.emplace(params->params.max_block_size, output_streams, claims);
+            squashing.emplace(params->params.settings.max_block_size, output_streams, claims);
     }
 
     String getName() const override { return "AdaptiveBucketMergingSource"; }
@@ -722,7 +722,8 @@ private:
     UInt32 current_bucket_num = 0;
     bool single_level_converted = false;
 };
-
+namespace
+{
 /// Reads chunks from GroupingAggregatedTransform (stored in ChunksToMerge structure) and outputs them.
 class FlattenChunksToMergeTransform final : public IProcessor
 {
@@ -806,7 +807,7 @@ private:
 
     ListWithMemoryTracking<Chunk> chunks;
 };
-
+}
 /// Generates chunks with aggregated data.
 /// In single level case, aggregates data itself.
 /// In two-level case, creates `ConvertingAggregatedToChunksWithMergingSource` workers:
@@ -960,7 +961,7 @@ private:
         if (num_threads <= 1)
             return false;
 
-        if (!params->aggregator.isTypeFixedSize(*data))
+        if (!Aggregator::isTypeFixedSize(*data))
             return false;
 
         return true;
@@ -983,7 +984,7 @@ private:
     /// source tables concurrently, so the workers must not read their sizes.
     std::optional<PartitionMergePlan> planPartitionMerge() const
     {
-        if (!params->params.enable_parallel_single_level_merge)
+        if (!params->params.settings.enable_parallel_single_level_merge)
             return {};
 
         /// The overflow row lives outside the partitioned cells, and under the `any` overflow mode
@@ -992,10 +993,10 @@ private:
         /// sources re-check the group limit against their shared running total.
         if (params->params.overflow_row)
             return {};
-        if (params->params.max_rows_to_group_by != 0 && params->params.group_by_overflow_mode == OverflowMode::ANY)
+        if (params->params.settings.max_rows_to_group_by != 0 && params->params.settings.group_by_overflow_mode == OverflowMode::ANY)
             return {};
 
-        if (!params->aggregator.canMergeSingleLevelInPartitions(*data->at(0)))
+        if (!Aggregator::canMergeSingleLevelInPartitions(*data->at(0)))
             return {};
 
         size_t max_source_table_size = 0;
@@ -1026,7 +1027,7 @@ private:
         static constexpr size_t MEMORY_PER_CHUNK = 4 << 20;
         const size_t bytes_per_cell = std::max<size_t>(source_memory / std::max<size_t>(source_cells, 1), 1);
         PartitionMergePlan plan;
-        plan.rows_per_chunk = std::clamp<size_t>(MEMORY_PER_CHUNK / bytes_per_cell, 1, params->params.max_block_size);
+        plan.rows_per_chunk = std::clamp<size_t>(MEMORY_PER_CHUNK / bytes_per_cell, 1, params->params.settings.max_block_size);
 
         /// The producers of an adaptive aggregation index the cells of their tables (see
         /// `AggregatedDataVariants::indexCells`), so that a partition reads only its own cells instead of
@@ -1232,7 +1233,7 @@ private:
                 {
                     ++current_bucket_num;
                 }
-                else if (params->params.enable_producing_buckets_out_of_order_in_aggregation)
+                else if (params->params.settings.enable_producing_buckets_out_of_order_in_aggregation)
                 {
                     /// Otherwise, if there is an empty slot, postpone the current bucket until it is ready.
                     if (out_of_order_buckets.size() < NUM_OOO_BUCKETS)
@@ -1267,7 +1268,7 @@ private:
         {
             if (chunk.hasRows())
             {
-                chunk.getChunkInfos().template get<AggregatedChunkInfo>()->out_of_order_buckets = out_of_order_buckets;
+                chunk.getChunkInfos().get<AggregatedChunkInfo>()->out_of_order_buckets = out_of_order_buckets;
                 output.push(std::move(chunk));
                 return Status::PortFull;
             }
@@ -1373,7 +1374,7 @@ private:
         AggregatedDataVariantsPtr & first = data->at(0);
         if (parallelize_single_level_merge)
         {
-            params->aggregator.resetAggregatorExceptFirst(*data);
+            DB::Aggregator::resetAggregatorExceptFirst(*data);
 
             /// We skip the `max_rows_to_group_by` limit check during the merge to avoid race condition.
             /// Therefore here we need to check additional after merges are completed from different threads.
@@ -1492,7 +1493,7 @@ private:
     void createSourcesForFixedHashMap()
     {
         /// Disable min max optimization to avoid race condition.
-        params->aggregator.disableMinMaxOptimizationForFixedHashMaps(*data);
+        Aggregator::disableMinMaxOptimizationForFixedHashMaps(*data);
 
         AggregatedDataVariantsPtr & first = data->at(0);
         for (size_t thread = 0; thread < num_threads; ++thread)
@@ -1602,7 +1603,7 @@ public:
 
     ProcessorMemoryStats getMemoryStats() const
     {
-        if (!params->params.tmp_data_scope)
+        if (!params->params.settings.tmp_data_scope)
             return {};
         return {.spillable_memory_bytes = static_cast<Int64>(session->spillable_handed_over_bytes.load(std::memory_order_relaxed))};
     }
@@ -1653,7 +1654,6 @@ AggregatingTransform::AggregatingTransform(
     , key_columns(params->params.keys_size)
     , aggregate_columns(params->params.aggregates_size)
     , many_data(std::move(many_data_))
-    , variants(*many_data->variants[current_variant])
     , variant_index(current_variant)
     , max_threads(max_threads_)
     , temporary_data_merge_threads(temporary_data_merge_threads_)
@@ -1665,9 +1665,9 @@ AggregatingTransform::AggregatingTransform(
     /// `AggregatingStep` creates a session only for a pipeline whose streams all aggregate adaptively.
     if (many_data->adaptive_session)
     {
-        chassert(params->aggregator.getParams().enable_adaptive_aggregator);
+        chassert(params->aggregator.getParams().settings.enable_adaptive_aggregator);
         adaptive_context = std::make_unique<AdaptiveAggregationProducer>(
-            many_data->adaptive_session, variant_index, params->aggregator.getParams().max_rows_to_group_by);
+            many_data->adaptive_session, variant_index, params->aggregator.getParams().settings.max_rows_to_group_by);
         if (!many_data->adaptive_spillable)
             many_data->adaptive_spillable = std::make_shared<AdaptiveSessionSpillable>(params, many_data->adaptive_session);
         adaptive_spillable = many_data->adaptive_spillable;
@@ -1677,14 +1677,6 @@ AggregatingTransform::AggregatingTransform(
 }
 
 AggregatingTransform::~AggregatingTransform() = default;
-
-size_t AggregatingTransform::getGeneratingStepGroup() const
-{
-    /// After consumption finishes, this transform generates the child processors that perform
-    /// the merge / final part of aggregation. Those children belong to the generating stage,
-    /// not to the AggregatingTransform's own (partial) aggregation stage.
-    return static_cast<size_t>(AggregatingStep::AggregatingStage::FinalAggregation);
-}
 
 IProcessor::Status AggregatingTransform::prepare()
 {
@@ -1758,6 +1750,8 @@ IProcessor::Status AggregatingTransform::prepare()
 
     if (is_consume_finished)
     {
+        if (!params->resultNeedsAggregatedChunkInfo())
+            current_chunk.getChunkInfos().extract<AggregatedChunkInfo>();
         output.push(std::move(current_chunk));
         read_current_chunk = false;
         return Status::PortFull;
@@ -1797,7 +1791,7 @@ void AggregatingTransform::consume(Chunk chunk)
 {
     const UInt64 num_rows = chunk.getNumRows();
 
-    if (num_rows == 0 && params->params.empty_result_for_aggregation_by_empty_set)
+    if (num_rows == 0 && params->params.settings.empty_result_for_aggregation_by_empty_set)
         return;
 
     if (!is_consume_started)
@@ -1822,7 +1816,7 @@ void AggregatingTransform::consume(Chunk chunk)
     if (params->params.only_merge)
     {
         materializeChunk(chunk);
-        if (!params->aggregator.mergeOnBlock(chunk.detachColumns(), num_rows, false, variants, no_more_keys, is_cancelled))
+        if (!params->aggregator.mergeOnBlock(chunk.detachColumns(), num_rows, false, *activeTable(), no_more_keys, is_cancelled))
             is_consume_finished = true;
     }
     else
@@ -1831,7 +1825,7 @@ void AggregatingTransform::consume(Chunk chunk)
                 chunk.detachColumns(),
                 0,
                 num_rows,
-                variants,
+                activeTable(),
                 key_columns,
                 aggregate_columns,
                 no_more_keys,
@@ -1854,6 +1848,7 @@ void AggregatingTransform::consume(Chunk chunk)
 
 void AggregatingTransform::capturePerStreamKeptKeysSeed()
 {
+    auto & variants = *activeTable();
     const auto & aggregator_params = params->params;
 
     /// Only for the cutoff of the trivial `GROUP BY ... LIMIT` optimization, which caps the
@@ -1863,7 +1858,7 @@ void AggregatingTransform::capturePerStreamKeptKeysSeed()
     /// `max_bytes_before_external_group_by` disabled.
     /// A plain `max_rows_to_group_by` cap keeps whatever the crossing block brought in and needs
     /// no rebuild, so there the `Aggregator` snapshots the keys during the flush itself.
-    if (!aggregator_params.shared_kept_keys_for_overflow_any || !aggregator_params.tmp_data_scope)
+    if (!aggregator_params.settings.shared_kept_keys_for_overflow_any || !aggregator_params.settings.tmp_data_scope)
         return;
 
     /// Already captured — the flag stays set for the rest of the aggregation.
@@ -1877,12 +1872,13 @@ void AggregatingTransform::capturePerStreamKeptKeysSeed()
     /// `max_rows_to_group_by` keys, which is the LIMIT of the query.
     auto own_chunks = aggregator.convertToChunks(variants, /*final=*/false);
     auto seed = std::make_shared<const Block>(buildKeptKeysSeedBlock(
-        own_chunks, params->getCustomHeader(/*final_=*/false), aggregator_params.keys_size, aggregator_params.max_rows_to_group_by));
+        own_chunks, params->getCustomHeader(/*final_=*/false), aggregator_params.keys_size, aggregator_params.settings.max_rows_to_group_by));
     rebuildVariantsToKeptKeys(aggregator, variants, std::move(seed), std::move(own_chunks), is_cancelled);
 }
 
 void AggregatingTransform::applySharedKeptKeysCutoff(bool may_freeze)
 {
+    auto & variants = *activeTable();
     auto & shared = *many_data->shared_kept_keys;
     const auto & aggregator = params->aggregator;
 
@@ -1918,7 +1914,7 @@ void AggregatingTransform::applySharedKeptKeysCutoff(bool may_freeze)
             /// this block (see `Aggregator::Params::SharedKeptKeysControl`), so every stream
             /// shares it through `AggregatedDataVariants::kept_keys_seed`.
             shared.seed = std::make_shared<const Block>(buildKeptKeysSeedBlock(
-                own_chunks, params->getCustomHeader(/*final_=*/false), aggregator.getParams().keys_size, aggregator.getParams().max_rows_to_group_by));
+                own_chunks, params->getCustomHeader(/*final_=*/false), aggregator.getParams().keys_size, aggregator.getParams().settings.max_rows_to_group_by));
             shared.frozen.store(true, std::memory_order_release);
             LOG_TRACE(log, "Froze a shared set of {} kept keys for the GROUP BY LIMIT cutoff", shared.seed->rows());
         }
@@ -1933,12 +1929,14 @@ ProcessorMemoryStats AggregatingTransform::getMemoryStats() const
 {
     /// Reclaimable only while the table is still being filled and can be written out: as two-level, or by an adaptive
     /// producer, next to its staged records, as it is. That write converts nothing, so it needs no reservation.
-    if (is_consume_finished || !params->params.tmp_data_scope)
+    if (is_consume_finished || !params->params.settings.tmp_data_scope)
         return {};
+    const auto & variants = *activeTable();
     ProcessorMemoryStats res;
     if (adaptive_context)
     {
-        res.spillable_memory_bytes = adaptive_context->stagedBytes() + (variants.hasData() ? variants.memoryUsage() : 0);
+        res.spillable_memory_bytes = adaptive_context->stagedBytes() + adaptive_context->completed_table_bytes
+            + (variants.hasData() ? variants.memoryUsage() : 0);
     }
     else if (variants.hasData() && params->aggregator.canSpill(variants))
     {
@@ -1959,24 +1957,25 @@ size_t AggregatingTransform::spill(size_t at_least_bytes)
         applySharedKeptKeysCutoff(/*may_freeze=*/false);
 
     if (adaptive_context)
-        return params->aggregator.spillAdaptiveProducer(variants, *adaptive_context, at_least_bytes);
-    return params->aggregator.spill(variants, no_more_keys);
+        return params->aggregator.spillAdaptiveProducer(*activeTable(), *adaptive_context, at_least_bytes);
+    return params->aggregator.spill(*activeTable(), no_more_keys);
 }
 
 void AggregatingTransform::initGenerate()
 {
     if (is_generate_initialized.test_and_set())
         return;
+    auto & variants = *activeTable();
 
     /// If there was no data, and we aggregate without keys, and we must return single row with the result of empty aggregation.
     /// To do this, we pass a block with zero rows to aggregate.
-    if (variants.empty() && params->params.keys_size == 0 && !params->params.empty_result_for_aggregation_by_empty_set)
+    if (variants.empty() && params->params.keys_size == 0 && !params->params.settings.empty_result_for_aggregation_by_empty_set)
     {
         if (params->params.only_merge)
             params->aggregator.mergeOnBlock(getInputs().front().getHeader().getColumns(), 0, false, variants, no_more_keys, is_cancelled);
         else
             params->aggregator.executeOnBlock(
-                getInputs().front().getHeader().getColumns(), 0, 0, variants, key_columns, aggregate_columns, no_more_keys,
+                getInputs().front().getHeader().getColumns(), 0, 0, activeTable(), key_columns, aggregate_columns, no_more_keys,
                 /* adaptive= */ nullptr);
     }
 
@@ -2008,8 +2007,8 @@ void AggregatingTransform::initGenerate()
             params->aggregator.writeToTemporaryFile(variants);
     }
 
-    /// Hand this thread's staged records and count bins over before the finish barrier below: the
-    /// last finisher assembles the merge assuming the session holds every producer's contribution.
+    /// Hand over this thread's staged records, completed tables and count bins before the finish
+    /// barrier so the last finisher can assemble the merge from every producer's contribution.
     if (adaptive_context)
         params->aggregator.finishAdaptiveProducer(variants, *adaptive_context);
 
@@ -2101,7 +2100,7 @@ void AggregatingTransform::initGenerate()
                 updater,
                 bucket_merge ? session : nullptr,
                 buckets_per_claim,
-                params->aggregator.parallelMergeThreshold(session.get(), merge_threads)));
+                Aggregator::parallelMergeThreshold(session.get(), merge_threads)));
         }
         else
         {
@@ -2134,7 +2133,7 @@ void AggregatingTransform::initGenerate()
                             {
                                 /// Just a reasonable constant, matches default value for the setting `preferred_block_size_bytes`
                                 static constexpr size_t oneMB = 1024 * 1024;
-                                return std::make_shared<SimpleSquashingChunksTransform>(header, params->params.max_block_size, oneMB);
+                                return std::make_shared<SimpleSquashingChunksTransform>(header, params->params.settings.max_block_size, oneMB);
                             });
                     }
                     /// AggregatingTransform::updatePipeline expects single output port.

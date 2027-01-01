@@ -6,6 +6,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/setThreadName.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
 
@@ -100,7 +101,7 @@ void BlobStorageLogWriter::addEventImpl(
         element.local_path = local_path_.empty() ? local_path : local_path_;
         element.source_bucket = source_bucket;
         element.source_remote_path = source_remote_path;
-        element.data_size = data_size;
+        element.data_size = data_size == StoredObject::UnknownSize ? 0 : data_size;
         element.elapsed_microseconds = elapsed_microseconds;
 
         if (connection.has_value)
