@@ -54,6 +54,7 @@ extern const SettingsOverflowMode set_overflow_mode;
 extern const SettingsBool make_distributed_plan;
 extern const SettingsBool enable_cascades_optimizer;
 extern const SettingsBool group_by_use_nulls;
+extern const SettingsBool group_by_use_nulls_with_totals;
 extern const SettingsBool optimize_inverse_dictionary_lookup;
 extern const SettingsBool validate_enum_literals_in_operators;
 }
@@ -492,20 +493,42 @@ bool canReplaceWithDictGetKeys(
     return canCompareWithoutCast(const_arg_type, dict_attr_col_type);
 }
 
+/// Whether `node` is a comparison with a `dictGet`. The pass rewrites no other functions.
+bool isDictionaryComparison(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node)
+        return false;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    return arguments.size() == 2
+        && std::ranges::any_of(
+            arguments,
+            [](const auto & argument)
+            {
+                const auto * argument_function = argument->template as<FunctionNode>();
+                return argument_function && isSupportedDictGetFunction(argument_function->getFunctionName());
+            });
+}
+
 /// Comparisons of `query_node`, outside of its subqueries, kept as written because the planner reads a `GROUP BY` key from the
-/// aggregation result by its expression: under `group_by_use_nulls` with `ROLLUP`, `CUBE` or `GROUPING SETS`, those that are
+/// aggregation result by its expression: when `group_by_use_nulls` makes the keys `Nullable` after aggregation, those that are
 /// a key or its `Nullable` copy. A rewritten key would fold to a constant while its copies would not.
 /// Comparisons that read a `dictGet` key after aggregation are covered by `readsGroupByKey`.
-std::unordered_set<QueryTreeNodePtr> collectKeptComparisons(const QueryNode & query_node, bool group_by_use_nulls)
+std::unordered_set<QueryTreeNodePtr> collectKeptComparisons(const QueryNode & query_node, const Settings & settings)
 {
-    std::unordered_set<QueryTreeNodePtr> result;
-    if (!group_by_use_nulls
-        || !(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets()))
-        return result;
+    const bool keys_become_nullable = settings[Setting::group_by_use_nulls]
+        && (query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets()
+            || (query_node.isGroupByWithTotals() && settings[Setting::group_by_use_nulls_with_totals]));
+    if (!settings[Setting::optimize_inverse_dictionary_lookup] || !keys_become_nullable)
+        return {};
 
-    const QueryTreeNodes group_by_keys = getGroupByKeys(query_node);
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet group_by_keys;
+    for (const auto & key : getGroupByKeys(query_node))
+        if (isDictionaryComparison(key))
+            group_by_keys.insert(key);
     if (group_by_keys.empty())
-        return result;
+        return {};
 
     QueryTreeNodes nodes;
     for (const auto & clause : {query_node.getProjectionNode(), query_node.getGroupByNode(), query_node.getHaving(),
@@ -514,17 +537,18 @@ std::unordered_set<QueryTreeNodePtr> collectKeptComparisons(const QueryNode & qu
         if (clause)
             nodes.push_back(clause);
 
+    std::unordered_set<QueryTreeNodePtr> result;
     while (!nodes.empty())
     {
         auto node = std::move(nodes.back());
         nodes.pop_back();
-        if (node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION)
+        if (isQueryOrUnionNode(node))
             continue;
         const auto * function_node = node->as<FunctionNode>();
         /// Its arguments are computed before aggregation.
         if (function_node && function_node->isAggregationCall())
             continue;
-        if (function_node && isGroupByKeyAfterAggregation(node, group_by_keys))
+        if (isDictionaryComparison(node) && (function_node->isConvertedToNullable() || group_by_keys.contains(node)))
             result.insert(node);
         for (const auto & child : node->getChildren())
             if (child)
@@ -549,10 +573,7 @@ public:
     {
         if (const auto * query_node = node->as<QueryNode>())
         {
-            kept_comparisons_stack.push_back(
-                getSettings()[Setting::optimize_inverse_dictionary_lookup]
-                    ? collectKeptComparisons(*query_node, getSettings()[Setting::group_by_use_nulls])
-                    : std::unordered_set<QueryTreeNodePtr>{});
+            kept_comparisons_stack.push_back(collectKeptComparisons(*query_node, getSettings()));
             return;
         }
 

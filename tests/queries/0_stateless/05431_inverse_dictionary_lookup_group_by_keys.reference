@@ -10,6 +10,22 @@
 0	4
 1	2
 \N	6
+-- comparison key matching no dictionary key, TOTALS, group_by_use_nulls
+0	3
+
+\N	3
+0	3
+
+\N	3
+-- LIKE key, TOTALS, group_by_use_nulls
+0	4
+1	2
+
+\N	6
+0	4
+1	2
+
+\N	6
 -- comparisons of a dictGet key in SELECT and HAVING
 p	1	2
 p	1	2
@@ -40,4 +56,6 @@ q	1
 -- WHERE and aggregate arguments are still rewritten, HAVING is not
 2
 -- a comparison key without group_by_use_nulls is still rewritten
+2
+-- a TOTALS comparison key with group_by_use_nulls_with_totals = 0 is still rewritten
 2

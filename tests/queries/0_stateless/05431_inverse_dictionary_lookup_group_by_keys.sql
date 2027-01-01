@@ -26,6 +26,18 @@ GROUP BY GROUPING SETS ((k), ()) ORDER BY ALL SETTINGS group_by_use_nulls = 1, o
 SELECT dictGet('d', 'a', number) LIKE 'p%' AS k, count() FROM numbers(6)
 GROUP BY GROUPING SETS ((k), ()) ORDER BY ALL SETTINGS group_by_use_nulls = 1, optimize_inverse_dictionary_lookup = 0;
 
+SELECT '-- comparison key matching no dictionary key, TOTALS, group_by_use_nulls';
+SELECT dictGet('d', 'a', number) = 'zzz' AS k, count() FROM numbers(3)
+GROUP BY k WITH TOTALS ORDER BY k SETTINGS group_by_use_nulls = 1, group_by_use_nulls_with_totals = 1, optimize_inverse_dictionary_lookup = 1;
+SELECT dictGet('d', 'a', number) = 'zzz' AS k, count() FROM numbers(3)
+GROUP BY k WITH TOTALS ORDER BY k SETTINGS group_by_use_nulls = 1, group_by_use_nulls_with_totals = 1, optimize_inverse_dictionary_lookup = 0;
+
+SELECT '-- LIKE key, TOTALS, group_by_use_nulls';
+SELECT dictGet('d', 'a', number) LIKE 'p%' AS k, count() FROM numbers(6)
+GROUP BY k WITH TOTALS ORDER BY k SETTINGS group_by_use_nulls = 1, group_by_use_nulls_with_totals = 1, optimize_inverse_dictionary_lookup = 1;
+SELECT dictGet('d', 'a', number) LIKE 'p%' AS k, count() FROM numbers(6)
+GROUP BY k WITH TOTALS ORDER BY k SETTINGS group_by_use_nulls = 1, group_by_use_nulls_with_totals = 1, optimize_inverse_dictionary_lookup = 0;
+
 SELECT '-- comparisons of a dictGet key in SELECT and HAVING';
 SELECT dictGet('d', 'a', number) AS v, v LIKE 'p%' AS l, count() FROM numbers(6)
 GROUP BY v HAVING v = 'p' ORDER BY ALL SETTINGS optimize_inverse_dictionary_lookup = 1;
@@ -67,6 +79,10 @@ WHERE v = 'p' GROUP BY v WITH ROLLUP HAVING v = 'p') WHERE explain ILIKE '%funct
 SELECT '-- a comparison key without group_by_use_nulls is still rewritten';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT dictGet('d', 'a', number) = 'p' AS k, count() FROM numbers(6)
 GROUP BY k WITH ROLLUP SETTINGS group_by_use_nulls = 0) WHERE explain ILIKE '%function_name: in,%';
+
+SELECT '-- a TOTALS comparison key with group_by_use_nulls_with_totals = 0 is still rewritten';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT dictGet('d', 'a', number) = 'p' AS k, count() FROM numbers(6)
+GROUP BY k WITH TOTALS SETTINGS group_by_use_nulls = 1, group_by_use_nulls_with_totals = 0) WHERE explain ILIKE '%function_name: in,%';
 
 DROP DICTIONARY d;
 DROP TABLE src;
