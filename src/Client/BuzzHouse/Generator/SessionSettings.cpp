@@ -2267,6 +2267,10 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"parsedatetime_parse_without_leading_zeros", trueOrFalseSettingNoOracle},
     {"partial_result_on_first_cancel", trueOrFalseSettingNoOracle},
     {"per_part_index_stats", trueOrFalseSettingNoOracle},
+};
+
+/// Split from `serverSettings2` for the same reason as `serverSettings3`.
+static std::unordered_map<String, CHSetting> serverSettings4 = {
     {"precise_float_parsing", trueOrFalseSettingNoOracle},
     {"predicate_statistics_sample_rate", CHSetting(probRange, {}, false)},
     {"prefer_column_name_to_alias", trueOrFalseSettingNoOracle},
@@ -2720,6 +2724,10 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
         serverSettings.emplace(std::move(setting));
     }
     for (auto & setting : serverSettings3)
+    {
+        serverSettings.emplace(std::move(setting));
+    }
+    for (auto & setting : serverSettings4)
     {
         serverSettings.emplace(std::move(setting));
     }
