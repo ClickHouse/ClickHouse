@@ -25,6 +25,23 @@ WITH materialize((reinterpret(unhex('02'), 'Bool'), nan)) AS t
 SELECT t = (2, 'nan') OR t = (3, 1.0) OR t = (4, 2.0), t != (2, 'nan') AND t != (3, 1.0) AND t != (4, 2.0);
 WITH materialize(('a', reinterpret(unhex('02'), 'Bool'))) AS t
 SELECT t = ('a', 2) OR t = ('b', 3) OR t = ('c', 4), t != ('a', 2) AND t != ('b', 3) AND t != ('c', 4);
+WITH materialize((reinterpret(unhex('02'), 'Bool'), 'a')) AS t
+SELECT t = (2, toFixedString('a', 2)) OR t = (3, toFixedString('b', 2)) OR t = (4, toFixedString('c', 2)),
+    t != (2, toFixedString('a', 2)) AND t != (3, toFixedString('b', 2)) AND t != (4, toFixedString('c', 2));
+WITH materialize((toUInt8(1), (reinterpret(unhex('02'), 'Bool'), toLowCardinality('a')))) AS t
+SELECT t = (1, (2, toFixedString('a', 2))) OR t = (1, (3, toFixedString('b', 2))) OR t = (1, (4, toFixedString('c', 2))),
+    t != (1, (2, toFixedString('a', 2))) AND t != (1, (3, toFixedString('b', 2))) AND t != (1, (4, toFixedString('c', 2)));
+WITH materialize((reinterpret(unhex('02'), 'Bool'), 'a')) AS t
+SELECT t = (2, toNullable(toFixedString('a', 2))) OR t = (3, 'b') OR t = (4, 'c'),
+    t != (2, toNullable(toFixedString('a', 2))) AND t != (3, 'b') AND t != (4, 'c');
+WITH materialize((reinterpret(unhex('02'), 'Bool'), toFixedString('a', 2))) AS t
+SELECT t = (2, toFixedString('a', 4)) OR t = (3, toFixedString('b', 4)) OR t = (4, toFixedString('c', 4)),
+    t != (2, toFixedString('a', 4)) AND t != (3, toFixedString('b', 4)) AND t != (4, toFixedString('c', 4));
+WITH materialize((reinterpret(unhex('02'), 'Bool'), ['a'])) AS t
+SELECT t = (2, [toFixedString('a', 2)]) OR t = (3, [toFixedString('b', 2)]) OR t = (4, [toFixedString('c', 2)]),
+    t != (2, [toFixedString('a', 2)]) AND t != (3, [toFixedString('b', 2)]) AND t != (4, [toFixedString('c', 2)]);
+WITH materialize((reinterpret(unhex('02'), 'Bool'), toFixedString('ab', 2))) AS t
+SELECT t = (2, 'ab') OR t = (3, 'bc') OR t = (4, 'cd'), t != (2, 'ab') AND t != (3, 'bc') AND t != (4, 'cd');
 
 SET optimize_min_equality_disjunction_chain_length = 100, optimize_min_inequality_conjunction_chain_length = 100;
 
@@ -48,6 +65,23 @@ WITH materialize((reinterpret(unhex('02'), 'Bool'), nan)) AS t
 SELECT t = (2, 'nan') OR t = (3, 1.0) OR t = (4, 2.0), t != (2, 'nan') AND t != (3, 1.0) AND t != (4, 2.0);
 WITH materialize(('a', reinterpret(unhex('02'), 'Bool'))) AS t
 SELECT t = ('a', 2) OR t = ('b', 3) OR t = ('c', 4), t != ('a', 2) AND t != ('b', 3) AND t != ('c', 4);
+WITH materialize((reinterpret(unhex('02'), 'Bool'), 'a')) AS t
+SELECT t = (2, toFixedString('a', 2)) OR t = (3, toFixedString('b', 2)) OR t = (4, toFixedString('c', 2)),
+    t != (2, toFixedString('a', 2)) AND t != (3, toFixedString('b', 2)) AND t != (4, toFixedString('c', 2));
+WITH materialize((toUInt8(1), (reinterpret(unhex('02'), 'Bool'), toLowCardinality('a')))) AS t
+SELECT t = (1, (2, toFixedString('a', 2))) OR t = (1, (3, toFixedString('b', 2))) OR t = (1, (4, toFixedString('c', 2))),
+    t != (1, (2, toFixedString('a', 2))) AND t != (1, (3, toFixedString('b', 2))) AND t != (1, (4, toFixedString('c', 2)));
+WITH materialize((reinterpret(unhex('02'), 'Bool'), 'a')) AS t
+SELECT t = (2, toNullable(toFixedString('a', 2))) OR t = (3, 'b') OR t = (4, 'c'),
+    t != (2, toNullable(toFixedString('a', 2))) AND t != (3, 'b') AND t != (4, 'c');
+WITH materialize((reinterpret(unhex('02'), 'Bool'), toFixedString('a', 2))) AS t
+SELECT t = (2, toFixedString('a', 4)) OR t = (3, toFixedString('b', 4)) OR t = (4, toFixedString('c', 4)),
+    t != (2, toFixedString('a', 4)) AND t != (3, toFixedString('b', 4)) AND t != (4, toFixedString('c', 4));
+WITH materialize((reinterpret(unhex('02'), 'Bool'), ['a'])) AS t
+SELECT t = (2, [toFixedString('a', 2)]) OR t = (3, [toFixedString('b', 2)]) OR t = (4, [toFixedString('c', 2)]),
+    t != (2, [toFixedString('a', 2)]) AND t != (3, [toFixedString('b', 2)]) AND t != (4, [toFixedString('c', 2)]);
+WITH materialize((reinterpret(unhex('02'), 'Bool'), toFixedString('ab', 2))) AS t
+SELECT t = (2, 'ab') OR t = (3, 'bc') OR t = (4, 'cd'), t != (2, 'ab') AND t != (3, 'bc') AND t != (4, 'cd');
 
 -- A string compared with a `Bool` is parsed with `bool_true_representation`, so the chain is kept.
 SET optimize_min_equality_disjunction_chain_length = 3, optimize_min_inequality_conjunction_chain_length = 3;
@@ -75,6 +109,8 @@ SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
 WITH materialize(('a', true)) AS t SELECT t != ('a', true) AND t != ('b', false) AND t != ('c', true));
 SELECT countIf(explain LIKE '%function_name: in,%') FROM (EXPLAIN QUERY TREE
 WITH materialize((toUInt8(1), ('a', true))) AS t SELECT t = (1, ('a', true)) OR t = (2, ('b', false)) OR t = (3, ('c', true)));
+SELECT countIf(explain LIKE '%function_name: in,%') FROM (EXPLAIN QUERY TREE
+WITH materialize((toFixedString('ab', 2), true)) AS t SELECT t = ('ab', true) OR t = ('bc', false) OR t = ('cd', true));
 
 -- A tuple comparison is NULL where a `Nullable` element is NULL, so the chain on such a tuple is kept.
 SET optimize_min_equality_disjunction_chain_length = 3, optimize_min_inequality_conjunction_chain_length = 3;

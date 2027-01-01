@@ -1240,9 +1240,9 @@ static QueryTreeNodePtr getChainToInExpression(const QueryTreeNodePtr & expressi
     return createCastFunction(expression_node, uint8_type, context);
 }
 
-/// Whether a comparison of @expression_type with a constant of @constant_type compares a `Bool` with a string.
-/// Tuples are compared element by element.
-static bool comparesBoolWithString(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+/// Whether a comparison of @expression_type, which has a `Bool`, with a constant of @constant_type treats strings in
+/// another way than the set on the `UInt8` cast. Tuples are compared element by element.
+static bool comparesStringsDifferentlyFromSet(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
 {
     const auto left_type = removeLowCardinalityAndNullable(expression_type);
     const auto right_type = removeLowCardinalityAndNullable(constant_type);
@@ -1252,12 +1252,17 @@ static bool comparesBoolWithString(const DataTypePtr & expression_type, const Da
     if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
     {
         for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
-            if (comparesBoolWithString(left_tuple->getElement(i), right_tuple->getElement(i)))
+            if (comparesStringsDifferentlyFromSet(left_tuple->getElement(i), right_tuple->getElement(i)))
                 return true;
         return false;
     }
 
-    return hasBoolInTypeTree(left_type) && anyInTypeTree(*right_type, [](const IDataType & type) { return isStringOrFixedString(type); });
+    /// A string compared with a `Bool` is parsed as `Bool`, with `bool_true_representation` and so on, not as `UInt8`.
+    if (hasBoolInTypeTree(left_type) && anyInTypeTree(*right_type, [](const IDataType & type) { return isStringOrFixedString(type); }))
+        return true;
+
+    /// A comparison ignores the zero padding of a `FixedString`, while the set keeps it.
+    return anyInTypeTree(*right_type, [](const IDataType & type) { return isFixedString(type); }) && !left_type->equals(*right_type);
 }
 
 /// The type of @constant in the set that replaces its comparison with an expression of @expression_type, or nullptr if
@@ -1283,8 +1288,7 @@ static DataTypePtr getChainToInConstantType(
     if (hasBoolInTypeTree(constant_type))
         return nullptr;
 
-    /// A string compared with a `Bool` is parsed as `Bool`, with `bool_true_representation` and so on, not as `UInt8`.
-    if (comparesBoolWithString(expression_type, constant->getResultType()))
+    if (hasBoolInTypeTree(expression_type) && comparesStringsDifferentlyFromSet(expression_type, constant->getResultType()))
         return nullptr;
 
     return constant_type;
