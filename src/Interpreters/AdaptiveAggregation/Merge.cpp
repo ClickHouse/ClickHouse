@@ -363,7 +363,8 @@ namespace
                 }
                 pos = position(pos + 1);
             }
-            auto & group = groups[num_groups++];
+            auto & group = groups[num_groups];
+            ++num_groups;
             group = {key, rows};
             slots[pos] = tag | num_groups;
             return group.count;
