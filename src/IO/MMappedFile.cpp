@@ -25,7 +25,8 @@ namespace ErrorCodes
 }
 
 
-void MMappedFile::open()
+MMappedFile::MMappedFile(const std::string & file_name_)
+    : file_name(file_name_)
 {
     ProfileEvents::increment(ProfileEvents::FileOpen);
 
@@ -46,17 +47,15 @@ std::string MMappedFile::getFileName() const
 
 
 MMappedFile::MMappedFile(const std::string & file_name_, size_t offset_, size_t length_)
-    : file_name(file_name_)
+    : MMappedFile(file_name_)
 {
-    open();
     set(fd, offset_, length_);
 }
 
 
 MMappedFile::MMappedFile(const std::string & file_name_, size_t offset_)
-    : file_name(file_name_)
+    : MMappedFile(file_name_)
 {
-    open();
     set(fd, offset_);
 }
 

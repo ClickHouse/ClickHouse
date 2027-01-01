@@ -17,24 +17,24 @@ INSERT INTO prometheus_aggr (metric_name, tags, samples) VALUES
     ('m', map('host', 'h4', 'dc', 'b'), [(toDateTime64(100, 3), 1), (toDateTime64(110, 3), 3), (toDateTime64(120, 3), 5), (toDateTime64(130, 3), 7)]);
 
 SELECT '-- sum by (dc) (m), instant';
-SELECT * FROM prometheusQuery('prometheus_aggr', 'sum by (dc) (m)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus_aggr', 'sum by (dc) (m)', time = 130) ORDER BY tags;
 
 SELECT '-- avg by (dc) (m), instant';
-SELECT * FROM prometheusQuery('prometheus_aggr', 'avg by (dc) (m)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus_aggr', 'avg by (dc) (m)', time = 130) ORDER BY tags;
 
 SELECT '-- min by (dc) (m), instant';
-SELECT * FROM prometheusQuery('prometheus_aggr', 'min by (dc) (m)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus_aggr', 'min by (dc) (m)', time = 130) ORDER BY tags;
 
 SELECT '-- max by (dc) (m), instant';
-SELECT * FROM prometheusQuery('prometheus_aggr', 'max by (dc) (m)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus_aggr', 'max by (dc) (m)', time = 130) ORDER BY tags;
 
 SELECT '-- count by (dc) (m), instant';
-SELECT * FROM prometheusQuery('prometheus_aggr', 'count by (dc) (m)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus_aggr', 'count by (dc) (m)', time = 130) ORDER BY tags;
 
 SELECT '-- sum without (host) (m), instant';
-SELECT * FROM prometheusQuery('prometheus_aggr', 'sum without (host) (m)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus_aggr', 'sum without (host) (m)', time = 130) ORDER BY tags;
 
 SELECT '-- sum by (dc) (rate(m[20s])), range';
-SELECT * FROM prometheusQueryRange('prometheus_aggr', 'sum by (dc) (rate(m[20s]))', 110, 130, 10) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus_aggr', 'sum by (dc) (rate(m[20s]))', start_time = 110, end_time = 130, step = 10) ORDER BY tags;
 
 DROP TABLE prometheus_aggr;

@@ -39,6 +39,8 @@ public:
         std::unique_ptr<MaterializedPostgreSQLSettings> settings_);
 
     String getEngineName() const override { return "MaterializedPostgreSQL"; }
+    /// Tables are created only by the replication thread, so refreshable materialized views are not supported.
+    bool supportsAtomicTableReplacement() const override { return false; }
 
     String getMetadataPath() const override { return metadata_path; }
 
@@ -70,13 +72,21 @@ public:
 
     void dropTable(ContextPtr local_context, const String & name, bool sync) override;
 
+    /// A DROP must also drop the nested table and update the replication state, which needs the storage.
+    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const override { return nullptr; }
+
     void drop(ContextPtr local_context) override;
 
     bool hasReplicationThread() const override { return true; }
 
     void stopReplication() override;
 
+    void assertCanBeDetached(bool cleanup) override;
+
     void applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context) override;
+
+    /// The tables refer to their nested tables by name, see `StorageMaterializedPostgreSQL::getNested`.
+    void exchangeDatabase(ContextPtr query_context, IDatabase & other_database) override;
 
     void shutdown() override;
 

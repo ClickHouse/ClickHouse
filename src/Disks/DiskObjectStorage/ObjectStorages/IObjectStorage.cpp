@@ -9,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKeyGenerator.h>
+#include <Common/SipHash.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -162,7 +163,7 @@ void IObjectStorage::copyObjectToAnotherObjectStorage( // NOLINT
 {
     if (&object_storage_to == this)
     {
-        copyObject(object_from, object_to, read_settings, write_settings, object_to_attributes);
+        copyObject(object_from, object_to, read_settings, write_settings, std::move(object_to_attributes));
         return;
     }
 
@@ -217,6 +218,11 @@ void IObjectStorage::prepareRead(
     ReadPipeline & pipeline) const
 {
     pipeline.setSource(std::move(storage), objects, patchSettings(read_settings), read_hint);
+}
+
+String IObjectStorage::getStorageInfoHash() const
+{
+    return sipHash128String(getDataLocation() + '\0' + getObjectsNamespace());
 }
 
 }

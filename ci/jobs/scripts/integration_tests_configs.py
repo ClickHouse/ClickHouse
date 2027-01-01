@@ -1524,11 +1524,14 @@ def _parse_raw_durations(raw: str) -> dict[str, int]:
 
 TEST_DURATIONS: dict[str, int] = _parse_raw_durations(RAW_TEST_DURATIONS)
 
-# The parallel phase of a merge-queue targeted run finishes its modules in about half of the
-# sum of their `TEST_DURATIONS` divided by the number of workers: on 2026-12-21, 19 modules
-# with 54 minutes of `TEST_DURATIONS` took 7.1 minutes on 4 workers. The durations were
-# measured in full runs, where a module shares its runner with more of the suite.
-TARGETED_WALL_FACTOR = 0.5
+# The parallel phase of a merge-queue targeted run takes about 0.65 of the sum of the
+# `TEST_DURATIONS` of its modules divided by the number of workers. Measured on 32 runs of
+# 2026-12-22 and 2026-12-23: the selections of 75 to 92 minutes of `TEST_DURATIONS` (the
+# selection budget is 90 minutes, `coverage_time_budget_ms`) took 10 to 14 minutes of pytest
+# on 4 workers, a median factor of 0.61, and smaller selections are slower relative to their
+# durations because of the cluster startup. With 0.5, a full 90-minute selection was planned at
+# 11 minutes, fit in one batch, and ran 13 to 14 minutes against the 15-minute limit.
+TARGETED_WALL_FACTOR = 0.65
 
 
 def split_targeted_batches(

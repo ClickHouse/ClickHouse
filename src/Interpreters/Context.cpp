@@ -75,6 +75,9 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonMetadataFilesCache.h>
+#if USE_DELTA_KERNEL_RS
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
+#endif
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Storages/StreamingStorageRegistry.h>
@@ -299,6 +302,7 @@ namespace CurrentMetrics
     extern const Metric BuildVectorSimilarityIndexThreadsActive;
     extern const Metric BuildVectorSimilarityIndexThreadsScheduled;
     extern const Metric AttachedTable;
+    extern const Metric AttachedReplicatedTable;
     extern const Metric AttachedView;
     extern const Metric AttachedDictionary;
     extern const Metric AttachedDatabase;
@@ -335,7 +339,6 @@ namespace DB
 {
 
 ContextPtr ContextData::global_context_instance;
-ContextPtr ContextData::background_context_instance;
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
@@ -349,6 +352,7 @@ namespace Setting
     extern const SettingsMilliseconds async_insert_poll_timeout_ms;
     extern const SettingsBool azure_allow_parallel_part_upload;
     extern const SettingsString cluster_for_parallel_replicas;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool cloud_mode;
     extern const SettingsString default_format;
@@ -372,6 +376,7 @@ namespace Setting
     extern const SettingsBool filesystem_cache_enable_background_download_during_fetch;
     extern const SettingsBool filesystem_cache_prefer_bigger_buffer_size;
     extern const SettingsBool filesystem_cache_verbose_logging;
+    extern const SettingsBool force_primary_key;
     extern const SettingsBool http_make_head_request;
     extern const SettingsUInt64 http_max_fields;
     extern const SettingsUInt64 http_max_field_name_size;
@@ -436,6 +441,7 @@ namespace Setting
     extern const SettingsBool use_page_cache_with_distributed_cache;
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsString workload;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsDouble weight;
     extern const SettingsDouble weight_lowering_factor;
     extern const SettingsDouble weight_lowering_age_seconds;
@@ -725,6 +731,11 @@ struct ContextSharedPart : boost::noncopyable
     /// Child scopes for more fine-grained accounting are created per user/query/etc.
     /// Initialized once during server startup.
     TemporaryDataOnDiskScopePtr root_temp_data_on_disk TSA_GUARDED_BY(mutex);
+    /// The total size of the temporary storage, when its backend tells it.
+    std::optional<UInt64> temporary_storage_total_size TSA_GUARDED_BY(mutex);
+    /// The temporary-data scope under which every part write creates the scope of its serialization spills; its limit is
+    /// the server's limit of all those spills together. A child of `root_temp_data_on_disk`.
+    TemporaryDataOnDiskScopePtr serialization_spills_parent_scope TSA_GUARDED_BY(mutex);
     /// TODO: remove, use only root_temp_data_on_disk
     VolumePtr temporary_volume_legacy;
 
@@ -768,7 +779,7 @@ struct ContextSharedPart : boost::noncopyable
     /// No lock required for default_profile_name, system_profile_name, buffer_profile_name modified only during initialization
     String default_profile_name;                                /// Default profile name used for default values.
     String system_profile_name;                                 /// Profile used by system processes
-    String background_profile_name;                             /// Profile used by background operations
+    std::optional<String> background_profile_name;              /// Profile named by the `background_profile` server setting, if it is set
     String buffer_profile_name;                                 /// Profile used by Buffer engine for flushing to the underlying
     String merge_workload TSA_GUARDED_BY(mutex);                /// Workload setting value that is used by all merges
     String mutation_workload TSA_GUARDED_BY(mutex);             /// Workload setting value that is used by all mutations
@@ -783,6 +794,13 @@ struct ContextSharedPart : boost::noncopyable
     String concurrent_threads_scheduler TSA_GUARDED_BY(mutex);
     bool concurrent_threads_lazy_allocation TSA_GUARDED_BY(mutex) = true;
     std::unique_ptr<AccessControl> access_control TSA_GUARDED_BY(mutex);
+    /// The context that background operations copy. A change of settings profiles replaces it, it is never modified.
+    mutable std::mutex background_context_mutex;
+    ContextMutablePtr background_context TSA_GUARDED_BY(background_context_mutex);
+    bool background_context_rebuild_pending TSA_GUARDED_BY(background_context_mutex) = false;
+    /// The global context as of startup: fields set on it later (e.g. the current database) stay out of background contexts.
+    ContextPtr background_context_base;
+    scope_guard background_profile_subscription;
     mutable OnceFlag resource_manager_initialized;
     mutable ResourceManagerPtr resource_manager;
     mutable UncompressedCachePtr uncompressed_cache TSA_GUARDED_BY(mutex);            /// The cache of decompressed blocks.
@@ -1345,6 +1363,11 @@ struct ContextSharedPart : boost::noncopyable
 
         TransactionManager::shutdownIfAny();
 
+#if USE_DELTA_KERNEL_RS
+        /// After the tables, whose DeltaLake engines run on this executor.
+        DeltaLake::shutdownKernelTaskExecutor();
+#endif
+
         // Workload entity storage must be destructed when no queries or merges are running because PipelineExecutor may access it.
         // Read the `shared_ptr` under the mutex, because `getWorkloadEntityStoragePtr` may concurrently
         // initialize it (a concurrent read/write of the same `shared_ptr` object would be a data race).
@@ -1433,6 +1456,7 @@ struct ContextSharedPart : boost::noncopyable
         }
 
         LOG_TRACE(log, "Shutting down AccessControl");
+        background_profile_subscription.reset();
         access_control->shutdown();
 
         {
@@ -1974,6 +1998,25 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
                     throw_limit);
             });
         check_entity_limit(
+            CurrentMetrics::get(CurrentMetrics::AttachedReplicatedTable),
+            &ContextSharedPart::max_replicated_table_num_to_warn,
+            &ContextSharedPart::max_replicated_table_num_to_throw,
+            WarningType::MAX_ATTACHED_REPLICATED_TABLES,
+            [](auto attached_count, auto warn_limit)
+            {
+                return PreformattedMessage::create(
+                    "The number of attached replicated tables ({}) exceeds the warning limit of {}.", attached_count, warn_limit);
+            },
+            [](auto attached_count, auto warn_limit, auto throw_limit)
+            {
+                return PreformattedMessage::create(
+                    "The number of attached replicated tables ({}) exceeds the warning limit of {}. You will not be able to create new "
+                    "replicated tables once the limit of {} is reached.",
+                    attached_count,
+                    warn_limit,
+                    throw_limit);
+            });
+        check_entity_limit(
             CurrentMetrics::get(CurrentMetrics::AttachedView),
             &ContextSharedPart::max_view_num_to_warn,
             &ContextSharedPart::max_view_num_to_throw,
@@ -2099,17 +2142,6 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
     return common_warnings;
 }
 
-/// TODO: remove, use `getTempDataOnDisk`
-VolumePtr Context::getGlobalTemporaryVolume() const
-{
-    SharedLockGuard lock(shared->mutex);
-    /// Calling this method we just bypass the `temp_data_on_disk` and write to the file on the volume directly.
-    /// Volume is the same for `root_temp_data_on_disk` (always set) and `temp_data_on_disk` (if it's set).
-    if (shared->temporary_volume_legacy)
-        return shared->temporary_volume_legacy;
-    return nullptr;
-}
-
 TemporaryDataOnDiskScopePtr Context::getTempDataOnDisk() const
 {
     if (temp_data_on_disk)
@@ -2123,6 +2155,38 @@ TemporaryDataOnDiskScopePtr Context::getSharedTempDataOnDisk() const
 {
     SharedLockGuard lock(shared->mutex);
     return shared->root_temp_data_on_disk;
+}
+
+TemporaryDataOnDiskScopePtr Context::getSerializationSpillsParentScope() const
+{
+    SharedLockGuard lock(shared->mutex);
+    if (shared->serialization_spills_parent_scope)
+        return shared->serialization_spills_parent_scope;
+    return shared->root_temp_data_on_disk;
+}
+
+void Context::setSerializationSpillsLimit(size_t max_size, double max_size_ratio)
+{
+    if (max_size_ratio < 0 || max_size_ratio > 1)
+        throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+            "The ratio of the temporary storage for serialization spills must be in [0, 1], got {}", max_size_ratio);
+
+    std::lock_guard lock(shared->mutex);
+    if (!shared->root_temp_data_on_disk)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary storage is not set");
+    if (shared->serialization_spills_parent_scope)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The limit of the temporary data of serialization spills is already set");
+
+    auto settings = shared->root_temp_data_on_disk->getSettings();
+    const size_t root_max_size = settings.max_size_on_disk;
+    if (!max_size && max_size_ratio > 0 && !root_max_size && !shared->temporary_storage_total_size)
+        LOG_WARNING(shared->log, "The total size of the temporary storage is unknown, so the serialization spills of part writes have no limit of their own");
+
+    settings.max_size_on_disk = getTemporaryDataLimit(max_size, max_size_ratio, root_max_size, shared->temporary_storage_total_size);
+    if (settings.max_size_on_disk)
+        LOG_DEBUG(shared->log, "The serialization spills of part writes are limited to {} of the temporary storage",
+            ReadableSize(settings.max_size_on_disk));
+    shared->serialization_spills_parent_scope = std::make_shared<TemporaryDataOnDiskScope>(shared->root_temp_data_on_disk, std::move(settings));
 }
 
 void Context::setTempDataOnDisk(TemporaryDataOnDiskScopePtr temp_data_on_disk_)
@@ -2208,6 +2272,25 @@ static VolumePtr createLocalSingleDiskVolume(const std::string & path, const Poc
     return volume;
 }
 
+namespace
+{
+
+/// The total space of the disks of a volume; unknown when any disk does not tell.
+std::optional<UInt64> getVolumeTotalSpace(const VolumePtr & volume)
+{
+    UInt64 total = 0;
+    for (const auto & disk : volume->getDisks())
+    {
+        auto space = disk->getTotalSpace();
+        if (!space)
+            return std::nullopt;
+        total += *space;
+    }
+    return total;
+}
+
+}
+
 void Context::setTemporaryStoragePath(const String & path, size_t max_size)
 {
     std::lock_guard lock(shared->mutex);
@@ -2227,6 +2310,7 @@ void Context::setTemporaryStoragePath(const String & path, size_t max_size)
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
     temporary_data_on_disk_settings.max_size_on_disk = max_size;
     shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), volume);
+    shared->temporary_storage_total_size = getVolumeTotalSpace(volume);
     shared->temporary_volume_legacy = volume;
 }
 
@@ -2274,10 +2358,11 @@ void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_s
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
     temporary_data_on_disk_settings.max_size_on_disk = max_size;
     shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), volume);
+    shared->temporary_storage_total_size = getVolumeTotalSpace(volume);
     shared->temporary_volume_legacy = volume;
 }
 
-void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_size)
+void Context::setTemporaryStorageInDistributedCache(size_t max_size)
 {
 #if ENABLE_DISTRIBUTED_CACHE
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
@@ -2286,6 +2371,7 @@ void Context::setTemporaryStorageInDistributedCache([[maybe_unused]] size_t max_
     std::lock_guard lock(shared->mutex);
     shared->root_temp_data_on_disk = std::move(temp_data);
 #else
+    UNUSED(max_size);
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Distributed cache for temporary files is not supported");
 #endif
 }
@@ -2334,6 +2420,7 @@ void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t 
     {
         shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
     }
+    shared->temporary_storage_total_size = file_cache->getMaxCacheSize();
     shared->temporary_volume_legacy = volume;
 }
 
@@ -2816,9 +2903,11 @@ std::shared_ptr<const ContextAccessWrapper> Context::getAccess() const
         /// a secondary query also forwards the current roles of the initial user (after `SET ROLE`); if the initial user
         /// is the current user, the query still runs with the default roles of the user on a connection without
         /// an interserver secret, so the row policies of the forwarded roles are needed then too.
+        /// In the query of a `SQL SECURITY DEFINER` view only the first condition applies: it runs as its definer, as on the initiator.
         std::optional<UUID> initial_user_id;
         if (client_info.initial_user != client_info.current_user
-            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()))
+            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()
+                && !is_sql_security_overridden_body))
             initial_user_id = getAccessControl().find<User>(client_info.initial_user);
 
         return ContextAccessParams{
@@ -3388,6 +3477,27 @@ HypotheticalObjectStore & Context::getHypotheticalObjectStore() const
     return *hypothetical_object_store;
 }
 
+bool Context::tryAddHypotheticalObjectInValidation(const String & object) const
+{
+    std::lock_guard lock(mutex);
+    if (std::ranges::contains(hypothetical_objects_in_validation, object))
+        return false;
+    hypothetical_objects_in_validation.push_back(object);
+    return true;
+}
+
+void Context::removeHypotheticalObjectInValidation(const String & object) const
+{
+    std::lock_guard lock(mutex);
+    std::erase(hypothetical_objects_in_validation, object);
+}
+
+std::vector<String> Context::getHypotheticalObjectsInValidation() const
+{
+    std::lock_guard lock(mutex);
+    return hypothetical_objects_in_validation;
+}
+
 
 void Context::addScalar(const String & name, const Block & block)
 {
@@ -3738,6 +3848,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             if (hasQueryContext())
                 getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
             auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4034,6 +4146,8 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4065,6 +4179,11 @@ StoragePtr Context::getViewSource() const
 void Context::clearViewSource()
 {
     view_source.reset();
+}
+
+bool Context::ignoresAdditionalTableFilters(const IStorage & storage) const
+{
+    return view_source_ignores_additional_table_filters && &storage == view_source.get();
 }
 
 bool Context::displaySecretsInShowAndSelect() const
@@ -4159,6 +4278,9 @@ void Context::applySettingChangeWithLock(const SettingChange & change, const std
         /// the check has to happen here, where the change is still whole.
         settings->checkShorthandChange(change);
         setSettingWithLock(change.name, change.value, lock);
+        /// Filters that a clause of the view's query sets, even to the value the caller has, are the view's own.
+        if (change.name == "additional_table_filters")
+            view_source_ignores_additional_table_filters = false;
         contextSanityClampSettingsWithLock(*this, *settings, lock);
         reportObsoleteSettingChange(change);
     }
@@ -4799,12 +4921,18 @@ ContextMutablePtr Context::getGlobalContext() const
     return ptr;
 }
 
+bool Context::hasBackgroundContext() const
+{
+    std::lock_guard lock(shared->background_context_mutex);
+    return shared->background_context != nullptr;
+}
+
 ContextMutablePtr Context::getBackgroundContext() const
 {
-    auto ptr = background_context.lock();
-    if (!ptr)
+    std::lock_guard lock(shared->background_context_mutex);
+    if (!shared->background_context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no background context or background context has not been initialized");
-    return ptr;
+    return shared->background_context;
 }
 
 ContextMutablePtr Context::getBufferContext() const
@@ -4863,12 +4991,15 @@ void Context::makeQueryContext()
 void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the merge workload set below
+    /// A merge or mutation is suspended between steps and would keep its CPU slots while it does not run, see #111347.
+    (*settings)[Setting::use_concurrency_control] = false;
     (*settings)[Setting::workload] = merge_tree_settings[MergeTreeSetting::merge_workload].value.empty() ? getMergeWorkload() : merge_tree_settings[MergeTreeSetting::merge_workload];
 }
 
 void Context::makeQueryContextForMutate(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the mutation workload set below
+    (*settings)[Setting::use_concurrency_control] = false; /// See makeQueryContextForMerge
     (*settings)[Setting::workload]
         = merge_tree_settings[MergeTreeSetting::mutation_workload].value.empty() ? getMutationWorkload() : merge_tree_settings[MergeTreeSetting::mutation_workload];
 
@@ -4897,29 +5028,85 @@ void Context::makeGlobalContext()
     global_context = shared_from_this();
 }
 
-void Context::makeBackgroundContext(const Poco::Util::AbstractConfiguration & config)
+ContextMutablePtr Context::buildBackgroundContext(String & profile_name) const
 {
-    chassert(!background_context_instance);
-    static constexpr std::string background_profile_name_setting = "background_profile";
     static constexpr std::string background_profile_default_name = "background";
 
-    if (config.has(background_profile_name_setting))
+    if (shared->background_profile_name)
         /// 1. if background profile name setting is set explicitly - it'll be used, and will throw on lacking profile configuration
-        shared->background_profile_name = config.getString(background_profile_name_setting);
+        profile_name = *shared->background_profile_name;
     else if (getAccessControl().find<SettingsProfile>(background_profile_default_name).has_value())
         /// 2. or if background profile is configured under its default name - it'll be used
-        shared->background_profile_name = background_profile_default_name;
+        profile_name = background_profile_default_name;
     else
         /// 3. otherwise the system profile will be used for background operations
-        shared->background_profile_name = shared->system_profile_name;
+        profile_name = shared->system_profile_name;
 
-    ContextMutablePtr background_context_ptr = Context::createCopy(shared_from_this());
-    background_context_ptr->setCurrentProfile(shared->background_profile_name);
+    ContextMutablePtr background_context_ptr = Context::createCopy(shared->background_context_base);
+    background_context_ptr->setCurrentProfile(profile_name);
     background_context_ptr->is_background_operation = true;
     background_context_ptr->resetSettingsToDefaultValue(distributed_cache_force_setting_names);
+    return background_context_ptr;
+}
 
-    background_context_instance = background_context_ptr;
-    background_context = background_context_ptr;
+void Context::makeBackgroundContext(const Poco::Util::AbstractConfiguration & config)
+{
+    chassert(!shared->background_context_base);
+    static constexpr std::string background_profile_name_setting = "background_profile";
+
+    if (config.has(background_profile_name_setting))
+        shared->background_profile_name = config.getString(background_profile_name_setting);
+
+    shared->background_context_base = Context::createCopy(shared_from_this());
+
+    String profile_name;
+    ContextMutablePtr background_context_ptr = buildBackgroundContext(profile_name);
+    {
+        std::lock_guard lock(shared->background_context_mutex);
+        shared->background_context = std::move(background_context_ptr);
+    }
+
+    /// Subscribed after the cache of settings profiles (`setDefaultProfileName`), so the cache is up to date when the handler reads it.
+    /// The handler gets every notification, also one without changes of profiles, and then only retries a rebuild that failed.
+    shared->background_profile_subscription = getAccessControl().subscribeForChanges<SettingsProfile>(
+        [weak_global_context = weak_from_this()](const std::vector<AccessChangesNotifier::Change> & changes)
+        {
+            auto global_context = weak_global_context.lock();
+            if (!global_context)
+                return;
+            auto * shared_part = global_context->shared;
+            if (changes.empty())
+            {
+                std::lock_guard lock(shared_part->background_context_mutex);
+                if (!shared_part->background_context_rebuild_pending)
+                    return;
+            }
+
+            try
+            {
+                String new_profile_name;
+                ContextMutablePtr new_background_context = global_context->buildBackgroundContext(new_profile_name);
+                {
+                    std::lock_guard lock(shared_part->background_context_mutex);
+                    shared_part->background_context = std::move(new_background_context);
+                    shared_part->background_context_rebuild_pending = false;
+                }
+                LOG_DEBUG(
+                    shared_part->log,
+                    "Background operations use the settings of profile {} after a change of settings profiles",
+                    backQuote(new_profile_name));
+            }
+            catch (...)
+            {
+                {
+                    std::lock_guard lock(shared_part->background_context_mutex);
+                    shared_part->background_context_rebuild_pending = true;
+                }
+                tryLogCurrentException(
+                    shared_part->log,
+                    "Cannot apply the changes of the background profile, background operations keep their previous settings");
+            }
+        });
 }
 
 const EmbeddedDictionaries & Context::getEmbeddedDictionaries() const
@@ -7735,7 +7922,7 @@ void Context::handleSystemZooKeeperConnectionLogAfterInitializationIfNeeded()
     }
 }
 
-void Context::initializeKeeperDispatcher([[maybe_unused]] bool start_async) const
+void Context::initializeKeeperDispatcher(bool start_async) const
 {
 #if USE_NURAFT
     if (std::atomic_load_explicit(&shared->keeper_dispatcher, std::memory_order_relaxed))
@@ -7761,6 +7948,8 @@ void Context::initializeKeeperDispatcher([[maybe_unused]] bool start_async) cons
         dispatcher->initialize(config, is_standalone_app, start_async, getMacros());
         std::atomic_store_explicit(&shared->keeper_dispatcher, dispatcher, std::memory_order_relaxed);
     }
+#else
+    UNUSED(start_async);
 #endif
 }
 
@@ -7801,7 +7990,7 @@ void Context::shutdownKeeperDispatcherBeforeConnectionsFinish() const
 #endif
 }
 
-void Context::shutdownKeeperDispatcherAfterConnectionsFinish([[maybe_unused]] bool closed_all_connections) const
+void Context::shutdownKeeperDispatcherAfterConnectionsFinish(bool closed_all_connections) const
 {
 #if USE_NURAFT
     if (auto dispatcher = tryGetKeeperDispatcher())
@@ -7809,11 +7998,13 @@ void Context::shutdownKeeperDispatcherAfterConnectionsFinish([[maybe_unused]] bo
         dispatcher->shutdownAfterConnectionsFinish(closed_all_connections);
         setKeeperDispatcher(nullptr);
     }
+#else
+    UNUSED(closed_all_connections);
 #endif
 }
 
 
-void Context::updateKeeperConfiguration([[maybe_unused]] const Poco::Util::AbstractConfiguration & config) const
+void Context::updateKeeperConfiguration(const Poco::Util::AbstractConfiguration & config) const
 {
 #if USE_NURAFT
     auto dispatcher = tryGetKeeperDispatcher();
@@ -7821,6 +8012,8 @@ void Context::updateKeeperConfiguration([[maybe_unused]] const Poco::Util::Abstr
         return;
 
     dispatcher->updateConfiguration(config, getMacros());
+#else
+    UNUSED(config);
 #endif
 }
 
@@ -9095,20 +9288,30 @@ void Context::setDashboardsConfig(const Poco::Util::AbstractConfiguration & conf
     }
 }
 
-CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+static const CompressionCodecSelector & getCompressionCodecSelector(const ContextSharedPart & shared)
 {
-    callOnce(shared->compression_codec_selector_initialized, [&]
+    callOnce(shared.compression_codec_selector_initialized, [&]
     {
         constexpr auto config_name = "compression";
-        auto config = shared->getConfig();
+        auto config = shared.getConfig();
 
         if (config->has(config_name))
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
         else
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>();
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>();
     });
 
-    return shared->compression_codec_selector->choose(part_size, part_size_ratio);
+    return *shared.compression_codec_selector;
+}
+
+CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+{
+    return getCompressionCodecSelector(*shared).choose(part_size, part_size_ratio);
+}
+
+std::vector<CompressionCodecPtr> Context::getAllCompressionCodecs() const
+{
+    return getCompressionCodecSelector(*shared).getAllCodecs();
 }
 
 
@@ -9393,6 +9596,13 @@ const AzureSettingsByEndpoint & Context::getStorageAzureSettings() const
     return *shared->storage_azure_settings;
 }
 
+static thread_local size_t force_drop_flag_consumptions_in_current_thread = 0;
+
+size_t Context::getForceDropFlagConsumptionsInCurrentThread()
+{
+    return force_drop_flag_consumptions_in_current_thread;
+}
+
 void Context::checkCanBeDropped(const String & database, const String & table, const size_t & size, const size_t & max_size_to_drop) const
 {
     if (!max_size_to_drop || size <= max_size_to_drop)
@@ -9405,8 +9615,14 @@ void Context::checkCanBeDropped(const String & database, const String & table, c
     {
         try
         {
-            fs::remove(force_file);
-            return;
+            /// The flag permits a single drop: only the check that actually removed the file may pass.
+            if (fs::remove(force_file))
+            {
+                ++force_drop_flag_consumptions_in_current_thread;
+                return;
+            }
+            /// A concurrent check has consumed the flag.
+            force_file_exists = false;
         }
         catch (...)
         {
@@ -10191,7 +10407,7 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
     return StorageID::createEmpty();
 }
 
-void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, [[maybe_unused]] bool attach_existing)
+void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing)
 {
     chassert(!metadata_transaction);
     chassert(attach_existing || query_context.lock().get() == this);
@@ -10223,7 +10439,7 @@ std::optional<UUID> Context::getParentTable() const
 void Context::setDDLQueryCancellation(StopToken cancel)
 {
     chassert(!ddl_query_cancellation.stop_possible());
-    ddl_query_cancellation = cancel;
+    ddl_query_cancellation = std::move(cancel);
 }
 
 StopToken Context::getDDLQueryCancellation() const
@@ -10233,7 +10449,7 @@ StopToken Context::getDDLQueryCancellation() const
 
 void Context::setDDLAdditionalChecksOnEnqueue(Coordination::Requests requests)
 {
-    ddl_additional_checks_on_enqueue = requests;
+    ddl_additional_checks_on_enqueue = std::move(requests);
 }
 
 Coordination::Requests Context::getDDLAdditionalChecksOnEnqueue() const
@@ -10911,13 +11127,25 @@ UInt64 Context::getAutomaticParallelReplicasMode(const Settings & settings_ref)
     return settings_ref[Setting::automatic_parallel_replicas_mode];
 }
 
+UInt64 Context::getAutomaticParallelReplicasMode() const
+{
+    if (is_automatic_parallel_replicas_probe || getClientInfo().collaborate_with_initiator)
+        return 0;
+    return getAutomaticParallelReplicasMode(getSettingsRef());
+}
+
+bool Context::forcesPrimaryKey() const
+{
+    return getSettingsRef()[Setting::force_primary_key] && !is_automatic_parallel_replicas_probe;
+}
+
 bool Context::isParallelReplicasEnabled() const
 {
     const auto & settings_ref = getSettingsRef();
     return settings_ref[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && !(settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
              && !getClientInfo().collaborate_with_initiator
-             && getAutomaticParallelReplicasMode(settings_ref) != 0);
+             && getAutomaticParallelReplicasMode() != 0);
 }
 
 bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction) const
@@ -10930,7 +11158,7 @@ bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel
         && settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
-        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0)
+        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode() == 0)
         && (ignore_transaction || !merge_tree_transaction);
 }
 

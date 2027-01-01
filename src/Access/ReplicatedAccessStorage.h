@@ -34,6 +34,8 @@ public:
     void stopPeriodicReloading() override { replicator.stopWatchingThread(); }
     void reload(ReloadMode reload_mode) override;
 
+    [[nodiscard]] size_t getGranteeCountHint() const override { return memory_storage.getGranteeCountHint(); }
+
     bool exists(const UUID & id) const override;
 
     bool isBackupAllowed() const override { return backup_allowed; }
