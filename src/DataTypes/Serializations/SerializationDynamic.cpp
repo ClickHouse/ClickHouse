@@ -1,3 +1,4 @@
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
@@ -77,10 +78,19 @@ ColumnPtr moveTypesWithDynamicStructureFromSharedVariant(const ColumnDynamic & c
     const auto & shared_variant = column.getSharedVariant();
     DataTypes types;
     std::unordered_set<String> type_names;
+    /// Each encoded type is decoded once. No encoding is a prefix of another one, so if the type of a value was seen,
+    /// its encoding is the greatest one in the set that is not greater than the value.
+    SetWithMemoryTracking<std::string_view> encoded_types;
     for (size_t i = 0; i != shared_variant.size(); ++i)
     {
-        ReadBufferFromMemory buf(shared_variant.getDataAt(i));
+        std::string_view value = shared_variant.getDataAt(i);
+        auto it = encoded_types.upper_bound(value);
+        if (it != encoded_types.begin() && value.starts_with(*std::prev(it)))
+            continue;
+
+        ReadBufferFromMemory buf(value);
         auto type = decodeDataType(buf);
+        encoded_types.insert(value.substr(0, buf.count()));
         if (type->hasDynamicStructure() && !variant_info.variant_name_to_discriminator.contains(type->getName())
             && type_names.insert(type->getName()).second)
             types.push_back(std::move(type));
