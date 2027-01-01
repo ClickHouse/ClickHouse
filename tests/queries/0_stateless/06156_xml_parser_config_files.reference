@@ -1,0 +1,76 @@
+--- references, CDATA sections, comments and processing instructions inside a text
+t<>&"'ABя😀<raw>&amp;]]>efg
+
+nested
+--- attributes
+1$
+2&3 4 5\t6$
+"<"
+
+1369
+--- line ends
+l1$
+l2$
+l3$
+$
+$
+l6$
+--- encodings
+BOM: привет, 😀
+UTF-8: привет, 😀
+ISO-8859-1: café £
+US-ASCII
+UTF-16LE: éя😀
+UTF-16BE: éя😀
+UTF-16LE without BOM
+SAXParseException: Unknown encoding in 'unknown_encoding.xml', line 1 column 30
+SAXParseException: Encoding specified in XML declaration is incorrect in 'wrong_encoding.xml', line 1 column 30
+--- document type declaration
+name only
+system
+public
+SAXParseException: Internal subset of document type declaration is not supported in 'internal_subset.xml', line 1 column 21
+--- large documents
+1000001
+100001
+&20000
+12345
+--- errors
+SAXParseException: No element found in 'error.xml', line 1 column 0
+SAXParseException: No element found in 'error.xml', line 2 column 0
+SAXParseException: No element found in 'error.xml', line 1 column 20
+SAXParseException: Unclosed token in 'error.xml', line 1 column 20
+SAXParseException: Unclosed token in 'error.xml', line 1 column 12
+SAXParseException: Unclosed token in 'error.xml', line 1 column 20
+SAXParseException: Unclosed CDATA section in 'error.xml', line 1 column 33
+SAXParseException: Partial character in 'error.xml', line 1 column 15
+SAXParseException: Tag mismatch in 'error.xml', line 1 column 18
+SAXParseException: Junk after document element in 'error.xml', line 1 column 33
+SAXParseException: Junk after document element in 'error.xml', line 1 column 33
+SAXParseException: Invalid token in 'error.xml', line 1 column 4
+SAXParseException: Junk after document element in 'error.xml', line 4 column 0
+SAXParseException: XML processing instruction not at start of external entity in 'error.xml', line 1 column 1
+SAXParseException: XML declaration not well-formed in 'error.xml', line 1 column 15
+SAXParseException: XML declaration not well-formed in 'error.xml', line 1 column 6
+SAXParseException: Duplicate attribute in 'error.xml', line 1 column 27
+SAXParseException: Duplicate attribute in 'error.xml', line 1 column 90
+SAXParseException: Invalid token in 'error.xml', line 1 column 17
+SAXParseException: Invalid token in 'error.xml', line 1 column 16
+SAXParseException: Invalid token in 'error.xml', line 1 column 18
+SAXParseException: Invalid token in 'error.xml', line 1 column 20
+SAXParseException: Undefined entity in 'error.xml', line 1 column 15
+SAXParseException: Undefined entity in 'error.xml', line 1 column 12
+SAXParseException: Reference to invalid character number in 'error.xml', line 1 column 15
+SAXParseException: Reference to invalid character number in 'error.xml', line 1 column 15
+SAXParseException: Reference to invalid character number in 'error.xml', line 1 column 15
+SAXParseException: Invalid token in 'error.xml', line 1 column 19
+SAXParseException: Invalid token in 'error.xml', line 1 column 18
+SAXParseException: Invalid token in 'error.xml', line 1 column 15
+SAXParseException: Invalid token in 'error.xml', line 1 column 15
+SAXParseException: Invalid token in 'error.xml', line 1 column 15
+SAXParseException: Invalid token in 'error.xml', line 1 column 17
+SAXParseException: Invalid token in 'error.xml', line 1 column 24
+SAXParseException: Invalid token in 'error.xml', line 1 column 18
+SAXParseException: Invalid token in 'error.xml', line 1 column 13
+SAXParseException: XML processing instruction not at start of external entity in 'error.xml', line 1 column 15
+SAXParseException: Undefined entity in 'error.xml', line 3 column 15

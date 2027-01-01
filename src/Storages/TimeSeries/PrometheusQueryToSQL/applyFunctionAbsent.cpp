@@ -3,7 +3,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
@@ -97,7 +97,7 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
 
     const auto & argument = arguments[0];
 
-    const auto & node_range = context.node_range_getter.get(function_node);
+    const auto & node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, function_node->result_type, StoreMethod::EMPTY};
 
@@ -155,7 +155,7 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
     res.start_time = node_range.start_time;
     res.end_time = node_range.end_time;
     res.step = node_range.step;
-    res.metric_name_dropped = true;
+    res.metric_name_count = MetricNameCount::ZERO;
 
     /// timeSeriesTagsToGroup(<tags>) AS group
     ASTPtr group = makeASTFunction("timeSeriesTagsToGroup", makeTagsForAbsentFunction(function_node));

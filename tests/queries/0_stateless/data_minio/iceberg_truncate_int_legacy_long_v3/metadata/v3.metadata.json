@@ -1,0 +1,132 @@
+{
+    "current-schema-id" : 0,
+    "current-snapshot-id" : 5333870324853212233,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 3,
+    "last-column-id" : 2,
+    "last-partition-id" : 1000,
+    "last-sequence-number" : 2,
+    "last-updated-ms" : 1796107731565,
+    "location" : "/tmp/iceberg_data_05615/legacy_v3/",
+    "metadata-log" : [
+        {
+            "metadata-file" : "/tmp/iceberg_data_05615/legacy_v3/metadata/v2.metadata.json",
+            "timestamp-ms" : 1796107731559
+        },
+        {
+            "metadata-file" : "/tmp/iceberg_data_05615/legacy_v3/metadata/v3.metadata.json",
+            "timestamp-ms" : 1796107731565
+        }
+    ],
+    "next-row-id" : 3,
+    "partition-specs" : [
+        {
+            "fields" : [
+                {
+                    "field-id" : 1000,
+                    "name" : "x",
+                    "source-id" : 2,
+                    "transform" : "truncate[10]"
+                }
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+        "main" : {
+            "snapshot-id" : 5333870324853212233,
+            "type" : "branch"
+        }
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "id",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 2,
+                    "name" : "x",
+                    "required" : true,
+                    "type" : "int"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+        {
+            "snapshot-id" : 1021698538733795903,
+            "timestamp-ms" : 1796107731559
+        },
+        {
+            "snapshot-id" : 5333870324853212233,
+            "timestamp-ms" : 1796107731565
+        }
+    ],
+    "snapshots" : [
+        {
+            "added-rows" : 2,
+            "first-row-id" : 0,
+            "manifest-list" : "/tmp/iceberg_data_05615/legacy_v3/metadata/snap-1021698538733795903-3-4d54d152-b173-4420-aead-a76dff9ee177.avro",
+            "parent-snapshot-id" : -1,
+            "schema-id" : 0,
+            "sequence-number" : 1,
+            "snapshot-id" : 1021698538733795903,
+            "summary" : {
+                "added-data-files" : "2",
+                "added-files-size" : "1672",
+                "added-records" : "2",
+                "changed-partition-count" : "2",
+                "operation" : "append",
+                "total-data-files" : "2",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "1672",
+                "total-position-deletes" : "0",
+                "total-records" : "2"
+            },
+            "timestamp-ms" : 1796107731559
+        },
+        {
+            "added-rows" : 1,
+            "first-row-id" : 2,
+            "manifest-list" : "/tmp/iceberg_data_05615/legacy_v3/metadata/snap-5333870324853212233-3-e28daf42-84e4-493d-bdcf-0e7d56f534f7.avro",
+            "parent-snapshot-id" : 1021698538733795903,
+            "schema-id" : 0,
+            "sequence-number" : 2,
+            "snapshot-id" : 5333870324853212233,
+            "summary" : {
+                "added-data-files" : "1",
+                "added-files-size" : "836",
+                "added-records" : "1",
+                "changed-partition-count" : "1",
+                "operation" : "append",
+                "total-data-files" : "3",
+                "total-delete-files" : "0",
+                "total-equality-deletes" : "0",
+                "total-files-size" : "2508",
+                "total-position-deletes" : "0",
+                "total-records" : "3"
+            },
+            "timestamp-ms" : 1796107731565
+        }
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "81aa9904-e823-4f65-a64f-351cf1d21012"
+}

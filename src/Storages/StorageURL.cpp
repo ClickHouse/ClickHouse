@@ -1,5 +1,12 @@
 #include <Storages/StorageURL.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
+#include <Common/HiddenSecret.h>
+#include <Analyzer/IQueryTreeNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/QueryTreePassManager.h>
+#include <Analyzer/UnionNode.h>
+#include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageFile.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -14,6 +21,8 @@
 
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
@@ -23,9 +32,11 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 
 #include <IO/ConnectionTimeouts.h>
 #include <IO/WriteBufferFromHTTP.h>
+#include <IO/NullWriteBuffer.h>
 
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
@@ -34,6 +45,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/IOutputFormat.h>
+#include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
@@ -50,6 +62,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/NamedCollections/NamedCollections.h>
@@ -57,7 +70,6 @@
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Common/logger_useful.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 
@@ -71,8 +83,11 @@
 #include <Core/Settings.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <IO/HTTPHeaderEntries.h>
+#include <IO/parseURI.h>
 
 #include <algorithm>
+#include <mutex>
+#include <optional>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -108,6 +123,7 @@ namespace Setting
     extern const SettingsBool enable_url_encoding;
     extern const SettingsBool engine_url_skip_empty_files;
     extern const SettingsUInt64 glob_expansion_max_elements;
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 max_http_get_redirects;
     extern const SettingsMaxThreads max_parsing_threads;
     extern const SettingsNonZeroUInt64 max_read_buffer_size;
@@ -124,7 +140,14 @@ namespace Setting
     extern const SettingsInt64 zstd_window_log_max;
     extern const SettingsBool use_hive_partitioning;
     extern const SettingsUInt64 max_streams_for_files_processing_in_cluster_functions;
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsString url_base;
+    extern const SettingsDouble limit;
+    extern const SettingsDouble offset;
+    extern const SettingsUInt64 max_result_rows;
+    extern const SettingsUInt64 max_result_bytes;
+    extern const SettingsBool extremes;
+    extern const SettingsString implicit_table_at_top_level;
 }
 
 namespace ErrorCodes
@@ -133,6 +156,8 @@ namespace ErrorCodes
     extern const int NETWORK_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
+    extern const int FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT;
+    extern const int CANNOT_DETECT_FORMAT;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -160,6 +185,317 @@ static constexpr auto bad_arguments_error_message = "Storage URL requires 1-4 ar
 
 namespace
 {
+    /// The request body of `url` may contain secrets (e.g. a token in the payload). The masking of secret arguments
+    /// applies to the formatted `url` call, but errors that happen while the expression or the query in `body` is
+    /// analyzed, planned, serialized or executed print it on their own (e.g. the scope of an unknown identifier, a value
+    /// that cannot be converted, a type that the output format does not support, or the host of a nested `url` that
+    /// cannot be resolved), and the message reaches the client, `system.query_log.exception` and the server log.
+    /// Replace the message of such errors with a generic one, keeping the error code. Must be called in a `catch` block.
+    Exception makeHiddenBodyError(std::string_view action)
+    {
+        return Exception(getCurrentExceptionCode(),
+            "Cannot {} the `body` argument of table function `url`. The error message is hidden, because the argument "
+            "may contain secrets. Run the expression separately to see the error",
+            action);
+    }
+
+    template <typename F>
+    decltype(auto) hideSecretsInBodyErrors(std::string_view action, F && f)
+    {
+        try
+        {
+            return std::forward<F>(f)();
+        }
+        catch (...)
+        {
+            throw makeHiddenBodyError(action);
+        }
+    }
+
+    /// Forwards the serialized body to the request and remembers an error of writing to it. Such an error (e.g. a
+    /// network error) does not include the body, and its type decides whether the request is retried, so it is passed
+    /// as is, unlike the errors of the body query itself, which may come from its own sources (e.g. a nested `url`).
+    class BodyRequestWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
+    {
+    public:
+        explicit BodyRequestWriteBuffer(WriteBuffer & out_) : out(out_) {}
+
+        std::exception_ptr getWriteException() const { return write_exception; }
+
+    private:
+        void nextImpl() override
+        {
+            if (!offset())
+                return;
+
+            try
+            {
+                out.write(working_buffer.begin(), offset());
+                out.next();
+            }
+            catch (...)
+            {
+                write_exception = std::current_exception();
+                throw;
+            }
+        }
+
+        WriteBuffer & out;
+        std::exception_ptr write_exception;
+    };
+
+    ContextMutablePtr getBodyFormatContext(const IStorageURLBase::Body & body, const ContextPtr & context)
+    {
+        /// Use the query's effective settings for both the serializer and Content-Type. A resolved
+        /// UNION can print nested AST nodes that no longer expose its settings as a top-level clause.
+        /// For an original AST, building the tree applies settings without resolving or executing it.
+        auto query_tree = body.query_tree ? body.query_tree : buildQueryTree(body.query, context);
+        ContextMutablePtr body_context;
+        if (const auto * query_node = query_tree->as<QueryNode>())
+            body_context = Context::createCopy(query_node->getContext());
+        else
+            body_context = Context::createCopy(query_tree->as<UnionNode &>().getContext());
+
+        /// The resolved body tree keeps the context of the analysis that produced it. In a materialized view, the
+        /// storage of the table function (and with it the body tree) is cached and reused for every inserted block,
+        /// so that context holds the view source of the first block. Bind the body to the view source of the
+        /// current read instead, so that each block's request body is computed from that block.
+        body_context->clearViewSource();
+        if (auto view_source = context->getViewSource())
+            body_context->addViewSource(view_source);
+        return body_context;
+    }
+
+    /// The query and union nodes of a resolved body tree keep the contexts of the analysis that produced them, and
+    /// the planner plans each node (and reads the table functions in it, such as a nested `url` with its own body) with
+    /// the context of that node. In a materialized view, the body tree is cached with the storage, so these contexts
+    /// hold the view source of the first inserted block. Give every node that holds a view source a copy of its context
+    /// bound to `view_source`. The contexts are replaced rather than modified, because a cloned tree shares them with
+    /// the cached one. Everything else in them, such as the user of an inlined `SQL SECURITY DEFINER` view, is kept.
+    void rebindViewSourceInQueryTree(const QueryTreeNodePtr & root, const StoragePtr & view_source)
+    {
+        std::vector<IQueryTreeNode *> nodes_to_process{root.get()};
+        while (!nodes_to_process.empty())
+        {
+            auto * node = nodes_to_process.back();
+            nodes_to_process.pop_back();
+
+            ContextMutablePtr * node_context = nullptr;
+            if (auto * query_node = node->as<QueryNode>())
+                node_context = &query_node->getMutableContext();
+            else if (auto * union_node = node->as<UnionNode>())
+                node_context = &union_node->getMutableContext();
+
+            if (node_context && *node_context)
+            {
+                auto old_view_source = (*node_context)->getViewSource();
+                if (old_view_source && old_view_source != view_source)
+                {
+                    auto rebound_context = Context::createCopy(*node_context);
+                    rebound_context->clearViewSource();
+                    rebound_context->addViewSource(view_source);
+                    *node_context = std::move(rebound_context);
+                }
+            }
+
+            for (const auto & child : node->getChildren())
+                if (child)
+                    nodes_to_process.push_back(child.get());
+        }
+    }
+
+    /// Interpret the `body(...)` subquery. Executes it as a subquery (as `interpretSubquery` does),
+    /// in a context sanitized the same way `interpretSubquery` and `getSubqueryContext` do it:
+    /// the settings that apply to the top-level query only (`max_result_rows`, `max_result_bytes`,
+    /// `extremes`, `implicit_table_at_top_level`) are cleared, so that the request body cannot be
+    /// truncated, gain an `extremes` trailer, or have a FROM-less body query rewritten against the
+    /// implicit table. The old planner still receives this context directly, and the analyzer treats
+    /// the unwrapped body `SELECT` as top-level when building the query tree, so both branches need
+    /// the sanitized context rather than only the `.subquery()` option.
+    /// The session `limit`/`offset` are cleared for the same reason, and additionally because with
+    /// top-level semantics the payload would depend on which send interprets the query: the old
+    /// planner folds these settings into the stored AST in place (so the schema-inference request,
+    /// the actual read, and any retries each mutate the AST again and the body drifts), and the
+    /// analyzer folds them into the query tree only when they are still set in the interpreting
+    /// context (so schema inference would truncate the body while the read would not).
+    /// When the analyzer has resolved the body in the scope of the enclosing query, the resolved query tree is planned
+    /// directly: the AST printed from it has positional arguments already substituted (so they would be resolved again)
+    /// and lost the context of inlined `SQL SECURITY DEFINER` views.
+    QueryPipelineBuilder buildBodyQueryPipelineImpl(const IStorageURLBase::Body & body, const ContextPtr & context)
+    {
+        auto body_context = Context::createCopy(context);
+        Settings body_settings = context->getSettingsCopy();
+        body_settings[Setting::limit] = 0.0;
+        body_settings[Setting::offset] = 0.0;
+        body_settings[Setting::max_result_rows] = 0;
+        body_settings[Setting::max_result_bytes] = 0;
+        body_settings[Setting::extremes] = false;
+        body_settings[Setting::implicit_table_at_top_level] = "";
+        body_context->setSettings(body_settings);
+        auto subquery_options = SelectQueryOptions{}.subquery();
+        /// Interpreters and the planner rewrite the query they are given in place, and the stored body is shared
+        /// between all the requests a single read sends (schema inference, the read itself, retries, redirects).
+        /// Interpret a private copy.
+        if (body.query_tree)
+        {
+            auto query_tree = body.query_tree->clone();
+            /// Rebind the node contexts first: the substitution below only replaces the source table in this tree,
+            /// while a nested `url` inside it reads (and computes its own body) with the context of its query node.
+            if (auto view_source = body_context->getViewSource())
+                rebindViewSourceInQueryTree(query_tree, view_source);
+            /// The analysis pass of the enclosing query gives unique aliases to its table expressions, but query tree
+            /// visitors skip unresolved table function arguments, so the subquery inside the `body(...)` wrapper is left
+            /// without them. The planner needs them: the branches of a `UNION` share the column identifiers, and two
+            /// unaliased subqueries producing a column with the same name would clash. Do it here, as the analysis pass would.
+            createUniqueAliasesIfNecessary(query_tree, body_context);
+            QueryTreePassManager pass_manager(body_context);
+            addQueryTreePasses(pass_manager);
+            /// Only name resolution has run on this subtree. Complete the remaining semantic and
+            /// optimization passes without resolving positions or inlined view contexts again.
+            pass_manager.runFrom(query_tree, 1);
+            /// In a materialized view triggered by an insert, the body must read the inserted block instead of the
+            /// source table, as other subqueries of the view do. The enclosing query substitutes the view source
+            /// only outside table function arguments, so it has not reached the body. The substitution skips the
+            /// inner queries of views, so their security contexts are preserved.
+            if (auto view_source = body_context->getViewSource(); view_source && !body_context->isViewInnerQuery())
+                replaceStorageInQueryTree(query_tree, body_context, view_source);
+            return InterpreterSelectQueryAnalyzer(query_tree, body_context, subquery_options).buildQueryPipeline();
+        }
+
+        ASTPtr query = body.query->clone();
+        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
+        {
+            /// The analyzer accepts the `ASTSubquery` wrapper directly (it unwraps it internally).
+            /// Pass the view source of a materialized view, so that the body reads the inserted block (see above).
+            if (auto view_source = body_context->getViewSource(); view_source && !body_context->isViewInnerQuery())
+                return InterpreterSelectQueryAnalyzer(query, body_context, subquery_options, view_source).buildQueryPipeline();
+            return InterpreterSelectQueryAnalyzer(query, body_context, subquery_options).buildQueryPipeline();
+        }
+
+        /// The old planner's `InterpreterSelectWithUnionQuery` expects an `ASTSelectWithUnionQuery`,
+        /// not the `ASTSubquery` wrapper that is stored for the body. Unwrap it here.
+        if (const auto * subquery = query->as<ASTSubquery>())
+            query = subquery->children.at(0);
+        return InterpreterSelectWithUnionQuery(query, body_context, subquery_options).buildQueryPipeline();
+    }
+
+    QueryPipelineBuilder buildBodyQueryPipeline(const IStorageURLBase::Body & body, const ContextPtr & context)
+    {
+        return hideSecretsInBodyErrors("analyze", [&] { return buildBodyQueryPipelineImpl(body, context); });
+    }
+
+    /// Holds the pipeline built for the output-format preflight, so that the first request the read
+    /// sends can reuse it instead of planning the body query a second time. The callback is shared
+    /// by every `StorageURLSource` of a read, and sources of a glob URL run in parallel, so the
+    /// hand-over has to be atomic: exactly one invocation takes the pipeline, all the others build
+    /// their own.
+    struct PreflightedBodyPipeline
+    {
+        std::mutex mutex;
+        std::optional<QueryPipelineBuilder> pipeline TSA_GUARDED_BY(mutex);
+
+        explicit PreflightedBodyPipeline(QueryPipelineBuilder pipeline_) : pipeline(std::move(pipeline_)) {}
+
+        std::optional<QueryPipelineBuilder> take()
+        {
+            std::lock_guard lock(mutex);
+            auto taken = std::move(pipeline);
+            pipeline.reset();
+            return taken;
+        }
+
+        Block getHeader()
+        {
+            std::lock_guard lock(mutex);
+            return pipeline->getHeader();
+        }
+    };
+}
+
+void IStorageURLBase::Body::addContentTypeHeaderIfNeeded(HTTPHeaderEntries & request_headers, const ContextPtr & context) const
+{
+    /// A constant string has no format, so its content type is unknown.
+    if (!query)
+        return;
+
+    for (const auto & header : request_headers)
+        if (boost::iequals(header.name, "Content-Type"))
+            return;
+
+    request_headers.emplace_back(
+        "Content-Type", FormatFactory::instance().getContentType(getFormatName(), getFormatSettings(getBodyFormatContext(*this, context))));
+}
+
+std::function<void(WriteBuffer &)> IStorageURLBase::Body::makeCallback(const ContextPtr & context) const
+{
+    if (empty())
+        return nullptr;
+
+    if (!query)
+    {
+        return [s = *literal](WriteBuffer & out)
+        {
+            out.write(s.data(), s.size());
+        };
+    }
+
+    const String body_format = getFormatName();
+    auto body_context = getBodyFormatContext(*this, context);
+
+    /// Preflight the output-format construction before returning the callback. The callback itself
+    /// runs only after `ReadWriteBufferFromHTTP` has already sent the request to the remote server,
+    /// and some formats pass the name-level checks done while parsing `body(...)` but throw in their
+    /// constructor (for example, `AvroConfluent` without `output_format_avro_confluent_subject`).
+    /// The preflight needs the real body header, because other formats reject an empty one (for
+    /// example, `Npy` requires exactly one column). Plan the body subquery once here and hand the
+    /// prepared pipeline over to the callback, so that planning a subquery reading from a table
+    /// function contacts its source no more often than evaluating the body alone would.
+    /// Redirects and retries invoke the callback again, and a read of a glob URL shares the callback
+    /// between sources that may run in parallel; a pipeline can be executed only once, so exactly one
+    /// invocation takes the prepared one and every other invocation builds its own.
+    auto prepared_pipeline = std::make_shared<PreflightedBodyPipeline>(buildBodyQueryPipeline(*this, body_context));
+    hideSecretsInBodyErrors("serialize", [&]
+    {
+        NullWriteBuffer null_buf;
+        auto preflight_format = body_context->getOutputFormat(body_format, null_buf, materializeBlock(prepared_pipeline->getHeader()));
+    });
+
+    return [body_copy = *this, body_format, body_context, prepared_pipeline](WriteBuffer & out)
+    {
+        auto prepared = prepared_pipeline->take();
+        QueryPipelineBuilder builder = prepared.has_value() ? std::move(*prepared) : buildBodyQueryPipeline(body_copy, body_context);
+
+        /// The caller finalizes `out` after the callback returns.
+        BodyRequestWriteBuffer body_out(out);
+        try
+        {
+            auto out_format = body_context->getOutputFormat(body_format, body_out, materializeBlock(builder.getHeader()));
+            out_format->setAutoFlush();
+
+            auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
+            pipeline.complete(std::move(out_format));
+            /// The callback runs synchronously in a thread of the enclosing query that already holds a CPU slot
+            /// and keeps it while waiting for the body to be written. Acquiring another slot here could deadlock
+            /// under a CPU workload limit (the body subquery may itself read from `url` and need one more slot),
+            /// so execute the body in the calling thread, reusing its allocation.
+            pipeline.setNumThreads(1);
+            pipeline.setConcurrencyControl(false);
+            CompletedPipelineExecutor executor(pipeline);
+            executor.execute();
+            body_out.finalize();
+        }
+        catch (...)
+        {
+            body_out.cancel();
+            if (auto write_exception = body_out.getWriteException())
+                std::rethrow_exception(write_exception);
+            throw makeHiddenBodyError("execute");
+        }
+    };
+}
+
+namespace
+{
     /// `READ ON URL` is checked for the requested URL, and a redirect must not lead outside of the grant. The target
     /// is checked as the request sends it, so an escaped or dot segment that the server may resolve is refused.
     ReadWriteBufferFromHTTP::RedirectCallback makeRedirectAccessCheck(const ContextPtr & context)
@@ -170,22 +506,18 @@ namespace
         };
     }
 
-    /// The shared schema and row count caches hold what any user read, possibly behind a redirect that only the
-    /// requests of the caller could check, so a caller with a filtered `READ ON URL` takes nothing from them.
-    bool callerMayUseSharedCache(const ContextPtr & context)
+    bool hasUnfilteredURLReadAccess(const ContextPtr & context)
     {
         return context->getAccess()->isGranted(AccessType::READ, toStringSource(AccessTypeObjects::Source::URL));
     }
 
-    void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
+    void checkURLReadAccessForOptions(const ContextPtr & context, const Strings & options)
     {
-        if (context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
-            return;
-
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "Wildcard expansion for `ENGINE = URL` from HTTP index pages is experimental. "
-            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
+        for (const auto & option : options)
+        {
+            CurrentThread::checkIfNotCancelled();
+            ITableFunction::checkSourceAccessForURI(context, AccessType::READ, AccessTypeObjects::Source::URL, option);
+        }
     }
 }
 
@@ -193,6 +525,29 @@ namespace
 bool urlWithGlobs(const String & uri)
 {
     return (uri.contains('{') && uri.contains('}')) || uri.contains('|');
+}
+
+void checkReadAccessForURLGlob(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+{
+    if (!urlWithGlobs(uri) || hasUnfilteredURLReadAccess(context))
+        return;
+
+    /// Check the options before a reader can stop at the first file or the initiator can hand out a task.
+    /// The reader never opens a shard whose replicas would exceed the remaining address budget. Leave
+    /// reporting that limit to the reader so that a query can still stop at an earlier shard.
+    const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
+    RemoteDescriptionGenerator shards(uri, 0, uri.size(), ',', max_addresses, caller, '|');
+    size_t remaining = max_addresses;
+    String shard;
+    for (size_t i = 0; i < max_addresses && remaining && shards.next(shard); ++i)
+    {
+        const auto count = countReplicasOfShard(shard, uri, remaining, caller);
+        if (!count)
+            break;
+
+        checkURLReadAccessForOptions(context, parseReplicasOfShard(shard, uri, max_addresses, caller));
+        remaining -= *count;
+    }
 }
 
 bool urlPathHasListableGlobs(std::string_view uri)
@@ -206,6 +561,15 @@ bool urlPathHasListableGlobs(std::string_view uri)
     const size_t path_end = uri.find_first_of("?#", path_start);
     const auto path = uri.substr(path_start, path_end == std::string_view::npos ? std::string_view::npos : path_end - path_start);
     return path.contains('*');
+}
+
+void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Wildcard expansion from HTTP index pages is disabled. "
+            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
 }
 
 String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCaller & caller)
@@ -223,8 +587,6 @@ String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCalle
     return uri;
 }
 
-static bool maskURLCredentials(String & url);
-
 static ConnectionTimeouts getHTTPTimeouts(ContextPtr context)
 {
     return ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings());
@@ -240,18 +602,21 @@ IStorageURLBase::IStorageURLBase(
     const ConstraintsDescription & constraints_,
     const String & comment,
     const String & compression_method_,
-    const HTTPHeaderEntries & headers_,
+    HTTPHeaderEntries headers_,
+    Body body_,
     const String & http_method_,
     ASTPtr partition_by_,
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
-    bool check_redirect_access_)
+    bool check_redirect_access_,
+    bool may_keep_format_unresolved_)
     : IStorage(table_id_)
     , uri(uri_)
-    , compression_method(chooseCompressionMethod(Poco::URI(uri_).getPath(), compression_method_))
+    , compression_method(chooseCompressionMethod(parseURI(uri_).getPath(), compression_method_))
     , format_name(format_name_)
     , format_settings(format_settings_)
-    , headers(headers_)
+    , headers(std::move(headers_))
+    , body(std::move(body_))
     , http_method(http_method_)
     , partition_by(partition_by_)
     , distributed_processing(distributed_processing_)
@@ -268,17 +633,33 @@ IStorageURLBase::IStorageURLBase(
         ColumnsDescription columns;
         if (format_name == "auto")
             std::tie(columns, format_name)
-                = getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access);
+                = getTableStructureAndFormatFromData(uri, compression_method, headers, body, format_settings, context_, glob_caller, check_redirect_access);
         else
-            columns = getTableStructureFromData(format_name, uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access);
+            columns = getTableStructureFromData(format_name, uri, compression_method, headers, body, format_settings, context_, glob_caller, check_redirect_access);
 
         storage_metadata.setColumns(columns);
     }
     else
     {
         if (format_name == "auto")
-            format_name
-                = getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
+        {
+            try
+            {
+                format_name = getTableStructureAndFormatFromData(
+                    uri, compression_method, headers, body, format_settings, context_, glob_caller, check_redirect_access,
+                    /*structure_is_required=*/false).second;
+            }
+            catch (...)
+            {
+                /// Reads and writes detect it again (`checkFormatResolved`). See `StorageObjectStorageConfiguration::may_keep_format_unresolved`.
+                if (!may_keep_format_unresolved_)
+                    throw;
+                tryLogCurrentException(
+                    getLogger("StorageURL"),
+                    fmt::format("Cannot detect the format of table {}, it stays unresolved", table_id_.getNameForLogs()),
+                    LogsLevel::warning);
+            }
+        }
 
         /// We don't allow special columns in URL storage.
         if (!columns_.hasOnlyOrdinary())
@@ -286,7 +667,8 @@ IStorageURLBase::IStorageURLBase(
         storage_metadata.setColumns(columns_);
     }
 
-    supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
+    if (format_name != "auto")
+        supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
 
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
@@ -312,9 +694,9 @@ IStorageURLBase::IStorageURLBase(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -334,7 +716,7 @@ namespace
         const auto & current_trace_context = OpenTelemetry::CurrentContext();
         if (current_trace_context.isTraceEnabled())
         {
-            /// The user headers are checked in the `StorageURL` constructor; `tracestate` comes from the client as is.
+            /// The user headers are checked per request in `getFirstAvailableURIAndReadBuffer`; `tracestate` comes from the client as is.
             HTTPHeaderEntries trace_headers{{"traceparent", current_trace_context.composeTraceparentHeader()}};
             if (!current_trace_context.tracestate.empty())
                 trace_headers.emplace_back("tracestate", current_trace_context.tracestate);
@@ -430,8 +812,19 @@ public:
                 continue;
             }
 
-            return batch[batch_index++];
+            const size_t index = batch_index;
+            ++batch_index;
+            return batch[index];
         }
+    }
+
+    /// The exact number of addresses when the pattern fitted into the first batch, if the filter has pruned them.
+    std::optional<size_t> exactSize()
+    {
+        std::lock_guard lock(mutex);
+        if (filter_deferred)
+            return std::nullopt;
+        return exact_size;
     }
 
     /// The exact number of addresses when the pattern fitted into the first batch, an upper bound
@@ -598,7 +991,7 @@ private:
         std::vector<String> paths;
         paths.reserve(uris.size());
         for (const auto & uri : uris)
-            paths.push_back(Poco::URI(uri).getPath());
+            paths.push_back(parseURI(uri).getPath());
 
         VirtualColumnUtils::filterSourcesByIndexes(
             uris,
@@ -652,6 +1045,11 @@ size_t StorageURLSource::DisclosedGlobIterator::sizeForStreams(size_t requested)
     return pimpl->sizeForStreams(requested);
 }
 
+std::optional<size_t> StorageURLSource::DisclosedGlobIterator::exactSize()
+{
+    return pimpl->exactSize();
+}
+
 StorageURLSource::StorageURLSource(
     const ReadFromFormatInfo & info,
     std::shared_ptr<IteratorWrapper> uri_iterator_,
@@ -670,15 +1068,17 @@ StorageURLSource::StorageURLSource(
     const URIParams & params,
     bool glob_url,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     StorageID storage_id_,
-    ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_)
+    ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_,
+    RowsToReadTotalPtr rows_to_read_total_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , WithContext(context_)
     , name(std::move(name_))
     , columns_description(info.columns_description)
     , requested_columns(info.requested_columns)
     , need_headers_virtual_column(info.requested_virtual_columns.contains("_headers"))
-    , requested_virtual_columns(info.requested_virtual_columns.eraseNames({"_headers"}))
+    , requested_virtual_columns(info.requested_virtual_columns)
     , block_for_format(info.format_header)
     , uri_iterator(uri_iterator_)
     , format(format_)
@@ -688,11 +1088,18 @@ StorageURLSource::StorageURLSource(
     , headers(getHeaders(headers_, context_))
     , request_headers_hash(hashRequestHeaders(headers_))
     , need_only_count(need_only_count_)
+    , has_request_body(static_cast<bool>(callback))
+    , count_in_one_chunk(count_in_one_chunk_)
     , check_redirect_access(redirect_callback_ != nullptr)
     , storage_id(std::move(storage_id_))
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
+    , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
+    , rows_to_read_counter(*this, std::move(rows_to_read_total_))
 {
+    if (getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files] && canUseNumRowsFromSchemaCache(format_settings, getContext()))
+        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext());
+
     /// Lazy initialization. We should not perform requests in constructor, because we need to do it in query pipeline.
     initialize = [=, this]()
     {
@@ -722,6 +1129,7 @@ StorageURLSource::StorageURLSource(
             do
             {
                 current_uri_options = (*uri_iterator)();
+                rows_to_read_counter.nextFile(!current_uri_options.empty());
                 if (current_uri_options.empty())
                     return false;
 
@@ -810,7 +1218,7 @@ StorageURLSource::StorageURLSource(
 
             /// The URL can carry credentials or a signature, which must not reach the log.
             String masked_uri = curr_uri.toString();
-            maskURLCredentials(masked_uri);
+            maskURICredentials(masked_uri);
             LOG_DEBUG(getLogger("StorageURLSource"),
                 "Query condition cache has dropped {}/{} row groups for condition {} in file {}.",
                 matching_marks->size() - matching_row_groups.size(),
@@ -835,17 +1243,23 @@ StorageURLSource::StorageURLSource(
 
         QueryPipelineBuilder builder;
         std::optional<size_t> num_rows_from_cache = std::nullopt;
-        if (need_only_count && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
+        /// The number of rows from the cache is returned without a request for the data, while the `_headers`
+        /// virtual column is the headers of the response to that request. Do the request when `_headers` is requested.
+        if (need_only_count && !has_request_body && !need_headers_virtual_column && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
             num_rows_from_cache = tryGetNumRowsFromCache(curr_uri.toString(), current_file_last_modified);
 
         if (num_rows_from_cache)
         {
+            rows_to_read_counter.countFile(*num_rows_from_cache);
+
             /// We should not return single chunk with all number of rows,
             /// because there is a chance that this chunk will be materialized later
             /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
             /// Instead, we use special ConstChunkGenerator that will generate chunks
             /// with max_block_size rows until total number of rows is reached.
-            auto source = std::make_shared<ConstChunkGenerator>(std::make_shared<const Block>(block_for_format), *num_rows_from_cache, max_block_size);
+            /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
+            auto source = std::make_shared<ConstChunkGenerator>(
+                std::make_shared<const Block>(block_for_format), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size);
             builder.init(Pipe(source));
         }
         else
@@ -881,9 +1295,12 @@ StorageURLSource::StorageURLSource(
 
             if (columns_description.hasDefaults())
             {
+                auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
+                    hive_partition_columns_read_by_defaults, curr_uri.getPath(), format_settings, getContext());
                 builder.addSimpleTransform([&](const SharedHeader & cur_header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(cur_header, columns_description, *input_format, getContext());
+                    return std::make_shared<AddingDefaultsTransform>(
+                        cur_header, columns_description, *input_format, getContext(), hive_partition_columns_read_by_defaults, hive_columns);
                 });
             }
         }
@@ -917,7 +1334,7 @@ StorageURLSource::~StorageURLSource() = default;
 void StorageURLSource::releaseReader()
 {
     if (pipeline)
-        (*pipeline).reset();
+        pipeline->reset();
     reader.reset();
     input_format.reset();
     read_buf.reset();
@@ -975,6 +1392,9 @@ Chunk StorageURLSource::generate()
             }
 
             pulled = reader->pull(chunk);
+            /// The format knows the rows of the file once it has read the file's metadata, so after the first pull.
+            if (input_format)
+                rows_to_read_counter.countFile(input_format->getApproxTotalRowsToRead());
 
             /// `pull` may complete after the source was cancelled. Do not return this chunk:
             /// `ISource::prepare` pushes the result before it notices cancellation.
@@ -1059,10 +1479,14 @@ Chunk StorageURLSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (input_format)
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
 
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -1077,6 +1501,15 @@ Chunk StorageURLSource::generate()
                     getContext());
             }
 
+            chassert(dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get()));
+            if (need_headers_virtual_column && !http_response_headers_initialized)
+            {
+                http_response_headers = dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get())->getResponseHeaders();
+                http_response_headers_initialized = true;
+            }
+
+            /// `_headers` is added along with the other virtual columns, in the order they are requested in,
+            /// which is the order of the columns in the header of the source.
             VirtualColumnUtils::addRequestedFileLikeStorageVirtualsToChunk(
                 chunk,
                 requested_virtual_columns,
@@ -1087,26 +1520,21 @@ Chunk StorageURLSource::generate()
                     .last_modified = current_file_last_modified
                         ? std::optional<Poco::Timestamp>(Poco::Timestamp::fromEpochTime(*current_file_last_modified))
                         : std::nullopt,
+                    .http_response_headers = need_headers_virtual_column ? &http_response_headers : nullptr,
                 },
                 getContext(),
                 format_settings);
 
-            chassert(dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get()));
-            if (need_headers_virtual_column)
-            {
-                if (!http_response_headers_initialized)
-                {
-                    http_response_headers = dynamic_cast<ReadWriteBufferFromHTTP *>(read_buf.get())->getResponseHeaders();
-                    http_response_headers_initialized = true;
-                }
-
-                auto type = std::make_shared<DataTypeMap>(
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                    std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()));
-
-                chunk.addColumn(type->createColumnConst(chunk.getNumRows(), http_response_headers)->convertToFullColumnIfConst());
-            }
             return chunk;
+        }
+
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (input_format)
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
         }
 
         /// `pull` returns `false` both at the real end of the file and when the read was cancelled -
@@ -1117,8 +1545,8 @@ Chunk StorageURLSource::generate()
         /// it is recorded either on this source or in its cancellation flag.
         const bool read_whole_file = !isCancelled() && !cancellation->isCancelled();
 
-        if (read_whole_file && input_format && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
-            && (!format_filter_info || !format_filter_info->hasFilter()))
+        if (read_whole_file && input_format && !has_request_body && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files]
+            && (!format_filter_info || !format_filter_info->hasFilter()) && !input_format->isMinMaxFromStatisticsApplied())
             addNumRowsToCache(curr_uri.toString(), total_rows_in_file);
 
         /// With TopN dynamic filtering a row group can end up without a returned row only because the
@@ -1323,13 +1751,14 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
             return {};
 
         bool skip_url_not_found_error = glob_url && read_settings.http_settings.skip_not_found_url_for_globs && option == std::prev(end);
-        auto request_uri = Poco::URI(*option, context_->getSettingsRef()[Setting::enable_url_encoding]);
+        auto request_uri = parseURI(*option, context_->getSettingsRef()[Setting::enable_url_encoding]);
 
         for (const auto & [param, value] : params)
             request_uri.addQueryParameter(param, value);
 
-        /// Not inside the `try` below: a forbidden option must fail the read, not fall through to the next one.
+        /// Not inside the `try` below: a forbidden header must fail the read, not fall through to the next option.
         setCredentialsFromURL(credentials, request_uri, context_->getHTTPHeaderFilter());
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 
         const auto & settings = context_->getSettingsRef();
 
@@ -1348,6 +1777,7 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
                            .withSettings(read_settings)
                            .withTimeouts(timeouts)
                            .withHostFilter(&context_->getRemoteHostFilter())
+                           .withHeaderFilter(&context_->getHTTPHeaderFilter())
                            .withBufSize(settings[Setting::max_read_buffer_size])
                            .withRedirects(settings[Setting::max_http_get_redirects])
                            .withRedirectCallback(redirect_callback)
@@ -1441,7 +1871,7 @@ void StorageURLSource::addNumRowsToCache(const String & uri, size_t num_rows)
         return;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
-    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows);
+    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows, num_rows_cache_header_hash);
 }
 
 std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time)
@@ -1449,7 +1879,8 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
     if (!canUseNumRowsFromSchemaCache(format_settings, getContext()))
         return std::nullopt;
 
-    if (check_redirect_access && !callerMayUseSharedCache(getContext()))
+    /// A shared cache entry can describe a redirect target that only the original reader was allowed to access.
+    if (check_redirect_access && !hasUnfilteredURLReadAccess(getContext()))
         return std::nullopt;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
@@ -1463,7 +1894,7 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
         return last_mod_time;
     };
 
-    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time);
+    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time, num_rows_cache_header_hash);
 }
 
 StorageURLSink::StorageURLSink(
@@ -1494,10 +1925,13 @@ void StorageURLSink::initBuffers()
     if (write_buf)
         return;
 
+    /// Per request: the table keeps its headers, and <http_forbid_headers> can change after it was created.
+    context->getHTTPHeaderFilter().checkHeaders(headers);
+
     std::string content_type = FormatFactory::instance().getContentType(format, format_settings);
     std::string content_encoding = toContentEncodingName(compression_method);
 
-    auto poco_uri = Poco::URI(uri);
+    auto poco_uri = parseURI(uri);
 
     auto write_buffer = BuilderWriteBufferFromHTTP(poco_uri)
         .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
@@ -1515,7 +1949,9 @@ void StorageURLSink::initBuffers()
         compression_method,
         static_cast<int>(settings[Setting::output_format_compression_level]),
         static_cast<int>(settings[Setting::output_format_compression_zstd_window_log]),
-        settings[Setting::snappy_mode]);
+        settings[Setting::snappy_mode],
+        DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+        settings[Setting::max_generic_compression_threads]);
     writer = FormatFactory::instance().getOutputFormat(format, *write_buf, getHeader(), context, format_settings);
 }
 
@@ -1571,6 +2007,8 @@ void StorageURLSink::cancelBuffers()
         write_buf->cancel();
 }
 
+namespace
+{
 class PartitionedStorageURLSink : public PartitionedSink
 {
 public:
@@ -1608,7 +2046,7 @@ public:
         if (write_access_check)
             write_access_check(context, partition_path);
 
-        context->getRemoteHostFilter().checkURL(Poco::URI(partition_path));
+        context->getRemoteHostFilter().checkURL(parseURI(partition_path));
         return std::make_shared<StorageURLSink>(
             partition_path, format, format_settings, sample_block, context, timeouts, compression_method, headers, http_method);
     }
@@ -1626,10 +2064,12 @@ private:
     const String http_method;
     const PartitionedWriteAccessCheck write_access_check;
 };
+}
 
 std::string IStorageURLBase::getReadMethod() const
 {
-    return Poco::Net::HTTPRequest::HTTP_GET;
+    /// Sending a body promotes the request from GET to POST.
+    return body.empty() ? Poco::Net::HTTPRequest::HTTP_GET : Poco::Net::HTTPRequest::HTTP_POST;
 }
 
 std::vector<std::pair<std::string, std::string>> IStorageURLBase::getReadURIParams(
@@ -1647,11 +2087,11 @@ std::function<void(WriteBuffer &)> IStorageURLBase::getReadPOSTDataCallback(
     const Names & /*column_names*/,
     const ColumnsDescription & /* columns_description */,
     const SelectQueryInfo & /*query_info*/,
-    const ContextPtr & /*context*/,
+    const ContextPtr & context,
     QueryProcessingStage::Enum & /*processed_stage*/,
     size_t /*max_block_size*/) const
 {
-    return nullptr;
+    return body.makeCallback(context);
 }
 
 namespace
@@ -1671,11 +2111,22 @@ namespace
             std::optional<String> format_,
             const CompressionMethod & compression_method_,
             const HTTPHeaderEntries & headers_,
+            const IStorageURLBase::Body & body_,
             const std::optional<FormatSettings> & format_settings_,
             const ContextPtr & context_,
             const RemoteDescriptionCaller & caller_,
             bool check_redirect_access_)
-            : WithContext(context_), url_producer(std::move(url_producer_)), description(description_), caller(caller_), format(std::move(format_)), compression_method(compression_method_), headers(headers_), format_settings(format_settings_), check_redirect_access(check_redirect_access_)
+            : WithContext(context_)
+            , url_producer(std::move(url_producer_))
+            , description(description_)
+            , caller(caller_)
+            , format(std::move(format_))
+            , compression_method(compression_method_)
+            , headers(headers_)
+            , body_callback(body_.makeCallback(context_))
+            , http_method(body_.empty() ? Poco::Net::HTTPRequest::HTTP_GET : Poco::Net::HTTPRequest::HTTP_POST)
+            , format_settings(format_settings_)
+            , check_redirect_access(check_redirect_access_)
         {
             produceMoreURLs();
         }
@@ -1735,8 +2186,8 @@ namespace
                     url_options_to_check[current_index].cend(),
                     getContext(),
                     {},
-                    Poco::Net::HTTPRequest::HTTP_GET,
-                    {},
+                    http_method,
+                    body_callback,
                     getHTTPTimeouts(getContext()),
                     credentials,
                     headers,
@@ -1757,6 +2208,12 @@ namespace
 
         void setNumRowsToLastFile(size_t num_rows) override
         {
+            /// The inferred schema and the row count depend on the request body, but the schema
+            /// cache key does not account for it, so caching would cross-contaminate entries for
+            /// different bodies. Skip the cache entirely for body-carrying (POST) requests.
+            if (body_callback)
+                return;
+
             if (!getContext()->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return;
 
@@ -1766,6 +2223,10 @@ namespace
 
         void setSchemaToLastFile(const ColumnsDescription & columns) override
         {
+            /// See setNumRowsToLastFile: do not cache schemas that depend on a request body.
+            if (body_callback)
+                return;
+
             if (!getContext()->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return;
 
@@ -1798,8 +2259,8 @@ namespace
                 url_options_to_check[current_index - 1].cend(),
                 getContext(),
                 {},
-                Poco::Net::HTTPRequest::HTTP_GET,
-                {},
+                http_method,
+                body_callback,
                 getHTTPTimeouts(getContext()),
                 credentials,
                 headers,
@@ -1894,9 +2355,15 @@ namespace
         std::optional<ColumnsDescription> tryGetColumnsFromCache(const Strings & urls)
         {
             auto context = getContext();
+            /// The response (and thus the inferred schema) depends on the request body, but the
+            /// schema cache key does not include it, so a cached schema for the same URL with a
+            /// different body would be wrong. Never read from the cache for body-carrying requests.
+            if (body_callback)
+                return std::nullopt;
+
             if (!context->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return std::nullopt;
-            if (check_redirect_access && !callerMayUseSharedCache(context))
+            if (check_redirect_access && !hasUnfilteredURLReadAccess(context))
                 return std::nullopt;
 
             auto & schema_cache = StorageURL::getSchemaCache(getContext());
@@ -1904,7 +2371,7 @@ namespace
             {
                 auto get_last_mod_time = [&]() -> std::optional<time_t>
                 {
-                    auto last_mod_time = StorageURL::tryGetLastModificationTime(url, headers, credentials, context, check_redirect_access);
+                    auto last_mod_time = StorageURL::tryGetLastModificationTime(url, headers, body_callback, credentials, context, check_redirect_access);
                     /// Some URLs could not have Last-Modified header, in this case we cannot be sure that
                     /// data wasn't changed after adding it's schema to cache. Use schema from cache only if
                     /// special setting for this case is enabled.
@@ -1953,6 +2420,8 @@ namespace
         std::optional<String> format;
         const CompressionMethod & compression_method;
         const HTTPHeaderEntries & headers;
+        std::function<void(WriteBuffer &)> body_callback;
+        std::string http_method;
         Poco::Net::HTTPBasicCredentials credentials;
         const std::optional<FormatSettings> & format_settings;
         const bool check_redirect_access;
@@ -1964,18 +2433,22 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     const String & uri,
     CompressionMethod compression_method,
     const HTTPHeaderEntries & headers,
+    const Body & body,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
     const RemoteDescriptionCaller & caller,
-    bool check_redirect_access)
+    bool check_redirect_access,
+    bool structure_is_required)
 {
-    context->getRemoteHostFilter().checkURL(Poco::URI(uri));
+    context->getRemoteHostFilter().checkURL(parseURI(uri));
     /// Enforce <http_forbid_headers> before any network access. This is the single funnel for
     /// schema inference (StorageURL ctor, StorageURLCluster, TableFunctionURL analysis), so the
     /// check here also covers the DESCRIBE / INSERT..SELECT / format-detection paths that never
     /// reach the StorageURL ctor body. The check takes a mutable reference, so validate a copy.
-    HTTPHeaderEntries headers_to_check(headers);
-    context->getHTTPHeaderFilter().checkHeaders(headers_to_check);
+    context->getHTTPHeaderFilter().checkHeaders(headers);
+
+    if (check_redirect_access)
+        checkReadAccessForURLGlob(uri, context, caller);
 
     Poco::Net::HTTPBasicCredentials credentials;
 
@@ -1998,10 +2471,10 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
         };
     }
 
-    URLReadBufferIterator read_buffer_iterator(url_producer, uri, format, compression_method, headers, format_settings, context, caller, check_redirect_access);
+    URLReadBufferIterator read_buffer_iterator(url_producer, uri, format, compression_method, headers, body, format_settings, context, caller, check_redirect_access);
     if (format)
         return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
-    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context);
+    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
 }
 
 ColumnsDescription IStorageURLBase::getTableStructureFromData(
@@ -2009,24 +2482,28 @@ ColumnsDescription IStorageURLBase::getTableStructureFromData(
     const String & uri,
     CompressionMethod compression_method,
     const HTTPHeaderEntries & headers,
+    const Body & body,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
     const RemoteDescriptionCaller & caller,
     bool check_redirect_access)
 {
-    return getTableStructureAndFormatFromDataImpl(format, uri, compression_method, headers, format_settings, context, caller, check_redirect_access).first;
+    return getTableStructureAndFormatFromDataImpl(format, uri, compression_method, headers, body, format_settings, context, caller, check_redirect_access).first;
 }
 
 std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndFormatFromData(
     const String & uri,
     CompressionMethod compression_method,
     const HTTPHeaderEntries & headers,
+    const Body & body,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
     const RemoteDescriptionCaller & caller,
-    bool check_redirect_access)
+    bool check_redirect_access,
+    bool structure_is_required)
 {
-    return getTableStructureAndFormatFromDataImpl(std::nullopt, uri, compression_method, headers, format_settings, context, caller, check_redirect_access);
+    return getTableStructureAndFormatFromDataImpl(
+        std::nullopt, uri, compression_method, headers, body, format_settings, context, caller, check_redirect_access, structure_is_required);
 }
 
 bool IStorageURLBase::supportsSubsetOfColumns(const ContextPtr & context) const
@@ -2058,12 +2535,28 @@ IStorage::ColumnSizeByName IStorageURLBase::getColumnSizes() const
 
 bool IStorageURLBase::prefersLargeBlocks() const
 {
-    return FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
+    /// Asked before `write`, which refuses a table whose format is unresolved.
+    return format_name != "auto" && FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
+}
+
+void IStorageURLBase::checkFormatResolved(const ContextPtr & context) const
+{
+    if (format_name != "auto")
+        return;
+
+    /// Throws the reason why the detection failed when the table was loaded.
+    getTableStructureAndFormatFromData(
+        uri, compression_method, headers, body, format_settings, context, glob_caller, check_redirect_access, /*structure_is_required=*/false);
+    throw Exception(
+        ErrorCodes::CANNOT_DETECT_FORMAT,
+        "The format of table {0} was not detected when the table was loaded. "
+        "It can be detected now: run DETACH TABLE {0} and ATTACH TABLE {0}",
+        getStorageID().getFullTableName());
 }
 
 bool IStorageURLBase::parallelizeOutputAfterReading(ContextPtr context) const
 {
-    return FormatFactory::instance().checkParallelizeOutputAfterReading(format_name, context);
+    return FormatFactory::instance().checkParallelizeOutputAfterReading(format_name, context, format_settings);
 }
 
 size_t IStorageURLBase::getMaxReadStreams(size_t num_streams, ContextPtr context)
@@ -2086,8 +2579,27 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
-    /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
-    /// and only for a sort column it physically reads from the file.
+    bool supportsMinMaxFromStatistics() const override;
+    void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
+
+    bool canRemoveUnusedColumns() const override
+    {
+        return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
+    }
+
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/) override
+    {
+        auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
+        if (!dropped_output_positions)
+            return {};
+
+        query_info.prewhere_info = info.prewhere_info;
+        output_header = std::make_shared<const Block>(info.source_header);
+        return {true, std::move(*dropped_output_positions)};
+    }
+
+    /// The format reader can apply `FormatFilterInfo::top_k_filter` only to a column it reads from the file.
     bool supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const override;
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
 
@@ -2136,14 +2648,25 @@ private:
     std::shared_ptr<StorageURLSource::IteratorWrapper> iterator_wrapper;
     bool is_url_with_globs = false;
     bool is_empty_glob = false;
+    bool read_min_max_from_statistics = false;
+    /// The number of URLs to read, if it is known before reading, for `RowsToReadTotal`.
+    std::optional<size_t> num_uris;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
 
     void createIterator(const ActionsDAG::Node * predicate);
 };
 
+bool ReadFromURL::supportsMinMaxFromStatistics() const
+{
+    return boost::iequals(storage->format_name, "Parquet") && !need_only_count
+        && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
+        && info.formatReturnsColumnsUnchanged(*getOutputHeader());
+}
+
 bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!boost::iequals(storage->format_name, "Parquet"))
+    if (!formatSupportsTopKDynamicFilter(
+            storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
 
     /// With a structure of only Hive partition columns the format reads them from the file, while the
@@ -2162,7 +2685,7 @@ bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_c
     /// A column with a `DEFAULT` / `MATERIALIZED` / `ALIAS` expression is recomputed above the format
     /// by `AddingDefaultsTransform` for the values the reader reported as missing, so the threshold
     /// would come from other values than the ones the reader compares against it.
-    return !info.columns_description.hasDefault(sort_column.name);
+    return !info.columns_description.hasDefault(sort_column.name) && !info.defaultsDependOnTheirBlock(getContext());
 }
 
 bool ReadFromURL::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const
@@ -2205,6 +2728,8 @@ void IStorageURLBase::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    checkFormatResolved(local_context);
+
     if (distributed_processing && local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
             local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions]);
@@ -2268,6 +2793,7 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
             done = true;
             return *uri_options;
         });
+        num_uris = 1;
 
         return;
     }
@@ -2278,19 +2804,27 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
 
     if (storage->distributed_processing)
     {
+        const bool check_task_access = storage->check_redirect_access && !hasUnfilteredURLReadAccess(context);
         iterator_wrapper = std::make_shared<StorageURLSource::IteratorWrapper>(
-            [callback = context->getClusterFunctionReadTaskCallback(), max_addresses, caller = storage->glob_caller]()
+            [callback = context->getClusterFunctionReadTaskCallback(),
+             max_addresses, caller = glob_caller, context = context, check_task_access]()
             {
                 auto task = callback();
                 if (!task || task->isEmpty())
                     return StorageURLSource::FailoverOptions{};
                 /// The worker only knows its task, not the pattern of the initiator, which counts the
                 /// failover options of every task against the limit before handing it out.
-                return parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                auto options = parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                if (check_task_access)
+                    checkURLReadAccessForOptions(context, options);
+                return options;
             });
     }
     else
     {
+        if (storage->check_redirect_access)
+            checkReadAccessForURLGlob(storage->uri, context, glob_caller);
+
         /// Iterate through disclosed URLs and make a source for each file. Even a URL
         /// without globs must go through this iterator: it applies a deferred `_path`
         /// / `_file` filter before the source opens the URL.
@@ -2316,6 +2850,7 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
             });
 
         num_streams = std::min(num_streams, glob_iterator->sizeForStreams(num_streams));
+        num_uris = glob_iterator->exactSize();
     }
 }
 
@@ -2336,8 +2871,16 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
     auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(settings, num_streams);
     auto format_filter_info = std::make_shared<FormatFilterInfo>(
         info.getFormatFilter(filter_actions_dag), context, nullptr, query_info.row_level_filter, query_info.prewhere_info);
+    format_filter_info->min_max_from_statistics = read_min_max_from_statistics && supportsMinMaxFromStatistics();
     format_filter_info->need_row_numbers = VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
     format_filter_info->top_k_filter = top_k_filter;
+
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
+    /// Only if the number of URLs is known before reading, see `RowsToReadTotal`.
+    RowsToReadTotalPtr rows_to_read_total;
+    if (num_uris && *num_uris)
+        rows_to_read_total = std::make_shared<RowsToReadTotal>(*num_uris, getQueryInfo().trivial_limit);
 
     for (size_t i = 0; i < num_streams; ++i)
     {
@@ -2359,8 +2902,10 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
             read_uri_params,
             is_url_with_globs,
             need_only_count,
+            count_in_one_chunk,
             storage->getStorageID(),
-            storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr);
+            storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr,
+            rows_to_read_total);
 
         pipes.emplace_back(std::move(source));
     }
@@ -2369,12 +2914,14 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
         std::shuffle(uri_options->begin(), uri_options->end(), thread_local_rng);
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
-    size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = settings[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
-    if (parallelize_output && storage->parallelizeOutputAfterReading(context) && output_ports > 0 && output_ports < resize_to)
-        pipe.resize(resize_to);
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, pipe.numOutputPorts());
+    if (parallelize_output && storage->parallelizeOutputAfterReading(context))
+        resizeOutputAfterReading(pipe, resize_to, /* keep_streams = */ need_only_count, build_settings.min_outstreams_per_resize_after_split);
 
     if (pipe.empty())
         pipe = Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header)));
@@ -2444,6 +2991,8 @@ void StorageURLWithFailover::read(
 
 SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool /*async_insert*/)
 {
+    checkFormatResolved(context);
+
     const String write_method = http_method.empty() ? Poco::Net::HTTPRequest::HTTP_POST : http_method;
 
     bool has_wildcards = uri.contains(PartitionedSink::PARTITION_ID_WILDCARD);
@@ -2491,31 +3040,34 @@ SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetad
 
 SchemaCache & IStorageURLBase::getSchemaCache(const ContextPtr & context)
 {
-    static SchemaCache schema_cache(context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+    static SchemaCache schema_cache(context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
     return schema_cache;
 }
 
 std::optional<time_t> IStorageURLBase::tryGetLastModificationTime(
     const String & url,
     const HTTPHeaderEntries & headers,
+    const std::function<void(WriteBuffer &)> & write_body_callback,
     const Poco::Net::HTTPBasicCredentials & credentials,
     const ContextPtr & context,
     bool check_redirect_access)
 {
     const auto & settings = context->getSettingsRef();
 
-    auto uri = Poco::URI(url, settings[Setting::enable_url_encoding]);
+    auto uri = parseURI(url, settings[Setting::enable_url_encoding]);
 
     auto buf = BuilderRWBufferFromHTTP(uri)
                    .withConnectionGroup(HTTPConnectionGroupType::STORAGE)
                    .withSettings(context->getReadSettings())
                    .withTimeouts(getHTTPTimeouts(context))
                    .withHostFilter(&context->getRemoteHostFilter())
+                   .withHeaderFilter(&context->getHTTPHeaderFilter())
                    .withBufSize(settings[Setting::max_read_buffer_size])
                    .withRedirects(settings[Setting::max_http_get_redirects])
                    .withRedirectCallback(check_redirect_access ? makeRedirectAccessCheck(context) : nullptr)
                    .withEnableUrlEncoding(settings[Setting::enable_url_encoding])
                    .withHeaders(headers)
+                   .withOutCallback(write_body_callback)
                    .create(credentials);
 
     return buf->tryGetLastModificationTime();
@@ -2531,13 +3083,15 @@ StorageURL::StorageURL(
     const String & comment,
     const ContextPtr & context_,
     const String & compression_method_,
-    const HTTPHeaderEntries & headers_,
+    HTTPHeaderEntries headers_,
+    Body body_,
     const String & http_method_,
     ASTPtr partition_by_,
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
     bool is_replayed_definition_,
-    bool check_redirect_access_)
+    bool check_redirect_access_,
+    bool may_keep_format_unresolved_)
     : IStorageURLBase(
         uri_,
         context_,
@@ -2548,16 +3102,20 @@ StorageURL::StorageURL(
         constraints_,
         comment,
         compression_method_,
-        headers_,
+        std::move(headers_),
+        std::move(body_),
         http_method_,
         partition_by_,
         distributed_processing_,
         glob_caller_,
-        check_redirect_access_)
+        check_redirect_access_,
+        may_keep_format_unresolved_)
     , is_replayed_definition(is_replayed_definition_)
 {
-    context_->getRemoteHostFilter().checkURL(Poco::URI(uri));
-    context_->getHTTPHeaderFilter().checkHeaders(headers);
+    context_->getRemoteHostFilter().checkURL(parseURI(uri));
+    /// Skipped for a stored definition so that a forbidden header does not stop the table from loading; requests check it.
+    if (!is_replayed_definition)
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 }
 
 
@@ -2610,16 +3168,21 @@ FormatSettings StorageURL::getFormatSettingsFromArgs(const StorageFactory::Argum
     return format_settings;
 }
 
-size_t StorageURL::evalArgsAndCollectHeaders(
-    ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments)
+size_t StorageURL::evalArgsAndCollectHeadersAndBody(
+    ASTs & url_function_args,
+    HTTPHeaderEntries & header_entries,
+    Body & body_entry,
+    const ContextPtr & context,
+    bool evaluate_arguments)
 {
     ASTs::iterator headers_it = url_function_args.end();
-    ASTs::iterator first_key_value_it = url_function_args.end();
+    ASTs::iterator body_it = url_function_args.end();
+    size_t first_key_value_index = url_function_args.size();
 
     for (auto arg_it = url_function_args.begin(); arg_it != url_function_args.end(); ++arg_it)
     {
-        const auto * headers_ast_function = (*arg_it)->as<ASTFunction>();
-        if (headers_ast_function && headers_ast_function->name == "headers")
+        const auto * ast_as_function = (*arg_it)->as<ASTFunction>();
+        if (ast_as_function && ast_as_function->name == "headers")
         {
             if (headers_it != url_function_args.end())
                 throw Exception(
@@ -2627,7 +3190,7 @@ size_t StorageURL::evalArgsAndCollectHeaders(
                     "URL table function can have only one key-value argument: headers=(). {}",
                     bad_arguments_error_message);
 
-            const auto * headers_function_args_expr = assert_cast<const ASTExpressionList *>(headers_ast_function->arguments.get());
+            const auto * headers_function_args_expr = assert_cast<const ASTExpressionList *>(ast_as_function->arguments.get());
             auto headers_function_args = headers_function_args_expr->children;
 
             for (auto & header_arg : headers_function_args)
@@ -2640,9 +3203,7 @@ size_t StorageURL::evalArgsAndCollectHeaders(
                 auto header_args = header_args_expr->children;
                 if (header_args.size() != 2)
                     throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS,
-                        "Headers argument is incorrect: expected 2 arguments, got {}",
-                        header_args.size());
+                        ErrorCodes::BAD_ARGUMENTS, "Headers argument is incorrect: expected 2 arguments, got {}", header_args.size());
 
                 auto ast_literal = evaluateConstantExpressionOrIdentifierAsLiteral(header_args[0], context);
                 auto arg_name_value = ast_literal->as<ASTLiteral>()->value;
@@ -2663,10 +3224,91 @@ size_t StorageURL::evalArgsAndCollectHeaders(
             continue;
         }
 
-        if (headers_ast_function && headers_ast_function->name == "equals")
+        if (ast_as_function && ast_as_function->name == "body")
         {
-            if (first_key_value_it == url_function_args.end())
-                first_key_value_it = arg_it;
+            if (body_it != url_function_args.end())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "URL table function can have only one body=() argument. {}",
+                    bad_arguments_error_message);
+
+            const auto * body_function_args_expr = assert_cast<const ASTExpressionList *>(ast_as_function->arguments.get());
+            const auto & body_function_args = body_function_args_expr->children;
+
+            if (body_function_args.empty() || body_function_args.size() > 2)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "URL table function body=() argument expects 1 or 2 arguments: body(content[, format]). {}",
+                    bad_arguments_error_message);
+
+            const auto & input_argument = body_function_args[0];
+            if (input_argument->as<ASTSubquery>())
+            {
+                /// Defer execution: keep the parsed query, evaluate it only when a request is being sent.
+                body_entry.query = input_argument;
+                if (body_function_args.size() == 2)
+                {
+                    auto ast_literal = evaluateConstantExpressionOrIdentifierAsLiteral(body_function_args[1], context);
+                    auto format_value = ast_literal->as<ASTLiteral>()->value;
+                    if (format_value.getType() != Field::Types::Which::String)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as format argument of body()");
+                    body_entry.format = format_value.safeGet<String>();
+
+                    /// Validate the output format of body() eagerly, while parsing the arguments, so that
+                    /// an invalid format fails before any HTTP request is created. Otherwise the format is
+                    /// first checked inside the request callback (see `Body::makeCallback`), which runs only
+                    /// after `ReadWriteBufferFromHTTP` has already sent the `POST` to the remote server, so an
+                    /// invalid local argument would produce remote side effects. An empty format means the
+                    /// default (`JSONLines`), which is applied in `Body::makeCallback`, so skip it here.
+                    if (!body_entry.format.empty())
+                    {
+                        FormatFactory::instance().checkFormatName(body_entry.format);
+                        if (!FormatFactory::instance().isOutputFormat(body_entry.format))
+                            throw Exception(
+                                ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT,
+                                "Format '{}' specified in the body() argument of the url table function is not suitable for output",
+                                body_entry.format);
+                    }
+                }
+            }
+            else
+            {
+                if (body_function_args.size() != 1)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "URL table function body=() with a constant string accepts a single argument; format applies to subqueries only");
+
+                /// Do not turn a bare identifier into a string, as it is done for the other arguments: it is more likely a
+                /// reference to an alias (e.g. from `WITH`) than the intended payload, and sending its name silently would be wrong.
+                auto ast_literal = hideSecretsInBodyErrors(
+                    "evaluate", [&] { return evaluateConstantExpressionAsLiteral(input_argument, context); });
+                auto literal_value = ast_literal->as<ASTLiteral>()->value;
+                if (literal_value.getType() != Field::Types::Which::String)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as body argument");
+                body_entry.literal = literal_value.safeGet<String>();
+            }
+
+            body_it = arg_it;
+            continue;
+        }
+
+        if (ast_as_function && ast_as_function->name == "equals")
+        {
+            /// The request body is passed as `body(...)`. A `body = ...` argument would be evaluated as an expression
+            /// later, and its errors print the payload, which may contain secrets, so reject it here without the value.
+            const auto * key_value_args = ast_as_function->arguments ? ast_as_function->arguments->as<ASTExpressionList>() : nullptr;
+            if (key_value_args && key_value_args->children.size() == 2)
+            {
+                const auto * key = key_value_args->children[0]->as<ASTIdentifier>();
+                if (key && !key->compound() && key->name() == "body")
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "The request body of the URL table function is passed as `body(...)`, not as `body = ...`. "
+                        "The value is not shown, because it may contain secrets");
+            }
+
+            if (first_key_value_index == url_function_args.size())
+                first_key_value_index = arg_it - url_function_args.begin();
             continue;
         }
 
@@ -2674,31 +3316,44 @@ size_t StorageURL::evalArgsAndCollectHeaders(
             (*arg_it) = evaluateConstantExpressionOrIdentifierAsLiteral((*arg_it), context);
     }
 
-    if (headers_it == url_function_args.end())
+    /// Callers index the positional arguments and require the key-value arguments to stay the tail of the list, so
+    /// `body(...)` and `headers(...)` (in this order) belong at the end of the positional block, right before the
+    /// first key-value argument. They may sit on either side of it.
+    const bool has_body = body_it != url_function_args.end();
+    const bool has_headers = headers_it != url_function_args.end();
+    if (!has_body && !has_headers)
         return url_function_args.size();
 
-    /// Callers index the positional arguments and require the key-value arguments to stay the tail of the list, so the
-    /// headers node belongs at the end of the positional block. It may sit on either side of the first key-value
-    /// argument, so both rotation directions are needed.
-    if (first_key_value_it < headers_it)
-        std::rotate(first_key_value_it, headers_it, std::next(headers_it));
-    else
-        std::rotate(headers_it, std::next(headers_it), first_key_value_it);
+    ASTs extras;
+    if (has_body)
+        extras.push_back(*body_it);
+    if (has_headers)
+        extras.push_back(*headers_it);
 
-    return url_function_args.size() - 1;
+    ASTs positional;
+    ASTs key_values;
+    for (size_t i = 0; i < url_function_args.size(); ++i)
+    {
+        auto it = url_function_args.begin() + i;
+        if (it == body_it || it == headers_it)
+            continue;
+        if (i < first_key_value_index)
+            positional.push_back(std::move(*it));
+        else
+            key_values.push_back(std::move(*it));
+    }
+
+    const size_t num_extras = extras.size();
+    url_function_args = std::move(positional);
+    url_function_args.insert(url_function_args.end(), std::make_move_iterator(extras.begin()), std::make_move_iterator(extras.end()));
+    url_function_args.insert(url_function_args.end(), std::make_move_iterator(key_values.begin()), std::make_move_iterator(key_values.end()));
+    return url_function_args.size() - num_extras;
 }
+
 
 void StorageURL::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection)
 {
-    /// Headers in config file will have structure "headers.header.name" and "headers.header.value".
-    /// But Poco::AbstractConfiguration converts them into "header", "header[1]", "header[2]".
-    static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys
-    {
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].name)"),
-        std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].value)"),
-    };
-
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, optional_regex_keys);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isNamedCollectionHeaderKey);
 
     configuration.url = collection.get<String>("url");
     configuration.headers = getHeadersFromNamedCollection(collection);
@@ -2981,6 +3636,9 @@ URLSchemeTarget classifyURLScheme(const String & url)
     if (scheme == "hdfs")
         return URLSchemeTarget::HDFS;
 
+    if (scheme == "sftp")
+        return URLSchemeTarget::SFTP;
+
     /// http, https, ftp, ... are read by StorageURL itself.
     return URLSchemeTarget::URL;
 }
@@ -2994,6 +3652,7 @@ const char * storageEngineNameForURLScheme(URLSchemeTarget target)
         case URLSchemeTarget::S3:    return "S3";
         case URLSchemeTarget::Azure: return "AzureBlobStorage";
         case URLSchemeTarget::HDFS:  return "HDFS";
+        case URLSchemeTarget::SFTP:  return "SFTP";
     }
 }
 
@@ -3006,6 +3665,7 @@ const char * tableFunctionNameForURLScheme(URLSchemeTarget target)
         case URLSchemeTarget::S3:    return "s3";
         case URLSchemeTarget::Azure: return "azureBlobStorage";
         case URLSchemeTarget::HDFS:  return "hdfs";
+        case URLSchemeTarget::SFTP:  return "sftp";
     }
 }
 
@@ -3068,9 +3728,14 @@ AzureURLParts parseAzureURL(const String & url)
         const String host = (slash_pos == String::npos) ? host_and_path : host_and_path.substr(0, slash_pos);
         parts.blob_path = (slash_pos == String::npos) ? "" : host_and_path.substr(slash_pos + 1);
 
-        auto dot_pos = host.find('.');
-        const String account = (dot_pos == String::npos) ? host : host.substr(0, dot_pos);
-        parts.account_url = "https://" + account + ".blob.core.windows.net" + query;
+        /// The Blob endpoint of an account is its `dfs` host with the service label replaced, in every Azure cloud and in Fabric.
+        String blob_host = host;
+        boost::to_lower(blob_host);
+        if (auto dfs_pos = blob_host.find(".dfs."); dfs_pos != String::npos)
+            blob_host.replace(dfs_pos, std::string_view(".dfs.").size(), ".blob.");
+        else if (!blob_host.contains('.'))
+            blob_host += ".blob.core.windows.net";
+        parts.account_url = "https://" + blob_host + query;
         return parts;
     }
 
@@ -3141,7 +3806,7 @@ void StorageURL::overrideURLInEngineArgs(
     /// this function is also called for collections of other engines (e.g. `S3`), whose keys
     /// would not pass the `URL` engine validation.
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, context, /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
+            args, context, urlSecretArguments(0), /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
     {
         if (named_collection->getOrDefault<String>("url", "") == resolved_url)
             return;
@@ -3176,18 +3841,18 @@ StorageURL::getConfiguration(ASTs & args, const ContextPtr & local_context, cons
     const auto & url_base = local_context->getSettingsRef()[Setting::url_base].value;
 
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, local_context, true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
+            args, local_context, urlSecretArguments(0), true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
-        evalArgsAndCollectHeaders(args, configuration.headers, local_context, false);
+        evalArgsAndCollectHeadersAndBody(args, configuration.headers, configuration.body, local_context, false);
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (resolveURLBase(configuration.url, url_base) != configuration.url)
-            checkNamedCollectionOverride(*named_collection, "url", local_context);
+            checkNamedCollectionOverride(*named_collection, "url", local_context, urlSecretArguments(0));
     }
     else
     {
-        size_t count = evalArgsAndCollectHeaders(args, configuration.headers, local_context);
+        size_t count = evalArgsAndCollectHeadersAndBody(args, configuration.headers, configuration.body, local_context);
 
         if (count == 0 || count > 3)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, bad_arguments_error_message);
@@ -3198,6 +3863,16 @@ StorageURL::getConfiguration(ASTs & args, const ContextPtr & local_context, cons
         if (count == 3)
             configuration.compression_method = checkAndGetLiteralArgument<String>(args[2], "compression_method");
     }
+
+    /// `body(...)` is a `url` table function feature only: it forms the HTTP request body of a `SELECT`.
+    /// `getConfiguration` is the parser for the persistent `ENGINE = URL(...)`, which has no place for it
+    /// (its `INSERT` already streams the inserted rows as the body, and the engine syntax is documented as
+    /// `URL(URL [,Format] [,CompressionMethod])`). Reject the argument here instead of silently accepting
+    /// it and later issuing an undocumented `POST` on `SELECT`.
+    if (!configuration.body.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The 'body' argument is supported only by the 'url' table function, not by the persistent 'URL' table engine.");
 
     /// Resolve relative URLs against the url_base setting.
     /// For the URL engine, the resolved URL is later materialized into the engine args
@@ -3468,7 +4143,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
     }
     else
     {
-        /// `S3` and `HDFS` engines take (url, [format, compression]) — same shape as `URL`.
+        /// `S3`, `HDFS` and `SFTP` engines take (url, [format, compression]) — same shape as `URL`.
         delegate_args.push_back(make_intrusive<ASTLiteral>(configuration.url));
         if (!format.empty())
             delegate_args.push_back(make_intrusive<ASTLiteral>(format));
@@ -3527,7 +4202,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
     if (resolved_format.empty() || resolved_format == "auto")
     {
         /// The classified schemes map to exactly two delegate storage types: `file://` -> `StorageFile`,
-        /// and `s3`/`gs`/`gcs`/`oss` (S3), `az`/`azure`/`abfss`/`abfs` (Azure) and `hdfs` ->
+        /// and `s3`/`gs`/`gcs`/`oss` (S3), `az`/`azure`/`abfss`/`abfs` (Azure), `hdfs` and `sftp` ->
         /// `StorageObjectStorage`. Throw if a future scheme is added to `classifyURLScheme` without
         /// teaching this format resolution about its delegate type, instead of silently persisting a
         /// `format = auto` that would force re-inference (and external I/O) on every `ATTACH`/restart.
@@ -3549,21 +4224,28 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
         configuration.url, std::move(resolved_format), is_replayed_definition);
 }
 
-/// Masks the credentials a url carries: its userinfo password, the presigned S3/GCS parameters and every query
-/// parameter named like a credential (`access_token`, Azure SAS `sig`, ...). Returns whether anything was masked.
-static bool maskURLCredentials(String & url)
+/// `url` and `URL` take failover options separated by `|`, which is not URL syntax: mask each option on its own.
+static bool maskFailoverURLCredentials(String & url)
 {
-    bool changed = maskURIPassword(&url, URI_AUTHORITY_TERMINATORS);
-    changed |= maskPresignedURLParameters(url);
-    String masked = maskSensitiveQueryParametersInURI(url);
-    if (masked != url)
+    bool masked = false;
+    String result;
+    for (size_t begin = 0;;)
     {
-        url = std::move(masked);
-        changed = true;
+        size_t end = std::min(url.find('|', begin), url.size());
+        String option = url.substr(begin, end - begin);
+        masked |= maskURICredentials(option);
+        result += option;
+        if (end == url.size())
+            break;
+        result += '|';
+        begin = end + 1;
     }
-    return changed;
+    if (masked)
+        url = std::move(result);
+    return masked;
 }
 
+/// `headers` is a destination: a `Host` header chooses the virtual host that receives the credentials in the url.
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
 {
     return {.custom = [url_offset](FunctionSecretArgumentsFinder & finder)
@@ -3573,6 +4255,27 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
         /// collection/cluster argument. `extra_credentials(...)` is not read here, but it is formatted for
         /// logging before validation rejects it.
         maskHeadersAndExtraCredentials(finder);
+
+        /// `body(...)` can carry a token or other credentials in the request payload, and its subquery form can embed
+        /// literals or nested table functions with secrets, so hide the whole argument, keeping only the function name.
+        for (size_t i = 0, size = finder.function->arguments->size(); i < size; ++i)
+        {
+            const auto func = finder.function->arguments->at(i)->getFunction();
+            if (!func)
+                continue;
+            if (func->name() == "body")
+            {
+                finder.result.replaced_arguments[i] = fmt::format("body({})", HIDDEN_SECRET_LITERAL);
+                continue;
+            }
+
+            /// `body = '...'` is not the syntax of the request body and is rejected, but the query is formatted for
+            /// logging before that, and the user likely put the payload there, so hide it the same way.
+            String key;
+            if (func->name() == "equals" && func->hasArguments() && func->arguments->size() == 2
+                && func->arguments->at(0)->tryGetString(&key, /* allow_identifier= */ true) && key == "body")
+                finder.result.replaced_arguments[i] = fmt::format("body = {}", HIDDEN_SECRET_LITERAL);
+        }
 
         if (finder.isNamedCollectionName(url_offset))
         {
@@ -3589,8 +4292,9 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                     || equals_func->arguments->size() != 2)
                 {
                     /// After the collection name every argument must be an override or `headers(...)`; a positional
-                    /// one is invalid but logged before validation rejects it, and can be a url with a password.
-                    if (!equals_func || equals_func->name() != "headers")
+                    /// one is invalid but logged before validation rejects it, and can be a url with a password. `body(...)` is
+                    /// hidden above.
+                    if (!equals_func || (equals_func->name() != "headers" && equals_func->name() != "body"))
                         finder.markSecretArgument(i);
                     continue;
                 }
@@ -3600,12 +4304,16 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                 {
                     finder.markSecretArgument(i, /* argument_is_named= */ true);
                 }
+                else if (isNamedCollectionHeaderValueKey(key))
+                {
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+                }
                 else if (key == "url")
                 {
                     String url;
                     if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                     {
-                        if (maskURLCredentials(url))
+                        if (maskFailoverURLCredentials(url))
                             finder.result.replaced_arguments[i] = "url = " + quoteString(url);
                     }
                     else
@@ -3624,7 +4332,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
         if (finder.tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
         {
             /// A readable url literal: mask only its credentials, keeping the host and path visible.
-            if (maskURLCredentials(uri))
+            if (maskFailoverURLCredentials(uri))
                 finder.result.replaced_arguments[url_offset] = quoteString(uri);
         }
         else
@@ -3633,7 +4341,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
             /// evaluate here; hide it whole rather than leak (fail closed).
             finder.markSecretArgument(url_offset);
         }
-    }};
+    }, .destination_keys = {"url", "headers"}};
 }
 
 void registerStorageURL(StorageFactory & factory);
@@ -3653,6 +4361,7 @@ void registerStorageURL(StorageFactory & factory)
             auto format_settings = StorageURL::getFormatSettingsFromArgs(args);
             auto context = args.getLocalContext();
             const bool is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
+            const bool may_keep_format_unresolved = is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
 
             ASTPtr partition_by;
             if (args.storage_def->partition_by)
@@ -3676,15 +4385,18 @@ void registerStorageURL(StorageFactory & factory)
                     context,
                     config.compression_method,
                     config.headers,
+                    config.body,
                     config.http_method,
                     partition_by,
                     /* distributed_processing */ false,
                     tableEngineURLCaller(),
-                    is_replayed_definition);
+                    is_replayed_definition,
+                    /* check_redirect_access */ false,
+                    may_keep_format_unresolved);
             }
 
-            if (args.mode <= LoadingStrictnessLevel::CREATE)
-                checkExperimentalURLWildcardFromIndexPages(context);
+            if (isFreshDefinition(args.mode))
+                checkURLWildcardFromIndexPagesAllowed(context);
 
             /// `getConfiguration` resolves `config.url` through `url_base`, but `engine_args[0]`
             /// still holds the raw user-provided URL. Without this override, e.g.
@@ -3708,6 +4420,7 @@ void registerStorageURL(StorageFactory & factory)
 
             auto configuration = std::make_shared<StorageWebConfiguration>(tableEngineURLCaller());
             configuration->is_replayed_definition = is_replayed_definition;
+            configuration->may_keep_format_unresolved = may_keep_format_unresolved;
             StorageObjectStorageConfiguration::initialize(*configuration, object_storage_args, context, /* with_table_structure */ false);
 
             /// Same contract as `createStorageObjectStorage`: only a user-issued `CREATE` applies the
@@ -3721,7 +4434,7 @@ void registerStorageURL(StorageFactory & factory)
 
             return std::make_shared<StorageObjectStorage>(
                 configuration,
-                configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, std::nullopt),
+                configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, /* credentials_provider */ nullptr),
                 context_copy,
                 args.table_id,
                 args.columns,
@@ -3743,6 +4456,7 @@ void registerStorageURL(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::URL,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = Settings::hasBuiltin,
             .supports_temporary = true,
         },
@@ -3754,7 +4468,7 @@ The `URL` engine is also a unified wrapper that dispatches to the right backend 
 
 Syntax: `URL(URL [,Format] [,CompressionMethod])`
 
-- The `URL` parameter must conform to the structure of a Uniform Resource Locator. For an `http`/`https` URL (the default backend), it must point to a server that uses HTTP or HTTPS, and getting a response from the server does not require any additional headers. A URL with a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, …) is instead delegated to the matching engine — see [Dispatching by URL scheme](#scheme-dispatch) below.
+- The `URL` parameter must conform to the structure of a Uniform Resource Locator. For an `http`/`https` URL (the default backend), it must point to a server that uses HTTP or HTTPS, and getting a response from the server does not require any additional headers. A URL with a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, `sftp://`, …) is instead delegated to the matching engine — see [Dispatching by URL scheme](#scheme-dispatch) below.
 
 - The `Format` must be one that ClickHouse can use in `SELECT` queries and, if necessary, in `INSERTs`. For the full list of supported formats, see [Formats](/reference/formats/index#formats-overview).
 
@@ -3782,7 +4496,7 @@ For example, for engine expression `URL('http://localhost/test.gzip')`, `gzip` c
 
 ## Dispatching by URL scheme {#scheme-dispatch}
 
-The `URL` engine is a unified wrapper on top of the other file- and object-storage engines: it dispatches to the right backend based on the URL scheme. `http`/`https` (and any unrecognized scheme) are served by the `URL` engine itself; `file://` is served by the [File](/reference/engines/table-engines/special/file) engine; `s3://`, `gs://`, `gcs://`, `oss://` by the [S3](/reference/engines/table-engines/integrations/s3) engine; `az://`, `azure://`, `abfss://`, `abfs://` by the [AzureBlobStorage](/reference/engines/table-engines/integrations/azureBlobStorage) engine; and `hdfs://` by the [HDFS](/reference/engines/table-engines/integrations/hdfs) engine.
+The `URL` engine is a unified wrapper on top of the other file- and object-storage engines: it dispatches to the right backend based on the URL scheme. `http`/`https` (and any unrecognized scheme) are served by the `URL` engine itself; `file://` is served by the [File](/reference/engines/table-engines/special/file) engine; `s3://`, `gs://`, `gcs://`, `oss://` by the [S3](/reference/engines/table-engines/integrations/s3) engine; `az://`, `azure://`, `abfss://`, `abfs://` by the [AzureBlobStorage](/reference/engines/table-engines/integrations/azureBlobStorage) engine; `hdfs://` by the [HDFS](/reference/engines/table-engines/integrations/hdfs) engine; and `sftp://` by the [SFTP](/reference/engines/table-engines/integrations/sftp) engine.
 
 Only the S3 schemes that the S3 URI mapper resolves to a concrete endpoint without extra configuration (`s3`, plus `gs`/`gcs`/`oss`) are dispatched. Other S3-compatible vendor schemes (`cos`, `obs`, `eos`, …) are region-specific and have no default endpoint mapping, so passing such a URL to the `URL` engine is treated as an unrecognized scheme and reported as an error; use the [S3](/reference/engines/table-engines/integrations/s3) engine directly (with `url_scheme_mappers` configured) for those backends.
 
@@ -3801,10 +4515,12 @@ respectively. For processing `POST` requests, the remote server must support
 
 You can limit the maximum number of HTTP GET redirect hops using the [max_http_get_redirects](/reference/settings/session-settings/max#max_http_get_redirects) setting.
 
+When used with the `url` table function, the request can carry an HTTP request body produced by a constant string or a `SELECT` subquery. See the [body argument](/reference/functions/table-functions/url#sending-a-body) of the `url` table function for details.
+
 ## Wildcards with HTTP index pages {#wildcards-with-http-index-pages}
 
-When [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) is enabled, the `URL` table engine can expand wildcards by fetching HTTP index pages and extracting links from them.
-This is the same mechanism as the [`url`](/reference/functions/table-functions/url#wildcards-with-http-index-pages) table function.
+By default, the `URL` table engine expands `*` and `**` in URL paths by reading HTTP directory listings, just like the [`url`](/reference/functions/table-functions/url#wildcards-with-http-index-pages) table function.
+Set [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) to `0` to prevent creating tables that use this feature. Existing tables continue to load.
 
 Expansion is limited by [max_http_index_page_size](/reference/settings/server-settings/settings/max#max_http_index_page_size) for each fetched index page and by [url_wildcard_max_directories_to_read](/reference/settings/session-settings/url#url_wildcard_max_directories_to_read) for recursive directory traversal.
 

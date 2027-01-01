@@ -1,6 +1,7 @@
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/FormatFactorySettings.h>
@@ -41,6 +42,7 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsBool parsedatetime_parse_without_leading_zeros;
     extern const SettingsBool parsedatetime_e_requires_space_padding;
     extern const SettingsBool function_locate_has_mysql_compatible_argument_order;
+    extern const SettingsBool function_concat_appends_elements_to_arrays_and_tuples;
     extern const SettingsBool least_greatest_legacy_null_behavior;
     extern const SettingsBool h3togeo_lon_lat_result_order;
     extern const SettingsGeoToH3ArgumentOrder geotoh3_argument_order;
@@ -83,6 +85,11 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsTimezone session_timezone;
 }
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
 {
     /// Registration rule: a setting belongs here when a function captures it at build time (in its constructor
@@ -90,6 +97,7 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     /// `ActionsDAG::Node::updateHash` (which sees only the function name, the result type name, the children and
     /// the constant values). A setting that changes the result *type* is already covered by the type name in the
     /// hash and does not need an entry.
+    /// Strings are hashed with their length first, so two adjacent ones cannot trade characters.
     SipHash hash;
     /// `formatDateTime` / `parseDateTime`.
     hash.update(settings[Setting::formatdatetime_f_prints_single_zero].value);
@@ -101,6 +109,8 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     hash.update(settings[Setting::parsedatetime_e_requires_space_padding].value);
     /// `locate` swaps its haystack and needle arguments.
     hash.update(settings[Setting::function_locate_has_mysql_compatible_argument_order].value);
+    /// `concat` with a leading `Dynamic` argument returns `Nullable(String)` in both modes, with different values.
+    hash.update(settings[Setting::function_concat_appends_elements_to_arrays_and_tuples].value);
     /// `least` / `greatest` propagate or skip NULL arguments.
     hash.update(settings[Setting::least_greatest_legacy_null_behavior].value);
     /// `h3ToGeo` swaps the tuple elements, `geoToH3` swaps the arguments.
@@ -164,13 +174,16 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     hash.update(static_cast<UInt64>(settings[Setting::date_time_output_format].value));
     hash.update(settings[Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands].value);
     hash.update(static_cast<UInt64>(settings[Setting::interval_output_format].value));
+    hash.update(settings[Setting::bool_true_representation].value.size());
     hash.update(settings[Setting::bool_true_representation].value);
+    hash.update(settings[Setting::bool_false_representation].value.size());
     hash.update(settings[Setting::bool_false_representation].value);
     hash.update(settings[Setting::allow_special_bool_values_inside_variant].value);
     hash.update(settings[Setting::output_format_decimal_trailing_zeros].value);
     hash.update(settings[Setting::output_format_always_write_decimal_point_in_float_and_decimal].value);
     hash.update(settings[Setting::output_format_float_precision].value);
     hash.update(settings[Setting::output_format_trim_fixed_string].value);
+    hash.update(settings[Setting::output_format_pretty_grid_charset].value.size());
     hash.update(settings[Setting::output_format_pretty_grid_charset].value);
     hash.update(settings[Setting::output_format_values_escape_quote_with_quote].value);
     hash.update(settings[Setting::input_format_null_as_default].value);
@@ -234,6 +247,7 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     /// (`KeyCondition` refuses to analyze exactly these for the same reason). The result type is the plain
     /// `DateTime` without a time zone in its name, so the same `s` parses to a different Unix timestamp in two
     /// sessions with an identical DAG hash.
+    hash.update(settings[Setting::session_timezone].value.size());
     hash.update(settings[Setting::session_timezone].value);
     return hash.get64();
 }
@@ -342,6 +356,12 @@ void QueryConditionCache::write(
 #endif
 
     auto [entry, inserted] = cache.getOrSet(key, load_func);
+
+    /// An entry with another number of marks was written for an earlier part with the same name.
+    if (entry->matching_marks.size() != marks_count)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The query condition cache entry for part {} has {} marks instead of {}",
+            part_name, entry->matching_marks.size(), marks_count);
 
     /// Try to avoid acquiring the RW lock below (*) by early-ing out. Matters for systems with lots of cores.
     {

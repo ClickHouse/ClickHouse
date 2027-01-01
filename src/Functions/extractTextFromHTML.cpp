@@ -2,6 +2,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/extractTextFromHTML.h>
 #include <base/find_symbols.h>
 #include <Common/StringUtils.h>
 
@@ -71,7 +72,7 @@ namespace
 
 inline bool startsWith(const char * s, const char * end, const std::string_view prefix)
 {
-    return s + prefix.length() < end && 0 == memcmp(s, prefix.data(), prefix.length());
+    return static_cast<size_t>(end - s) > prefix.length() && 0 == memcmp(s, prefix.data(), prefix.length());
 }
 
 inline bool checkAndSkip(const char * __restrict & s, const char * end, const std::string_view prefix)
@@ -95,7 +96,7 @@ bool processComment(const char * __restrict & src, const char * end)
         if (gt >= end)
             break;
 
-        if (gt > src + strlen("--") && gt[-1] == '-' && gt[-2] == '-')
+        if (static_cast<size_t>(gt - src) > strlen("--") && gt[-1] == '-' && gt[-2] == '-')
         {
             src = gt + 1;
             break;
@@ -170,7 +171,7 @@ bool processElementAndSkipContent(const char * __restrict & src, const char * en
     {
         const char * lt = find_first_symbols<'<'>(src, end);
         src = lt;
-        if (src + 1 >= end)
+        if (end - src <= 1)
             break;
 
         ++src;
@@ -289,6 +290,11 @@ size_t extract(const char * __restrict src, size_t size, char * __restrict dst)
 
 }
 
+size_t extractTextFromHTML(const char * src, size_t size, char * dst)
+{
+    return extract(src, size, dst);
+}
+
 
 class FunctionExtractTextFromHTML final : public IFunction
 {
@@ -312,8 +318,8 @@ public:
         if (!src)
              throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument for function {} must be string.", getName());
 
-        const ColumnString::Chars & src_chars = src->getChars();
-        const ColumnString::Offsets & src_offsets = src->getOffsets();
+        ColumnString::CharsView src_chars = src->getChars();
+        ColumnString::OffsetsView src_offsets = src->getOffsets();
 
         auto res = ColumnString::create();
 

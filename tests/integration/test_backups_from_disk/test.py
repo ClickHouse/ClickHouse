@@ -23,6 +23,11 @@ node = cluster.add_instance(
     "node",
     main_configs=["configs/backups_disk.xml"],
     external_dirs=["/backups/"],
+    # Several tests require the exact set of the errors counted in `system.errors` during a
+    # `RESTORE` (see `get_error_counts_delta`). The export of the system logs to the CI Logs cluster
+    # (see helpers/ci_logs_export.py) counts there the errors that its senders receive from that
+    # cluster, so the node is not exported.
+    with_ci_logs_export=False,
 )
 
 # The root of the "backups" disk inside the container (see configs/backups_disk.xml).

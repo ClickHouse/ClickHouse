@@ -1,0 +1,7 @@
+-- Tags: long
+-- Hash joins must agree across key types, layouts and AMAC modes, and match counts computed without a join.
+-- Check block boundaries and zero keys with a zero key in the right table, for `RIGHT` and `INNER ANY` joins.
+{% set test_section = 'blocks' -%}
+{% set test_variant = 'zero key in the right table' -%}
+{% set test_kinds = ['right all', 'inner any', 'inner any, keys only'] -%}
+{% include '05978_hash_join_amac_ring.lib.j2' %}

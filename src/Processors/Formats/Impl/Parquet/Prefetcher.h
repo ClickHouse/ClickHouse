@@ -12,6 +12,7 @@
 namespace DB
 {
 class ReadBuffer;
+class ReadBufferFromFileDescriptor;
 class SeekableReadBuffer;
 }
 
@@ -27,7 +28,21 @@ private:
     struct Task;
 
 public:
-    void init(ReadBuffer * reader_, const ReadOptions & options, FormatParserSharedResourcesPtr parser_shared_resources_);
+    /// Defined where `InMemoryFile` is complete.
+    Prefetcher();
+
+    /// If `is_cancelled` is given and gets set while the whole file is being read into memory (when the input is not
+    /// seekable), reading stops early: the caller has to check `is_cancelled` before using the data.
+    /// `remote_read_cost_model_`, if given, learns from this file's remote reads, and they are adapted to it.
+    void init(
+        ReadBuffer * reader_,
+        const ReadOptions & options,
+        FormatParserSharedResourcesPtr parser_shared_resources_,
+        const std::atomic<int> * is_cancelled = nullptr,
+        RemoteReadCostModel * remote_read_cost_model_ = nullptr);
+
+    /// Whether `init` can read only the needed ranges of the file. Otherwise it reads the whole file into memory.
+    static bool supportsRandomAccess(ReadBuffer & reader_, const ReadOptions & options);
 
     /// Waits for in-progress reads to complete, cancels queued reads that haven't started yet.
     ~Prefetcher();
@@ -44,6 +59,9 @@ public:
     /// If likely_to_be_used is true, Prefetcher will be more eager to piggy-back this range when
     /// reading other ranges.
     PrefetchHandle registerRange(size_t offset, size_t length, bool likely_to_be_used);
+
+    /// Already read bytes of the file at `offset`: finalizeRanges serves the registered ranges inside them from memory.
+    void keepTail(size_t offset, PaddedPODArray<char> && data);
 
     /// Called at most once, after all registerRange calls and before all enqueue/getRangeData calls.
     void finalizeRanges();
@@ -79,6 +97,9 @@ public:
     std::optional<AdjacentRanges> getAdjacentRanges(const VectorWithMemoryTracking<PrefetchHandle *> & handles);
     bool extendsAdjacentRanges(const AdjacentRanges & run, const AdjacentRanges & next) const;
 
+    /// Whether startPrefetch would read the unstarted of these requests without covering any other request; false if all are started.
+    bool readsSeparately(const VectorWithMemoryTracking<PrefetchHandle *> & handles);
+
     /// If prefetched, returns prefetched data.
     /// If prefetch in progress, waits for it to complete.
     /// If prefetch not started, reads the data right here.
@@ -89,6 +110,8 @@ public:
     void readSync(char * to, size_t n, size_t offset);
 
     size_t getFileSize() const { return file_size; }
+    /// `default_size`, or less (at least 128 KiB) where a request was measured to cost fewer bytes.
+    size_t remoteFooterReadSize(size_t default_size) const;
     bool isLocalFile() const { return is_local_file; }
     bool isEntireFileInMemory() const { return read_mode == ReadMode::EntireFileIsInMemory; }
 
@@ -97,6 +120,9 @@ public:
 
     /// Whether reads go through the page cache, whose cells can be much larger than the ranges read.
     bool readsThroughPageCache() const;
+
+    /// Whether [offset, offset + size) of the file is in a local cache (see SeekableReadBuffer::isRangeCachedLocally).
+    bool isRangeCachedLocally(size_t offset, size_t size) const;
 
 private:
     friend class PrefetchHandle;
@@ -211,12 +237,26 @@ private:
     std::mutex read_mutex;
     ReadMode read_mode{};
     SeekableReadBuffer * reader = nullptr;
-    PaddedPODArray<char> entire_file;
+    /// `reader` if it reads a local file with `pread`.
+    const ReadBufferFromFileDescriptor * fd_reader = nullptr;
+    /// The whole file, when the input is not seekable (`ReadMode::EntireFileIsInMemory`).
+    class InMemoryFile;
+    std::unique_ptr<InMemoryFile> entire_file;
 
     size_t file_size{};
     bool is_local_file = false;
+    /// See keepTail.
+    size_t tail_offset = 0;
+    PaddedPODArray<char> tail;
     size_t min_bytes_for_seek{};
+    /// splitRange reads a range shorter than this in one piece.
+    size_t min_bytes_for_page_read{};
+    size_t cache_min_bytes_for_seek{};
+    size_t cache_min_bytes_for_page_read{};
     size_t bytes_per_read_task{};
+
+    /// Learns the cost of a request from the S3 reads of the table read; null if the gap is not adapted.
+    RemoteReadCostModel * remote_read_cost_model = nullptr;
 
     std::shared_ptr<ShutdownHelper> shutdown = std::make_shared<ShutdownHelper>();
 
@@ -233,7 +273,7 @@ private:
     /// (One mutex for all tasks because it's not used frequently.)
     std::mutex exception_mutex;
 
-    void determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options);
+    void determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOptions & options, const std::atomic<int> * is_cancelled);
     /// Reads from the underlying ReadBuffer, for readSync and for tasks.
     void readImpl(char * to, size_t n, size_t offset);
     /// Creates and starts a Task covering this request and possibly other nearby ranges.
@@ -243,6 +283,22 @@ private:
     void pickRangesAndCreateTaskIfNotExists(RequestState *, const PrefetchHandle &, bool splitting, size_t start_offset, size_t end_offset, std::unique_lock<std::mutex> lock);
     /// Returns nullptr if the request already has a task. If set, only requests in `coalesce_only` are coalesced into it.
     Task * pickRangesAndCreateTaskLocked(RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset, const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_only);
+    struct PickedRanges
+    {
+        size_t start_idx;
+        size_t end_idx;
+        size_t start_offset;
+        size_t end_offset;
+        size_t total_length_of_covered_ranges;
+        /// The gap used instead of `min_bytes_for_seek`, 0 if none.
+        size_t adaptive_gap;
+    };
+    /// What a request was measured to cost in bytes, at least 64 KiB, if that is below `min_bytes_for_seek`; 0 otherwise.
+    size_t adaptiveGap() const;
+    /// The ranges a task for `initial_req` covers. A neighbour may be covered if it is in `coalesce_set`, or if `allow_incidental` and
+    /// its `allow_incidental_read` is set.
+    PickedRanges pickRangesLocked(const RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset,
+        const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_set, bool allow_incidental) const;
     static void decreaseTaskRefcount(Task * task, size_t amount);
     void scheduleTask(Task * task);
     Task::State runTask(Task * task);

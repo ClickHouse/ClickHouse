@@ -4,6 +4,8 @@
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/IAST.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -39,10 +41,17 @@ public:
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
+    /// The expressions are among `children` as well, so set them with `IAST::set`.
+    /// They are stored, and are evaluated later in the context of the query reading the table.
+    /// The settings of the query that creates the policy fix the meaning of the expressions, as they do for
+    /// every stored expression (the division of integers, the mode of `UNION`). But a pass that replaces
+    /// something with its value in the session of that query has to skip them: `currentDatabase`
+    /// in an expression is the database of the reader. See `AddDefaultDatabaseVisitor::visitDDLWithParent`.
     ASTPtr update_assignments;  // ASTExpressionList of ASTAssignment objects
     ASTPtr where_condition;
 
-    Int64 priority{};
+    /// Not set if the `PRIORITY` clause is omitted (so `ALTER` can tell "keep the current priority" from an explicit `PRIORITY 0`).
+    std::optional<Int64> priority;
 
     String getID(char) const override;
     ASTPtr clone() const override;
@@ -55,6 +64,12 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &update_assignments);
+        f(nullptr, &where_condition);
+    }
 };
 
 }

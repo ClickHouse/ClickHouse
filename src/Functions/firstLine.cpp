@@ -40,11 +40,11 @@ Returns the first line of a multi-line string.
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
-        R"(SELECT firstLine('foo\\nbar\\nbaz'))",
+        R"(SELECT firstLine('foo\nbar\nbaz'))",
         R"(
-┌─firstLine('foo\\nbar\\nbaz')─┐
-│ foo\nbar\nbaz                │
-└──────────────────────────────┘
+┌─firstLine('foo\nbar\nbaz')─┐
+│ foo                        │
+└────────────────────────────┘
         )"
     }
     };

@@ -46,11 +46,10 @@ const constexpr uint64_t allow_bool = (UINT64_C(1) << 0), allow_unsigned_int = (
                          allow_low_cardinality = (UINT64_C(1) << 17), allow_array = (UINT64_C(1) << 18), allow_map = (UINT64_C(1) << 19),
                          allow_tuple = (UINT64_C(1) << 20), allow_variant = (UINT64_C(1) << 21), allow_nested = (UINT64_C(1) << 22),
                          allow_ipv4 = (UINT64_C(1) << 23), allow_ipv6 = (UINT64_C(1) << 24), allow_geo = (UINT64_C(1) << 25),
-                         set_any_datetime_precision = (UINT64_C(1) << 26), set_no_decimal_limit = (UINT64_C(1) << 27),
-                         allow_fixed_strings = (UINT64_C(1) << 28), allow_time = (UINT64_C(1) << 29), allow_time64 = (UINT64_C(1) << 30),
-                         allow_int16 = (UINT64_C(1) << 31), allow_float64 = (UINT64_C(1) << 32), allow_bfloat16 = (UINT64_C(1) << 33),
-                         allow_qbit = (UINT64_C(1) << 34), allow_aggregate = (UINT64_C(1) << 35),
-                         allow_simple_aggregate = (UINT64_C(1) << 36);
+                         allow_fixed_strings = (UINT64_C(1) << 26), allow_time = (UINT64_C(1) << 27), allow_time64 = (UINT64_C(1) << 28),
+                         allow_int16 = (UINT64_C(1) << 29), allow_float64 = (UINT64_C(1) << 30), allow_bfloat16 = (UINT64_C(1) << 31),
+                         allow_qbit = (UINT64_C(1) << 32), allow_aggregate = (UINT64_C(1) << 33),
+                         allow_simple_aggregate = (UINT64_C(1) << 34);
 
 const constexpr uint64_t allow_replacing_mergetree
     = (UINT64_C(1) << 0),
@@ -284,6 +283,7 @@ String escapeSQLString(const String & s, char escape_char = '\'', bool escape_ba
 String urlEncodeQueryParam(const String & s);
 
 class RandomGenerator;
+struct SQLBase;
 
 class FuzzConfig
 {
@@ -296,6 +296,8 @@ public:
 
     LoggerPtr log;
     std::ofstream outf;
+    std::ofstream restore_plan_log;
+    uint64_t restore_plan_index = 0;
     DB::Strings collations;
     /// Formats loaded from `system.formats`. The defaults are used until the server is queried.
     DB::Strings in_formats = {"CSV", "TabSeparated", "Values", "JSONEachRow", "Native"};
@@ -370,6 +372,7 @@ public:
     bool set_smt_disk = true;
     bool has_distributed_cache = false;
     bool allow_query_oracles = true;
+    bool emit_restore_plans = false;
     bool allow_health_check = true;
     bool enable_compatibility_settings = false;
     bool enable_memory_settings = false;
@@ -377,6 +380,7 @@ public:
     bool enable_backups = true;
     bool enable_renames = true;
     bool enable_failpoints = true;
+    bool enable_http_client = false;
     /// With a dolor connection, also create the lake and `File` tables Spark writes, not only the streaming ones
     bool dolor_spark_tables = true;
     bool allow_nasty_identifiers = false;
@@ -429,7 +433,13 @@ public:
 
     FuzzConfig(DB::ClientBase * c, const String & path);
 
+    void logRestorePlan(const RandomGenerator & rg, const SQLBase & obj, SQLObject sobject);
     bool processServerQuery(bool outlog, const String & query);
+    static const std::vector<std::pair<String, String>> helper_query_settings;
+    /// `query` into the out file, with the session settings that break helper queries reset and `settings` appended
+    String helperQuery(const String & query, const String & format = "TabSeparated", const String & settings = "") const;
+    /// The client's session values of `helper_query_settings` that differ from the defaults, which the helper query hides
+    std::vector<std::pair<String, String>> changedHelperQuerySettings() const;
 
 private:
     template <typename T, typename ParseFunc>
@@ -455,7 +465,7 @@ private:
     void loadFunctions();
 
 public:
-    void loadServerConfigurations();
+    void loadServerConfigurations(RandomGenerator & rg);
 
     String getConnectionHostAndPort(bool secure) const;
 
@@ -519,6 +529,9 @@ public:
     void comparePerformanceResults(const String & oracle_name, PerformanceResult & server, PerformanceResult & peer) const;
 
     void validateClickHouseHealth();
+
+    /// Run `CHECK <target>`, e.g. `ALL TABLES` or `TABLE d.t`, and throw on a corrupted part
+    void checkTablesIntegrity(const String & target);
 };
 
 }

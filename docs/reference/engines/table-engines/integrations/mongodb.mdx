@@ -2,7 +2,6 @@
 description: 'MongoDB engine is read-only table engine which allows to read data from
   a remote collection.'
 sidebarTitle: 'MongoDB'
-slug: /engines/table-engines/integrations/mongodb
 title: 'MongoDB table engine'
 doc_type: 'reference'
 ---
@@ -59,18 +58,63 @@ ENGINE = MongoDB(uri, collection[, oid_columns]);
 
 | MongoDB                 | ClickHouse                                                            |
 |-------------------------|-----------------------------------------------------------------------|
-| bool, int32, int64      | *any numeric type except Decimals*, Boolean, String                   |
-| double                  | Float64, String                                                       |
+| bool, int32, int64      | *any numeric type*, Boolean, String                                   |
+| double                  | Float64, Decimal, String                                              |
+| Decimal128              | Decimal, Float32, Float64, String                                     |
 | date                    | Date, Date32, DateTime, DateTime64, String                            |
-| string                  | String, *any numeric type(except Decimals) if formatted correctly*    |
-| document                | String(as JSON)                                                       |
-| array                   | Array, String(as JSON)                                                |
+| string                  | String, FixedString, IPv4, IPv6, Enum, *any numeric type if formatted correctly* |
+| document                | Tuple, Map, JSON, String(as JSON)                                     |
+| array                   | Array, Tuple without element names, String(as JSON)                   |
 | oid                     | String                                                                |
 | binary                  | String if in column, base64 encoded string if in an array or document |
 | uuid (binary subtype 4) | UUID                                                                  |
 | *any other*             | String                                                                |
 
 If key is not found in MongoDB document (for example, column name doesn't match), default value or `NULL` (if the column is nullable) will be inserted.
+
+`Decimal` columns, and `Decimal128` values in `Float` columns and inside documents, are supported since version 27.1.
+Digits below the scale of a `Decimal` column are dropped.
+For a `Decimal` column, a value that does not fit, `NaN` and `Infinity` are errors.
+
+### Documents {#documents}
+
+Since version 27.1, a document can be read into these columns:
+
+- `Tuple` with element names. Fields are matched by name. A missing or null field gets the default value. Other fields are ignored.
+- `Map`. The field names are the keys.
+- `JSON`.
+
+Use `Array(Tuple(...))`, `Array(Map(...))` or `Array(JSON)` for an array of documents.
+
+The types in a `JSON` column are inferred as for JSON text:
+
+- A string with a date also becomes a date. If `date_time_input_format` is `basic`, `best_effort` is used instead.
+- Doubles without a fraction become `Int64`.
+- MongoDB dates become `DateTime64(9)`, or `String` outside the range of this type. For a typed path use `DateTime` or `DateTime64`, not `Date`.
+- `Decimal128` values are read as JSON numbers and can lose digits. To keep them, use a `Tuple` or a `Map` with a `Decimal` type.
+
+`FixedString`, `IPv4`, `IPv6`, `Enum` and `LowCardinality` columns are also supported since version 27.1.
+
+For example, this is a document of the collection `restaurants`:
+
+```javascript
+db.restaurants.insertOne({
+    "name": "Riviera Caterer",
+    "address": {"building": "2780", "coord": [-73.98241999999999, 40.579505], "street": "Stillwell Avenue", "zipcode": "11224"},
+    "grades": [{"date": new Date("2014-06-10"), "grade": "A", "score": 5}]
+});
+```
+
+```sql
+CREATE TABLE restaurants
+(
+    name String,
+    address Tuple(building String, coord Array(Float64), street String, zipcode String),
+    grades Array(Tuple(date DateTime, grade String, score Int32))
+) ENGINE = MongoDB('mongodb://user:pass@host/db', 'restaurants');
+
+SELECT name, address.street, grades.score FROM restaurants;
+```
 
 ### OID {#oid}
 
@@ -131,6 +175,21 @@ Only queries with simple expressions are supported (for example, `WHERE field = 
 Such expressions are translated to MongoDB query language and executed on the server side.
 You can disable all these restriction, using [mongodb_throw_on_unsupported_query](/reference/settings/session-settings/other#mongodb_throw_on_unsupported_query).
 In that case ClickHouse tries to convert query on best effort basis, but it can lead to full table scan and processing on ClickHouse side.
+
+Filters on these columns are not sent to MongoDB:
+
+- `Tuple`, `Map`, `JSON`, `LowCardinality`, `FixedString`, `IPv4`, `IPv6` and `Enum` columns, and arrays of these types.
+- Fields of a nested column, for example `address.building`.
+- `ALIAS` and virtual columns.
+
+Such filters need `mongodb_throw_on_unsupported_query = 0`, and ClickHouse reads the whole collection.
+`ORDER BY` such a column is done by ClickHouse. `ORDER BY` a field of a nested column needs this setting too.
+
+A filter on a `Decimal` column is sent to MongoDB as a wider range, and ClickHouse checks the rows again.
+`LIMIT` is then applied by ClickHouse.
+
+To filter by a `Decimal128` field, use a `Decimal` column.
+On a `Float` column MongoDB compares the exact stored value, and the decimal `0.1` is not equal to the `Float64` `0.1`.
 
 <Note>
 It's always better to explicitly set type of literal because Mongo requires strict typed filters.\
@@ -230,5 +289,7 @@ LIMIT 3;
 ## Troubleshooting {#troubleshooting}
 You can see the generated MongoDB query in DEBUG level logs.
 
-Implementation details can be found in [mongocxx](https://github.com/mongodb/mongo-cxx-driver) and [mongoc](https://github.com/mongodb/mongo-c-driver) documentations.
+The connection string options are described in the [MongoDB documentation](https://www.mongodb.com/docs/manual/reference/connection-string-options/).
+ClickHouse reads from the server that the connection string and its read preference select: a standalone server, a member of a replica set, or a router of a sharded cluster.
+Options that are meaningful only for connection pools, monitoring or writes are accepted and ignored.
 {/*AUTOGENERATED_END*/}

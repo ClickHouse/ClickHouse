@@ -73,7 +73,8 @@ void collectColumnPaths(
             /// The sizes of the inner arrays, then the null values of the innermost one
             while (ArrayType * inner = dynamic_cast<ArrayType *>(at->subtype.get()))
             {
-                next.path.emplace_back(ColumnPathChainEntry("size" + std::to_string(i++), &(*size_tp)));
+                next.path.emplace_back(ColumnPathChainEntry("size" + std::to_string(i), &(*size_tp)));
+                ++i;
                 paths.push_back(next);
                 next.path.pop_back();
                 at = inner;
@@ -1118,8 +1119,12 @@ void StatementGenerator::generateMergeTreeEngineDetails(
                 /// Add as a replica to another table
                 SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(replicated_tables));
 
-                b.shard_counter = rg.nextBool() ? t.shard_counter++ : t.shard_counter;
-                b.replica_counter = rg.nextBool() ? t.replica_counter++ : t.replica_counter;
+                b.shard_counter = t.shard_counter;
+                if (rg.nextBool())
+                    ++t.shard_counter;
+                b.replica_counter = t.replica_counter;
+                if (rg.nextBool())
+                    ++t.replica_counter;
                 b.replica_db = t.getDatabaseName();
                 b.replica_table = t.getBaseName(false);
                 b.shard_name = "s" + std::to_string(b.shard_counter);
@@ -1560,6 +1565,14 @@ bool StatementGenerator::generateEngineDetails(
     }
     else if (te->has_engine() && b.isFileLogEngine())
     {
+        if (b.integration == IntegrationCall::Dolor)
+        {
+            /// Ask dolor to create the directory or the file before ClickHouse creates the table over it
+            if (SQLTable * t = dynamic_cast<SQLTable *>(&b))
+            {
+                connections.createExternalDatabaseTable(rg, *t, entries, te);
+            }
+        }
         te->add_params()->set_svalue(b.getTablePath(rg, false));
         te->add_params()->set_svalue(b.file_format.value());
     }
@@ -2106,7 +2119,8 @@ void StatementGenerator::addTableColumnInternal(
         col.dmod = std::optional<DModifier>(DModifier::DEF_MATERIALIZED);
         fcall->mutable_func()->set_catalog_func("generateSerialID");
         /// Add precision modifier
-        fcall->add_args()->mutable_expr()->mutable_lit_val()->set_string_lit("id" + std::to_string(id_counter++));
+        fcall->add_args()->mutable_expr()->mutable_lit_val()->set_string_lit("id" + std::to_string(id_counter));
+        ++id_counter;
     }
     else
     {
@@ -2181,50 +2195,23 @@ String StatementGenerator::addTableColumn(
     auto & to_add = staged ? t.staged_cols : t.cols;
     const uint64_t type_mask_backup = this->next_type_mask;
 
-    if ((t.isMySQLEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)) || t.hasMySQLPeer())
-    {
-        this->next_type_mask &= ~(
-            allow_int128 | allow_dynamic | allow_JSON | allow_array | allow_map | allow_tuple | allow_variant | allow_nested | allow_geo
-            | set_no_decimal_limit | allow_qbit | allow_aggregate | allow_simple_aggregate);
-    }
-    if ((t.isPostgreSQLEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)) || t.hasPostgreSQLPeer())
-    {
-        this->next_type_mask &= ~(
-            allow_int128 | allow_unsigned_int | allow_dynamic | allow_JSON | allow_map | allow_tuple | allow_variant | allow_nested
-            | allow_geo | allow_qbit | allow_aggregate | allow_simple_aggregate);
-        if (t.hasPostgreSQLPeer())
-        {
-            /// Datetime must have 6 digits precision
-            this->next_type_mask &= ~set_any_datetime_precision;
-        }
-    }
-    if ((t.isSQLiteEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)) || t.hasSQLitePeer())
-    {
-        this->next_type_mask &= ~(
-            allow_int128 | allow_unsigned_int | allow_dynamic | allow_JSON | allow_array | allow_map | allow_tuple | allow_variant
-            | allow_nested | allow_geo | allow_qbit | allow_aggregate | allow_simple_aggregate);
-        if (t.hasSQLitePeer())
-        {
-            /// For bool it maps to int type, then it outputs 0 as default instead of false
-            /// For decimal it prints as text
-            this->next_type_mask &= ~(allow_bool | allow_decimals);
-        }
-    }
-    if ((t.isMongoDBEngine() && (t.isDeterministic() || rg.nextSmallNumber() < 8)))
-    {
-        this->next_type_mask &= ~(
-            allow_dynamic | allow_map | allow_tuple | allow_variant | allow_nested | allow_qbit | allow_aggregate | allow_simple_aggregate);
-    }
     if (t.hasDatabasePeer())
     {
         /// ClickHouse's UUID sorting order is different from other databases
         this->next_type_mask &= ~allow_uuid;
+        if (!t.hasClickHousePeer())
+        {
+            /// The peer returns these as another type, so the same query would fail there
+            this->next_type_mask &= ~(
+                allow_int128 | allow_unsigned_int | allow_dynamic | allow_JSON | allow_map | allow_tuple | allow_variant | allow_nested
+                | allow_geo | allow_qbit | allow_aggregate | allow_simple_aggregate | (t.hasPostgreSQLPeer() ? 0 : allow_array));
+        }
     }
     addTableColumnInternal(rg, t, modify, is_pk, special, col, cd);
+    this->next_type_mask = type_mask_backup;
 
     const String result_col_name = col.getColumnName();
     to_add[result_col_name] = std::move(col);
-    this->next_type_mask = type_mask_backup;
     return result_col_name;
 }
 
@@ -2233,28 +2220,11 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
     Expr * expr = idef->mutable_expr();
     const bool projection = usage == IndexUsage::ProjectionIndex;
     IndexType itpe = IndexType::IDX_set;
+    std::uniform_int_distribution<uint32_t> idx_range(
+        static_cast<uint32_t>(projection ? IndexType::IDX_basic : IndexType::IDX_set),
+        static_cast<uint32_t>(projection ? IndexType::IDX_commit_order : IndexType::IDX_text));
 
-    if (usage == IndexUsage::HypotheticalIndex)
-    {
-        /// `InterpreterHypotheticalObjectQuery` rejects text and vector similarity indexes with `NOT_IMPLEMENTED`
-        static const std::vector<IndexType> hypothetical_index_types
-            = {IndexType::IDX_set,
-               IndexType::IDX_minmax,
-               IndexType::IDX_bloom_filter,
-               IndexType::IDX_ngrambf_v1,
-               IndexType::IDX_tokenbf_v1,
-               IndexType::IDX_sparse_grams};
-
-        itpe = rg.pickRandomly(hypothetical_index_types);
-    }
-    else
-    {
-        std::uniform_int_distribution<uint32_t> idx_range(
-            static_cast<uint32_t>(projection ? IndexType::IDX_basic : IndexType::IDX_set),
-            static_cast<uint32_t>(projection ? IndexType::IDX_commit_order : IndexType::IDX_text));
-
-        itpe = (!projection && rg.nextMediumNumber() < 21) ? IndexType::IDX_text : static_cast<IndexType>(idx_range(rg.generator));
-    }
+    itpe = (!projection && rg.nextMediumNumber() < 21) ? IndexType::IDX_text : static_cast<IndexType>(idx_range(rg.generator));
 
     chassert(!t.cols.empty());
 
@@ -2484,6 +2454,13 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
             {
                 idef->add_params()->set_unescaped_sval("dictionary_block_size = " + std::to_string(rg.randomInt<uint32_t>(1, 512)));
             }
+            if (rg.nextSmallNumber() < 4)
+            {
+                /// Free positions between the elements of an `Array` row, 1 to 127; sometimes out of range
+                idef->add_params()->set_unescaped_sval(
+                    "position_increment_gap = "
+                    + std::to_string(rg.nextMediumNumber() < 91 ? rg.randomInt<uint32_t>(1, 127) : rg.randomInt<uint32_t>(0, 1000)));
+            }
             if (rg.nextBool())
             {
                 idef->add_params()->set_unescaped_sval(
@@ -2495,11 +2472,18 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
 
                 idef->add_params()->set_unescaped_sval("posting_list_block_size = " + std::to_string(next_dist(rg.generator)));
             }
-            if (rg.nextBool())
+            /// BM25 scoring needs an explicit codec other than `none`
+            const bool scoring = rg.nextMediumNumber() < 26;
+            if (scoring || rg.nextBool())
             {
-                static const DB::Strings post_codecs = {"none", "bitpacking", "pfor"};
+                static const DB::Strings post_codecs = {"bitpacking", "pfor", "none"};
+                const size_t ncodec = rg.randomInt<size_t>(0, scoring ? 1 : 2);
 
-                idef->add_params()->set_unescaped_sval("posting_list_codec = '" + rg.pickRandomly(post_codecs) + "'");
+                idef->add_params()->set_unescaped_sval("posting_list_codec = '" + post_codecs[ncodec] + "'");
+            }
+            if (scoring)
+            {
+                idef->add_params()->set_unescaped_sval("scoring = 'bm25'");
             }
         }
         break;
@@ -2527,7 +2511,8 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
         const String prefix = hypothetical ? "hi" : "i";
         uint32_t & counter = hypothetical ? t.hidx_counter : t.idx_counter;
 
-        idef->mutable_idx()->set_value(rg.nextIdentifier(prefix, counter++, fc.allow_nasty_identifiers));
+        idef->mutable_idx()->set_value(rg.nextIdentifier(prefix, counter, fc.allow_nasty_identifiers));
+        ++counter;
         if (rg.nextSmallNumber() < 7)
         {
             uint32_t granularity = 1;
@@ -2552,7 +2537,8 @@ void StatementGenerator::addTableProjection(RandomGenerator & rg, SQLTable & t, 
     const String prefix = hypothetical ? "hp" : "p";
     uint32_t & counter = hypothetical ? t.hproj_counter : t.proj_counter;
 
-    pdef->mutable_proj()->set_value(rg.nextIdentifier(prefix, counter++, fc.allow_nasty_identifiers));
+    pdef->mutable_proj()->set_value(rg.nextIdentifier(prefix, counter, fc.allow_nasty_identifiers));
+    ++counter;
     this->inside_projection = true;
     if (rg.nextBool())
     {
@@ -2642,7 +2628,8 @@ void StatementGenerator::addTimeSeriesColumn(RandomGenerator & rg, SQLTable & t,
 
 void StatementGenerator::addTableConstraint(RandomGenerator & rg, SQLTable & t, ConstraintDef * cdef)
 {
-    String crname = rg.nextIdentifier("c", t.constr_counter++, fc.allow_nasty_identifiers);
+    String crname = rg.nextIdentifier("c", t.constr_counter, fc.allow_nasty_identifiers);
+    ++t.constr_counter;
     std::uniform_int_distribution<uint32_t> constr_range(1, static_cast<uint32_t>(ConstraintDef::ConstraintType_MAX));
 
     cdef->set_ctype(static_cast<ConstraintDef_ConstraintType>(constr_range(rg.generator)));
@@ -2998,7 +2985,8 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
         {
             next.db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(attached_databases));
         }
-        next.counter = this->table_counter++;
+        next.counter = this->table_counter;
+        ++this->table_counter;
         next.name = rg.nextIdentifier("t", next.counter, fc.allow_nasty_identifiers);
     }
     ct->set_create_opt(
@@ -3056,7 +3044,8 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
         /// Adds a column, sometimes with an inline PRIMARY KEY, and sometimes as an engine parameter
         const auto add_column = [&](TableDefItem * ndef, const ColumnSpecial special, uint32_t & counter, const bool engine_param)
         {
-            const uint32_t cname = next.col_counter++;
+            const uint32_t cname = next.col_counter;
+            ++next.col_counter;
             const bool add_pkey = !added_pkey && rg.nextMediumNumber() < 4;
             const String ncol = addTableColumn(rg, next, cname, false, false, add_pkey, special, ndef->mutable_col_def());
 
@@ -3201,6 +3190,20 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
     }
     /// For catalog tables, they are already created in the catalog
     ct->set_if_not_exists(next.getLakeCatalog() != LakeCatalog::None);
+    /// ATTACH with a full definition takes it as stored, so the server skips the checks of a fresh CREATE.
+    /// `Ordinary` rejects a UUID and the others require one; get it wrong sometimes too
+    if (rg.nextMediumNumber() < 8)
+    {
+        ct->set_is_attach(true);
+        if ((next.db && next.db->isOrdinaryDatabase()) == (rg.nextMediumNumber() < 91))
+        {
+            ct->clear_uuid();
+        }
+        else
+        {
+            ct->set_uuid(rg.nextUUID());
+        }
+    }
     if (next.hasDatabasePeer())
     {
         flatTableColumnPath(0, next.cols, [](const SQLColumn & c) { return c.canBeInserted(); });
@@ -3216,6 +3219,10 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
 
     this->enforce_final = prev_enforce_final;
     this->allow_not_deterministic = prev_allow_not_deterministic;
+    if (next.supportsSQLSecurity() && !ct->has_table_as() && rg.nextSmallNumber() < 5)
+    {
+        setSQLSecurity(rg, true, false, ct->mutable_sql_security());
+    }
     if (rg.nextSmallNumber() < 3)
     {
         ct->set_comment(nextComment(rg));
@@ -3314,7 +3321,8 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
         {
             next.db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(attached_databases));
         }
-        next.counter = this->table_counter++;
+        next.counter = this->table_counter;
+        ++this->table_counter;
         next.name = rg.nextIdentifier("d", next.counter, fc.allow_nasty_identifiers);
     }
     cd->set_create_opt(
@@ -3469,7 +3477,8 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
     {
         SQLColumn col;
         DictionaryColumn * dc = i == 0 ? cd->mutable_col() : cd->add_other_cols();
-        const uint32_t ncname = col_counter++;
+        const uint32_t ncname = col_counter;
+        ++col_counter;
         const bool prev_allow_in_expression_alias = this->allow_in_expression_alias;
         const bool prev_allow_subqueries = this->allow_subqueries;
 
@@ -3573,7 +3582,8 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
         /// adding and reusing partitions runs. The sizes are multiples of the block size, and the write buffer fits in the file.
         const uint32_t block_size = rg.nextBool() ? 4096 : 8192;
         const uint32_t file_blocks = rg.randomInt<uint32_t>(1, 64);
-        const String ncache = "cache" + std::to_string(this->cache_counter++);
+        const String ncache = "cache" + std::to_string(this->cache_counter);
+        ++this->cache_counter;
         const std::filesystem::path & nfile = fc.server_file_path / ncache;
 
         add_layout_setting("PATH", "'" + nfile.generic_string() + "'");
@@ -3834,6 +3844,11 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
     {
         cd->set_comment(nextComment(rg));
     }
+    if (clickhouse_dsd && !clickhouse_dsd->has_user() && rg.nextSmallNumber() < 4)
+    {
+        /// Only for a source on this server without credentials, it says who reads it
+        setSQLSecurity(rg, false, true, cd->mutable_sql_security());
+    }
     const String dkey = next.name;
     this->staged_dictionaries[dkey] = std::move(next);
 }
@@ -3897,8 +3912,12 @@ void StatementGenerator::generateDatabaseEngineDetails(RandomGenerator & rg, SQL
             /// Add as a replica to another database
             std::shared_ptr<SQLDatabase> & db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(replicated_databases));
 
-            d.shard_counter = rg.nextBool() ? db->shard_counter++ : db->shard_counter;
-            d.replica_counter = rg.nextBool() ? db->replica_counter++ : db->replica_counter;
+            d.shard_counter = db->shard_counter;
+            if (rg.nextBool())
+                ++db->shard_counter;
+            d.replica_counter = db->replica_counter;
+            if (rg.nextBool())
+                ++db->replica_counter;
             /// At the moment, two replicas cannot share the same path
             d.keeper_path = "/clickhouse/databases/" + d.getName();
             d.shard_name = "s" + std::to_string(d.shard_counter);
@@ -4004,7 +4023,8 @@ void StatementGenerator::generateNextCreateDatabase(RandomGenerator & rg, Create
         next.cluster = rg.pickRandomly(fc.clusters);
         setClusterClause(rg, next.cluster, cd->mutable_cluster());
     }
-    next.name = rg.nextIdentifier("d", this->database_counter++, fc.allow_nasty_identifiers);
+    next.name = rg.nextIdentifier("d", this->database_counter, fc.allow_nasty_identifiers);
+    ++this->database_counter;
     next.setDatabasePath(rg, fc);
     if (next.random_engine)
     {
@@ -4064,7 +4084,8 @@ void StatementGenerator::generateNextCreatePolicy(RandomGenerator & rg, const bo
     }
     else
     {
-        next.name = rg.nextIdentifier("p", this->policy_counter++, fc.allow_nasty_identifiers);
+        next.name = rg.nextIdentifier("p", this->policy_counter, fc.allow_nasty_identifiers);
+        ++this->policy_counter;
     }
     next.table_key = t.getBaseName();
 

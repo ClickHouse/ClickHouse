@@ -4,7 +4,7 @@ title: 'خادم MCP في ClickStack'
 sidebarTitle: 'خادم MCP'
 description: 'ربط مساعدي الذكاء الاصطناعي بـ ClickHouse Observability باستخدام خادم بروتوكول سياق النموذج (MCP) في ClickStack'
 doc_type: 'guide'
-keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'AI', 'observability', 'ClickStack UI', 'Claude', 'Cursor', 'ClickHouse Cloud', 'OAuth']
+keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'AI', 'observability', 'ClickStack UI', 'Claude', 'Cursor', 'ClickHouse Cloud', 'OAuth', 'API key']
 ---
 
 يعتمد خادم MCP في ClickStack على [بروتوكول سياق النموذج (MCP)](https://modelcontextprotocol.io/) لتمكين مساعدي الذكاء الاصطناعي من التفاعل مع بيانات ClickHouse Observability لديك. وبمجرد الاتصال، يستطيع مساعد الذكاء الاصطناعي الاستعلام عن السجلات وبيانات التتبّع والمقاييس، وإدارة لوحات المعلومات والتنبيهات، واستكشاف مصادر البيانات، والتعامل مع عمليات البحث المحفوظة، وكل ذلك باللغة الطبيعية.
@@ -17,12 +17,13 @@ keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'AI', 'o
 
 ## الاتصال بـ ClickHouse Observability {#managed-clickstack}
 
-يتصل ClickHouse Observability عبر نقطة نهاية MCP السحابية على العنوان `https://mcp.clickhouse.cloud/clickstack`، ويستخدم OAuth 2.0 للتحقق من الهوية. ولا تدعم نقطة النهاية هذه المصادقة باستخدام مفتاح API.
+يتصل ClickHouse Observability عبر نقطة نهاية MCP السحابية على العنوان `https://mcp.clickhouse.cloud/clickstack`. ويستخدم العملاء OAuth 2.0 للتحقق من الهوية افتراضيًا. أما على المضيفات غير التفاعلية أو البعيدة التي يتعذّر فيها تسجيل الدخول عبر المتصفح، فيمكنك بدلًا من ذلك [التحقق من الهوية باستخدام مفتاح API لـ ClickHouse Cloud](#managed-api-key-authentication).
 
 ### المتطلبات المسبقة {#managed-prerequisites}
 
 * خدمة ClickHouse Cloud قيد التشغيل ومفعّل فيها [إمكانية المراقبة](/ar/clickstack/observability/getting-started)
 * [تفعيل MCP](/ar/products/cloud/features/ai-ml/mcp/remote-mcp#enable-remote-mcp-server) على الخدمة: افتح وحدة تحكم ClickHouse Cloud، وانقر على **Connect**، واختر **Connect with MCP**، ثم شغّل مفتاح التبديل
+* للمصادقة باستخدام مفتاح API: [مفتاح API لـ ClickHouse Cloud](/ar/cloud/manage/openapi) يتيح الوصول إلى المؤسسة والخدمة، ويتضمن صلاحية **View and Manage ClickStack API**
 
 ### نقطة النهاية {#managed-endpoint}
 
@@ -30,7 +31,7 @@ keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'AI', 'o
 https://mcp.clickhouse.cloud/clickstack
 ```
 
-تعتمد المصادقة على OAuth 2.0. فعند اتصال عميل MCP لأول مرة، يفتح نافذة في المتصفح لتسجّل الدخول باستخدام بيانات اعتماد ClickHouse Cloud الخاصة بك، دون الحاجة إلى مفتاح API.
+تعتمد المصادقة افتراضيًا على OAuth 2.0. فعند اتصال عميل MCP لأول مرة، يفتح نافذة في المتصفح لتسجّل الدخول باستخدام بيانات اعتماد ClickHouse Cloud الخاصة بك، دون الحاجة إلى مفتاح API عند استخدام OAuth.
 
 ### توصيل عميل MCP {#managed-connecting-a-client}
 
@@ -109,11 +110,90 @@ https://mcp.clickhouse.cloud/clickstack
   </Tab>
 </Tabs>
 
+### المصادقة باستخدام مفتاح API {#managed-api-key-authentication}
+
+<Warning>
+  المصادقة باستخدام مفتاح API غير مدعومة بعد لخدمات ClickHouse Observability المُدارة بالكامل، ومن المخطط دعمها لاحقاً. وإلى ذلك الحين، اتصل بالخدمات المُدارة بالكامل باستخدام [OAuth](#managed-connecting-a-client).
+</Warning>
+
+إذا كان عميل MCP لديك يعمل على مضيف بعيد أو غير تفاعلي يتعذّر فيه استخدام تدفق OAuth القائم على المتصفح، فتحقّق من الهوية باستخدام [مفتاح API لـ ClickHouse Cloud](/ar/cloud/manage/openapi) بدلاً من ذلك. وتعمل هذه الطريقة تماماً مثل [المصادقة باستخدام مفتاح API لخادم MCP الخاص بـ ClickHouse Cloud](/ar/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication).
+
+<Steps>
+  <Step title="إنشاء مفتاح API" id="api-key-create">
+    في وحدة تحكم ClickHouse Cloud، افتح مؤسستك واختر **API Keys**. أنشئ مفتاحاً بالحد الأدنى من الأدوار والصلاحيات التي يحتاجها عميل MCP على مستوى المؤسسة والخدمة، ثم نزّل معرّف المفتاح والـ secret الخاص به.
+
+    <Note>
+      يجب أن يتضمن دور المفتاح الصلاحية **View and Manage ClickStack API** للخدمة. وبدونها، يرفض خادم MCP المفتاح حتى لو كان يملك صلاحيات أخرى على مستوى المؤسسة أو الخدمة.
+    </Note>
+
+    <Warning>
+      لا تدعم مفاتيح API الخاصة بـ ClickStack MCP قوائم السماح المقتصرة على عناوين IP محددة. اضبط وصول IP للمفتاح على **Allow access from anywhere** (`0.0.0.0/0`).
+    </Warning>
+
+    لإنشاء المفتاح باستخدام [`clickhousectl`](/ar/concepts/features/interfaces/cli) بدلاً من ذلك، ابحث عن معرّف دور، ثم أنشئ المفتاح مع السماح بالوصول من أي مكان. يحتاج `clickhousectl` إلى مفتاح API موجود مسبقاً يملك صلاحية إنشاء المفاتيح:
+
+    ```bash
+    clickhousectl cloud org role list
+    clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+    ```
+
+    يعرض الأمر معرّف المفتاح الجديد والـ secret الخاص به مرة واحدة فقط، لذا احفظهما في مدير الأسرار لديك. وبدون `--ip-allow`، تبقى قائمة السماح لعناوين IP الخاصة بالمفتاح فارغة، فيُمنع أي وصول.
+  </Step>
+
+  <Step title="تفعيل نقطة نهاية API العامة للاستعلام" id="api-key-query-endpoint">
+    ينفّذ خادم MCP الاستعلامات الخاصة بمفتاح API عبر نقطة نهاية API العامة للاستعلام في الخدمة. هيّئها مرة واحدة على الخدمة التي يستهدفها عميل MCP:
+
+    1. تأكّد من أن الخدمة نشطة، ثم افتح **Settings** &gt; **Query API Endpoints**.
+    2. فعّل **Allow use of Query API Endpoints**.
+    3. إذا لم تكن هناك نقطة نهاية عامة، فاختر **Enable generic query API Endpoint**. اختر مفتاح API من الخطوة السابقة، وحدّد دور قاعدة بيانات يملك صلاحية القراءة على بيانات إمكانية المراقبة لديك، ثم أنشئ نقطة النهاية.
+    4. إذا كانت هناك نقطة نهاية عامة بالفعل، فعدّلها لإضافة مفتاح API إلى قائمة المفاتيح المسموح بها.
+
+    تحدّد أدوار قاعدة البيانات الخاصة بنقطة النهاية ما يمكن لمفتاح API الاستعلام عنه. ولا تُغني صلاحيات المؤسسة والخدمة وحدها عن ربط مفتاح API بنقطة النهاية.
+  </Step>
+
+  <Step title="إنشاء قيمة ترويسة التفويض" id="api-key-header">
+    يتوقع خادم MCP مصادقة HTTP Basic باستخدام الزوج `<key_id>:<key_secret>` مُرمّزاً بـ Base64. على مضيف MCP، وفّر بيانات الاعتماد عبر مدير الأسرار لديك ثم أنشئ قيمة الترويسة:
+
+    ```bash
+    export CLICKHOUSE_CLOUD_API_KEY="<key_id>"
+    export CLICKHOUSE_CLOUD_API_SECRET="<key_secret>"
+
+    export CH_AUTH="Basic $(
+      printf '%s:%s' \
+        "$CLICKHOUSE_CLOUD_API_KEY" \
+        "$CLICKHOUSE_CLOUD_API_SECRET" |
+      base64 | tr -d '\n'
+    )"
+    ```
+  </Step>
+
+  <Step title="توصيل عميل MCP" id="api-key-connect">
+    هيّئ أي عميل MCP يدعم **Streamable HTTP** مع ترويسات مخصّصة:
+
+    * **URL:** `https://mcp.clickhouse.cloud/clickstack?serviceId=<YOUR_SERVICE_ID>`
+    * **الترويسة:** `Authorization: Basic <BASE64_KEY_ID_AND_SECRET>` (قيمة `CH_AUTH`)
+    * **OAuth:** معطّل، إذا كان العميل يحاول استخدام OAuth افتراضياً
+
+    معرّف الخدمة إلزامي عند المصادقة باستخدام مفتاح API. فعلى خلاف OAuth، لا يُرجَع تلقائياً إلى خدمة افتراضية، لذا تفشل الطلبات التي لا تتضمن معرّف الخدمة. ويمكنك تمرير الترويسة `x-service-id: <YOUR_SERVICE_ID>` بدلاً من مَعلمة الاستعلام `serviceId`. انسخ معرّف الخدمة من **Team Settings → API &amp; Agents** في خدمتك، أو من عنوان URL الخاص بالخدمة في وحدة تحكم ClickHouse Cloud.
+  </Step>
+</Steps>
+
+تُنسب لوحات المعلومات والتنبيهات وعمليات البحث المحفوظة التي ينشئها عميل MCP باستخدام مفتاح API إلى اسم مفتاح API لا إلى مستخدم.
+
+<Note>
+  احرص على إتاحة `CH_AUTH` في كل جلسة للعميل، ولا تُودِع مفتاح API أو الـ secret أو قيمة `CH_AUTH` في نظام التحكم بالمصدر، فترميز Base64 لا يُشفّر بيانات الاعتماد.
+</Note>
+
 ### استهداف خدمة محددة {#managed-service-override}
 
-في غياب ترويسة `x-service-id`، تُوجَّه الطلبات افتراضيًا إلى أول خدمة لإمكانية المراقبة تم توفيرها لحسابك واستخدمها. لتغيير الخدمة الافتراضية، افتح **User Preferences** في ClickStack واختر خدمة افتراضية.
+عند استخدام OAuth، تُوجَّه الطلبات التي لا تتضمن معرّف خدمة افتراضيًا إلى أول خدمة لإمكانية المراقبة تم توفيرها لحسابك واستخدمها. لتغيير الخدمة الافتراضية، افتح **User Preferences** في ClickStack واختر خدمة افتراضية.
 
-لاستهداف خدمة محددة من عميل MCP بعينه، مرِّر `x-service-id: <YOUR_SERVICE_ID>` كترويسة في تهيئته. وتتجاوز هذه الترويسة الخدمة الافتراضية.
+لاستهداف خدمة محددة من عميل MCP بعينه، مرِّر معرّفها في تهيئته بإحدى الطريقتين التاليتين. ويتجاوز معرّف الخدمة الخدمة الافتراضية.
+
+* مَعلمة الاستعلام `serviceId`: `https://mcp.clickhouse.cloud/clickstack?serviceId=<YOUR_SERVICE_ID>`
+* الترويسة `x-service-id: <YOUR_SERVICE_ID>`
+
+عند استخدام [المصادقة بمفتاح API](#managed-api-key-authentication)، لا توجد خدمة افتراضية، لذا يكون معرّف الخدمة مطلوبًا.
 
 ## ما الذي يمكنك فعله باستخدام MCP؟ {#capabilities}
 
@@ -126,22 +206,41 @@ https://mcp.clickhouse.cloud/clickstack
 * **عمليات البحث المحفوظة** — إنشاء تعريفات عمليات البحث المحفوظة القابلة لإعادة الاستخدام وتحديثها وفحصها.
 * **خطافات الويب** — استعراض وجهات webhook المتاحة لإشعارات التنبيهات.
 * **الفرق** — استعراض الفرق التي ينتمي إليها المستخدم الحالي وتحديد الفريق النشط.
+* **حالة الخدمة** — مقارنة معدل النقل ومعدلات الأخطاء وزمن الانتقال عبر الخدمات لتحديد المشكلات والتغييرات بمرور الوقت.
+* **التحقيق** — استكشاف بنية التتبّع والعمليات المستهلكة للوقت، وتجميع الأحداث في [أنماط](/ar/clickstack/observability/features/event-patterns)، ومقارنة [السمات بين مجموعات الأحداث](/ar/clickstack/observability/features/event-deltas)، وتحديد الأنماط الناشئة أو المتلاشية.
 
 قد تتوسع مجموعة الأدوات المتاحة بمرور الوقت، وسيكتشف عميل MCP لديك الأدوات المتاحة تلقائيًا عند الاتصال.
+
+توفّر الأدوات تلميحات سلوكية يمكن لعملاء MCP الاستناد إليها عند تحديد ما إذا كان عليها طلب موافقتك.
 
 ## استكشاف الأخطاء وإصلاحها {#troubleshooting}
 
 <Accordion title="تدفق OAuth لا يكتمل">
-  * تأكد من أن عميل MCP الذي تستخدمه يدعم OAuth 2.0. فالعملاء التي لا تدعم سوى رمز حامل أو النقل عبر stdio لا يمكنها التحقق من الهوية مع نقطة نهاية Cloud.
-  * تحقق من أن متصفحك لا يحظر النافذة المنبثقة أو إعادة التوجيه الخاصة بـ OAuth.
-  * تحقق من أن حساب ClickHouse Cloud الخاص بك يملك صلاحية الوصول إلى المؤسسة والخدمة.
+  * تأكّد من أن عميل MCP الذي تستخدمه يدعم OAuth 2.0، إذ لا يمكن للعملاء التي تدعم نقل stdio فقط الاتصال بنقطة نهاية Cloud. إذا تعذّر على العميل إكمال OAuth، فـ[استخدم مفتاح API للتحقق من الهوية](#managed-api-key-authentication) بدلاً من ذلك.
+  * تحقّق من أن متصفحك لا يحظر النافذة المنبثقة الخاصة بـ OAuth أو عملية إعادة التوجيه.
+  * تحقّق من أن حساب ClickHouse Cloud الخاص بك يملك صلاحية الوصول إلى المؤسسة والخدمة.
 </Accordion>
 
-<Accordion title="MCP مفعّل لكن العميل يتعذّر عليه الاتصال">
-  * تأكد من أنك تستخدم نقطة نهاية إمكانية المراقبة (`https://mcp.clickhouse.cloud/clickstack`)، وليس نقطة نهاية MCP السحابية العامة (`https://mcp.clickhouse.cloud/mcp`).
-  * تحقق من أن [MCP مفعّل](/ar/products/cloud/features/ai-ml/mcp/remote-mcp#enable-remote-mcp-server) على الخدمة في وحدة تحكم ClickHouse Cloud.
+<Accordion title="أتلقى خطأ 401 أو 403 عند استخدام مفتاح API">
+  * تأكّد من أن ترويسة `Authorization` تستخدم المخطط `Basic` وليس `Bearer`، متبوعًا بالزوج `<key_id>:<key_secret>` المُرمَّز باستخدام Base64.
+  * تحقّق من أن القيمة المُرمَّزة لا تنتهي بسطر جديد؛ فالأمر `tr -d '\n'` الوارد في [المثال](#managed-api-key-authentication) يتكفّل بإزالته.
+  * تحقّق من أن دور المفتاح يتضمن صلاحية **View and Manage ClickStack API** للخدمة.
+  * تحقّق من ضبط إعداد الوصول عبر IP للمفتاح على **Allow access from anywhere** (`0.0.0.0/0`)، إذ إن المفاتيح المقيّدة بعناوين IP محددة غير مدعومة.
+  * تحقّق من أن المفتاح يملك صلاحية الوصول إلى المؤسسة والخدمة.
+  * تأكّد من أن الخدمة هي خدمة ClickHouse Cloud، وليست خدمة ClickHouse Observability مُدارة بالكامل، إذ لا تدعم الأخيرة مفاتيح API حتى الآن.
 </Accordion>
 
-<Accordion title="الطلبات تُوجَّه إلى خدمة غير مقصودة">
-  في غياب الترويسة `x-service-id`، تُوجَّه الطلبات افتراضيًا إلى أول خدمة إمكانية مراقبة جرى توفيرها واستخدامها في حسابك. يمكنك تغيير الخدمة الافتراضية من **User Preferences** في ClickStack، أو تمرير الترويسة لاستهداف خدمة محددة. راجع [استهداف خدمة محددة](#managed-service-override).
+<Accordion title="يتصل العميل باستخدام مفتاح API لكن الاستعلامات تفشل">
+  * مرّر معرّف الخدمة عبر مَعلمة الاستعلام `serviceId` أو الترويسة `x-service-id`، فهو مطلوب عند استخدام مفاتيح API.
+  * تحقّق من تفعيل **Allow use of Query API Endpoints** للخدمة، ومن أن نقطة نهاية API للاستعلام العامة تتضمن مفتاح API نفسه.
+  * تحقّق من أن دور قاعدة البيانات الخاص بنقطة النهاية يملك صلاحية قراءة بيانات إمكانية المراقبة لديك.
+</Accordion>
+
+<Accordion title="MCP مفعّل لكن العميل لا يستطيع الاتصال">
+  * تأكّد من أنك تستخدم نقطة نهاية إمكانية المراقبة (`https://mcp.clickhouse.cloud/clickstack`)، وليس نقطة نهاية MCP السحابية العامة (`https://mcp.clickhouse.cloud/mcp`).
+  * تحقّق من أن [MCP مفعّل](/ar/products/cloud/features/ai-ml/mcp/remote-mcp#enable-remote-mcp-server) على الخدمة في وحدة تحكم ClickHouse Cloud.
+</Accordion>
+
+<Accordion title="تُرسَل الطلبات إلى خدمة خاطئة">
+  عند استخدام OAuth، تُوجَّه الطلبات التي لا تتضمن معرّف خدمة افتراضيًا إلى أول خدمة إمكانية مراقبة جرى توفيرها واستخدامها في حسابك. يمكنك تغيير الخدمة الافتراضية من **User Preferences** في ClickStack، أو تمرير مَعلمة الاستعلام `serviceId` أو الترويسة `x-service-id` لاستهداف خدمة محددة. راجع [استهداف خدمة محددة](#managed-service-override).
 </Accordion>

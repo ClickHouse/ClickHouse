@@ -92,6 +92,9 @@ struct SelectQueryOptions
     /// The query as received from the initiator of a distributed read, not a subquery of it.
     bool is_secondary_query_root = false;
 
+    /// Overrides `Context::isCompoundTableIdentifierQualificationAllowed` for a query analyzed from an AST; unset keeps the context's value.
+    std::optional<bool> allow_compound_table_identifier_qualification;
+
     SelectQueryOptions( /// NOLINT(google-explicit-constructor)
         QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,
         size_t subquery_depth_ = 0,
@@ -113,6 +116,9 @@ struct SelectQueryOptions
         out.is_local_shard_plan = false;
         out.is_local_plan_for_distributed_query = false;
         out.is_secondary_query_root = false;
+        /// `ignore_rename_columns` is about the header of the table read that `resolveStorages` rebuilds, not of the plans
+        /// nested in it: a subquery (e.g. the `IN` of a row policy) must keep the column identifiers its own actions expect.
+        out.ignore_rename_columns = false;
         ++out.subquery_depth;
         out.is_subquery = true;
         return out;
@@ -233,6 +239,12 @@ struct SelectQueryOptions
     SelectQueryOptions & secondaryQueryRoot(bool value = true)
     {
         is_secondary_query_root = value;
+        return *this;
+    }
+
+    SelectQueryOptions & allowCompoundTableIdentifierQualification(bool value = true)
+    {
+        allow_compound_table_identifier_qualification = value;
         return *this;
     }
 };

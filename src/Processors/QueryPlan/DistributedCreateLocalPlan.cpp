@@ -26,6 +26,10 @@ std::unique_ptr<QueryPlan> createLocalPlan(
 
     auto query_plan = std::make_unique<QueryPlan>();
     auto new_context = Context::createCopy(context);
+    /// Table names in the query are printed from the initiator's resolved query tree: compound names are read as written.
+    new_context->setAllowCompoundTableIdentifierQualification(false);
+    /// This plan stands in for a remote shard: the setting, inherited through the context copy, stays on, so the
+    /// generated text is resolved here ignoring case, as a shard resolves the text it receives.
 
     /// The local shard reads the table itself, like the remote shards do: the inserted block
     /// of a materialized view (whose query contains this `remote` or `Distributed` read) must not
@@ -47,8 +51,6 @@ std::unique_ptr<QueryPlan> createLocalPlan(
     select_query_options.is_local_shard_plan = !build_logical_plan
         && (processed_stage == QueryProcessingStage::WithMergeableState
             || processed_stage == QueryProcessingStage::WithMergeableStateAfterAggregationAndLimit);
-    /// A logical plan is serialized and shipped to a shard, which sends the blocks back over the
-    /// network, so it must keep marshalling. Only the plan executed in this process must skip it.
     select_query_options.is_local_plan_for_distributed_query = !build_logical_plan;
 
     /// The query is printed from the initiator's resolved query tree.

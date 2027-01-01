@@ -27,7 +27,6 @@ function run_query()
         --workload "$workload"
         --max_bytes_before_external_set 0
         --max_bytes_ratio_before_external_set 0
-        --enable_adaptive_memory_spill_scheduler 0
         --enable_adaptive_aggregator 0
         --enable_parallel_replicas 0
         --use_index_for_in_with_subqueries 1
@@ -72,9 +71,11 @@ INSERT INTO set_spill SELECT number FROM numbers(30000);
 
 # PK analysis builds this set in a separate pipeline. The reader must keep it spillable in
 # `PREWHERE`, while preserving the explicit elements used to select marks.
+# Blocks of one granule keep the readers running until the strings exceed the soft limit.
 run_query prewhere "
     SELECT count(), sum(k), length(groupArray(repeat('x', 16384))) FROM set_spill
     PREWHERE k IN (SELECT toUInt128(if(number < 10000, number * 2, 10000000 + number)) FROM numbers(140000))
+    SETTINGS max_block_size = 1024
 "
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"

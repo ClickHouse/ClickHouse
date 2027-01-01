@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <base/types.h>
 
 #include <functional>
@@ -16,7 +17,6 @@ namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 class ISerialization;
 using SerializationPtr = std::shared_ptr<const ISerialization>;
 class SerializationInfo;
@@ -110,7 +110,6 @@ struct SerializationSubstream
 
         NullableElements,
         NullMap,
-        NullMapHidden,
         SparseNullMap,
 
         TupleElement,
@@ -162,6 +161,11 @@ struct SerializationSubstream
         ObjectTypedSharedDataHeader,
         ObjectTypedSharedDataPathsData,
         ObjectTypedSharedDataPathsMarks,
+        /// The regions of the paths' substreams and their marks slices (layout REGIONS), read through views.
+        ObjectTypedSharedDataPathsRegionData,
+        ObjectTypedSharedDataPathsRegionMarks,
+        /// The SHARED typed paths of Object stored in the streams of ordinary typed paths, each behind ObjectTypedPath.
+        ObjectTypedSharedDataPaths,
         /// A SHARED typed path of Object: the identity element of the resolved path, with no file of its own.
         ObjectTypedSharedDataPath,
         ObjectStructure,
@@ -182,14 +186,34 @@ struct SerializationSubstream
     };
 
     /// Types of substreams that can have arbitrary name.
-    static const std::set<Type> named_types;
+    static constexpr bool isNamedType(Type type)
+    {
+        switch (type)
+        {
+            case StringSizes:
+            case InlinedStringSizes:
+            case TupleElement:
+            case NamedOffsets:
+            case NamedNullMap:
+            case NamedVariantDiscriminators:
+            case QuantizedCodes:
+            case ProductQuantizationCodebook:
+            case MapKeyValue:
+            case ObjectDistinctPaths:
+            case ObjectSubObject:
+            case ObjectCombinedPath:
+                return true;
+            default:
+                return false;
+        }
+    }
 
     Type type = Type::Regular;
 
     /// The name of a variant element type.
     String variant_element_name;
 
-    /// Name of substream for type from 'named_types'.
+    /// Name of substream for a type for which `isNamedType` is true.
     String name_of_substream;
 
     /// Path name for Object type elements.
@@ -205,6 +229,11 @@ struct SerializationSubstream
         size_t uncompressed = 0;
     };
     std::optional<SizeHint> size_hint;
+
+    /// For a stream living in a slice of a shared file, set by such a serialization on the element its path inside
+    /// the slice starts with; the path is otherwise the stream's own. Defined in SubstreamView.h.
+    struct StreamView;
+    std::shared_ptr<const StreamView> view;
 
     /// Data for current substream.
     SerializationSubstreamData data;

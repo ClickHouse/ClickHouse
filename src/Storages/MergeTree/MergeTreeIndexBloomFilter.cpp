@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
@@ -194,7 +195,7 @@ ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)
 
         set_elements.emplace_back(set_element->convertToFullColumnIfConst());
 
-    return {ColumnTuple::create(set_elements), std::make_shared<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
+    return {ColumnTuple::create(set_elements), make_intrusive<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
 }
 
 bool hashMatchesFilter(const BloomFilterPtr& bloom_filter, UInt64 hash, size_t hash_functions)
@@ -223,7 +224,7 @@ bool maybeTrueOnBloomFilter(const IColumn * hash_column, const BloomFilterPtr & 
                                  hash_functions);
     }
 
-    const ColumnUInt64::Container & hashes = non_const_column->getData();
+    ColumnUInt64::ContainerView hashes = non_const_column->getData();
 
     if (match_all)
     {
@@ -431,7 +432,10 @@ private:
                 return query_argument && query.scope->depth == index.scope->depth && query_argument == getLambdaArgumentIndex(index);
             }
             case ActionsDAG::ActionType::FUNCTION:
-                if (query.node->function_base->getName() != index.node->function_base->getName())
+                /// The same structure does not give the same value with other names of the arguments, e.g. for
+                /// `formatRow('JSONEachRow', x, toUInt8(1))` and `formatRow('JSONEachRow', x, 1)`.
+                if (query.node->function_base->getName() != index.node->function_base->getName()
+                    || !haveSameUsedArgumentNames(*query.node->function_base, *index.node->function_base))
                     return false;
                 [[fallthrough]];
             case ActionsDAG::ActionType::ARRAY_JOIN:
@@ -596,7 +600,7 @@ std::optional<MapIndexInfo> tryParseMapSubcolumn(
 
     auto key_column = key_type->createColumn();
     ReadBufferFromString buf(serialized_key);
-    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, FormatSettings());
+    key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
 
     Field key_field;
     key_column->get(0, key_field);
@@ -791,7 +795,17 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
         }
     }
 
-    return traverseFunction(node, out, nullptr /*parent*/);
+    if (traverseFunction(node, out, nullptr /*parent*/))
+        return true;
+
+    /// A 0/1 function used as the predicate selects the same rows as `f = 1`, e.g. `has(arr, 'x')` with `INDEX i has(arr, 'x')`.
+    if (node.isFunction() && node.toFunctionNode().getFunctionBase()->isBooleanValued())
+    {
+        out = RPNElement();
+        return traverseTreeEquals("equals", node, make_intrusive<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
+    }
+
+    return false;
 }
 
 namespace
@@ -841,9 +855,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
         auto arg = function.getArgumentAt(0);
         if (auto json_info = tryMatchNodeToJSONIndex(arg, json_index_columns, "JSONAllPaths", json_argument_types, is_shadowing_json_subcolumn))
         {
-            auto arg_type = arg.getDAGNode()->result_type;
-            /// It doesn't make sense to use bloom filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-            if (!canContainNull(*arg_type))
+            /// Where a missing path does not read NULL, e.g. for a non-Nullable type, isNotNull holds there.
+            auto missing_path_column = createMissingJSONPathColumn(arg);
+            if (!missing_path_column || !missing_path_column->isNullAt(0))
                 return false;
 
             fillJSONPathBloomPredicate(*json_info, header, out);
@@ -857,7 +871,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         auto arg = function.getArgumentAt(0);
         if (isString(removeNullable(removeLowCardinality(arg.getDAGNode()->result_type))))
-            return traverseTreeEquals("equals", arg, std::make_shared<DataTypeString>(), Field(String()), out, nullptr);
+            return traverseTreeEquals("equals", arg, make_intrusive<DataTypeString>(), Field(String()), out, nullptr);
     }
 
     if (arguments_size != 2)
@@ -875,7 +889,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         /// A bloom filter only answers "may be present", so a negated set atom holds for any granule
         /// that has one other value and can never skip one.
-        if (function_name == "notIn" || function_name == "globalNotIn")
+        if (function_name == "notIn" || function_name == "globalNotIn" || function_name == "notNullIn"
+            || function_name == "globalNotNullIn")
             return false;
 
         if (auto future_set = rhs_argument.tryGetPreparedSet(); future_set)
@@ -900,7 +915,10 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
         function_name == "mapContainsValue" ||
         function_name == "indexOf" ||
         function_name == "hasAny" ||
-        function_name == "hasAll")
+        function_name == "hasAll" ||
+        function_name == "hasSubstr" ||
+        function_name == "startsWith" ||
+        function_name == "endsWith")
     {
         Field const_value;
         DataTypePtr const_type;
@@ -1005,8 +1023,12 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-        if (nullable_column && !index_type->isNullable() && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
-            return false;
+        if (nullable_column && !index_type->isNullable())
+        {
+            auto null_map = nullable_column->tryGetNullMapData();
+            if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
+                return false;
+        }
 
         const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, index_type);
 
@@ -1016,6 +1038,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         if ((function_name == "in" || function_name == "globalIn")
             && setHasEmptyArray(index_type, converted_column, row_size))
             return false;
+
+        /// `IN` matches `-0.` and `0.` as equal (the set holds only `0.`), but the index stores the hash of
+        /// the original representation, so a granule with only `-0.` would be skipped. Do not use the index then.
+        /// Check the set elements before the conversion as well: a zero converted to a `String` index type is `'0'`,
+        /// while `IN` compares in the type of the set, where the stored `'-0'` is equal to it.
+        for (size_t i = 0; i < row_size; ++i)
+            if (anyFieldSatisfies((*column)[i], isFloatZeroField) || anyFieldSatisfies((*converted_column)[i], isFloatZeroField))
+                return false;
 
         out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithColumn(index_type, converted_column, 0, row_size)));
 
@@ -1047,11 +1077,14 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
         auto key_type = key_node.getDAGNode()->result_type;
 
-        /// Check safety: if key type is non-Nullable and the set contains the default value,
+        /// Check safety: if a missing path does not read NULL and the set contains what it reads,
         /// we cannot skip granules where the path is absent.
-        if (!canContainNull(*key_type))
+        auto default_column_to_check = createMissingJSONPathColumn(key_node);
+        if (!default_column_to_check)
+            return false;
+
+        if (!default_column_to_check->isNullAt(0))
         {
-            auto default_column_to_check = key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
             ColumnWithTypeAndName default_column_with_type_to_check{default_column_to_check, key_type, ""};
             ColumnsWithTypeAndName default_columns_with_type_to_check = {default_column_with_type_to_check};
             auto result = prepared_set->execute(default_columns_with_type_to_check, false);
@@ -1191,8 +1224,9 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
     /// A NULL of a set, e.g. inside a tuple element, does not cast to a non-`Nullable` element type and matches no element.
     const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-    if (nullable_column && !canContainNull(*array_nested_type)
-        && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+    auto null_map = nullable_column ? nullable_column->tryGetNullMapData() : std::nullopt;
+    if (null_map && !canContainNull(*array_nested_type)
+        && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
         return false;
 
     const auto & converted_column = castColumn(ColumnWithTypeAndName{column, type, ""}, array_nested_type);
@@ -1207,8 +1241,8 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
 
 
 /// The array-search functions coerce the constant with CAST before comparing it to the elements:
-/// `hasAny`/`hasAll`, and `has`/`indexOf` over a `FixedString` element, cast both sides to the least
-/// supertype (hasAllAny.h, arrayIndex.h `executeGeneric`), and `has`/`indexOf` over a `LowCardinality`
+/// `hasAny`/`hasAll`/`hasSubstr`, `startsWith`/`endsWith` over arrays, and `has`/`indexOf` over a `FixedString` element,
+/// cast both sides to the least supertype (hasAllAny.h, FunctionStartsEndsWith.h, arrayIndex.h `executeGeneric`), and `has`/`indexOf` over a `LowCardinality`
 /// element cast the constant straight to the dictionary type (LowCardinalityExecutionHelpers.h
 /// `dictionaryIndexForConstant`). A CAST of `FixedString` to `String` strips the trailing zero
 /// padding, while `convertFieldToType` keeps it, so the index hashed a value the function never
@@ -1266,7 +1300,7 @@ static bool searchFunctionCoercesConstant(const DataTypePtr & value_type, const 
 /// elements do coerce.
 /// Over `Enum` values a `String` or `FixedString` constant is compared by the name of the enum value,
 /// after the cast of both arguments to their common type `String`, which strips the padding of a
-/// `FixedString` (arrayIndex.h `executeGeneric`, hasAllAny.h). Do the same, and return the value of the
+/// `FixedString` (arrayIndex.h `executeGeneric`, hasAllAny.h, FunctionStartsEndsWith.h). Do the same, and return the value of the
 /// enum to hash. A name that is not in the `Enum` does not throw there, it does not match, so return a
 /// null `Field` for it: the caller declines the index instead of throwing `UNKNOWN_ELEMENT_OF_ENUM`
 /// while it is prepared. Returns `std::nullopt` when the constant is not a name of an enum value.
@@ -1320,7 +1354,7 @@ static ColumnPtr createColumnFromConstantArray(
         if ((f.isNull() && !is_nullable) || f.isDecimal(f.getType())) /// NOLINT(readability-static-accessed-through-instance)
             return nullptr;
 
-        /// `has`, `hasAny` and `hasAll` compare a `String` or `FixedString` constant with an `Enum` by the name
+        /// `has`, `hasAny`, `hasAll`, `hasSubstr`, `startsWith` and `endsWith` compare a `String` or `FixedString` constant with an `Enum` by the name
         /// of the enum value, see `tryConvertEnumNameConstant`.
         std::optional<Field> enum_value = tryConvertEnumNameConstant(f, element_type, actual_type);
 
@@ -1332,6 +1366,11 @@ static ColumnPtr createColumnFromConstantArray(
         else
             converted = convertFieldToType(f, *actual_type, element_type.get());
         if (converted.isNull())
+            return nullptr;
+
+        /// `-0.` and `0.` compare equal, while the index stores the hash of each value's bits,
+        /// so a granule holding only the other zero would be skipped.
+        if (isFloatZeroField(converted))
             return nullptr;
 
         /// `has(<constant array>, <indexed scalar>)` compares the `Field`s without a cast, and an
@@ -1521,17 +1560,45 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 out.predicate.emplace_back(std::make_pair(position, BloomFilterHash::hashWithColumn(actual_type, column, 0, column->size())));
             }
         }
-        else if (function_name == "hasAny" || function_name == "hasAll")
+        else if (function_name == "hasAny" || function_name == "hasAll" || function_name == "hasSubstr" || function_name == "startsWith" || function_name == "endsWith")
         {
             if (!array_type)
                 return false;
 
             const DataTypePtr actual_type = BloomFilter::getPrimitiveType(array_type->getNestedType());
+
+            /// `hasSubstr`, `startsWith` and `endsWith` compare the needle with the elements in their least
+            /// supertype, while `createColumnFromConstantArray` converts the needle straight to the element type.
+            /// For other type pairs that conversion can throw where the comparison does not (a `Float64` or
+            /// undeclared integer needle against `Enum` elements, an `IPv4` needle against `UInt32` elements),
+            /// or hash another value than the compared one (a date or time needle, whose common type can be
+            /// interpreted in the session time zone), so use the index only for the pairs where both agree:
+            /// an empty needle, the same type (a float zero is declined per value), integers (see
+            /// `bloomFilterHashDomainMatches`), and strings against strings or `Enum` names, which
+            /// `createColumnFromConstantArray` coerces like the cast.
+            if (function_name != "hasAny" && function_name != "hasAll")
+            {
+                const auto * value_array_type = value_type
+                    ? typeid_cast<const DataTypeArray *>(removeLowCardinalityAndNullable(value_type).get())
+                    : nullptr;
+                if (!value_array_type)
+                    return false;
+
+                const DataTypePtr value_element_type = removeLowCardinalityAndNullable(value_array_type->getNestedType());
+                const bool converts_like_supertype = isNothing(value_element_type)
+                    || value_element_type->equals(*actual_type)
+                    || bloomFilterHashDomainMatches(value_element_type, actual_type)
+                    || (isStringOrFixedString(value_element_type) && (isStringOrFixedString(actual_type) || isEnum(actual_type)));
+                if (!converts_like_supertype)
+                    return false;
+            }
+
             ColumnPtr column = createColumnFromConstantArray(value_field, value_type, actual_type, /*coerce_like_search_function=*/ true);
 
             if (!column)
                 return false;
 
+            /// Matching a constant subarray, prefix or suffix implies `hasAll` over its elements.
             out.function = function_name == "hasAny" ?
                 RPNElement::FUNCTION_HAS_ANY :
                 RPNElement::FUNCTION_HAS_ALL;
@@ -1591,8 +1658,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
         if (function_name != "equals")
             return false;
 
-        auto key_type = key_node.getDAGNode()->result_type;
-        if (!isJSONPathFilterSafe(key_type, value_field, value_type))
+        if (!isJSONPathFilterSafe(key_node, value_field, value_type))
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
@@ -1860,7 +1926,7 @@ MergeTreeIndexPtr bloomFilterIndexCreator(
         std::move(metadata_snapshot), index, bits_per_row_and_size_of_hash_functions.first, bits_per_row_and_size_of_hash_functions.second);
 }
 
-void bloomFilterIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & /*settings*/)
+void bloomFilterIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & /*settings*/)
 {
     assertIndexColumnsType(index.sample_block);
 
@@ -1870,7 +1936,7 @@ void bloomFilterIndexValidator(const IndexDescription & index, bool attach, cons
     /// mutation of the table, and the natural recovery - `DROP INDEX` - is refused while one of those
     /// failed mutations is pending. Reject it here, like a nested array already is. Not on `ATTACH`:
     /// a table created before this check must still load, so that its index can be dropped.
-    if (!attach)
+    if (!is_stored_definition)
     {
         for (const auto & type : index.sample_block.getDataTypes())
         {
@@ -1882,7 +1948,7 @@ void bloomFilterIndexValidator(const IndexDescription & index, bool attach, cons
 
     if (index.arguments && index.arguments->children.size() > 1)
     {
-        if (!attach) /// This is for backward compatibility.
+        if (!is_stored_definition) /// This is for backward compatibility.
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "BloomFilter index cannot have more than one parameter.");
     }
 
@@ -1890,7 +1956,7 @@ void bloomFilterIndexValidator(const IndexDescription & index, bool attach, cons
     {
         auto argument = getFieldFromIndexArgumentAST(index.arguments->children[0]);
 
-        if (!attach && (argument.getType() != Field::Types::Float64 || argument.safeGet<Float64>() < 0 || argument.safeGet<Float64>() > 1))
+        if (!is_stored_definition && (argument.getType() != Field::Types::Float64 || argument.safeGet<Float64>() < 0 || argument.safeGet<Float64>() > 1))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The BloomFilter false positive must be a double number between 0 and 1.");
     }
 }

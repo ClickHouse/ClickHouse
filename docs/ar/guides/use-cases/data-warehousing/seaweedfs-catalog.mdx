@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   يعمل التكامل مع كتالوج SeaweedFS مع جداول Iceberg فقط.
 </Note>
@@ -25,7 +21,7 @@ SeaweedFS هو مخزن موزّع مفتوح المصدر للملفات وال
 * **صيانة من جانب الخادم** - ضغط تلقائي لملفات Parquet وانتهاء صلاحية اللقطات، دون خدمة صيانة خارجية
 
 <Note>
-  هذه الميزة في مرحلة تجريبية (Beta). فعّلها باستخدام:
+  هذا الكتالوج مفعّل افتراضيًا بدءًا من الإصدار 26.12. في الإصدارات الأقدم، أو عند ضبط الإعداد `compatibility` على إصدار أقدم من 26.12، فعّله باستخدام:
   `SET allow_database_iceberg = 1;`
 
   في الإصدارات الأقدم من 25.8، حيث كانت الميزة لا تزال تجريبية، استخدم `SET allow_experimental_database_iceberg = 1;` بدلاً من ذلك.
@@ -149,8 +145,6 @@ docker exec -it seaweedfs-clickhouse clickhouse-client
 ثم أنشئ اتصال قاعدة البيانات بكتالوج SeaweedFS:
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE lake
 ENGINE = DataLakeCatalog('http://seaweedfs:8181/v1', 'tutorialkey', 'tutorialsecret')
 SETTINGS catalog_type = 'rest',
@@ -206,7 +200,6 @@ ORDER BY total DESC;
 يمكنك أيضًا إنشاء جداول في كتالوج SeaweedFS والكتابة فيها مباشرةً من ClickHouse:
 
 ```sql
-SET allow_database_iceberg = 1;
 SET allow_insert_into_iceberg = 1;
 SET write_full_path_in_iceberg_metadata = 1;
 

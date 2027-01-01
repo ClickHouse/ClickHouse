@@ -27,6 +27,7 @@
 namespace DB
 {
 
+class ASTAlterCommand;
 class ASTExpressionList;
 class ASTColumns;
 class ASTFunction;
@@ -41,11 +42,13 @@ class ASTFunctionWithKeyValueArguments;
 class ASTIndexDeclaration;
 class ASTProjectionDeclaration;
 class ASTRefreshStrategy;
+class ASTSQLSecurity;
 class ASTSetQuery;
 class ASTStorage;
 struct ASTTableExpression;
 struct ASTTableJoin;
 struct ASTWindowDefinition;
+class ASTWithElement;
 
 class SettingsChanges;
 
@@ -85,6 +88,11 @@ public:
     /// query structure for oracle correctness testing.
     bool oracle_mode = false;
 
+    /// When false, the tables a fuzzed `CREATE` names are not used as targets of later queries.
+    bool register_fuzzed_tables = true;
+
+    /// The queries repeating `full_query` on the fuzzed copies of its table (or database)
+    ASTs getQueriesForFuzzedTables(const IAST & ast, std::string_view full_query);
     ASTs getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query);
     void notifyQueryFailed(ASTPtr ast);
 
@@ -107,6 +115,9 @@ public:
 
     /// When measuring performance, sometimes change settings
     void getRandomSettings(SettingsChanges & settings_changes);
+
+    /// Whether to run an `INSERT` once more as it is, as a client retry does, to exercise insert deduplication
+    [[nodiscard]] bool shouldRetryInsert() { return fuzz_rand() % 10 == 0; }
 
 private:
     template <typename Parser>
@@ -270,6 +281,8 @@ private:
     Field getRandomMapEntry();
     Field fuzzField(Field field);
     ASTPtr getRandomColumnLike();
+    const ASTIdentifier * getRandomColumnIdentifier();
+    String getRandomColumnName();
     /// Builds a fuzzed asterisk/matcher (`*`, `* LIKE/ILIKE '<pattern>'`, `table.*`, `COLUMNS(...)`),
     /// optionally with column transformers, exercising the parser path added in
     /// https://github.com/ClickHouse/ClickHouse/pull/104569.
@@ -335,6 +348,7 @@ private:
     void fuzzCreateQuery(ASTCreateQuery & create);
     void fuzzOnCluster(IAST & ast);
     void fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_incremental);
+    void fuzzSQLSecurity(ASTSQLSecurity & sql_security);
     void fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_list);
     void fuzzExplainQuery(ASTExplainQuery & explain);
     ASTExplainQuery::ExplainKind fuzzExplainKind(ASTExplainQuery::ExplainKind kind = ASTExplainQuery::ExplainKind::QueryPipeline);
@@ -377,6 +391,7 @@ private:
     String fuzzStructure(const String & structure);
     String fuzzHivePath(String path);
     String fuzzQueryText(const String & text, bool is_expression);
+    ASTPtr makeScalarSubquery(ASTPtr expr);
     void fuzzDictionaryLayout(ASTDictionaryLayout & layout);
     void fuzzDictionarySource(ASTFunctionWithKeyValueArguments & source);
     void addQueueSettings(SettingsChanges & changes, bool on_s3);
@@ -388,6 +403,8 @@ private:
     String makeFuzzedLikePattern();
     String makeBraceExpansion();
     String makeRemoteHostDescriptor(bool secure);
+    ASTPtr makeShardingKey();
+    ASTPtr makeLoopbackTableFunction(const ASTs & args);
     void wrapTableAsDistributed(ASTTableExpression & table);
     void callTableAsParameterizedView(ASTTableExpression & table);
     void wrapTableAsMerge(ASTTableExpression & table);
@@ -401,10 +418,16 @@ private:
     ASTPtr addArrayJoinClause();
     ASTPtr generatePredicate();
     void addOrReplacePredicate(ASTSelectQuery * sel, ASTSelectQuery::Expression expr);
+    void fuzzKeyColumns(ASTWithElement & with_elem);
+    void addStreamTimeAttribute(ASTSelectQuery & select);
     void fuzzMandatoryPredicate(ASTPtr & predicate, ASTs & children);
+    void fuzzAssignments(ASTs & assignments);
+    void swapDeleteUpdate(ASTAlterCommand & command);
+    ASTPtr fuzzMutationForm(ASTPtr alter);
     void fuzz(ASTs & asts);
     void fuzz(ASTPtr & ast);
     void fuzzChildrenWithAlias(IAST & parent, ASTPtr & aliased_member);
+    void fuzzChildrenAndUpdatePointers(IAST & parent);
     String nextFuzzedTableName(const String & full_name);
     void collectFuzzInfoMain(ASTPtr ast);
     void addTableLike(ASTPtr ast);

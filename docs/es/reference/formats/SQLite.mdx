@@ -36,12 +36,12 @@ clickhouse-local --input-format SQLite --structure "number UInt64, s String" --q
 
 Cuando ClickHouse escribe datos en el formato `SQLite`, crea una tabla de SQLite con los siguientes tipos declarados:
 
-| Tipo de datos de ClickHouse                                            | Tipo declarado en SQLite |
-| ---------------------------------------------------------------------- | ------------------------ |
-| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256`                     | `TEXT`                   |
-| `Bool`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32` | `INTEGER`                |
-| Tipos de coma flotante                                                 | `REAL`                   |
-| Otros tipos                                                            | `TEXT`                   |
+| Tipo de datos de ClickHouse                                             | Tipo declarado en SQLite |
+| ----------------------------------------------------------------------- | ------------------------ |
+| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, `UInt512` | `TEXT`                   |
+| `Bool`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`  | `INTEGER`                |
+| Tipos de coma flotante                                                  | `REAL`                   |
+| Otros tipos                                                             | `TEXT`                   |
 
 En las columnas `Float32` y `Float64`, los valores distintos de `NaN` se escriben mediante las clases de almacenamiento nativas de SQLite, mientras que los valores `NaN` se escriben mediante la serialización de texto de ClickHouse. Los valores `Bool` y los enteros ordinarios también se escriben mediante las clases de almacenamiento nativas de SQLite. Los enteros anchos y los tipos complejos se escriben mediante la serialización de texto de ClickHouse. Los valores `NULL` se escriben como `NULL` de SQLite.
 

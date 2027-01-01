@@ -15,9 +15,6 @@
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
-#include <cppkafka/configuration.h>
-#include <cppkafka/kafka_handle_base.h>
-#include <librdkafka/rdkafka.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
 #include <IO/S3/Credentials.h>
@@ -119,6 +116,10 @@ String extractRegionFromBroker(const String & broker_address)
         return "";
 
     String broker_host = broker_address;
+    /// An entry of the broker list is `[protocol://]host[:port]`, and the protocol is not a part of the host.
+    static constexpr std::string_view protocol_separator = "://";
+    if (const size_t protocol_end = broker_host.find(protocol_separator); protocol_end != String::npos)
+        broker_host = broker_host.substr(protocol_end + protocol_separator.size());
     if (size_t colon_pos = broker_host.find(':'); colon_pos != String::npos)
     {
         if (colon_pos == 0)
@@ -136,8 +137,8 @@ String extractRegionFromBroker(const String & broker_address)
     return "";
 }
 
-void setupAuthentication(
-    cppkafka::Configuration & kafka_config,
+/// Resolves the effective region and creates (or validates) the shared context.
+static void prepareOAuthContext(
     const Poco::Util::AbstractConfiguration & config,
     const String & region,
     const String & broker_list,
@@ -177,9 +178,6 @@ void setupAuthentication(
 
     bool use_environment_credentials = config.getBool("kafka.use_environment_credentials", false);
 
-    kafka_config.set("sasl.mechanism", "OAUTHBEARER");
-    kafka_config.set("security.protocol", "SASL_SSL");
-
     if (!context_holder)
     {
         /// The configuration holds the filter by reference, so the filter must outlive `context_holder->provider`.
@@ -217,77 +215,48 @@ void setupAuthentication(
             context_holder->region, effective_region);
     }
 
-    kafka_config.set_oauthbearer_token_refresh_callback(
-        [context = context_holder](cppkafka::KafkaHandleBase & handle, const std::string* /* oauthbearer_config */)
-        {
-            try
-            {
-                if (!context->provider)
-                {
-                    LOG_ERROR(context->log, "Missing credentials provider");
-                    rd_kafka_oauthbearer_set_token_failure(handle.get_handle(), "Missing credentials provider");
-                    return;
-                }
+}
 
-                auto credentials = context->provider->GetAWSCredentials();
+std::function<Kafka::OAuthToken()> createTokenProvider(
+    const Poco::Util::AbstractConfiguration & config,
+    const String & region,
+    const String & broker_list,
+    LoggerPtr log,
+    std::shared_ptr<OAuthBearerTokenRefreshContext> & context_holder)
+{
+    prepareOAuthContext(config, region, broker_list, log, context_holder);
 
-                if (credentials.IsExpiredOrEmpty())
-                {
-                    LOG_ERROR(context->log, "AWS credentials are empty or expired");
-                    rd_kafka_oauthbearer_set_token_failure(handle.get_handle(), "No AWS credentials available");
-                    return;
-                }
+    /// There is no background refresh: the provider runs synchronously when a connection
+    /// authenticates, and a throw fails that connection attempt.
+    return [context = context_holder]() -> Kafka::OAuthToken
+    {
+        if (!context->provider)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "AWS MSK IAM: missing credentials provider");
 
-                auto now = std::chrono::system_clock::now();
+        auto credentials = context->provider->GetAWSCredentials();
+        if (credentials.IsExpiredOrEmpty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "AWS MSK IAM: no AWS credentials available");
 
-                /// The token is usable only while the credentials that signed it remain valid, so
-                /// the lifetime reported to librdkafka is capped by what those credentials have
-                /// left. With IRSA the credentials last an hour, so an uncapped `TOKEN_LIFETIME`
-                /// makes authentication fail hourly for as long as the process lives.
-                auto remaining = credentialsRemainingValidity(credentials.GetExpiration().UnderlyingTimestamp(), now);
+        const auto now = std::chrono::system_clock::now();
 
-                if (remaining <= std::chrono::seconds::zero())
-                {
-                    LOG_ERROR(context->log, "AWS credentials expired {}s ago while generating the token", -remaining.count());
-                    rd_kafka_oauthbearer_set_token_failure(handle.get_handle(), "AWS credentials expired");
-                    return;
-                }
+        /// The token is usable only while the credentials that signed it remain
+        /// valid, so the advertised expiry is capped by what they have left.
+        const auto remaining = credentialsRemainingValidity(credentials.GetExpiration().UnderlyingTimestamp(), now);
+        if (remaining <= std::chrono::seconds::zero())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "AWS MSK IAM: AWS credentials expired {}s ago", -remaining.count());
 
-                auto lifetime = advertisedTokenLifetime(remaining);
+        const auto lifetime = advertisedTokenLifetime(remaining);
+        String token = generateAWSMSKToken(context->region, credentials);
 
-                String token = generateAWSMSKToken(context->region, credentials);
+        LOG_INFO(
+            context->log,
+            "AWS MSK IAM token generated (region={}, expires in {}s, credentials expire in {}s)",
+            context->region,
+            lifetime.count(),
+            remaining.count());
 
-                auto expiry_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    (now + lifetime).time_since_epoch()).count();
-
-                char errstr[512];
-                rd_kafka_resp_err_t err = rd_kafka_oauthbearer_set_token(
-                    handle.get_handle(), token.c_str(), expiry_ms, "aws-msk-iam",
-                    nullptr, 0, errstr, sizeof(errstr));
-
-                if (err != RD_KAFKA_RESP_ERR_NO_ERROR)
-                {
-                    LOG_ERROR(context->log, "Failed to set OAuth token: {}", errstr);
-                    rd_kafka_oauthbearer_set_token_failure(handle.get_handle(), errstr);
-                }
-                else
-                {
-                    LOG_INFO(context->log,
-                        "AWS MSK IAM token refreshed successfully (region={}, expires in {}s, credentials expire in {}s)",
-                        context->region, lifetime.count(), remaining.count());
-                }
-            }
-            catch (const std::exception & e)
-            {
-                LOG_ERROR(context->log, "Token refresh failed: {}", e.what());
-                rd_kafka_oauthbearer_set_token_failure(handle.get_handle(), e.what());
-            }
-            catch (...)
-            {
-                tryLogCurrentException(context->log, "Token refresh failed");
-                rd_kafka_oauthbearer_set_token_failure(handle.get_handle(), "Unexpected exception");
-            }
-        });
+        return Kafka::OAuthToken{.value = std::move(token), .expiry = now + lifetime};
+    };
 }
 
 }
