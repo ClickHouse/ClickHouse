@@ -92,6 +92,7 @@ SELECT count() FROM vn SETTINGS optimize_trivial_count_query = 0, optimize_use_i
 SELECT count() FROM vf SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM (SELECT n, k FROM m) SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM (SELECT n FROM m LIMIT 10) SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
+SELECT count() FROM (SELECT n FROM m UNION ALL SELECT n FROM m) SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 -- The projection still decides the number of rows here.
 SELECT count() FROM (SELECT k % 7 FROM m GROUP BY k % 7) SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
 SELECT count() FROM (SELECT arrayJoin([k, k]) FROM m) SETTINGS optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0;
