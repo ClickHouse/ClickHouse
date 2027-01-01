@@ -85,8 +85,9 @@ public:
     [[nodiscard]] std::string getPathInArchive() const override;
 
     void check(ContextPtr context) override;
+    void checkHeaders(ContextPtr context, IObjectStorage & object_storage) const override;
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) override;
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override;
 
     void addStructureAndFormatToArgsIfNeeded(
         ASTs & args,

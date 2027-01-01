@@ -112,6 +112,19 @@ void Group::updateBestImplementation(GroupExpressionPtr expression, const CostCo
     bucket.push_back(std::move(expression));
 }
 
+/// The cost does not depend on the columns that split the rows between nodes. When it is the same, more columns are
+/// better: one column can have only a few values, or one very frequent value, and then a few nodes get most of the rows.
+static bool isBetterImplementation(const GroupExpression & candidate, const GroupExpression & best, const CostConfig & cost_config)
+{
+    const Float64 candidate_cost = candidate.cost->subtree_cost.total(cost_config);
+    const Float64 best_cost = best.cost->subtree_cost.total(cost_config);
+    if (candidate_cost != best_cost)
+        return candidate_cost < best_cost;
+
+    const size_t best_column_count = best.properties.distribution.columns.size();
+    return best_column_count != 0 && candidate.properties.distribution.columns.size() > best_column_count;
+}
+
 ExpressionWithCost Group::getBestImplementation(
     const ExpressionProperties & required_properties,
     const CostConfig & cost_config,
@@ -128,7 +141,7 @@ ExpressionWithCost Group::getBestImplementation(
         if (excluded.contains(expression.get()) || !expression->answers(required_properties))
             continue;
 
-        if (!found_best || found_best->cost->subtree_cost.total(cost_config) > expression->cost->subtree_cost.total(cost_config))
+        if (!found_best || isBetterImplementation(*expression, *found_best, cost_config))
             found_best = expression;
     }
 

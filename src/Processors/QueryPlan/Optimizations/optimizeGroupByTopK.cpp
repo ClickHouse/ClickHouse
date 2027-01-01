@@ -59,21 +59,21 @@ static AggregatingStep * validateAggregatingStep(QueryPlan::Node * node, bool fi
     if (aggregating_step->isFinal() != final)
         return nullptr;
 
-    const auto & params = aggregating_step->getParams();
+    const auto & description = aggregating_step->getDescription();
 
-    if (params.top_k)
+    if (description.top_k)
         return nullptr;
 
-    if (params.only_merge)
+    if (description.only_merge)
         return nullptr;
 
-    if (params.overflow_row)
+    if (description.overflow_row)
         return nullptr;
 
-    if (params.max_rows_to_group_by > 0)
+    if (aggregating_step->getSettings().max_rows_to_group_by > 0)
         return nullptr;
 
-    if (params.keys.empty())
+    if (description.keys.empty())
         return nullptr;
 
     return aggregating_step;
@@ -193,7 +193,7 @@ static UInt64 groupByTopKPlanHash(
     hash.update(num_key_columns);
     hash.update(limit);
 
-    const auto & aggregation_keys = aggregating_step.getParams().keys;
+    const Names aggregation_keys = aggregating_step.getKeyNames();
     const auto & aggregation_input_header = *aggregating_step.getInputHeaders().front();
     hash.update(aggregation_keys.size());
     for (const auto & aggregation_key : aggregation_keys)
@@ -332,7 +332,7 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
 
     /// The name of the key column at the current step; it changes on the way down, as the steps
     /// may alias the column (`__table1.a` at the aggregation is `a` at the read).
-    String key_name = aggregating_step.getParams().keys.front();
+    String key_name = aggregating_step.getKeyNames().front();
     auto log = getLogger("optimizeGroupByTopK");
 
     /// Descend through the steps that pass the key column through without computing anything
@@ -345,7 +345,7 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     bool has_non_deterministic_expression = false;
     /// The expressions between the read and the aggregation, for the query condition cache salt below.
     VectorWithMemoryTracking<const ActionsDAG *> path_expressions;
-    const auto & aggregation_keys = aggregating_step.getParams().keys;
+    const Names aggregation_keys = aggregating_step.getKeyNames();
     NameSet columns_deciding_threshold(aggregation_keys.begin(), aggregation_keys.end());
 
     while (!read_step)
@@ -409,7 +409,7 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
         {
             UInt64 plan_hash = groupByTopKPlanHash(
                 key_name,
-                aggregating_step.getInputHeaders().front()->getByName(aggregating_step.getParams().keys.front()).type,
+                aggregating_step.getInputHeaders().front()->getByName(aggregation_keys.front()).type,
                 num_key_columns, limit, aggregating_step, path_expressions, /*missing_defaults=*/ nullptr, directions, nulls_directions);
             return tryAttachFormatDynamicFilter(
                 *node->step, key_name, direction, nulls_direction, plan_hash, columns_deciding_threshold,
@@ -621,10 +621,10 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     QueryPlan::Nodes & nodes)
 {
     const auto & merging_step = typeid_cast<const MergingAggregatedStep &>(*merging_node->step);
-    const auto & params = merging_step.getParams();
+    const auto & description = merging_step.getDescription();
     /// Under `max_rows_to_group_by` no replica would take the heap, and the sort would only cost.
-    if (!merging_step.isFinal() || merging_step.isGroupingSets() || params.overflow_row || settings.max_rows_to_group_by > 0
-        || params.keys.empty() || merging_node->children.size() != 1)
+    if (!merging_step.isFinal() || merging_step.isGroupingSets() || description.overflow_row || settings.max_rows_to_group_by > 0
+        || description.keys.empty() || merging_node->children.size() != 1)
         return;
 
     /// The merge streams in the order of the keys and lets `LIMIT` stop it early, and the replicas aggregate in order,
@@ -662,8 +662,8 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
         return;
 
     SortDescription sort_description;
-    sort_description.reserve(params.keys.size());
-    for (const auto & key : params.keys)
+    sort_description.reserve(description.keys.size());
+    for (const auto & key : description.getKeyNames())
         sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
     auto synthesized_sort = std::make_unique<SortingStep>(
@@ -687,7 +687,7 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     for (auto * aggregating_node : local_aggregating_nodes)
     {
         auto & aggregating_step = typeid_cast<AggregatingStep &>(*aggregating_node->step);
-        auto top_k_params = topKByAllKeys(aggregating_step.getParams().keys.size(), limit, settings);
+        auto top_k_params = topKByAllKeys(aggregating_step.getDescription().keys.size(), limit, settings);
         applyTopK(aggregating_node, aggregating_step, std::move(top_k_params), settings, nodes);
     }
 }
@@ -722,16 +722,16 @@ static size_t tryOptimizeGroupByTopKImpl(
     /// so only the link to the reading step is added here.
     if (auto * aggregating_step = typeid_cast<AggregatingStep *>(parent_node->step.get()))
     {
-        const auto & params = aggregating_step->getParams();
-        if (params.top_k && !params.top_k->threshold_tracker)
+        const auto & top_k = aggregating_step->getDescription().top_k;
+        if (top_k && !aggregating_step->getHints().top_k_threshold_tracker)
         {
             auto threshold_tracker = tryAttachDynamicFilter(
                 parent_node,
                 *aggregating_step,
-                params.top_k->k,
-                params.top_k->key_columns,
-                params.top_k->directions,
-                params.top_k->nulls_directions,
+                top_k->k,
+                top_k->key_columns,
+                top_k->directions,
+                top_k->nulls_directions,
                 settings,
                 nodes);
             if (threshold_tracker)
@@ -815,11 +815,12 @@ static size_t tryOptimizeGroupByTopKImpl(
         return 0;
 
     QueryPlan::Node * aggregating_node = next_node;
-    const auto & params = aggregating_step->getParams();
+    const Names keys = aggregating_step->getKeyNames();
+    const auto & stats_collecting_params = aggregating_step->getSettings().stats_collecting_params;
 
-    if (!settings.is_explain && params.stats_collecting_params.isCollectionAndUseEnabled())
+    if (!settings.is_explain && stats_collecting_params.isCollectionAndUseEnabled())
     {
-        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.stats_collecting_params);
+        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(stats_collecting_params);
         if (hint && static_cast<Float64>(hint->sum_of_sizes) <= static_cast<Float64>(limit) * 1.5)
             return 0;
     }
@@ -834,17 +835,17 @@ static size_t tryOptimizeGroupByTopKImpl(
         if (sort_description.empty())
             return 0;
 
-        num_key_columns = std::min(sort_description.size(), params.keys.size());
+        num_key_columns = std::min(sort_description.size(), keys.size());
 
         directions.reserve(num_key_columns);
         nulls_directions.reserve(num_key_columns);
 
         for (size_t i = 0; i < num_key_columns; ++i)
         {
-            if (sort_description[i].column_name != params.keys[i])
+            if (sort_description[i].column_name != keys[i])
                 return 0;
 
-            if (expression_step && !isSortKeyPassThrough(expression_step->getExpression(), params.keys[i]))
+            if (expression_step && !isSortKeyPassThrough(expression_step->getExpression(), keys[i]))
                 return 0;
 
             if (sort_description[i].collator)
@@ -856,14 +857,14 @@ static size_t tryOptimizeGroupByTopKImpl(
     }
     else
     {
-        num_key_columns = params.keys.size();
+        num_key_columns = keys.size();
         directions.assign(num_key_columns, 1);
         nulls_directions.assign(num_key_columns, 1);
 
         SortDescription sort_description;
         sort_description.reserve(num_key_columns);
 
-        for (const auto & key : params.keys)
+        for (const auto & key : keys)
             sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
         auto synthesized_sort = std::make_unique<SortingStep>(
@@ -948,7 +949,7 @@ void applyGroupByTopKOfInitiator(
         node = node->children.front();
 
     if (auto * aggregating_step = validateAggregatingStep(node, /*final=*/ false))
-        applyTopK(node, *aggregating_step, topKByAllKeys(aggregating_step->getParams().keys.size(), limit, settings), settings, nodes);
+        applyTopK(node, *aggregating_step, topKByAllKeys(aggregating_step->getDescription().keys.size(), limit, settings), settings, nodes);
 }
 
 }

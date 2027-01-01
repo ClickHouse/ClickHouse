@@ -111,14 +111,23 @@ void StorageSystemWasmModules::fillData(MutableColumns & res_columns, ContextPtr
         size_t column_idx = 0;
 
         if (columns_mask[0])
-            res_columns[column_idx++]->insert(module_name);
+        {
+            res_columns[column_idx]->insert(module_name);
+            ++column_idx;
+        }
 
         /// 'code' column is write-only, insert default value
         if (columns_mask[1])
-            res_columns[column_idx++]->insertDefault();
+        {
+            res_columns[column_idx]->insertDefault();
+            ++column_idx;
+        }
 
         if (columns_mask[2])
-            res_columns[column_idx++]->insert(module_hash);
+        {
+            res_columns[column_idx]->insert(module_hash);
+            ++column_idx;
+        }
     }
 }
 
