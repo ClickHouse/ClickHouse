@@ -531,6 +531,8 @@ void BSONEachRowRowInputFormat::readTuple(IColumn & column, const DataTypePtr & 
     if (document_size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid document size: {}", document_size);
 
+    const size_t old_size = column.size();
+
     auto read_tuple = [&]()
     {
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
@@ -550,6 +552,15 @@ void BSONEachRowRowInputFormat::readTuple(IColumn & column, const DataTypePtr & 
                         data_type->getName(),
                         name);
                 index = *try_get_index;
+
+                /// Each element gets one value per row, so an element that has grown was already read from an earlier key.
+                if (tuple_column.getColumn(index).size() != old_size)
+                    throw Exception(
+                        ErrorCodes::INCORRECT_DATA,
+                        "Cannot parse tuple column with type {} from BSON array/embedded document field: "
+                        "duplicate element with name \"{}\"",
+                        data_type->getName(),
+                        name);
             }
 
             if (index >= data_type_tuple->getElements().size())

@@ -50,6 +50,9 @@ bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error);
 /// A code the SDK does not know (e.g. `GetQosTokenException`) is judged by the HTTP status, so `503` and `429` count too.
 bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_status);
 
+/// Whether the error of S3 or STS may mean that it rejected the credentials, so the request can succeed with new ones.
+bool isCredentialsRejectedError(const Aws::S3::S3Error & error);
+
 class S3Exception : public Exception
 {
 public:
