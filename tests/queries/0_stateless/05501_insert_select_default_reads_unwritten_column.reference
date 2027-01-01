@@ -148,8 +148,8 @@ diamond	s3cluster	1	33
 diamond	s3cluster	2	100
 diamond	input	1	33
 diamond	input	2	100
-TOO_BIG_AST
-TOO_BIG_AST
+expansion_limit	2	1
+UNKNOWN_IDENTIFIER
 UNKNOWN_IDENTIFIER
 alias_of_other_default	1	0	8	14
 alias_of_other_default	2	0	100	14

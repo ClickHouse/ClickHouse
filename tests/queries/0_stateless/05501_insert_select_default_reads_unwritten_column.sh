@@ -135,12 +135,17 @@ $CLICKHOUSE_CLIENT --ignore-error -q "${FILE_INSERTS}"
 $CLICKHOUSE_CLIENT --ignore-error -q "${S3CLUSTER_INSERTS}"
 $CLICKHOUSE_CLIENT -q "${PRINT}"
 
-# The expansion of the unwritten columns is bounded by `max_expanded_ast_elements`.
-for function in "file('${FILE_DIR}/rows.jsonl', 'JSONEachRow')" "s3Cluster('${CLUSTER}', '${S3_DIR}/rows.jsonl', 'JSONEachRow')"; do
-    $CLICKHOUSE_CLIENT -q "
-        INSERT INTO diamond_file SELECT * FROM ${function}
-        SETTINGS max_expanded_ast_elements = 100, parallel_distributed_insert_select = 0" 2>&1 | grep -o -m1 'TOO_BIG_AST'
-done
+# Nothing is substituted when the values have more than `max_expanded_ast_elements` elements. This does not fail an `INSERT`
+# that does not compute the `DEFAULT`: `generateRandom` never does, and the input field `x` has the values of `q`.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE expansion_limit AS diamond_direct;
+    SET max_expanded_ast_elements = 100;
+    INSERT INTO expansion_limit SELECT * FROM generateRandom() LIMIT 1;
+    INSERT INTO expansion_limit (id, q) SELECT id, x FROM file('${FILE_DIR}/x_rows.jsonl', 'JSONEachRow');
+    SELECT 'expansion_limit', count(), countIf(id = 1 AND q = 100) FROM expansion_limit;"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO expansion_limit SELECT * FROM file('${FILE_DIR}/rows.jsonl', 'JSONEachRow')
+    SETTINGS max_expanded_ast_elements = 100" 2>&1 | grep -o -m1 'UNKNOWN_IDENTIFIER'
 
 # The table computes `m` itself, and the table function cannot compute the same non-deterministic value for `q`, so the
 # read of `m` is not substituted.
@@ -201,6 +206,6 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'tuple_name', * FROM tuple_name ORDER BY ALL;"
 
 $CLICKHOUSE_CLIENT -q "${DROP}
-    DROP TABLE volatile_default, alias_of_other_default, alias_in_value, lambda_capture, dotted_lambda_capture,
+    DROP TABLE expansion_limit, volatile_default, alias_of_other_default, alias_in_value, lambda_capture, dotted_lambda_capture,
         misbound_value, nested_member, typed_default, tuple_name;"
 rm -rf "${USER_FILES_PATH:?}/${FILE_DIR}"

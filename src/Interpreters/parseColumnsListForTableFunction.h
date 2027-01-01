@@ -54,7 +54,8 @@ NameSet getStorageColumnsReadByDefault(const ColumnsDescription & columns, const
 
 /// Replaces each read of a column of `insertion_columns` that is not in `written_columns`, in the `DEFAULT`s of
 /// `structure_hint`, with the value the insertion table computes for that column. Nothing is replaced when these `DEFAULT`s
-/// or the expressions of the read columns define an expression alias, or when a lambda argument would capture a name in a value.
+/// or the expressions of the read columns define an expression alias, when a lambda argument would capture a name in a value,
+/// or when the values have more than `max_expanded_ast_elements` elements.
 /// A `DEFAULT` that `removeMisboundDefaultsFromStructureHint` would remove because of a value is left as it is.
 void inlineUnwrittenColumnsInStructureHint(
     ColumnsDescription & structure_hint, const NameToNameSetMap & insertion_columns_by_hint_column,

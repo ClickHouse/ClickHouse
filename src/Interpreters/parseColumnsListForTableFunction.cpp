@@ -15,7 +15,6 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
@@ -38,6 +37,8 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
+
+#include <limits>
 
 namespace DB
 {
@@ -379,8 +380,6 @@ void replaceObjectIdentifiersWithLiterals(ASTPtr & ast, const ColumnsDescription
         replaceObjectIdentifiersWithLiterals(child, columns);
 }
 
-constexpr std::string_view unwritten_columns_expansion = "unwritten insertion table columns";
-
 using NameSetWithMemoryTracking = UnorderedSetWithMemoryTracking<String>;
 
 bool isOtherScope(const IAST & ast)
@@ -439,16 +438,16 @@ public:
     {
     }
 
-    /// Whether `rewrite` met a read that it left as it is, because the expression of the column defines an expression alias
-    /// or a name in the value is an argument of an enclosing lambda.
+    /// Whether `rewrite` stopped at a read, because the expression of the column defines an expression alias, a name in the
+    /// value is an argument of an enclosing lambda, or the copied values have more than `max_expanded_ast_elements` elements.
     [[nodiscard]] bool declined() const { return is_declined; }
 
     /// Returns whether `ast` changed. A replaced argument of a function keeps the name of the column, which functions such
     /// as `tuple` and `formatRow` read, unless a hint column with a `DEFAULT` has that name: the `DEFAULT` is aliased by it.
-    bool rewrite(ASTPtr & ast, ExpandedASTBudget & budget, const NameSetWithMemoryTracking & lambda_arguments, bool is_argument = false)
+    bool rewrite(ASTPtr & ast, const NameSetWithMemoryTracking & lambda_arguments, bool is_argument = false)
     {
         checkStackSize();
-        if (isOtherScope(*ast))
+        if (is_declined || isOtherScope(*ast))
             return false;
 
         if (const auto * identifier = ast->as<ASTIdentifier>())
@@ -459,12 +458,13 @@ public:
             const ASTPtr * value = name ? getValue(*name) : nullptr;
             if (!value)
                 return false;
-            if (bindsAny(**value, lambda_arguments))
+            copied_elements += (*value)->checkSize(std::numeric_limits<size_t>::max());
+            if (copied_elements > max_expanded_ast_elements || bindsAny(**value, lambda_arguments))
             {
                 is_declined = true;
                 return false;
             }
-            ast = budget.replace(ast, *value);
+            ast = (*value)->clone();
             if (is_argument && !defaulted.contains(*name))
                 ast->setAlias(*name);
             return true;
@@ -475,12 +475,12 @@ public:
             NameSetWithMemoryTracking masked = lambda_arguments;
             for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
                 masked.insert(std::move(argument));
-            return rewrite(function->arguments->children[1], budget, masked);
+            return rewrite(function->arguments->children[1], masked);
         }
 
         bool changed = false;
         for (auto & child : ast->children)
-            changed |= rewrite(child, budget, lambda_arguments, true);
+            changed |= rewrite(child, lambda_arguments, true);
         return changed;
     }
 
@@ -517,8 +517,7 @@ private:
                 return nullptr;
             auto cast = makeASTFunction(
                 "_CAST", column->default_desc.expression->clone(), make_intrusive<ASTLiteral>(column->type->getName()));
-            ExpandedASTBudget value_budget(max_expanded_ast_elements, *cast, unwritten_columns_expansion);
-            rewrite(cast->arguments->children[0], value_budget, {});
+            rewrite(cast->arguments->children[0], {});
             expanding.erase(name);
             value = std::move(cast);
         }
@@ -536,6 +535,7 @@ private:
 
     UnorderedMapWithMemoryTracking<String, ASTPtr> values;
     NameSetWithMemoryTracking expanding;
+    size_t copied_elements = 0;
     bool is_declined = false;
 };
 
@@ -589,10 +589,9 @@ void inlineUnwrittenColumnsInStructureHint(
         return;
 
     UnwrittenColumnsInliner inliner(insertion_columns, written_columns, names, context);
-    ExpandedASTBudget budget(context->getSettingsRef()[Setting::max_expanded_ast_elements], *expressions, unwritten_columns_expansion);
     VectorWithMemoryTracking<size_t> changed;
     for (size_t i = 0; i < names.size(); ++i)
-        if (inliner.rewrite(expressions->children[i], budget, {}))
+        if (inliner.rewrite(expressions->children[i], {}))
             changed.push_back(i);
 
     if (inliner.declined())
