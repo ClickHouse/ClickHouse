@@ -148,12 +148,12 @@ public:
     /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
     void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
 
-    /// Leave the names that may be something else than a table or a dictionary: an alias used in `definition`,
-    /// a name declared by any enclosing `WITH` and, on the right side of `IN`, a column.
+    /// Leave the names that may be something else than a table or a dictionary: the alias of a table expression
+    /// or of a string in `definition`, a name declared by any enclosing `WITH` and, on the right side of `IN`, a column.
     void keepAmbiguousNames(const IAST & definition)
     {
         keep_ambiguous_names = true;
-        collectAllAliases(definition);
+        collectStringAliases(definition);
     }
 
 private:
@@ -164,8 +164,8 @@ private:
     std::set<String> external_tables;
     bool reject_temporary_table_refresh_dependencies = true;
     bool keep_ambiguous_names = false;
-    /// The aliases of expressions in the definition given to `keepAmbiguousNames`.
-    UnorderedSetWithMemoryTracking<String> definition_aliases;
+    /// The aliases of the strings in the definition given to `keepAmbiguousNames`: a dictionary name can be one of them.
+    UnorderedSetWithMemoryTracking<String> string_aliases;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -232,9 +232,8 @@ private:
 
         auto enclosing_table_aliases = std::move(table_aliases);
         table_aliases.clear();
-        if (keep_ambiguous_names)
-            for (const auto & child : select.children)
-                collectTableAliases(*child, /* is_table_expression= */ false);
+        if (keep_ambiguous_names && select.tables())
+            collectTableAliases(*select.tables());
 
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
@@ -394,33 +393,35 @@ private:
             collectAliases(child);
     }
 
-    /// Collect the aliases of table expressions and of identifiers, skipping nested select queries.
-    void collectTableAliases(const IAST & ast, bool is_table_expression) const
+    /// Collect the aliases of the table expressions of `FROM`.
+    void collectTableAliases(const IAST & tables) const
     {
-        if (ast.as<ASTSelectQuery>() || ast.as<ASTSelectWithUnionQuery>())
-            return;
+        for (const auto & element : tables.children)
+        {
+            const auto * tables_element = element->as<ASTTablesInSelectQueryElement>();
+            if (!tables_element || !tables_element->table_expression)
+                continue;
 
-        /// In `FROM src AS src` the name is the table, not the alias.
-        const String alias = ast.tryGetAlias();
-        const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast);
-        if (!alias.empty() && (identifier ? identifier->name() != alias : is_table_expression))
-            table_aliases.insert(alias);
-
-        for (const auto & child : ast.children)
-            collectTableAliases(*child, ast.as<ASTTableExpression>() != nullptr);
+            for (const auto & child : tables_element->table_expression->children)
+            {
+                /// In `FROM src AS src` the name is the table, not the alias.
+                const auto * identifier = child->as<ASTTableIdentifier>();
+                const String alias = child->tryGetAlias();
+                if (!alias.empty() && !(identifier && identifier->name() == alias))
+                    table_aliases.insert(alias);
+            }
+        }
     }
 
-    /// Unlike `collectAliases`, descends into the nested select queries and the table expressions.
-    void collectAllAliases(const IAST & ast)
+    /// For example, `WITH 'd' AS name SELECT dictGet(name, ...)`. Unlike `collectAliases`, descends into the nested select queries.
+    void collectStringAliases(const IAST & ast)
     {
-        /// The alias of a table expression cannot be used as an expression.
-        const bool is_table_expression = ast.as<ASTTableExpression>() != nullptr;
         for (const auto & child : ast.children)
         {
-            const String alias = child->tryGetAlias();
-            if (!alias.empty() && !is_table_expression)
-                definition_aliases.insert(alias);
-            collectAllAliases(*child);
+            const auto * literal = child->as<ASTLiteral>();
+            if (literal && literal->value.getType() == Field::Types::String && !literal->alias.empty())
+                string_aliases.insert(literal->alias);
+            collectStringAliases(*child);
         }
     }
 
@@ -580,7 +581,7 @@ private:
                             if (identifier->isParam())
                                 continue;
 
-                            if (definition_aliases.contains(identifier->name()))
+                            if (string_aliases.contains(identifier->name()))
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);

@@ -23,7 +23,7 @@ INSERT INTO ${OTHER}.src VALUES (7);
 
 CREATE OR REPLACE FUNCTION ${F}_dict AS x -> dictGet(d, 'v', x);
 CREATE OR REPLACE FUNCTION ${F}_table AS () -> (SELECT max(v) FROM src);
-CREATE OR REPLACE FUNCTION ${F}_cte AS () -> (WITH src AS (SELECT v + 1000 AS v FROM src AS src) SELECT max(v) FROM src);
+CREATE OR REPLACE FUNCTION ${F}_cte AS () -> (WITH src AS (SELECT v + 1000 AS v, v AS src FROM src AS src) SELECT max(v) FROM src);
 CREATE OR REPLACE FUNCTION ${F}_in AS (x, a) -> x IN a;
 CREATE OR REPLACE FUNCTION ${F}_in_column AS x -> x IN arr;
 CREATE OR REPLACE FUNCTION ${F}_alias AS x -> (WITH 'd' AS e SELECT dictGet(e, 'v', x));
@@ -40,7 +40,7 @@ CREATE VIEW ${OTHER}.view_outer_cte AS WITH src AS (SELECT toUInt64(1) AS v) SEL
 CREATE TABLE ins (id UInt64) ENGINE = MergeTree ORDER BY id;
 CREATE MATERIALIZED VIEW ${OTHER}.mv ENGINE = MergeTree ORDER BY tuple() AS SELECT id, assumeNotNull(${F}_table()) AS r FROM ins AS src;
 INSERT INTO ins VALUES (1);
-CREATE VIEW ${OTHER}.view_dict AS SELECT ${F}_dict(id) AS r FROM ins AS d;
+CREATE VIEW ${OTHER}.view_dict AS SELECT ${F}_dict(id) AS d FROM ins AS d;
 CREATE MATERIALIZED VIEW ${OTHER}.rmv REFRESH EVERY 1 YEAR ENGINE = MergeTree ORDER BY tuple() AS SELECT assumeNotNull(${F}_table()) AS r;
 SYSTEM WAIT VIEW ${OTHER}.rmv;
 
