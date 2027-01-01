@@ -322,6 +322,10 @@ ContextPtr getProjectionAnalysisContext(const ContextPtr & context)
         context->getSettingsRef()[Setting::enable_positional_arguments_for_projections].value);
     if (context->isAnalyzingBackgroundExpressions())
         projection_context->setAnalyzingBackgroundExpressions(true);
+    /// The aggregates are checked against the settings of the issuer in the first analysis, with the context of the
+    /// query. Here the settings are the global ones, which the issuer may have overridden, e.g. `enable_wallaby_codec`
+    /// for `estimateCompressionRatio('Wallaby')`. A reload does not check them either: it has no query context.
+    projection_context->setCheckAggregateFunctionsAgainstSettings(false);
     return projection_context;
 }
 
