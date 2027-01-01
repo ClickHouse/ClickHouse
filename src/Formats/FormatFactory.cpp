@@ -1490,6 +1490,14 @@ void FormatFactory::markOutputFormatPrefersLargeBlocks(const String & name)
     target = true;
 }
 
+void FormatFactory::markOutputFormatWritesProgress(const String & name)
+{
+    auto & target = getOrCreateCreators(name).writes_progress;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as writing progress", name);
+    target = true;
+}
+
 void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
 {
     auto & target = getOrCreateCreators(name).is_tty_friendly;
@@ -1654,10 +1662,22 @@ bool FormatFactory::checkIfOutputFormatPrefersLargeBlocks(const String & name) c
     return target.prefers_large_blocks;
 }
 
+bool FormatFactory::checkIfOutputFormatWritesProgress(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.writes_progress;
+}
+
 bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
 {
     const auto & target = getCreators(name);
     return target.is_tty_friendly;
+}
+
+bool FormatFactory::checkIfOutputFormatIsText(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.is_tty_friendly && target.supports_utf8_bom;
 }
 
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
