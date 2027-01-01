@@ -186,28 +186,30 @@ void collectReachableAliasNames(
         collectReachableAliasNames(*child, data, bound, aliases, names, visited);
 }
 
-/// Renames the references to the lambda parameter @from.
-/// `p.x` is the parameter of that whole name, if @parameters has one, before it is the field `x` of `p`.
-void renameBoundIdentifiers(ASTPtr & ast, const String & from, const String & to, const NameSet & parameters)
+/// Renames the references to the lambda parameter @from. @parameters are those of the same lambda, @nested of the lambdas inside it.
+/// An identifier belongs to the innermost lambda with a parameter of its whole name or of its first part; there the whole name goes first.
+void renameBoundIdentifiers(ASTPtr & ast, const String & from, const String & to, const NameSet & parameters, const NameSet & nested = {})
 {
     if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
     {
-        auto nested = RequiredSourceColumnsMatcher::extractNamesFromLambda(*function);
-        if (std::ranges::find(nested, from) != nested.end())
-            return;
+        NameSet visible = nested;
+        for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            visible.insert(std::move(name));
 
-        NameSet visible = parameters;
-        visible.insert(nested.begin(), nested.end());
-        renameBoundIdentifiers(function->arguments->children[1], from, to, visible);
+        renameBoundIdentifiers(function->arguments->children[1], from, to, parameters, visible);
         return;
     }
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
+        const auto & name = identifier->name();
         auto parts = identifier->name_parts;
-        if (identifier->name() == from)
+        if (nested.contains(name) || (identifier->compound() && nested.contains(parts.front())))
+            return;
+
+        if (name == from)
             parts = {to};
-        else if (!parts.empty() && parts.front() == from && !parameters.contains(identifier->name()))
+        else if (identifier->compound() && parts.front() == from && !parameters.contains(name))
             parts.front() = to;
         else
             return;
@@ -219,7 +221,7 @@ void renameBoundIdentifiers(ASTPtr & ast, const String & from, const String & to
     }
 
     for (auto & child : ast->children)
-        renameBoundIdentifiers(child, from, to, parameters);
+        renameBoundIdentifiers(child, from, to, parameters, nested);
 }
 
 void renameCapturingParameters(ASTFunction & lambda, ColumnAliasesMatcher::Data & data)

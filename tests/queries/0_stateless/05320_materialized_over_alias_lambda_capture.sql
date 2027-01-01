@@ -621,3 +621,24 @@ SELECT 'dotted parameter', m_nested, m_sibling, m_whole,
     arrayMap(`n.x` -> n.x + e, arr)
 FROM t_alias_capture_dotted_parameter;
 DROP TABLE t_alias_capture_dotted_parameter;
+
+-- In the inner lambda `p.x` is the field `x` of its own parameter `p`, not the outer parameter of that whole name.
+DROP TABLE IF EXISTS t_alias_capture_dotted_outer_parameter;
+CREATE TABLE t_alias_capture_dotted_outer_parameter
+(
+    `p.x` UInt32,
+    arr Array(UInt32),
+    arr_t Array(Tuple(x UInt32)),
+    d UInt32 ALIAS `p.x` + 1,
+    m Array(UInt32) MATERIALIZED arrayMap(`p.x` -> arrayMap(p -> p.x + d, arr_t)[1] + `p.x`, arr)
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_alias_capture_dotted_outer_parameter (`p.x`, arr, arr_t) VALUES (5, [100], [tuple(1)]);
+ALTER TABLE t_alias_capture_dotted_outer_parameter UPDATE arr_t = [tuple(2)] WHERE 1;
+SELECT 'dotted outer parameter update arr_t', m, arrayMap(`p.x` -> arrayMap(p -> p.x + d, arr_t)[1] + `p.x`, arr)
+FROM t_alias_capture_dotted_outer_parameter;
+ALTER TABLE t_alias_capture_dotted_outer_parameter UPDATE `p.x` = 7 WHERE 1;
+SELECT 'dotted outer parameter update p.x', m, arrayMap(`p.x` -> arrayMap(p -> p.x + d, arr_t)[1] + `p.x`, arr)
+FROM t_alias_capture_dotted_outer_parameter;
+DROP TABLE t_alias_capture_dotted_outer_parameter;
