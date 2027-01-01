@@ -63,7 +63,6 @@ using WeightTypes = TypesOf<
     Int8, Int16, Int32, Int64, Int128, Int256,
     BFloat16, Float32, Float64>;
 
-/// Returns the sum of the sizes of the strings.
 template <typename Column>
 size_t extractStrings(const Column & data, size_t offset, size_t count, VectorWithMemoryTracking<std::string_view> & res)
 {
@@ -83,11 +82,10 @@ size_t sumOfFieldSizes(const Array & elements)
     return bytes;
 }
 
-/// The cost of comparing an element of one array with an element of the other, in the units of `CancellationBudget`.
 /// A comparison reads at most the shorter of the two elements, so the smaller average is enough for the whole matrix.
 size_t unitsPerComparison(size_t from_bytes, size_t from_size, size_t to_bytes, size_t to_size)
 {
-    /// Also when an array is empty. Most arrays have short elements and need no division.
+    /// Also when an array is empty: the division below needs non-zero sizes.
     if (from_bytes <= from_size * CancellationBudget::bytes_per_unit || to_bytes <= to_size * CancellationBudget::bytes_per_unit)
         return 1;
     return 1 + std::min(from_bytes / from_size, to_bytes / to_size) / CancellationBudget::bytes_per_unit;

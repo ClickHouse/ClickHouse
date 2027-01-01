@@ -35,7 +35,7 @@ ALWAYS_INLINE void fillLevenshteinLine(std::span<const Element> lhs, std::span<c
     }
 }
 
-/// Not inlined: comparing strings is a call, and next to the code of the budget the loop around it has too few registers.
+/// Not inlined: next to the code of the budget, a loop over strings has too few registers.
 template <class Element>
 NO_INLINE void fillLevenshteinLines(std::span<const Element> lhs, std::span<const Element> rhs, size_t * v0, size_t begin, size_t end)
 {
@@ -44,7 +44,7 @@ NO_INLINE void fillLevenshteinLines(std::span<const Element> lhs, std::span<cons
 }
 
 /// The same function as DB::levenshteinDistanceCaseInsensitive, but case sensitive for a more generic approach
-/// `Budget` is `CancellationBudget`, whose header is too heavy for this one. Comparing two elements costs `units_per_comparison`.
+/// `Budget` is `CancellationBudget`, whose header is too heavy for this one.
 template <class Element = char, class Budget>
 size_t levenshteinDistance(std::span<const Element> lhs, std::span<const Element> rhs, size_t units_per_comparison, Budget & budget)
 {
