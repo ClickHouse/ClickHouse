@@ -4,8 +4,8 @@
 # `05069_reject_array_join_in_check_constraint.sql`), but a table stored by a version without that
 # check still loads - a replay of stored metadata is deliberately not screened. Inserting into such a
 # table used to scan the `arrayJoin`-expanded result and read the block's own columns past their end,
-# reported as `Array of size 18446744073709551613 is too large`. Now the size of the result is checked
-# against the block, and the constraint is named instead.
+# reported as `Array of size 18446744073709551613 is too large`. Now the insert is refused before the
+# constraint runs, and the constraint is named instead.
 #
 # The metadata is written by hand here, which is what a table created before the check looks like.
 
@@ -30,11 +30,11 @@ ${CLICKHOUSE_LOCAL} --path="${WORKING_FOLDER}" --query "SELECT count() FROM stor
 
 # Longer than the block: what used to be read past the end of a block column.
 ${CLICKHOUSE_LOCAL} --path="${WORKING_FOLDER}" --query "INSERT INTO stored.t VALUES (1, [1, 1]), (2, [-5])" 2>&1 \
-    | grep -o -m1 "Constraint \`c\` for table stored.t returned 3 values for a block of 2 rows"
+    | grep -o -m1 "Constraint \`c\` for table stored.t cannot be checked"
 
 # Shorter than the block: what used to blame the violation on the wrong row.
 ${CLICKHOUSE_LOCAL} --path="${WORKING_FOLDER}" --query "INSERT INTO stored.t VALUES (1, []), (2, [-5])" 2>&1 \
-    | grep -o -m1 "Constraint \`c\` for table stored.t returned 1 values for a block of 2 rows"
+    | grep -o -m1 "Constraint \`c\` for table stored.t cannot be checked"
 
 # Nothing was inserted.
 ${CLICKHOUSE_LOCAL} --path="${WORKING_FOLDER}" --query "SELECT count() FROM stored.t"

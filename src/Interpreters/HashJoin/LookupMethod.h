@@ -75,7 +75,7 @@ concept LookupMethod = requires(const FindKeysArgs & args)
 
 /// Not inlined: it runs once per block and disjunct, so one copy serves every key search of the key getter type.
 template <typename KeyGetter, bool is_asof_join>
-NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, [[maybe_unused]] bool prefetches)
+NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, bool prefetches)
 {
     const JoinOnKeyColumns & keys = args.keys();
     ColumnsHashing::RowRange rows;
@@ -88,8 +88,11 @@ NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, [[maybe
         else
             rows = joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector(block_rows), prefetches);
     }
-    return std::make_shared<KeyGetter>(
+    auto getter = std::make_shared<KeyGetter>(
         createJoinKeyGetter<KeyGetter, is_asof_join>(keys.key_columns, args.table.keySizes(), args.table.keyRange(), rows));
+    if constexpr (requires { getter->initLookupCache(); })
+        getter->initLookupCache();
+    return getter;
 }
 
 template <typename T>

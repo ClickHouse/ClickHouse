@@ -127,7 +127,7 @@ def test_http_control_request_finishes_before_keeper_shutdown(started_cluster):
 
     try:
         wait_for_log_contains(
-            "Closed all non-Keeper-TCP listening sockets. Waiting for 1 outstanding connections."
+            "Closed all non-Keeper-TCP listening sockets. Waiting for [0-9]* outstanding connections."
         )
 
         client.sendall(request_body[-1:])

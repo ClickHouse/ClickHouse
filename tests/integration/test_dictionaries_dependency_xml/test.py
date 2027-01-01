@@ -207,3 +207,69 @@ def test_projection_with_xml_dict(started_cluster, database):
     instance.query(f"ALTER TABLE {table} ADD COLUMN y UInt64")
     assert instance.query(f"SELECT count() FROM {table}") == "10\n"
     instance.query(f"DROP TABLE {table}")
+
+
+def test_dependency_on_removed_dictionary(started_cluster):
+    # `DROP` and `DETACH ... PERMANENTLY` finish when a dependent is registered concurrently, after the object
+    # has been shut down (see `04648_detach_post_shutdown_dependency_recheck`), so the dependent is left with
+    # a dependency on an object that is gone. The dependency is rebuilt from the metadata of the dependent on
+    # every startup, so the state persists, and the server must start with it. The instance loads the tables
+    # synchronously, where a table that fails to load stops the startup.
+    #
+    # The state is produced by disabling the dependency checks instead of winning the race: it is the same.
+    query = instance.query
+    database = "removed_dependency"
+    query(f"DROP DATABASE IF EXISTS {database} SYNC")
+    query(f"CREATE DATABASE {database}")
+    query(
+        f"CREATE TABLE {database}.src (id UInt64, val String) ENGINE = MergeTree ORDER BY id"
+    )
+
+    def create_dictionary():
+        query(
+            f"CREATE DICTIONARY {database}.dict (id UInt64, val String) PRIMARY KEY id "
+            f"SOURCE(CLICKHOUSE(TABLE 'src' DB '{database}')) LAYOUT(FLAT()) LIFETIME(0)"
+        )
+
+    create_dictionary()
+    query(
+        f"CREATE TABLE {database}.dep (id UInt64, v String DEFAULT dictGetString('{database}.dict', 'val', id)) "
+        "ENGINE = MergeTree ORDER BY id"
+    )
+    # A table without dependencies in the same database: its loading must not be affected.
+    query(f"CREATE TABLE {database}.other (id UInt64) ENGINE = MergeTree ORDER BY id")
+    query(f"INSERT INTO {database}.other VALUES (7)")
+
+    query(
+        f"DROP DICTIONARY {database}.dict",
+        settings={
+            "check_table_dependencies": 0,
+            "check_referential_table_dependencies": 0,
+        },
+    )
+
+    instance.restart_clickhouse()
+
+    assert query(f"SELECT count() FROM {database}.other") == "1\n"
+
+    # The dependent is attached and readable; only the default that cannot be resolved fails.
+    assert query(f"SELECT count() FROM {database}.dep") == "0\n"
+    assert "dict" in instance.query_and_get_error(
+        f"INSERT INTO {database}.dep (id) VALUES (1)"
+    )
+
+    # The loader reported the dependency that cannot be resolved.
+    assert instance.contains_in_log(
+        f"depend on {database}.dict, but seems like that does not exist"
+    )
+
+    # The dependency was rebuilt from the metadata of `dep`: a dictionary created under the same name
+    # is protected again, until the dependent is dropped.
+    create_dictionary()
+    assert "HAVE_DEPENDENT_OBJECTS" in instance.query_and_get_error(
+        f"DROP DICTIONARY {database}.dict"
+    )
+    query(f"DROP TABLE {database}.dep")
+    query(f"DROP DICTIONARY {database}.dict")
+
+    query(f"DROP DATABASE {database} SYNC")
