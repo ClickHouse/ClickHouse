@@ -64,3 +64,14 @@ SELECT arrayTranspose([[1, 2], [3]]); -- { serverError SIZES_OF_ARRAYS_DONT_MATC
 
 -- Error: not a 2D array
 SELECT arrayTranspose([1, 2, 3]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- Empty tuples
+SELECT arrayTranspose([[tuple()]]);
+SELECT arrayTranspose([[tuple(), tuple(), tuple()], [tuple(), tuple(), tuple()]]);
+SELECT arrayTranspose([[tuple(tuple())], [tuple(tuple())]]);
+SELECT arrayTranspose([[tuple(1, tuple()), tuple(2, tuple())], [tuple(3, tuple()), tuple(4, tuple())]]);
+SELECT arrayTranspose([[CAST(tuple() AS Nullable(Tuple())), NULL], [CAST(tuple() AS Nullable(Tuple())), CAST(tuple() AS Nullable(Tuple()))]]);
+SELECT arrayTranspose([[[tuple()], []], [[tuple(), tuple()], [tuple()]]]);
+SELECT arrayTranspose(arrayWithConstant(number % 3, arrayWithConstant(2, tuple()))) FROM numbers(4);
+SELECT arrayMap(x -> x.2, arrayFlatten(arrayTranspose([[tuple(1, tuple()), tuple(2, tuple())], [tuple(3, tuple()), tuple(4, tuple())]])));
+SELECT arrayMap(x -> assumeNotNull(x), arrayFlatten(arrayTranspose([[CAST(tuple() AS Nullable(Tuple())), NULL], [CAST(tuple() AS Nullable(Tuple())), CAST(tuple() AS Nullable(Tuple()))]])));

@@ -1,0 +1,137 @@
+---
+title: 'كيفية توجيه رسائل Kafka المشوّهة إلى موضوع dead-letter باستخدام محرك الجدول Kafka'
+sidebarTitle: 'موضوع dead-letter في محرك الجدول Kafka'
+slug: /resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic
+description: 'استخدم kafka_handle_error_mode = stream مع عرضين مُجسَّدين لإدراج رسائل Kafka السليمة في جدول، وإرسال الرسائل التي يتعذر تحليلها إلى موضوع dead-letter.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Data Sources', 'Errors and Exceptions']
+keywords: ['Kafka', 'Kafka table engine', 'dead-letter topic', 'dead letter queue', 'kafka_handle_error_mode', '_raw_message', '_error', 'malformed messages']
+---
+
+أنشئ جدول [`Kafka`](/ar/reference/engines/table-engines/integrations/kafka) مع `kafka_handle_error_mode = 'stream'`. عندئذٍ لن تؤدي الرسالة التي يتعذر تحليلها إلى إيقاف الاستهلاك، بل تصل على هيئة صف يحتوي عموداه الافتراضيان `_raw_message` و`_error` على الرسالة الأصلية وخطأ التحليل النحوي. يُدرج عرض مُجسَّد أول الصفوف الخالية من الأخطاء في جدولك، بينما يكتب عرض مُجسَّد ثانٍ الرسائل التي فشلت معالجتها في موضوع Kafka آخر عبر جدول `Kafka` ثانٍ.
+
+## الإعداد {#setup}
+
+تستخدم الأمثلة وسيطًا على `kafka:9092`، وموضوعًا مصدرًا باسم `events` يحتوي على رسائل JSON، وموضوع dead-letter باسم `events_dead_letter`.
+
+1. أنشئ الجدول الذي يستهلك موضوع المصدر، مع ضبط وضع معالجة الأخطاء على `stream`:
+
+```sql
+CREATE TABLE events_queue
+(
+    event_time DateTime,
+    user_id UInt64,
+    action String
+)
+ENGINE = Kafka
+SETTINGS
+    kafka_broker_list = 'kafka:9092',
+    kafka_topic_list = 'events',
+    kafka_group_name = 'clickhouse_events',
+    kafka_format = 'JSONEachRow',
+    kafka_handle_error_mode = 'stream';
+```
+
+2. أوقِف الجدول قبل إرفاق عرض به:
+
+```sql
+SYSTEM STOP events_queue;
+```
+
+يبدأ جدول `Kafka` في استهلاك البيانات فور وجود أول عرض مُجسَّد له. ومن دون هذه الخطوة، سينفرد العرض الوارد في الخطوة 3 باستهلاك الرسائل المنتظرة في الموضوع أو تلك التي تصل أثناء الإعداد: إذ يحذف عامل التصفية الخاص به أي رسالة مشوّهة، فتُثبَّت الإزاحة، ولا يتلقى عرض dead-letter الوارد في الخطوة 5 تلك الرسالة أبدًا.
+
+3. أنشئ جدول الوجهة وعرضًا مُجسَّدًا لا يحتفظ إلا بالصفوف التي حُلِّلت بنجاح:
+
+```sql
+CREATE TABLE events
+(
+    event_time DateTime,
+    user_id UInt64,
+    action String
+)
+ENGINE = MergeTree
+ORDER BY (user_id, event_time);
+
+CREATE MATERIALIZED VIEW events_mv TO events AS
+SELECT
+    event_time,
+    user_id,
+    action
+FROM events_queue
+WHERE length(_error) = 0;
+```
+
+4. أنشئ جدول `Kafka` ثانيًا على موضوع dead-letter. يُخصَّص هذا الجدول للكتابة فقط، إذ يُنتَج كل صف مُدرَج فيه على هيئة رسالة واحدة بصيغة الجدول.
+
+```sql
+CREATE TABLE events_dead_letter_out
+(
+    topic String,
+    partition UInt64,
+    offset UInt64,
+    raw_message String,
+    error String
+)
+ENGINE = Kafka
+SETTINGS
+    kafka_broker_list = 'kafka:9092',
+    kafka_topic_list = 'events_dead_letter',
+    kafka_group_name = 'clickhouse_events_dead_letter',
+    kafka_format = 'JSONEachRow';
+```
+
+5. أنشئ العرض المُجسَّد الذي يُرسل إليه الرسائل التي فشلت معالجتها، إلى جانب موضعها في الموضوع المصدر:
+
+```sql
+CREATE MATERIALIZED VIEW events_dead_letter_mv TO events_dead_letter_out AS
+SELECT
+    _topic AS topic,
+    _partition AS partition,
+    _offset AS offset,
+    _raw_message AS raw_message,
+    _error AS error
+FROM events_queue
+WHERE length(_error) > 0;
+```
+
+6. ابدأ الاستهلاك بعد أن أصبح كلا العرضين جاهزًا:
+
+```sql
+SYSTEM START events_queue;
+```
+
+<Note>
+  تعمل `SYSTEM STOP` و`SYSTEM START` مع جداول `Kafka` بدءًا من الإصدار 26.7 من ClickHouse. راجع [إدارة النشاط في الخلفية](/ar/reference/statements/system#managing-background-activity). لا تُحفظ حالة الإيقاف عند إعادة تشغيل الخادم. في الإصدارات الأقدم، تجاوز الخطوتين 2 و6. وعندئذٍ يبدأ الاستهلاك مع العرض المُنشأ في الخطوة 3، ولن تصل أي رسالة مشوّهة تُستهلك قبل إنشاء العرض في الخطوة 5 إلى موضوع dead-letter. وتقرأ مجموعة المستهلكين التي لا تملك إزاحة معتمدة الموضوعَ افتراضيًا من بدايته، ومن ثَمّ يشمل ذلك الرسائل المشوّهة التي أُنتجت قبل الإعداد بوقت طويل.
+</Note>
+
+## النتيجة {#result}
+
+لنفترض وجود الرسالتين التاليتين في الموضوع `events`:
+
+```json
+{"event_time": "2026-01-15 10:00:00", "user_id": 1, "action": "login"}
+{"event_time": "not a date", "user_id": 2, "action": "login"}
+```
+
+تُدرَج الرسالة الأولى في `events`. أما قيمة `event_time` في الرسالة الثانية فيتعذر تحليلها بوصفها `DateTime`، ولذلك لا تُدرَج الرسالة. وبدلاً من ذلك، يستقبل موضوع `events_dead_letter` رسالة JSON واحدة تحتوي على المفاتيح `topic` و`partition` و`offset` و`raw_message` (الرسالة الأصلية كاملة) و`error` (نص استثناء التحليل النحوي). ويمكن لمستهلك هذا الموضوع إحصاء حالات الفشل، أو إصلاح الرسائل وإعادة نشرها.
+
+## آلية العمل {#how-it-works}
+
+* مع الإعداد الافتراضي `kafka_handle_error_mode = 'default'`، تؤدي الرسالة التي يتعذر تحليلها إلى إثارة استثناء، فيتوقف الجدول عندها ولا يتجاوزها ما لم يسمح `kafka_skip_broken_messages` بتخطيها.
+* مع `stream`، تُنتج الرسالة التي فشلت معالجتها صفًا رغم ذلك، تحمل جميع أعمدة البيانات فيه القيم الافتراضية، ويحتوي `_raw_message` على الرسالة، و`_error` على رسالة الاستثناء. أما الرسالة التي حُلِّلت بنجاح، فيكون العمودان الافتراضيان كلاهما فارغين. ولهذا يحتاج `events_mv` إلى عامل التصفية `WHERE length(_error) = 0`، إذ بدونه يُدرَج صف من القيم الافتراضية مقابل كل رسالة فشلت معالجتها.
+* لا يتوفر `_raw_message` و`_error` إلا عند إنشاء الجدول باستخدام `kafka_handle_error_mode = 'stream'`، وإلا فسيفشل إنشاء العروض مع الخطأ `Unknown expression identifier`.
+* يقتصر هذا الأسلوب في الإبلاغ على أخطاء التحليل النحوي فقط. فرسالة JSON التي ينقصها مفتاح أو تحتوي على مفتاح غير معروف لا تُعدّ خطأً، بل تأخذ الأعمدة المفقودة القيم الافتراضية.
+* يوفّر محرك الجدول `Kafka` تسليمًا من نوع at-least-once، لذا قد تُكتب الرسالة التي فشلت معالجتها أحيانًا في موضوع dead-letter أكثر من مرة. وتحدد الحقول `topic` و`partition` و`offset` الرسالة الأصلية.
+* لا يتلقى العرض إلا الرسائل التي تُستهلك بعد إنشائه، ولهذا يوقف الإعداد الجدول `Kafka` إلى حين إنشاء العرضين كليهما.
+
+## البدائل {#alternatives}
+
+* للاحتفاظ بالرسائل التي فشلت معالجتها في ClickHouse بدلاً من Kafka، وجّه العرض المُجسَّد الثاني إلى جدول `MergeTree` يضم الأعمدة الخمسة نفسها.
+* لا يتطلب `kafka_handle_error_mode = 'dead_letter_queue'` أي عرض مُجسَّد للأخطاء، إذ يكتب ClickHouse الرسائل التي فشلت معالجتها في الجدول [`system.dead_letter_queue`](/ar/reference/system-tables/dead_letter_queue). ويجب تفعيل هذا الجدول عبر قسم `dead_letter_queue` في تكوين الخادم، وإلا فسيفشل تنفيذ `CREATE TABLE`. وفي هذا الوضع، لا تُنتج الرسالة التي فشلت معالجتها أي صف، ولذلك لا يحتاج العرض الرئيسي إلى أي عامل تصفية.
+
+## صفحات ذات صلة {#related-pages}
+
+* [محرك الجدول `Kafka`](/ar/reference/engines/table-engines/integrations/kafka)، بما في ذلك قائمة [الأعمدة الافتراضية](/ar/reference/engines/table-engines/integrations/kafka#virtual-columns)
+* [استخدام محرك الجدول Kafka](/ar/integrations/connectors/data-ingestion/kafka/kafka-table-engine)
+* [`system.dead_letter_queue`](/ar/reference/system-tables/dead_letter_queue)

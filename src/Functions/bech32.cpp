@@ -13,6 +13,8 @@
 
 #include <bech32.h>
 
+#include <optional>
+
 
 namespace
 {
@@ -209,16 +211,16 @@ public:
 
         if (const ColumnString * col0_string = checkAndGetColumn<ColumnString>(col0.get()))
         {
-            const ColumnString::Chars & col0_vec = col0_string->getChars();
-            const ColumnString::Offsets * col0_offsets = &col0_string->getOffsets();
+            ColumnString::CharsView col0_vec = col0_string->getChars();
+            ColumnString::OffsetsView col0_offsets = col0_string->getOffsets();
 
             return chooseCol1AndExecute(col0_vec, col0_offsets, col1, col2, input_rows_count, have_witness_version, 0, have_encoding_variant, explicit_encoding);
         }
 
         if (const ColumnFixedString * col0_fixed_string = checkAndGetColumn<ColumnFixedString>(col0.get()))
         {
-            const ColumnString::Chars & col0_vec = col0_fixed_string->getChars();
-            const ColumnString::Offsets * col0_offsets = nullptr; /// dummy
+            ColumnString::CharsView col0_vec = col0_fixed_string->getChars();
+            std::optional<ColumnString::OffsetsView> col0_offsets; /// dummy
 
             return chooseCol1AndExecute(col0_vec, col0_offsets, col1, col2, input_rows_count, have_witness_version, col0_fixed_string->getN(), have_encoding_variant, explicit_encoding);
         }
@@ -228,9 +230,9 @@ public:
     }
 
 private:
-    ColumnPtr chooseCol1AndExecute(
+    [[nodiscard]] ColumnPtr chooseCol1AndExecute(
         ColumnString::CharsView col0_vec,
-        const ColumnString::Offsets * col0_offsets,
+        std::optional<ColumnString::OffsetsView> col0_offsets,
         const ColumnPtr & col1,
         const ColumnPtr & col2,
         const size_t input_rows_count,
@@ -241,16 +243,16 @@ private:
     {
         if (const ColumnString * col1_str_ptr = checkAndGetColumn<ColumnString>(col1.get()))
         {
-            const ColumnString::Chars & col1_vec = col1_str_ptr->getChars();
-            const ColumnString::Offsets * col1_offsets = &col1_str_ptr->getOffsets();
+            ColumnString::CharsView col1_vec = col1_str_ptr->getChars();
+            ColumnString::OffsetsView col1_offsets = col1_str_ptr->getOffsets();
 
             return execute(col0_vec, col0_offsets, col1_vec, col1_offsets, col2, input_rows_count, have_witness_version, col0_width, 0, have_encoding_variant, explicit_encoding);
         }
 
         if (const ColumnFixedString * col1_fstr_ptr = checkAndGetColumn<ColumnFixedString>(col1.get()))
         {
-            const ColumnString::Chars & col1_vec = col1_fstr_ptr->getChars();
-            const ColumnString::Offsets * col1_offsets = nullptr; /// dummy
+            ColumnString::CharsView col1_vec = col1_fstr_ptr->getChars();
+            std::optional<ColumnString::OffsetsView> col1_offsets; /// dummy
 
             return execute(
                 col0_vec, col0_offsets, col1_vec, col1_offsets, col2, input_rows_count, have_witness_version, col0_width, col1_fstr_ptr->getN(), have_encoding_variant, explicit_encoding);
@@ -261,9 +263,9 @@ private:
 
     static ColumnPtr execute(
         ColumnString::CharsView human_readable_part_vec,
-        const ColumnString::Offsets * human_readable_part_offsets,
+        std::optional<ColumnString::OffsetsView> human_readable_part_offsets,
         ColumnString::CharsView data_vec,
-        const ColumnString::Offsets * data_offsets,
+        std::optional<ColumnString::OffsetsView> data_offsets,
         const ColumnPtr & witness_version_col,
         const size_t input_rows_count,
         const bool have_witness_version = false,
@@ -473,16 +475,16 @@ public:
 
         if (const ColumnString * col = checkAndGetColumn<ColumnString>(column.get()))
         {
-            const ColumnString::Chars & in_vec = col->getChars();
-            const ColumnString::Offsets * in_offsets = &col->getOffsets();
+            ColumnString::CharsView in_vec = col->getChars();
+            ColumnString::OffsetsView in_offsets = col->getOffsets();
 
             return execute(in_vec, in_offsets, input_rows_count, 0, raw_mode);
         }
 
         if (const ColumnFixedString * col_fix_string = checkAndGetColumn<ColumnFixedString>(column.get()))
         {
-            const ColumnString::Chars & in_vec = col_fix_string->getChars();
-            const ColumnString::Offsets * in_offsets = nullptr; /// dummy
+            ColumnString::CharsView in_vec = col_fix_string->getChars();
+            std::optional<ColumnString::OffsetsView> in_offsets; /// dummy
 
             return execute(in_vec, in_offsets, input_rows_count, col_fix_string->getN(), raw_mode);
         }
@@ -493,7 +495,7 @@ public:
 
 private:
     static ColumnPtr
-    execute(ColumnString::CharsView in_vec, const ColumnString::Offsets * in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
+    execute(ColumnString::CharsView in_vec, std::optional<ColumnString::OffsetsView> in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
     {
         auto col0_res = ColumnString::create();
         auto col1_res = ColumnString::create();

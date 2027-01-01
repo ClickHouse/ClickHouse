@@ -11,6 +11,7 @@
 #include <Processors/ISource.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/IStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/StorageConfiguration.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/prepareReadingFromFormat.h>
@@ -24,6 +25,7 @@ namespace DB
 {
 
 class IOutputFormat;
+class IQueryTreeNode;
 using OutputFormatPtr = std::shared_ptr<IOutputFormat>;
 
 class IInputFormat;
@@ -33,13 +35,14 @@ struct StorageID;
 class PullingPipelineExecutor;
 
 bool urlPathHasListableGlobs(std::string_view uri);
+void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context);
 
 /// Names of the `url` family surfaces, as they appear in the glob expansion error messages.
 inline constexpr auto TABLE_FUNCTION_URL_CALLER = "Table function 'url'";
 inline constexpr auto TABLE_ENGINE_URL_CALLER = "Table engine 'URL'";
 inline constexpr auto TABLE_FUNCTION_URL_CLUSTER_CALLER = "Table function 'urlCluster'";
 
-/// None of the `url` family surfaces can list the existing files, so their error messages recommend
+/// Address templates generate URLs without listing files, so their error messages recommend
 /// an object storage surface instead. The recommendation has to be of the same kind as the surface
 /// that was invoked: a table engine cannot be replaced by a table function, and `urlCluster` needs a
 /// clustered replacement.
@@ -86,11 +89,41 @@ public:
 
     bool supportsPartitionBy() const override { return true; }
 
+    /// Body of a POST request the URL table function may send.
+    /// Either a constant literal string, or a SELECT subquery whose output is
+    /// streamed into the request body using `format` (default JSONLines).
+    /// Execution is deferred: the subquery is interpreted only when a request is sent.
+    struct Body
+    {
+        /// Presence (engaged optional) is kept separate from the payload length, so that
+        /// `body('')` is treated as a specified, empty payload rather than as an absent body.
+        std::optional<String> literal;
+        ASTPtr query;
+        /// The query resolved by the analyzer in the scope of the enclosing query, if it was. It is planned instead
+        /// of `query`, see `ITableFunction::setResolvedSubqueryOfWrapper`.
+        std::shared_ptr<IQueryTreeNode> query_tree;
+        /// The output format of `query`, from its `FORMAT` clause. Empty means the default.
+        String format;
+
+        /// True only when no `body(...)` argument was given at all.
+        [[nodiscard]] bool empty() const { return !literal && !query; }
+
+        [[nodiscard]] String getFormatName() const { return format.empty() ? "JSONLines" : format; }
+
+        /// Add the `Content-Type` header of the output format of `query`, unless it is already present.
+        void addContentTypeHeaderIfNeeded(HTTPHeaderEntries & request_headers, const ContextPtr & context) const;
+
+        /// Build a callback that writes the body into the HTTP request output stream.
+        /// Returns nullptr only when no body was specified (see `empty`).
+        [[nodiscard]] std::function<void(WriteBuffer &)> makeCallback(const ContextPtr & context) const;
+    };
+
     static ColumnsDescription getTableStructureFromData(
         const String & format,
         const String & uri,
         CompressionMethod compression_method,
         const HTTPHeaderEntries & headers,
+        const Body & body,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller = tableFunctionURLCaller(),
@@ -100,10 +133,12 @@ public:
         const String & uri,
         CompressionMethod compression_method,
         const HTTPHeaderEntries & headers,
+        const Body & body,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller = tableFunctionURLCaller(),
-        bool check_redirect_access = false);
+        bool check_redirect_access = false,
+        bool structure_is_required = true);
 
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
@@ -111,6 +146,7 @@ public:
     static std::optional<time_t> tryGetLastModificationTime(
         const String & url,
         const HTTPHeaderEntries & headers,
+        const std::function<void(WriteBuffer &)> & write_body_callback,
         const Poco::Net::HTTPBasicCredentials & credentials,
         const ContextPtr & context,
         bool check_redirect_access);
@@ -128,12 +164,17 @@ protected:
         const ConstraintsDescription & constraints_,
         const String & comment,
         const String & compression_method_,
-        const HTTPHeaderEntries & headers_ = {},
+        HTTPHeaderEntries headers_ = {},
+        Body body_ = {},
         const String & method_ = "",
         ASTPtr partition_by = nullptr,
         bool distributed_processing_ = false,
         const RemoteDescriptionCaller & glob_caller_ = tableFunctionURLCaller(),
-        bool check_redirect_access_ = false);
+        bool check_redirect_access_ = false,
+        bool may_keep_format_unresolved_ = false);
+
+    /// A stored definition loads with the format `auto` when its detection fails. Throws for such a table.
+    void checkFormatResolved(const ContextPtr & context) const;
 
     String uri;
     CompressionMethod compression_method;
@@ -144,10 +185,11 @@ protected:
     // In this case, format_settings is not set.
     std::optional<FormatSettings> format_settings;
     HTTPHeaderEntries headers;
+    Body body;
     String http_method; /// For insert can choose Put instead of default Post.
     ASTPtr partition_by;
     bool distributed_processing;
-    /// The `url` table function checks `READ ON URL` for the requested URL only, so its reads check every redirect target too.
+    /// Reads through the `url` table function also check `READ ON URL` for expanded URLs and redirect targets.
     bool check_redirect_access = false;
     bool supports_prewhere = false;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
@@ -157,6 +199,10 @@ protected:
     RemoteDescriptionCaller glob_caller;
 
     virtual std::string getReadMethod() const;
+
+    /// When body is set, the URL function sends a POST request with the body as the
+    /// request payload. Subclasses (e.g. StorageXDBC) may override these to provide
+    /// their own POST behavior; in that case `body` is ignored.
 
     virtual std::vector<std::pair<std::string, std::string>> getReadURIParams(
         const Names & column_names,
@@ -194,15 +240,20 @@ private:
         const String & uri,
         CompressionMethod compression_method,
         const HTTPHeaderEntries & headers,
+        const Body & body,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller,
-        bool check_redirect_access);
+        bool check_redirect_access,
+        bool structure_is_required = true);
 
     virtual Block getHeaderBlock(const Names & column_names, const StorageSnapshotPtr & storage_snapshot) const = 0;
 };
 
 bool urlWithGlobs(const String & uri);
+
+/// Check the caller's filtered `READ ON URL` on every address the glob can produce within the expansion limit.
+void checkReadAccessForURLGlob(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller);
 
 String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCaller & caller = tableFunctionURLCaller());
 
@@ -215,6 +266,7 @@ enum class URLSchemeTarget : uint8_t
     S3,     /// s3, gs, gcs, oss
     Azure,  /// az, azure, abfss, abfs
     HDFS,   /// hdfs
+    SFTP,   /// sftp
 };
 
 /// Classify a (already `url_base`-resolved) URL by its scheme to choose the dispatch target.
@@ -253,6 +305,8 @@ public:
         String next();
         size_t size();
         size_t sizeForStreams(size_t requested);
+        /// The number of URLs to read, if it is known before reading.
+        std::optional<size_t> exactSize();
     private:
         class Impl;
         /// shared_ptr to have copy constructor
@@ -280,8 +334,10 @@ public:
         const URIParams & params = {},
         bool glob_url = false,
         bool need_only_count_ = false,
+        bool count_in_one_chunk_ = false,
         StorageID storage_id_ = StorageID::createEmpty(),
-        ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr);
+        ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr,
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     ~StorageURLSource() override;
 
@@ -328,6 +384,8 @@ private:
     bool need_headers_virtual_column;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between URLs.
+    std::optional<UInt128> num_rows_cache_header_hash;
     std::shared_ptr<IteratorWrapper> uri_iterator;
     Poco::URI curr_uri;
     std::optional<size_t> current_file_size;
@@ -345,6 +403,10 @@ private:
     /// see `makeQueryConditionCacheFileKey`. The OpenTelemetry headers added per query are not included.
     UInt128 request_headers_hash;
     bool need_only_count;
+    /// True when the read sends a request body (POST). Body-dependent responses must not use the
+    /// row-count cache, whose key does not account for the body.
+    bool has_request_body;
+    const bool count_in_one_chunk;
     /// Set when the reads check `READ ON URL` for the redirect targets, see `IStorageURLBase::check_redirect_access`.
     bool check_redirect_access;
     StorageID storage_id;
@@ -378,6 +440,9 @@ private:
     std::shared_ptr<IInputFormat> input_format;
     std::unique_ptr<QueryPipeline> pipeline;
     std::unique_ptr<PullingPipelineExecutor> reader;
+
+    /// Counts each URL for the total of the progress bar.
+    RowsToReadCounter rows_to_read_counter;
 };
 
 class StorageURLSink final : public SinkToStorage
@@ -432,13 +497,15 @@ public:
         const String & comment,
         const ContextPtr & context_,
         const String & compression_method_,
-        const HTTPHeaderEntries & headers_ = {},
+        HTTPHeaderEntries headers_ = {},
+        Body body_ = {},
         const String & method_ = "",
         ASTPtr partition_by_ = nullptr,
         bool distributed_processing_ = false,
         const RemoteDescriptionCaller & glob_caller_ = tableFunctionURLCaller(),
         bool is_replayed_definition_ = false,
-        bool check_redirect_access_ = false);
+        bool check_redirect_access_ = false,
+        bool may_keep_format_unresolved_ = false);
 
     String getName() const override
     {
@@ -471,15 +538,22 @@ public:
         std::string http_method;
         HTTPHeaderEntries headers;
         std::string addresses_expr;
+        Body body;
     };
 
     static Configuration getConfiguration(
         ASTs & args, const ContextPtr & context, const StorageID * table_id = nullptr, bool is_replayed_definition = false);
 
     /// Does evaluateConstantExpressionOrIdentifierAsLiteral() on all arguments.
-    /// If `headers(...)` argument is present, parses it and moves it before the key-value arguments (to the array end if there are none).
-    /// Returns number of arguments excluding `headers(...)`.
-    static size_t evalArgsAndCollectHeaders(ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments = true);
+    /// `headers(...)` and `body(...)` arguments are extracted and moved (in the order `body`, `headers`) before the
+    /// key-value arguments (to the array end if there are none).
+    /// Returns number of arguments excluding `headers(...)` and `body(...)`.
+    static size_t evalArgsAndCollectHeadersAndBody(
+        ASTs & url_function_args,
+        HTTPHeaderEntries & header_entries,
+        Body & body_entry,
+        const ContextPtr & context,
+        bool evaluate_arguments = true);
 
     static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection);
 

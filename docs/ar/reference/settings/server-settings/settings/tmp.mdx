@@ -12,16 +12,14 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 تُهيّئ هذه الإعدادات خادم ClickHouse، وقد وُلِّدت تلقائيًا من الشيفرة المصدرية لـ ClickHouse.
 
-<div id="tmp_path">
-  ## tmp_path
-</div>
+## tmp_path {#tmp_path}
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/tmp/" changeable_without_restart="No" />
 
 المسار على نظام الملفات المحلي لتخزين البيانات المؤقتة المستخدمة في معالجة الاستعلامات الكبيرة.
 
 <Note>
-  * لا يمكن استخدام إلا خيار واحد لتكوين تخزين البيانات المؤقتة: tmp&#95;path, tmp&#95;policy, temporary&#95;data&#95;in&#95;cache.
+  * لا يُستخدم `tmp_path` إذا تم تعيين `tmp_policy` أو `temporary_data_in_cache`.
   * الشرطة المائلة الأخيرة إلزامية.
 </Note>
 
@@ -31,9 +29,7 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 <tmp_path>/var/lib/clickhouse/tmp/</tmp_path>
 ```
 
-<div id="tmp_policy">
-  ## tmp_policy
-</div>
+## tmp_policy {#tmp_policy}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
@@ -48,7 +44,8 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 </Note>
 
 <Note>
-  * لا يمكن استخدام سوى خيار واحد لتهيئة تخزين البيانات المؤقتة: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+  * لا يُستخدم `tmp_path` إذا تم تعيين `tmp_policy`.
+  * يمكن استخدام `tmp_policy` مع [`temporary_data_in_cache`](/ar/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache): وفي هذه الحالة تُكتب البيانات المؤقتة في ذاكرة التخزين المؤقت، أما البيانات التي لا تتسع لها ذاكرة التخزين المؤقت فتُكتب في وحدة التخزين الخاصة بالسياسة.
   * يتم تجاهل `move_factor` و`keep_free_space_bytes` و`max_data_part_size_bytes`.
   * يجب أن تحتوي السياسة على *وحدة تخزين* واحدة فقط
 
@@ -57,7 +54,7 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 **مثال**
 
-عندما يمتلئ `/disk1`، ستُخزَّن البيانات المؤقتة على `/disk2`.
+عندما يمتلئ `/disk1`، ستُخزَّن البيانات المؤقتة على `/disk2`.
 
 ```xml highlight={13-20,24}
 <clickhouse>

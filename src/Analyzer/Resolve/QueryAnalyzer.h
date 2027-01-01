@@ -26,8 +26,11 @@ struct AnalysisTableExpressionData;
 class QueryExpressionsAliasVisitor ;
 
 class QueryNode;
+class FunctionNode;
+class ITableFunction;
 class JoinNode;
 class ColumnNode;
+class IdentifierNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
@@ -145,6 +148,14 @@ public:
 
     void resolveConstantExpression(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
 
+    /// the aggregate function name the analyzer uses for a written name
+    static std::string rewriteAggregateFunctionNameIfNeeded(
+        const std::string & aggregate_function_name,
+        NullsAction action,
+        const DataTypes & argument_types,
+        const Array & parameters,
+        const ContextPtr & context);
+
 private:
     /// Utility functions
 
@@ -155,6 +166,10 @@ private:
     static ProjectionName calculateFunctionProjectionName(const QueryTreeNodePtr & function_node,
         const ProjectionNames & parameters_projection_names,
         const ProjectionNames & arguments_projection_names);
+
+    static ProjectionName calculateInlinedCallProjectionName(const QueryTreeNodePtr & call_node,
+        ProjectionNames arguments_projection_names,
+        const IdentifierResolveScope & scope);
 
     static ProjectionName calculateWindowProjectionName(const QueryTreeNodePtr & window_node,
         const QueryTreeNodePtr & parent_window_node,
@@ -186,20 +201,25 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
-    static std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
+    /// Returns the `cte_name_to_query_node` definition of `cte_name` that `tryResolveIdentifierFromCTE` picks from
+    /// `scope` and its parents: the nearest one not being resolved. Only this node works as a self-reference guard.
+    QueryTreeNodePtr findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const;
+
+    /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
+    /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
+    struct MaxOrdinaryExpressionsResult
+    {
+        bool has_aggregate = false;
+        std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
+        UInt64 pushed_children = 0;
+    };
+    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
     void expandOrderByAll(QueryNode & query_tree_node_typed, const Settings & settings);
 
     static void expandLimitByAll(QueryNode & query_tree_node_typed);
-
-    static std::string rewriteAggregateFunctionNameIfNeeded(
-        const std::string & aggregate_function_name,
-        NullsAction action,
-        const DataTypes & argument_types,
-        const Array & parameters,
-        const ContextPtr & context);
 
     static std::optional<JoinTableSide> getColumnSideFromJoinTree(const QueryTreeNodePtr & resolved_identifier, const JoinNode & join_node);
 
@@ -248,6 +268,10 @@ private:
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context = {});
 
+    /// Resolve a function written without parentheses (`NOW`, `CURRENT_DATABASE`) as `resolveFunction` resolves its call.
+    QueryTreeNodePtr resolveNiladicFunction(
+        const std::string & function_name, const FunctionOverloadResolverPtr & function_resolver, const IdentifierResolveScope & scope);
+
     /// Resolve query tree nodes functions
 
     void qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
@@ -294,6 +318,10 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
+
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 
     ProjectionNames resolveExpressionNode(
@@ -332,6 +360,8 @@ private:
     void restoreReplacedTableStoragesIfNeeded(const QueryTreeNodePtr & node);
 
     void initializeTableExpressionData(const TableExpressionNodePtr & table_expression_node, IdentifierResolveScope & scope);
+
+    void resolveFirstArgumentOfTableFunctionWrapper(FunctionNode & wrapper_function, ITableFunction & table_function, IdentifierResolveScope & scope);
 
     void resolveTableFunction(QueryTreeNodePtr & table_function_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor, bool nested_table_function);
 
@@ -415,6 +445,9 @@ private:
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
 
+    /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
+    size_t lambda_copies_tree_size = 0;
+
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_global;
@@ -464,6 +497,13 @@ private:
     /// True while a parameterized view argument value is resolved: a scalar subquery there must
     /// fold to a literal, not a `__getScalar` reference. See `evaluateScalarSubqueryIfNeeded`.
     bool parameterized_view_arguments_in_resolve_process = false;
+
+    /// The working table and the `<cte_name>_settled` table of each `USING KEY` recursive CTE whose
+    /// recursive members are being resolved, with the name of the table. A scalar subquery or `EXISTS`
+    /// is evaluated once during analysis, while these tables are still empty, so reading them there
+    /// would silently fold a wrong constant instead of reading the state of each iteration.
+    /// See `evaluateScalarSubqueryIfNeeded`.
+    std::vector<std::pair<StoragePtr, String>> keyed_recursive_cte_tables_in_resolve_process;
 };
 
 }

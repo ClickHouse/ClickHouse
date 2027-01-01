@@ -101,7 +101,7 @@ public:
     /// be exactly the removed name), and anything else is `Malformed`.
     static TombstoneMarker parseTombstoneMarkerContent(std::string_view content, std::string_view removed_name);
 
-    explicit PlainRewritableLayout(std::string object_storage_common_key_prefix_);
+    explicit PlainRewritableLayout(const std::string & object_storage_common_key_prefix_);
 
     [[nodiscard]] std::string constructMetadataDirectoryKey() const;
     [[nodiscard]] std::string constructSnapshotObjectKey() const;

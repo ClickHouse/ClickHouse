@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# Tag no-fasttest: the Cap'n Proto format is not built in the Fast test build.
 
 # The type mapping between Cap'n Proto and ClickHouse is the table in
 # docs/reference/formats/CapnProto.mdx: LIST <-> Array, ENUM <-> Enum(8/16), STRUCT <-> Tuple,

@@ -1,8 +1,10 @@
 #pragma once
 #include <Functions/FunctionsStringSearch.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <algorithm>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <Common/Volnitsky.h>
 
@@ -26,6 +28,8 @@ struct PositionCaseSensitiveASCII
 
     /// For searching single substring, that is different each time. This object is created for each row of data. It must have cheap initialization.
     using SearcherInSmallHaystack = CaseSensitiveStringSearcher;
+
+    static constexpr bool is_utf8 = false;
 
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t haystack_size_hint)
     {
@@ -60,6 +64,8 @@ struct PositionCaseInsensitiveASCII
     using MultiSearcherInBigHaystack = MultiVolnitskyCaseInsensitive;
     using SearcherInSmallHaystack = ASCIICaseInsensitiveStringSearcher;
 
+    static constexpr bool is_utf8 = false;
+
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t /*haystack_size_hint*/)
     {
         return SearcherInBigHaystack(reinterpret_cast<const UInt8 *>(needle_data), needle_size);
@@ -90,6 +96,8 @@ struct PositionCaseSensitiveUTF8
     using SearcherInBigHaystack = VolnitskyUTF8;
     using MultiSearcherInBigHaystack = MultiVolnitskyUTF8;
     using SearcherInSmallHaystack = CaseSensitiveStringSearcher;
+
+    static constexpr bool is_utf8 = true;
 
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t haystack_size_hint)
     {
@@ -136,6 +144,8 @@ struct PositionCaseInsensitiveUTF8
     using SearcherInBigHaystack = VolnitskyCaseInsensitiveUTF8;
     using MultiSearcherInBigHaystack = MultiVolnitskyCaseInsensitiveUTF8;
     using SearcherInSmallHaystack = UTF8CaseInsensitiveStringSearcher; /// TODO Very suboptimal.
+
+    static constexpr bool is_utf8 = true;
 
     static SearcherInBigHaystack createSearcherInBigHaystack(const char * needle_data, size_t needle_size, size_t haystack_size_hint)
     {
@@ -184,7 +194,7 @@ struct PositionImpl
         const std::string & needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -283,7 +293,7 @@ struct PositionImpl
     /// Search for substring in string.
     static void constantConstantScalar(
         std::string data,
-        std::string needle,
+        const std::string & needle,
         UInt64 start_pos,
         UInt64 & res)
     {
@@ -320,7 +330,7 @@ struct PositionImpl
         std::string needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null)
+        ColumnUInt8 * res_null)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
         chassert(!res_null);
@@ -330,6 +340,12 @@ struct PositionImpl
             constantConstantScalar(data, needle, 0, res[0]);
             return;
         }
+
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+        /// `constantConstantScalar` constructs a searcher, and the constructor of this one reads the whole needle.
+        static constexpr bool searcher_reads_needle
+            = std::is_same_v<typename Impl::SearcherInSmallHaystack, UTF8CaseInsensitiveStringSearcher>;
 
         size_t haystack_size = Impl::countChars(data.data(), data.data() + data.size());
 
@@ -343,6 +359,7 @@ struct PositionImpl
                 res[i] = 0;
                 continue;
             }
+            budget.charge(data.size() + (searcher_reads_needle ? needle.size() : 0));
             constantConstantScalar(data, needle, start, res[i]);
         }
     }
@@ -355,7 +372,7 @@ struct PositionImpl
         ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -427,7 +444,7 @@ struct PositionImpl
         ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
@@ -437,6 +454,9 @@ struct PositionImpl
         ColumnString::Offset prev_needle_offset = 0;
 
         size_t haystack_size = Impl::countChars(haystack.data(), haystack.data() + haystack.size());
+
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -466,6 +486,8 @@ struct PositionImpl
                                 reinterpret_cast<const UInt8 *>(beg),
                                  reinterpret_cast<const UInt8 *>(haystack.data()) + haystack.size())
                     - reinterpret_cast<const UInt8 *>(haystack.data());
+                /// `advancePos` reads a UTF-8 haystack up to `beg`.
+                budget.charge(Impl::is_utf8 ? pos : pos - (beg - haystack.data()));
 
                 if (pos != haystack.size())
                 {

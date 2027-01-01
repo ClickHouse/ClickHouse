@@ -12,6 +12,7 @@
 #include <pcg_random.hpp>
 #include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 
@@ -42,12 +43,15 @@ namespace
     {TypeIndex::UInt128, "Data"},
     {TypeIndex::Int256, "Data"},
     {TypeIndex::UInt256, "Data"},
+    {TypeIndex::Int512, "Data"},
+    {TypeIndex::UInt512, "Data"},
     {TypeIndex::Float32, "Float32"},
     {TypeIndex::Float64, "Float64"},
     {TypeIndex::Decimal32, "Int32"},
     {TypeIndex::Decimal64, "Int64"},
     {TypeIndex::Decimal128, "Data"},
     {TypeIndex::Decimal256, "Data"},
+    {TypeIndex::Decimal512, "Data"},
     {TypeIndex::String, "Data"},
     {TypeIndex::FixedString, "Data"},
     {TypeIndex::UUID, "Data"},
@@ -69,7 +73,8 @@ void writeCapnProtoHeader(WriteBuffer & buf)
 void writeFieldDefinition(WriteBuffer & buf, const String & type_name, const String & column_name, size_t & field_index, size_t indent)
 {
     writeIndent(buf, indent);
-    writeString(fmt::format("{} @{} : {};\n", getSchemaFieldName(column_name), field_index++, type_name), buf);
+    writeString(fmt::format("{} @{} : {};\n", getSchemaFieldName(column_name), field_index, type_name), buf);
+    ++field_index;
 }
 
 void startEnum(WriteBuffer & buf, const String & enum_name, size_t indent)
@@ -190,6 +195,8 @@ String prepareEnumAndGetCapnProtoTypeName(WriteBuffer & buf, const DataTypePtr &
 
 String prepareAndGetCapnProtoTypeName(WriteBuffer & buf, const DataTypePtr & data_type, const String & column_name, size_t indent)
 {
+    checkStackSize();
+
     TypeIndex type_id = data_type->getTypeId();
 
     switch (data_type->getTypeId())

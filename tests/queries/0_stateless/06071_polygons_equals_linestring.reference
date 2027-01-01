@@ -1,0 +1,7 @@
+identical lines	1
+reversed line	1
+line split into two collinear parts	1
+disjoint lines	0
+crossing lines	0
+line vs line plus a disjoint part	0
+line vs a strict sub-line of it	0

@@ -81,6 +81,11 @@ skips data files
 download	6
 skips data files
 [0]
+--- legacy, manifest without schema, snapshot_missing_with_mapping_of_other_name
+20	10	14
+download	6
+skips data files
+[0]
 --- legacy, manifest without schema, avro_data_files
 ICEBERG_SPECIFICATION_VIOLATION: only Parquet and ORC files are matched with it by field ids
 --- legacy, manifest without schema, avro_data_files_with_mapping

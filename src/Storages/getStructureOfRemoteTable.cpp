@@ -54,7 +54,11 @@ static ColumnsDescription getStructureOfRemoteTableInShard(
         if (shard_info.isLocal())
         {
             TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().get(table_func_ptr, context);
-            return table_function_ptr->getActualTableStructureWithAccess(context, /*is_insert_query*/ true);
+            /// This is a read-only structure lookup: remote shards resolve it with `DESC TABLE`,
+            /// which is also treated as a read. Pass `is_insert_query = false` so a local shard
+            /// behaves the same way — e.g. `url(..., body(...))` allows structure discovery for
+            /// reads but rejects it for insert-style queries.
+            return table_function_ptr->getActualTableStructureWithAccess(context, /*is_insert_query*/ false);
         }
 
         auto table_func_name = table_func_ptr->formatWithSecretsOneLine();
@@ -102,10 +106,10 @@ static ColumnsDescription getStructureOfRemoteTableInShard(
     /// Expect only needed columns from the result of DESC TABLE. NOTE 'comment' column is ignored for compatibility reasons.
     auto sample_block = std::make_shared<const Block>(Block
     {
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "name" },
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "type" },
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "default_type" },
-        { ColumnString::create(), std::make_shared<DataTypeString>(), "default_expression" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "name" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "type" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "default_type" },
+        { ColumnString::create(), make_intrusive<DataTypeString>(), "default_expression" },
     });
 
     /// Execute remote query without restrictions (because it's not real user query, but part of implementation)

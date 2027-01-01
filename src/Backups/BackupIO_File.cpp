@@ -5,6 +5,7 @@
 #include <Common/checkStackSize.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
+#include <IO/PackedFilesReader.h>
 #include <IO/WriteBufferFromFile.h>
 #include <Common/logger_useful.h>
 
@@ -42,6 +43,11 @@ std::unique_ptr<ReadBufferFromFileBase> BackupReaderFile::readFile(const String 
     return createReadBufferFromFileBase(pathToGenericString(root_path / pathFromString(file_name)), read_settings);
 }
 
+std::unique_ptr<ReadBufferFromFileBase> BackupReaderFile::readFileForPackedMember(const String & file_name)
+{
+    return createReadBufferFromFileBase(pathToGenericString(root_path / pathFromString(file_name)), PackedFilesReader::disableDirectIOAndMmap(read_settings));
+}
+
 void BackupReaderFile::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
                                       DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
 {
@@ -57,7 +63,7 @@ void BackupReaderFile::copyFileToDisk(const String & path_in_backup, size_t file
             LOG_TRACE(log, "Copying file {} to disk {} locally", path_in_backup, destination_disk->getName());
 
             auto write_blob_function = [abs_source_path = root_path / pathFromString(path_in_backup), file_size](
-                                           const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> &) -> size_t
+                const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> &, const ObjectStoragePtr &) -> size_t
             {
                 /// For local disks the size of a blob path is expected to be 1.
                 if (blob_path.size() != 1 || mode != WriteMode::Rewrite)

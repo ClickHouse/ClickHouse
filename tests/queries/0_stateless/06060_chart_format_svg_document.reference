@@ -1,0 +1,32 @@
+-- markup, quotes and CDATA ends in every text
+path rect style svg text title | tooltips: True | size is in the limit: True
+-- control characters and invalid UTF-8
+path rect style svg text title | tooltips: True | size is in the limit: True
+circle path polyline rect style svg text title | tooltips: True | size is in the limit: True
+-- numbers at the limits of the floating point type
+circle path polyline rect style svg text title | tooltips: True | size is in the limit: True
+9
+path rect style svg text title | tooltips: True | size is in the limit: True
+10
+circle path rect style svg text title | tooltips: True | size is in the limit: True
+9
+path rect style svg text title | tooltips: True | size is in the limit: True
+-- a million points on a line
+path polyline rect style svg text | tooltips: False | size is in the limit: True
+-- a million points in a scatter plot
+circle path rect style svg text | tooltips: False | size is in the limit: True
+-- the maximum number of bars
+path rect style svg text | tooltips: False | size is in the limit: True
+path rect style svg text | tooltips: False | size is in the limit: True
+-- the content type over HTTP
+Content-Type: image/svg+xml
+Content-Type: text/plain; charset=UTF-8
+Content-Type: text/plain; charset=UTF-8
+-- the content type of other formats follows the settings as well
+Content-Type: application/json; charset=UTF-8
+Content-Type: application/x-ndjson; charset=UTF-8
+-- a query that fails in the middle gives an error instead of a chart of a part of the result
+0
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+-- the format is chosen by the extension of the output file
+<svg

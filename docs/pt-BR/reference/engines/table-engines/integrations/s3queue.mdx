@@ -434,10 +434,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## Colunas virtuais {#virtual-columns}
 
-* `_path` — Caminho do arquivo.
-* `_file` — Nome do arquivo.
-* `_size` — Tamanho do arquivo.
-* `_time` — Horário de criação do arquivo.
+* `_path` (`LowCardinality(String)`) — Caminho do arquivo.
+* `_file` (`LowCardinality(String)`) — Nome do arquivo.
+* `_size` (`Nullable(UInt64)`) — Tamanho do arquivo.
+* `_time` (`Nullable(DateTime)`) — Horário da última modificação do arquivo.
+* `_etag` (`LowCardinality(String)`) — ETag do arquivo, se disponível no armazenamento de objetos.
+* `_tags` (`Map(String, String)`) — Rótulos do arquivo. Os rótulos são obtidos do armazenamento de objetos somente quando esta coluna é selecionada.
 
 Para mais informações sobre colunas virtuais, consulte [aqui](/pt-BR/reference/engines/table-engines/index#table_engines-virtual_columns).
 

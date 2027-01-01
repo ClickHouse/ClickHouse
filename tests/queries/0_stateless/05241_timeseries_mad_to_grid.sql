@@ -103,6 +103,11 @@ SELECT '-- a median interpolated between -Inf and +Inf is NaN, and so is the res
 WITH [100, 110]::Array(DateTime) AS timestamps, [-inf, inf]::Array(Float64) AS values
 SELECT timeSeriesMadToGrid(110, 110, 10, 20)(timestamps, values);
 
+-- Both the sample median and the deviation median must preserve subnormals.
+SELECT timeSeriesMadToGrid(1, 1, 1, 2)([0, 1]::Array(UInt32), [0., 1e-323]);
+SELECT timeSeriesMadToGrid(1, 2, 1, 3)([0, 1]::Array(UInt32), [0., 1e-323]);
+SELECT timeSeriesMadToGrid(1, 1, 1, 2)([0, 1]::Array(UInt32), [5e-324, 5e-324]);
+
 SELECT '-- invalid arguments';
 SELECT timeSeriesMadToGrid(100, 120, 10)([100]::Array(DateTime), [1]::Array(Float64)); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT timeSeriesMadToGrid(100, 120, 10, 30)([100]::Array(DateTime), [1]::Array(Float64), 0.5); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

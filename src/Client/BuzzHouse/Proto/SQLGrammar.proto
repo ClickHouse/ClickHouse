@@ -203,6 +203,10 @@ message SpecialVal {
         VAL_NON_LEAP_DAY = 73;
         VAL_BEYOND_INT256 = 74;
         VAL_FLOAT64_MAX_SCIENTIFIC = 75;
+        MIN_INT512 = 76;
+        MAX_INT512 = 77;
+        MAX_UINT512 = 78;
+        VAL_BEYOND_INT512 = 79;
     }
     required SpecialValEnum val = 1;
     optional bool paren = 2;
@@ -222,6 +226,8 @@ enum Integers {
     Int128 = 11;
     Int256 = 12;
     Int = 13;
+    UInt512 = 14;
+    Int512 = 15;
 }
 
 enum FloatingPoints {
@@ -257,11 +263,13 @@ message DateTimeTp {
 }
 
 /// When `mid_upper` and `mid_lower` are set, the value is 256-bit: upper:mid_upper:mid_lower:lower
+/// With 4 `high` limbs it is 512-bit, they go above `upper` with the least significant first
 message HugeIntLiteral {
     required int64 upper = 1;
     required uint64 lower = 2;
     optional uint64 mid_upper = 3;
     optional uint64 mid_lower = 4;
+    repeated uint64 high = 5;
 }
 
 message UHugeIntLiteral {
@@ -269,6 +277,7 @@ message UHugeIntLiteral {
     required uint64 lower = 2;
     optional uint64 mid_upper = 3;
     optional uint64 mid_lower = 4;
+    repeated uint64 high = 5;
 }
 
 message IntLiteral {
@@ -1202,6 +1211,7 @@ message CTEquery {
     required SQLIdentifier table = 2;
     required Select query = 3;
     optional bool is_materialized = 4;
+    repeated Column key_columns = 5; /// USING KEY
 }
 
 message CTEexpr {
@@ -1268,6 +1278,7 @@ message BackupOut {
     repeated BackupParam out_params = 2;
     /// Need to know backup number
     required uint32 backup_number = 3;
+    optional bool is_archive = 4;
 }
 
 message DatabaseEngineParam {
@@ -1306,6 +1317,7 @@ message DecimalN {
         D64 = 2;
         D128 = 3;
         D256 = 4;
+        D512 = 5;
     }
     required DecimalPrecision precision = 1;
     required uint32 scale = 2;
@@ -1394,6 +1406,7 @@ enum GeoTypes {
     MultiPolygon = 6;
     Geometry = 7;
     MultiPoint = 8;
+    GeometryCollection = 9;
 }
 
 message BottomTypeName {
@@ -1783,6 +1796,10 @@ message CreateTable {
     required TableEngine engine = 9;
     optional CreateTableSelect as_select_stmt = 10;
     optional string comment = 11;
+    /// ATTACH with a full definition instead of CREATE
+    optional bool is_attach = 12;
+    /// For the streaming engines
+    optional SQLSecurityClause sql_security = 13;
 }
 
 enum SQLObject {
@@ -2132,6 +2149,7 @@ message CreateView {
     optional bool empty = 12;
     required SelectParen select = 13;
     optional string comment = 14;
+    optional SQLSecurityClause sql_security = 15;
 }
 
 message DictionaryColumn {
@@ -2238,6 +2256,7 @@ message CreateDictionary {
     optional DictionaryLifetime lifetime = 12;
     optional SettingValues setting_values = 13;
     optional string comment = 14;
+    optional SQLSecurityClause sql_security = 15;
 }
 
 message OptionalPartitionExpr {
@@ -2328,6 +2347,11 @@ message SQLSecurityClause {
     optional SQLSecurityType security = 2;
 }
 
+message PrewarmVectorSimilarityIndexCache {
+    required ExprSchemaTable est = 1;
+    optional SQLIdentifier idx = 2;
+}
+
 message AlterItem {
     optional bool paren = 1;
     oneof alter_oneof {
@@ -2401,6 +2425,8 @@ message AlterItem {
         OptionalPartitionExpr materialize_ttl = 63;
         /// For views
         SQLSecurityClause modify_sql_security = 64;
+        /// `DROP DETACHED PART LIKE 'pattern'`
+        string drop_detached_part_like = 65;
     }
 }
 
@@ -2417,10 +2443,11 @@ message Alter {
 message Attach {
     required SQLObject sobject = 1;
     required SQLObjectName object = 2;
-    optional string uuid = 3;
+    reserved 3;
     optional Cluster cluster = 4;
     optional bool as_replicated = 5;
     optional SettingValues setting_values = 6;
+    optional bool if_not_exists = 7;
 }
 
 message Detach {
@@ -2430,6 +2457,7 @@ message Detach {
     optional bool permanently = 4;
     optional bool sync = 5;
     optional SettingValues setting_values = 6;
+    optional bool if_exists = 7;
 }
 
 message LightweightSyncReplica {
@@ -2621,7 +2649,21 @@ message SystemCommand {
         /// Fail points are node-local, so no `ON CLUSTER`
         bool disable_all_failpoints = 126;
         ResetFileLog reset_filelog = 127;
+        bool drop_ai_call_result_cache = 128;
+        bool drop_vortex_metadata_cache = 130;
+        bool drop_automatic_parallel_replicas_caches = 131;
+        PrewarmVectorSimilarityIndexCache prewarm_vector_similarity_index_cache = 132;
     }
+    /// The optional `FOR <storage>` clause of `DROP SCHEMA CACHE`
+    enum SchemaCacheStorage {
+        SC_AZURE = 1;
+        SC_FILE = 2;
+        SC_GCS = 3;
+        SC_HDFS = 4;
+        SC_S3 = 5;
+        SC_URL = 6;
+    }
+    optional SchemaCacheStorage schema_cache_storage = 129;
 }
 
 message FlushObjectStorageQueue {
@@ -2711,6 +2753,12 @@ message ShowDictionaries {
     optional SQLIdentifier database = 1;
 }
 
+message ShowViews {
+    optional bool full = 1;
+    optional bool materialized = 2;
+    optional SQLIdentifier database = 3;
+}
+
 message ShowColumns {
     optional bool extended = 1;
     optional bool full = 2;
@@ -2753,6 +2801,7 @@ message ShowStatement {
         bool engines = 20;
         bool functions = 21;
         bool merges = 22;
+        ShowViews views = 24;
     }
     optional SettingValues setting_values = 23;
 }
@@ -2868,6 +2917,7 @@ message ExplainQuery {
         CURRENT_TRANSACTION = 8;
         WHATIF = 9;
         ANALYZE = 10;
+        SUBSTRAIT = 11;
     }
     optional bool is_explain = 1;
     optional ExplainValues expl = 2;

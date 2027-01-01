@@ -19,7 +19,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT ProfileEvents['RuntimeDataflowStatisticsInputBytes'] > 0, ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND type = 'QueryFinish' AND log_comment = '05961_limit';
 
 DROP TABLE t_autopr_limit;

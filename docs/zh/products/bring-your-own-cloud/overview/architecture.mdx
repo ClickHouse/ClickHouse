@@ -103,7 +103,7 @@ Tailscale 在 ClickHouse Cloud 与您的 BYOC 部署之间提供安全的零信�
 * **持续监控**：ClickHouse 工程师可访问部署在您的 BYOC VPC 中的 Prometheus 监控栈，以监控服务健康状况和性能
 * **主动维护**：工程师可执行例行维护、升级和故障排查操作
 * **紧急支持**：发生服务问题时，工程师可快速访问您的环境以诊断并解决问题
-* **基础设施管理**：启用私网 Kubernetes API 端点时，管理服务将通过此连接访问 Kubernetes API，而不再经由其公网端点。在 GCP 上，只有部署工具和监控会使用此连接，管理服务则改用经 IAM 授权、基于 DNS 的端点。详见 [Kubernetes API 服务器暴露](/zh/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure)
+* **基础设施管理**：启用私网 Kubernetes API 端点时，管理服务将通过此连接访问 Kubernetes API，而不再经由其公网端点。在 GCP 上，只有监控会使用此连接，管理服务和部署工具则改用经 IAM 授权、基于 DNS 的端点。详见 [Kubernetes API 服务器暴露](/zh/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure)
 
 您集群中的 Tailscale agent 仅发起**出站连接**：Tailscale 本身无需配置任何入站安全组、防火墙或网络安全组规则，从而降低安全暴露风险。所有访问均具有以下特性：
 

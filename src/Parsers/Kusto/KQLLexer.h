@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -99,7 +100,7 @@ class KQLLexer
 public:
     KQLLexer(const char * begin_, const char * end_) : pos(begin_), begin(begin_), end(end_) { }
 
-    std::vector<KQLToken> tokenize();
+    VectorWithMemoryTracking<KQLToken> tokenize();
 
 private:
     KQLToken nextToken();

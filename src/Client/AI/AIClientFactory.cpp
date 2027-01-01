@@ -1,4 +1,5 @@
 #include <Client/AI/AIClientFactory.h>
+#include <base/clickhouseGetEnv.h>
 
 #if defined(AI_SDK_HAS_BEDROCK)
 #    include <Common/HTTPConnectionPool.h>
@@ -50,17 +51,8 @@ namespace
 /// authenticate anyway.
 const char * getFromEnvironment(const char * name)
 {
-    const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv(name);
     return (value != nullptr && *value != '\0') ? value : nullptr;
-}
-
-/// The base URL that the official SDK of the provider would take from the environment. It is
-/// used only together with a credential from the environment: a key that is written in the
-/// configuration is sent where the configuration says.
-std::string getBaseURLFromEnvironment(const char * name)
-{
-    const char * value = getFromEnvironment(name);
-    return value ? AIClientFactory::normalizeBaseURL(value) : "";
 }
 
 /// The API key of Amazon Bedrock. The provider of the AI SDK reads the variable itself, and
@@ -354,6 +346,12 @@ std::string AIClientFactory::normalizeBaseURL(std::string base_url, std::string_
     return base_url;
 }
 
+std::string AIClientFactory::getBaseURLFromEnvironment(const char * name)
+{
+    const char * value = getFromEnvironment(name);
+    return value ? normalizeBaseURL(value) : "";
+}
+
 bool AIClientFactory::isOpenAIItself(const std::string & base_url)
 {
     return base_url.empty() || base_url == OPENAI_BASE_URL;
@@ -542,9 +540,9 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
         if (getFromEnvironment(BEDROCK_API_KEY_VARIABLE))
         {
 #if defined(AI_SDK_HAS_BEDROCK)
-            /// The AWS SDK takes the key from the environment itself. What the machine does not
-            /// have to say is the Region, and then the key cannot be used: this is an error
-            /// rather than a reason to behave as if there were no key.
+            /// The provider of the AI SDK takes the key from the environment itself. What the
+            /// machine does not have to say is the Region, and then the key cannot be used: this
+            /// is an error rather than a reason to behave as if there were no key.
             result.client = createBedrockClient(config, result);
             result.inferred_from_env = true;
             result.provider = "bedrock";
@@ -563,12 +561,15 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
         result.provider = "openai";
         result.base_url = normalizeBaseURL(config.base_url);
 
-        const std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
+        std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
         if (api_key.empty())
         {
-            /// The SDK takes the key from the environment, and throws if there is none.
+            /// The key is taken from the environment here: the SDK is third-party code, which
+            /// does not see the environment (see `clickhouseGetEnv`). Without a key the SDK throws.
             result.inferred_from_env = true;
             result.environment_variable = "OPENAI_API_KEY";
+            if (const char * key = getFromEnvironment("OPENAI_API_KEY"))
+                api_key = key;
             if (result.base_url.empty())
                 result.base_url = getBaseURLFromEnvironment("OPENAI_BASE_URL");
         }
@@ -581,7 +582,7 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
         result.provider = "anthropic";
         result.base_url = normalizeBaseURL(config.base_url);
 
-        const std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
+        std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
         std::string auth_token = config.auth_token_command.empty() ? config.auth_token : runCredentialCommand(config.auth_token_command);
 
         if (api_key.empty() && auth_token.empty())
@@ -591,15 +592,17 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
             if (result.base_url.empty())
                 result.base_url = getBaseURLFromEnvironment("ANTHROPIC_BASE_URL");
 
-            /// The SDK takes an API key from the environment itself, and throws if there is none.
-            /// The token is taken here, with the lower precedence it has in the SDKs of Anthropic.
-            if (!getFromEnvironment("ANTHROPIC_API_KEY"))
+            /// Both are taken from the environment here: the SDK is third-party code, which does
+            /// not see the environment (see `clickhouseGetEnv`). The token has the lower precedence,
+            /// as in the SDKs of Anthropic. Without both the SDK throws.
+            if (const char * key = getFromEnvironment("ANTHROPIC_API_KEY"))
             {
-                if (const char * token = getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
-                {
-                    auth_token = token;
-                    result.environment_variable = "ANTHROPIC_AUTH_TOKEN";
-                }
+                api_key = key;
+            }
+            else if (const char * token = getFromEnvironment("ANTHROPIC_AUTH_TOKEN"))
+            {
+                auth_token = token;
+                result.environment_variable = "ANTHROPIC_AUTH_TOKEN";
             }
         }
 
@@ -616,13 +619,16 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
         result.provider = "google";
         result.base_url = normalizeBaseURL(config.base_url, GOOGLE_API_VERSION_PATH);
 
-        const std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
+        std::string api_key = config.api_key_command.empty() ? config.api_key : runCredentialCommand(config.api_key_command);
         if (api_key.empty())
         {
-            /// The SDK takes the key from the environment, and throws if there is none.
+            /// The key is taken from the environment here: the SDK is third-party code, which
+            /// does not see the environment (see `clickhouseGetEnv`). Without a key the SDK throws.
             result.inferred_from_env = true;
             const char * variable = getGoogleKeyVariable();
             result.environment_variable = variable ? variable : "GOOGLE_API_KEY";
+            if (const char * key = variable ? getFromEnvironment(variable) : nullptr)
+                api_key = key;
         }
 
         result.client = ai::google::create_client(api_key, result.base_url);

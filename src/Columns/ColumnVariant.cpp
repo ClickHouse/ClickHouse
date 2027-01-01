@@ -41,6 +41,34 @@ static void checkDiscriminatorValue(ColumnVariant::Discriminator discr, size_t n
             static_cast<UInt32>(discr), num_variants);
 }
 
+/// Adds the number of rows of every variant to `expected_variant_sizes` and returns the position of the first row
+/// that has an invalid discriminator or an offset outside of its variant, or `rows` if there is no such row.
+/// `ColumnVariant::validateState` runs it for every created column, so it is a function of its own that takes
+/// everything by value: the loop keeps the pointers and the sizes in registers instead of reading them
+/// from the stack for every row, and the code that throws stays out of it.
+static NO_INLINE size_t countRowsOfVariantsUntilInvalidRow(
+    const ColumnVariant::Discriminator * local_discriminators,
+    const IColumn::Offset * offsets,
+    size_t rows,
+    const size_t * actual_variant_sizes,
+    size_t * expected_variant_sizes,
+    size_t num_variants)
+{
+    for (size_t i = 0; i != rows; ++i)
+    {
+        size_t local_discr = local_discriminators[i];
+        if (local_discr == ColumnVariant::NULL_DISCRIMINATOR)
+            continue;
+
+        if (local_discr >= num_variants || offsets[i] >= actual_variant_sizes[local_discr])
+            return i;
+
+        ++expected_variant_sizes[local_discr];
+    }
+
+    return rows;
+}
+
 std::string ColumnVariant::getName() const
 {
     WriteBufferFromOwnString res;
@@ -587,7 +615,10 @@ void ColumnVariant::insertRangeFromImpl(const DB::IColumn & src_, size_t start, 
         auto & offsets_data = getOffsets();
         offsets_data.reserve(offsets_data.size() + length);
         for (size_t i = 0; i != length; ++i)
-            offsets_data.push_back(offset++);
+        {
+            offsets_data.push_back(offset);
+            ++offset;
+        }
         return;
     }
 
@@ -1877,7 +1908,10 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
             for (size_t i = 0; i != local_discriminators_data.size(); ++i)
             {
                 if (null_map[i])
-                    offsets_data[i] = size_hint++;
+                {
+                    offsets_data[i] = size_hint;
+                    ++size_hint;
+                }
                 else
                     local_discriminators_data[i] = NULL_DISCRIMINATOR;
             }
@@ -1897,7 +1931,8 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
                 else
                 {
                    filter.push_back(static_cast<UInt8>(1));
-                   offsets_data[i] = size_hint++;
+                   offsets_data[i] = size_hint;
+                   ++size_hint;
                 }
             }
             variants[*non_empty_local_discr] = variants[*non_empty_local_discr]->filter(filter, size_hint);
@@ -1931,7 +1966,8 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
             }
             else
             {
-                offsets_data[i] = variant_new_sizes[discr]++;
+                offsets_data[i] = variant_new_sizes[discr];
+                ++variant_new_sizes[discr];
             }
         }
     }
@@ -2022,16 +2058,14 @@ void ColumnVariant::validateState(bool allow_logical_error) const
         actual_variant_sizes[i] = variants[i]->size();
 
     VectorWithMemoryTracking<size_t> expected_variant_sizes(variants.size(), 0);
-    for (size_t i = 0; i != local_discriminators_data.size(); ++i)
+    size_t rows = local_discriminators_data.size();
+    size_t invalid_row = countRowsOfVariantsUntilInvalidRow(
+        local_discriminators_data.data(), offsets_data.data(), rows, actual_variant_sizes.data(), expected_variant_sizes.data(), variants.size());
+    if (invalid_row != rows)
     {
-        auto local_discr = local_discriminators_data[i];
-        if (local_discr != NULL_DISCRIMINATOR)
-        {
-            checkDiscriminatorValue(local_discr, variants.size(), allow_logical_error);
-            ++expected_variant_sizes[local_discr];
-            if (offsets_data[i] >= actual_variant_sizes[local_discr])
-                throw Exception(allow_logical_error ? ErrorCodes::LOGICAL_ERROR : ErrorCodes::INCORRECT_DATA, "Offset at position {} is {}, but variant {} ({}) has size {}", i, offsets_data[i], static_cast<UInt32>(local_discr), variants[local_discr]->getName(), variants[local_discr]->size());
-        }
+        auto local_discr = local_discriminators_data[invalid_row];
+        checkDiscriminatorValue(local_discr, variants.size(), allow_logical_error);
+        throw Exception(allow_logical_error ? ErrorCodes::LOGICAL_ERROR : ErrorCodes::INCORRECT_DATA, "Offset at position {} is {}, but variant {} ({}) has size {}", invalid_row, offsets_data[invalid_row], static_cast<UInt32>(local_discr), variants[local_discr]->getName(), variants[local_discr]->size());
     }
 
     for (size_t i = 0; i != variants.size(); ++i)
@@ -2052,7 +2086,7 @@ bool ColumnVariant::hasStatistics() const
     return false;
 }
 
-void ColumnVariant::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnVariant::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     for (const auto & source_column : source_columns)
         getSourceVariantColumn(*source_column, *this, "statistics");
@@ -2065,7 +2099,7 @@ void ColumnVariant::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
         variant_source_columns.reserve(source_columns.size());
         for (const auto & source_column : source_columns)
             variant_source_columns.push_back(assert_cast<const ColumnVariant &>(*source_column).getVariantPtrByGlobalDiscriminator(i));
-        getVariantByGlobalDiscriminator(i).takeOrCalculateStatisticsFrom(variant_source_columns);
+        getVariantByGlobalDiscriminator(i).takeOrCalculateStatisticsFrom(variant_source_columns, settings);
     }
 }
 

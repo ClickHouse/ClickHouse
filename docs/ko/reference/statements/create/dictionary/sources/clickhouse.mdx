@@ -52,10 +52,10 @@ doc_type: 'reference'
 
 | 설정                 | 설명                                                                                                                                                                                                                      |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `host`             | ClickHouse 호스트입니다. 로컬 호스트인 경우 네트워크 통신 없이 쿼리가 처리됩니다. 장애 허용을 높이려면 [분산](/ko/reference/engines/table-engines/special/distributed) 테이블을 생성한 뒤 후속 구성에서 지정할 수 있습니다.                                                               |
-| `port`             | ClickHouse 서버의 포트입니다.                                                                                                                                                                                                   |
-| `user`             | ClickHouse 사용자 이름입니다.                                                                                                                                                                                                   |
-| `password`         | ClickHouse 사용자 비밀번호입니다.                                                                                                                                                                                                 |
+| `host`             | ClickHouse 호스트입니다. 로컬 호스트인 경우 네트워크 통신 없이 쿼리가 처리됩니다. 장애 허용을 높이려면 [분산](/ko/reference/engines/table-engines/special/distributed) 테이블을 생성한 뒤 후속 구성에서 지정할 수 있습니다. 선택 사항이며, 기본값은 `localhost`입니다.                                 |
+| `port`             | ClickHouse 서버의 포트입니다. 선택 사항이며, 기본값은 이 서버의 포트입니다.                                                                                                                                                                        |
+| `user`             | ClickHouse 사용자 이름입니다. 선택 사항이며, 자세한 내용은 [아래](#sql-security)를 참조하십시오.                                                                                                                                                     |
+| `password`         | ClickHouse 사용자 비밀번호입니다. 선택 사항이며, 자세한 내용은 [아래](#sql-security)를 참조하십시오.                                                                                                                                                   |
 | `db`               | 데이터베이스 이름입니다.                                                                                                                                                                                                           |
 | `table`            | 테이블 이름입니다.                                                                                                                                                                                                              |
 | `where`            | 선택 조건입니다. 선택 사항입니다.                                                                                                                                                                                                     |
@@ -70,5 +70,49 @@ doc_type: 'reference'
 <Note>
   ClickHouse Cloud에서 `default`가 아닌 사용자가 딕셔너리를 생성하는 경우, 소스에 `user`와 `password`를 모두 지정해야 하며 `user`를 `default`로 지정할 수 없습니다. 그렇지 않으면 `CREATE DICTIONARY`가 `BAD_ARGUMENTS` 오류와 함께 실패합니다. 원본 테이블에 대한 `SELECT` 권한이 있는 전용 사용자를 사용하십시오.
 </Note>
+
+## 자격 증명 없이 같은 서버에서 읽기 {#sql-security}
+
+소스가 딕셔너리를 소유한 서버 자신인 경우(`host`를 생략했거나 로컬 주소로 지정했고, `port`를 생략했거나 해당 서버의 포트로 지정한 경우), 소스의 쿼리는 네트워크 연결 없이 서버 내부에서 실행됩니다.
+
+`user` 또는 `password`를 지정하면 서버는 이 경우에도 해당 사용자를 인증하며, 쿼리는 해당 사용자의 권한으로 실행됩니다.
+
+둘 다 지정하지 않으면 쿼리는 [갱신 가능 구체화 뷰(view)](/ko/reference/statements/create/view#refreshable-materialized-view)의 쿼리와 마찬가지로 딕셔너리의 `SQL SECURITY` 설정에 따라 실행됩니다.
+
+```sql
+CREATE DICTIONARY ids_dict (id UInt64, value String)
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'ids'))
+LAYOUT(HASHED())
+LIFETIME(60)
+DEFINER = dict_reader SQL SECURITY DEFINER;
+```
+
+| 절                                                      | 소스의 쿼리 실행 방식                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEFINER = user SQL SECURITY DEFINER`                  | 각 쿼리 시점의 `user` 권한, 기본 역할, 설정으로 실행됩니다. 해당 사용자에게는 원본 테이블에 대한 `SELECT` 권한이 필요합니다. 본인이 아닌 다른 사용자를 지정하려면 해당 사용자에 대한 `SET DEFINER` 권한이 필요합니다. 뷰(view)와 마찬가지로, 테이블에 UUID가 있는 데이터베이스(`Atomic`, `Replicated`)에 딕셔너리가 있으면 딕셔너리가 존재하는 동안 해당 사용자를 삭제할 수 없습니다. 그 밖의 데이터베이스에서는 definer가 추적되지 않으므로, 사용자가 삭제되면 딕셔너리 로드가 실패합니다. |
+| `DEFINER = CURRENT_USER` 또는 `SQL SECURITY DEFINER`만 지정 | 위와 동일하며, 딕셔너리를 생성한 사용자가 definer가 됩니다.                                                                                                                                                                                                                                                                     |
+| `SQL SECURITY NONE`                                    | 사용자 없이, 권한 검사 없이 실행됩니다. `ALLOW SQL SECURITY NONE` 권한이 필요합니다.                                                                                                                                                                                                                                              |
+
+`SQL SECURITY INVOKER`는 지원되지 않습니다. 딕셔너리의 데이터는 한 번 로드되어 이를 읽는 모든 사용자가 공유하기 때문입니다. 절을 변경하려면 `CREATE OR REPLACE DICTIONARY`를 사용하십시오.
+
+딕셔너리의 `SETTINGS`는 definer의 설정에 덧붙여, definer의 제약 조건 범위 내에서 적용됩니다. definer가 설정할 수 없는 값은 허용되는 가장 가까운 값으로 조정되거나 무시됩니다. 단, `additional_table_filters`는 예외입니다. definer가 이 설정을 변경할 수 없으면, 딕셔너리는 필터로 제외되어야 할 행까지 로드하지 않고 로드 자체가 실패합니다.
+
+절을 생략하면 결과는 서버 구성의 `access_control_improvements` 섹션에 있는 [`dictionaries_without_credentials_use_sql_security`](/ko/reference/settings/server-settings/settings/access-control#access_control_improvements) 설정에 따라 달라집니다.
+
+* 활성화됨: 딕셔너리 정의에 `DEFINER = CURRENT_USER SQL SECURITY DEFINER` 절이 기록되므로, 딕셔너리는 이를 생성한 사용자의 권한으로 소스를 읽습니다. 설정 파일에 정의된 딕셔너리는 생성자가 없으므로 `SQL SECURITY NONE`처럼 사용자 없이 소스를 읽습니다.
+* 비활성화됨(기본값): 소스가 빈 비밀번호를 사용하여 `default` 사용자로 인증하므로, 해당 사용자가 존재하는 경우에만 딕셔너리를 로드할 수 있습니다.
+
+절 없이 생성된 딕셔너리는 설정을 활성화한 후에도 다시 생성하기 전까지 계속 `default` 사용자로 읽습니다. `RESTORE`는 딕셔너리를 다시 생성하므로, 설정이 활성화된 상태에서 백업에 절이 없는 딕셔너리를 복원하면 `RESTORE`를 실행한 사용자가 definer가 됩니다. 딕셔너리가 이미 존재하면 `RESTORE`는 이 절이 있는 딕셔너리는 허용하지만, `allow_different_table_def`가 설정되지 않은 한 다른 definer나 `SQL SECURITY NONE`이 지정된 딕셔너리는 허용하지 않습니다.
+
+`RESTORE ... ON CLUSTER`는 예외입니다. `ON CLUSTER` 쿼리가 시작자(initiator)로 실행되도록 설정하지 않은 한(`distributed_ddl_entry_format_version` 8 이상에서 `distributed_ddl_use_initial_user_and_roles` 서버 설정 사용), 각 호스트는 해당 사용자 없이 쿼리를 실행합니다. 따라서 이러한 딕셔너리는 백업에 있는 그대로, 즉 절 없이 `default` 사용자로 읽는 상태로 복원됩니다.
+
+이 절은 동일한 서버에서 읽고, 정의와 명명된 컬렉션 어디에도 `user`와 `password`가 없는 ClickHouse 소스에만 지정할 수 있습니다. 그렇지 않으면 `CREATE DICTIONARY`가 `BAD_ARGUMENTS` 오류로 실패하며, 설정에 의해 절이 추가되지도 않습니다. 이러한 소스는 기존과 같은 방식으로 인증합니다.
+
+절이 있는 딕셔너리는 어떤 경우에도 다른 사용자로 소스를 읽지 않습니다. 소스가 다른 서버로 판명되거나(예: 정의의 `host`가 로컬 주소가 아닌 레플리카), 나중에 소스의 명명된 컬렉션에 `user` 또는 `password`가 추가되면 딕셔너리 로드가 실패합니다.
+
+`ON CLUSTER`를 사용하면 initiator가 쿼리를 호스트로 전송하기 전에 절을 검사하고 definer를 확인합니다. 뷰(view)와 마찬가지로 definer는 모든 호스트에 존재해야 하며, definer가 없는 호스트에서는 쿼리가 `UNKNOWN_USER` 오류로 실패합니다. 이는 `memory` 사용자 디렉터리에 있는 definer의 영구적 복사본인 `<user>:definer`에도 해당하며, 이 복사본은 initiator에서 생성됩니다.
+
+이 절을 지원하지 않는 서버 버전(server version)에서는 해당 절이 포함된 딕셔너리 정의를 파싱할 수 없습니다. 이 절을 사용하고 설정을 활성화하는 작업은 클러스터의 모든 서버를 업그레이드한 후에 진행하십시오. 또한 다운그레이드하기 전에는 이러한 딕셔너리를 절 없이 다시 생성하십시오.
 
 {/*AUTOGENERATED_END*/}

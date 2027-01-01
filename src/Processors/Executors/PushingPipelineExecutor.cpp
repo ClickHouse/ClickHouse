@@ -3,6 +3,7 @@
 #include <Processors/ISource.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
+#include <Common/ISlotControl.h>
 
 
 namespace DB
@@ -18,7 +19,7 @@ class PushingSource : public ISource
 {
 public:
     explicit PushingSource(SharedHeader header, std::atomic_bool & input_wait_flag_)
-        : ISource(header)
+        : ISource(std::move(header))
         , input_wait_flag(input_wait_flag_)
     {}
 
@@ -99,7 +100,6 @@ void PushingPipelineExecutor::start()
     executor = createExecutor(pipeline.processors, pipeline.process_list_element);
     executor->setReadProgressCallback(pipeline.getReadProgressCallback());
     executor->setStepProfiler(pipeline.getStepProfiler());
-    executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
 
     if (!executor->executeUntil(&input_wait_flag))
         throwOnUnexpectedPipelineFinish(*pushing_source);
@@ -112,6 +112,7 @@ void PushingPipelineExecutor::push(Chunk chunk)
 
     pushing_source->setData(std::move(chunk));
 
+    unparkCPUSlot();
     if (!executor->executeUntil(&input_wait_flag))
         throwOnUnexpectedPipelineFinish(*pushing_source);
 }
@@ -129,6 +130,7 @@ void PushingPipelineExecutor::finish()
 
     if (executor)
     {
+        unparkCPUSlot();
         [[maybe_unused]] auto res = executor->executeUntil(nullptr);
         chassert(!res);
     }
@@ -137,12 +139,28 @@ void PushingPipelineExecutor::finish()
 void PushingPipelineExecutor::cancel()
 {
     /// Cancel execution if it wasn't finished.
-    if (finished)
+    if (executor && !finished)
+        executor->cancel(IProcessor::CancelReason::CancelledByUser);
+
+    finish();
+}
+
+void PushingPipelineExecutor::parkCPUSlot()
+{
+    if (cpu_slot_parked || !executor)
         return;
 
-    finished = true;
-    if (executor)
-        executor->cancel(IProcessor::CancelReason::CancelledByUser);
+    if (auto * lease = executor->getCPULease())
+        cpu_slot_parked = lease->park();
+}
+
+void PushingPipelineExecutor::unparkCPUSlot() noexcept
+{
+    if (!cpu_slot_parked)
+        return;
+
+    cpu_slot_parked = false;
+    executor->getCPULease()->unpark();
 }
 
 }

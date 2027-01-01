@@ -11,6 +11,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
 #include <Common/FailPoint.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <base/sleep.h>
 
 namespace DB
@@ -33,6 +34,7 @@ namespace
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
 struct PullingAsyncPipelineExecutor::Data
@@ -77,7 +79,9 @@ PullingAsyncPipelineExecutor::~PullingAsyncPipelineExecutor()
     }
     catch (...)
     {
-        tryLogCurrentException("PullingAsyncPipelineExecutor");
+        /// Client-initiated cancellation is not a server error.
+        if (getCurrentExceptionCode() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            tryLogCurrentException("PullingAsyncPipelineExecutor");
     }
 }
 
@@ -124,7 +128,6 @@ bool PullingAsyncPipelineExecutor::pull(Chunk & chunk, uint64_t milliseconds)
         data->executor = createExecutor(pipeline.processors, pipeline.process_list_element);
         data->executor->setReadProgressCallback(pipeline.getReadProgressCallback());
         data->executor->setStepProfiler(pipeline.getStepProfiler());
-        data->executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
         data->executor->setExceptionCallback(exception_callback);
         data->lazy_format = lazy_format.get();
 
@@ -236,7 +239,10 @@ void PullingAsyncPipelineExecutor::cancel()
 
     /// Join thread here to wait for possible exception.
     if (data->thread.joinable())
+    {
+        CPULeaseParkGuard park;
         data->thread.join();
+    }
 
     /// Rethrow exception to not swallow it in destructor.
     data->rethrowExceptionIfHas();

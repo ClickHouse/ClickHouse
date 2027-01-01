@@ -38,7 +38,8 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const final { return 1; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const final { return false; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const final { return false; }
+    /// Generating for a value that no row uses, like the one behind a NULL, would change the shared counter state of `UUIDv7Utils::Data`.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const final { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const final { return false; }
     [[nodiscard]] bool isVariadic() const final { return false; }
 

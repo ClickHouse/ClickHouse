@@ -13,6 +13,7 @@ namespace DB
     DECLARE(UInt64, refresh_coordination_jitter_ms, 1000, "If refreshes are coordinated across replicas, each replica waits a random delay of up to this many milliseconds before starting a due refresh, so that refreshes are spread across replicas. 0 to disable.", 0) \
     DECLARE(Bool, prefer_dependency_replica, false, "Deprecated and ignored.", 0) \
     DECLARE(UInt64, prefer_dependency_replica_delay_ms, 2000, "Deprecated and ignored.", 0) \
+    DECLARE(Bool, allow_refresh, true, "If false, this replica does not start refreshes of the view. A replica group overrides this with MODIFY SETTING allow_refresh ON LOCAL GROUP.", 0) \
 
 DECLARE_SETTINGS_TRAITS(RefreshSettingsTraits, LIST_OF_REFRESH_SETTINGS, REFRESH_SETTINGS_SUPPORTED_TYPES)
 IMPLEMENT_SETTINGS_TRAITS(RefreshSettingsTraits, LIST_OF_REFRESH_SETTINGS, RefreshSettings, RefreshSetting)
@@ -42,5 +43,10 @@ REFRESH_SETTINGS_SUPPORTED_TYPES(RefreshSettings, IMPLEMENT_SETTING_SUBSCRIPT_OP
 void RefreshSettings::applyChanges(const SettingsChanges & changes)
 {
     impl->applyChanges(changes);
+}
+
+bool RefreshSettings::has(std::string_view name) const
+{
+    return impl->has(name);
 }
 }

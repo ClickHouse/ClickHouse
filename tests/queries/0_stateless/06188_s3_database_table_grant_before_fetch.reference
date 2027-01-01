@@ -1,0 +1,14 @@
+--- without a grant on the table: denied before any request, whatever the object holds
+content not in the format of the name: ACCESS_DENIED, secret: 0
+content in the format of the name: ACCESS_DENIED, secret: 0
+missing object: ACCESS_DENIED, secret: 0
+glob: ACCESS_DENIED, secret: 0
+INSERT: ACCESS_DENIED, secret: 0
+TRUNCATE: ACCESS_DENIED, secret: 0
+DESCRIBE: ACCESS_DENIED, secret: 0
+--- a grant on the table, also on a single column or for DESCRIBE only, still resolves it
+CANARY_OK
+CANARY_OK
+c1
+--- requests to the storage: none for the user without a grant, some for the reader
+0	1

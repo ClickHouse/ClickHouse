@@ -77,7 +77,16 @@ void WebStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wi
     /// positional argument and wrongly reject valid signatures such as
     /// `url('http://host/*.gz', 'TSV', 'x UInt64', 'gzip', headers('X'='Y'))`, which the plain
     /// `url` path accepts (see `StorageURL::getConfiguration`).
-    size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context);
+    StorageURL::Body body;
+    size_t count = StorageURL::evalArgsAndCollectHeadersAndBody(args, headers_from_ast, body, context);
+
+    /// `body(...)` is supported only by the `url` table function, not by the `web` object storage.
+    /// `evalArgsAndCollectHeadersAndBody` extracts it into `body`, so reject it explicitly to avoid
+    /// silently dropping the payload (mirroring the S3 / object-storage rejections).
+    if (!body.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The 'body' argument is supported only by the 'url' table function, not by the 'web' object storage.");
 
     if (count == 0 || count > WebStorageParsedArguments::getMaxNumberOfArguments(with_structure))
         throw Exception(
@@ -114,6 +123,11 @@ StorageWebConfiguration::StorageWebConfiguration(RemoteDescriptionCaller glob_ca
 {
 }
 
+SecretArgumentsSpec StorageWebConfiguration::getSecretArgumentsSpec() const
+{
+    return urlSecretArguments(0);
+}
+
 StorageObjectStorageQuerySettings StorageWebConfiguration::getQuerySettings(const ContextPtr & context) const
 {
     const auto & settings = context->getSettingsRef();
@@ -145,10 +159,28 @@ void StorageWebConfiguration::check(ContextPtr context)
         for (const auto & url_option : url_shard)
             context->getGlobalContext()->getRemoteHostFilter().checkURL(parseURI(url_option.base_url + url_option.query_fragment, false));
     }
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: its reads and writes are refused.
+    if (!is_replayed_definition && !arguments_from_stored_definition)
+        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
 }
 
-ObjectStoragePtr StorageWebConfiguration::createObjectStorage(ContextPtr context, bool, CredentialsConfigurationCallback) /// NOLINT
+void StorageWebConfiguration::checkHeaders(ContextPtr context, IObjectStorage &) const
+{
+    const auto & filter = context->getGlobalContext()->getHTTPHeaderFilter();
+    filter.checkHeaders(headers_from_ast);
+
+    /// The userinfo of a URL is sent as `Authorization`, and every request of a shard starts with its first failover option.
+    for (const auto & url_shard : url_shards)
+    {
+        if (url_shard.empty())
+            continue;
+        const auto & first_option = url_shard.front();
+        Poco::Net::HTTPBasicCredentials credentials;
+        setCredentialsFromURL(credentials, parseURI(first_option.base_url + first_option.query_fragment, false), filter);
+    }
+}
+
+ObjectStoragePtr StorageWebConfiguration::createObjectStorage(ContextPtr context, bool, StorageCredentialsProviderPtr) /// NOLINT
 {
     assertInitialized();
     return std::make_shared<WebObjectStorage>(
@@ -164,7 +196,7 @@ void StorageWebConfiguration::addStructureAndFormatToArgsIfNeeded(
     ContextPtr context,
     bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, getSecretArgumentsSpec(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         if (collection->getOrDefault<String>("format", "auto") == "auto")
         {

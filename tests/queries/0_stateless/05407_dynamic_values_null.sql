@@ -1,5 +1,4 @@
 -- Regression for #124877: Dynamic NULL parsing with both null_as_default settings.
-SET enable_dynamic_type = 1;
 SET input_format_null_as_default = 1;
 SET input_format_values_interpret_expressions = 1;
 SET input_format_values_accurate_types_of_literals = 1;
@@ -220,8 +219,7 @@ TRUNCATE TABLE t_dynamic_values_null;
 
 SET input_format_values_interpret_expressions = 1;
 
--- NULL-as-default must still propagate the missing-value marker after
--- expressions; with the setting disabled, an explicit NULL remains NULL.
+-- An explicit NULL stays NULL with both values of null_as_default; the DEFAULT keyword takes the column default.
 SET input_format_defaults_for_omitted_fields = 1;
 DROP TABLE IF EXISTS t_dynamic_values_null_default;
 CREATE TABLE t_dynamic_values_null_default (id UInt8, d Dynamic DEFAULT 99) ENGINE = Memory;
