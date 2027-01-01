@@ -460,6 +460,9 @@ static bool isFlattenableChildJoin(const JoinOperator & join_operator, bool for_
     /// A set-operation join must see the whole rows of its arms.
     if (join_operator.set_operation != JoinSetOperation::None)
         return false;
+    /// The join graph cannot represent a residual filter.
+    if (!join_operator.residual_filter.empty())
+        return false;
 
     const auto kind = join_operator.kind;
     const auto strictness = join_operator.strictness;

@@ -6,6 +6,7 @@
 # Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
 # `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, and a
 # `Join` step whose strictness does not fit its kind.
+# A `Join` step with a residual filter is valid, also as an input of another join, and the filter is applied.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -94,15 +95,18 @@ def last_packet(f):
             return packet, rows
 
 def run(label, step, payload, columns, children=(), query_kind=1):
-    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none, then the empty block that
-    # ends the external tables of the query, so that the server executes the plan if it accepts it.
-    # `query_kind` 2 declares a secondary query, which any client can do.
+    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none.
     plan_children = vu(len(children)) + b"".join(
         vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
         for child_step, child_payload, child_columns in children)
     plan = (vu(VERSION) + vu(0) + b"\x00" + plan_children                 # version, max_threads, concurrency, children
             + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
+    send(label, plan, query_kind)
+
+def send(label, plan, query_kind=1):
+    # A query with `plan`, then the empty block that ends the external tables of the query, so that the server executes
+    # the plan if it accepts it. `query_kind` 2 declares a secondary query, which any client can do.
     qid = os.urandom(16).hex()
     info = (bytes([query_kind]) + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
             + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
@@ -161,11 +165,12 @@ def dag(nodes, inputs, outputs):
 INNER, LEFT, RIGHT, FULL, CROSS, COMMA, PASTE = (bytes([kind]) for kind in range(7))   # JoinKind
 UNSPECIFIED, ALL, ASOF, ANTI = b"\x00", b"\x03", b"\x04", b"\x06"   # JoinStrictness
 
-def join(nodes, inputs, outputs, kind, strictness, keys):
-    # A join, marked as optimized, whose actions after the join are the outputs.
+def join(nodes, inputs, outputs, kind, strictness, keys, residual=(), optimized=True):
+    # A join whose actions after the join are the outputs.
     payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs)   # no flags, one DAG
-    payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(0) + kind + strictness + b"\x00"   # no residual filter, default locality
-    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + b"\x01"   # actions after the join, optimizer flags
+    payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(len(residual)) + b"".join(map(vu, residual))
+    payload += kind + strictness + b"\x00"   # default locality
+    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + bytes([optimized])   # actions after the join, optimizer flags
 
 # `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join. The right
 # side has a row, which a `FULL` or a `RIGHT ANTI` join returns as not joined.
@@ -186,6 +191,27 @@ for query_kind in (1, 2):
     for name, kind in (("Inner", INNER), ("Left", LEFT), ("Right", RIGHT), ("Full", FULL)):
         run_join(f"{name} UNSPECIFIED", kind, UNSPECIFIED, query_kind)
     run_join("Full ANTI with a key", FULL, ANTI, query_kind, keys=[2])
+
+def node(step, columns, payload, *children):
+    return vu(len(children)) + b"".join(children) + sb(step) + vu(0) + sb("") + header(columns) + vu(0) + payload
+
+def body(root, sets):
+    return vu(0) + b"\x00" + root + sets   # max_threads, concurrency, the steps, the sets
+
+# Two nested joins whose order is not chosen yet. The inner one returns the row of `system.one` as not joined, and its
+# residual filter is `dummy`, which is 0, or `equals(dummy, dummy)`.
+A8, D8, C8 = ("a", U8), ("dummy", U8), ("c", U8)
+def equals(columns, left, right):
+    name = f"equals({columns[left][0]}, {columns[right][0]})"
+    return b"\x04" + sb(name) + U8 + vu(2) + vu(left) + vu(right) + b"\x00" + sb("equals")
+for label, residual in (("drops", 1), ("keeps", 3)):
+    inner = node("Join", [A8, D8],
+                 join([inp(*A8), inp(*D8), KEY, equals([A8, D8], 1, 1)], [0, 1], [0, 1], RIGHT, ALL, [2], [residual], optimized=False),
+                 node("ReadNothing", [A8], b""), node("ReadFromSystemOne", [D8], b""))
+    outer = node("Join", [A8, D8, C8],
+                 join([inp(*A8), inp(*D8), inp(*C8), equals([A8, D8, C8], 1, 2)], [0, 1, 2], [0, 1, 2], LEFT, ALL, [3], optimized=False),
+                 inner, node("ReadNothing", [C8], b""))
+    send(f"Join over a join whose residual filter {label} the row", vu(VERSION) + body(outer, vu(0)))
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"
