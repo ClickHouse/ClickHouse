@@ -269,12 +269,64 @@ EXECUTE s;
 INSERT INTO `t` VALUES (5,'A\ZB');
 SET NAMES utf8mb4, sql_mode='', @mode='';
 SELECT 1 INTO @other;
-/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */;
 SET sql_mode=@mode;
 INSERT INTO `t` VALUES (6,'A\ZB');
+SET sql_mode='', @mode='';
+/*!50001 CREATE ALGORITHM=UNDEFINED */
+/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */
+/*!50001 VIEW `v` AS SELECT 1 AS `a` */;
 /* comment */ COMMIT;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (7,'A\ZB');
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (8,'A\ZB');
+$$) ORDER BY id;
+
+-- A stored function or trigger can assign a user variable, and many statements can run it.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN (@mode:='NO_BACKSLASH_ESCAPES') IS NOT NULL;
+CREATE VIEW v AS SELECT f() AS a;
+SET sql_mode='', @mode='';
+DO f();
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode='', @mode='';
+SET @unused=f();
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET sql_mode='', @mode='';
+INSERT INTO `other` VALUES (f());
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET sql_mode='', @mode='';
+CREATE TABLE `o1` AS SELECT f() AS a;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (4,'A\ZB');
+SET sql_mode='', @mode='';
+CREATE TABLE `o2` TABLE v;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (5,'A\ZB');
+SET sql_mode='', @mode='';
+CREATE TABLE `o3` AS VALUES ROW(f());
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (6,'A\ZB');
+SET sql_mode='', @mode='';
+CREATE TABLE `o4` (a INT) PARTITION BY RANGE (a) (PARTITION p VALUES LESS THAN (10));
+SET sql_mode=@mode;
 INSERT INTO `t` VALUES (7,'A\ZB');
 $$) ORDER BY id;
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$CREATE TRIGGER g BEFORE INSERT ON `t` FOR EACH ROW SET @mode='NO_BACKSLASH_ESCAPES';
+SET @mode='';
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (2,'A\ZB');
+$$) ORDER BY id;
+
+-- MySQL restores `sql_mode` at the end of a stored program.
+SELECT hex(s) FROM format(MySQLDump, 's String', $$CREATE PROCEDURE p() SET sql_mode='NO_BACKSLASH_ESCAPES';
+CALL p();
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+INSERT INTO t VALUES ('A\ZB');$$);
 
 -- A statement for another table can assign a user variable too.
 SELECT hex(s) FROM format(MySQLDump, 's String', $$SET @mode='';
@@ -349,6 +401,66 @@ DELIMITER ;
 SET sql_mode=@mode;
 INSERT INTO `t` VALUES (3,'A\ZB');
 $$) ORDER BY id;
+
+-- The body of a stored program ends at the delimiter, and an `INSERT` in it is not a row of the dump. Other statements end at a `;` too.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$SET @mode=@@sql_mode;
+DELIMITER //
+CREATE PROCEDURE p1() BEGIN
+  IF 1 THEN SET sql_mode='NO_BACKSLASH_ESCAPES'; ELSE SET @a=CASE WHEN 1 THEN 1 END; END IF;
+  INSERT INTO `t` VALUES (77,'');
+END//
+CREATE TRIGGER g BEFORE INSERT ON `other` FOR EACH ROW IF 1 THEN SET @a=1; SET @b=2; END IF//
+/*!50003 CREATE PROCEDURE p2() */ BEGIN SELECT 1; SET sql_mode='NO_BACKSLASH_ESCAPES'; END//
+DELIMITER ;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (1,'A\ZB');
+DELIMITER //
+INSERT INTO `t` VALUES (2,'A\ZB');
+DO 1; SET sql_mode='NO_BACKSLASH_ESCAPES'//
+DELIMITER ;
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET sql_mode='';
+DELIMITER //
+CREATE PROCEDURE p3() BEGIN SELECT 1; END; SET sql_mode='NO_BACKSLASH_ESCAPES'//
+DELIMITER ;
+INSERT INTO `t` VALUES (4,'A\ZB');
+SET sql_mode='';
+DELIMITER //
+CREATE PROCEDURE p4() BEGIN SELECT 1; END; SET sql_mode='NO_BACKSLASH_ESCAPES'; CREATE PROCEDURE p5() BEGIN SELECT 1; END//
+DELIMITER ;
+INSERT INTO `t` VALUES (5,'A\ZB');
+SET sql_mode='';
+DELIMITER //
+DO 1;//
+SET sql_mode='NO_BACKSLASH_ESCAPES';//
+DELIMITER ;
+INSERT INTO `t` VALUES (6,'A\ZB');
+$$) ORDER BY id;
+
+SELECT id, hex(s) FROM format(MySQLDump, $$DELIMITER //
+CREATE TABLE `t` (`id` int, `s` blob)//
+DELIMITER ;
+INSERT INTO `t` VALUES (1,'A\ZB');
+DELIMITER //
+CREATE VIEW v AS SELECT 1;
+INSERT INTO `t` VALUES (2,'A\ZB')//
+SET sql_mode='NO_BACKSLASH_ESCAPES'//
+INSERT INTO `t` VALUES (3,'A\ZB'),(4,'A\ZB') //
+$$) ORDER BY id;
+
+SELECT * FROM format(MySQLDump, $$INSERT INTO `a` VALUES (1),(2);
+DELIMITER ;;
+/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `b_ai` AFTER INSERT ON `b` FOR EACH ROW BEGIN
+  SET @n = 1;
+  INSERT INTO `a` VALUES (NEW.y);
+END */;;
+CREATE DEFINER=`root`@`localhost` TRIGGER `c_ai` AFTER INSERT ON `c` FOR EACH ROW BEGIN
+  SET @n = 1;
+  INSERT INTO `a` VALUES (NEW.y);
+END ;;
+DELIMITER ;
+INSERT INTO `a` VALUES (3);
+$$) ORDER BY c1;
 
 -- The same holds for a versioned comment, but `mysqldump --events` writes whole statements in such a block, which end with `;;`.
 SELECT id, hex(s) FROM format(MySQLDump, 'id UInt8, s String', $$SET sql_mode='NO_BACKSLASH_ESCAPES';

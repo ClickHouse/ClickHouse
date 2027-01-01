@@ -36,8 +36,10 @@ struct MySQLDumpSession
     MySQLDumpSessionState state;
     /// User variables that hold such a value, e.g. `SET @saved_cs_client = @@character_set_client` before `CREATE TABLE`.
     UnorderedMapWithMemoryTracking<String, MySQLDumpSessionState> variables;
-    /// Set between `DELIMITER ;;` and `DELIMITER ;`, which are commands of the `mysql` client.
-    bool has_custom_delimiter = false;
+    /// The dump creates a stored program that names a user variable, so each `INSERT` can change it, e.g. by a trigger.
+    bool has_program_with_variables = false;
+    /// Of the last `DELIMITER` command of the `mysql` client, e.g. `;;`. Empty for `;`.
+    String delimiter;
 };
 
 class MySQLDumpRowInputFormat final : public IRowInputFormat
