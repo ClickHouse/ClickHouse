@@ -1,0 +1,8 @@
+partitions	2
+GROUP BY	\N	1000
+DISTINCT	1
+LIMIT BY	1
+window	1000
+no group twice	1
+ifNull	1
+sharding key	1

@@ -122,6 +122,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Sinks/EmptySink.h>
@@ -1016,6 +1017,10 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
         if (hasTypeThatCanContainFloat(input->result_type))
             return false;
     }
+
+    /// Likewise all NULLs are one key, but `assumeNotNull` sends each to the shard of the value stored under it.
+    if (QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(sharding_key_dag))
+        return false;
 
     auto irreducibe_nodes = removeInjectiveFunctionsFromResultsRecursively(expression_dag);
     for (const auto & node : irreducibe_nodes)
