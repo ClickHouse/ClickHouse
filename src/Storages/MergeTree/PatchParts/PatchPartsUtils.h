@@ -20,7 +20,9 @@ using PartitionIdToMaxBlockPtr = std::shared_ptr<const PartitionIdToMaxBlock>;
 
 /// Returns patches from patch_part required to be applied to source_part.
 /// Returns at most one patch of type Merge and at most one patch of type Join.
-PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPartPtr & patch_part);
+/// If match_containing_source_parts is true, also matches patches of the parts that contain source_part:
+/// another replica can create them after a merge or a mutation that this replica has not executed yet.
+PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPartPtr & patch_part, bool match_containing_source_parts);
 
 /// Returns metadata snapshot of a legacy (v1) patch part.
 /// Sort key is `(_part, _part_offset)`.

@@ -27,7 +27,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPartPtr & patch_part)
+PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPartPtr & patch_part, bool match_containing_source_parts)
 {
     if (!patch_part->info.isPatch())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected patch part, got: {}", patch_part->name);
@@ -44,7 +44,12 @@ PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPa
     }
 
     return patch_part_index.getPatchParts(
-        source_part, patch_part, std::move(sorting_key), sorted_by_identity_within_keys, std::move(stored_sorting_key_columns));
+        source_part,
+        patch_part,
+        std::move(sorting_key),
+        sorted_by_identity_within_keys,
+        std::move(stored_sorting_key_columns),
+        match_containing_source_parts);
 }
 
 static String getColumnsHash(Names column_names)

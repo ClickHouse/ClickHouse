@@ -1169,10 +1169,17 @@ PatchParts MergeTreeData::MutationsSnapshotBase::getPatchesForPart(const DataPar
     if (in_partition == patches_by_partition.end())
         return {};
 
+    /// A pending clear of `_block_number` and `_block_offset` changes the values by which patches of the cleared part find their rows.
+    const bool has_pending_clear = hasMetadataMutations()
+        && std::ranges::any_of(getOnFlyMutationCommandsForPart(part), [metadata = part->getMetadataSnapshot()](const auto & command)
+        {
+            return command.isClearOfBlockColumns(*metadata);
+        });
+
     PatchParts res;
     for (const auto & patch_part : in_partition->second)
     {
-        auto patch_infos = DB::getPatchesForPart(part->info, patch_part);
+        auto patch_infos = DB::getPatchesForPart(part->info, patch_part, /*match_containing_source_parts=*/ !has_pending_clear);
         std::move(patch_infos.begin(), patch_infos.end(), std::back_inserter(res));
     }
     return res;

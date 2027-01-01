@@ -78,7 +78,8 @@ PatchParts PatchPartIndex::getPatchParts(
     const DataPartPtr & patch_part,
     std::shared_ptr<const KeyDescription> effective_sorting_key,
     bool sorted_by_identity_within_keys,
-    NameSet stored_sorting_key_columns) const
+    NameSet stored_sorting_key_columns,
+    bool match_containing_source_parts) const
 {
     UInt64 data_version = original_part.getDataVersion();
     auto it = source_parts_by_version.upper_bound(data_version);
@@ -92,15 +93,26 @@ PatchParts PatchPartIndex::getPatchParts(
     NameSet names_for_join;
     bool has_merge = false;
 
+    auto get_matching_source_parts = [&](const ActiveDataPartSet & source_parts) -> Strings
+    {
+        auto covered_parts = source_parts.getPartsCoveredBy(original_part);
+        if (!covered_parts.empty() || !match_containing_source_parts)
+            return covered_parts;
+
+        auto containing_part = source_parts.getContainingPart(original_part);
+        if (containing_part.empty())
+            return {};
+
+        return {containing_part};
+    };
+
     if (format_version == MergeTreePatchPartsVersion::V2)
     {
         bool use_patch = false;
 
         for (; it != source_parts_by_version.end(); ++it)
         {
-            auto covered_parts = it->second.getPartsCoveredBy(original_part);
-
-            if (!covered_parts.empty())
+            if (!get_matching_source_parts(it->second).empty())
             {
                 use_patch = true;
                 break;
@@ -127,12 +139,12 @@ PatchParts PatchPartIndex::getPatchParts(
 
     for (; it != source_parts_by_version.end(); ++it)
     {
-        auto covered_parts = it->second.getPartsCoveredBy(original_part);
+        auto matching_parts = get_matching_source_parts(it->second);
 
-        if (covered_parts.size() == 1 && covered_parts.front() == part_name)
+        if (matching_parts.size() == 1 && matching_parts.front() == part_name)
             has_merge = true;
         else
-            std::move(covered_parts.begin(), covered_parts.end(), std::inserter(names_for_join, names_for_join.end()));
+            std::move(matching_parts.begin(), matching_parts.end(), std::inserter(names_for_join, names_for_join.end()));
     }
 
     if (has_merge)
