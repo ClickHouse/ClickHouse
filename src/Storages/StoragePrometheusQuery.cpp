@@ -20,7 +20,26 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_materialized_cte;
+    extern const SettingsUInt64 promql_max_points_per_series;
     extern const SettingsBool promql_push_down_label_matchers;
+}
+
+namespace
+{
+
+/// Sets the settings the SQL generated from a PromQL query relies on in the context the query is executed with.
+void applySettingsForPrometheusQuery(Context & context)
+{
+    if (!context.getSettingsRef()[Setting::enable_materialized_cte].changed)
+        context.setSetting("enable_materialized_cte", true);
+
+    context.setSetting("empty_result_for_aggregation_by_empty_set", false);
+
+    /// The column `histogram` of an instant vector over a table storing native histograms has a `Nullable(Tuple)` type (see
+    /// getResultColumns), which `CAST` rejects without the setting.
+    context.setSetting("enable_nullable_tuple_type", true);
+}
+
 }
 
 
@@ -46,19 +65,6 @@ VirtualColumnsDescription StoragePrometheusQuery::createVirtuals()
     return desc;
 }
 
-void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
-{
-    if (!context.getSettingsRef()[Setting::enable_materialized_cte].changed)
-        context.setSetting("enable_materialized_cte", true);
-
-    context.setSetting("empty_result_for_aggregation_by_empty_set", false);
-
-    /// The column `histogram` of an instant vector over a table storing native histograms has a `Nullable(Tuple)` type (see
-    /// getResultColumns), which `CAST` rejects without the setting.
-    context.setSetting("enable_nullable_tuple_type", true);
-}
-
-
 void StoragePrometheusQuery::readImpl(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -73,8 +79,14 @@ void StoragePrometheusQuery::readImpl(
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
 
     LOG_DEBUG(log, "Building SQL to evaluate promql: {}", *config.promql_query);
+
+    /// These settings are taken from the query reading the table: a table created `AS prometheusQuery(...)`
+    /// is read by other queries than the one which created it.
     auto evaluation_settings = config.evaluation_settings;
-    evaluation_settings.push_down_label_matchers = context->getSettingsRef()[Setting::promql_push_down_label_matchers];
+    const auto & settings = context->getSettingsRef();
+    evaluation_settings.max_points_per_series = settings[Setting::promql_max_points_per_series];
+    evaluation_settings.push_down_label_matchers = settings[Setting::promql_push_down_label_matchers];
+
     PrometheusQueryToSQL::Converter converter{config.promql_query, evaluation_settings};
     ASTPtr select_query = converter.getSQL();
 
