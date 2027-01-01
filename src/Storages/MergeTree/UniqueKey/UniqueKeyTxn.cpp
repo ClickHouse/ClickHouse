@@ -115,7 +115,7 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context,
     return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation);
 }
 
-CSN UniqueKeyTxnManager::commitTransaction(
+void UniqueKeyTxnManager::commitTransaction(
     MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit)
 {
     const MergeTreeTransactionPtr txn = transaction.getTransaction();
@@ -123,7 +123,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
     std::optional<IUniqueKeyCommit::StagedWrite> staged;
     std::optional<MergeTreePartInfo> registered_holder;
-    CSN csn = INVALID_CSN;
+    CSN csn = Tx::UnknownCSN;
 
     const std::string_view kind = commit.writeKind();
     const String partition_id = commit.partitionId();
@@ -131,6 +131,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
     /// Declared outside the `try`, so the catch rolls back while the guard, if taken, is still held: the next writer
     /// stages only after.
     std::optional<PartitionWriteGuard> write_guard;
+    scope_guard finalizer;
 
     try
     {
@@ -161,7 +162,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
             /// The rows this write lost to, or the block it repeats, may be committed but not visible yet.
             waitForCommittedPartsVisible(partition_id, write_guard);
-            return INVALID_CSN;
+            return;
         }
 
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): staged bitmaps for {} target(s), carried {}",
@@ -181,7 +182,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
         registered_holder = holder.info;
 
         /// Commit point
-        csn = TransactionManager::instance().commitTransaction(txn, /*throw_on_unknown_status=*/false);
+        csn = TransactionManager::instance().commitTransaction(txn, /*throw_on_unknown_status=*/false, &finalizer);
 
         /// Still inside the guard: without it the next writer is refused, as this part has no csn yet.
         if (csn == Tx::CommittingCSN)
@@ -210,13 +211,13 @@ CSN UniqueKeyTxnManager::commitTransaction(
         throw;
     }
 
+    /// The guard goes first: the next writer needs this csn in memory only, and `finalizer` stores it.
     write_guard.reset();
+    finalizer.reset();
 
     /// Read-your-own-writes: `latest_snapshot` only advances on the updating thread, so a
     /// SELECT issued right after this would otherwise bind a snapshot below `csn`.
     TransactionManager::instance().waitForCSNLoaded(csn);
-
-    return csn;
 }
 
 void UniqueKeyTxnManager::throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const

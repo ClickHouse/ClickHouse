@@ -32,7 +32,7 @@ class PartitionWriteGuard;
 ///   0. prepare: work that needs no guard, before it is taken.
 /// Then inside the partition's critical section, so `stage` sees every committed write:
 ///   1. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
-///   2. stage: write the bitmaps. Not visible;
+///   2. stage: write the bitmaps, unless `prepare` wrote the same ones. Not visible;
 ///   3. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
 ///      committing transaction, so this precedes the commit;
 ///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
@@ -126,7 +126,7 @@ public:
 
     DeleteBitmapStore & deleteBitmapStore() { return *delete_bitmap_store; }
 
-    /// Commits one unique-key write (INSERT, DELETE, MERGE) under @transaction, returning the csn of the commit point.
+    /// Commits one unique-key write (INSERT, DELETE, MERGE) under @transaction.
     /// Throws ABORTED if a lost commit reply resolves to a rollback, or if the partition has an unresolved part:
     /// Active, with no creation csn stamped yet. Throws UNKNOWN_STATUS_OF_TRANSACTION if the wait for a lost reply is
     /// killed or ended by shutdown.
@@ -135,7 +135,7 @@ public:
     /// - commits in flight: writers holding the partition guard;
     /// - a lost commit reply: the outcome of the writer's own transaction is unknown;
     /// - csn loaded: `latest_snapshot` has reached a csn.
-    CSN commitTransaction(
+    void commitTransaction(
         MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit);
 
 private:
