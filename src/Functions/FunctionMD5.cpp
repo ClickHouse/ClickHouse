@@ -935,7 +935,7 @@ public:
 class FunctionMD5 : public TargetSpecific::Default::FunctionMD5Impl
 {
 public:
-    explicit FunctionMD5([[maybe_unused]] ContextPtr context)
+    FunctionMD5()
     {
         if (OpenSSLInitializer::instance().isFIPSEnabled())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function {} is not available in FIPS mode", name);
@@ -955,7 +955,7 @@ public:
         return impl->executeImpl(arguments, result_type, input_rows_count);
     }
 
-    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionMD5>(context); }
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMD5>(); }
 
 private:
     std::unique_ptr<IFunction> impl;

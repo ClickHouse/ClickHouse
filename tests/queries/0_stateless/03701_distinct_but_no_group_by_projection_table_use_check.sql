@@ -23,22 +23,22 @@ SELECT number, number % 3, number % 5, number % 7
 FROM numbers_mt(30);
 
 SELECT 'Projection cols used:';
-SELECT DISTINCT x, z FROM tab;
+SELECT DISTINCT x, z FROM tab ORDER BY ALL;
 
 EXPLAIN SELECT DISTINCT x, z FROM tab;
 
 SELECT 'Some of projection cols used:';
-SELECT DISTINCT z FROM tab;
+SELECT DISTINCT z FROM tab ORDER BY ALL;
 
 EXPLAIN SELECT DISTINCT z FROM tab;
 
 SELECT 'Not all cols in projection:';
-SELECT DISTINCT x, y FROM tab;
+SELECT DISTINCT x, y FROM tab ORDER BY ALL;
 
 EXPLAIN SELECT DISTINCT x, y FROM tab;
 
 SELECT 'Filter present:';
-SELECT DISTINCT x, z FROM tab WHERE x IN (1, 2) AND z < 5;
+SELECT DISTINCT x, z FROM tab WHERE x IN (1, 2) AND z < 5 ORDER BY ALL;
 
 EXPLAIN SELECT DISTINCT x, z FROM tab WHERE x IN (1, 2) AND z < 5;
 
@@ -60,16 +60,16 @@ SELECT number, number % 3, number % 5
 FROM numbers_mt(30);
 
 SELECT 'Projection cols used:';
-SELECT DISTINCT x / 2, y % 10 FROM tab;
+SELECT DISTINCT x / 2, y % 10 FROM tab ORDER BY ALL;
 
 EXPLAIN SELECT DISTINCT x / 2, y % 10 FROM tab;
 
 SELECT 'Some of projection cols used:';
-SELECT DISTINCT x / 2 FROM tab;
+SELECT DISTINCT x / 2 FROM tab ORDER BY ALL;
 
 EXPLAIN SELECT DISTINCT x / 2 FROM tab;
 
 SELECT 'Not all cols in projection:';
-SELECT DISTINCT x / 2, y FROM tab;
+SELECT DISTINCT x / 2, y FROM tab ORDER BY ALL;
 
 EXPLAIN SELECT DISTINCT x / 2, y FROM tab;

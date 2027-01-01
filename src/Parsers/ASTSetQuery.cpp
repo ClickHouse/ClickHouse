@@ -10,6 +10,7 @@
 #include <Parsers/SecretArguments.h>
 #include <Parsers/FieldVisitorToSetting.h>
 #include <Parsers/formatSettingName.h>
+#include <Parsers/formatSettingValue.h>
 #include <Common/FieldVisitorHash.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
@@ -131,12 +132,12 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
                 format.hidden_secrets->add(change.value);
             else if (format.hidden_secrets)
             {
-                format.hidden_secrets->add(applyVisitor(FieldVisitorToSetting(), change.value), *masked);
+                format.hidden_secrets->add(formatSettingValue(change.value), *masked);
                 format.hidden_secrets->addParameters(change.value);
             }
         }
         else
-            ostr << " = " << applyVisitor(FieldVisitorToSetting(), change.value);
+            ostr << " = " << formatSettingValue(change.value);
     }
 
     for (const auto & setting_name : default_settings)

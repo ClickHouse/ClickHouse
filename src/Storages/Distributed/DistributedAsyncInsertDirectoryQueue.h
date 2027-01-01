@@ -69,14 +69,6 @@ public:
 
     void updatePath(const std::string & new_relative_path);
 
-    /// Rebuilds the connection pool if the clusters changed since the pool was built and the addresses or
-    /// the connection parameters of this directory (`shardN_replicaM`) changed with them, e.g. after
-    /// `ALTER CLUSTER` changed a host or the inter-server secret. Called by inserts and before every send,
-    /// so a background send or `SYSTEM FLUSH DISTRIBUTED` of already queued files uses the new topology too.
-    /// A send in progress finishes with the pool it started with. The queue keeps its single sender, so no
-    /// file is sent twice, as it could be by a second queue over the same directory.
-    /// If the cluster no longer exists (`DROP CLUSTER`) or no longer has this shard or replica, there is
-    /// no new topology, and the pool is kept.
     void refreshPoolIfClustersChanged();
 
     void flushAllData(const SettingsChanges & settings_changes);
