@@ -64,11 +64,14 @@ bool tryEstimateWithStatistics(
         return false;
 
     auto profile = estimator->estimateRelationProfile(metadata, filter_node);
-    auto unfiltered = estimator->estimateRelationProfile(metadata);
-    if (unfiltered.rows == 0)
+    if (profile.selectivity_uses_default)
         return false;
 
-    result.row_selectivity = std::min(1.0, static_cast<double>(profile.rows) / static_cast<double>(unfiltered.rows));
+    const auto total_rows = estimator->getTotalRows();
+    if (total_rows == 0)
+        return false;
+
+    result.row_selectivity = std::min(1.0, static_cast<double>(profile.rows) / static_cast<double>(total_rows));
     result.estimate_source = WhatIfCandidateResult::Statistical;
     return true;
 }

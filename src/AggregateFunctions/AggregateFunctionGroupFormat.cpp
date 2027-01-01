@@ -302,6 +302,7 @@ AggregateFunctionPtr createAggregateFunctionGroupFormat(
     /// come from the enclosing query rather than from the group being formatted, putting
     /// misleading metadata into the resulting string.
     format_settings.write_statistics = false;
+    format_settings.write_utf8_bom = false;
 
     return std::make_shared<AggregateFunctionGroupFormat>(
         argument_types, parameters, std::move(format_name), serialization_protocol_version, std::move(format_settings));
