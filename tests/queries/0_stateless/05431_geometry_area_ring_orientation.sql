@@ -36,6 +36,28 @@ SELECT round(areaSpherical(readWKTRing('POLYGON((0 0,1 0,1 1,0 1,0 0))')), 6);
 SELECT round(areaSpherical(readWKTPolygon('POLYGON((179 0,179 1,-179 1,-179 0,179 0))')), 6);
 SELECT round(areaSpherical(readWKTPolygon('POLYGON((179 0,-179 0,-179 1,179 1,179 0))')), 6);
 
+-- An edge on opposite meridians passes through the north pole. Reverse the ring and exterior independently.
+WITH
+    [(0.,80.),(180.,80.),(90.,70.),(0.,80.)] AS points,
+    [(-135.,60.),(-45.,60.),(45.,60.),(135.,60.),(-135.,60.)] AS exterior,
+    if(number % 2, arrayReverse(points), points)::Ring AS r,
+    [if(number < 2, exterior, arrayReverse(exterior)), r]::Polygon AS p
+SELECT
+    round(areaSpherical(r), 12),
+    round(areaSpherical([r]::Polygon), 12),
+    round(areaSpherical(p), 12),
+    round(areaSpherical([p]::MultiPolygon), 12),
+    round(areaSpherical(p::Geometry), 12)
+FROM numbers(4);
+
+-- The reflected and rotated triangle goes through the south pole and crosses the prime meridian.
+WITH [(-90.,-80.),(90.,-80.),(0.,-70.),(-90.,-80.)]::Ring AS r
+SELECT round(areaSpherical(r), 12), round(areaSpherical(arrayReverse(r)::Ring), 12);
+
+-- Near a half-turn, the wrapped longitude difference can round to exactly pi.
+WITH [(57.,80.),(-122.99999999999994,80.),(0.,70.),(57.,80.)]::Ring AS r
+SELECT round(areaSpherical(r), 12), round(areaSpherical(arrayReverse(r)::Ring), 12);
+
 -- Non-area geometries keep their zero result.
 SELECT areaCartesian(readWKTPoint('POINT(0 0)')), areaCartesian(readWKTLineString('LINESTRING(0 0,1 1)'));
 

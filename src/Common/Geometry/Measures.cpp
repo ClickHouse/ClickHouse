@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <type_traits>
 
 namespace DB::Geo
 {
@@ -131,6 +132,7 @@ inline Float64 wrappedLongitude(Float64 lon)
 ///
 /// A segment along a meridian has no excess, and Boost.Geometry skips every segment whose ends have
 /// equal longitudes (in degrees, up to the machine epsilon, and without wrapping: 180 and -180 differ).
+template <bool unsigned_area = false>
 Float64 closedRingArea(PointsView ring, bool append_first, Spherical)
 {
     const size_t size = ring.size();
@@ -171,9 +173,21 @@ Float64 closedRingArea(PointsView ring, bool append_first, Spherical)
 
             if (lon_diff == pi || lon_diff == -pi)
             {
-                /// The ends are on opposite meridians: the segment goes through a pole.
-                sum += pi;
-                ++crossings;
+                if constexpr (unsigned_area)
+                {
+                    /// The sign of the sum of the latitudes selects the pole on the shorter arc.
+                    /// Choose the half-turn within [0, 2 * pi) so it does not cross the prime meridian.
+                    /// Reversing the edge then negates its excess.
+                    const bool north = p1.y + p2.y > 0;
+                    const bool eastward = wrappedLongitude(lon2) > wrappedLongitude(lon1);
+                    sum += (eastward == north) ? pi : -pi;
+                }
+                else
+                {
+                    /// Keep the Boost.Geometry convention for signed areas and ring correction.
+                    sum += pi;
+                    ++crossings;
+                }
             }
             else
             {
@@ -201,16 +215,33 @@ Float64 closedRingArea(PointsView ring, bool append_first, Spherical)
 
                 sum += 2 * std::atan(((prev_tan + cur_tan) / (1 + prev_tan * cur_tan)) * std::tan(lon_diff / 2));
 
-                Float64 max_lon = std::max(prev_wrapped_lon, cur_wrapped_lon);
-                Float64 min_lon = std::min(prev_wrapped_lon, cur_wrapped_lon);
-                if (max_lon > pi && min_lon < pi && max_lon - min_lon > pi)
-                    ++crossings;
+                if constexpr (unsigned_area)
+                {
+                    /// The arc crosses the prime meridian if wrapping reverses its direction.
+                    /// Comparing the wrapped distance with pi again can round differently near a half-turn.
+                    if ((cur_wrapped_lon - prev_wrapped_lon) * lon_diff < 0)
+                        ++crossings;
+                }
+                else
+                {
+                    Float64 max_lon = std::max(prev_wrapped_lon, cur_wrapped_lon);
+                    Float64 min_lon = std::min(prev_wrapped_lon, cur_wrapped_lon);
+                    if (max_lon > pi && min_lon < pi && max_lon - min_lon > pi)
+                        ++crossings;
+                }
             }
         }
 
         prev_tan = cur_tan;
         prev_wrapped_lon = cur_wrapped_lon;
         prev_known = cur_known;
+    }
+
+    if constexpr (unsigned_area)
+    {
+        /// For a simple ring, pairs of crossings cancel. An odd crossing count needs one hemisphere correction.
+        const Float64 excess = std::fabs(sum);
+        return crossings % 2 == 1 ? std::fabs(two_pi - excess) : excess;
     }
 
     if (crossings % 2 == 1)
@@ -486,6 +517,15 @@ Float64 ringArea(PointsView ring)
 }
 
 template <typename CS>
+Float64 unsignedRingArea(PointsView ring)
+{
+    if constexpr (std::is_same_v<CS, Spherical>)
+        return closedRingArea</*unsigned_area=*/true>(ring, false, Spherical());
+    else
+        return std::fabs(ringArea<CS>(ring));
+}
+
+template <typename CS>
 Float64 area(const GeometryView & geometry)
 {
     if (geometry.dimension != Dimension::Areal)
@@ -665,6 +705,9 @@ void correct(MultiPolygon & multi_polygon, RingOrder order)
 
 template Float64 ringArea<Cartesian>(PointsView);
 template Float64 ringArea<Spherical>(PointsView);
+
+template Float64 unsignedRingArea<Cartesian>(PointsView);
+template Float64 unsignedRingArea<Spherical>(PointsView);
 
 template Float64 area<Cartesian>(const GeometryView &);
 template Float64 area<Spherical>(const GeometryView &);

@@ -4,8 +4,6 @@
 
 #include <Common/Geometry/Measures.h>
 
-#include <cmath>
-
 namespace DB
 {
 
@@ -27,7 +25,7 @@ struct AreaCalculator
 
         for (const Geo::Part & part : geometry.parts)
         {
-            Float64 ring_area = std::abs(Geo::ringArea<CoordinateSystem>(part.points()));
+            const Float64 ring_area = Geo::unsignedRingArea<CoordinateSystem>(part.points());
             if (part.starts_polygon || !has_polygon)
             {
                 total += polygon_area;
