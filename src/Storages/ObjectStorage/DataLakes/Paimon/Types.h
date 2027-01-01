@@ -295,7 +295,9 @@ struct DataType
                 type.root_type = RootDataType::MAP;
                 auto key_type = parse(inner_json_object, "key");
                 auto value_type = parse(inner_json_object, "value");
-                type.clickhouse_data_type = make_intrusive<DataTypeMap>(key_type.clickhouse_data_type, value_type.clickhouse_data_type);
+                /// flink can omit `NOT NULL` on map keys, but `Map` requires a non-nullable key type.
+                type.clickhouse_data_type = make_intrusive<DataTypeMap>(
+                    removeNullable(key_type.clickhouse_data_type), value_type.clickhouse_data_type);
             }
             else if (real_type == "ROW")
             {
