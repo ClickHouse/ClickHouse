@@ -3626,9 +3626,11 @@ namespace
 /// them and of the lists the field is are named `size0`, `size1` and so on. A list also has the subcolumns of its
 /// elements (`size` of `Array(String)` is the sizes of its strings, `null` of `Array(Nullable(String))` their null
 /// maps). These names are spelled exactly, as the types of the decoded columns declare them. A name that only starts
-/// with such a subcolumn (`size.foo` of a string, `size1` of a one-dimensional list) names none, as it does not for
-/// extraction, so a field that differs from it only by case is what the name is bound to.
-bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn, size_t list_depth)
+/// with such a subcolumn (`size.foo` of a string, `size1` of a one-dimensional list, `size00`) names none, as it does
+/// not for extraction, so a field that differs from it only by case is what the name is bound to.
+/// `dynamic` is set when the name goes through a key lookup of a map: such a subcolumn is not declared by the type, so
+/// extraction takes a declared subcolumn that differs from the whole name only by case before it.
+bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn, size_t list_depth, bool & dynamic)
 {
     const size_t dot = subcolumn.find('.');
     const bool last = dot == std::string_view::npos;
@@ -3650,7 +3652,9 @@ bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn,
         const auto * begin = part.data() + 4;
         const auto * end = part.data() + part.size();
         const auto [ptr, ec] = std::from_chars(begin, end, level);
-        if (ec == std::errc{} && ptr == end && level < list_depth + (is_list || is_map ? 1 : 0))
+        /// Only the canonical spelling of the level is declared (`size0`, not `size00`).
+        if (ec == std::errc{} && ptr == end && (level == 0 ? part.size() == 5 : *begin != '0')
+            && level < list_depth + (is_list || is_map ? 1 : 0))
             return true;
     }
 
@@ -3668,18 +3672,21 @@ bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn,
         case TypeKind::FixedSizeList:
         case TypeKind::ListView:
         case TypeKind::LargeListView:
-            return namesDerivedSubcolumn(type->children.at(0), subcolumn, list_depth + 1);
+            return namesDerivedSubcolumn(type->children.at(0), subcolumn, list_depth + 1, dynamic);
         case TypeKind::Map:
         {
             /// A key can have a dot in it, so whatever follows a key lookup is taken as it is.
             if (part.starts_with("key_"))
+            {
+                dynamic = true;
                 return true;
+            }
             if (part != "keys" && part != "values")
                 return false;
             if (last)
                 return true;
             const ArrowType & entries = type->children.at(0).type;
-            return namesDerivedSubcolumn(entries.children.at(part == "keys" ? 0 : 1), rest, list_depth + 1);
+            return namesDerivedSubcolumn(entries.children.at(part == "keys" ? 0 : 1), rest, list_depth + 1, dynamic);
         }
         default:
             return false;
@@ -3826,7 +3833,9 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             FieldSet & nested_fields = nested_fields_by_root[*root];
             /// A name spelled exactly as a subcolumn of the root is taken before any that differs from it only by
             /// case, as `NestedColumnExtractHelper` resolves it: `s.size` is the size of the string field `s`, not a
-            /// field `S.size` of the same struct.
+            /// field `S.size` of the same struct. A key lookup (`m.key_a`) is not declared by the type, so a field that
+            /// differs from the whole rest only by case (`M.key_a`) is taken before it.
+            std::optional<String> key_lookup_path;
             for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
             {
                 String exact = prefix + String(rest.substr(0, end));
@@ -3835,9 +3844,20 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
                 if (end == rest.size())
                     return exact;
                 const auto field_it = nested_fields.field_by_path.find(exact);
-                if (field_it != nested_fields.field_by_path.end()
-                    && namesDerivedSubcolumn(*field_it->second.field, rest.substr(end + 1), field_it->second.list_depth))
+                bool dynamic = false;
+                if (field_it == nested_fields.field_by_path.end()
+                    || !namesDerivedSubcolumn(*field_it->second.field, rest.substr(end + 1), field_it->second.list_depth, dynamic))
+                    continue;
+                if (!dynamic)
                     return exact + String(rest.substr(end));
+                if (!key_lookup_path)
+                    key_lookup_path = exact + String(rest.substr(end));
+            }
+            if (key_lookup_path)
+            {
+                if (auto path = nested_fields.find(prefix, rest))
+                    return *path;
+                return *key_lookup_path;
             }
             for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
             {

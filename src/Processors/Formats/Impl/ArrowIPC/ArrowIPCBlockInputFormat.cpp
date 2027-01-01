@@ -1552,7 +1552,9 @@ DataTypePtr requestedSubcolumnPathType(
     /// A field name that is a prefix of the name up to a dot (a field can have a dot in its name) and below which the
     /// rest of the name resolves, the longest one first: a longer field that does not resolve the rest (a field
     /// `u.NULL` of type `UInt8` for `u.NULL.s`) does not hide a shorter one that does. As `NestedColumnExtractHelper`
-    /// resolves the name, a field spelled exactly is taken before any that differs from the name only by case.
+    /// resolves the name, a field spelled exactly is taken before any that differs from the name only by case, and of
+    /// several fields that differ from the prefix only by case (`aa` and `AA` for `aA.NULL`) the only one below which
+    /// the rest resolves is taken: the name differs only by case from one declared subcolumn then.
     for (const bool folded : {false, true})
     {
         if (folded && !case_insensitive)
@@ -1560,22 +1562,24 @@ DataTypePtr requestedSubcolumnPathType(
         for (size_t end = subcolumn.size(); end != std::string_view::npos && end > 0; end = subcolumn.rfind('.', end - 1))
         {
             const std::string_view part = subcolumn.substr(0, end);
+            const std::string_view rest = end == subcolumn.size() ? std::string_view{} : subcolumn.substr(end + 1);
             std::optional<size_t> found;
+            DataTypePtr element;
             for (size_t i = 0; i < names.size(); ++i)
             {
-                if (folded ? !boost::iequals(names[i], part) : names[i] != part)
+                /// A field spelled exactly was tried in the first pass.
+                if (folded ? (names[i] == part || !boost::iequals(names[i], part)) : names[i] != part)
+                    continue;
+                auto candidate = requestedSubcolumnPathType(tuple->getElement(i), rest, subcolumn_type, case_insensitive);
+                if (!candidate)
                     continue;
                 /// The names are distinct, so only folding can match several of them.
                 if (found)
                     return nullptr;
                 found = i;
+                element = std::move(candidate);
             }
-            /// A field spelled exactly was tried in the first pass.
-            if (!found || (folded && names[*found] == part))
-                continue;
-            const std::string_view rest = end == subcolumn.size() ? std::string_view{} : subcolumn.substr(end + 1);
-            auto element = requestedSubcolumnPathType(tuple->getElement(*found), rest, subcolumn_type, case_insensitive);
-            if (!element)
+            if (!found)
                 continue;
             if (tuple->hasExplicitNames())
                 return make_intrusive<DataTypeTuple>(DataTypes{element}, Strings{names[*found]});
