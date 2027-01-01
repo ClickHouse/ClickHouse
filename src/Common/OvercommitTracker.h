@@ -6,8 +6,9 @@
 #include <boost/intrusive/list.hpp>
 #include <Poco/Logger.h>
 #include <chrono>
-#include <condition_variable>
 #include <mutex>
+#include <optional>
+#include <semaphore>
 #include <unordered_map>
 #include <Common/SharedMutex.h>
 
@@ -89,7 +90,6 @@ protected:
     // This mutex is used to disallow concurrent access
     // to picked_tracker and cancellation_state variables.
     DB::SharedMutex overcommit_m;
-    std::condition_variable_any cv;
 
     // Specifies memory tracker of the chosen to stop query.
     // If soft limit is not set, all the queries which reach hard limit must stop.
@@ -110,10 +110,12 @@ protected:
         explicit Waiter(Int64 amount_) : amount(amount_) {}
 
         const Int64 amount;
-        bool admitted = false;
+        /// Set under `overcommit_m` when the allocation is removed from `waiters`, except by its own thread.
+        std::optional<OvercommitResult> result;
+        std::binary_semaphore finished{0};
     };
 
-    /// The allocations not admitted yet, in the order of arrival.
+    /// In the order of arrival. Empty while no query is picked.
     boost::intrusive::list<Waiter> waiters;
 
 private:
@@ -134,10 +136,15 @@ private:
     }
 
     /// Admits the waiters that fit into the limit. They are admitted one by one under `overcommit_m`, so two of them
-    /// cannot take the same free memory. `current` is the waiter of this thread, if any.
-    void admitWaiters(const MemoryTracker & limited_tracker, const Waiter * current = nullptr);
+    /// cannot take the same free memory.
+    void admitWaiters(const MemoryTracker & limited_tracker);
 
+    /// Whether at least one waiter may fit into the limit.
+    bool canAdmit(const MemoryTracker & limited_tracker) const;
+
+    void addWaiter(Waiter & waiter);
     void removeWaiter(Waiter & waiter);
+    void finishWaiter(Waiter & waiter, OvercommitResult result);
 
     // If nobody waits for memory and selected query to stop doesn't know about it,
     // we can continue execution of the selected query.
@@ -151,6 +158,9 @@ private:
 
     /// The total size of `waiters`. The limited tracker counts them, but they are not memory in use.
     Int64 required_memory;
+
+    /// No waiter is smaller. Can be too low after the smallest one has left.
+    Int64 smallest_waiter;
 };
 
 struct UserOvercommitTracker : OvercommitTracker

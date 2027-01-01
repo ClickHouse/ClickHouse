@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <shared_mutex>
 
 namespace CurrentMetrics
@@ -24,8 +25,7 @@ using namespace std::chrono_literals;
 
 constexpr std::chrono::microseconds ZERO_MICROSEC = 0us;
 
-/// `wait_for` adds its duration to `steady_clock::now` in nanoseconds, which cannot represent a
-/// far-future deadline, so a wait longer than one slice is taken in slices and re-armed.
+/// `try_acquire_for` takes nanoseconds, which cannot represent a very long wait, so it is taken in slices.
 constexpr std::chrono::microseconds MAX_WAIT_SLICE = std::chrono::hours(24);
 
 OvercommitTracker::OvercommitTracker(DB::ProcessList * process_list_)
@@ -33,6 +33,7 @@ OvercommitTracker::OvercommitTracker(DB::ProcessList * process_list_)
     , process_list(process_list_)
     , cancellation_state(QueryCancellationState::NONE)
     , required_memory(0)
+    , smallest_waiter(0)
 {}
 
 OvercommitTracker::~OvercommitTracker()
@@ -66,17 +67,16 @@ OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int
     std::unique_lock lk(overcommit_m);
 
     Waiter waiter(amount);
-    waiters.push_back(waiter);
-    required_memory += amount;
-    SCOPE_EXIT(if (!waiter.admitted) removeWaiter(waiter));
+    addWaiter(waiter);
+    SCOPE_EXIT(if (!waiter.result) removeWaiter(waiter));
 
     /// The memory may have been freed before `overcommit_m` was locked, and nothing would report it again.
     /// The query that others wait for must stop even if its own allocation fits.
     const bool is_picked = cancellation_state != QueryCancellationState::NONE && picked_tracker == tracker;
     if (!is_picked)
-        admitWaiters(limited_tracker, &waiter);
-    if (waiter.admitted)
-        return OvercommitResult::MEMORY_FREED;
+        admitWaiters(limited_tracker);
+    if (waiter.result)
+        return *waiter.result;
 
     pickQueryToExclude();
     chassert(cancellation_state != QueryCancellationState::NONE);
@@ -101,52 +101,56 @@ OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int
         return OvercommitResult::SELECTED;
     }
 
+    lk.unlock();
     const auto wait_start_time = std::chrono::steady_clock::now();
-    auto finished = [this, &waiter]()
-    {
-        return waiter.admitted || cancellation_state == QueryCancellationState::NONE;
-    };
-    bool timeout = true;
     while (true)
     {
         const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start_time);
-        if (elapsed >= max_wait_time)
+        if (elapsed >= max_wait_time || waiter.finished.try_acquire_for(std::min(max_wait_time - elapsed, MAX_WAIT_SLICE)))
             break;
-        if (cv.wait_for(lk, std::min(max_wait_time - elapsed, MAX_WAIT_SLICE), finished))
-        {
-            timeout = false;
-            break;
-        }
     }
     ProfileEvents::increment(
         ProfileEvents::MemoryOvercommitWaitTimeMicroseconds, (std::chrono::steady_clock::now() - wait_start_time) / 1us);
 
-    if (waiter.admitted)
-        return OvercommitResult::MEMORY_FREED;
-    return timeout ? OvercommitResult::TIMEOUTED : OvercommitResult::NOT_ENOUGH_FREED;
+    /// Also after `finished`: the thread that released it may still use `waiter`.
+    lk.lock();
+    return waiter.result.value_or(OvercommitResult::TIMEOUTED);
 }
 
-void OvercommitTracker::admitWaiters(const MemoryTracker & limited_tracker, const Waiter * current)
+bool OvercommitTracker::canAdmit(const MemoryTracker & limited_tracker) const
 {
-    /// Not even zero bytes fit.
-    if (limited_tracker.isHardLimitExceeded(/*excluded=*/ required_memory))
+    return !waiters.empty() && !limited_tracker.isHardLimitExceeded(/*excluded=*/ required_memory - smallest_waiter);
+}
+
+void OvercommitTracker::admitWaiters(const MemoryTracker & limited_tracker)
+{
+    if (!canAdmit(limited_tracker))
         return;
 
-    bool need_notify = false;
+    smallest_waiter = std::numeric_limits<Int64>::max();
     for (auto it = waiters.begin(); it != waiters.end();)
     {
         auto & waiter = *it;
         ++it;
         if (limited_tracker.isHardLimitExceeded(/*excluded=*/ required_memory - waiter.amount))
-            continue;
-
-        waiter.admitted = true;
-        removeWaiter(waiter);
-        need_notify |= &waiter != current;
+            smallest_waiter = std::min(smallest_waiter, waiter.amount);
+        else
+            finishWaiter(waiter, OvercommitResult::MEMORY_FREED);
     }
+}
 
-    if (need_notify)
-        cv.notify_all();
+void OvercommitTracker::addWaiter(Waiter & waiter)
+{
+    smallest_waiter = waiters.empty() ? waiter.amount : std::min(smallest_waiter, waiter.amount);
+    waiters.push_back(waiter);
+    required_memory += waiter.amount;
+}
+
+void OvercommitTracker::finishWaiter(Waiter & waiter, OvercommitResult result)
+{
+    waiter.result = result;
+    removeWaiter(waiter);
+    waiter.finished.release();
 }
 
 void OvercommitTracker::removeWaiter(Waiter & waiter)
@@ -165,7 +169,7 @@ void OvercommitTracker::tryContinueQueryExecutionAfterFree(const MemoryTracker &
 
     {
         std::shared_lock read_lock(overcommit_m);
-        if (waiters.empty() || limited_tracker.isHardLimitExceeded(/*excluded=*/ required_memory))
+        if (!canAdmit(limited_tracker))
             return;
     }
 
@@ -186,8 +190,10 @@ void OvercommitTracker::onQueryStop(MemoryTracker * tracker)
     std::lock_guard lk(overcommit_m);
     if (picked_tracker == tracker)
     {
+        /// All of them, because the query picked next may be one of them, and it has to notice that.
+        while (!waiters.empty())
+            finishWaiter(waiters.front(), OvercommitResult::NOT_ENOUGH_FREED);
         reset();
-        cv.notify_all();
     }
 }
 

@@ -565,6 +565,7 @@ void free_and_query_stop_test(T & overcommit_tracker)
         ASSERT_EQ(free_and_query_stop(overcommit_tracker, 100, false), OvercommitResult::MEMORY_FREED);
         ASSERT_EQ(free_and_query_stop(overcommit_tracker, 50, false), OvercommitResult::NOT_ENOUGH_FREED);
         ASSERT_EQ(free_and_query_stop(overcommit_tracker, 100, true), OvercommitResult::MEMORY_FREED);
+        ASSERT_EQ(free_and_query_stop(overcommit_tracker, 50, true), OvercommitResult::NOT_ENOUGH_FREED);
     }
 }
 
