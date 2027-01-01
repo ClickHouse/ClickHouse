@@ -74,5 +74,21 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT n FROM $db.t"
 echo "-- refused: a command after the mutation reads such a column, which exists by then"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 --query "ALTER TABLE $db.t ADD COLUMN w String DEFAULT 'new', UPDATE n = w WHERE 1, ADD COLUMN y String ALIAS w" 2>&1 | grep -o -m1 "ACCESS_DENIED"
 ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(name) FROM system.columns WHERE database = '$db' AND table = 't'"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE $db.t SYNC"
+
+echo "-- the table is renamed while the statement waits for a mutation of the table"
+${CLICKHOUSE_CLIENT} <<EOF
+GRANT SELECT, ALTER RENAME COLUMN ON $db.t TO $user;
+CREATE TABLE $db.t (id UInt64, v UInt8, n String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.t VALUES (1, 0, 'x');
+SYSTEM STOP MERGES $db.t;
+ALTER TABLE $db.t UPDATE v = 1 WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+EOF
+${CLICKHOUSE_CLIENT} --user "$user" --query "ALTER TABLE $db.t RENAME COLUMN n TO y" 2>&1 | grep -o -m1 "CANNOT_ASSIGN_ALTER" &
+wait_for_lock DEADLOCK_AVOIDED
+${CLICKHOUSE_CLIENT} --query "RENAME TABLE $db.t TO $db.renamed; SYSTEM START MERGES $db.renamed"
+wait
+${CLICKHOUSE_CLIENT} --query "SELECT groupArray(name) FROM system.columns WHERE database = '$db' AND table = 'renamed'"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE $db.renamed SYNC"
 
 ${CLICKHOUSE_CLIENT} --query "DROP DATABASE $db SYNC; DROP USER $user"

@@ -10,3 +10,6 @@ new
 -- refused: a command after the mutation reads such a column, which exists by then
 ACCESS_DENIED
 ['id','n','z','w']
+-- the table is renamed while the statement waits for a mutation of the table
+CANNOT_ASSIGN_ALTER
+['id','v','n']
