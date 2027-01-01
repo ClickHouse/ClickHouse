@@ -1,19 +1,11 @@
 #include <Processors/Transforms/RollupTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
+#include <Processors/Transforms/finalizeChunk.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Columns/ColumnNullable.h>
 
-#include <algorithm>
-
 namespace DB
 {
-
-static ColumnsMask makeAggregatesMask(size_t keys_size, size_t aggregates_size)
-{
-    ColumnsMask mask(keys_size + aggregates_size, true);
-    std::fill_n(mask.begin(), keys_size, false);
-    return mask;
-}
 
 GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
     : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys_size, use_nulls_)))
@@ -21,14 +13,17 @@ GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, Aggregat
     , use_nulls(use_nulls_)
     , keys_size(params->params.keys_size)
     , finalized_header(params->getHeader())
-    , aggregates_mask(makeAggregatesMask(keys_size, params->params.aggregates_size))
+    , aggregates_mask(getAggregatesMask(keys_size, params->params.aggregates_size))
 {
     intermediate_header = getOutputPort().getHeader();
     intermediate_header.erase(0);
 
     if (use_nulls)
     {
+        /// The states of the output have nullable keys.
         auto output_aggregator_params = params->params;
+        for (size_t key = 0; key < keys_size; ++key)
+            output_aggregator_params.states_header.getByPosition(key) = intermediate_header.getByPosition(key);
         output_aggregator = std::make_unique<Aggregator>(intermediate_header, output_aggregator_params);
     }
 }
