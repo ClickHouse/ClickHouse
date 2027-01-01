@@ -17672,7 +17672,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     {
         for (const auto & index : metadata.getSecondaryIndices())
             if (index.name == command.index_name)
-                for (const auto & column : index.expression->getRequiredColumns())
+                for (const auto & column : index.getRequiredColumns())
                     read.insert(column);
     }
     else if (command.type == MutationCommand::MATERIALIZE_PROJECTION)
@@ -17684,7 +17684,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
 
     /// A mutation of a compact part stores the index and projection columns the part lacks, computed from their defaults.
     for (const auto & index : metadata.getSecondaryIndices())
-        for (const auto & column : index.expression->getRequiredColumns())
+        for (const auto & column : index.getRequiredColumns())
             add_defaulted(column);
     for (const auto & projection : metadata.getProjections())
         for (const auto & column : projection.required_columns)

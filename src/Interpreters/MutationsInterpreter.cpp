@@ -1690,7 +1690,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                     if (available_columns_set.emplace(column).second)
                         available_columns.push_back(column);
                 };
-                for (const auto & column : it->column_names)
+                for (const auto & column : it->getRequiredColumns())
                     add_missing_persistent_virtual(column);
                 /// The `WHERE` of a partial index may read persistent virtual columns the indexed
                 /// expression does not, e.g. `WHERE _block_number = 0` on an index over `x`.
