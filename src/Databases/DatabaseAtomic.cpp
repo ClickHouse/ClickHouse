@@ -339,6 +339,10 @@ void DatabaseAtomic::detachTableFailedToLoad(ContextPtr query_context, const Str
         .is_permanently = false};
     {
         std::lock_guard lock(mutex);
+        /// Another query can try the load again in the meantime, and its job would attach the table after this query.
+        if (auto task = tryGetOnDemandTaskUnlocked(table_name); task && (*task->goals().begin())->status() != LoadStatus::FAILED)
+            throw Exception(ErrorCodes::UNFINISHED, "Table {}.{} is being loaded by another query",
+                backQuote(database_name), backQuote(table_name));
         snapshot_detached_tables.emplace(table_name, std::move(snapshot));
         eraseAsyncLoadState(table_name);
     }

@@ -1073,8 +1073,9 @@ void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStric
         const auto loading_dependencies = getLoadingDependenciesFromCreateQuery(global_context, name, ast);
         /// The jobs of tables that depend on each other would wait for each other forever.
         DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(name, {}, loading_dependencies);
-        DatabaseCatalog::instance().addDependencies(
-            name,
+        /// A previous version of the definition, which failed to load, can have other dependencies.
+        DatabaseCatalog::instance().updateDependencies(
+            StorageID{name},
             ref_dependencies.dependencies,
             loading_dependencies,
             ref_dependencies.mv_from_dependency ? TableNamesSet{ref_dependencies.mv_from_dependency->getQualifiedName()} : TableNamesSet{});

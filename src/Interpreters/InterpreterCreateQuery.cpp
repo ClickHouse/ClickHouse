@@ -3707,6 +3707,30 @@ catch (...)
     throw;
 }
 
+/// If definitions are read on demand, the UUID of a table is not known before its definition is read.
+void checkUUIDsAreNotUsedByTablesReadOnDemand(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    for (const auto & [_, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{}))
+    {
+        if (!database->readsDefinitionsOnDemand() || database->getUUID() == UUIDHelpers::Nil)
+            continue;
+
+        /// A table registers its UUID when it is loaded, and then `TemporaryLockForUUIDDirectory` finds it.
+        database->getTablesIterator(context, /*filter_by_table_name=*/ {}, /*skip_not_loaded=*/ false);
+
+        for (auto it = database->getDetachedTablesIterator(context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
+        {
+            const UUID uuid = it->uuid();
+            if (uuid == UUIDHelpers::Nil)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot check that UUID {} is not used by another table: the definition of a detached table cannot be read. "
+                    "Such tables have an empty UUID in system.detached_tables", create.uuid);
+            if (uuid == create.uuid || (create.targets && std::ranges::contains(create.targets->targets, uuid, &ViewTarget::inner_uuid)))
+                throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "UUID {} is used by another table", uuid);
+        }
+    }
+}
+
 }
 
 bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
@@ -3750,6 +3774,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
+    const bool has_uuid_chosen_by_user
+        = has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal();
     assertOrSetUUID(create, database);
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";
@@ -3880,6 +3906,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         else
             database->checkDetachedTableNotInUse(create.uuid);
     }
+
+    if (has_uuid_chosen_by_user)
+        checkUUIDsAreNotUsedByTablesReadOnDemand(create, getContext());
 
     /// We should lock UUID on CREATE query (because for ATTACH it must be already locked previously).
     /// But ATTACH without create.attach_short_syntax flag works like CREATE actually, that's why we check it.
@@ -4054,7 +4083,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// A table created with the UUID of a dropped table gets its data path and part names,
     /// so the caches keyed by them must not serve the dropped table's data.
-    if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
+    if (has_uuid_chosen_by_user)
         getContext()->clearCaches();
 
     database->createTable(getContext(), create.getTable(), res, query_ptr);

@@ -12,6 +12,7 @@ rm -rf "${work_dir}"
 mkdir -p "${work_dir}"
 
 DB_UUID='0e2a7b8c-6f0d-4b57-9a53-000000006565'
+T_UUID='0e2a7b8c-6f0d-4b57-9a53-000000016565'
 DISK="type = object_storage, object_storage_type = local, metadata_type = plain_rewritable"
 WRITER_DB_DISK="disk(${DISK}, path = '${work_dir}/meta/')"
 READER_DB_DISK="disk(readonly = true, ${DISK}, path = '${work_dir}/meta/')"
@@ -29,13 +30,13 @@ function reader()
     ${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --log-level=test --server_logs_file="${log}" \
         --query_kind="${QUERY_KIND:-initial_query}" --query "$1" \
         -- --custom_local_disks_base_directory="${work_dir}/" "${@:2}" < /dev/null 2> "${work_dir}/stderr"
-    grep -o -E '\([A-Z]+(_[A-Z]+)+\)' "${work_dir}/stderr"
+    grep -o -E '\([A-Z]+(_[A-Z]+)+\)|The query succeeded but .* was expected' "${work_dir}/stderr"
     echo "definitions read: $(grep -c 'Read object: .*\.sql$' "${log}")"
 }
 
 writer "
 CREATE DATABASE db UUID '${DB_UUID}' ENGINE = Atomic SETTINGS disk = ${WRITER_DB_DISK};
-CREATE TABLE db.t (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${DATA_DISK};
+CREATE TABLE db.t UUID '${T_UUID}' (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${DATA_DISK};
 INSERT INTO db.t VALUES (1), (2), (3);
 CREATE TABLE db.\`a.b%c\` (x UInt64) ENGINE = Memory;
 CREATE TABLE db.src (x UInt64) ENGINE = Null;
@@ -83,10 +84,45 @@ RENAME DATABASE db TO db2;
 SELECT sum(x) FROM db2.t;
 RENAME DATABASE db2 TO db"
 
+echo '-- a new table cannot take the UUID of a table of the database'
+function create_with_uuid_of_t()
+{
+    reader "
+        CREATE DATABASE other ENGINE = Atomic;
+        CREATE TABLE other.c UUID '${T_UUID}' (x UInt64) ENGINE = Memory; -- { serverError TABLE_ALREADY_EXISTS }
+        DROP DATABASE other"
+    reader "
+        CREATE DATABASE other ENGINE = Atomic;
+        CREATE TABLE other.src (x UInt64) ENGINE = Null;
+        CREATE MATERIALIZED VIEW other.mv TO INNER UUID '${T_UUID}' ENGINE = Memory AS SELECT x FROM other.src; -- { serverError TABLE_ALREADY_EXISTS }
+        DROP DATABASE other"
+}
+create_with_uuid_of_t
+# Nothing to check: the UUID is generated, or the table exists already.
+reader "
+CREATE DATABASE other ENGINE = Atomic;
+CREATE TABLE other.a (x UInt64) ENGINE = Memory;
+CREATE OR REPLACE TABLE other.a (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE other.b ENGINE = Memory AS SELECT 1 AS x;
+DETACH TABLE other.a SYNC;
+ATTACH TABLE other.a;
+CREATE TABLE IF NOT EXISTS other.a UUID '${T_UUID}' (x UInt64) ENGINE = Memory;
+DROP DATABASE other"
+
 echo '-- a permanently detached table'
 writer "DETACH TABLE db.t PERMANENTLY"
 reader "SHOW TABLES FROM db LIKE 't'"
 reader "SELECT table, is_permanently, uuid != toUUID('00000000-0000-0000-0000-000000000000') FROM system.detached_tables WHERE database = 'db'"
+
+create_with_uuid_of_t
+t_sql=$(find "${work_dir}/meta" -name 't.sql')
+cp "${t_sql}" "${work_dir}/t.saved"
+echo garbage > "${t_sql}"
+reader "
+CREATE DATABASE other ENGINE = Atomic;
+CREATE TABLE other.c UUID '${T_UUID}' (x UInt64) ENGINE = Memory; -- { serverError INCORRECT_QUERY }
+DROP DATABASE other"
+cp "${work_dir}/t.saved" "${t_sql}"
 
 dst_sql=$(find "${work_dir}/meta" -name 'dst.sql')
 cp "${dst_sql}" "${work_dir}/dst.saved"
@@ -103,6 +139,18 @@ reader "
 SELECT count() FROM db.dst; -- { serverError ASYNC_LOAD_WAIT_FAILED }
 SELECT * FROM file('${work_dir}/dst.saved', RawBLOB) INTO OUTFILE '${dst_sql}' TRUNCATE FORMAT RawBLOB;
 SELECT count() FROM db.dst"
+
+# The version that cannot be loaded depends on another table, the repaired one does not.
+sed -i "s/UInt64/UInt65 DEFAULT joinGet('other.source', 'x', 1)/" "${dst_sql}"
+reader "
+CREATE DATABASE other ENGINE = Atomic;
+CREATE TABLE other.source (x UInt64) ENGINE = Memory;
+SELECT count() FROM db.dst; -- { serverError ASYNC_LOAD_WAIT_FAILED }
+DROP TABLE other.source; -- { serverError HAVE_DEPENDENT_OBJECTS }
+SELECT * FROM file('${work_dir}/dst.saved', RawBLOB) INTO OUTFILE '${dst_sql}' TRUNCATE FORMAT RawBLOB;
+SELECT count() FROM db.dst;
+DROP TABLE other.source;
+DROP DATABASE other"
 
 echo '-- only a user who may see the table gets its name and the reason of a failed load'
 use_unknown_type_in_dst

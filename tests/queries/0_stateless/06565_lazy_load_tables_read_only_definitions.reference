@@ -51,11 +51,20 @@ definitions read: 9
 definitions read: 9
 6
 definitions read: 9
+-- a new table cannot take the UUID of a table of the database
+definitions read: 9
+definitions read: 9
+definitions read: 0
 -- a permanently detached table
 definitions read: 0
 t	1	1
 definitions read: 1
+definitions read: 9
+definitions read: 9
+definitions read: 9
 -- a failed load is tried again
+0
+definitions read: 2
 0
 definitions read: 2
 -- only a user who may see the table gets its name and the reason of a failed load
