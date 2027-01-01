@@ -55,8 +55,7 @@ namespace Setting
 namespace
 {
 
-/// U+10FFFF. Stands for the variable parts in the miner and in the states, and is shown as `<*>` in the result. The miner
-/// splits the patterns into tokens again when states are merged, and the delimiters, which are ASCII, cannot split it.
+/// U+10FFFF, shown as `<*>` in the result. Merging splits patterns into tokens again, and ASCII delimiters cannot split it.
 constexpr std::string_view placeholder = "\xF4\x8F\xBF\xBF";
 constexpr std::string_view placeholder_in_result = "<*>";
 constexpr std::string_view replacement_character = "\xEF\xBF\xBD";
@@ -193,7 +192,6 @@ private:
             addTemplate(state, entry.pattern, entry.count, entry.sample);
     }
 
-    /// Indexes of the `limit` entries with the largest counts, the largest first.
     static VectorWithMemoryTracking<size_t> getMostFrequent(const Data & state, size_t limit)
     {
         VectorWithMemoryTracking<size_t> indexes(state.entries.size());
