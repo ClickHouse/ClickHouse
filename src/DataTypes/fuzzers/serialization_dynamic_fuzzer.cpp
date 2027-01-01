@@ -56,7 +56,10 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 
 /// Auxiliary header at the start of the fuzz input:
 ///   [0]    max_types_selector: chooses max_dynamic_types (1, 4, 16, ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
-///   [1]    flags: bit 3 = decode_types_in_binary_format, bit 4 = limit_binary_type_complexity
+///   [1]    flags: bit 0 = native_format, bit 1 = use_specialized_prefixes,
+///          bit 2 = read_statistics, bit 3 = decode_types_in_binary_format,
+///          bit 4 = limit_binary_type_complexity,
+///          bit 5 = read as the value of a path in the shared data of a part (only without bit 0, ignores bits 1 and 2)
 ///   [2]    function_selector: chooses the function to run on the column
 ///   [3..7] padding
 ///   [8..15] rows: uint64_t LE, capped at 65536
@@ -110,10 +113,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 
         const auto * aux = reinterpret_cast<const AuxiliaryRandomData *>(data);
         const size_t rows = static_cast<size_t>(aux->rows % 65536);
+        const bool use_native_format = (aux->flags & 1) != 0;
+        const bool use_specialized_prefixes = (aux->flags & 2) != 0;
+        /// The readers of MergeTree parts enable it, and the statistics in the prefix are parsed only then.
+        const bool read_statistics = (aux->flags & 4) != 0;
         const bool decode_types_in_binary_format = (aux->flags & 8) != 0;
-        /// Both limits are reachable through the Native format: `input_format_binary_max_type_complexity` is 1000
-        /// by default and 0 means unlimited. The `FormatSettings` default is 0, so pick between them explicitly.
+        /// Both limits are reachable: `input_format_binary_max_type_complexity` is 1000 by default in the Native format,
+        /// and a part is read with 0 (unlimited). The `FormatSettings` default is 0, so pick between them explicitly.
         const bool limit_binary_type_complexity = (aux->flags & 16) != 0;
+        /// The shared data of `JSON` stores the value of a path in one stream with the layout of a Compact part.
+        const bool read_as_path_value = !use_native_format && (aux->flags & 32) != 0;
         const size_t max_dynamic_types = selectMaxTypes(aux->max_types_selector);
 
         auto dynamic_type = DB::make_intrusive<DataTypeDynamic>(max_dynamic_types);
@@ -133,9 +142,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         ISerialization::DeserializeBinaryBulkSettings settings;
         settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &in; };
         settings.position_independent_encoding = false;
-        /// Fuzz input is untrusted: outside the Native format, inconsistent data is a LOGICAL_ERROR by design.
-        settings.native_format = true;
+        settings.native_format = use_native_format;
         settings.format_settings = &format_settings;
+        if (read_as_path_value)
+        {
+            settings.position_independent_encoding = true;
+            settings.use_specialized_prefixes_and_suffixes_substreams = true;
+            settings.data_part_type = MergeTreeDataPartType::Compact;
+        }
+        else
+        {
+            settings.use_specialized_prefixes_and_suffixes_substreams = use_specialized_prefixes;
+            if (read_statistics)
+                settings.read_statistics = ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::READ;
+        }
 
         ISerialization::DeserializeBinaryBulkStatePtr state;
         serialization->deserializeBinaryBulkStatePrefix(settings, state, nullptr);
