@@ -144,8 +144,7 @@ protected:
     /// Shared by detachTableUnlocked and the Atomic rename detach path (issue #91777).
     void eraseAsyncLoadState(const String & table_name) TSA_REQUIRES(mutex);
 
-    /// If definitions are read on demand, returns the task that loads the table, or nullptr if there is no such table.
-    /// A failed task is returned as it is, the load is not tried again.
+    /// Unlike `getStartupTaskUnlocked`, does not try a failed load again.
     LoadTaskPtr tryGetOnDemandTaskUnlocked(const String & table_name) const TSA_REQUIRES(mutex);
 
     virtual void commitAlterTable(
@@ -189,18 +188,16 @@ protected:
     std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
 
 private:
-    /// Set if definitions are read on demand: the mode in which the database was attached, to load its tables with.
+    /// The mode in which the database was attached. Set only if definitions are read on demand.
     std::optional<LoadingStrictnessLevel> on_demand_loading_mode TSA_GUARDED_BY(mutex);
-    /// The names of the tables that were read on demand, by UUID.
     std::unordered_map<UUID, String> on_demand_table_uuids TSA_GUARDED_BY(mutex);
 
     void parseTableMetadata(const String & file_name, ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup);
 
     void listTablesToLoadOnDemand();
-    /// Returns the task to wait for before using the table. If definitions are read on demand, creates it when needed.
+    /// If definitions are read on demand, creates the task at the first access and after a failed load.
     LoadTaskPtr getStartupTaskUnlocked(const String & table_name, LoadTaskPtr & task) const TSA_REQUIRES(mutex);
     void loadTableOnDemand(const String & table_name, LoadingStrictnessLevel mode);
-    /// Throws the error of a finished task that loads a table on demand. The reason is given only to a user who may see the definition.
     void throwIfLoadOnDemandFailed(const String & table_name, const LoadTaskPtr & task) const;
     void startupTable(const QualifiedTableName & name);
 

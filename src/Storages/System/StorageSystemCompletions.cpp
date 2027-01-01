@@ -147,7 +147,6 @@ static void fillDataWithDatabasesTablesColumns(MutableColumns & res_columns, con
         const bool check_access_for_columns_in_db = check_access_for_columns
             && !access->isGranted(AccessType::SHOW_COLUMNS, database_name);
 
-        /// Only the names are shown for the tables whose definitions were not read yet.
         const bool only_names_of_not_loaded = database_ptr->readsDefinitionsOnDemand();
         NameSet loaded_tables;
 

@@ -127,8 +127,7 @@ Block StorageSystemDictionaries::getFilterSampleBlock() const
     };
 }
 
-/// In a database that reads definitions on demand, a dictionary is known to the loader only after its definition was read.
-/// Only the definition tells whether a table is a dictionary, so this reads all definitions that match the filter of the query.
+/// Only the definition tells whether a table is a dictionary, and the loader knows a dictionary only after that definition was read.
 static void loadDictionariesOnDemand(const ContextPtr & context, const ActionsDAG::Node * predicate)
 {
     const auto access = context->getAccess();

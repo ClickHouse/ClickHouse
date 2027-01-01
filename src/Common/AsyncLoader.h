@@ -486,7 +486,6 @@ private:
 // It should be used for waiting other load jobs in places that can be executed from load jobs
 size_t currentPoolOr(size_t pool);
 
-// Returns true if it is called from load job
 bool isExecutingLoadJob();
 
 inline void scheduleLoad(AsyncLoader & loader, const LoadJobSet & jobs)

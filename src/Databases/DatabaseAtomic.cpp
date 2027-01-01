@@ -280,7 +280,6 @@ ASTPtr DatabaseAtomic::tryGetCreateQueryOfTableFailedToLoad(const String & name)
 
     waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw*/ true);
 
-    /// Such a task also ends without a table if the table was permanently detached after the tables were listed.
     if (on_demand && (*task->goals().begin())->status() != LoadStatus::FAILED)
         return nullptr;
 
@@ -339,7 +338,6 @@ void DatabaseAtomic::detachTableFailedToLoad(ContextPtr query_context, const Str
         .is_permanently = false};
     {
         std::lock_guard lock(mutex);
-        /// Another query can try the load again in the meantime, and its job would attach the table after this query.
         if (auto task = tryGetOnDemandTaskUnlocked(table_name); task && (*task->goals().begin())->status() != LoadStatus::FAILED)
             throw Exception(ErrorCodes::UNFINISHED, "Table {}.{} is being loaded by another query",
                 backQuote(database_name), backQuote(table_name));

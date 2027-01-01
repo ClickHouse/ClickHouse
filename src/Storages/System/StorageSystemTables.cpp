@@ -175,7 +175,6 @@ ColumnPtr getFilteredTables(
         {
             if (engine_column || uuid_column)
             {
-                /// Do not read the definitions of the tables that the user is not allowed to see.
                 IDatabase::FilterByNameFunction filter_by_access;
                 if (database->readsDefinitionsOnDemand())
                     filter_by_access = [access = context->getAccess(), database_name](const String & name)
@@ -374,7 +373,6 @@ protected:
     /// The names that survived `getFilteredTables` are exactly the ones this source can emit, so
     /// hand them to the database as the enumeration filter: a query that pins the table names
     /// down never makes a database resolve, or fetch from a remote catalog, anything else.
-    /// `check_access` leaves only the names that the user is allowed to see.
     IDatabase::FilterByNameFunction getFilterByTableName(bool check_access) const
     {
         if (!check_access)

@@ -3722,7 +3722,6 @@ void checkUUIDsAreNotUsedByTablesReadOnDemand(const ASTCreateQuery & create, con
         if (!database->readsDefinitionsOnDemand() || database->getUUID() == UUIDHelpers::Nil)
             continue;
 
-        /// The hosts of `ON CLUSTER` do nothing if the table exists.
         if (create.if_not_exists && create.getDatabase() == database_name && database->isTableExist(create.getTable(), context))
             continue;
 
@@ -3922,8 +3921,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// We should lock UUID on CREATE query (because for ATTACH it must be already locked previously).
     /// But ATTACH without create.attach_short_syntax flag works like CREATE actually, that's why we check it.
-    /// If definitions are read on demand, the UUID of a permanently detached table was not known before this query,
-    /// and another table can have the same UUID: then taking the lock throws.
+    /// If definitions are read on demand, the UUID of a permanently detached table can be unknown or used by another table.
     bool need_lock_uuid = !create.attach_short_syntax
         || (database->readsDefinitionsOnDemand() && create.uuid != UUIDHelpers::Nil
             && (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid) || DatabaseCatalog::instance().tryGetByUUID(create.uuid).first));

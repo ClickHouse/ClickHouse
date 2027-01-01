@@ -559,8 +559,7 @@ void DatabaseOrdinary::parseTableMetadata(
     }
     catch (Exception & e)
     {
-        /// If definitions are read on demand, any query can start the load. A syntax error quotes the file without hiding secrets,
-        /// so only the server log gets it.
+        /// A syntax error quotes the file without hiding secrets, and any query can start a load on demand.
         if (e.code() == ErrorCodes::SYNTAX_ERROR && readsDefinitionsOnDemand())
         {
             tryLogCurrentException(log);
@@ -576,7 +575,6 @@ void DatabaseOrdinary::listTablesToLoadOnDemand()
     auto db_disk = getDisk();
     const String current_database_name = getDatabaseName();
 
-    /// One listing instead of a check per table, which can be a request to an object storage.
     std::unordered_set<String> detached_flags;
     if (db_disk->existsDirectory(getMetadataPath()))
         for (const auto it = db_disk->iterateDirectory(getMetadataPath()); it->isValid(); it->next())
@@ -812,8 +810,7 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     /// and it also holds the views of the databases that were loaded earlier. A view created later
     /// resolves its source table, and that materializes and starts up the stand-in on the spot,
     /// through `StorageTableProxy::getStorageSnapshot`.
-    ///
-    /// The graph is not complete if definitions are read on demand, and only an accessed table gets here.
+    /// The graph is not complete if definitions are read on demand.
     if (query.storage && query.storage->engine && isPushSourceEngine(query.storage->engine->name)
         && (readsDefinitionsOnDemand() || !DatabaseCatalog::instance().getDependentViews(StorageID{name}).empty()))
         return false;
@@ -1004,7 +1001,6 @@ void DatabaseOrdinary::restoreMetadataAfterConvertingToReplicated(StoragePtr tab
 
 LoadTaskPtr DatabaseOrdinary::getStartupTaskUnlocked(const String & table_name, LoadTaskPtr & task) const
 {
-    /// A failed load is not final: the reason can be a temporary error of the disk.
     if (on_demand_loading_mode && (!task || (*task->goals().begin())->status() == LoadStatus::FAILED))
     {
         auto job = makeLoadJob(
@@ -1031,7 +1027,6 @@ LoadTaskPtr DatabaseOrdinary::tryGetOnDemandTaskUnlocked(const String & table_na
 void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStrictnessLevel mode)
 {
     {
-        /// `stopLoading` does not know a job that is scheduled after it, and nobody would shut down the table.
         std::lock_guard lock(mutex);
         if (!startup_table.contains(table_name))
             throw Exception(ErrorCodes::ASYNC_LOAD_CANCELED, "Table {} is not loaded, because its database is being detached", backQuote(table_name));
@@ -1071,9 +1066,7 @@ void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStric
         const auto ref_dependencies = getDependenciesFromCreateQuery(
             global_context, name, ast, global_context->getCurrentDatabase(), /*can_throw=*/ false, /*validate_current_database=*/ false);
         const auto loading_dependencies = getLoadingDependenciesFromCreateQuery(global_context, name, ast);
-        /// The jobs of tables that depend on each other would wait for each other forever.
         DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(name, {}, loading_dependencies);
-        /// A previous version of the definition, which failed to load, can have other dependencies.
         DatabaseCatalog::instance().updateDependencies(
             StorageID{name},
             ref_dependencies.dependencies,
@@ -1177,7 +1170,7 @@ void DatabaseOrdinary::throwIfLoadOnDemandFailed(const String & table_name, cons
     if (status != LoadStatus::FAILED && status != LoadStatus::CANCELED)
         return;
 
-    /// Any query can start the load, also one of a user who may not see the table, and the reason can contain parts of the definition.
+    /// The reason can contain parts of a definition that the user of the query may not see.
     /// The error of a load job is checked again when it gets to a query.
     const String current_database_name = getDatabaseName();
     if (!isGrantedToUserOfCurrentQuery(AccessType::SHOW_COLUMNS, current_database_name, table_name))
@@ -1189,7 +1182,6 @@ void DatabaseOrdinary::throwIfLoadOnDemandFailed(const String & table_name, cons
             "Cannot load a table that the query needs. Its name and the reason are in the server log");
     }
 
-    /// The job is finished, so this only throws its error.
     waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task);
 }
 
@@ -1268,7 +1260,6 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
         //  - not attached and thus will be missed in the snapshot;
         //  - not started, which is not good for DDL operations.
         LoadTaskPtrs tasks_to_wait;
-        /// The names of the tables of `tasks_to_wait`, only if definitions are read on demand.
         Strings on_demand_tables;
         bool on_demand = false;
         {

@@ -968,8 +968,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             std::vector<std::pair<StorageID, bool>> tables_to_drop;
             std::vector<StoragePtr> tables_to_prepare;
 
-            /// There is nothing to stop in a table whose definition was not read. But without the right to detach
-            /// every table, all definitions are read, to check the access to each table.
+            /// Without the right to detach every table, the access to each table is checked, which needs its definition.
             const bool skip_not_loaded = !truncate && database->readsDefinitionsOnDemand()
                 && getContext()->getAccess()->isGranted(
                     AccessType::DROP_TABLE | AccessType::DROP_VIEW | AccessType::DROP_DICTIONARY, database_name);
