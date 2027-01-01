@@ -78,6 +78,10 @@ struct FilterDAGInfo
 
     void serialize(QueryPlanStepSerialization & ctx) const;
     static FilterDAGInfo deserialize(QueryPlanStepDeserialization & ctx);
+
+    /// `row_policy_step` and `has_additional_table_filters`, which `serialize` does not write.
+    void serializeSteps(QueryPlanStepSerialization & ctx) const;
+    void deserializeSteps(QueryPlanStepDeserialization & ctx);
 };
 
 /// The steps that execute a row-level filter, in order: `row_policy_step`, then `actions` with the

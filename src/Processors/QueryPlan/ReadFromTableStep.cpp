@@ -1,6 +1,8 @@
 #include <Processors/QueryPlan/ReadFromTableStep.h>
+#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Core/QueryPlanProtocolDefines.h>
@@ -14,6 +16,9 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
 }
+
+/// Version of the `ReadFromTable` step which carries `FilterDAGInfo::row_policy_step` and `has_additional_table_filters`.
+static constexpr UInt64 STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS = 2;
 
 ReadFromTableStep::ReadFromTableStep(
     SharedHeader header,
@@ -34,6 +39,18 @@ void ReadFromTableStep::initializePipeline(QueryPipelineBuilder &, const BuildQu
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "initializePipeline is not implementad for ReadFromTableStep");
 }
 
+void ReadFromTableStep::describeActions(FormatSettings & format_settings) const
+{
+    if (row_level_filter)
+        SourceStepWithFilter::describeRowLevelFilter(*row_level_filter, format_settings, format_settings.detail_prefix);
+}
+
+void ReadFromTableStep::describeActions(JSONBuilder::JSONMap & map) const
+{
+    if (row_level_filter)
+        SourceStepWithFilter::describeRowLevelFilter(*row_level_filter, map);
+}
+
 void ReadFromTableStep::serialize(Serialization & ctx) const
 {
     writeStringBinary(table_name, ctx.out);
@@ -49,10 +66,12 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
         flags |= 8;
     if (row_level_filter)
     {
-        /// An older peer ignores the filter and returns the rows that the policy excludes.
-        if (ctx.step_version < 1)
+        /// An older peer ignores the filter and returns the rows that it excludes, or takes `additional_table_filters` for a row policy.
+        const UInt64 required_step_version
+            = row_level_filter->row_policy_step || row_level_filter->has_additional_table_filters ? STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS : 1;
+        if (ctx.step_version < required_step_version)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "The peer cannot apply the row policy of table {}: upgrade all nodes", table_name);
+                "The peer cannot apply the row policy or `additional_table_filters` of table {}: upgrade all nodes", table_name);
         flags |= 16;
     }
 
@@ -67,7 +86,11 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
         writeIntBinary(use_parallel_replicas, ctx.out);
 
     if (row_level_filter)
+    {
         row_level_filter->serialize(ctx);
+        if (ctx.step_version >= STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS)
+            row_level_filter->serializeSteps(ctx);
+    }
 }
 
 QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
@@ -97,7 +120,11 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
 
     FilterDAGInfoPtr row_level_filter;
     if (flags & 16)
+    {
         row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
+        if (ctx.step_version >= STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS)
+            row_level_filter->deserializeSteps(ctx);
+    }
 
     TableExpressionModifiers table_expression_modifiers(has_final, sample_size_ratio, sample_offset_ratio);
     return std::make_unique<ReadFromTableStep>(
@@ -112,11 +139,14 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 void registerReadFromTableStep(QueryPlanStepRegistry & registry);
 void registerReadFromTableStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the row policy filter (bit 16 of the flags byte).
+    /// Version 1 carries the row policy filter (bit 16 of the flags byte). Version 2 adds the row policy step and the
+    /// `additional_table_filters` flag of this filter.
     registry.registerStep(
         "ReadFromTable",
         &ReadFromTableStep::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER}});
+        {{0, 0},
+         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER},
+         {STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS}});
 }
 
 }

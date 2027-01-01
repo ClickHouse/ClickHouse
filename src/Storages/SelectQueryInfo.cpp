@@ -241,4 +241,25 @@ FilterDAGInfo FilterDAGInfo::deserialize(IQueryPlanStep::Deserialization & ctx)
     return filter_dag_info;
 }
 
+void FilterDAGInfo::serializeSteps(IQueryPlanStep::Serialization & ctx) const
+{
+    UInt8 flags = 0;
+    if (row_policy_step)
+        flags |= 1;
+    if (has_additional_table_filters)
+        flags |= 2;
+    writeIntBinary(flags, ctx.out);
+    if (row_policy_step)
+        row_policy_step->serialize(ctx);
+}
+
+void FilterDAGInfo::deserializeSteps(IQueryPlanStep::Deserialization & ctx)
+{
+    UInt8 flags = 0;
+    readIntBinary(flags, ctx.in);
+    if (flags & 1)
+        row_policy_step = std::make_shared<const FilterDAGInfo>(deserialize(ctx));
+    has_additional_table_filters = flags & 2;
+}
+
 }

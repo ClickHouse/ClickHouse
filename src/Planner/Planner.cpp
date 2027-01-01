@@ -150,6 +150,7 @@ namespace Setting
     extern const SettingsBool query_cache_share_between_users;
     extern const SettingsBool query_cache_squash_partial_results;
     extern const SettingsSeconds query_cache_ttl;
+    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsBool query_plan_enable_optimizations;
@@ -1202,16 +1203,19 @@ void Planner::buildPlanForQueryNode()
     /// but on followers the rewritten `SELECT` uses fully qualified names and the follower's current
     /// database is the initiator's user-default DB, so the filter match is unreliable. Rather than
     /// patch the match (which differs case by case), disable the combination on the analyzer path.
-    /// A logical plan shipped with `serialize_query_plan` cannot carry the filters into the read, so it does not help.
-    /// Plan-based parallel replicas ship the read with the filters in it, so the check is skipped there.
+    /// With `serialize_query_plan` the initiator puts `additional_table_filters` into the plan that it
+    /// ships, so the follower never re-resolves the setting —
+    /// the combination works there and the check is skipped. Plan-based parallel replicas ships the
+    /// plan the same way, whatever `serialize_query_plan` says, so the check is skipped there too.
     if (query_context->canUseParallelReplicasOnInitiator()
+        && !settings[Setting::serialize_query_plan]
         && !settings[Setting::parallel_replicas_plan_based]
         && !settings[Setting::additional_table_filters].value.empty())
     {
         if (settings[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "additional_table_filters is not supported with parallel replicas unless the plan is "
-                "shipped (parallel_replicas_plan_based=1)");
+                "shipped (parallel_replicas_plan_based=1 or serialize_query_plan=1)");
 
         auto & mutable_context = planner_context->getMutableQueryContext();
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));

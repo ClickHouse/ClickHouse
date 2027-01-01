@@ -103,6 +103,56 @@ void SourceStepWithFilter::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_i
         query_info.prewhere_info));
 }
 
+void SourceStepWithFilter::describeRowLevelFilter(const FilterDAGInfo & filter, FormatSettings & format_settings, const std::string & prefix)
+{
+    auto row_level_steps = getRowLevelFilterSteps(filter);
+    for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
+    {
+        const auto & row_level_step = row_level_steps[step_index];
+        const String title = row_level_steps.size() > 1 && step_index == 0 ? "Row level filter (row policy)" : "Row level filter";
+        const auto pretty_expression = format_settings.pretty
+            ? QueryPlanFormat::formatColumnPretty(row_level_step.column_name, format_settings.pretty_names) : String{};
+
+        if (!format_settings.pretty || !pretty_expression.empty())
+        {
+            format_settings.out << prefix << title << '\n';
+            format_settings.out << prefix << title << " column: " << (format_settings.pretty ? pretty_expression : row_level_step.column_name);
+            if (!format_settings.pretty && row_level_step.do_remove_column)
+                format_settings.out << " (removed)";
+            format_settings.out << '\n';
+        }
+
+        if (format_settings.pretty)
+        {
+            const auto annotation = QueryPlanFormat::getColumnAnnotation(row_level_step.column_name, format_settings);
+            if (!annotation.empty())
+                format_settings.out << prefix << annotation << '\n';
+        }
+
+        if (!format_settings.compact)
+        {
+            auto expression = std::make_shared<ExpressionActions>(row_level_step.actions.clone());
+            expression->describeActions(format_settings.out, prefix);
+        }
+    }
+}
+
+void SourceStepWithFilter::describeRowLevelFilter(const FilterDAGInfo & filter, JSONBuilder::JSONMap & map)
+{
+    auto row_level_steps = getRowLevelFilterSteps(filter);
+    for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
+    {
+        const auto & row_level_step = row_level_steps[step_index];
+        const String title = row_level_steps.size() > 1 && step_index == 0 ? "Row level filter (row policy)" : "Row level filter";
+        std::unique_ptr<JSONBuilder::JSONMap> row_level_filter_map = std::make_unique<JSONBuilder::JSONMap>();
+        row_level_filter_map->add(title + " column", row_level_step.column_name);
+        auto expression = std::make_shared<ExpressionActions>(row_level_step.actions.clone());
+        row_level_filter_map->add(title + " expression", expression->toTree());
+
+        map.add(title, std::move(row_level_filter_map));
+    }
+}
+
 void SourceStepWithFilter::describeActions(FormatSettings & format_settings) const
 {
     std::string prefix = format_settings.detail_prefix;
@@ -149,38 +199,7 @@ void SourceStepWithFilter::describeActions(FormatSettings & format_settings) con
     }
 
     if (query_info.row_level_filter)
-    {
-        auto row_level_steps = getRowLevelFilterSteps(*query_info.row_level_filter);
-        for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
-        {
-            const auto & row_level_step = row_level_steps[step_index];
-            const String title = row_level_steps.size() > 1 && step_index == 0 ? "Row level filter (row policy)" : "Row level filter";
-            const auto pretty_expression = format_settings.pretty
-                ? QueryPlanFormat::formatColumnPretty(row_level_step.column_name, format_settings.pretty_names) : String{};
-
-            if (!format_settings.pretty || !pretty_expression.empty())
-            {
-                format_settings.out << prefix << title << '\n';
-                format_settings.out << prefix << title << " column: " << (format_settings.pretty ? pretty_expression : row_level_step.column_name);
-                if (!format_settings.pretty && row_level_step.do_remove_column)
-                    format_settings.out << " (removed)";
-                format_settings.out << '\n';
-            }
-
-            if (format_settings.pretty)
-            {
-                const auto annotation = QueryPlanFormat::getColumnAnnotation(row_level_step.column_name, format_settings);
-                if (!annotation.empty())
-                    format_settings.out << prefix << annotation << '\n';
-            }
-
-            if (!format_settings.compact)
-            {
-                auto expression = std::make_shared<ExpressionActions>(row_level_step.actions.clone());
-                expression->describeActions(format_settings.out, prefix);
-            }
-        }
-    }
+        describeRowLevelFilter(*query_info.row_level_filter, format_settings, prefix);
 }
 
 void SourceStepWithFilter::describeActions(JSONBuilder::JSONMap & map) const
@@ -205,20 +224,7 @@ void SourceStepWithFilter::describeActions(JSONBuilder::JSONMap & map) const
     }
 
     if (query_info.row_level_filter)
-    {
-        auto row_level_steps = getRowLevelFilterSteps(*query_info.row_level_filter);
-        for (size_t step_index = 0; step_index < row_level_steps.size(); ++step_index)
-        {
-            const auto & row_level_step = row_level_steps[step_index];
-            const String title = row_level_steps.size() > 1 && step_index == 0 ? "Row level filter (row policy)" : "Row level filter";
-            std::unique_ptr<JSONBuilder::JSONMap> row_level_filter_map = std::make_unique<JSONBuilder::JSONMap>();
-            row_level_filter_map->add(title + " column", row_level_step.column_name);
-            auto expression = std::make_shared<ExpressionActions>(row_level_step.actions.clone());
-            row_level_filter_map->add(title + " expression", expression->toTree());
-
-            prewhere_info_map->add(title, std::move(row_level_filter_map));
-        }
-    }
+        describeRowLevelFilter(*query_info.row_level_filter, *prewhere_info_map);
 
     if (prewhere_info_map)
         map.add("Prewhere info", std::move(prewhere_info_map));

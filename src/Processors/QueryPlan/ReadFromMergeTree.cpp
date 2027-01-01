@@ -9089,16 +9089,7 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     {
         row_level_filter->serialize(ctx);
         if (ctx.step_version >= STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS)
-        {
-            UInt8 row_level_filter_flags = 0;
-            if (row_level_filter->row_policy_step)
-                row_level_filter_flags |= 1;
-            if (row_level_filter->has_additional_table_filters)
-                row_level_filter_flags |= 2;
-            writeIntBinary(row_level_filter_flags, ctx.out);
-            if (row_level_filter->row_policy_step)
-                row_level_filter->row_policy_step->serialize(ctx);
-        }
+            row_level_filter->serializeSteps(ctx);
     }
 
     if (query_info.prewhere_info)
@@ -9138,6 +9129,16 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
 /// The output header check does not cover columns used only in filters.
+bool doFilterInputsMatchTable(const ActionsDAG & actions, const StorageSnapshot & storage_snapshot)
+{
+    const auto options = getReadTaskColumnsOptions(/*with_subcolumns=*/ true);
+    return std::ranges::all_of(actions.getInputs(), [&](const auto * input)
+    {
+        auto column = storage_snapshot.tryGetColumn(options, input->result_name);
+        return !column || column->type->equals(*input->result_type);
+    });
+}
+
 void checkFilterInputsMatchTable(
     const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id)
 {
@@ -9214,13 +9215,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     {
         query_info.row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
         if (ctx.step_version >= STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS)
-        {
-            UInt8 row_level_filter_flags = 0;
-            readIntBinary(row_level_filter_flags, ctx.in);
-            if (row_level_filter_flags & 1)
-                query_info.row_level_filter->row_policy_step = std::make_shared<const FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
-            query_info.row_level_filter->has_additional_table_filters = row_level_filter_flags & 2;
-        }
+            query_info.row_level_filter->deserializeSteps(ctx);
     }
     if (has_prewhere_info)
         query_info.prewhere_info = std::make_shared<PrewhereInfo>(PrewhereInfo::deserialize(ctx));

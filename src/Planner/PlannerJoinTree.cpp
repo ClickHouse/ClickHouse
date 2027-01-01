@@ -1413,25 +1413,6 @@ std::optional<FilterDAGInfo> buildAdditionalFiltersIfNeeded(
     return filter_info;
 }
 
-bool canApplyAdditionalTableFiltersInRead(const IStorage & storage, const StorageSnapshotPtr & storage_snapshot, const ActionsDAG & actions)
-{
-    /// The read cannot change the number of rows, which `arrayJoin` does.
-    if (actions.hasArrayJoin())
-        return false;
-
-    const auto & metadata = storage_snapshot->metadata;
-    const auto required_columns = actions.getRequiredColumnsNames();
-    for (const auto & name : required_columns)
-    {
-        /// `StorageWithCommonVirtualColumns` adds these after the read.
-        if (metadata->isVirtualColumn(name)
-            && metadata->virtuals.tryGet(name, VirtualsKind::Ephemeral, VirtualsMaterializationPlace::Plan))
-            return false;
-    }
-
-    return canPushDownRowPolicyFilter(storage, metadata->getColumns(), required_columns);
-}
-
 UInt64 mainQueryNodeBlockSizeByLimit(const SelectQueryInfo & select_query_info)
 {
     // Since we support negative limit, query node field could potentially be Int64 implying negative value.
@@ -2512,6 +2493,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                 std::vector<std::pair<FilterDAGInfo, DescriptionHolderPtr>> where_filters;
                 bool row_policy_filter_not_pushed = false;
+                /// The steps of `where_filters` that come before the conditions of the query.
+                size_t num_row_level_where_filters = 0;
 
                 /// A view does not execute `PREWHERE` itself. The condition is a filter step above the plan of the view,
                 /// which is then moved into the read of its table, see `QueryPlan::tryMoveRootFilterToPrewhere`.
@@ -2631,7 +2614,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     /// so that the user's conditions never see the excluded rows.
                     if (select_query_options.build_logical_plan
                         && (storage->supportedPrewhereColumns().has_value() || (table_function_node && can_push_down_filter)))
+                    {
                         where_filters.emplace(where_filters.begin(), std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
+                        ++num_row_level_where_filters;
+                    }
                     /// TODO: Never put row-level security filter in WHERE clause for storages that do not support PREWHERE to avoid merging of filters.
                     else if (can_push_down_filter)
                         row_level_filter = std::make_shared<FilterDAGInfo>(std::move(*row_policy_filter_info));
@@ -2649,12 +2635,14 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         storage->getStorageID().getNameForLogs());
 
                 /// The read runs the row policy, then `additional_table_filters`, then its own conditions, each as a separate step.
-                bool additional_filters_in_read = false;
-                if (table_expression_query_info.additional_filter_ast && !select_query_options.build_logical_plan
-                    && !row_policy_filter_not_pushed)
+                /// In a logical plan, only `ReadFromTableStep` carries them, and not after a row policy which is a filter step.
+                bool additional_filters_before_conditions = false;
+                if (table_expression_query_info.additional_filter_ast && !row_policy_filter_not_pushed)
                 {
+                    const bool read_carries_filters = !select_query_options.build_logical_plan
+                        || (table_node && num_row_level_where_filters == 0);
                     auto additional_filters_info = buildAdditionalFiltersIfNeeded(table_expression_query_info, nullptr, planner_context);
-                    if (additional_filters_info
+                    if (read_carries_filters
                         && canApplyAdditionalTableFiltersInRead(*storage, storage_snapshot, additional_filters_info->actions))
                     {
                         appendSetsFromActionsDAG(additional_filters_info->actions, useful_sets);
@@ -2673,7 +2661,16 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             row_level_filter = std::make_shared<FilterDAGInfo>(std::move(*additional_filters_info));
                         }
                         table_expression_data.setRowLevelFilterActions(row_level_filter->actions.clone());
-                        additional_filters_in_read = true;
+                        additional_filters_before_conditions = true;
+                    }
+                    else if (select_query_options.build_logical_plan)
+                    {
+                        appendSetsFromActionsDAG(additional_filters_info->actions, useful_sets);
+                        where_filters.emplace(
+                            where_filters.begin() + num_row_level_where_filters,
+                            std::move(*additional_filters_info),
+                            makeDescription("additional filter"));
+                        additional_filters_before_conditions = true;
                     }
                 }
 
@@ -2708,7 +2705,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     }
                 }
 
-                if (!additional_filters_in_read)
+                if (!additional_filters_before_conditions)
                 {
                     if (auto additional_filters_info = buildAdditionalFiltersIfNeeded(table_expression_query_info, prewhere_info, planner_context))
                     {

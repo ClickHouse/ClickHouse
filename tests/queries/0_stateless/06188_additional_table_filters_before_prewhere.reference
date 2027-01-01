@@ -54,6 +54,17 @@ FINAL
 remote
 2
 2
+remote, serialized plan, the filter of a subquery
+6
+6
+1
+6
+6
+remote, serialized plan, the table of the shard
+0
+1
+['0']
+2
 projection
 1
 1

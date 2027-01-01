@@ -22,6 +22,8 @@ DROP TABLE IF EXISTS t_06188_projection;
 DROP TABLE IF EXISTS t_06188_stateful;
 DROP TABLE IF EXISTS t_06188_qcc;
 DROP TABLE IF EXISTS t_06188_parquet;
+DROP TABLE IF EXISTS t_06188_distributed;
+DROP TABLE IF EXISTS t_06188_log;
 DROP VIEW IF EXISTS v_06188;
 DROP ROW POLICY IF EXISTS policy_06188 ON t_06188, t_06188_policy, t_06188_flag, t_06188_flag_memory, t_06188_memory, t_06188_child_1, t_06188_child_memory, t_06188_buffer, t_06188_final, t_06188_projection, t_06188_stateful, t_06188_parquet;
 
@@ -150,6 +152,27 @@ SELECT 'remote';
 SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_06188) AS r PREWHERE toUInt64(tenant_value) >= 0 SETTINGS additional_table_filters = {'r': 'id = 0'}, serialize_query_plan = 1;
 SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_06188) AS r PREWHERE throwIf(id = 424242) = 0 SETTINGS additional_table_filters = {'r': 'id = 0'}, serialize_query_plan = 0;
 
+SELECT 'remote, serialized plan, the filter of a subquery';
+SELECT sum(r.id + c) FROM remote('127.0.0.1', currentDatabase(), t_06188_flag) AS r CROSS JOIN (SELECT count() AS c FROM t_06188 PREWHERE throwIf(id = 424242) = 0 SETTINGS additional_table_filters = {'t_06188': 'id = 0'}) SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, short_circuit_function_evaluation = 'disable';
+SELECT sum(r.id + c) FROM remote('127.0.0.1', currentDatabase(), t_06188_flag) AS r CROSS JOIN (SELECT count() AS c FROM t_06188_memory PREWHERE throwIf(id = 424242) = 0 SETTINGS additional_table_filters = {'t_06188_memory': 'id = 0'}) SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, short_circuit_function_evaluation = 'disable';
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_06188_flag) AS r WHERE id IN (SELECT id FROM t_06188 PREWHERE throwIf(id = 424242) = 0 SETTINGS additional_table_filters = {'t_06188': 'id = 0'}) SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, short_circuit_function_evaluation = 'disable';
+-- The key has no database: the shard gets the filter in the plan and does not look up the setting.
+SELECT sum(r.id + c) FROM remote('127.0.0.1', currentDatabase(), t_06188_flag) AS r CROSS JOIN (SELECT count() AS c FROM t_06188) SETTINGS additional_table_filters = {'t_06188': 'id = 0'}, serialize_query_plan = 1, prefer_localhost_replica = 0;
+-- The row policy, then the filter, then the condition.
+CREATE ROW POLICY policy_06188 ON t_06188_policy USING id != 424242 TO CURRENT_USER;
+SELECT sum(r.id + c) FROM remote('127.0.0.1', currentDatabase(), t_06188_flag) AS r CROSS JOIN (SELECT count() AS c FROM t_06188_policy PREWHERE throwIf(id = 1) = 0 SETTINGS additional_table_filters = {'t_06188_policy': 'toUInt64(tenant_value) = 0'}) SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, short_circuit_function_evaluation = 'disable';
+DROP ROW POLICY policy_06188 ON t_06188_policy;
+
+SELECT 'remote, serialized plan, the table of the shard';
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_06188_final) FINAL SETTINGS additional_table_filters = {'t_06188_final': 'f = 1'}, apply_row_policy_after_final = 0, serialize_query_plan = 1, prefer_localhost_replica = 0;
+CREATE TABLE t_06188_distributed (id UInt64, tenant_value String) ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_06188);
+SELECT count() FROM t_06188_distributed PREWHERE throwIf(id = 424242) = 0 SETTINGS additional_table_filters = {'t_06188': 'id = 0'}, serialize_query_plan = 1, prefer_localhost_replica = 0;
+-- These tables cannot filter in the read.
+CREATE TABLE t_06188_log (id UInt32, tenant_value String) ENGINE = Log;
+INSERT INTO t_06188_log VALUES (0, '0'), (1, '1');
+SELECT groupArray(tenant_value) FROM remote('127.0.0.1', currentDatabase(), t_06188_log) SETTINGS additional_table_filters = {'t_06188_log': 'id = 0'}, serialize_query_plan = 1, prefer_localhost_replica = 0;
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_06188_merge) SETTINGS additional_table_filters = {'t_06188_merge': 'id IN (SELECT number FROM numbers(2))'}, serialize_query_plan = 1, prefer_localhost_replica = 0;
+
 SELECT 'projection';
 CREATE TABLE t_06188_projection (id UInt32, tenant_value String, PROJECTION p (SELECT * ORDER BY tenant_value)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_06188_projection VALUES (0, '0'), (424242, 'TENANT2_API_KEY_SK_LIVE_2026');
@@ -222,3 +245,5 @@ DROP TABLE t_06188_projection;
 DROP TABLE t_06188_stateful;
 DROP TABLE t_06188_qcc;
 DROP TABLE t_06188_parquet;
+DROP TABLE t_06188_distributed;
+DROP TABLE t_06188_log;
