@@ -1039,7 +1039,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
 
     DatabaseTablesIterators database_table_iterators = database_name_or_regexp.getDatabaseIterators(local_context);
 
-    std::vector<std::pair<StoragePtr, StorageMetadataPtr>> selected_tables;
+    VectorWithMemoryTracking<std::pair<StoragePtr, StorageMetadataPtr>> selected_tables;
 
     for (const auto & iterator : database_table_iterators)
     {
