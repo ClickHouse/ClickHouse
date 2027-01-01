@@ -147,6 +147,14 @@ public:
     /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
     void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
 
+    /// Leave the names that may be something else than a table or a dictionary: an alias used in `definition`,
+    /// a name declared by any enclosing `WITH` and, on the right side of `IN`, a column.
+    void keepAmbiguousNames(const IAST & definition)
+    {
+        keep_ambiguous_names = true;
+        collectAllAliases(definition);
+    }
+
 private:
 
     ContextPtr context;
@@ -154,6 +162,9 @@ private:
     const String database_name;
     std::set<String> external_tables;
     bool reject_temporary_table_refresh_dependencies = true;
+    bool keep_ambiguous_names = false;
+    /// All the aliases of the definition given to `keepAmbiguousNames`.
+    std::unordered_set<String> definition_aliases;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -244,7 +255,7 @@ private:
                 const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
                 with_aliases[with_element->name].push_back(
                 {
-                    .hides_table = select.recursive_with,
+                    .hides_table = select.recursive_with || keep_ambiguous_names,
                     .is_recursive = is_recursive,
                     .is_keyed = is_recursive && with_element->key_columns,
                 });
@@ -373,6 +384,17 @@ private:
             collectAliases(child);
     }
 
+    /// Unlike `collectAliases`, descends into the nested select queries and the table expressions.
+    void collectAllAliases(const IAST & ast)
+    {
+        String alias = ast.tryGetAlias();
+        if (!alias.empty())
+            definition_aliases.insert(alias);
+
+        for (const auto & child : ast.children)
+            collectAllAliases(*child);
+    }
+
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
     {
         for (auto & child : select.getListOfSelects())
@@ -489,6 +511,8 @@ private:
         /// There is temporary table with such name, should not be rewritten.
         if (external_tables.contains(identifier.shortName()))
             return;
+        if (definition_aliases.contains(identifier.name()))
+            return;
         /// This is a common table expression of an enclosing select query.
         if (isWithAlias(identifier.name()))
             return;
@@ -526,6 +550,9 @@ private:
                             if (identifier->isParam())
                                 continue;
 
+                            if (definition_aliases.contains(identifier->name()))
+                                continue;
+
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
                             child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
                         }
@@ -534,6 +561,10 @@ private:
                             auto & literal_value = literal->value;
 
                             if (literal_value.getType() != Field::Types::String)
+                                continue;
+
+                            /// The value of an aliased literal is also used elsewhere.
+                            if (keep_ambiguous_names && !literal->alias.empty())
                                 continue;
 
                             auto dictionary_name = literal_value.safeGet<String>();
@@ -545,6 +576,9 @@ private:
                     {
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
                         {
+                            if (keep_ambiguous_names)
+                                continue;
+
                             /// The argument may be an alias of an expression defined elsewhere in the query,
                             /// e.g. `SELECT 'foo' AS object WHERE (object IN (('foo', 'bar') AS objects)) AND object IN objects`.
                             /// Then it is not a table name and must not be qualified with the database

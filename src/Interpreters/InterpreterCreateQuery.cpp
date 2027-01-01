@@ -3283,7 +3283,17 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     // substitute possible UDFs with their definitions
     if (!UserDefinedSQLFunctionFactory::instance().empty())
+    {
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
+
+        /// The names in the bodies of the functions are stored too, so they need the database as well.
+        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        visitor.keepAmbiguousNames(create);
+        if (create.select && create.isView())
+            visitor.visit(*create.select);
+        if (create.columns_list)
+            visitor.visit(*create.columns_list);
+    }
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);

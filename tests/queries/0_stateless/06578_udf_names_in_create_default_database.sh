@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# The names in the body of a SQL function get the database of the `CREATE` that calls it (issue #123489).
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+F=${CLICKHOUSE_DATABASE}
+OTHER=${CLICKHOUSE_DATABASE}_other
+
+$CLICKHOUSE_CLIENT --query "
+DROP DATABASE IF EXISTS ${OTHER};
+CREATE DATABASE ${OTHER};
+
+CREATE DICTIONARY d (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(1) AS id, toUInt64(42) AS v')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY e (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(1) AS id, toUInt64(99) AS v')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE TABLE src (v UInt64) ENGINE = MergeTree ORDER BY v;
+INSERT INTO src VALUES (42);
+CREATE TABLE ${OTHER}.src (v UInt64) ENGINE = MergeTree ORDER BY v;
+INSERT INTO ${OTHER}.src VALUES (7);
+
+CREATE OR REPLACE FUNCTION ${F}_dict AS x -> dictGet(d, 'v', x);
+CREATE OR REPLACE FUNCTION ${F}_table AS () -> (SELECT max(v) FROM src);
+CREATE OR REPLACE FUNCTION ${F}_cte AS () -> (WITH src AS (SELECT v + 1000 AS v FROM src) SELECT max(v) FROM src);
+CREATE OR REPLACE FUNCTION ${F}_in AS (x, a) -> x IN a;
+CREATE OR REPLACE FUNCTION ${F}_alias AS x -> (WITH 'd' AS e SELECT dictGet(e, 'v', x));
+CREATE OR REPLACE FUNCTION ${F}_alias_string AS x -> (dictGet('d' AS s, 'v', x), s);
+CREATE OR REPLACE FUNCTION ${F}_alias_table AS () -> (SELECT max(b.v) FROM (SELECT toUInt64(6) AS v) AS src, src AS b);
+
+CREATE TABLE t (id UInt64, v ALIAS ${F}_dict(id)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t (id) VALUES (1), (2);
+
+CREATE VIEW ${OTHER}.view_table AS SELECT ${F}_table() AS r;
+CREATE VIEW ${OTHER}.view_cte AS SELECT ${F}_cte() AS r;
+CREATE VIEW ${OTHER}.view_outer_cte AS WITH src AS (SELECT toUInt64(1) AS v) SELECT ${F}_table() AS r, v FROM src;
+
+CREATE TABLE ins (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE MATERIALIZED VIEW ${OTHER}.mv ENGINE = MergeTree ORDER BY tuple() AS SELECT id, assumeNotNull(${F}_table()) AS r FROM ins;
+INSERT INTO ins VALUES (1);
+CREATE MATERIALIZED VIEW ${OTHER}.rmv REFRESH EVERY 1 YEAR ENGINE = MergeTree ORDER BY tuple() AS SELECT assumeNotNull(${F}_table()) AS r;
+SYSTEM WAIT VIEW ${OTHER}.rmv;
+
+-- These names are a column or an alias, not a table or a dictionary.
+CREATE TABLE ${OTHER}.t_in (id UInt64, arr Array(UInt64), v ALIAS ${F}_in(id, arr)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO ${OTHER}.t_in (id, arr) VALUES (1, [1]), (2, [1]);
+CREATE VIEW ${OTHER}.view_alias AS SELECT ${F}_alias(toUInt64(1)) AS r;
+CREATE VIEW ${OTHER}.view_alias_string AS SELECT ${F}_alias_string(toUInt64(1)) AS r;
+CREATE VIEW ${OTHER}.view_alias_table AS SELECT ${F}_alias_table() AS r;
+SELECT 'view_alias', * FROM ${OTHER}.view_alias;
+SELECT 'view_alias_string', * FROM ${OTHER}.view_alias_string;
+SELECT 'view_alias_table', * FROM ${OTHER}.view_alias_table;
+"
+
+$CLICKHOUSE_CLIENT --query "
+USE ${OTHER};
+SELECT 't', id, v FROM ${CLICKHOUSE_DATABASE}.t ORDER BY id;
+SELECT 'view_table', * FROM view_table;
+SELECT 'view_cte', * FROM view_cte;
+SELECT 'view_outer_cte', * FROM view_outer_cte;
+SELECT 'mv', r FROM mv;
+SELECT 'rmv', r FROM rmv;
+SELECT 't_in', id, v FROM t_in ORDER BY id;
+DELETE FROM ${CLICKHOUSE_DATABASE}.t WHERE v = 42;
+SELECT 'left', id FROM ${CLICKHOUSE_DATABASE}.t;
+"
+
+$CLICKHOUSE_CLIENT --query "
+DROP DATABASE ${OTHER};
+DROP TABLE t, ins, src;
+DROP DICTIONARY d;
+DROP DICTIONARY e;
+DROP FUNCTION ${F}_dict;
+DROP FUNCTION ${F}_table;
+DROP FUNCTION ${F}_cte;
+DROP FUNCTION ${F}_in;
+DROP FUNCTION ${F}_alias;
+DROP FUNCTION ${F}_alias_string;
+DROP FUNCTION ${F}_alias_table;
+"
