@@ -42,6 +42,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
+namespace
+{
 enum class ArraySetMode { Intersect, Union, SymmetricDifference };
 
 class FunctionArrayIntersect final : public IFunction
@@ -176,6 +178,7 @@ private:
         void operator()(TypeList<T>);
     };
 };
+}
 
 DataTypePtr FunctionArrayIntersect::getReturnTypeImpl(const DataTypes & arguments) const
 {

@@ -37,6 +37,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
+namespace
+{
 static ContextPtr tryGetCurrentQueryContext()
 {
     return CurrentThread::isInitialized() ? CurrentThread::get().tryGetQueryContext() : nullptr;
@@ -86,14 +88,6 @@ struct AggregateFunctionFlameGraphTree
         }
 
         return node;
-    }
-
-    static void append(PaddedPODArray<UInt64> & values, PaddedPODArray<UInt64> & offsets, VectorWithMemoryTracking<UInt64> & frame)
-    {
-        UInt64 prev = offsets.empty() ? 0 : offsets.back();
-        offsets.push_back(prev + frame.size());
-        for (UInt64 val : frame)
-            values.push_back(val);
     }
 
     struct Trace
@@ -661,7 +655,7 @@ public:
     }
 };
 
-static void check(const std::string & name, const DataTypes & argument_types, const Array & params)
+void check(const std::string & name, const DataTypes & argument_types, const Array & params)
 {
     assertNoParameters(name, params);
 
@@ -692,7 +686,7 @@ static void check(const std::string & name, const DataTypes & argument_types, co
             name, argument_types[2]->getName());
 }
 
-static AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string & name, const DataTypes & argument_types, const Array & params, const Settings *)
+AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string & name, const DataTypes & argument_types, const Array & params, const Settings *)
 {
     /// Without a query context (e.g. attaching a table on startup) there is no principal to authorize.
     if (const ContextPtr context = tryGetCurrentQueryContext())
@@ -700,6 +694,7 @@ static AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string 
 
     check(name, argument_types, params);
     return std::make_shared<AggregateFunctionFlameGraph>(argument_types);
+}
 }
 
 void registerAggregateFunctionFlameGraph(AggregateFunctionFactory & factory);

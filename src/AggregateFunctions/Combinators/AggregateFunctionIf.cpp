@@ -16,7 +16,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
-
+namespace
+{
 class AggregateFunctionCombinatorIf final : public IAggregateFunctionCombinator
 {
 public:
@@ -54,7 +55,6 @@ public:
         return std::make_shared<AggregateFunctionIf>(nested_function, arguments, params);
     }
 };
-
 
 /** There are two cases: for single argument and variadic.
   * Code for single argument is much more efficient.
@@ -669,7 +669,7 @@ private:
     std::array<char, MAX_ARGS> is_nullable{};    /// Plain array is better than std::vector due to one indirection less.
     size_t num_nullable_arguments = 0;
 };
-
+}
 
 AggregateFunctionPtr AggregateFunctionIf::getOwnNullAdapter(
     const AggregateFunctionPtr & nested_function, const DataTypes & arguments,

@@ -31,7 +31,8 @@ namespace ErrorCodes
 
 constexpr static size_t DISTINCT_JSON_PATHS_MAX_ARRAY_SIZE = 0xFFFFFF;
 
-
+namespace
+{
 struct AggregateFunctionDistinctJSONPathsData
 {
     static constexpr auto name = "distinctJSONPaths";
@@ -332,7 +333,7 @@ private:
 };
 
 template <typename Data>
-static AggregateFunctionPtr createAggregateFunctionDistinctJSONPathsAndTypes(
+AggregateFunctionPtr createAggregateFunctionDistinctJSONPathsAndTypes(
     const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *)
 {
     assertNoParameters(name, parameters);
@@ -344,6 +345,7 @@ static AggregateFunctionPtr createAggregateFunctionDistinctJSONPathsAndTypes(
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}. Expected type JSON", argument_types[0]->getName(), name);
 
     return std::make_shared<AggregateFunctionDistinctJSONPathsAndTypes<Data>>(argument_types);
+}
 }
 
 void registerAggregateFunctionDistinctJSONPathsAndTypes(AggregateFunctionFactory & factory);

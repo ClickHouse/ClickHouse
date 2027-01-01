@@ -4,16 +4,18 @@
 #include <Functions/GatherUtils/GatherUtils.h>
 
 
-namespace DB
+namespace
 {
-
-class FunctionArrayHasAll : public FunctionArrayHasAllAny
+class FunctionArrayHasAll : public DB::FunctionArrayHasAllAny
 {
 public:
     static constexpr auto name = "hasAll";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayHasAll>(); }
-    FunctionArrayHasAll() : FunctionArrayHasAllAny(GatherUtils::ArraySearchType::All, name) {}
+    FunctionArrayHasAll() : FunctionArrayHasAllAny(DB::GatherUtils::ArraySearchType::All, name) {}
 };
+}
+
+namespace DB
+{
 
 REGISTER_FUNCTION(HasAll)
 {

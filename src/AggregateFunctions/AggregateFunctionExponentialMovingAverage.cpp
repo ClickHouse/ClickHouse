@@ -17,7 +17,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-
+namespace
+{
 /** See the comments in ExponentiallySmoothedCounter.h
   */
 class AggregateFunctionExponentialMovingAverage final
@@ -80,6 +81,7 @@ public:
         column.getData().push_back(data(place).get(half_decay));
     }
 };
+}
 
 void registerAggregateFunctionExponentialMovingAverage(AggregateFunctionFactory & factory);
 void registerAggregateFunctionExponentialMovingAverage(AggregateFunctionFactory & factory)

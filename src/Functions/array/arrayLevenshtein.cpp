@@ -584,8 +584,6 @@ ColumnPtr executeWeighted(const ArrayColumns & columns, bool similarity, const S
     return res;
 }
 
-}
-
 /// arrayLevenshteinDistance([1,2,3,4], [1,3,2,4]) = 2
 /// arrayLevenshteinDistanceWeighted([1,2,3,4], [1,3,2,4]) = 2
 template <typename T>
@@ -694,7 +692,7 @@ struct SimpleLevenshtein
     static constexpr size_t arguments = 2;
     static constexpr auto signature = "(Array, Array) -> UInt32";
 };
-
+}
 template <>
 DataTypePtr FunctionArrayLevenshtein<SimpleLevenshtein>::getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const
 {
@@ -714,6 +712,8 @@ ColumnPtr FunctionArrayLevenshtein<SimpleLevenshtein>::execute(const ArrayColumn
     return executeLevenshtein(columns);
 }
 
+namespace
+{
 struct Weighted
 {
     static constexpr auto name{"arrayLevenshteinDistanceWeighted"};
@@ -722,12 +722,6 @@ struct Weighted
         = "(Array, Array, Array(T : Integer | Float), Array(T)) -> Float64";
 };
 
-template <>
-ColumnPtr FunctionArrayLevenshtein<Weighted>::execute(const ArrayColumns & columns) const
-{
-    return executeWeighted(columns, false, getName());
-}
-
 struct Similarity
 {
     static constexpr auto name{"arraySimilarity"};
@@ -735,6 +729,13 @@ struct Similarity
     static constexpr auto signature
         = "(Array, Array, Array(T : Integer | Float), Array(T)) -> Float64";
 };
+}
+
+template <>
+ColumnPtr FunctionArrayLevenshtein<Weighted>::execute(const ArrayColumns & columns) const
+{
+    return executeWeighted(columns, false, getName());
+}
 
 template <>
 ColumnPtr FunctionArrayLevenshtein<Similarity>::execute(const ArrayColumns & columns) const

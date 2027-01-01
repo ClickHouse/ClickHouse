@@ -2795,7 +2795,7 @@ size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter &
     JoinProbe::FindKeysArgs args{
         .table = *data->tables.front(), .disjunct = disjunct, .rows = {}, .enable_prefetch = enable_prefetch, .words = words.data()};
     const UInt8 * const skip = JoinProbe::skipBytesOf(args);
-    const auto mode = JoinProbe::FindKeysMode::Words;
+    constexpr auto mode = JoinProbe::FindKeysMode::Words;
     const JoinProbe::FindKeysFn find_keys = use_set_maps
         ? JoinProbe::selectFindKeys<MapsSet, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip)
         : JoinProbe::selectFindKeys<MapsOne, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip);
