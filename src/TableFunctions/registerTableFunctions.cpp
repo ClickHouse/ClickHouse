@@ -31,6 +31,7 @@ void registerTableFunctions()
     registerTableFunctionRedis(factory);
     registerTableFunctionBigQuery(factory);
     registerTableFunctionElasticsearch(factory);
+    registerTableFunctionMSSQL(factory);
 
 #if USE_ARROWFLIGHT
     registerTableFunctionArrowFlight(factory);
@@ -70,22 +71,25 @@ void registerTableFunctions()
     registerTableFunctionSQLite(factory);
 #endif
 
+    registerTableFunctionOracle(factory);
+
     registerTableFunctionDictionary(factory);
 
     registerTableFunctionFormat(factory);
     registerTableFunctionExplain(factory);
     registerTableFunctionTraceView(factory);
-    registerTableFunctionTimeSeries(factory);
+
+    registerTableFunctionTimeSeriesTarget(factory);
+    registerTableFunctionTimeSeriesFindMetricFamilies(factory);
+    registerTableFunctionTimeSeriesSelector(factory);
+    registerTableFunctionPrometheusQuery(factory);
 
     registerTableFunctionObjectStorage(factory);
     registerTableFunctionObjectStorageCluster(factory);
     registerDataLakeTableFunctions(factory);
     registerDataLakeClusterTableFunctions(factory);
 
-#if USE_YTSAURUS
     registerTableFunctionYTsaurus(factory);
-#endif
-
 }
 
 }

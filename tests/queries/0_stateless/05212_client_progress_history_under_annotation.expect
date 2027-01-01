@@ -24,7 +24,7 @@ file delete -force -- $local_path
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 # The annotation is shown only when the progress bar is wider than twice the annotation, and it
 # covers the first cells of the bar, including the green-to-yellow transition. The terminal is wide
 # enough for an `IO` term too, which the annotation gets in the LLVM coverage build.

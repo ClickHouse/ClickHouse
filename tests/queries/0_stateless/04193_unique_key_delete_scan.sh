@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-ordinary-database, no-replicated-database, no-shared-merge-tree
+# Random settings limits: merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability=(0, 0)
 # UNIQUE KEY DELETE: what its scan reads, with whose rights, and that it never stops early.
-#   1. rights: `ALTER DELETE` alone is enough
+#   1. rights: `ALTER DELETE` and `SELECT` on the columns of the predicate are enough
 #   2. IN PARTITION: only the named partitions lose rows
 #   3. snapshot: a row already dead is neither matched nor counted again
 #   4. skip index: the scan drops granules by the table's skip index, like a plain read
@@ -17,14 +18,15 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_unique_key 1 --optimize_trivial_count_query 0 --optimize_use_implicit_projections 0"
 USER="u_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
-# 1. rights: red if the scan checks `SELECT` on the table (`delete_without_select` fails).
+# 1. rights: red if the scan checks `SELECT` on the whole table (`delete_without_select` fails), not only on `id`,
+# which the predicate reads.
 $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_rights"
-$CLICKHOUSE_CLIENT --query "CREATE TABLE uk_rights (id UInt64) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)"
-$CLICKHOUSE_CLIENT --query "INSERT INTO uk_rights SELECT number FROM numbers(10)"
+$CLICKHOUSE_CLIENT --query "CREATE TABLE uk_rights (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)"
+$CLICKHOUSE_CLIENT --query "INSERT INTO uk_rights SELECT number, number FROM numbers(10)"
 
 $CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS $USER"
 $CLICKHOUSE_CLIENT --query "CREATE USER $USER IDENTIFIED WITH no_password"
-$CLICKHOUSE_CLIENT --query "GRANT ALTER DELETE ON ${CLICKHOUSE_DATABASE}.uk_rights TO $USER"
+$CLICKHOUSE_CLIENT --query "GRANT SELECT(id), ALTER DELETE ON ${CLICKHOUSE_DATABASE}.uk_rights TO $USER"
 
 $CLICKHOUSE_CLIENT --user "$USER" --query "DELETE FROM ${CLICKHOUSE_DATABASE}.uk_rights WHERE id < 3" \
     && echo "delete_without_select 1" || echo "delete_without_select 0"
@@ -71,6 +73,7 @@ $CLICKHOUSE_CLIENT --query "DROP TABLE uk_dead_once"
 
 # 4. skip index: red if the scan reads every granule (`skip_index_prunes 0`), i.e. the predicate never
 # reaches the read's index analysis. The query condition cache is off so it cannot prune in the index's place.
+# The read-splitting fault injection, clamped to 0 above, can make the read-time skip index count the part's marks twice.
 $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_skip_index"
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE uk_skip_index (id UInt64, v UInt64, INDEX v_minmax v TYPE minmax GRANULARITY 1)

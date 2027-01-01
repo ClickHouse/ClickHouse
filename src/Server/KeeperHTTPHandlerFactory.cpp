@@ -14,9 +14,6 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <Server/KeeperDashboardRequestHandler.h>
@@ -178,9 +175,7 @@ static void addStorageHandlersToFactory(
     factory.addHandler(storage_handler);
 }
 
-static std::shared_ptr<KeeperHTTPClient> createKeeperClient(
-    const IServer & server,
-    std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
+std::shared_ptr<KeeperHTTPClient> createKeeperHTTPClient(const IServer & server, std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
 {
     auto session_timeout = Poco::Timespan(
         server.config().getUInt("keeper_server.http_control.storage.session_timeout_ms", Coordination::DEFAULT_SESSION_TIMEOUT_MS)
@@ -203,12 +198,10 @@ static std::shared_ptr<KeeperHTTPClient> createKeeperClient(
 
 static void addDefaultHandlersToFactory(
     KeeperHTTPRequestHandlerFactory & factory,
-    const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
+    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const Poco::Util::AbstractConfiguration & config)
 {
-    auto keeper_client = createKeeperClient(server, keeper_dispatcher);
-
     addReadinessHandlerToFactory(factory, keeper_dispatcher, config);
     addDashboardHandlersToFactory(factory, keeper_dispatcher);
     addCommandsHandlersToFactory(factory, keeper_dispatcher, keeper_client);
@@ -217,15 +210,13 @@ static void addDefaultHandlersToFactory(
 }
 
 static auto createHandlersFactoryFromConfig(
-    const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
+    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & name,
     const String & prefix)
 {
     auto main_handler_factory = std::make_shared<KeeperHTTPRequestHandlerFactory>(name);
-
-    auto keeper_client = createKeeperClient(server, keeper_dispatcher);
 
     Poco::Util::AbstractConfiguration::Keys keys;
     config.keys(prefix, keys);
@@ -234,7 +225,7 @@ static auto createHandlersFactoryFromConfig(
     {
         if (key == "defaults")
         {
-            addDefaultHandlersToFactory(*main_handler_factory, server, keeper_dispatcher, config);
+            addDefaultHandlersToFactory(*main_handler_factory, keeper_dispatcher, keeper_client, config);
         }
         else if (startsWith(key, "rule"))
         {
@@ -313,14 +304,12 @@ void KeeperHTTPReadinessHandler::handleRequest(
         json.set("status", status ? "ok" : "fail");
         finish_four_letter_command.reset();
 
-        std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        oss.exceptions(std::ios::failbit);
-        Poco::JSON::Stringifier::stringify(json, oss);
+        const String response_body = Poco::JSON::Stringifier::stringify(json);
 
         if (!status)
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE);
 
-        *response.send() << oss.str();
+        *response.send() << response_body;
     }
     catch (...)
     {
@@ -394,9 +383,19 @@ try
     Poco::JSON::Object response_json;
     response.setContentType("application/json");
 
-    if (FourLetterCommandFactory::instance().isKnown(DB::IFourLetterCommand::toCode(command)))
+    const auto four_letter_code = IFourLetterCommand::tryToCode(command);
+    const bool is_four_letter_word = four_letter_code && FourLetterCommandFactory::instance().isKnown(*four_letter_code);
+
+    if (is_four_letter_word && !FourLetterCommandFactory::instance().isEnabled(*four_letter_code))
     {
-        auto command_ptr = FourLetterCommandFactory::instance().get(DB::IFourLetterCommand::toCode(command));
+        const auto name = IFourLetterCommand::toName(*four_letter_code);
+        LOG_WARNING(log, "Not enabled four letter command {}", name);
+        response_json.set("message", fmt::format("Four letter word command {} is not in four_letter_word_allow_list", name));
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_FORBIDDEN, "Four letter word command is not enabled");
+    }
+    else if (is_four_letter_word)
+    {
+        auto command_ptr = FourLetterCommandFactory::instance().get(*four_letter_code);
         LOG_DEBUG(log, "Received four letter command {}", command_ptr->name());
 
         if (!keeper_dispatcher->tryBeginFourLetterCommand())
@@ -432,7 +431,7 @@ try
     }
     else
     {
-        std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        WriteBufferFromOwnString stream;
         KeeperClientBase client(stream, stream);
         client.zookeeper = keeper_client->get();
         client.cwd = client.getAbsolutePath(cwd);
@@ -442,11 +441,9 @@ try
         response_json.set("result", stream.str());
     }
 
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(response_json, oss);
+    const String response_body = Poco::JSON::Stringifier::stringify(response_json);
 
-    *response.send() << oss.str();
+    *response.send() << response_body;
 }
 catch (...)
 {
@@ -469,16 +466,16 @@ catch (...)
 }
 
 HTTPRequestHandlerFactoryPtr createKeeperHTTPHandlerFactory(
-    const IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
+    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const std::string & name)
 {
     if (config.has("keeper_server.http_control.handlers"))
-        return createHandlersFactoryFromConfig(server, keeper_dispatcher, config, name, "keeper_server.http_control.handlers");
+        return createHandlersFactoryFromConfig(keeper_dispatcher, keeper_client, config, name, "keeper_server.http_control.handlers");
 
     auto factory = std::make_shared<KeeperHTTPRequestHandlerFactory>(name);
-    addDefaultHandlersToFactory(*factory, server, keeper_dispatcher, config);
+    addDefaultHandlersToFactory(*factory, keeper_dispatcher, keeper_client, config);
     return factory;
 }
 

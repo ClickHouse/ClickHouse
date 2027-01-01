@@ -310,12 +310,17 @@ CONV_FN(ExprList, me)
     }
 }
 
-/// Limbs are given least significant first; the middle limbs make it 256-bit
+/// Limbs are given least significant first; the middle limbs make it 256-bit and 4 high limbs make it 512-bit
 CONV_FN(HugeIntLiteral, huge)
 {
     const ::UInt64 upper = static_cast<::UInt64>(huge.upper());
 
-    if (huge.has_mid_upper() || huge.has_mid_lower())
+    if (huge.high_size() == 4)
+    {
+        ret += wide::to_string(
+            ::Int512{huge.lower(), huge.mid_lower(), huge.mid_upper(), upper, huge.high(0), huge.high(1), huge.high(2), huge.high(3)});
+    }
+    else if (huge.has_mid_upper() || huge.has_mid_lower())
     {
         ret += wide::to_string(::Int256{huge.lower(), huge.mid_lower(), huge.mid_upper(), upper});
     }
@@ -327,7 +332,12 @@ CONV_FN(HugeIntLiteral, huge)
 
 CONV_FN(UHugeIntLiteral, uhuge)
 {
-    if (uhuge.has_mid_upper() || uhuge.has_mid_lower())
+    if (uhuge.high_size() == 4)
+    {
+        ret += wide::to_string(::UInt512{
+            uhuge.lower(), uhuge.mid_lower(), uhuge.mid_upper(), uhuge.upper(), uhuge.high(0), uhuge.high(1), uhuge.high(2), uhuge.high(3)});
+    }
+    else if (uhuge.has_mid_upper() || uhuge.has_mid_lower())
     {
         ret += wide::to_string(::UInt256{uhuge.lower(), uhuge.mid_lower(), uhuge.mid_upper(), uhuge.upper()});
     }
@@ -510,6 +520,10 @@ CONV_FN(SpecialVal, val)
             ret += "115792089237316195423570985008687907853269984665640564039457584007913129639936";
             break;
         case SpecialVal_SpecialValEnum::SpecialVal_SpecialValEnum_VAL_FLOAT64_MAX_SCIENTIFIC: ret += "1e308"; break;
+        case SpecialVal_SpecialValEnum::SpecialVal_SpecialValEnum_MIN_INT512: typed("-6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042048", "Int512"); break;
+        case SpecialVal_SpecialValEnum::SpecialVal_SpecialValEnum_MAX_INT512: typed("6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042047", "Int512"); break;
+        case SpecialVal_SpecialValEnum::SpecialVal_SpecialValEnum_MAX_UINT512: typed("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095", "UInt512"); break;
+        case SpecialVal_SpecialValEnum::SpecialVal_SpecialValEnum_VAL_BEYOND_INT512: typed("13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084096", "UInt512"); break;
     }
     ret += val.paren() ? ")" : "";
 }
@@ -684,6 +698,7 @@ static void BottomTypeNameToString(String & ret, const uint32_t quote, const boo
                     case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D64: precision = 18; break;
                     case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D128: precision = 38; break;
                     case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D256: precision = 76; break;
+                    case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D512: precision = 153; break;
                 }
                 ret += DecimalN_DecimalPrecision_Name(dn.precision()).substr(1);
                 ret += "(";
@@ -696,7 +711,7 @@ static void BottomTypeNameToString(String & ret, const uint32_t quote, const boo
 
                 if (ds.has_precision())
                 {
-                    const uint32_t precision = std::max<uint32_t>(1, ds.precision() % 77);
+                    const uint32_t precision = std::max<uint32_t>(1, ds.precision() % 154);
 
                     ret += "(";
                     ret += std::to_string(precision);
@@ -2659,6 +2674,17 @@ CONV_FN(SetQuery, setq)
 CONV_FN(CTEquery, cteq)
 {
     SQLIdentifierToString(ret, cteq.table());
+    if (cteq.key_columns_size())
+    {
+        ret += " USING KEY (";
+        for (int i = 0; i < cteq.key_columns_size(); i++)
+        {
+            ret += i == 0 ? "`" : ", `";
+            ColumnToString(ret, 1, cteq.key_columns(i));
+            ret += "`";
+        }
+        ret += ")";
+    }
     ret += " AS ";
     if (cteq.is_materialized())
     {
@@ -3299,9 +3325,30 @@ CONV_FN(CreateTableSelect, create_table)
     ret += create_table.paren() ? ")" : "";
 }
 
+CONV_FN(SQLSecurityClause, ssc)
+{
+    if (ssc.has_definer() || !ssc.has_security())
+    {
+        ret += " DEFINER = ";
+        ret += ssc.has_definer() ? ssc.definer() : "CURRENT_USER";
+    }
+    if (ssc.has_security())
+    {
+        ret += " SQL SECURITY ";
+        ret += SQLSecurityClause_SQLSecurityType_Name(ssc.security());
+    }
+}
+
 void CreateTableToString(String & ret, const CreateTable & create_table)
 {
-    CreateOrReplaceToString(ret, create_table.create_opt());
+    if (create_table.is_attach())
+    {
+        ret += "ATTACH";
+    }
+    else
+    {
+        CreateOrReplaceToString(ret, create_table.create_opt());
+    }
     ret += " ";
     if (create_table.is_temp())
     {
@@ -3329,6 +3376,10 @@ void CreateTableToString(String & ret, const CreateTable & create_table)
         CreateTableAsToString(ret, create_table.table_as());
     }
     TableEngineToString(ret, create_table.engine());
+    if (create_table.has_sql_security())
+    {
+        SQLSecurityClauseToString(ret, create_table.sql_security());
+    }
     if (create_table.has_table_def() && create_table.has_as_select_stmt())
     {
         CreateTableSelectToString(ret, create_table.as_select_stmt());
@@ -3884,6 +3935,10 @@ CONV_FN(CreateView, create_view)
             ret += " EMPTY";
         }
     }
+    if (create_view.has_sql_security())
+    {
+        SQLSecurityClauseToString(ret, create_view.sql_security());
+    }
     ret += " AS ";
     SelectParenToString(ret, create_view.select());
     if (create_view.has_comment())
@@ -4104,6 +4159,10 @@ CONV_FN(CreateDictionary, create_dictionary)
         ret += " SETTINGS(";
         SettingValuesToString(ret, create_dictionary.setting_values());
         ret += ")";
+    }
+    if (create_dictionary.has_sql_security())
+    {
+        SQLSecurityClauseToString(ret, create_dictionary.sql_security());
     }
     if (create_dictionary.has_comment())
     {
@@ -4497,6 +4556,10 @@ CONV_FN(AlterItem, alter)
             ret += "DROP DETACHED ";
             SinglePartitionExprToString(ret, alter.drop_detached_partition());
             break;
+        case AlterType::kDropDetachedPartLike:
+            ret += "DROP DETACHED PART LIKE ";
+            appendSQLStringLiteral(ret, alter.drop_detached_part_like());
+            break;
         case AlterType::kAttachPartition:
             ret += "ATTACH ";
             SinglePartitionExprToString(ret, alter.attach_partition());
@@ -4590,22 +4653,10 @@ CONV_FN(AlterItem, alter)
             ret += "MATERIALIZE TTL";
             appendInPartition(ret, alter.materialize_ttl());
             break;
-        case AlterType::kModifySqlSecurity: {
-            const SQLSecurityClause & ssc = alter.modify_sql_security();
-
+        case AlterType::kModifySqlSecurity:
             ret += "MODIFY";
-            if (ssc.has_definer() || !ssc.has_security())
-            {
-                ret += " DEFINER = ";
-                ret += ssc.has_definer() ? ssc.definer() : "CURRENT_USER";
-            }
-            if (ssc.has_security())
-            {
-                ret += " SQL SECURITY ";
-                ret += SQLSecurityClause_SQLSecurityType_Name(ssc.security());
-            }
-        }
-        break;
+            SQLSecurityClauseToString(ret, alter.modify_sql_security());
+            break;
         case AlterType::kModifyQuery:
             ret += "MODIFY QUERY ";
             SelectParenToString(ret, alter.modify_query());
@@ -4668,6 +4719,10 @@ CONV_FN(Attach, at)
     ret += "ATTACH ";
     ret += at.sobject() == SQLObject::VIEW ? "TABLE" : SQLObjectToString(at.sobject());
     ret += " ";
+    if (at.if_not_exists())
+    {
+        ret += "IF NOT EXISTS ";
+    }
     SQLObjectNameToString(ret, at.object());
     ClusterToString(ret, true, at.cluster());
     if (at.sobject() != SQLObject::DATABASE && at.has_as_replicated())
@@ -4684,6 +4739,10 @@ CONV_FN(Detach, dt)
     ret += "DETACH ";
     ret += dt.sobject() == SQLObject::VIEW ? "TABLE" : SQLObjectToString(dt.sobject());
     ret += " ";
+    if (dt.if_exists())
+    {
+        ret += "IF EXISTS ";
+    }
     SQLObjectNameToString(ret, dt.object());
     ClusterToString(ret, true, dt.cluster());
     if (dt.permanently())
@@ -4772,7 +4831,6 @@ CONV_FN(SystemCommand, cmd)
         {CmdType::kDropIndexUncompressedCache, {"DROP INDEX UNCOMPRESSED CACHE", true}},
         {CmdType::kDropMmapCache, {"DROP MMAP CACHE", true}},
         {CmdType::kDropPageCache, {"DROP PAGE CACHE", true}},
-        {CmdType::kDropSchemaCache, {"DROP SCHEMA CACHE", false}},
         {CmdType::kDropS3ClientCache, {"DROP S3 CLIENT CACHE", true}},
         {CmdType::kFlushAsyncInsertQueue, {"FLUSH ASYNC INSERT QUEUE", true}},
         {CmdType::kSyncFilesystemCache, {"SYNC FILESYSTEM CACHE", true}},
@@ -4796,12 +4854,15 @@ CONV_FN(SystemCommand, cmd)
         {CmdType::kStartThreadFuzzer, {"START THREAD FUZZER", true}},
         {CmdType::kStopThreadFuzzer, {"STOP THREAD FUZZER", true}},
         {CmdType::kDropParquetMetadataCache, {"DROP PARQUET METADATA CACHE", true}},
+        {CmdType::kDropVortexMetadataCache, {"DROP VORTEX METADATA CACHE", true}},
         {CmdType::kDropStatisticsCache, {"DROP STATISTICS CACHE", true}},
         {CmdType::kDropColumnsCache, {"DROP COLUMNS CACHE", true}},
         {CmdType::kDropEncryptionHeadersCache, {"DROP ENCRYPTION HEADERS CACHE", true}},
         {CmdType::kDropPaimonMetadataCache, {"DROP PAIMON METADATA CACHE", true}},
         {CmdType::kDropPointInPolygonCache, {"DROP POINT IN POLYGON CACHE", true}},
         {CmdType::kDropAvroSchemaCache, {"DROP AVRO SCHEMA CACHE", true}},
+        {CmdType::kDropAiCallResultCache, {"DROP AI CALL RESULT CACHE", true}},
+        {CmdType::kDropAutomaticParallelReplicasCaches, {"DROP AUTOMATIC PARALLEL REPLICAS CACHES", true}},
         {CmdType::kDisableAllFailpoints, {"DISABLE ALL FAILPOINTS", false}},
         {CmdType::kStopAllBackground, {"STOP ALL BACKGROUND", false}},
         {CmdType::kStartAllBackground, {"START ALL BACKGROUND", false}},
@@ -4827,6 +4888,15 @@ CONV_FN(SystemCommand, cmd)
             ClusterToString(ret, true, cmd.cluster());
             ret += " ";
             SQLIdentifierToString(ret, cmd.reload_function());
+            break;
+        case CmdType::kDropSchemaCache:
+            ret += "DROP SCHEMA CACHE";
+            if (cmd.has_schema_cache_storage())
+            {
+                /// Skip the `SC_` prefix of the enum name
+                ret += " FOR ";
+                ret += SystemCommand_SchemaCacheStorage_Name(cmd.schema_cache_storage()).substr(3);
+            }
             break;
         case CmdType::kDropFormatSchemaCache:
             ret += "DROP FORMAT SCHEMA CACHE";
@@ -4928,6 +4998,17 @@ CONV_FN(SystemCommand, cmd)
             break;
         case CmdType::kPrewarmPrimaryIndexCache:
             SystemCommandOnCluster(ret, "PREWARM PRIMARY INDEX CACHE", cmd, cmd.prewarm_primary_index_cache());
+            break;
+        case CmdType::kPrewarmVectorSimilarityIndexCache:
+            ret += "PREWARM VECTOR SIMILARITY INDEX CACHE";
+            ClusterToString(ret, true, cmd.cluster());
+            ret += " FOR TABLE ";
+            ExprSchemaTableToString(ret, cmd.prewarm_vector_similarity_index_cache().est());
+            if (cmd.prewarm_vector_similarity_index_cache().has_idx())
+            {
+                ret += " INDEX ";
+                SQLIdentifierToString(ret, cmd.prewarm_vector_similarity_index_cache().idx());
+            }
             break;
         case CmdType::kReloadDictionary: SystemCommandOnCluster(ret, "RELOAD DICTIONARY", cmd, cmd.reload_dictionary()); break;
         case CmdType::kUnloadDictionary: SystemCommandOnCluster(ret, "UNLOAD DICTIONARY", cmd, cmd.unload_dictionary()); break;
@@ -5265,6 +5346,18 @@ CONV_FN(ShowDictionaries, sh)
     }
 }
 
+CONV_FN(ShowViews, sh)
+{
+    ret += sh.full() ? "FULL " : "";
+    ret += sh.materialized() ? "MATERIALIZED " : "";
+    ret += "VIEWS";
+    if (sh.has_database())
+    {
+        ret += " FROM ";
+        SQLIdentifierToString(ret, sh.database());
+    }
+}
+
 CONV_FN(ShowColumns, sh)
 {
     if (sh.extended())
@@ -5355,6 +5448,7 @@ CONV_FN(ShowStatement, sh)
         case ShowType::kEngines: ret += "ENGINES"; break;
         case ShowType::kFunctions: ret += "FUNCTIONS"; break;
         case ShowType::kMerges: ret += "MERGES"; break;
+        case ShowType::kViews: ShowViewsToString(ret, sh.views()); break;
         default: ret += "DATABASES";
     }
     appendSettings(ret, sh);

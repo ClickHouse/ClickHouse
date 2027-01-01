@@ -15,19 +15,15 @@
 #include <Poco/AutoPtr.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
-#include <Poco/SharedPtr.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -82,6 +78,10 @@ enum class CatalogShape
     VanishedChildListingServerError,
     VanishedTableListing,
     VanishedTableListingUnauthorized,
+    /// As `VanishedChildListing` / `VanishedTableListing`, but the 404 carries the `google.rpc.Status`
+    /// error model of Google APIs (BigLake) rather than the Iceberg REST one.
+    VanishedChildListingGoogleError,
+    VanishedTableListingGoogleError,
     /// The two shapes below serve a non-empty FIRST page and then 404 the follow-up page, modelling
     /// a namespace dropped part-way through a paginated listing. A 404 names the namespace, so every
     /// page collected so far must be discarded: returning the pages already read would report a
@@ -114,6 +114,9 @@ enum class CatalogShape
     SnapshotLoadingModeRefsDefault,
     SnapshotLoadingModeAllOverride,
     SnapshotLoadingModeUnknownOverride,
+    /// `/branch/v1/config` answers like Nessie for a branch URL: the root URL of the server in `overrides.uri` and the
+    /// branch in `prefix`. Only the routes under that root are served.
+    UriOverride,
 };
 
 bool advertisesDoomedNamespace(CatalogShape shape)
@@ -121,6 +124,7 @@ bool advertisesDoomedNamespace(CatalogShape shape)
     return shape == CatalogShape::VanishedChildListing || shape == CatalogShape::VanishedChildListingUnauthorized
         || shape == CatalogShape::VanishedChildListingServerError || shape == CatalogShape::VanishedTableListing
         || shape == CatalogShape::VanishedTableListingUnauthorized
+        || shape == CatalogShape::VanishedChildListingGoogleError || shape == CatalogShape::VanishedTableListingGoogleError
         || shape == CatalogShape::VanishedChildListingSecondPage || shape == CatalogShape::VanishedTableListingSecondPage
         || shape == CatalogShape::ChildListingEndpointNotFound || shape == CatalogShape::TableListingEndpointNotFound
         || shape == CatalogShape::TableListingWrongErrorType || shape == CatalogShape::TableListingUnparseableBody
@@ -140,18 +144,23 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
+    /// Commit requests for `namespace.commit_table` that asked the catalog to vend storage credentials.
+    std::atomic<size_t> commits_with_access_delegation{0};
+    /// `<method> <path>` of the requests a `UriOverride` catalog received after the config request.
+    std::mutex uri_override_mutex;
+    std::vector<std::string> uri_override_requests;
 };
 
-void writeJSON(Poco::Net::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
+void writeJSON(DB::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
 {
     response.setStatus(status);
     response.setContentType("application/json");
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 void writeError(
-    Poco::Net::HTTPServerResponse & response,
+    DB::HTTPServerResponse & response,
     Poco::Net::HTTPResponse::HTTPStatus status,
     const std::string & body,
     const std::string & content_type = "application/json")
@@ -159,7 +168,7 @@ void writeError(
     response.setStatus(status);
     response.setContentType(content_type);
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 std::string getRawPath(const std::string & uri)
@@ -172,6 +181,8 @@ std::string getRawPath(const std::string & uri)
 
 constexpr auto NO_SUCH_NAMESPACE_BODY
     = R"({"error":{"message":"Namespace doomed not found.","type":"NoSuchNamespaceException","code":404}})";
+constexpr auto GOOGLE_NOT_FOUND_BODY
+    = R"({"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}})";
 constexpr auto ENDPOINT_NOT_FOUND_BODY = R"({"error_code":"ENDPOINT_NOT_FOUND"})";
 constexpr auto WRONG_TYPE_BODY
     = R"({"error":{"message":"NoSuchNamespaceException","type":"EndpointNotFound","code":404}})";
@@ -179,7 +190,7 @@ constexpr auto PROXY_HTML_BODY = "<html><head><title>404 Not Found</title></head
 constexpr auto NOT_AUTHORIZED_BODY = R"({"error":{"message":"The access token has expired","type":"NotAuthorizedException","code":401}})";
 constexpr auto SERVER_ERROR_BODY = R"({"error":{"message":"Internal error","type":"ServerError","code":500}})";
 
-class RestCatalogRequestHandler final : public Poco::Net::HTTPRequestHandler
+class RestCatalogRequestHandler final : public DB::HTTPRequestHandler
 {
 public:
     RestCatalogRequestHandler(
@@ -191,16 +202,42 @@ public:
     {
     }
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         Poco::URI uri(request.getURI());
         const auto path = getRawPath(request.getURI());
         const auto params = uri.getQueryParameters();
 
+        if (shape == CatalogShape::UriOverride)
+        {
+            const std::string request_body = DB::readRequestBody(request);
+            if (path == "/branch/v1/config")
+            {
+                writeJSON(
+                    response,
+                    fmt::format(
+                        R"({{"defaults":{{"prefix":"branch_prefix"}},"overrides":{{"uri":"http://{}/"}}}})",
+                        request.serverAddress().toString()));
+                return;
+            }
+            if (counters)
+            {
+                std::lock_guard lock(counters->uri_override_mutex);
+                counters->uri_override_requests.push_back(request.getMethod() + " " + path);
+            }
+            if (path == "/v1/branch_prefix/namespaces/existing" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
+                writeJSON(response, R"({"namespace":["existing"],"properties":{}})");
+            else if (path == "/v1/branch_prefix/namespaces/namespace/tables/commit_table" && request_body.contains("remove-snapshots"))
+                writeJSON(response, R"({"metadata":{"table-uuid":"33333333-4444-5555-6666-777777777777","location":"s3://bucket/commit_table"}})");
+            else
+                writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, R"({"error":{"message":"Not found","type":"NotFoundException","code":404}})");
+            return;
+        }
+
         /// Entra ID style token endpoint for the OneLake refresh-token flow.
         if (path == "/token")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (request_body.contains("refresh_token=expired-refresh"))
             {
@@ -233,7 +270,7 @@ public:
 
         if (path == "/v1/oauth/tokens")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (shape == CatalogShape::OAuthTokenRejected)
             {
@@ -288,6 +325,8 @@ public:
                     ++counters->doomed_child_listing;
                 if (shape == CatalogShape::VanishedChildListing)
                     writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, NO_SUCH_NAMESPACE_BODY);
+                else if (shape == CatalogShape::VanishedChildListingGoogleError)
+                    writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, GOOGLE_NOT_FOUND_BODY);
                 else if (shape == CatalogShape::ChildListingEndpointNotFound)
                     writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, ENDPOINT_NOT_FOUND_BODY);
                 else if (shape == CatalogShape::VanishedChildListingUnauthorized)
@@ -307,7 +346,7 @@ public:
             }
 
             if (shape == CatalogShape::NestedTableThenEmptySibling && parent == "parent")
-                writeJSON(response, R"({"namespaces":[["leaf_with_table"]]})");
+                writeJSON(response, R"({"namespaces":[["parent","leaf_with_table"]]})");
             else if (shape == CatalogShape::ParentIgnoringEcho)
                 /// Ignores `parent` and echoes the top-level namespace back for any parent.
                 writeJSON(response, R"({"namespaces":[["gold"]]})");
@@ -340,6 +379,8 @@ public:
                 ++counters->doomed_table_listing;
             if (shape == CatalogShape::VanishedTableListing)
                 writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, NO_SUCH_NAMESPACE_BODY);
+            else if (shape == CatalogShape::VanishedTableListingGoogleError)
+                writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, GOOGLE_NOT_FOUND_BODY);
             else if (shape == CatalogShape::TableListingEndpointNotFound)
                 writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, ENDPOINT_NOT_FOUND_BODY);
             else if (shape == CatalogShape::TableListingWrongErrorType)
@@ -428,11 +469,26 @@ public:
             return;
         }
 
+        if (path == "/v1/namespaces/namespace/tables/s3_credentials_table" || path == "/v1/namespaces/namespace/tables/gcs_credentials_table")
+        {
+            const bool is_gcs = path.ends_with("/gcs_credentials_table");
+            const std::string config = is_gcs
+                ? R"({"gcs.oauth2.token":"token","gcs.oauth2.token-expires-at":"1800000000123"})"
+                : R"({"s3.access-key-id":"id","s3.secret-access-key":"secret","s3.session-token":"token","s3.session-token-expires-at-ms":"1800000000123"})";
+            writeJSON(
+                response,
+                R"({"metadata-location":"s3://bucket/table/metadata/v1.metadata.json",)"
+                R"("metadata":{"table-uuid":"33333333-4444-5555-6666-777777777777","location":"s3://bucket/table"},"config":)" + config + "}");
+            return;
+        }
+
         if (path == "/v1/namespaces/namespace/tables/commit_table" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST)
         {
-            std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            std::string request_body = DB::readRequestBody(request);
             if (counters)
             {
+                if (request.has("X-Iceberg-Access-Delegation"))
+                    ++counters->commits_with_access_delegation;
                 std::lock_guard lock(counters->commit_bodies_mutex);
                 counters->commit_bodies.push_back(std::move(request_body));
             }
@@ -515,7 +571,7 @@ private:
     RequestCounters * counters;
 };
 
-class RestCatalogRequestHandlerFactory final : public Poco::Net::HTTPRequestHandlerFactory
+class RestCatalogRequestHandlerFactory final : public DB::HTTPRequestHandlerFactory
 {
 public:
     RestCatalogRequestHandlerFactory(
@@ -527,9 +583,9 @@ public:
     {
     }
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new RestCatalogRequestHandler(shape, token_expires_in_seconds, token_requests, counters);
+        return std::make_unique<RestCatalogRequestHandler>(shape, token_expires_in_seconds, token_requests, counters);
     }
 
 private:
@@ -545,7 +601,7 @@ public:
     explicit RestCatalogTestServer(
         CatalogShape shape, int token_expires_in_seconds = DEFAULT_TOKEN_EXPIRES_IN_SECONDS, RequestCounters * counters = nullptr)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(Poco::Net::SocketAddress("127.0.0.1", 0)))
-        , handler_factory(new RestCatalogRequestHandlerFactory(shape, token_expires_in_seconds, token_requests, counters))
+        , handler_factory(std::make_shared<RestCatalogRequestHandlerFactory>(shape, token_expires_in_seconds, token_requests, counters))
         , server_params(new Poco::Net::HTTPServerParams())
     {
         server_params->setKeepAlive(false);
@@ -571,7 +627,7 @@ public:
 private:
     std::atomic<size_t> token_requests{0};
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<RestCatalogRequestHandlerFactory> handler_factory;
+    std::shared_ptr<RestCatalogRequestHandlerFactory> handler_factory;
     Poco::AutoPtr<Poco::Net::HTTPServerParams> server_params;
     std::unique_ptr<DB::TestHTTPServer> server;
 };
@@ -912,11 +968,32 @@ TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
     EXPECT_EQ(counters.load_table_refs.load(), 1u);
 
     /// The vended-credentials refresh loads the table too. The response has no `config`, so it yields no credentials.
-    auto refresh_credentials = catalog->getCredentialsConfigurationCallback(DB::StorageID("db", "namespace.snapshots_table"), metadata);
-    ASSERT_TRUE(refresh_credentials.has_value());
-    EXPECT_EQ((*refresh_credentials)(), nullptr);
+    EXPECT_FALSE(catalog->fetchVendedCredentials("namespace", "snapshots_table"));
     EXPECT_EQ(counters.load_table_refs.load(), 2u);
     EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
+}
+
+/// Both the load of a table and the refresh of its credentials tell when they expire.
+TEST(RestCatalog, VendedCredentialsHaveExpiration)
+{
+    RestCatalogTestServer server(CatalogShape::TopLevelTable);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+    const std::chrono::system_clock::time_point expected{std::chrono::milliseconds(1800000000123)};
+
+    for (const auto * table : {"s3_credentials_table", "gcs_credentials_table"})
+    {
+        SCOPED_TRACE(table);
+        auto metadata = TableMetadata().withLocation().withStorageCredentials();
+        ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", table, metadata));
+        ASSERT_TRUE(metadata.hasStorageCredentials());
+        EXPECT_EQ(metadata.getStorageCredentials()->expires_at, expected);
+
+        const auto refreshed = catalog->fetchVendedCredentials("namespace", table);
+        ASSERT_TRUE(refreshed);
+        EXPECT_EQ(refreshed->expires_at, expected);
+    }
 }
 
 TEST(RestCatalog, LoadTableFollowsSnapshotLoadingModeOfCatalogConfig)
@@ -989,6 +1066,70 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
 }
 
+TEST(RestCatalog, CommitRequestsVendedCredentialsOnlyWhenEnabled)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto commit = [&]
+    {
+        EXPECT_TRUE(catalog->updateMetadata(
+            "namespace", "commit_table", /* new_metadata_path */ "", /* base_catalog_metadata_location */ "",
+            Poco::JSON::Parser().parse(R"({"snapshot-id": 2})").extract<Poco::JSON::Object::Ptr>(), /* new_metadata */ nullptr));
+    };
+
+    commit();
+    EXPECT_EQ(counters.commits_with_access_delegation.load(), 1u);
+
+    catalog->setVendedCredentials(false);
+    commit();
+    EXPECT_EQ(counters.commits_with_access_delegation.load(), 1u);
+
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    EXPECT_EQ(counters.commit_bodies.size(), 2u);
+}
+
+/// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a
+/// snapshot removal, and the existence check of a new namespace gets a 404 from both URLs.
+TEST(RestCatalog, WritesFollowTheUriOverride)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::UriOverride, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    RestCatalog catalog(
+        "warehouse",
+        server.getUrl() + "/branch",
+        /* catalog_credential */"",
+        /* auth_scope */"",
+        /* auth_header */"",
+        /* oauth_server_uri */"",
+        /* oauth_server_use_request_body */false,
+        /* flat_namespaces */false,
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
+
+    /// `existing` is served only under the root URL: a check sent under `/branch` gets a 404 and the creation that follows fails.
+    static_cast<const ICatalog &>(catalog).createNamespaceIfNotExists("existing");
+
+    auto base_metadata = Poco::JSON::Parser()
+                             .parse(R"({"table-uuid":"33333333-4444-5555-6666-777777777777","current-snapshot-id":2})")
+                             .extract<Poco::JSON::Object::Ptr>();
+    const auto committed = catalog.removeSnapshots("namespace", "commit_table", base_metadata, /* snapshot_ids */ {1}, /* ref_names */ {});
+    ASSERT_FALSE(committed.isNull());
+    EXPECT_EQ(committed->getValue<std::string>("location"), "s3://bucket/commit_table");
+
+    std::lock_guard lock(counters.uri_override_mutex);
+    EXPECT_EQ(
+        counters.uri_override_requests,
+        (std::vector<std::string>{
+            "GET /v1/branch_prefix/namespaces/existing", "POST /v1/branch_prefix/namespaces/namespace/tables/commit_table"}));
+}
+
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.
 TEST(RestCatalog, TryGetTableMetadataChecksTheSchemas)
 {
@@ -1055,6 +1196,22 @@ TEST(RestCatalog, GetTablesSkipsNamespaceVanishedDuringTableListing)
     EXPECT_EQ(sortedTableNames(catalog->getTables()), DB::Names{"alive.table_a"});
     EXPECT_FALSE(catalog->empty());
     EXPECT_GE(counters.doomed_table_listing.load(), 1u);
+}
+
+TEST(RestCatalog, GetTablesSkipsNamespaceVanishedWithGoogleErrorModel)
+{
+    /// BigLake reports the dropped namespace with the `google.rpc.Status` error model.
+    for (const auto shape : {CatalogShape::VanishedChildListingGoogleError, CatalogShape::VanishedTableListingGoogleError})
+    {
+        RequestCounters counters;
+        RestCatalogTestServer server(shape, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+        auto context = DB::Context::createCopy(getContext().context);
+        context->makeQueryContext();
+        auto catalog = makeRestCatalog(server, context);
+
+        EXPECT_EQ(sortedTableNames(catalog->getTables()), DB::Names{"alive.table_a"});
+        EXPECT_GE(counters.doomed_child_listing.load() + counters.doomed_table_listing.load(), 1u);
+    }
 }
 
 TEST(RestCatalog, ChildListingDiscardsEarlierPagesWhenNamespaceVanishes)

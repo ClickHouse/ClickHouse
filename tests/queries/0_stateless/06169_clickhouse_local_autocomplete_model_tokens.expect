@@ -1,0 +1,156 @@
+#!/usr/bin/expect -f
+
+# The predictive autocomplete model (`--autocomplete_model`) predicts the next token whatever it is: not only a
+# keyword or an identifier, but a punctuation mark and a literal with its value as well. The text before the cursor
+# is compared without regard to the case, and with any literal in place of a literal. A token that is predicted
+# right after a punctuation mark is shown after a space, if it was typed after whitespace there.
+#
+# `clickhouse-local` has no query history to begin with, so everything the model knows here is learned from
+# this session.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set DOWN "\033\[B"
+set RIGHT "\033\[C"
+
+# Runs what is typed (with `text` added to it) as a query and waits for a line of its result and for the next
+# prompt: the model learns a query when it has finished.
+proc run_query {text result} {
+    global line
+    send -- "$text\r"
+    expect -re $result
+    expect ":) "
+    set line ""
+}
+
+# Waits until the line is drawn with a single hint (in gray, right after the cursor) that is exactly the given text.
+# `line` is the text of the line: the cursor is put into the column after it, counting from one, after the three
+# characters of the prompt. The hints are found when the line is drawn, so a key that acts on a hint is sent only
+# after the hint of this very text is seen.
+proc expect_hint {hint} {
+    global line
+    regsub -all {[][\\.*+?^$(){}|]} $hint {\\&} quoted
+    set column [expr {[string length $line] + 4}]
+    expect -re "\\e\\\[0;90m${quoted}\\e\\\[0m\\e\\\[0m\\e\\\[${column}G"
+}
+
+# Types a text and waits for the single hint after it.
+proc type_and_expect_hint {text hint} {
+    global line
+    append line $text
+    send -- $text
+    expect_hint $hint
+}
+
+# Takes the single hint with Right.
+proc take_hint {hint} {
+    global line RIGHT
+    append line $hint
+    send -- $RIGHT
+}
+
+set line ""
+
+# The hints need the highlighting and the suggestions, so they are not turned off here.
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --progress-table off --progress no --history_file=$history_file --autocomplete_model 1"
+expect ":) "
+
+run_query "SELECT * FROM system.one WHERE dummy = 0 LIMIT 7" {\e\[1mdummy\e\[0m[^\r\n]*\r\n[^\r\n]*0}
+
+# The model is built in the background, and it predicts nothing before that, so the line is typed again
+# until its hint is shown. The only token that has followed `SELECT` is a punctuation mark.
+set attempts 0
+while {1} {
+    send -- "SELECT "
+    expect {
+        -timeout 1
+        -re {\e\[0;90m\*} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+set line "SELECT "
+
+# Every next token of the query is the only hint, and a single hint is taken with Right: the keywords, the
+# identifiers, the punctuation marks, and both numbers. After a word, the next token is predicted when a word break
+# is typed. After a punctuation mark, it is predicted at once, and it has the space that it was typed after in the
+# query that was learned: ` FROM` after the asterisk and ` 0` after the equals sign, but `one` after the dot.
+# The column of the cursor after every hint (see `expect_hint`) tells that the spaces are in the line. The query
+# that runs is the one that was learned.
+take_hint "*"
+expect_hint " FROM"
+take_hint " FROM"
+type_and_expect_hint " " "system"
+take_hint "system"
+type_and_expect_hint "." "one"
+take_hint "one"
+type_and_expect_hint " " "WHERE"
+take_hint "WHERE"
+type_and_expect_hint " " "dummy"
+take_hint "dummy"
+type_and_expect_hint " " "="
+take_hint "="
+expect_hint " 0"
+take_hint " 0"
+type_and_expect_hint " " "LIMIT"
+take_hint "LIMIT"
+type_and_expect_hint " " "7"
+take_hint "7"
+run_query "" {\e\[1mdummy\e\[0m[^\r\n]*\r\n[^\r\n]*0}
+
+# When the space is typed, the hint has none.
+type_and_expect_hint "SELECT * " "FROM"
+send -- "\003"
+expect ":) "
+set line ""
+
+# The text before the cursor is compared without regard to the case: the user who has `LIMIT` in the history
+# and types `limit` now gets the same hint. A literal in it stands for any literal: `1` here, and `0` in the history.
+type_and_expect_hint "select * from system.one where dummy = 1 limit " "7"
+send -- "\003"
+expect ":) "
+set line ""
+
+# A string literal is predicted with its value, and the closing parenthesis after it.
+run_query "SELECT upper('a string literal')" {A STRING LITERAL}
+type_and_expect_hint "SELECT upper(" "'a string literal'"
+take_hint "'a string literal'"
+expect_hint ")"
+take_hint ")"
+run_query "" {A STRING LITERAL}
+
+# A string literal that is being typed is completed as well, also when it has a space inside. Its last word is
+# what the hint continues. The hint is the only one, and is shown in the line, or the first one of a list, if the words
+# that begin with `str` are loaded already: Down and Tab take it in both cases.
+send -- "SELECT lower('a str"
+expect -re {\e\[0;90m(str)?ing literal'}
+send -- "$DOWN\t"
+run_query ")" {\e\[1mlower\('a string literal'\)\e\[0m[^\r\n]*\r\n[^\r\n]*a string literal}
+
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file"

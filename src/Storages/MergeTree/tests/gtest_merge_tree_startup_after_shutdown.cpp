@@ -54,7 +54,7 @@ std::shared_ptr<DB::StorageMergeTree> createStorage(DB::ContextMutablePtr contex
     StorageInMemoryMetadata metadata;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("a", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("a", DB::make_intrusive<DataTypeUInt64>()));
     metadata.setColumns(columns);
 
     auto order_by_ast = makeASTFunction("tuple");
@@ -66,7 +66,7 @@ std::shared_ptr<DB::StorageMergeTree> createStorage(DB::ContextMutablePtr contex
     auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
     auto partition_key = metadata.partition_key.expression_list_ast->clone();
     metadata.minmax_count_projection.emplace(
-        ProjectionDescription::getMinMaxCountProjection(columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+        ProjectionDescription::getMinMaxCountProjection(columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
     return std::make_shared<StorageMergeTree>(
         storage_id,

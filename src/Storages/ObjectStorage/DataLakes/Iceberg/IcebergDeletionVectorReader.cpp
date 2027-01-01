@@ -5,6 +5,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Puffin/PuffinBlockInputFormat.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/Exception.h>
 
@@ -15,6 +16,7 @@
 namespace DB::ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int INCORRECT_DATA;
 }
 
@@ -53,6 +55,75 @@ std::unique_ptr<roaring::Roaring64Map> readIcebergDeletionVector(
     auto bitmap = std::make_unique<roaring::Roaring64Map>();
     forEachDeletionVectorPosition(blob, [&](UInt64 position) { bitmap->add(position); });
     return bitmap;
+}
+
+std::shared_ptr<const PuffinBlobDescriptors> readPuffinBlobDescriptors(
+    const String & file_path, const ObjectStoragePtr & object_storage, ContextPtr context, LoggerPtr log)
+{
+    RelativePathWithMetadata object_info(file_path);
+    auto read_settings = context->getReadSettings();
+    read_settings.remote_fs_settings.random_access = true;
+    auto read_buffer = createReadBuffer(object_info, object_storage, context, log, read_settings);
+    /// The Puffin spec does not bound the footer, and Iceberg writers put all vectors of one write into one file.
+    auto footer = readPuffinFooter(*read_buffer, /*seekable_read=*/ true, /*limit_footer_size=*/ false);
+
+    auto descriptors = std::make_shared<PuffinBlobDescriptors>();
+    for (auto & blob : footer.blobs)
+    {
+        PuffinBlobDescriptors::Blob descriptor;
+        descriptor.type = std::move(blob.type);
+        if (descriptor.type == PUFFIN_DELETION_VECTOR_BLOB_TYPE)
+            descriptor.referenced_data_file = blob.properties.at("referenced-data-file");
+        if (!descriptors->blobs.emplace(std::pair{blob.offset, blob.length}, std::move(descriptor)).second)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Puffin file '{}' describes two blobs at offset {} and size {}",
+                file_path,
+                blob.offset,
+                blob.length);
+    }
+    return descriptors;
+}
+
+void checkIcebergDeletionVectorBlob(
+    const PuffinBlobDescriptors & descriptors,
+    Int64 content_offset,
+    Int64 content_size_in_bytes,
+    const IcebergPathFromMetadata & data_file,
+    const IcebergPathFromMetadata & puffin_file,
+    const IcebergPathResolver & path_resolver)
+{
+    auto it = descriptors.blobs.find({content_offset, content_size_in_bytes});
+    if (it == descriptors.blobs.end() || it->second.type != PUFFIN_DELETION_VECTOR_BLOB_TYPE)
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Iceberg deletion vector of data file '{}' points at offset {} and size {} of Puffin file '{}', "
+            "which is not a deletion vector blob in its footer",
+            data_file.serialize(),
+            content_offset,
+            content_size_in_bytes,
+            puffin_file.serialize());
+
+    const String & referenced_data_file = it->second.referenced_data_file;
+    if (referenced_data_file == data_file.serialize())
+        return;
+
+    /// The footer may spell the path of the data file differently, like `file:/x` for `file:///x`, as the manifest entry
+    /// of the vector may in its `referenced_data_file`: paths that resolve to one file of the storage name the same
+    /// data file, see `IcebergPathResolver::matchPositionDeleteBounds`.
+    const auto data_file_identity = path_resolver.tryStorageIdentity(data_file);
+    if (data_file_identity
+        && path_resolver.tryStorageIdentity(IcebergPathFromMetadata::deserialize(referenced_data_file)) == data_file_identity)
+        return;
+
+    throw Exception(
+        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+        "Iceberg deletion vector of data file '{}' points at the blob at offset {} of Puffin file '{}', "
+        "whose `referenced-data-file` is '{}'",
+        data_file.serialize(),
+        content_offset,
+        puffin_file.serialize(),
+        referenced_data_file);
 }
 
 }

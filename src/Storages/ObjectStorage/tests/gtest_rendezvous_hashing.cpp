@@ -1,8 +1,13 @@
+#include "config.h"
+
 #include <gtest/gtest.h>
+#include <Common/tests/gtest_global_register.h>
 #include <Core/ProtocolDefines.h>
+#include <Formats/FormatFactory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
+#include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/StorageObjectStorageStableTaskDistributor.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -13,6 +18,7 @@ using namespace DB;
 
 namespace DB::ErrorCodes
 {
+    extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int UNKNOWN_PROTOCOL;
 }
 
@@ -605,6 +611,29 @@ TEST(ObjectInfo, IdentifierWithoutFileBucketInfoKeepsReadSourceIndex)
     ASSERT_EQ(object_info.getIdentifier(/*include_file_bucket_info=*/ false), "7:dir/file.parquet");
 }
 
+TEST(ObjectInfo, KnownObjectSize)
+{
+    EXPECT_EQ(getKnownObjectSize(ObjectInfoWithFileSizeHint(RelativePathWithMetadata("a"), 42)), 42);
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo("a")), std::nullopt);
+
+    ObjectMetadata listed;
+    listed.size_bytes = 7;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", listed))), 7);
+
+    ObjectMetadata listed_empty;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", listed_empty))), 0);
+
+    /// The placeholder of a skipped metadata request.
+    ObjectMetadata placeholder;
+    placeholder.is_fetched = false;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", placeholder))), std::nullopt);
+
+    ObjectMetadata unknown_size;
+    unknown_size.size_bytes = 7;
+    unknown_size.is_size_known = false;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", unknown_size))), std::nullopt);
+}
+
 TEST(ClusterFunctionReadTaskResponse, PreservesReadSourceIndex)
 {
     ClusterFunctionReadTaskResponse response;
@@ -618,7 +647,7 @@ TEST(ClusterFunctionReadTaskResponse, PreservesReadSourceIndex)
 
     ReadBufferFromString in(serialized);
     ClusterFunctionReadTaskResponse deserialized;
-    deserialized.deserialize(in);
+    deserialized.deserialize(in, Context::getGlobalContextInstance());
 
     auto object_info = deserialized.getObjectInfo();
     ASSERT_TRUE(object_info->relative_path_with_metadata.read_source_index.has_value());
@@ -639,7 +668,7 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
 
         ReadBufferFromString in(serialized);
         ClusterFunctionReadTaskResponse deserialized;
-        deserialized.deserialize(in);
+        deserialized.deserialize(in, Context::getGlobalContextInstance());
 
         auto object_info = deserialized.getObjectInfo();
         ASSERT_EQ(object_info->archive_entry_index, std::optional<size_t>(7));
@@ -670,8 +699,43 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
 
         ReadBufferFromString in(serialized);
         ClusterFunctionReadTaskResponse deserialized;
-        deserialized.deserialize(in);
+        deserialized.deserialize(in, Context::getGlobalContextInstance());
         ASSERT_EQ(deserialized.getObjectInfo()->getPath(), "archive.zip::a");
         ASSERT_FALSE(deserialized.getObjectInfo()->archive_entry_index.has_value());
+    }
+}
+
+TEST(ClusterFunctionReadTaskResponse, FileBucketsAreReadAsTheyArrive)
+{
+    tryRegisterFormats();
+
+    std::vector<String> formats;
+#if USE_PARQUET
+    formats.push_back("Parquet");
+#endif
+#if USE_VORTEX
+    formats.push_back("Vortex");
+#endif
+
+    for (const auto & format : formats)
+    {
+        auto buckets = FormatFactory::instance().getFileBucketInfo(format);
+
+        ReadBufferFromString two_buckets(std::string_view("\x02\x05\x07"));
+        buckets->deserialize(two_buckets, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKETS_INFO);
+        EXPECT_EQ(buckets->getIdentifier(), "_5_7") << format;
+
+        /// Declares 0x14f3ffffffffffff buckets, which no allocation can hold, and ends before the first one.
+        ReadBufferFromString no_buckets(std::string_view("\xff\xff\xff\xff\xff\xff\xff\xf9\x14"));
+        std::optional<int> error_code;
+        try
+        {
+            buckets->deserialize(no_buckets, DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKETS_INFO);
+        }
+        catch (const Exception & e)
+        {
+            error_code = e.code();
+        }
+        EXPECT_EQ(error_code, std::optional<int>(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)) << format;
     }
 }

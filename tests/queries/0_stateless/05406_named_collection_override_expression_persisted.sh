@@ -37,6 +37,7 @@ CREATE NAMED COLLECTION ${NC}_s3 AS url = 'http://localhost:11111/test/', access
 # ast_fuzzer_any_query = 0: the AST fuzzer must not replay these DDLs as clones that outlive the collections.
 ${CLICKHOUSE_CLIENT} -q "
 SET ast_fuzzer_any_query = 0;
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_kv (x Int32) ENGINE = IcebergLocal(${NC}, path = concat('${P}kv_', ${T}));
 CREATE TABLE t_pos (x Int32) ENGINE = IcebergLocal(concat('${P}pos_', ${T}));
 CREATE TABLE t_lit (x Int32) ENGINE = IcebergLocal(${NC}, path = '${P}lit');
@@ -65,6 +66,7 @@ mkdir -p "${L}"
     cd "${L}" || exit 1
     ${CLICKHOUSE_LOCAL} --path db -q "
         SET allow_insert_into_iceberg = 1;
+        SET allow_nondeterministic_engine_arguments = 1;
         CREATE NAMED COLLECTION nc AS format = 'Parquet';
         CREATE DATABASE d ENGINE = Atomic;
         CREATE TABLE d.t (x Int32) ENGINE = IcebergLocal(nc, path = concat('kv_', ${T}));

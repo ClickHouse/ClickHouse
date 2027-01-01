@@ -56,6 +56,7 @@ ClickHouse を使い始めたばかりであれば、次の手順を検討して
 * データベースやテーブルが存在しなくても、それらに対する権限を付与できます。
 * テーブルが削除されても、そのテーブルに対応するすべての権限は取り消されません。つまり、後で同じ名前の新しいテーブルを作成した場合でも、すべての権限は引き続き有効です。削除されたテーブルに対応する権限を取り消すには、たとえば `REVOKE ALL PRIVILEGES ON db.table FROM ALL` クエリを実行する必要があります。
 * 権限に有効期限の設定はありません。
+* 権限の取り消しや行ポリシーの追加・変更といったアクセス権の変更は、[query cache](/ja/concepts/features/performance/caches/query-cache#changes-of-access-rights) にすでに保存されているクエリ結果には適用されません。そのため、クエリの実行に必要な権限が取り消された後でも、キャッシュエントリが期限切れになるか削除されるまでは、ユーザーがそのクエリのキャッシュされた結果を受け取れる場合があります。
 
 <div id="user-account-management">
   ### ユーザーアカウント {#user-account-management}
@@ -126,7 +127,7 @@ ROW POLICY は、テーブルデータがローカルで読み取られる場合
 ROW POLICY は、クエリが返す行をフィルタリングするものであり、行数を隠すわけではありません。[`system.tables`](/ja/reference/system-tables/tables) の `total_rows` や [`system.parts`](/ja/reference/system-tables/parts) の `rows` といったテーブルメタデータや、[`EXPLAIN ESTIMATE`](/ja/reference/statements/explain#explain-estimate)、クエリ進捗の `read_rows`、[`max_rows_to_read`](/ja/reference/settings/session-settings/max-rows#max_rows_to_read) による制限といったクエリ統計には、ポリシーによって非表示になっている行が含まれる場合があります。
 
 <Note>
-  ROW POLICY が有効なのは、readonly アクセス権限がある場合に限られます。テーブルを変更したり、テーブル間でパーティションをコピーしたりできる場合、ROW POLICY による制限は実質的に意味をなさなくなります。
+  ROW POLICY に依存してよいのは、サーバー全体で読み取り専用アクセス権限しか持たないユーザーに限られます。書き込み権限や DDL 権限があると、たとえ他のテーブルに対するものであっても、ROW POLICY を回避される可能性があります。
 </Note>
 
 管理クエリ:

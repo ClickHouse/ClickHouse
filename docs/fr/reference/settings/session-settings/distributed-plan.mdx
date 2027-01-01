@@ -59,6 +59,23 @@ Valeurs possibles :
 * `LZ4HC` — utiliser le codec LZ4HC avec son niveau par défaut, 9. La compression est nettement plus lente qu&#39;avec `LZ4`.
 * `ZSTD` — utiliser le codec ZSTD avec le niveau défini par [distributed&#95;plan&#95;exchange&#95;zstd&#95;compression&#95;level](/fr/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level).
 
+## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="65536" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "Nouveau paramètre : l’exchange en streaming d’un plan de requête distribué regroupe l’envoi des petits paquets d’états d’agrégation. Les versions antérieures envoyaient chaque paquet immédiatement."}]}]} />
+
+L’exchange en streaming d’un plan de requête distribué met en attente les petits paquets des compartiments d’états d’agrégation et les envoie ensemble, de sorte qu’une seule écriture sur le socket peut transmettre de nombreux paquets. Un flux envoie ses paquets en attente lorsqu’ils atteignent ce nombre d’octets ou lorsque son entrée se termine ; le paquet qui atteint la limite est inclus. Un paquet qui atteint à lui seul ce nombre d’octets n’est pas mis en attente : le flux l’envoie séparément, après les paquets en attente.
+
+Seul un flux comportant une colonne d’états d’agrégation met des paquets en attente, et uniquement ceux des fragments qui possèdent un numéro de compartiment. Une agrégation partielle produit ces fragments les uns après les autres une fois qu’elle a lu toute son entrée ; un paquet en attente n’est donc soumis à aucune limite de temps. Le récepteur reçoit un paquet en attente plus tard : une fusion qui produit son ensemble de résultats compartiment par compartiment (voir `distributed_aggregation_memory_efficient`) produit donc ses premières lignes plus tard. Un ensemble de résultats final qui comporte lui-même une colonne d’états (une fonction d’agrégation avec le combinateur `-State`) est mis en attente de la même manière : lorsqu’il arrive compartiment par compartiment, un paquet en attente attend les compartiments suivants.
+
+Valeurs possibles :
+
+* 0 - chaque paquet est envoyé immédiatement.
+* Entier positif - le nombre d’octets de paquets en attente à partir duquel un flux les envoie.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />

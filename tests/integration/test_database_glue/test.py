@@ -355,6 +355,43 @@ def test_show_tables_hides_unreadable_tables(started_cluster):
     assert sorted(show_tables) == sorted(names_only)
 
 
+def test_unreadable_tables_are_described_but_not_read(started_cluster):
+    """
+    A table that is in the Glue catalog but that ClickHouse cannot read, addressed by its name:
+    `SHOW CREATE TABLE` describes it with the columns of the catalog, and a read tells why it is unreadable.
+    """
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_unreadable_{uuid.uuid4().hex[:8]}"
+    namespace = f"{test_ref}_ns"
+    load_catalog_impl(started_cluster).create_namespace(namespace)
+
+    # Glue also returns the previous name of a renamed column, marked as not current.
+    columns = [
+        {"Name": "id", "Type": "bigint"},
+        {"Name": "v", "Type": "string", "Parameters": {"iceberg.field.optional": "true"}},
+        {"Name": "ts", "Type": "timestamp_nano"},
+        {"Name": "old", "Type": "int", "Parameters": {"iceberg.field.current": "false"}},
+    ]
+    # A Delta Lake table, a table without a type, and an Iceberg table whose location has no metadata files.
+    tables = {
+        f"{test_ref}_delta": ("delta", "unsupported table_type 'delta'"),
+        f"{test_ref}_untyped": (None, "no table_type"),
+        f"{test_ref}_dangling": ("ICEBERG", "Could not determine metadata_location"),
+    }
+    for table, (table_type, _) in tables.items():
+        create_glue_table_directly(started_cluster, namespace, table, table_type=table_type, columns=columns)
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+
+    for table, (_, reason) in tables.items():
+        name = f"{CATALOG_NAME}.`{namespace}.{table}`"
+        create = node.query(f"SHOW CREATE TABLE {name}")
+        assert "`id` Int64" in create and "`v` Nullable(String)" in create and "`ts` DateTime64(9)" in create, create
+        assert "`old`" not in create and "ENGINE = Other" in create, create
+        assert reason in node.query_and_get_error(f"SELECT * FROM {name}")
+
+
 def drop_clickhouse_glue_table(
     node, database_name, table_name
 ):
@@ -838,6 +875,45 @@ def test_insert(started_cluster):
     node.query(f"INSERT INTO {CATALOG_NAME}.`{root_namespace}.{table_name}` VALUES (NULL, 'AAPL', 193.24, 193.31, tuple('bot'), NULL);", settings={"allow_insert_into_iceberg": 1, 'write_full_path_in_iceberg_metadata': 1})
     catalog.load_table(f"{root_namespace}.{table_name}")
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`") == "\\N\tAAPL\t193.24\t193.31\t('bot')\t{}\n"
+
+
+def test_insert_snapshot_interval(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "max_insert_threads": 1,
+        "max_threads": 1,
+        "max_block_size": 100,
+        "min_insert_block_size_rows": 100,
+        "min_insert_block_size_bytes": 0,
+    }
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_glue_table(started_cluster, node, root_namespace, table_name, "(x Int64)")
+
+    node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
+    node.query(
+        f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
+    )
+
+    catalog = load_catalog_impl(started_cluster)
+    table = catalog.load_table(f"{root_namespace}.{table_name}")
+    snapshots = table.metadata.snapshots
+    assert len(snapshots) == 11
+    for parent, child in zip(snapshots, snapshots[1:]):
+        assert child.parent_snapshot_id == parent.snapshot_id
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
+    assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
+    assert len(table.scan().to_arrow()) == 2000
+
+    assert node.query(f"SELECT count(), sum(x) FROM {table_ref}") == f"2000\t{sum(range(2000))}\n"
 
 
 def test_create(started_cluster):
@@ -1982,6 +2058,12 @@ def test_table_without_metadata_location(started_cluster):
     create_table_result = node.query(f"SHOW CREATE TABLE {db_name}.`{root_namespace}.{table_name}`")
     assert "Iceberg" in create_table_result, f"Expected Iceberg engine in: {create_table_result}"
 
+    # A database without storage credentials in its engine arguments: the catalog finds the metadata file
+    # with its own credentials.
+    create_clickhouse_glue_database(started_cluster, node, db_name, with_credentials=False)
+    result = node.query(f"SELECT id, value FROM {db_name}.`{root_namespace}.{table_name}` ORDER BY id")
+    assert result == "row1\t1.5\nrow2\t2.5\nrow3\t3.5\n", f"Unexpected result: {result}"
+
     node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
 
 
@@ -2368,19 +2450,17 @@ def test_sts_external_id(started_cluster):
 
 def test_sts_credential_refresh_on_expired_token(started_cluster):
     """When an S3 read fails mid-query with an `ExpiredToken`-style error,
-    `GlueCatalog::getCredentialsConfigurationCallback` should fire and the read
-    should recover with freshly-vended STS credentials.
+    the credentials source that `GlueCatalog` puts into `TableMetadata` should give new ones,
+    and the read should recover with freshly-vended STS credentials.
 
-    Without the override (the previous behavior), the catalog inherits the default
-    `std::nullopt` from `ICatalog::getCredentialsConfigurationCallback`,
-    `ReadBufferFromS3::processException` skips the refresh branch, and the read
-    surfaces the `ExpiredToken` to the user.
+    Without the source, the S3 client cannot get new credentials, and the read surfaces
+    the `ExpiredToken` to the user.
 
     The `s3_send_request_throw_expired_token` failpoint fires inside
-    `ReadBufferFromS3::sendRequest`, so it covers both `nextImpl`-driven
+    `S3::Client::GetObject`, so it covers both `nextImpl`-driven
     streaming reads and the `readBigAt` range-read path that Parquet column-chunk
     reads go through. It is `ONCE`, so only the first S3 GET fails — the
-    subsequent retry triggered by the credentials refresh callback succeeds.
+    repeated request with the refreshed credentials succeeds.
     """
     node = started_cluster.instances["node1"]
 
@@ -2427,55 +2507,60 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
         f"Baseline query returned {pre_failpoint}, expected {int(expected_sum)}"
     )
 
-    qid_select = uuid.uuid4().hex
-    node.query("SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token")
-    try:
-        result = node.query(
-            f"SELECT sum(value) FROM {db_name}.`{root_namespace}.{table_name}` "
-            "SETTINGS max_threads = 1",
-            query_id=qid_select,
+    # The failpoint is global to the server and fires once, so a background S3 read (e.g. of a table definition
+    # on the database disk) can take it before the query. Repeat until the query takes it.
+    failpoint_fired = 0
+    for _ in range(10):
+        qid_select = uuid.uuid4().hex
+        node.query("SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token")
+        try:
+            result = node.query(
+                f"SELECT sum(value) FROM {db_name}.`{root_namespace}.{table_name}` "
+                "SETTINGS max_threads = 1",
+                query_id=qid_select,
+            )
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
+
+        assert result.strip() == str(int(expected_sum)), (
+            f"Expected sum {int(expected_sum)} after refresh-driven retry, got: {result}"
         )
-    finally:
-        node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
 
-    assert result.strip() == str(int(expected_sum)), (
-        f"Expected sum {int(expected_sum)} after refresh-driven retry, got: {result}"
-    )
+        node.query("SYSTEM FLUSH LOGS system.text_log")
 
-    node.query("SYSTEM FLUSH LOGS system.text_log")
+        failpoint_fired = int(
+            node.query(
+                "SELECT count() FROM system.text_log "
+                "WHERE message LIKE 'S3 rejected the credentials%' "
+                "AND message LIKE '%ExpiredToken%' "
+                f"AND query_id = '{qid_select}'"
+            ).strip()
+        )
+        if failpoint_fired:
+            break
 
     # Diagnostic: confirm the failpoint actually tripped. If this assertion fails,
     # the test environment did not reach the credential-refresh code path at all
     # (e.g. column chunks completed in a single `nextImpl` call); the refresh-log
     # assertion below would be vacuous.
-    failpoint_fired = int(
-        node.query(
-            "SELECT count() FROM system.text_log "
-            "WHERE message LIKE '%Caught exception while reading S3 object%' "
-            "AND message LIKE '%ExpiredToken%' "
-            "AND event_time >= now() - INTERVAL 5 MINUTE"
-        ).strip()
-    )
     assert failpoint_fired >= 1, (
-        "Failpoint `s3_send_request_throw_expired_token` did not fire — "
-        "`processException` was never invoked, so the credentials-refresh "
+        "Failpoint `s3_send_request_throw_expired_token` did not fire for the tested query in 10 attempts - "
+        "the S3 client never saw `ExpiredToken`, so the credentials-refresh "
         "code path was not exercised."
     )
 
-    # The `LOG_DEBUG` in `GlueCatalog::getCredentialsConfigurationCallback` must
-    # have fired — its absence would mean the override is not in place and the
-    # retry was attributable to some other path.
+    # The `LOG_DEBUG` in `AWSCredentialsSource::fetch` must have fired — its absence would mean
+    # that the source is not in place and the retry was attributable to some other path.
     refresh_log_count = int(
         node.query(
             "SELECT count() FROM system.text_log "
-            "WHERE message LIKE '%Refreshing AWS credentials%after expired token%' "
-            "AND event_time >= now() - INTERVAL 5 MINUTE"
+            "WHERE message LIKE '%Refreshing AWS credentials%' "
+            f"AND query_id = '{qid_select}'"
         ).strip()
     )
     assert refresh_log_count >= 1, (
-        "The failpoint fired but `GlueCatalog::getCredentialsConfigurationCallback` "
-        "was not invoked — the override is missing or not wired into "
-        "`StorageS3Configuration::createObjectStorage`"
+        "The failpoint fired but the credentials source of `GlueCatalog` was not asked — "
+        "it is missing or not wired into `StorageS3Configuration::createObjectStorage`"
     )
 
     node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
@@ -2613,7 +2698,8 @@ def test_listing_propagates_non_not_found_error(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         # `name = 'ns.table'` is pushed down, so the failing call is the single-namespace listing -- the
@@ -2673,7 +2759,8 @@ def test_exists_table_answers_only_from_not_found(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         error = node.query_and_get_error(

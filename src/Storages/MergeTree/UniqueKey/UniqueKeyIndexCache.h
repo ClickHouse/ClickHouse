@@ -25,7 +25,8 @@ class UniqueKeyIndexCacheBacking;
 /// use as `BlockBasedTableOptions::block_cache`, delegating storage to a
 /// ClickHouse `CacheBase` so that all memory accounting flows through
 /// `system.caches` via `UniqueKeyIndexCacheBytes` /
-/// `UniqueKeyIndexCacheEntries` CurrentMetrics.
+/// `UniqueKeyIndexCacheEntries` CurrentMetrics. Entries and their blocks are the server's: the backing is server-owned
+/// and readers call in under `ServerOwnedMemoryScope`.
 ///
 /// Layering:
 ///
@@ -74,6 +75,9 @@ class UniqueKeyIndexCacheBacking;
 ///     the entry could not be refed"). Per-handle refcounting is therefore
 ///     not maintained and `Release` is unconditionally final.
 ///   - `GetPinnedUsage()` returns 0 — pinned bytes are not tracked.
+///
+/// RocksDB callbacks must not throw, so the overrides that reach the backing ignore the memory limit
+/// (`LockMemoryExceptionInThread`): the global limit can overshoot by an entry.
 ///
 /// `Release(handle, erase_if_last_ref=true)` honors the spec contract:
 /// erases only when the entry's `shared_ptr` use_count and identity confirm

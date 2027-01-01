@@ -7,8 +7,6 @@
 2
 2
 2
--- memory estimate of the sorter with the maximum block size
-[0,2,1]
 -- count of Npy rows with the maximum block size
 3
 -- empty 'medium' state of quantilesTiming

@@ -42,8 +42,6 @@ $CLICKHOUSE_CLIENT -q "
     FROM numbers(3000)
     SETTINGS engine_file_truncate_on_insert = 1, output_format_vortex_string_as_string = 0"
 
-echo "The Utf8 file is smaller: $(( $(stat -c %s "$WORKING_DIR/utf8.vortex") < $(stat -c %s "$WORKING_DIR/binary.vortex") ))"
-
 run_and_report_events() {
     local file=$1
     local condition=$2

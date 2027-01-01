@@ -1,6 +1,5 @@
 #include <Functions/FunctionFactory.h>
 
-#include <Columns/ColumnMap.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/IFunction.h>
@@ -44,7 +43,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -62,7 +61,7 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t /* input_rows_count */) const override
     {
         auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 0);
-        return ColumnMap::create(TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(tags_vector));
+        return TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(tags_vector);
     }
 };
 

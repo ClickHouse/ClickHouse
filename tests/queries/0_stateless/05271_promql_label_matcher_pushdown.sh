@@ -46,8 +46,8 @@ function check()
         FROM
         (
             SELECT
-                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQueryRange('prometheus', '$2', 100, 130, 10) ORDER BY tags)) AS a,
-                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQueryRange('prometheus', '$3', 100, 130, 10) ORDER BY tags)) AS b
+                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQuery('prometheus', '$2', start_time = 100, end_time = 130, step = 10) ORDER BY tags)) AS a,
+                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQuery('prometheus', '$3', start_time = 100, end_time = 130, step = 10) ORDER BY tags)) AS b
         )"
 }
 
@@ -77,6 +77,7 @@ check subquery 'max_over_time(rate(req{job="api"}[20s])[30s:10s]) / on(job, inst
 check scalar '100 * rate(req{job="api"}[30s]) / on(job, instance) rate(lim[30s])' "$(b '100 * rate(req{job="api"}[30s])') / on(job, instance) $(b 'rate(lim[30s])')"
 check quantile_over_time 'quantile_over_time(0.5, req{job="api"}[30s]) / on(job, instance) quantile_over_time(0.5, lim[30s])' "$(b 'quantile_over_time(0.5, req{job="api"}[30s])') / on(job, instance) $(b 'quantile_over_time(0.5, lim[30s])')"
 check predict_linear 'predict_linear(req{job="api"}[30s], 10) / on(job, instance) predict_linear(lim[30s], 10)' "$(b 'predict_linear(req{job="api"}[30s], 10)') / on(job, instance) $(b 'predict_linear(lim[30s], 10)')"
+check integral 'integral(req{job="api"}[30s]) / on(job, instance) integral(lim[30s])' "$(b 'integral(req{job="api"}[30s])') / on(job, instance) $(b 'integral(lim[30s])')"
 check comparison 'req{job="api"} > bool on(job, instance) lim' "$(b 'req{job="api"}') > bool on(job, instance) $(b 'lim')"
 check comparison_several_metrics '({__name__=~"req|opt"} > 0) and on(job, instance) lim{job="api"}' "$(b '{__name__=~"req|opt"} > 0') and on(job, instance) $(b 'lim{job="api"}')"
 check contradiction 'req{job="api"} / on(job, instance) lim{job="db"}' "$(b 'req{job="api"}') / on(job, instance) $(b 'lim{job="db"}')"
@@ -91,18 +92,18 @@ check absent 'absent(req{instance="i3"}) / ignoring(team) lim{job="api", instanc
 check fusion 'sum by (job) (req{job="api"}) / sum by (job) (req)' "$(b 'sum by (job) (req{job="api"})') / $(b 'sum by (job) (req)')"
 
 echo "-- a duplicate series in a matched group is still an error"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'req{instance=\"i3\"} / on(instance) lim', 100, 130, 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', '(lim / on(instance) req) / on(instance) req{instance=\"i1\"}', 100, 130, 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'req{instance=\"i3\"} / on(instance) lim', start_time = 100, end_time = 130, step = 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', '(lim / on(instance) req) / on(instance) req{instance=\"i1\"}', start_time = 100, end_time = 130, step = 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
 
 echo "-- a duplicate series on the one side is an error only at steps where the matched series has a value"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'req{instance=\"i1\"} / on(instance) lim', 100, 130, 10) ORDER BY tags"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'req{instance=\"i1\"} / on(instance) group_left lim', 100, 130, 10) ORDER BY tags"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'req{instance=\"i1\"} / on(instance) lim', start_time = 100, end_time = 130, step = 10) ORDER BY tags"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'req{instance=\"i1\"} / on(instance) group_left lim', start_time = 100, end_time = 130, step = 10) ORDER BY tags"
 
 echo "-- as in Prometheus, a duplicate series after dropping the metric name is an error in any group"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'rate({__name__=~\"m1|m2\"}[30s]) / on(a) m1{a=\"1\"}', 100, 130, 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'rate({__name__=~\"m1|m2\"}[30s]) / on(a) m1{a=\"1\"}', start_time = 100, end_time = 130, step = 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
 
 echo "-- as in Prometheus, duplicate left series of a one-to-one match are an error only in a matched group"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'lim / on(instance) req{instance=\"i1\"}', 100, 130, 10) ORDER BY tags"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'lim / on(instance) req{instance=\"i1\"}', start_time = 100, end_time = 130, step = 10) ORDER BY tags"
 
 # Prints the label values each selector filters by. EXPLAIN keeps the selector filters in the plan only for an empty table.
 # Only the filter lines are looked at: the join with the time ranges table lists `metric_name` among its input columns too.
@@ -111,7 +112,7 @@ function selectors()
     echo "$1"
     $CLIENT -q "
         SELECT DISTINCT arrayStringConcat(extractAll(explain, '= \'([a-z0-9]+)\''), ' ') AS filter
-        FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))
+        FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus_empty', '$1', start_time = 100, end_time = 130, step = 10))
         WHERE explain LIKE '%Filter column:%metric_name%'
         ORDER BY filter"
 }
@@ -121,6 +122,7 @@ $CLIENT -n -q "DROP TABLE IF EXISTS prometheus_empty; CREATE TABLE prometheus_em
 echo "-- the selectors read"
 selectors 'rate(lim[30s]) / on(instance) rate(req{instance="i1"}[30s])'
 selectors 'rate(req{instance="i1"}[30s]) / on(instance) rate(lim[30s])'
+selectors 'integral(lim[30s]) / on(instance) integral(req{instance="i1"}[30s])'
 selectors 'req{job="api"} / on(job, instance) lim{instance="i2"}'
 selectors 'req{job="api"} / ignoring(team) lim{team="t1"}'
 selectors 'sum by (job) (rate(req{job="api"}[30s])) / on(job) sum by (job) (rate(lim[30s]))'
@@ -157,7 +159,7 @@ function reads()
 {
     $CLIENT -q "
         SELECT countIf(explain LIKE '%metric_name = %'), countIf(explain LIKE '%Join (JOIN FillRightFirst)%')
-        FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))"
+        FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus_empty', '$1', start_time = 100, end_time = 130, step = 10))"
 }
 
 echo "-- the two sides become the same, so they are read once"

@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "새로운 설정"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "적응형 코덱 선택을 운영 환경에서 사용할 수 있습니다. 기본값은 변경되지 않았습니다."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "새로운 설정"}]}]} />
 
 블록의 비용 산정이란 모든 후보 코덱으로 블록을 압축한 뒤 출력이 가장 작은 결과를 채택하는 것을 의미합니다. `enable_adaptive_codec_selection`을 사용하면 컬럼 스트림이 이 설정값만큼의 블록으로 구성된 윈도우로 분할됩니다. 각 윈도우에서 1개의 블록이 표본(sample)이 되어 비용이 산정되며, 나머지 블록은 이 블록에서 선정된 코덱을 재사용합니다.
 선정된 코덱을 재사용하는 블록의 원본 바이트당 기록량이 비용 산정 블록에서 차순위 코덱이 기록한 양보다 많으면 해당 블록의 비용을 다시 산정합니다. 어떤 코덱으로도 비용 산정 블록의 크기를 줄이지 못하면 선정된 코덱이 없으므로 다음 블록의 비용을 산정합니다.
@@ -87,11 +85,11 @@ true로 설정하면 CollapsingMergeTree 또는 VersionedCollapsingMergeTree 테
 
 <SettingsInfoBlock type="String" default_value="basic, uniq_v2" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "기본 자동 통계에서 `minmax` 통계 타입을 `basic`(`minmax`의 상위 집합)으로 대체하고, 삽입 시 오버헤드와 메모리 사용량을 줄이기 위해 `uniq`도 `uniq_v2`로 대체합니다"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "minmax, uniq"},{"label": "기본적으로 자동 통계를 활성화합니다"}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "새로운 설정"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "26.7에서 `minmax, uniq`를 `basic, uniq_v2`로 대체했습니다(`basic`은 사용 중단 권고된 `minmax`의 상위 집합이며, `uniq_v2`는 삽입, 머지 및 메모리 측면에서 오버헤드가 더 적습니다). 이 변경 사항은 26.4에 기록되어 있으므로, 26.4~26.6 버전과의 `compatibility`를 설정해도 `minmax, uniq`로 되돌아가지 않습니다."}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "basic, uniq_v2"},{"label": "기본적으로 자동 통계를 활성화합니다. 26.4~26.6 버전은 `minmax, uniq`로 배포되었지만, 이 버전들과의 `compatibility`를 설정하면 `basic, uniq_v2`가 적용됩니다. 통계는 쿼리 계획에만 영향을 주고 결과에는 영향을 주지 않으며, 모든 파트의 큰 `uniq` 상태(state)를 머지하면 최신 버전에서 쿼리 계획 수립이 몇 배나 느려지기 때문입니다."}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "새로운 설정"}]}]} />
 
 모든 적합한 컬럼에 대해 자동으로 계산할 통계 타입의 쉼표로 구분된 목록입니다.
 지원되는 통계 타입: basic, tdigest, countmin, uniq, uniq&#95;v2.
-`minmax` 통계 타입은 더 이상 권장되지 않습니다. `basic`의 부분 집합이므로 대신 `basic`을 사용해야 합니다.
+`minmax` 통계 타입은 사용 중단 권고 상태입니다. `basic`의 부분 집합이므로 대신 `basic`을 사용해야 합니다.
 
 ## background_task_preferred_step_execution_time_ms {#background_task_preferred_step_execution_time_ms}
 
@@ -148,6 +146,19 @@ true로 설정하면 CollapsingMergeTree 또는 VersionedCollapsingMergeTree 테
 비활성화된 상태로 두면 삽입/머지 속도는 이전과 동일하게 유지되며, 활성화하면
 희소 직렬화가 가능한 각 컬럼마다 O(rows) 패스가 추가됩니다.
 
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "새로운 설정"}]}]} />
+
+각 `ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE` 명령의 영향을 받은 행 수를 집계하여
+[system.mutations](/ko/reference/system-tables/mutations)의 `affected_rows` 컬럼에 표시합니다. 이 설정이 비활성화된 동안
+뮤테이션이 적용된 파트는 `affected_rows`에 집계되지 않습니다.
+
+집계를 수행하면 뮤테이션이 적용된 파트의 각 블록에 명령의 인덱스를 담은 임시 컬럼이 추가되고, 여러 `DELETE` 명령으로
+모든 행이 삭제된 파트는 한 번 더 읽게 됩니다. 영향받은 행 수보다 이 비용이 더 중요하다면 이 설정을 비활성화하십시오.
+
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 
 <SettingsInfoBlock type="DeduplicateMergeProjectionMode" default_value="throw" />
@@ -196,6 +207,23 @@ Keeper와 왕복 통신하지 않고도 중복을 감지할 수 있습니다.
 예를 들어 `FirstApplicable(PCO, ZSTD(3))`은 숫자는 `PCO`로, 그 외 데이터는 `ZSTD(3)`으로 압축합니다. 지정된 코덱 중 최소 하나는
 모든 데이터 타입에 적용할 수 있어야 하며, 손실 압축 코덱은 포함할 수 없습니다.
 기본값: 빈 문자열(정의되지 않음)입니다.
+
+## delay_merges_after_startup_seconds {#delay_merges_after_startup_seconds}
+
+<SettingsInfoBlock type="UInt64" default_value="60" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "60"},{"label": "서버 시작 후 백그라운드 머지를 지연시키는 새로운 설정"}]}]} />
+
+서버가 시작 시 로드하는 테이블의 백그라운드 머지는 테이블이 시작되고 이 설정에 지정된 초만큼
+지난 뒤에야 시작됩니다. 따라서 재시작 직후의 첫 쿼리가 머지와 리소스를 두고
+경쟁하지 않습니다. 이 서버에서 해당 테이블에 첫 `INSERT`, `OPTIMIZE`,
+뮤테이션 또는 경량 업데이트가 수행되면 지연이 종료됩니다.
+`ReplicatedMergeTree` 테이블의 레플리카는 복제 큐의 머지를 연기하며, 병합된 파트로
+가져올 머지도 함께 연기합니다. 따라서 `SYSTEM SYNC REPLICA` 및 다른 레플리카에서 시작된
+뮤테이션은 지연이 끝날 때까지 대기할 수 있습니다. `CREATE TABLE`로 생성되었거나,
+`ATTACH TABLE`로 연결되었거나, `UNDROP TABLE`로 복원된 테이블은 지연되지 않습니다. 파티션에
+활성 데이터 파트(active parts)가 `parts_to_delay_insert`개 이상 있는 동안에는 머지가 지연되지 않습니다.
+0으로 설정하면 지연이 비활성화됩니다.
 
 ## 디스크 {#disk}
 
@@ -252,7 +280,9 @@ Possible values:
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
 완료된 뮤테이션에 대한 레코드를 몇 개까지 유지할지 지정합니다. 0이면
-모두 유지합니다.
+완료된 뮤테이션 엔트리를 하나도 유지하지 않습니다. 즉, 뮤테이션이 완료되면 해당 엔트리는
+백그라운드 정리 작업을 통해 제거됩니다. 모든 엔트리를 유지하려면 큰 값을
+설정하십시오(이전 버전에서는 0으로 설정하면 모든 엔트리가 유지되었습니다).
 
 ## force_read_through_cache_for_merges {#force_read_through_cache_for_merges}
 
@@ -578,13 +608,38 @@ below the threshold)`에 비례합니다.
 
 이 설정과 관계없이 디스크에 저장된 이전 포맷 패치는 계속 읽을 수 있습니다.
 
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "마지막 TTL 머지 시간을 파트에 저장하여 재시작 후에도 `merge_with_ttl_timeout`이 유지되도록 하는 새로운 설정입니다."}]}]} />
+
+삭제 TTL을 사용한 마지막 머지 시간과 재압축 TTL을 사용한 마지막 머지 시간을 파트의
+`ttl.txt` 파일에 저장하고, 이 시간을 기준으로 `merge_with_ttl_timeout` 및 `merge_with_recompression_ttl_timeout`을
+계산합니다. 이 설정을 사용하지 않으면 시간은 메모리에만 보관됩니다. 따라서 서버를 재시작하면 만료된
+행(rows)이 있는 모든 파티션에서 TTL 머지가 한꺼번에 수행되며, `ReplicatedMergeTree` 테이블의 각 레플리카는 자신이 직접 할당한 TTL 머지를 기준으로 타임아웃을
+계산합니다.
+
+비활성화하면 저장된 시간은 무시되며, `ttl.txt`를 다시 쓰는 머지와 뮤테이션도
+이 시간을 새 파트에 이어 기록하지 않습니다.
+
+모든 레플리카를 이 설정을 지원하는 버전으로 업그레이드한 후에만 활성화하십시오. 이전 버전은
+시간 정보 없이 `ttl.txt`를 쓰기 때문에, 이전 버전에서 실행된 TTL 머지 결과는 이 설정을 사용해 실행한 동일한 머지 결과와 바이트 수준에서 동일하지 않습니다.
+따라서 나중에 해당 머지를 커밋하는 레플리카는 병합된 파트를 가져와야 합니다.
+
+모든 레플리카에서 동일한 값을 사용하십시오. `ALTER TABLE ... MODIFY SETTING`은 복제되지 않으므로 `ON CLUSTER`를 사용하십시오.
+값이 서로 다르면 머지되거나 변경 적용된 파트의 체크섬이 달라질 수 있으며, 이 경우 레플리카는 해당 파트를 가져와야 합니다.
+
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "기본적으로 데이터 타입 직렬화 버전을 중첩 타입에 전파합니다"}]}]} />
 
-true인 경우, string&#95;serialization&#95;version과 같은 직렬화 버전이 Array/Map/Nullable/JSON/etc.와 같은 중첩 타입 내부로 전파됩니다. 비활성화하면 직렬화 버전은 이 타입의 최상위 컬럼과 Tuple el에만 적용됩니다
+`string_serialization_version`과 같은 직렬화 버전을 `Array`, `Map`, `Nullable`, `Variant`, `JSON` 내부에
+중첩된 타입에도 적용할지 여부를 제어합니다.
+
+비활성화하면 직렬화 버전은 최상위 컬럼과 `Tuple` 원소에만 적용됩니다.
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -766,6 +821,16 @@ ClickHouse는 정책에 포함되지 않은 정의되지 않은 디스크의 데
 데이터 파트를 생성하도록 이 값을 `basic`으로 설정하십시오. upgrade가 완료되면
 해당 기능을 활성화하기 위해 `with_types`(또는 `with_missing_columns`)로 전환하십시오.
 
+## serialize_statistics_bounds_with_column_type {#serialize_statistics_bounds_with_column_type}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새로운 설정"}]}]} />
+
+이 설정을 활성화하면 `minmax` 및 `basic` 통계의 최솟값과 최댓값을 `V4`의 범용 `Field` 인코딩 대신 컬럼 타입의 직렬화 방식을 사용해 통계 파일 포맷 `V5`로 기록합니다.
+이전 버전은 `V5` 통계 파일을 읽을 수 없으므로, 모든 레플리카를 업그레이드하기 전에는 이 설정을 활성화하지 마십시오.
+다운그레이드한 후에는 이 설정이 활성화된 상태에서 기록된 파트의 통계를 다시 구체화해야 합니다.
+
 ## share_nested_offsets {#share_nested_offsets}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -820,20 +885,26 @@ INSERT 중에는 배열 크기가 서로 같은지 검증합니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "별도 크기 정보를 사용하는 최신 포맷으로 변경"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "새로운 설정"}]}]} />
 
-최상위 `String` 컬럼의 직렬화 포맷을 제어합니다.
+`String` 컬럼의 직렬화 포맷을 제어합니다.
 
 이 설정은 `serialization_info_version`이 &quot;with&#95;types&quot; 이상으로 설정된 경우에만 적용됩니다.
-`with_size_stream`으로 설정하면 최상위 `String` 컬럼은 문자열 길이를 저장하는 별도의
+`with_size_stream`으로 설정하면 `String` 컬럼은 문자열 길이를 저장하는 별도의
 `.size` 서브컬럼을 사용해 직렬화되며, 인라인으로 저장되지 않습니다. 이렇게 하면 실제 `.size`
 서브컬럼을 사용할 수 있고 압축 효율도 향상될 수 있습니다.
 
-중첩된 `String` 타입(예: `Nullable`, `LowCardinality`, `Array`, `Map` 내부)은
-`Tuple` 안에 있는 경우를 제외하면 영향을 받지 않습니다.
+기본적으로 이 설정은 `Array`, `Map`, `Nullable`, `Variant`, `JSON`과 같은 중첩 타입 내부의
+`String` 타입에도 적용됩니다. 적용 범위를 최상위 컬럼과 `Tuple` 원소로 제한하려면
+`propagate_types_serialization_versions_to_nested_types`를 `false`로 설정하십시오.
+
+압축 코덱이 문자열 길이 분포를 효과적으로 압축하지 못하면, 별도의 `.size` 스트림이 인라인 길이보다
+더 많은 디스크 공간을 차지할 수 있습니다. 이 현상은 낮은 압축 레벨의 `ZSTD` 코덱을 사용하는 `Map` 컬럼의
+`String` 값에서 특히 두드러질 수 있습니다. 해당 데이터에서 `single_stream`의 저장 공간 절감 효과가
+`.size` 서브컬럼의 이점보다 크다면 `single_stream`을 사용하십시오.
 
 가능한 값:
 
 * `single_stream` — 크기 정보를 인라인으로 저장하는 표준 직렬화 포맷을 사용합니다.
-* `with_size_stream` — 최상위 `String` 컬럼에 별도의 크기 스트림을 사용합니다.
+* `with_size_stream` — `String` 컬럼에 별도의 크기 스트림을 사용합니다.
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

@@ -11,27 +11,22 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTPublicSSHKey.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Poco/LRUCache.h>
 
 #include <fmt/format.h>
 
 #include <algorithm>
 
 #include <boost/algorithm/hex.hpp>
-#include <Poco/SHA1Engine.h>
 
 #include "config.h"
 
-#if USE_SSL
-#    include <openssl/rand.h>
-#    include <openssl/err.h>
-#    include <Common/Crypto/X509Certificate.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/sha.h>
 
-#if USE_BCRYPT
-#     include <bcrypt.h>
-#endif
+#include <openssl/rand.h>
+#include <openssl/err.h>
+#include <Common/Crypto/Bcrypt.h>
+#include <Common/Crypto/X509Certificate.h>
 
 namespace CurrentMetrics
 {
@@ -54,71 +49,52 @@ namespace ErrorCodes
 }
 
 
-AuthenticationData::Digest AuthenticationData::Util::encodeSHA256(std::string_view text [[maybe_unused]])
+AuthenticationData::Digest AuthenticationData::Util::encodeSHA256(std::string_view text)
 {
-#if USE_SSL
     Digest hash;
     hash.resize(32);
     ::DB::encodeSHA256(text, hash.data());
     return hash;
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
-#endif
 }
 
-AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::string_view password [[maybe_unused]], std::string_view salt [[maybe_unused]])
+AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::string_view password, std::string_view salt)
 {
-#if USE_SSL
     std::vector<uint8_t> salt_digest;
     for (auto elem : base64Decode(String(salt)))
         salt_digest.push_back(elem);
     auto salted_password = pbkdf2SHA256(password, salt_digest, 4096);
     return salted_password;
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SCRAM SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
-#endif
 }
 
 
 AuthenticationData::Digest AuthenticationData::Util::encodeSHA1(std::string_view text)
 {
-    Poco::SHA1Engine engine;
-    engine.update(text.data(), text.size());
-    const auto & digest = engine.digest();
-    return Digest(digest.begin(), digest.end());
+    Digest digest(SHA_DIGEST_LENGTH);
+    DB::encodeSHA1(text.data(), text.size(), digest.data());
+    return digest;
 }
 
-AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text [[maybe_unused]], int workfactor [[maybe_unused]])
+AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text, int workfactor)
 {
-#if USE_BCRYPT
-    if (text.size() > 72)
+    if (text.size() > Bcrypt::MAX_PASSWORD_SIZE)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "bcrypt does not support passwords with a length of more than 72 bytes");
 
-    char salt[BCRYPT_HASHSIZE];
-    Digest hash;
-    hash.resize(64);
+    /// `Bcrypt::hashPassword` ends a password at its first zero byte, so it would hash only the bytes before it.
+    if (text.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "bcrypt does not support passwords containing a zero byte");
 
-    int ret = bcrypt_gensalt(workfactor, salt);
-    if (ret != 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BCrypt library failed: bcrypt_gensalt returned {}", ret);
+    const auto bcrypt_hash = Bcrypt::hashPassword(text, workfactor);
 
-    ret = bcrypt_hashpw(text.data(), salt, reinterpret_cast<char *>(hash.data())); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-    if (ret != 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BCrypt library failed: bcrypt_hashpw returned {}", ret);
-
+    /// The hash is stored padded with zero bytes to 64 bytes, as earlier versions did.
+    Digest hash(64, 0);
+    std::copy(bcrypt_hash.begin(), bcrypt_hash.end(), hash.begin());
     return hash;
-#else
-    throw Exception(
-        ErrorCodes::SUPPORT_IS_DISABLED,
-        "bcrypt passwords support is disabled, because ClickHouse was built without bcrypt library");
-#endif
 }
 
-bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[maybe_unused]], const Digest & password_bcrypt [[maybe_unused]])
+bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password, const Digest & password_bcrypt)
 {
-#if USE_BCRYPT
     /// Bcrypt takes a long time to compute, so we cache the results.
     /// To avoid storing plaintext passwords in memory we only store SHA256 of the password from the user.
     /// We store a mapping of the pair of SHA256 of the password and bcrypt hash to the result of the comparison.
@@ -134,33 +110,24 @@ bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[m
 
     auto [result, _] = bcrypt_cache.getOrSet(cache_key, [&] -> std::shared_ptr<bool>
         {
-            /// libbcrypt reads C strings: `password` can be a prefix of `password+code`, and a stored hash may have no terminator.
-            const String password_str(password);
-            const String hash_str(reinterpret_cast<const char *>(password_bcrypt.data()), password_bcrypt.size());
-            int ret = bcrypt_checkpw(password_str.c_str(), hash_str.c_str());
+            const auto matches = Bcrypt::checkPassword(
+                password, std::string_view{reinterpret_cast<const char *>(password_bcrypt.data()), password_bcrypt.size()});
             /// Before 24.6 we didn't validate hashes on creation, so it could be that the stored hash is invalid
-            /// and it could not be decoded by the library
-            if (ret == -1)
+            /// and it could not be decoded
+            if (!matches)
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Internal failure decoding Bcrypt hash");
 
-            return std::make_shared<bool>(ret == 0);
+            return std::make_shared<bool>(*matches);
         });
 
     return *result;
-#else
-    throw Exception(
-        ErrorCodes::SUPPORT_IS_DISABLED,
-        "bcrypt passwords support is disabled, because ClickHouse was built without bcrypt library");
-#endif
 }
 
 bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 {
     return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash) && (lhs.otp_secret == rhs.otp_secret)
         && (lhs.ldap_server_name == rhs.ldap_server_name) && (lhs.kerberos_realm == rhs.kerberos_realm)
-#if USE_SSL
         && (lhs.ssl_certificate_subjects == rhs.ssl_certificate_subjects)
-#endif
 #if USE_SSH
         && (lhs.ssh_keys == rhs.ssh_keys)
 #endif
@@ -303,10 +270,8 @@ void AuthenticationData::setPasswordHashBinary(const Digest & hash, std::optiona
         case AuthenticationType::BCRYPT_PASSWORD:
         {
             /// Depending on the workfactor the resulting hash can be 59 or 60 characters long.
-            /// However the library we use to encode it requires hash string to be 64 characters long,
-            ///  so we also allow the hash of this length.
-
-            /// A 64-byte hash is the library's buffer: a 59- or 60-character hash followed by zero padding.
+            /// However the hash is stored padded with zero bytes to 64 bytes, so we also allow the hash of this length:
+            /// a 59- or 60-character hash followed by zero padding.
             const bool is_zero_padded_buffer = hash.size() == 64
                 && std::all_of(hash.begin() + 60, hash.end(), [](uint8_t byte) { return byte == 0; });
             if (validate && hash.size() != 59 && hash.size() != 60 && !is_zero_padded_buffer)
@@ -314,18 +279,8 @@ void AuthenticationData::setPasswordHashBinary(const Digest & hash, std::optiona
                                 "Password hash for the 'BCRYPT_PASSWORD' authentication type has length {} "
                                 "but must be 59 or 60 bytes.", hash.size());
 
-            auto resized = hash;
-            resized.resize(64);
-
-#if USE_BCRYPT
-            if (validate)
-            {
-                /// Verify that it is a valid hash
-                int ret = bcrypt_checkpw("", reinterpret_cast<const char *>(resized.data()));
-                if (ret == -1)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not decode the provided hash with 'bcrypt_hash'");
-            }
-#endif
+            if (validate && !Bcrypt::isValidHash(std::string_view{reinterpret_cast<const char *>(hash.data()), hash.size()}))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not decode the provided hash with 'bcrypt_hash'");
 
             password_hash = hash;
             password_hash.resize(64);
@@ -360,7 +315,6 @@ String AuthenticationData::getSalt() const
     return salt;
 }
 
-#if USE_SSL
 void AuthenticationData::setSSLCertificateSubjects(X509Certificate::Subjects && ssl_certificate_subjects_)
 {
     if (ssl_certificate_subjects_.empty())
@@ -372,7 +326,6 @@ void AuthenticationData::addSSLCertificateSubject(X509Certificate::Subjects::Typ
 {
     ssl_certificate_subjects.insert(type_, std::move(subject_));
 }
-#endif
 
 boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attach_mode) const
 {
@@ -438,7 +391,6 @@ boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attac
         }
         case AuthenticationType::SSL_CERTIFICATE:
         {
-#if USE_SSL
             using X509Certificate::Subjects::Type::CN;
             using X509Certificate::Subjects::Type::SAN;
 
@@ -450,9 +402,6 @@ boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attac
                 node->children.push_back(make_intrusive<ASTLiteral>(name));
 
             break;
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL certificates support is disabled, because ClickHouse was built without SSL library");
-#endif
         }
         case AuthenticationType::SSH_KEY:
         {
@@ -547,8 +496,22 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
                 "system: another authentication method accepting the same credential could bypass the limit",
                 toString(auth_data.getType()));
 
-        AccessRightsElements grants = query.grants;
-        grants.replaceDeprecated();
+        /// Split per access type to match the reloaded `GRANTS (...)` text, so a method equals itself after a restart.
+        AccessRightsElements grants;
+        for (const auto & element : query.grants)
+        {
+            const auto access_types = element.access_flags.toAccessTypes();
+            if (access_types.size() <= 1)
+            {
+                grants.push_back(element);
+                continue;
+            }
+            for (const auto access_type : access_types)
+            {
+                auto & single = grants.emplace_back(element);
+                single.access_flags = access_type;
+            }
+        }
 
         /// Elements like `SELECT ON table` (without a database) are bound to the current database once,
         /// when the query is interpreted, so that the restriction does not depend on the session which
@@ -691,14 +654,15 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
 
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
-            int workfactor = context->getAccessControl().getBcryptWorkfactor();
+            const auto & access_control = context->getAccessControl();
+            int workfactor = access_control.getBcryptWorkfactor();
+            access_control.checkBcryptWorkfactor(workfactor);
             auth_data.setPasswordBcrypt(value, workfactor, /* second_factor */ {}, validate);
             return auth_data;
         }
 
         if (query.type == AuthenticationType::SHA256_PASSWORD)
         {
-#if USE_SSL
             /// random generator FIPS compliant
             uint8_t key[32];
             if (RAND_bytes(key, sizeof(key)) != 1)
@@ -716,15 +680,10 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
 
             value.append(salt);
             auth_data.setSalt(salt);
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
-#endif
         }
 
         if (query.type == AuthenticationType::SCRAM_SHA256_PASSWORD)
         {
-#if USE_SSL
             /// random generator FIPS compliant
             uint8_t key[32];
             if (RAND_bytes(key, sizeof(key)) != 1)
@@ -745,10 +704,6 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
             auth_data.setPasswordHashBinary(digest, /* second_factor */ {}, validate);
 
             return auth_data;
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
-#endif
         }
 
 
@@ -766,6 +721,16 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
             auth_data.setPasswordHashBinary(AuthenticationData::Util::stringToDigest(value), /* second_factor */ {}, validate);
+            /// Only new definitions are checked: users stored with a greater work factor (`validate` is false) still load.
+            if (validate)
+            {
+                if (!context)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get the maximum bcrypt work factor without context");
+                const auto workfactor = Bcrypt::getWorkFactor(value);
+                if (!workfactor)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not get the work factor of a validated bcrypt hash");
+                context->getAccessControl().checkBcryptWorkfactor(*workfactor);
+            }
             return auth_data;
         }
 
@@ -794,13 +759,9 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
     }
     else if (query.type == AuthenticationType::SSL_CERTIFICATE)
     {
-#if USE_SSL
         auto ssl_cert_subject_type = X509Certificate::Subjects::parseSubjectType(*query.ssl_cert_subject_type);
         for (const auto & arg : args)
             auth_data.addSSLCertificateSubject(ssl_cert_subject_type, checkAndGetLiteralArgument<String>(arg, "ssl_certificate_subject"));
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL certificates support is disabled, because ClickHouse was built without SSL library");
-#endif
     }
     else if (query.type == AuthenticationType::HTTP)
     {

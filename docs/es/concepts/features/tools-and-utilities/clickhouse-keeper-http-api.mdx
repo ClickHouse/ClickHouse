@@ -88,6 +88,8 @@ Parámetros de consulta:
 * `command` - El comando que se va a ejecutar
 * `cwd` - Directorio de trabajo actual para comandos basados en rutas; debe ser una ruta absoluta (predeterminado: `/`)
 
+Un comando Four-Letter Word solo se ejecuta si figura en `four_letter_word_allow_list`; de lo contrario, la solicitud devuelve `403`.
+
 Ejemplos:
 
 ```bash
