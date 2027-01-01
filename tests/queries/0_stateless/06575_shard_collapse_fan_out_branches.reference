@@ -1,0 +1,10 @@
+zero-column child header
+0
+[1,2,3]	0
+[1,2,3]	0
+two computed columns over one shard column
+AB	ab	USD	1
+AB	ab	USD	2
+AB	ab	USD	1
+AB	USD	1
+AB	USD	2

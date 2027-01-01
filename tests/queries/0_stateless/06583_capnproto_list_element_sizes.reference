@@ -1,0 +1,5 @@
+four byte, eight byte and pointer elements
+[]	[]	[]
+[1.5,-0.25]	[0.1,-2.5]	['a','a\0b','']
+elements of an interface type
+elements of an unset generic parameter

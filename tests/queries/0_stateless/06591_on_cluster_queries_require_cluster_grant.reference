@@ -1,0 +1,8 @@
+-- without ON CLUSTER the user may run the statement
+NO_ERROR
+-- ON CLUSTER without the CLUSTER grant is denied
+ACCESS_DENIED
+-- ON CLUSTER with the CLUSTER grant passes the check
+NO_ELEMENTS_IN_CONFIG
+-- with the requirement turned off the CLUSTER grant is not needed
+NO_ELEMENTS_IN_CONFIG

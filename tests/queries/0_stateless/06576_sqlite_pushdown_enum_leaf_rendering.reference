@@ -1,0 +1,8 @@
+a,b
+Query: SELECT `s`, `n` FROM `tbl` WHERE (`s`, `n`) <= ('b', 2)
+a
+Query: SELECT `s`, `n` FROM `tbl`
+b
+Query: SELECT `s` FROM `tbl`
+b
+Query: SELECT `s` FROM `tbl` WHERE `s` = 'b'

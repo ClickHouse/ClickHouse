@@ -1,0 +1,7 @@
+d_absent ALL_CONNECTION_TRIES_FAILED
+d_too_long ALL_CONNECTION_TRIES_FAILED
+d_abstract ALL_CONNECTION_TRIES_FAILED
+d_absent	1
+d_abstract	1
+d_too_long	1
+the server is up	1

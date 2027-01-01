@@ -1,0 +1,8 @@
+no policy	3
+negative int	3
+non-zero float	3
+zero float	0
+null	0
+restrictive non-zero	3
+restrictive zero	0
+policies dropped	3

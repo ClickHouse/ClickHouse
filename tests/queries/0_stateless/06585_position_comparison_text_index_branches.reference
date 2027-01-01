@@ -1,0 +1,23 @@
+-- A lower bound of 1 is exactly "the needle is present", so the index may answer it
+p >= toInt64(1)  [index]	['alpha beta','xy alpha']
+p >= toInt64(1)  [no index]	['alpha beta','xy alpha']
+toInt64(1) <= p  [index]	['alpha beta','xy alpha']
+toInt64(1) <= p  [no index]	['alpha beta','xy alpha']
+-- A negative constant rejects every position, so no row matches
+toInt64(-1) >= p  [index]	[]
+toInt64(-1) >= p  [no index]	[]
+p <= toInt64(-1)  [index]	[]
+p <= toInt64(-1)  [no index]	[]
+-- A negative constant on the other side accepts 0 too, so the index must not prune
+p >= toInt64(-1)  [index]	['alpha beta','gamma delta','xy alpha']
+p >= toInt64(-1)  [no index]	['alpha beta','gamma delta','xy alpha']
+toInt64(-1) <= p  [index]	['alpha beta','gamma delta','xy alpha']
+toInt64(-1) <= p  [no index]	['alpha beta','gamma delta','xy alpha']
+-- An upper bound of 2 accepts 0 but rejects position 4: a wrong replacement swaps row 2 for row 3
+toInt64(2) >= p  [index]	['alpha beta','gamma delta']
+toInt64(2) >= p  [no index]	['alpha beta','gamma delta']
+p <= toInt64(2)  [index]	['alpha beta','gamma delta']
+p <= toInt64(2)  [no index]	['alpha beta','gamma delta']
+-- bitAnd is not a comparison: only position 1 is odd, so replacing it by "needle present" would add row 3
+bitAnd(p, 1)  [index]	['alpha beta']
+bitAnd(p, 1)  [no index]	['alpha beta']

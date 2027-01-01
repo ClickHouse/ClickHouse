@@ -1,0 +1,14 @@
+ok	3
+short	CANNOT_DECOMPRESS
+reserved	CANNOT_DECOMPRESS
+extra	3
+extra_big	CANNOT_DECOMPRESS
+name	3
+name_bad	CANNOT_DECOMPRESS
+comment	3
+comment_bad	CANNOT_DECOMPRESS
+hcrc	3
+hcrc_bad	CANNOT_DECOMPRESS
+hcrc_short	CANNOT_DECOMPRESS
+footer	CANNOT_DECOMPRESS
+all	3
