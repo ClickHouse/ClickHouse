@@ -112,7 +112,7 @@ static NO_INLINE char * findFarRowSymbol(char * pos, char * end)
     static constexpr UInt8x16 symbol_by_lower_half = {'`', 0, '"', '#', '$', 0, 0, '\'', '(', ')', 0, 0, '\\', 0, 0, '/'};
     static constexpr size_t block_size = sizeof(UInt8x16);
 
-    for (; end - pos > static_cast<ptrdiff_t>(block_size); pos += block_size)
+    while (end - pos > static_cast<ptrdiff_t>(block_size))
     {
         UInt8x16 block;
         UInt8x16 next;
@@ -126,12 +126,25 @@ static NO_INLINE char * findFarRowSymbol(char * pos, char * end)
         /// Also true for a few other pairs, such as `m=`.
         SIMD::equal(UInt8x16(block & next), UInt8x16{} + static_cast<uint8_t>('-'), is_double_minus);
 
-        for (UInt32 mask = SIMD::bitMask16(is_ascii_symbol | is_unicode_quote | is_double_minus); mask; mask &= mask - 1)
+        const UInt8x16 is_candidate = is_ascii_symbol | is_unicode_quote | is_double_minus;
+#if CH_SIMD_ARM
+        /// Fewer instructions than `SIMD::bitMask16`.
+        static constexpr size_t bits_per_byte = 4;
+        const UInt64 mask = getNibbleMask(is_candidate);
+#else
+        static constexpr size_t bits_per_byte = 1;
+        const UInt64 mask = SIMD::bitMask16(is_candidate);
+#endif
+        if (likely(!mask))
         {
-            char * symbol = pos + std::countr_zero(mask);
-            if (isRowSymbol(symbol, end))
-                return symbol;
+            pos += block_size;
+            continue;
         }
+
+        pos += static_cast<size_t>(std::countr_zero(mask)) / bits_per_byte;
+        if (isRowSymbol(pos, end))
+            return pos;
+        ++pos;
     }
 
     while (pos != end && !isRowSymbol(pos, end))

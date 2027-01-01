@@ -21,15 +21,20 @@
 <create_query>CREATE TABLE IF NOT EXISTS table_row_ends_{format} (a UInt64, s String, b UInt64) ENGINE = File({format})</create_query>
 <!-- The double quotes inside the strings must not slow down the search for the end of a row. -->
 <create_query>CREATE TABLE IF NOT EXISTS table_row_ends_values_json (s String) ENGINE = File(Values)</create_query>
+<!-- Long rows with nothing to stop at between the brackets. -->
+<create_query>CREATE TABLE IF NOT EXISTS table_row_ends_values_numbers (a Array(UInt32)) ENGINE = File(Values)</create_query>
 
 <fill_query>INSERT INTO table_row_ends_{format} SELECT number, concat('value ', toString(number % 1000)), number * 3 FROM numbers(20000000)</fill_query>
 <fill_query>INSERT INTO table_row_ends_values_json SELECT concat('{{"id":', toString(number), ',"name":"value","region":"us-east","enabled":true}}') FROM numbers(5000000)</fill_query>
+<fill_query>INSERT INTO table_row_ends_values_numbers SELECT arrayMap(x -> 1000000 + number * x % 9000000, range(1, 21)) FROM numbers(3000000)</fill_query>
 
 <query>SELECT count() FROM table_row_ends_{format}</query>
 <query>SELECT count() FROM table_row_ends_values_json</query>
+<query>SELECT count() FROM table_row_ends_values_numbers</query>
 <query>SELECT sum(a) FROM table_row_ends_CSV SETTINGS input_format_parallel_parsing = 1</query>
 
 <drop_query>DROP TABLE IF EXISTS table_row_ends_{format}</drop_query>
 <drop_query>DROP TABLE IF EXISTS table_row_ends_values_json</drop_query>
+<drop_query>DROP TABLE IF EXISTS table_row_ends_values_numbers</drop_query>
 
 </test>
