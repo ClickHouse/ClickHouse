@@ -8540,7 +8540,7 @@ void ClientBase::runInteractive()
             /// history of the `default` user instead of the history of this one. So the history is
             /// read through the main connection, synchronously - it is idle at this point - and
             /// with the same resynchronization discipline, because `load` reports failures rather
-            /// than propagating them. The first prompt waits for this, so the time is limited.
+            /// than propagating them.
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;
