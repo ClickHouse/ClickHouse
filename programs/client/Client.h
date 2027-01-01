@@ -82,6 +82,7 @@ private:
 
     bool logAndProcessQuery(std::ofstream & outf, const String & full_query);
     bool processBuzzHouseQuery(const String & full_query);
+    void processBuzzHouseHTTPQuery(const String & full_query);
     bool fuzzLoopReconnect();
 #endif
     std::vector<String> loadWarningMessages();

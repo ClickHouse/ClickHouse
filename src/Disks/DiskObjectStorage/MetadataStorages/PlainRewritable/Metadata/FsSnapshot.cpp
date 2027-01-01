@@ -409,15 +409,15 @@ std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> FsSnapshot::
     return subtree_info;
 }
 
-std::optional<DirectoryRemoteInfo> FsSnapshot::getDirectoryRemoteInfo(const std::string & path) const
+std::shared_ptr<const DirectoryRemoteInfo> FsSnapshot::getDirectoryRemoteInfo(const std::string & path) const
 {
     UniqueLock lock(mutex);
     const auto node = walk(root, normalizePath(path));
 
-    if (!node)
-        return std::nullopt;
+    if (!node || isVirtual(node))
+        return nullptr;
 
-    return node->info;
+    return {node, &*node->info};
 }
 
 std::optional<FileRemoteInfo> FsSnapshot::getFileRemoteInfo(const std::string & path) const
