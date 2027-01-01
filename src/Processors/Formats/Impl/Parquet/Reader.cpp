@@ -2377,8 +2377,12 @@ void Reader::initializePrefetches()
                     max_header_length, /*likely_to_be_used=*/ true);
             }
 
+            /// The column index can prune pages of other columns even when the sort column comes from the cache.
+            const bool need_column_index = !primitive_columns[column_idx].column_index_conditions.empty()
+                || (top_k_page_skip && column_idx == *top_k_primitive_idx);
+
             /// Offset index. A column whose data pages are not read needs it only for the column index.
-            if (use_offset_index && (!data_not_read || !primitive_columns[column_idx].column_index_conditions.empty()) &&
+            if (use_offset_index && (!data_not_read || need_column_index) &&
                 column.meta->__isset.offset_index_offset && column.meta->__isset.offset_index_length)
             {
                 /// An offset index read before is kept with the cached footer, already validated.
@@ -2402,8 +2406,7 @@ void Reader::initializePrefetches()
                 column.locate_pages_from_headers = true;
 
             /// Column index.
-            const bool top_k_pages = top_k_page_skip && column_idx == *top_k_primitive_idx;
-            column.use_column_index = (!primitive_columns[column_idx].column_index_conditions.empty() || top_k_pages)
+            column.use_column_index = need_column_index
                 && (column.offset_index_prefetch || !column.offset_index.page_locations.empty())
                 && column.meta->__isset.column_index_offset && column.meta->__isset.column_index_length;
             if (column.use_column_index)
