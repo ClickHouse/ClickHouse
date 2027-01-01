@@ -1,0 +1,12 @@
+eviction
+dict_cache	1	1	1
+dict_complex_key_cache	1	1	1
+replacement with NULL
+dict_cache	1
+dict_complex_key_cache	1
+strings again
+dict_cache	1
+dict_complex_key_cache	1
+replacement with keys missing in the source
+dict_cache	1
+dict_complex_key_cache	1

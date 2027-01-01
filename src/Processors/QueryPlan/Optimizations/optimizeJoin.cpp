@@ -729,6 +729,9 @@ static BitSet strictOnRelations(const ActionsDAG::Node * node, const JoinExpress
     BitSet result;
     visitReachableNodes({node}, [&](const ActionsDAG::Node * cur)
     {
+        if (cur->isArrayJoin())
+            return VisitResult::SkipChildren;
+
         switch (cur->type)
         {
             case ActionsDAG::ActionType::INPUT:
@@ -1259,7 +1262,7 @@ static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes
             SortDescription sort_description;
             for (const auto & name : names)
                 sort_description.emplace_back(name);
-            SortingStep sorting(header, std::move(sort_description), 0, sorting_settings);
+            SortingStep sorting(header, sort_description, 0, sorting_settings);
             auto order = getInputOrderIfReadInOrderIsUseful(sorting, reading->getStorageMetadata()->getSortingKey(), *inputs[i]);
             return order && order->direction == 1 && order->sort_description_for_merging.size() >= names.size();
         };
@@ -2070,7 +2073,7 @@ void markJoinInputsSortedByKey(QueryPlan::Node & node)
             return false;
         SortDescription sort_description;
         sort_description.emplace_back(column);
-        SortingStep sorting(input.step->getOutputHeader(), std::move(sort_description), 0, join_step->getSortingSettings());
+        SortingStep sorting(input.step->getOutputHeader(), sort_description, 0, join_step->getSortingSettings());
         auto order = getInputOrderIfReadInOrderIsUseful(sorting, reading->getStorageMetadata()->getSortingKey(), input);
         return order && !order->sort_description_for_merging.empty();
     };

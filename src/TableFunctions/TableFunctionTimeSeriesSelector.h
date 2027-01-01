@@ -8,9 +8,11 @@ namespace DB
 {
 
 /// Table function timeSeriesSelector([database, ]table, selector[, min_time = ...][, max_time = ...][, return_columns = ...]
-/// [, store_tags_in_context = ...]) reads the time series of a TimeSeries table matching an instant selector in PromQL syntax,
-/// e.g. 'http_requests{job="prometheus"}': their samples with timestamps in [min_time, max_time], or their tags
-/// (return_columns = 'tags', the default). The arguments are described in the documentation of the function.
+/// [, store_tags_in_context = ...][, tag_name = ...]) reads the time series of a TimeSeries table matching an instant selector
+/// in PromQL syntax, e.g. 'http_requests{job="prometheus"}', or at least one of an array of such selectors:
+/// their samples with timestamps in [min_time, max_time], their tags (return_columns = 'id_tags', the default),
+/// the names of their tags (return_columns = 'tag_name') or the values of their tag `tag_name` (return_columns = 'tag_value').
+/// The arguments are described in the documentation of the function.
 class TableFunctionTimeSeriesSelector : public ITableFunction
 {
 public:
@@ -22,16 +24,7 @@ public:
 
 private:
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
-
-    std::optional<QualifiedArguments> getQualifiedArguments(const ContextPtr &) const override
-    {
-        if (!config.num_unqualified_table_arguments)
-            return {};
-        const auto & table_id = config.time_series_storage_id;
-        if (*config.num_unqualified_table_arguments == 0)
-            return QualifiedArguments{.named_database = table_id.getDatabaseName()};
-        return QualifiedArguments{*config.num_unqualified_table_arguments, {table_id.getDatabaseName(), table_id.getTableName()}};
-    }
+    std::optional<QualifiedArguments> getQualifiedArguments(const ContextPtr &) const override { return qualified_arguments; }
 
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -49,6 +42,7 @@ private:
     }
 
     StorageTimeSeriesSelector::Configuration config;
+    std::optional<QualifiedArguments> qualified_arguments;
 };
 
 }

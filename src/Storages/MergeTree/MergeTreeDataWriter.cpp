@@ -509,6 +509,7 @@ void MergeTreeTemporaryPart::cancel()
         stream.stream->cancel();
         stream.finalizer.cancel();
     }
+    unique_key_index_writer.reset();
 
     /// The part is trying to delete leftovers here
     part.reset();
@@ -516,6 +517,13 @@ void MergeTreeTemporaryPart::cancel()
 
 void MergeTreeTemporaryPart::finalize()
 {
+    /// Before `checksums.txt`, so a crash cannot leave the checksum durable while the SST is not.
+    if (unique_key_index_writer)
+    {
+        unique_key_index_writer->waitFinished();
+        unique_key_index_writer.reset();
+    }
+
     for (auto & stream : streams)
         stream.finalizer.finish();
 
@@ -681,7 +689,7 @@ BlocksWithPartition MergeTreeDataWriter::splitBlockIntoParts(
 Block MergeTreeDataWriter::mergeBlock(
     Block && block,
     const StorageMetadataPtr & metadata_snapshot,
-    SortDescription sort_description,
+    const SortDescription & sort_description_by_names,
     IColumn::Permutation *& permutation,
     const MergeTreeData::MergingParams & merging_params)
 {
@@ -703,6 +711,11 @@ Block MergeTreeDataWriter::mergeBlock(
     /// duplicate rows of a materialized view block. Merging algorithms do not expect an empty input.
     if (block_size == 0)
         return *header;
+
+    /// A plain `MergeTree` merges nothing here, and its sorting key can name subcolumns, which the block does not have.
+    PositionalSortDescription sort_description;
+    if (merging_params.mode != MergeTreeData::MergingParams::Ordinary)
+        sort_description = bindSortDescription(sort_description_by_names, *header);
 
     auto get_merging_algorithm = [&]() -> std::shared_ptr<IMergingAlgorithm>
     {
@@ -1313,14 +1326,14 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     Block permuted_columns_cache;
     out->writeWithPermutation(block, perm_ptr, &permuted_columns_cache);
 
-    /// Write the `unique_key_index.sst` in one step: `writeDenseIndexOnInsert`
+    /// Write the `unique_key_index.sst`: `writeDenseIndexOnInsert`
     /// records its checksum in `gathered_data.checksums` (so it is covered by
-    /// `CHECK TABLE`, part-size accounting, backup and fetches) and finalizes +
-    /// optionally fsyncs the file inline - before `checksums.txt` is written,
-    /// so a crash cannot leave the checksum durable while the SST is not.
+    /// `CHECK TABLE`, part-size accounting, backup and fetches) and starts its
+    /// upload; `MergeTreeTemporaryPart::finalize` waits for it.
+    std::unique_ptr<SSTIndexWriter> unique_key_index_writer;
     if (metadata_snapshot->hasUniqueKey())
     {
-        SSTIndexWriter::writeDenseIndexOnInsert(
+        unique_key_index_writer = SSTIndexWriter::writeDenseIndexOnInsert(
             *data_part_storage,
             unique_keys,
             gathered_data.checksums,
@@ -1395,6 +1408,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         (*data_settings)[MergeTreeSetting::fsync_after_insert] && !defer_fsync);
 
     temp_part->part = new_data_part;
+    temp_part->unique_key_index_writer = std::move(unique_key_index_writer);
     temp_part->streams.emplace_back(MergeTreeTemporaryPart::Stream{.stream = std::move(out), .finalizer = std::move(finalizer)});
     if (metadata_snapshot->hasUniqueKey() && perm_ptr)
         temp_part->sort_permutation = std::move(perm);

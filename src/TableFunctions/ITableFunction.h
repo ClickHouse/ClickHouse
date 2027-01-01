@@ -9,6 +9,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Analyzer/IQueryTreeNode.h>
+#include <Databases/LoadingStrictnessLevel.h>
 
 #include <memory>
 #include <string>
@@ -63,6 +64,21 @@ public:
       * It is important for table functions that take subqueries, because otherwise analyzer will resolve them.
       */
     virtual VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
+
+    /** Return true if `function_name` is a special wrapper argument of this table function (for example, `body` of `url`).
+      * Its index must be returned by `skipAnalysisForArguments`, because the wrapper itself is not a regular function,
+      * but its first argument is still resolved in the enclosing scope, so that it can use `WITH` aliases and CTEs
+      * of the enclosing query. The first argument must resolve to a constant or to a non-correlated subquery.
+      */
+    virtual bool isWrapperWithResolvedFirstArgument(const String & /*function_name*/) const { return false; }
+
+    /** Called by the analyzer before `parseArguments` when the resolved first argument of a wrapper reported by
+      * `isWrapperWithResolvedFirstArgument` is a subquery. The AST passed to `parseArguments` is printed from the
+      * resolved query tree, and it does not keep everything the resolution did: positional arguments are already
+      * replaced by the expressions they refer to, and inlined `SQL SECURITY DEFINER` views lose the definer's context.
+      * So a table function that executes the subquery later has to keep and plan this resolved query tree instead.
+      */
+    virtual void setResolvedSubqueryOfWrapper(const String & /*function_name*/, const QueryTreeNodePtr & /*subquery*/) {}
 
     /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
     /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
@@ -166,6 +182,9 @@ public:
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
     void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }
 
+    /// For `CREATE TABLE ... AS f(...)`: how the table definition is loaded. Set before `parseArguments`.
+    virtual void setLoadingStrictnessLevel(LoadingStrictnessLevel) {}
+
     /// Create storage according to the query.
     /// `check_create_temporary_table` is passed as false by database engines that resolve their
     /// tables through a table function (e.g. the `URL` database): the table is referenced in the
@@ -245,6 +264,10 @@ protected:
     /// a positional argument is an ordinary comparison and is still analyzed.
     static void appendNamedArgumentIndexes(
         const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
+
+    /// The qualified arguments of a call `f([database, ]table, ...)` without a database, for a function that also accepts
+    /// `database` and `table` by name. The table is named by `num_table_arguments` leading arguments.
+    static QualifiedArguments qualifyTableArguments(const StorageID & table_id, size_t num_table_arguments, bool has_database_argument);
 
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.

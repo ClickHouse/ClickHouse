@@ -326,7 +326,8 @@ class ElOraculoDeTablas:
     )
     # `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
     # So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
-    # of the target at the same path. In a `Replicated` database, the `CREATE OR REPLACE TABLE` of the copy logs the error too.
+    # of the target at the same path. `SharedMergeTree` reports the path of the table instead of the replica.
+    # In a `Replicated` database, the `CREATE OR REPLACE TABLE` of the copy logs the error too.
     # `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
     # So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
     # original still holds it, e.g. after a `RENAME`. In a `Replicated` database, the internal `CREATE` logs the error first, without
@@ -335,7 +336,8 @@ class ElOraculoDeTablas:
     # `SYSTEM RESTART REPLICA` retries this, and only its final failure counts, since that leaves the table detached
     EXPECTED_REPLICA_ALREADY_EXISTS = (
         "msg NOT ILIKE '%/digest%already exists and contains unexpected value%' "
-        "AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
+        "AND NOT ((msg ILIKE '%Replica /%/replicas/% already exists.%' "
+        "OR msg ILIKE '%Table with ZooKeeper path % already exists%') AND ("
         "(msg ILIKE '%(comment: refresh of %' AND (message ILIKE '%(in query: (create target table))%' "
         "OR message ILIKE '%(in query: %CREATE OR REPLACE TABLE %')) "
         "OR (msg ILIKE '%Refresh failed%' AND position(msg, '(REFRESH_FAILED)') > 0))) "

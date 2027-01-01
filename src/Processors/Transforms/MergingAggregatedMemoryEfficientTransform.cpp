@@ -425,7 +425,7 @@ void GroupingAggregatedTransform::work()
 MergingAggregatedBucketTransform::MergingAggregatedBucketTransform(
     AggregatingTransformParamsPtr params_,
     bool output_is_sorted_by_bucket,
-    const SortDescription & required_sort_description_,
+    const PositionalSortDescription & required_sort_description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_)
     : ISimpleTransform({}, params_->getHeader(), false)
     , params(std::move(params_))
@@ -482,7 +482,7 @@ void MergingAggregatedBucketTransform::transform(Chunk & chunk)
 
     if (!required_sort_description.empty() && agg_chunk.chunk)
     {
-        auto header = params->params.getHeader(params->header, params->final);
+        auto header = params->getHeader();
         auto block = header.cloneWithColumns(agg_chunk.chunk.detachColumns());
         sortBlock(block, required_sort_description);
         agg_chunk.chunk = Chunk(block.getColumns(), block.rows());

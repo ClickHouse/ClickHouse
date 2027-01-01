@@ -8,7 +8,7 @@
 namespace DB
 {
 
-/// Represents a storage for table function prometheusQuery().
+/// Represents a storage for table function `prometheusQuery`.
 class StoragePrometheusQuery : public StorageWithCommonVirtualColumns
 {
 public:
@@ -16,11 +16,7 @@ public:
     {
         std::shared_ptr<const PrometheusQueryTree> promql_query;
         PrometheusQueryEvaluationSettings evaluation_settings;
-        /// Leading table function arguments naming the TimeSeries table: two when the database is passed separately.
-        size_t num_table_arguments = 0;
     };
-
-    static Configuration getConfiguration(ASTs & args, const ContextPtr & context, bool over_range);
 
     StoragePrometheusQuery(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);
 

@@ -417,4 +417,12 @@ void ITableFunction::appendNamedArgumentIndexes(
     }
 }
 
+ITableFunction::QualifiedArguments ITableFunction::qualifyTableArguments(
+    const StorageID & table_id, size_t num_table_arguments, bool has_database_argument)
+{
+    if (num_table_arguments == (has_database_argument ? 2 : 1))
+        return {.num_arguments = num_table_arguments, .arguments = {table_id.database_name, table_id.table_name}};
+    return {.named_database = table_id.database_name};
+}
+
 }
