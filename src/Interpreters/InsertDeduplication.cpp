@@ -788,7 +788,8 @@ void DeduplicationInfo::truncateTokensForRetry()
                 original_block_view_id,
                 debug());
 
-        auto next = ++it;
+        ++it;
+        auto next = it;
         if (next == token.extra_tokens.end() || (next->type != TokenDefinition::Extra::Type::SOURCE_NUMBER && next->type != TokenDefinition::Extra::Type::VIEW_NUMBER))
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,

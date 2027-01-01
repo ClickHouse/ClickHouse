@@ -31,7 +31,7 @@ public:
 
     /// Marks the data part as non-transactionally removed and persists the removal TID to disk,
     /// including handling the deferred-persistence optimization for non-transactional parts.
-    void setAndStoreNonTransactionalRemovalTID(LockKind kind, const TransactionInfoContext & transaction_context) override;
+    void setAndStoreNonTransactionalRemovalTID(const TransactionInfoContext & transaction_context) override;
 
     /// Attempts to atomically acquire a removal lock for the given transaction.
     /// Uses compare-and-swap on `removal_tid_lock_hash` to ensure only one transaction can lock the part.
@@ -84,7 +84,7 @@ protected:
     /// Thread-safe: acquires `persisted_info_mutex` before calling `storeInfoUnlocked`.
     std::expected<Int32, StaleVersion> storeInfo(const VersionInfo & new_info) override;
 
-    void finalizeNonTransactionalRemoval(const TransactionID & tid, LockKind kind, LockFingerprint acquired_fp) override;
+    bool finalizeNonTransactionalRemoval(const TransactionID & tid, LockKind kind, LockFingerprint acquired_fp) override;
 
     /// Reads transactional metadata for this part.
     /// If `deferred_persist_info` is set (metadata not yet written to disk), returns it directly.

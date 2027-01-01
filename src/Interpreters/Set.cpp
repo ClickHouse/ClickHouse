@@ -392,9 +392,9 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    [[maybe_unused]] std::optional<NullMapView> null_map,
-    [[maybe_unused]] ColumnUInt8::Container * out_filter,
-    [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
+    std::optional<NullMapView> null_map,
+    ColumnUInt8::Container * out_filter,
+    ColumnUInt64::Container * out_new_rows,
     size_t max_keys,
     bool asks_few_rows)
 {

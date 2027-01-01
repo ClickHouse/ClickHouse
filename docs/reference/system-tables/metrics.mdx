@@ -2,7 +2,6 @@
 description: 'System table containing metrics which can be calculated instantly, or
   have a current value.'
 keywords: ['system table', 'metrics']
-slug: /operations/system-tables/metrics
 title: 'system.metrics'
 doc_type: 'reference'
 ---
@@ -2414,6 +2413,10 @@ Number of temporary files for vertical merge
 
 Number of temporary files with the buffered data of packed data parts being written
 
+### TemporaryFilesForSerializationSpills {#temporaryfilesforserializationspills}
+
+Number of temporary files of serialized data spilled by part writes
+
 ### TemporaryFilesForSet {#temporaryfilesforset}
 
 Number of temporary files created for `IN` sets in external memory
@@ -2565,6 +2568,14 @@ Number of entries in the vector similarity index cache
 ### VersionInteger {#versioninteger}
 
 Version of the server in a single integer number in base-1000. For example, version 11.22.33 is translated to 11022033.
+
+### VortexMetadataCacheBytes {#vortexmetadatacachebytes}
+
+Size of the cache of Vortex file footers in bytes
+
+### VortexMetadataCacheFiles {#vortexmetadatacachefiles}
+
+Number of files in the cache of Vortex file footers
 
 ### WaitingQuery {#waitingquery}
 
