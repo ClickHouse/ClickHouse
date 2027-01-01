@@ -17,9 +17,9 @@ INSERT INTO ts_tags (metric_name, tags, samples) VALUES
     ('a_total', {'job':'api'}, [(1000, 1.)]), ('a_total', {'job':'web'}, [(1000, 6.)]), ('a_total', {'job':'x'}, [(1000, 3.)]);
 
 SELECT '-- PromQL over a TimeSeries table';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(ts_tags, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(ts_tags, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(ts_tags, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(ts_tags, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0,
     distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
 

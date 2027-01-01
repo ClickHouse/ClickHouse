@@ -536,7 +536,7 @@ namespace
 
 template <typename ProfilerImpl>
 QueryProfilerBase<ProfilerImpl>::QueryProfilerBase(
-    [[maybe_unused]] UInt64 thread_id, [[maybe_unused]] int clock_type, [[maybe_unused]] UInt64 period, [[maybe_unused]] int pause_signal_)
+    [[maybe_unused]] UInt64 thread_id, [[maybe_unused]] int clock_type, [[maybe_unused]] UInt64 period, int pause_signal_)
     : log(getLogger("QueryProfiler")), pause_signal(pause_signal_)
 {
 #if defined(QUERY_PROFILER_SUPPORTED)

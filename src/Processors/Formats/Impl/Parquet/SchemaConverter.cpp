@@ -78,8 +78,9 @@ bool SchemaConverter::isAbsentFromFile(const String & path) const
         auto it = struct_field_ids.find(parent);
         if (it == struct_field_ids.end())
         {
-            /// The struct is not in the file either: the field has a value only if the struct has a default.
-            const Field * parent_default = column_mapper->getIcebergInitialDefault(parent);
+            /// The struct is not in the file either: the field has a value only if the struct has a default. The struct is
+            /// the one that has this field, not a column that has its dot-joined name.
+            const Field * parent_default = column_mapper->getIcebergInitialDefault(parent, column_mapper->getIcebergParentKind(path));
             return parent_default && parent_default->getType() == Field::Types::Tuple && isAbsentFromFile(parent);
         }
         level_field_ids = &it->second;
@@ -87,11 +88,13 @@ bool SchemaConverter::isAbsentFromFile(const String & path) const
     return level_field_ids->has_value() && !(*level_field_ids)->contains(field_id->second);
 }
 
-std::optional<Field> SchemaConverter::getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type) const
+std::optional<Field>
+SchemaConverter::getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type, bool is_struct_field) const
 {
-    if (!column_mapper || !column_mapper->getIcebergInitialDefault(field) || !isAbsentFromFile(field))
+    const auto kind = is_struct_field ? ColumnMapper::IcebergPathKind::StructField : ColumnMapper::IcebergPathKind::Column;
+    if (!column_mapper || !column_mapper->getIcebergInitialDefault(field, kind) || !isAbsentFromFile(field))
         return {};
-    return column_mapper->getIcebergInitialDefault(field, path, type);
+    return column_mapper->getIcebergInitialDefault(field, path, type, kind);
 }
 
 std::optional<SchemaConverter::AbsentField> SchemaConverter::getAbsentField(
@@ -214,8 +217,10 @@ void SchemaConverter::prepareForReading()
             continue;
         const auto & missing_column = sample_block->getByPosition(i);
         const String field = column_mapper ? column_mapper->getIcebergFieldPath(missing_column.name) : String{};
-        auto missing_column_default = getAbsentFieldDefault(field, missing_column.name, missing_column.type);
-        if (!missing_column_default && addMissingElementOfTupleInArray(i))
+        auto missing_column_default = getAbsentFieldDefault(field, missing_column.name, missing_column.type, /*is_struct_field=*/ false);
+        /// A column of the data lake schema named `arr.x` is not an element of the tuples of an array `arr`.
+        const bool is_column_of_schema = column_mapper && column_mapper->isIcebergColumnName(missing_column.name);
+        if (!missing_column_default && !is_column_of_schema && addMissingElementOfTupleInArray(i))
             continue;
         if (!options.format.parquet.allow_missing_columns && !missing_column_default)
             throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Column {} was not found in parquet schema", missing_column.name);
@@ -354,10 +359,13 @@ static void checkSchemaDepth(size_t depth, size_t max_parser_depth)
 /// they take the same schema element for the element of the list.
 static bool listHasMiddleLevel(const parq::SchemaElement & list, const parq::SchemaElement & repeated)
 {
-    if (repeated.num_children != 1 || repeated.logicalType.__isset.FILE)
+    if (repeated.num_children != 1)
         return false;
-    const bool is_two_level_element = !repeated.__isset.logicalType && !repeated.__isset.converted_type
-        && (repeated.name == "array" || repeated.name == list.name + "_tuple");
+    /// An annotated repeated group (like `MAP`, `LIST` or `FILE`) is the element itself (a two-level list), even if
+    /// it has only one field: the middle level of a three-level list has no annotation.
+    /// So is an unannotated one named `array` or `<list name>_tuple` (rule 4 of the LIST backward-compatibility rules).
+    const bool is_two_level_element = repeated.__isset.logicalType || repeated.__isset.converted_type
+        || repeated.name == "array" || repeated.name == list.name + "_tuple";
     return !is_two_level_element;
 }
 
@@ -577,9 +585,16 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
 
     if (node.schema_context == SchemaContext::None || node.schema_context == SchemaContext::MapKey)
     {
+        const bool is_top_level = node.name.empty();
         bool not_in_schema = false;
         node.appendNameComponent(node.element->name, useColumnMapperIfNeeded(*node.element, node.getColumnMapperPath(), not_in_schema));
         node.not_in_datalake_schema |= not_in_schema;
+
+        /// The name of an element inside a column is its dot-joined path, in which the arrays are not named, and a column
+        /// of the data lake schema can have this name too (a column `a.b` beside a struct `a`, or a list `a` of structs,
+        /// with a field `b`). A requested column with this name is that column, which the file has at the top level or
+        /// does not have, so this element is not requested by it: a column name is resolved before a subcolumn.
+        const bool has_name_of_column = !is_top_level && column_mapper && column_mapper->isIcebergColumnName(node.name);
 
         /// A column that is not in the data lake schema is never requested, and its physical name
         /// may coincide with an unrelated column of the current schema (e.g. a dropped `x` and a
@@ -587,7 +602,8 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
         /// Neither must anything under it, whatever field id it has: a reader gets to a field through the fields it
         /// is in, so a subcolumn requested alone is the one that reading the whole column gives.
         /// Neither is a field in the place of an absent map key, map value or list element, even if its field id is of the table.
-        if (sample_block && !node.not_in_datalake_schema && !node.inside_absent_field && node.name.size() <= max_requested_name_size)
+        if (sample_block && !node.not_in_datalake_schema && !has_name_of_column && !node.inside_absent_field
+            && node.name.size() <= max_requested_name_size)
         {
             /// Doing this lookup on each schema element to support reading individual tuple elements.
             /// E.g.:
@@ -1779,7 +1795,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             String missing_name = node.name + "." + missing_element;
             const String missing_field = node.getColumnMapperPath() + "." + missing_element;
             const DataTypePtr & missing_type = tuple_type_hint->getElement(i);
-            auto missing_column_default = getAbsentFieldDefault(missing_field, missing_field, missing_type);
+            auto missing_column_default = getAbsentFieldDefault(missing_field, missing_field, missing_type, /*is_struct_field=*/ true);
             /// A map element that is not read is filled with defaults, sized by the offsets of the other one.
             const bool skipped_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
             if (!options.format.parquet.allow_missing_columns && !missing_column_default && !skipped_map_element)
@@ -2007,7 +2023,7 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 
     const String missing_path = tuple->column_mapper_path + "." + String(rest);
     const String missing_field = column_mapper ? column_mapper->getIcebergFieldPath(missing_path, tuple->column_mapper_path) : String{};
-    std::optional<Field> missing_default = getAbsentFieldDefault(missing_field, missing_path, element_type);
+    std::optional<Field> missing_default = getAbsentFieldDefault(missing_field, missing_path, element_type, /*is_struct_field=*/ true);
     if (!missing_default && !options.format.parquet.allow_missing_columns)
         return false;
 
@@ -3010,6 +3026,22 @@ void SchemaConverter::processPrimitiveColumn(
     {
         /// Deprecated converted type with no logical type: fall through to reading as `FixedString(12)`.
     }
+    else if (element.__isset.logicalType && !element.__isset.converted_type && logical == parq::LogicalType())
+    {
+        /// A logical type added to the format after this reader (none of the known union members is set).
+        /// As LogicalTypes.md says, ignore it and its column order: read by physical type, without statistics.
+        parq::SchemaElement physical_element = element;
+        physical_element.__isset.logicalType = false;
+        processPrimitiveColumn(
+            physical_element, /*type_hint=*/ nullptr, time_as_stored_integer, out_decoder, out_decoded_type, out_inferred_type,
+            geo_metadata, column_idx);
+        /// Any other requested type would be cast from the raw stored value, e.g. microseconds of an unknown
+        /// timestamp type read as seconds of `DateTime64`, so it is still an error.
+        if (type_hint && !type_hint->equals(*out_inferred_type))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected logical/converted type: {}", thriftToString(element));
+        out_decoder.allow_stats = false;
+        return;
+    }
     else if (element.__isset.logicalType || element.__isset.converted_type)
     {
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected logical/converted type: {}", thriftToString(element));
@@ -3137,11 +3169,17 @@ void SchemaConverter::processPrimitiveColumn(
                 return;
             }
 
-            /// Default Fallback: If it's not a UUID or a BigInt hint, treat it as FixedString.
-            if (!out_inferred_type)
+            std::shared_ptr<FixedSizeConverter> converter;
+            if (out_inferred_type)
+            {
+                converter = std::make_shared<NumberConverter>();
+            }
+            else
+            {
+                /// Default Fallback: If it's not a UUID or a BigInt hint, treat it as FixedString.
                 out_inferred_type = make_intrusive<DataTypeFixedString>(size_t(element.type_length));
-
-            auto converter = std::make_shared<FixedStringConverter>();
+                converter = std::make_shared<FixedStringConverter>();
+            }
             converter->input_size = size_t(element.type_length);
             out_decoder.fixed_size_converter = std::move(converter);
 

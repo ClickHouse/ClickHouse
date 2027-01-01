@@ -29,7 +29,7 @@ ColumnsDescription TableFunctionURLCluster::getActualTableStructure(ContextPtr c
 
 StoragePtr TableFunctionURLCluster::getStorage(
     const String & /*source*/, const String & /*format_*/, const ColumnsDescription & columns, ContextPtr context,
-    const std::string & table_name, const String & /*compression_method_*/, bool /*is_insert_query*/, bool is_table_definition) const
+    const std::string & table_name, const String & /*compression_method_*/, bool /*is_insert_query*/, const ColumnsDescription & cached_columns) const
 {
     checkURLClusterDoesNotUseIndexPageWildcards(filename, configuration);
 
@@ -52,7 +52,7 @@ StoragePtr TableFunctionURLCluster::getStorage(
             /*distributed_processing=*/ true,
             globCaller(),
             /*is_replayed_definition=*/ false,
-            /*check_redirect_access=*/ !is_table_definition);
+            /*check_redirect_access=*/ !isTableDefinition(cached_columns));
     }
 
     checkCallerGrantAppliesOnWorkers(context, cluster_name);

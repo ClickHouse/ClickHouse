@@ -53,7 +53,7 @@ RUN apt_update() { apt-get update --error-on=any || { sed -i -e "s|${apt_archive
 ARG REPO_CHANNEL="stable"
 ARG REPOSITORY="deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb ${REPO_CHANNEL} main"
 # The latest release, updated on every release; see "Usage" above for a release whose binary is not static.
-ARG VERSION="26.12.9.19"
+ARG VERSION="26.12.14.7"
 ARG PACKAGES="clickhouse-client clickhouse-server clickhouse-common-static"
 
 #docker-official-library:off
@@ -244,5 +244,5 @@ VOLUME ["/var/lib/clickhouse"]
 WORKDIR /var/lib/clickhouse
 
 # The entrypoint starts as root to prepare the directories (including mounted volumes), and then runs
-# the server as the `clickhouse` user, the same as `entrypoint.sh` in the Ubuntu image.
+# the server as the `clickhouse` user, the same as in the Ubuntu and Alpine images.
 ENTRYPOINT ["/usr/bin/clickhouse", "docker-init"]

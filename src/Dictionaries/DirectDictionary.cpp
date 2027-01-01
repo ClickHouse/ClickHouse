@@ -236,7 +236,7 @@ ColumnPtr DirectDictionary<dictionary_key_type>::getColumn(
 template <DictionaryKeyType dictionary_key_type>
 ColumnUInt8::Ptr DirectDictionary<dictionary_key_type>::hasKeys(
     const Columns & key_columns,
-    const DataTypes & key_types [[maybe_unused]]) const
+    const DataTypes & key_types) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
         dict_struct.validateKeyTypes(key_types);
@@ -357,14 +357,14 @@ class SourceFromQueryPipeline : public ISource
 {
 public:
     explicit SourceFromQueryPipeline(QueryPipeline & pipeline_)
-        : ISource(std::make_shared<const Block>(pipeline_.getSharedHeader()->cloneEmpty()))
+        : ISource(pipeline_.getSharedHeader())
         , executor(std::in_place, pipeline_)
     {
         pipeline_.setConcurrencyControl(false);
     }
 
     explicit SourceFromQueryPipeline(BlockIO io)
-        : ISource(std::make_shared<const Block>(io.pipeline.getSharedHeader()->cloneEmpty()))
+        : ISource(io.pipeline.getSharedHeader())
         , io_holder(std::move(io))
         , executor(std::in_place, io_holder->pipeline)
     {

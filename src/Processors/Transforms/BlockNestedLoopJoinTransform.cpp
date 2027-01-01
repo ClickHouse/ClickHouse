@@ -212,7 +212,7 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
     SharedHeader probe_header_,
     SharedHeader output_header_,
     BlockNestedLoopJoinDataPtr data_,
-    BlockNestedLoopPredicate predicate_,
+    BoundJoinPredicate predicate_,
     size_t max_block_size_,
     size_t max_block_bytes_,
     JoinAnalyzeMode analyze_mode_,
@@ -238,9 +238,14 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
             "Block nested loop join output header [{}] is not the concatenation of its inputs [{}] and [{}]",
             output_header->dumpStructure(), probe_header->dumpStructure(), data->getHeader()->dumpStructure());
 
+    /// The condition gets its inputs in the order of its required columns.
+    ActionsDAG::InputPositions identity_positions;
     for (const auto & required_column : predicate.actions->getRequiredColumnsWithTypes())
+    {
+        identity_positions.emplace_back(predicate_input_header.columns());
         predicate_input_header.insert(ColumnWithTypeAndName(nullptr, required_column.type, required_column.name));
-    predicate_input_positions = predicate.actions->getInputPositions(predicate_input_header);
+    }
+    predicate_input_positions = predicate.actions->getInputPositions(predicate_input_header, identity_positions);
     set_spillables.add(predicate.actions->getActionsDAG());
 }
 
@@ -456,7 +461,7 @@ size_t BlockNestedLoopProbeTransform::matchNextTile()
     condition_inputs.reserve(predicate.inputs.size());
     for (const auto & source : predicate.inputs)
     {
-        const bool from_probe = source.side == 0;
+        const bool from_probe = source.side == JoinTableSide::Left;
         const auto & column = from_probe ? walk.probe_columns[source.position] : block.columns[source.position];
         if (from_probe && probe_window_is_range)
             condition_inputs.push_back(tile_probe_rows == walk.probe_num_rows
