@@ -3621,15 +3621,16 @@ namespace
 
 /// Whether `subcolumn` starts with the name of a subcolumn the field `field` has that is not a field of it: the null
 /// map (`null`), the size of a string (`size`), the sizes of a list (`size0`), the keys and the values of a map and a
-/// key lookup (`keys`, `values`, `key_1`). These names are spelled exactly, as the types of the decoded columns
-/// declare them.
+/// key lookup (`keys`, `values`, `key_1`). A list also has the subcolumns of its elements (`size` of `Array(String)`
+/// is the sizes of its strings, `null` of `Array(Nullable(String))` their null maps). These names are spelled exactly,
+/// as the types of the decoded columns declare them.
 bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn)
 {
     const std::string_view part = subcolumn.substr(0, subcolumn.find('.'));
     const bool names_sizes = part.starts_with("size") && part.size() > 4
         && std::ranges::all_of(part.substr(4), [](char c) { return isNumericASCII(c); });
-    if (part == "null")
-        return field.nullable;
+    if (part == "null" && field.nullable)
+        return true;
     const ArrowType * type = &field.type;
     while (type->kind == TypeKind::RunEndEncoded)
         type = &type->children.at(1).type;
@@ -3647,7 +3648,7 @@ bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn)
         case TypeKind::FixedSizeList:
         case TypeKind::ListView:
         case TypeKind::LargeListView:
-            return names_sizes;
+            return names_sizes || namesDerivedSubcolumn(type->children.at(0), subcolumn);
         case TypeKind::Map:
             return part == "keys" || part == "values" || part.starts_with("key_") || names_sizes;
         default:
@@ -3797,7 +3798,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             /// field `S.size` of the same struct.
             for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
             {
-                const String exact = prefix + String(rest.substr(0, end));
+                String exact = prefix + String(rest.substr(0, end));
                 if (!nested_fields.fields.contains(exact))
                     continue;
                 if (end == rest.size())
