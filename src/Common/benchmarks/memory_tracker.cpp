@@ -19,7 +19,7 @@
 ///     wait ends when memory is freed.
 ///     - `handoff`: there is memory for `slots` allocations at a time.
 ///     - `check`: a quarter of the threads allocate without a limit, and the server is over the limit while more than half
-///       of them hold memory. The others only check the limit (allocate zero bytes), as most of the waits in a server.
+///       of them hold memory. The others call `CurrentMemoryTracker::check`, which causes most of the waits in a server.
 ///   - `Overload`: queries grow until the limit is reached, and the picked query stops, as in an overloaded server. The
 ///     limit is `percent` of what all queries together need. A query allocates 1/8 of its memory at a time. When it is
 ///     refused memory, it frees what it has, and the next one starts. With `unchecked:1` it checks the limit and then
@@ -246,23 +246,16 @@ public:
     /// Calls `CurrentMemoryTracker::alloc`. Returns false if the memory is refused.
     bool alloc(Int64 size)
     {
-        bool allowed = true;
-        measure(alloc_latencies, [&]
-        {
-            try
-            {
-                std::ignore = CurrentMemoryTracker::alloc(size);
-            }
-            catch (const Exception &)
-            {
-                allowed = false;
-            }
-        });
+        const bool allowed = measureLimited([&] { std::ignore = CurrentMemoryTracker::alloc(size); });
         if (allowed)
             in_use.store(in_use.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
-        else if (measuring.load(std::memory_order_relaxed))
-            ++refused;
         return allowed;
+    }
+
+    /// Calls `CurrentMemoryTracker::check`. Returns false if the usage is over the limit.
+    bool check()
+    {
+        return measureLimited([] { CurrentMemoryTracker::check(); });
     }
 
     void allocWithoutLimit(Int64 size)
@@ -291,6 +284,26 @@ public:
     std::atomic<Int64> in_use{0};
 
 private:
+    template <typename F>
+    ALWAYS_INLINE bool measureLimited(F && f)
+    {
+        bool allowed = true;
+        measure(alloc_latencies, [&]
+        {
+            try
+            {
+                f();
+            }
+            catch (const Exception &)
+            {
+                allowed = false;
+            }
+        });
+        if (!allowed && measuring.load(std::memory_order_relaxed))
+            ++refused;
+        return allowed;
+    }
+
     template <typename F>
     ALWAYS_INLINE void measure(Latencies & latencies, F && f)
     {
@@ -491,7 +504,7 @@ void unlimitedAggregation(benchmark::State & state)
                     for (size_t block = 0; block < 16; ++block)
                     {
                         client.alloc(1 * MiB);
-                        client.alloc(0);
+                        client.check();
                         client.free(1 * MiB);
                     }
                     client.alloc(2 * hash_table);
@@ -574,7 +587,7 @@ void limitedCheck(benchmark::State & state)
                     client.free(size);
                 }
                 else
-                    client.alloc(0);
+                    client.check();
             }
         });
 }
@@ -596,7 +609,7 @@ void overload(benchmark::State & state)
             {
                 if (!unchecked)
                     return client.alloc(step_size);
-                if (!client.alloc(0))
+                if (!client.check())
                     return false;
                 client.allocWithoutLimit(step_size);
                 return true;
