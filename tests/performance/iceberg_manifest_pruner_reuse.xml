@@ -92,6 +92,7 @@
                 '/'
             )
         )
+        SETTINGS compatibility = '26.11'
     </create_query>
 
     <!-- Forty separate Iceberg INSERT commits. Manifest merging is disabled

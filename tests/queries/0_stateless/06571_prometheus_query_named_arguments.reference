@@ -1,0 +1,11 @@
+-- the table, the query and the database given by name
+410000	2
+410000	2
+-- lookback_delta
+0
+800000	2
+800000	2
+[(100000,1)]
+-- the alias prometheusQueryRange
+[(100000,1),(250000,1),(400000,2)]
+-- wrong arguments
