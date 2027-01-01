@@ -394,8 +394,10 @@ public:
         {
             for (const auto & [timestamp, value] : samples)
             {
-                *timestamps_out++ = timestamp;
-                *values_out++ = value;
+                *timestamps_out = timestamp;
+                ++timestamps_out;
+                *values_out = value;
+                ++values_out;
             }
         });
 

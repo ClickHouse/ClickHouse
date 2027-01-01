@@ -17,7 +17,7 @@ public:
         size_t limit_, size_t offset_,
         bool always_read_till_end_ = false, /// Read all data even if limit is reached. Needed for totals.
         bool with_ties_ = false, /// Limit with ties.
-        SortDescription description_ = {});
+        const SortDescription & description_ = {});
 
     [[nodiscard]] String getName() const override { return "Limit"; }
 
@@ -45,7 +45,8 @@ public:
 
     [[nodiscard]] bool withTies() const { return with_ties; }
     /// The columns `WITH TIES` compares rows by.
-    [[nodiscard]] const SortDescription & getTiesDescription() const { return description; }
+    [[nodiscard]] SortDescription getTiesDescription() const { return getNamedSortDescription(description, *input_headers.front()); }
+    [[nodiscard]] const PositionalSortDescription & getPositionalTiesDescription() const { return description; }
     [[nodiscard]] bool alwaysReadTillEnd() const { return always_read_till_end; }
 
     void markAsShardLimit() { is_shard_limit = true; }
@@ -72,17 +73,15 @@ public:
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
 private:
-    void updateOutputHeader() override
-    {
-        output_header = input_headers.front();
-    }
+    void updateOutputHeader() override;
 
     size_t limit;
     size_t offset;
     bool always_read_till_end;
 
     bool with_ties;
-    const SortDescription description;
+    /// The columns `WITH TIES` compares rows by, as positions in the input header.
+    PositionalSortDescription description;
     bool is_shard_limit = false;
 };
 
