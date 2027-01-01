@@ -174,6 +174,21 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "INSERT INTO misbound_value (x, id, q) SELECT id, x, q FROM file('${FILE_DIR}/x_rows.jsonl', 'JSONEachRow')" 2>&1 \
     | grep -o -m1 'UNKNOWN_IDENTIFIER'
 
+# The sizes of the arrays of the unwritten `n.b` come from `n.a`, so the read of `n.b` is not substituted.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE nested_member (id UInt32, n Nested(a UInt32, b UInt32), q Array(UInt32) DEFAULT n.b) ENGINE = MergeTree ORDER BY id"
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO nested_member (id, \`n.a\`, q) SELECT id, \`n.a\`, q FROM file('${FILE_DIR}/array_rows.jsonl', 'JSONEachRow')" 2>&1 \
+    | grep -o -m1 'UNKNOWN_IDENTIFIER'
+
+# The value of a column without a `DEFAULT` has the type of the column.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE typed_default (id UInt32, d Date, e Enum8('x' = 1), q String DEFAULT concat(toString(d), toString(e))) ENGINE = MergeTree ORDER BY id;
+    INSERT INTO typed_default (id, q) SELECT id, q FROM file('${FILE_DIR}/rows.jsonl', 'JSONEachRow');
+    INSERT INTO typed_default (id, q) SELECT id, q FROM s3Cluster('${CLUSTER}', '${S3_DIR}/rows.jsonl', 'JSONEachRow')
+    SETTINGS parallel_distributed_insert_select = 0;
+    SELECT 'typed_default', * FROM typed_default ORDER BY ALL;"
+
 # With `enable_named_columns_in_function_tuple`, `tuple` names its elements after its arguments, so `q` is `id + 2`, as in a
 # direct insert.
 $CLICKHOUSE_CLIENT -q "

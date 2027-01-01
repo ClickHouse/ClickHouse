@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
@@ -504,6 +505,10 @@ private:
         if (column->default_desc.expression && hasNonDeterministicFunction(*column->default_desc.expression, context))
             return nullptr;
 
+        /// The insertion table takes the array sizes of an omitted `Nested` member from the other members.
+        if (!column->default_desc.expression && isArray(column->type) && Nested::extractTableName(name) != name)
+            return nullptr;
+
         ASTPtr value;
         if (column->default_desc.expression)
         {
@@ -518,7 +523,7 @@ private:
             value = std::move(cast);
         }
         else
-            value = make_intrusive<ASTLiteral>(column->type->getDefault());
+            value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column->type->getName()));
 
         return &values.emplace(name, std::move(value)).first->second;
     }
