@@ -1,5 +1,5 @@
--- Tags: no-msan
--- no-msan: it takes too long to parse the long chains.
+-- Tags: no-tsan, no-msan
+-- no-tsan, no-msan: it takes too long to parse the long chains.
 
 -- `.*` and `.COLUMNS(...)` keep the expression before them, so a chain of them is a deep AST.
 SELECT formatQuery(concat('SELECT x', repeat('.*', 1500))) FORMAT Null; -- { serverError TOO_DEEP_AST }

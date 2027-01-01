@@ -50,7 +50,7 @@ const std::string queries[] = {
     "SELECT * APPLY(x -> concat(x, 'marker')), * APPLY(quantiles('marker')) FROM t",
     "SELECT COLUMNS('a') APPLY(x -> (SELECT marker)) APPLY(toString) FROM t",
     "SELECT (marker).*, tuple('marker', marker).* APPLY(toString) FROM t",
-    "SELECT tuple('marker').COLUMNS('a'), tuple(marker).COLUMNS(a, b) FROM t",
+    "SELECT tuple('marker').COLUMNS('a'), tuple(marker).COLUMNS(a, b) APPLY(toString) FROM t",
     "CREATE ROW POLICY p ON t USING a = 'marker'",
     "CREATE ROW POLICY p ON t FOR SELECT USING marker TO ALL",
     "ALTER ROW POLICY p ON db.t USING a IN (SELECT marker)",
@@ -84,7 +84,7 @@ const std::string queries_with_json[] = {
         "TTL toDate(a) + marker RECOMPRESS CODEC(ZSTD(1)), toDate(a) GROUP BY marker SET b = sum(marker)",
     "SELECT * APPLY(x -> concat(x, 'marker')), * APPLY(quantiles('marker')) FROM t",
     "SELECT (marker).*, tuple('marker', marker).* APPLY(toString) FROM t",
-    "SELECT tuple('marker').COLUMNS('a'), tuple(marker).COLUMNS(a, b) FROM t",
+    "SELECT tuple('marker').COLUMNS('a'), tuple(marker).COLUMNS(a, b) APPLY(toString) FROM t",
     "BACKUP TABLE t PARTITION 'marker', TABLE u PARTITIONS 'marker', tuple(marker) TO Disk('marker', 'p') "
         "SETTINGS base_backup = Disk('marker', 'b'), id = 'x', cluster_host_ids = [['h']]",
 };

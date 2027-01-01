@@ -95,10 +95,11 @@ ASTPtr ASTColumnsListMatcher::clone() const
     clone->children.clear();
 
     if (expression) { clone->expression = expression->clone(); clone->children.push_back(clone->expression); }
-    if (transformers) { clone->transformers = transformers->clone(); clone->children.push_back(clone->transformers); }
 
     clone->column_list = column_list->clone();
     clone->children.push_back(clone->column_list);
+
+    if (transformers) { clone->transformers = transformers->clone(); clone->children.push_back(clone->transformers); }
 
     return clone;
 }
