@@ -12,6 +12,7 @@
 #include <exception>
 #include <random>
 #include <string>
+#include <string_view>
 
 using namespace DB;
 
@@ -46,13 +47,28 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
     using StringMethod = decltype(AggregatedDataVariants::key_packed_string_two_level)::element_type;
     const auto string_key = stagedKeyRecordFormat<StringMethod, /*with_count=*/false>(0, false);
     const SpilledGroupRecord string_format{string_key, {/*with_rank=*/false}};
-    const std::string hash(sizeof(decltype(string_key)::StoredHash), '\0');
-    EXPECT_THROW((void)string_format.checkedEnd(hash + "\x02x"), DB::Exception);
+    std::string truncated(decltype(string_key)::bytesForKey(2, 0) - 1, '\0');
+    decltype(string_key)::writeHeader(truncated.data(), /*routing_hash=*/0, /*key_size=*/2, /*count=*/0);
+    EXPECT_THROW((void)string_format.checkedEnd(truncated), DB::Exception);
 
     using PackedMethod = decltype(AggregatedDataVariants::keys32_packed_string_two_level)::element_type;
     const auto packed_key = stagedKeyRecordFormat<PackedMethod, /*with_count=*/false>(sizeof(UInt16), false);
     const SpilledGroupRecord packed_format{packed_key, {/*with_rank=*/false}};
     EXPECT_THROW((void)packed_format.checkedEnd("\x01"), DB::Exception);
+}
+
+/// Exercise full-width hashes even on platforms where string keys use a 32-bit CRC.
+TEST(AdaptiveSpillStreams, RestoresFullHashFromPartition)
+{
+    using Record = StagedByteKeyRecord<std::string_view, StagedHash<UInt64>, /*with_count=*/false>;
+    std::string record(Record::bytesForKey(0, 0), '\0');
+    ASSERT_EQ(record.size(), 8);
+    for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
+    {
+        const UInt64 hash = 0x1234567800abcdefULL | (bucket << 24);
+        Record::writeHeader(record.data(), hash, /*key_size=*/0, /*count=*/0);
+        EXPECT_EQ(Record::routingHash(record.data(), bucket), hash);
+    }
 }
 
 /// The limit on temporary data breaks the stream in the middle of the first append. The next append to the same
