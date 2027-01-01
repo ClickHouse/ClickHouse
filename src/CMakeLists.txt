@@ -149,8 +149,8 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         PROPERTIES COMPILE_FLAGS -g1)
 endif()
 
-if (OMIT_HEAVY_DEBUG_SYMBOLS AND SANITIZE STREQUAL "memory")
-    # Files that need too much memory to compile under MSan with full debug info
+if (OMIT_HEAVY_DEBUG_SYMBOLS AND (SANITIZE STREQUAL "memory" OR SANITIZE STREQUAL "address,undefined"))
+    # Files that need too much memory to compile under MSan or ASan with full debug info
     set_source_files_properties(
         Interpreters/Aggregator.cpp
         Interpreters/AdaptiveAggregation/Merge.cpp
