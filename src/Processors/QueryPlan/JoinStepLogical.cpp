@@ -627,10 +627,8 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
         new_outputs.push_back(output_node);
     }
 
-    /// The join still returns what a kept output reads: the output itself, or a node that it is computed from.
     const auto returned_nodes = getReturnedNodes(actions_after_join);
     const auto read_nodes = findReachableNodes(new_outputs, [&](const auto * node) { return returned_nodes.contains(node); });
-    /// The argument of an `ALIAS` that nothing reads any more is returned itself.
     for (const auto * & action : new_actions_after_join)
         if (action->type == ActionsDAG::ActionType::ALIAS && !read_nodes.contains(action) && read_nodes.contains(action->children.at(0)))
             action = action->children.at(0);
@@ -4309,7 +4307,6 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         if (JoinActionRef(action, expression_actions).getSourceRelations().count() > 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Action {} after a join reads both sides of the join", action->result_name);
 
-    /// The outputs are computed from what the join returns.
     const auto returned_nodes = getReturnedNodes(actions_after_join);
     const auto is_returned = [&](const auto * node) { return returned_nodes.contains(node); };
     for (const auto * node : findReachableNodes(expression_actions.getActionsDAG()->getOutputs(), is_returned))
@@ -4337,14 +4334,13 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     readIntBinary(optimizer_flags, ctx.in);
 
     step->optimized = bool(optimizer_flags & 1);
-    /// Until the join order is chosen, an output is a constant or an input, as is or with a changed type, and no input is returned twice.
+    /// Until the join order is chosen, an output is a constant or an input, maybe cast, and two outputs of one input are the same node.
     if (!step->optimized)
     {
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> tracked_outputs;
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> returned_inputs;
         for (const auto * output : step->getActionsDAG().getOutputs())
         {
-            /// The same output may be listed many times.
             if (output->type == ActionsDAG::ActionType::COLUMN || !tracked_outputs.insert(output).second)
                 continue;
             const auto * input = QueryPlanOptimizations::tryTrackInputColumn(output);

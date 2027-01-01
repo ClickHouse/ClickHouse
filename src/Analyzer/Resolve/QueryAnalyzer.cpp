@@ -7685,7 +7685,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
         if (using_nodes.empty())
         {
-            /// No common columns — degrade to CROSS JOIN (standard SQL behavior), which has no strictness.
+            /// No common columns — degrade to CROSS JOIN (standard SQL behavior).
             join_node_typed.setKind(JoinKind::Cross);
             join_node_typed.setStrictness(JoinStrictness::All);
             join_node_typed.setNatural(false);
