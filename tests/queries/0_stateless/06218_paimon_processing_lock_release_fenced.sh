@@ -44,7 +44,8 @@ trap cleanup EXIT
 # A Paimon table with one APPEND snapshot holding one row, written by hand: the first
 # incremental read of it collects a batch and therefore reaches the watermark commit.
 mkdir -p "${DIR}/schema" "${DIR}/snapshot" "${DIR}/manifest" "${DIR}/bucket-0"
-echo 'INSIDE_TABLE' > "${DIR}/bucket-0/data.txt"
+${CLICKHOUSE_CLIENT} -q "INSERT INTO FUNCTION file('${DIR}/bucket-0/data.parquet', 'Parquet', 'data String') VALUES ('INSIDE_TABLE')"
+SIZE=$(wc -c < "${DIR}/bucket-0/data.parquet")
 echo '{"version":3,"id":0,"highestFieldId":0,"partitionKeys":[],"primaryKeys":[],"options":{},"timeMillis":0,"fields":[{"id":0,"name":"data","type":"STRING NOT NULL"}]}' > "${DIR}/schema/schema-0"
 echo -n '1' > "${DIR}/snapshot/LATEST"
 echo '{"id":1,"schemaId":0,"baseManifestList":"manifest-list-1","deltaManifestList":"manifest-list-1","commitUser":"test","commitIdentifier":0,"commitKind":"APPEND","timeMillis":0}' > "${DIR}/snapshot/snapshot-1"
@@ -63,9 +64,9 @@ INSERT INTO FUNCTION file('${DIR}/manifest/manifest-1', 'Avro',
          _EXTRA_FILES Array(String), _CREATION_TIME Nullable(DateTime64(6)), _DELETE_ROW_COUNT Nullable(Int64),
          _EMBEDDED_FILE_INDEX Nullable(String), _FILE_SOURCE Nullable(Int8), _VALUE_STATS_COLS Array(Int64))')
 VALUES (0, unhex('00000000'), 0, 1,
-    ('data.txt', 13, 1, '', '', ('', '', [0]), ('', '', [0]), 0, 0, 0, 0, [], NULL, NULL, NULL, NULL, []));
+    ('data.parquet', ${SIZE}, 1, '', '', ('', '', [0]), ('', '', [0]), 0, 0, 0, 0, [], NULL, NULL, NULL, NULL, []));
 SET enable_paimon_storage_engine = 1;
-CREATE TABLE paimon_lock_release (data String) ENGINE = PaimonLocal('${DIR}', 'RawBLOB')
+CREATE TABLE paimon_lock_release (data String) ENGINE = PaimonLocal('${DIR}', 'Parquet')
 SETTINGS paimon_incremental_read = 1, paimon_keeper_path = '${K}', paimon_replica_name = 'r1';
 "
 

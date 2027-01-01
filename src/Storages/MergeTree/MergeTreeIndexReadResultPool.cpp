@@ -161,9 +161,8 @@ size_t MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes() const
 
 bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
 {
-    /// The dynamic predicate can prune only through the primary key, the global row index
-    /// (`_part_starting_offset + _part_offset`) or the skip indexes on its keys (`dynamic_skip_indexes`).
-    return (dynamic_predicate_builder && (prune_primary_key || !dynamic_skip_indexes.empty())) || global_row_index_predicate_builder;
+    return (dynamic_predicate_builder && (prune_primary_key || prune_statistics || !dynamic_skip_indexes.empty()))
+        || global_row_index_predicate_builder;
 }
 
 bool MergeTreeSkipIndexReader::needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const
@@ -325,15 +324,16 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// `part_starting_offset_in_query` plus the granule's first row. In a projection part `_part_offset` is not the position
     /// of the row in that part (it may be the offset in the parent part stored by the projection), so the projection part
     /// is not pruned this way.
+    const bool use_dynamic_predicate = dynamic_predicate_builder && (prune_primary_key || prune_statistics || !dynamic_skip_indexes.empty());
     const bool use_global_row_index = global_row_index_predicate_builder && !part_info->isProjectionPart();
     bool built_before_runtime_filters = false;
     bool runtime_filter_granules_considered = result_before_runtime_filters && result_before_runtime_filters->runtime_filter_granules_considered;
-    if ((dynamic_predicate_builder || use_global_row_index) && !ranges.empty())
+    if ((use_dynamic_predicate || use_global_row_index) && !ranges.empty())
     {
         /// Checked before the predicates are built: a filter that arrives in between only causes one more build.
         built_before_runtime_filters = runtime_filters_ready && !runtime_filters_ready();
         ActionsDAG predicate_dag;
-        const ActionsDAG::Node * predicate = dynamic_predicate_builder ? dynamic_predicate_builder(predicate_dag) : nullptr;
+        const ActionsDAG::Node * predicate = use_dynamic_predicate ? dynamic_predicate_builder(predicate_dag) : nullptr;
         ActionsDAG global_row_index_predicate_dag;
         const ActionsDAG::Node * global_row_index_predicate
             = use_global_row_index ? global_row_index_predicate_builder(global_row_index_predicate_dag) : nullptr;
@@ -341,8 +341,13 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         if (predicate || global_row_index_predicate)
         {
             const size_t granules_before = ranges.getNumberOfMarks();
-            ActionsDAGWithInversionPushDown filter_dag(predicate, context, /*boolean_context=*/true);
-            ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
+            std::optional<ActionsDAGWithInversionPushDown> filter_dag;
+            auto get_filter_dag = [&]() -> const ActionsDAGWithInversionPushDown &
+            {
+                if (!filter_dag)
+                    filter_dag.emplace(predicate, context, /*boolean_context=*/true);
+                return *filter_dag;
+            };
 
             if ((prune_primary_key && predicate) || global_row_index_predicate)
             {
@@ -350,18 +355,21 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 /// condition is always unknown and keeps every granule.
                 const ActionsDAGWithInversionPushDown no_predicate(nullptr, context, /*boolean_context=*/true);
                 const auto & primary_key = metadata_snapshot->getPrimaryKey();
-                KeyCondition dynamic_key_condition(prune_primary_key ? filter_dag : no_predicate, context, primary_key);
+                KeyCondition dynamic_key_condition(prune_primary_key && predicate ? get_filter_dag() : no_predicate, context, primary_key);
 
                 /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`). It is passed as
                 /// the total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes
                 /// of each granule.
                 std::optional<KeyCondition> total_offset_condition;
                 if (global_row_index_predicate)
+                {
+                    ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
                     total_offset_condition.emplace(
                         global_row_index_filter_dag,
                         context,
                         Names{String(runtime_filter_global_row_index_node_name)},
                         global_row_index_key_expression);
+                }
 
                 ranges = intersectWithInput(MergeTreeDataSelectExecutor::markRangesFromPKRange(
                     *part_info,
@@ -374,8 +382,20 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     /*exact_ranges=*/nullptr,
                     /*pk_to_minmax_slot=*/nullptr,
                     context->getSettingsRef(),
-                    log), ranges);
+                    log,
+                    /*stop_at_first_match=*/false,
+                    context->getProcessListElementSafe().get()), ranges);
                 total_granules = ranges.getNumberOfMarks();
+            }
+
+            /// The primary key and the global row index need no statistics I/O. Let them narrow the ranges first,
+            /// so an empty or small enough read does not load statistics that cannot prune anything else.
+            if (prune_statistics && predicate && !ranges.empty()
+                && !MergeTreeDataSelectExecutor::canPartMatchFilterByStatistics(
+                    part_info->getDataPart(), ranges.getNumberOfMarks(), metadata_snapshot, *predicate, context, log))
+            {
+                ranges.clear();
+                total_granules = 0;
             }
 
             MergeTreeDataSelectExecutor::PartialDisjunctionResult no_disjunctions;
@@ -388,7 +408,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
                     continue;
 
-                auto condition = index_helper->createIndexCondition(filter_dag.predicate, context);
+                auto condition = index_helper->createIndexCondition(get_filter_dag().predicate, context);
                 if (!condition || condition->alwaysUnknownOrTrue())
                     continue;
 
@@ -437,6 +457,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     fiu_do_on(FailPoints::slowdown_skip_index_read_result_build, { sleepForMilliseconds(300); });
 
     if (is_cancelled)
+        return {};
+
+    /// A ready runtime filter that kept every mark needs no bitmap. Keep the result for late filters
+    /// so the pool can rebuild it, and for skip indexes that need `MergeTreeReaderIndex` even when
+    /// every mark is selected (e.g. for `RowsReadByPrewhereReaders`).
+    if (!result_before_runtime_filters && !built_before_runtime_filters
+        && skip_indexes.useful_indices.empty() && !skip_indexes.skip_index_for_top_k_filtering
+        && !top_k_primary_key_column_position && ranges.getNumberOfMarks() == input.ranges.getNumberOfMarks())
         return {};
 
     /// A build again keeps the rest of the result built before.
@@ -835,8 +863,8 @@ ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPar
     }
     catch (const Exception & e)
     {
-        /// The filter also runs on rows the query does not read, so a failure only disables the projection index for this part.
-        if (isQueryOuterGuardError(e.code()))
+        /// The filter also runs on rows the query does not read, so only an error evaluating it disables the projection index for this part.
+        if (isQueryOuterGuardError(e.code()) || !task->getReadersChain().prewhereEvaluationFailed())
             throw;
         return nullptr;
     }

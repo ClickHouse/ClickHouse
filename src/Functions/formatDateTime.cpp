@@ -1394,7 +1394,7 @@ public:
                 add_literal_instruction(literal);
         };
 
-        auto add_time_instruction = [&]([[maybe_unused]] typename Instruction<T>::FuncMysql && func, [[maybe_unused]] std::string_view literal)
+        auto add_time_instruction = [&](typename Instruction<T>::FuncMysql && func, std::string_view literal)
         {
             /// DateTime/DateTime64 --> insert instruction
             /// Other types cannot provide the requested data --> write out template
@@ -1917,7 +1917,7 @@ public:
             instructions.push_back(std::move(instruction));
         };
 
-        auto add_instruction = [&]([[maybe_unused]] typename Instruction<T>::FuncJoda && func, [[maybe_unused]] const String & default_literal)
+        auto add_instruction = [&](typename Instruction<T>::FuncJoda && func, const String & default_literal)
         {
             if constexpr (is_any_of<T, UInt32, Int64>)
             {
