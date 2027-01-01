@@ -5,7 +5,8 @@
 
     <!--
         `timeSeriesQuantileToGrid` and `timeSeriesMadToGrid` (PromQL `quantile_over_time`, `mad_over_time`): windows of one
-        bucket select the order statistics from unsorted values, overlapping windows are kept sorted.
+        bucket select the order statistics from unsorted values, overlapping windows are kept sorted, and windows with many
+        times more samples than a bucket move the sorted values in blocks.
     -->
 
     <create_query>
@@ -52,6 +53,11 @@
 
     <query>SELECT id, timeSeriesQuantileToGrid(86400, 86400, 0, 86400)(timestamp, value, 0.95) FROM ts_order_statistics_nan GROUP BY id FORMAT Null</query>
     <query>SELECT id, timeSeriesQuantileToGrid(600, 86400, 600, 600)(timestamp, value, 0.95) FROM ts_order_statistics_nan GROUP BY id FORMAT Null</query>
+
+    <!-- Long windows, like `quantile_over_time(0.95, x[1h])` with a step of 1m: 60 or 72 buckets per window, moved in blocks. -->
+    <query>SELECT id, timeSeriesQuantileToGrid(3600, 86400, 60, 3600)(timestamp, value, 0.95) FROM ts_order_statistics GROUP BY id FORMAT Null</query>
+    <query>SELECT id, timeSeriesMadToGrid(3600, 86400, 60, 3600)(timestamp, value) FROM ts_order_statistics GROUP BY id FORMAT Null</query>
+    <query>SELECT id, timeSeriesQuantileToGrid(3600, 86400, 300, 21600)(timestamp, value, 0.95) FROM ts_order_statistics GROUP BY id FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS ts_order_statistics_nan</drop_query>
 </test>
