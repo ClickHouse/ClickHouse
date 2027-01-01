@@ -510,7 +510,7 @@ static bool constantHasScopeWithOtherSettings(
 {
     if (const auto * subquery_set = tryGetSubquerySet(type, column))
     {
-        const auto * subquery_plan = subquery_set->getQueryPlan();
+        const auto * subquery_plan = subquery_set->getQueryPlanForShipping();
         return visited.insert(subquery_set).second && subquery_plan && planHasScopeWithOtherSettings(*subquery_plan, shipped, visited);
     }
 

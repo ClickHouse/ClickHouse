@@ -12,7 +12,7 @@ transform_null_in	1
 qbit_one_bit_symmetric_distance	4.7758
 to_start_of_interval_preserves_argument_type T1	0
 to_start_of_interval_preserves_argument_type T2	1
-set limit S1	[]
+set limit S1	[1]
 set limit S3	2
 0
 1

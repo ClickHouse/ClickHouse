@@ -62,8 +62,10 @@ SET session_timezone = 'UTC', use_statistics_for_part_pruning = 0, use_skip_inde
 SELECT 'outer filter over a view', count() FROM v_basic_05998 WHERE d < '20260102';
 SELECT 'outer filter over a subquery', count() FROM (SELECT * FROM t_05998 SETTINGS cast_string_to_date_time_mode = 'basic') WHERE d < '20260102';
 SELECT 'outer lambda filter', count() FROM v_basic_05998 WHERE arrayExists(x -> x < '20260102', [d]);
+-- A set that index analysis has not built is shipped as the plan of its subquery.
 SELECT 'IN subquery', count() FROM t_05998
-WHERE id IN (SELECT id FROM t2_05998 WHERE d < '20260102' SETTINGS cast_string_to_date_time_mode = 'basic');
+WHERE id IN (SELECT id FROM t2_05998 WHERE d < '20260102' SETTINGS cast_string_to_date_time_mode = 'basic')
+SETTINGS use_index_for_in_with_subqueries = 0;
 SELECT 'UNION ALL branches', count()
 FROM (SELECT * FROM v_basic_filter_05998 UNION ALL (SELECT * FROM t2_05998 WHERE d < '20260102' SETTINGS cast_string_to_date_time_mode = 'best_effort'))
 SETTINGS cast_string_to_date_time_mode = 'basic';
@@ -81,7 +83,9 @@ SELECT 'to_start_of_interval_preserves_argument_type T1', sum(toUInt32(toStartOf
 FROM v_tostart_05998 SETTINGS to_start_of_interval_preserves_argument_type = 1;
 SELECT 'to_start_of_interval_preserves_argument_type T2', count() FROM v_tostart_05998
 WHERE toUInt32(toStartOfInterval(d, INTERVAL 1 DAY)) = 0 SETTINGS to_start_of_interval_preserves_argument_type = 1;
-SELECT 'set limit S1', groupArray(id) FROM v_set_unlimited_05998 WHERE id IN (SELECT number FROM numbers(3))
+-- `break` stops after the first block, which has one row.
+SELECT 'set limit S1', groupArray(id) FROM v_set_unlimited_05998
+WHERE id IN (SELECT number + 1 FROM numbers(2) SETTINGS max_block_size = 1, max_threads = 1)
 SETTINGS max_rows_in_set = 1, set_overflow_mode = 'break';
 SELECT 'set limit S3', count() FROM v_set_limited_05998 WHERE id IN (SELECT number FROM numbers(3));
 
