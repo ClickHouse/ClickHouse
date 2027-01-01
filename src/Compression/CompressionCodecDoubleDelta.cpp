@@ -14,6 +14,9 @@
 
 #include <IO/BitHelpers.h>
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <cstring>
 #include <cstdlib>
 #include <type_traits>
@@ -184,7 +187,7 @@ struct WriteSpec
 };
 
 // delta size prefix and data lengths based on few high bits peeked from binary stream
-const WriteSpec WRITE_SPEC_LUT[32] = {
+constexpr WriteSpec WRITE_SPEC_LUT[32] = {
     // 0b0 - 1-bit prefix, no data to read
     /* 00000 */ {1, 0b0, 0},
     /* 00001 */ {1, 0b0, 0},
@@ -227,6 +230,16 @@ const WriteSpec WRITE_SPEC_LUT[32] = {
     /* 11110 */ {5, 0b11110, 32},
     /* 11111 */ {5, 0b11111, 64},
 };
+
+/// The next input address only needs the total length. Keep this load
+/// independent of extracting the current delta's sign and magnitude.
+constexpr auto CODE_LENGTHS = []
+{
+    std::array<UInt8, std::size(WRITE_SPEC_LUT)> result{};
+    for (size_t i = 0; i < result.size(); ++i)
+        result[i] = WRITE_SPEC_LUT[i].prefix_bits + WRITE_SPEC_LUT[i].data_bits;
+    return result;
+}();
 
 
 template <typename T>
@@ -417,20 +430,51 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
     while (items_read < items_count && source_end - source >= 16)
     {
         const UInt64 word = unalignedLoadBigEndian<UInt64>(source);
-        const auto write_spec = WRITE_SPEC_LUT[(word << bit_offset) >> (64 - 5)];
-        UnsignedDeltaType double_delta = 0;
-        if (write_spec.data_bits != 0)
+        const UInt64 bits = word << bit_offset;
+        /// A zero repeats the last interval. Batch runs of four or more,
+        /// excluding any zeros introduced by the shift above.
+        if ((bits >> 60) == 0)
         {
-            const UInt8 payload_offset = bit_offset + write_spec.prefix_bits;
-            const UInt64 encoded_delta = write_spec.data_bits == 64
-                ? (word << payload_offset) | (unalignedLoadBigEndian<UInt64>(source + 8) >> (64 - payload_offset))
-                : word >> (64 - payload_offset - write_spec.data_bits);
-            double_delta = static_cast<UnsignedDeltaType>((encoded_delta & maskLowBits<UInt64>(write_spec.data_bits - 1)) + 1);
-            if ((encoded_delta >> (write_spec.data_bits - 1)) & 1)
-                double_delta = static_cast<UnsignedDeltaType>(-double_delta);
+            const auto zeros = std::min<unsigned>(std::countl_zero(bits), 64 - bit_offset);
+            const UInt32 run = std::min<UInt32>(zeros, items_count - items_read);
+            if (static_cast<size_t>(output_end - dest) / sizeof(ValueType) < run)
+                throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
+            for (UInt32 i = 0; i < run; ++i)
+            {
+                prev_value += prev_delta;
+                unalignedStoreLittleEndian<ValueType>(dest + i * sizeof(ValueType), prev_value);
+            }
+            dest += run * sizeof(ValueType);
+            items_read += run;
+            source += (bit_offset + run) / 8;
+            bit_offset = (bit_offset + run) % 8;
+            continue;
         }
 
-        const UInt8 consumed_bits = bit_offset + write_spec.prefix_bits + write_spec.data_bits;
+        const auto code = bits >> 59;
+        UInt8 consumed_bits = bit_offset;
+        UnsignedDeltaType double_delta = 0;
+        /// Only this prefix needs bytes from the second word.
+        if (code == 0b11111)
+        {
+            constexpr auto spec = WRITE_SPEC_LUT[0b11111];
+            consumed_bits += spec.prefix_bits + spec.data_bits;
+            const auto payload = (bits << spec.prefix_bits)
+                | (unalignedLoadBigEndian<UInt64>(source + 8) >> (64 - spec.prefix_bits - bit_offset));
+            const auto magnitude = static_cast<UnsignedDeltaType>((payload & maskLowBits<UInt64>(63)) + 1);
+            double_delta = static_cast<UnsignedDeltaType>((payload >> 63) ? -magnitude : magnitude);
+        }
+        else
+        {
+            consumed_bits += CODE_LENGTHS[code];
+            const auto spec = WRITE_SPEC_LUT[code];
+            if (spec.data_bits)
+            {
+                const auto payload = (bits << spec.prefix_bits) >> (64 - spec.data_bits);
+                const auto magnitude = static_cast<UnsignedDeltaType>((payload & maskLowBits<UInt64>(spec.data_bits - 1)) + 1);
+                double_delta = static_cast<UnsignedDeltaType>((payload >> (spec.data_bits - 1)) ? -magnitude : magnitude);
+            }
+        }
         source += consumed_bits / 8;
         bit_offset = consumed_bits % 8;
 
