@@ -6221,7 +6221,8 @@ Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) 
             columns_to_keep.insert(input->result_name);
     }
 
-    const auto & virtuals = getStorageMetadata()->virtuals;
+    const auto metadata = getStorageMetadata();
+    const auto & virtuals = metadata->virtuals;
 
     Names columns_to_remove;
     for (const auto & column_name : all_column_names)
@@ -8585,7 +8586,8 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
 
 ReadFromMergeTree::LazilyReadablePositions ReadFromMergeTree::getLazilyReadablePositions(const ColumnPruning & pruning) const
 {
-    const auto & virtuals = getStorageMetadata()->virtuals;
+    const auto metadata = getStorageMetadata();
+    const auto & virtuals = metadata->virtuals;
 
     VectorWithMemoryTracking<size_t> positions;
     Names column_names;

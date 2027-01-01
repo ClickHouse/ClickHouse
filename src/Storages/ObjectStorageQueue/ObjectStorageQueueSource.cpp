@@ -2101,7 +2101,8 @@ void ObjectStorageQueueSource::appendLogElement(
         return;
 
     const auto & file_path = file_metadata_->getPath();
-    const auto & file_status = *file_metadata_->getFileStatus();
+    const auto file_status_ptr = file_metadata_->getFileStatus();
+    const auto & file_status = *file_status_ptr;
 
     system_queue_log->add([&](ObjectStorageQueueLogElement & element)
     {

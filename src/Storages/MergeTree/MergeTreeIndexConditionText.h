@@ -216,7 +216,7 @@ public:
 
     [[nodiscard]] TextIndexTokensCachePtr tokensCache() const { return tokens_cache; }
     [[nodiscard]] TextIndexHeaderCachePtr headerCache() const { return header_cache; }
-    [[nodiscard]] TextIndexPostingsCachePtr postingsCache() const { return postings_cache; }
+    [[nodiscard]] const TextIndexPostingsCachePtr & postingsCache() const { return postings_cache; }
     [[nodiscard]] TokensCardinalitiesCachePtr cardinalitiesCache() const { return cardinalities_cache; }
     [[nodiscard]] bool useGlobalHeaderCache() const { return use_global_header_cache; }
 

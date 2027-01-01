@@ -640,7 +640,7 @@ private:
         }
 
         /// Step 2
-        auto & cache = helper.context->getQueryContext()->getReverseLookupCache();
+        const auto cache = helper.context->getQueryContext()->getReverseLookupCache();
         VectorWithMemoryTracking<SerializedKeysPtr> bucket_cached_bytes(num_buckets);
         VectorWithMemoryTracking<size_t> missing_bucket_ids;
         missing_bucket_ids.reserve(num_buckets);
@@ -651,7 +651,7 @@ private:
         {
             chassert(bucket_id < bucket_value_hashes.size());
             CacheKey key{domain_id, bucket_value_hashes[bucket_id]};
-            if (auto hit = cache.get(key))
+            if (auto hit = cache->get(key))
                 bucket_cached_bytes[bucket_id] = hit;
             else
                 missing_bucket_ids.push_back(bucket_id);
@@ -687,9 +687,9 @@ private:
                 if (!bucket_cached_bytes[bucket_id])
                     bucket_cached_bytes[bucket_id] = std::make_shared<SerializedKeys>();
                 CacheKey key{domain_id, bucket_value_hashes[bucket_id]};
-                if (!cache.contains(key))
+                if (!cache->contains(key))
                 {
-                    cache.set(key, bucket_cached_bytes[bucket_id]);
+                    cache->set(key, bucket_cached_bytes[bucket_id]);
                 }
             }
         }

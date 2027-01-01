@@ -141,7 +141,8 @@ protected:
                 FieldRef max_value(Null{});
 
                 size_t minmax_pos = minmax_header->getPositionByName(column_name);
-                const auto & hyperrectangle = part->getMinMaxIndex()->hyperrectangle;
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & hyperrectangle = minmax_index->hyperrectangle;
                 if (minmax_pos < hyperrectangle.size())
                 {
                     min_value = hyperrectangle[minmax_pos].left;

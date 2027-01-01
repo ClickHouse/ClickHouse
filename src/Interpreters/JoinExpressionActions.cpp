@@ -282,6 +282,11 @@ std::shared_ptr<ActionsDAG> JoinExpressionActions::getActionsDAG() const
     return std::shared_ptr<ActionsDAG>(data, &data->actions_dag);
 }
 
+const ActionsDAG & JoinExpressionActions::getActionsDAGReference() const
+{
+    return data->actions_dag;
+}
+
 const JoinExpressionActions::InputSlots & JoinExpressionActions::getInputSlots() const
 {
     return data->input_slots;

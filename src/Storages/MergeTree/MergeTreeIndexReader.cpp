@@ -23,9 +23,9 @@ size_t getIndexStreamFileSize(
     if (auto actual = IMergeTreeDataPart::getStreamNameOrHash(stream_name, extension, data_part_info.getChecksums()))
         return data_part_info.getFileSizeOrZero(*actual + extension);
 
-    const auto & part_storage = *data_part_info.getDataPartStorage();
+    const auto part_storage = data_part_info.getDataPartStorage();
     const String file_name = stream_name + extension;
-    return part_storage.existsFile(file_name) ? part_storage.getFileSize(file_name) : 0;
+    return part_storage->existsFile(file_name) ? part_storage->getFileSize(file_name) : 0;
 }
 
 /// An index with a single mark (e.g. a text index, which is built for the whole part, or a vector

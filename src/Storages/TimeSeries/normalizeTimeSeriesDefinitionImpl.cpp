@@ -1725,7 +1725,7 @@ namespace
             decl->setType(std::move(type_ast));
             new_list->children.push_back(decl);
             changed = true;
-            return decl.get();
+            return new_list->children.back()->as<ASTColumnDeclaration>();
         };
 
         /// Declares a codec for a subcolumn of a generated column: the entry `CODEC <column>.<subcolumn> (...)` of the column list.

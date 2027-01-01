@@ -97,7 +97,7 @@ public:
     [[nodiscard]] const JoinOperator & getJoinOperator() const { return join_operator; }
     JoinOperator & getJoinOperator() { return join_operator; }
 
-    [[nodiscard]] const ActionsDAG & getActionsDAG() const { return *expression_actions.getActionsDAG(); }
+    [[nodiscard]] const ActionsDAG & getActionsDAG() const { return expression_actions.getActionsDAGReference(); }
     [[nodiscard]] const JoinExpressionActions & getExpressionActions() const { return expression_actions; }
 
     [[nodiscard]] VectorWithMemoryTracking<JoinActionRef> getInputActions() const;

@@ -192,7 +192,8 @@ bool mergeStepExpressions(
     const VectorWithMemoryTracking<size_t> & input_positions,
     ActionsDAG::NodeMapping & clone_mapping)
 {
-    auto & dag = *merged.expression_actions.getActionsDAG();
+    const auto dag_ptr = merged.expression_actions.getActionsDAG();
+    auto & dag = *dag_ptr;
     const auto & below = dag.getOutputs();
 
     auto cloned_dag = step_dag.clone(clone_mapping);
@@ -441,7 +442,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
     const auto mergeAndTrack = [&node](
         Built & built, const ActionsDAG & step_dag, const VectorWithMemoryTracking<size_t> & input_positions, ActionsDAG::NodeMapping & clone_mapping)
     {
-        auto & dag = *built.dag.expression_actions.getActionsDAG();
+        const auto dag_ptr = built.dag.expression_actions.getActionsDAG();
+        auto & dag = *dag_ptr;
         const auto last_before = lastNodeBefore(dag);
 
         if (!mergeStepExpressions(built.dag, step_dag, input_positions, clone_mapping))
@@ -487,7 +489,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
                 built.dag.step_read_nodes.push_back(output);
 
         /// Everything below is repeated by this step, as by a join.
-        auto & dag = *built.dag.expression_actions.getActionsDAG();
+        const auto dag_ptr = built.dag.expression_actions.getActionsDAG();
+        auto & dag = *dag_ptr;
         built.last_node_below_top_join = lastNodeBefore(dag);
 
         ActionsDAG::NodeMapping clone_mapping;
@@ -569,7 +572,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
 
     /// This join sits above everything either side computed, and above everything the joins below them
     /// sit above, so its own mark is the only one the result needs.
-    auto & dag = *built.dag.expression_actions.getActionsDAG();
+    const auto dag_ptr = built.dag.expression_actions.getActionsDAG();
+    auto & dag = *dag_ptr;
     built.last_node_below_top_join = lastNodeBefore(dag);
 
     const auto join_padded_sides = gatePaddedSides(built, right, node, join_operator.kind);

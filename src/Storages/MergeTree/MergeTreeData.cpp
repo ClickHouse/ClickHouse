@@ -16284,7 +16284,8 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
-                const auto & range = part->getMinMaxIndex()->hyperrectangle[i];
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & range = minmax_index->hyperrectangle[i];
                 if (isUnusableComputedBound(range.left, range.right, range.left))
                     return {};
                 auto & min_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos]);
@@ -16297,7 +16298,8 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
-                const auto & range = part->getMinMaxIndex()->hyperrectangle[i];
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & range = minmax_index->hyperrectangle[i];
                 if (isUnusableComputedBound(range.left, range.right, range.right))
                     return {};
                 auto & max_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos]);

@@ -11317,7 +11317,7 @@ PreparedSetsCachePtr Context::getPreparedSetsCache() const
     return prepared_sets_cache;
 }
 
-ReverseLookupCache & Context::getReverseLookupCache() const
+ReverseLookupCachePtr Context::getReverseLookupCache() const
 {
     auto query_context = getQueryContext();
 
@@ -11334,7 +11334,7 @@ ReverseLookupCache & Context::getReverseLookupCache() const
             ReverseLookupCache::NO_MAX_COUNT,
             ReverseLookupCache::DEFAULT_SIZE_RATIO);
     }
-    return *query_context->reverse_lookup_cache;
+    return query_context->reverse_lookup_cache;
 }
 
 FormatEncodingRunnerPtr Context::getFormatEncodingRunner() const
@@ -11430,7 +11430,8 @@ StorageSnapshotPtr Context::getPinnedStorageSnapshot(const UUID & table_uuid) co
         return it->second;
     if (!hasQueryContext())
         return nullptr;
-    const auto & query_pins = getQueryContext()->pinned_storage_snapshots;
+    const auto query_context_ptr = getQueryContext();
+    const auto & query_pins = query_context_ptr->pinned_storage_snapshots;
     auto it = query_pins.find(table_uuid);
     return it != query_pins.end() ? it->second : nullptr;
 }

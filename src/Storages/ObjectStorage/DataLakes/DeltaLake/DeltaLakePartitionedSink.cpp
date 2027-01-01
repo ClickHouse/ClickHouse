@@ -426,7 +426,8 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
 
     for (const auto & [partition_key, partition_index] : partition_id_to_chunk_index)
     {
-        auto & data_files = getPartitionDataForPartitionKey(partition_key, partition_index_to_values[partition_index])->data_files;
+        const auto partition_data = getPartitionDataForPartitionKey(partition_key, partition_index_to_values[partition_index]);
+        auto & data_files = partition_data->data_files;
         auto & partition_chunk = partition_index_to_chunk[partition_index];
 
         if (data_files.empty()
