@@ -364,6 +364,7 @@ RequestedTypeCastSettings requestedTypeCastSettings(const FormatSettings & forma
         .case_insensitive = format_settings.arrow.case_insensitive_column_matching,
         .null_tuple_as_default = !format_settings.schema_inference_allow_nullable_tuple_type,
         .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .format_settings = &format_settings,
     };
 }
 
@@ -1200,7 +1201,7 @@ Chunk ArrowIPC::buildChunk(
 
 bool ArrowIPCBlockInputFormat::readStreamBatch()
 {
-    const size_t batch_start = in->count();
+    size_t batch_bytes = 0;
 
     while (!is_stopped)
     {
@@ -1211,6 +1212,8 @@ bool ArrowIPCBlockInputFormat::readStreamBatch()
             in->eof();
             return false;
         }
+        /// `readBody` can seek over unrequested buffers, and a seek past the working buffer moves `in->count()` backwards.
+        batch_bytes += static_cast<size_t>(msg.metadata_length) + static_cast<size_t>(msg.body_length);
 
         switch (msg.header->header_type())
         {
@@ -1234,7 +1237,7 @@ bool ArrowIPCBlockInputFormat::readStreamBatch()
                         *batch, body_buffer, &requested_top_level_fields, &requested_field_target_types, &reachable);
                 }
 
-                approx_bytes_read_for_chunk += in->count() - batch_start;
+                approx_bytes_read_for_chunk += batch_bytes;
                 return true;
             }
             case ArrowIPC::flatbuf::MessageHeader_DictionaryBatch:
@@ -1277,7 +1280,8 @@ bool ArrowIPCBlockInputFormat::readFileBatch()
     if (record_batch_current >= record_batch_blocks.size())
         return false;
 
-    const BlockInfo & block = record_batch_blocks[record_batch_current++];
+    const BlockInfo & block = record_batch_blocks[record_batch_current];
+    ++record_batch_current;
     seekable->seek(block.offset, SEEK_SET);
 
     ArrowIPC::MessageReader::Message msg;
@@ -1563,6 +1567,7 @@ cat forex_eurusd.arrow | clickhouse-client --query="INSERT INTO some_table FORMA
 | `output_format_arrow_unsupported_types_as_binary`                                                                        | Superseded by `output_format_arrow_unsupported_types`: `0` means `throw`, `1` means `binary`. Only consulted while that setting is left at its default. | `1`          |
 | `output_format_arrow_use_64_bit_indexes_for_dictionary`                                                                  | Always use 64 bit integers for dictionary indexes in Arrow format                                  | `0`          |
 | `output_format_arrow_use_signed_indexes_for_dictionary`                                                                  | Use signed integers for dictionary indexes in Arrow format                                         | `1`          |
+| `output_format_arrow_row_group_size`                                                                                     | Maximum rows per record batch from each ClickHouse block in Arrow and ArrowStream output formats   | `1000000`    |
 )DOCS_MD"});
 
     factory.setDocumentation("ArrowStream", Documentation{

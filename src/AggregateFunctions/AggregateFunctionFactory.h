@@ -107,6 +107,10 @@ public:
 
     [[nodiscard]] bool isAggregateFunctionName(const String & name) const;
 
+    /// The registered spelling of an aggregate function name written in any case, combinator suffixes
+    /// included (`uniqexactif` -> `uniqExactIf`), or `nullopt` when nothing matches.
+    [[nodiscard]] std::optional<String> tryGetNameWithCombinatorsIgnoringCase(const String & name) const;
+
     [[nodiscard]] FunctionDocumentation getDocumentation(const String & name) const;
 
     /// The name of the function for `f(x ORDER BY k)`: `f` with the `OrderBy` combinator applied as the outermost combinator,

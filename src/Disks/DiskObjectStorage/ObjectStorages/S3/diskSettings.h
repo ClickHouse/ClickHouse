@@ -9,21 +9,22 @@
 #include <IO/S3Settings.h>
 
 #include <IO/S3/Client.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <Parsers/StorageID.h>
 
 namespace DB
 {
 
+/// `credentials_provider` replaces the credentials in `settings`, see `S3::CredentialsConfiguration::credentials_provider`.
 std::unique_ptr<S3::Client> getClient(
     const std::string & endpoint,
     const S3Settings & settings,
     ContextPtr context,
     bool for_disk_s3,
     std::optional<std::string> opt_disk_name = {},
-    std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback = std::nullopt,
+    StorageCredentialsProviderPtr credentials_provider = nullptr,
     bool is_loading_from_existing_metadata = false,
-    bool force_anonymous_load_fallback = false);
+    bool force_anonymous_load_fallback = false,
+    bool is_replayed_definition = false);
 
 std::unique_ptr<S3::Client> getClient(
     const S3::URI & url_,
@@ -31,9 +32,10 @@ std::unique_ptr<S3::Client> getClient(
     ContextPtr context,
     bool for_disk_s3,
     std::optional<std::string> opt_disk_name = {},
-    std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback = std::nullopt,
+    StorageCredentialsProviderPtr credentials_provider = nullptr,
     bool is_loading_from_existing_metadata = false,
-    bool force_anonymous_load_fallback = false);
+    bool force_anonymous_load_fallback = false,
+    bool is_replayed_definition = false);
 }
 
 #endif

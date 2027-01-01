@@ -14,6 +14,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -42,6 +43,7 @@
 #include <Poco/Exception.h>
 
 #include <IO/Expect404ResponseScope.h>
+#include <IO/S3NoSlowDownRetryScope.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/PocoHTTPClientFactory.h>
 #include <IO/S3/AWSLogger.h>
@@ -54,9 +56,11 @@
 #include <Common/logger_useful.h>
 #include <Common/OpenSSLHelpers.h>
 #include <IO/S3Common.h>
+#include <IO/WriteHelpers.h>
 
 #include <aws/core/http/HttpClient.h>
 #include <aws/core/http/HttpRequest.h>
+#include <aws/core/http/HttpResponse.h>
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
@@ -113,16 +117,33 @@ namespace ErrorCodes
     extern const int TOO_MANY_REDIRECTS;
 }
 
+namespace FailPoints
+{
+    extern const char s3_send_request_throw_expired_token[];
+}
+
 namespace S3
 {
 
 static constexpr size_t MAX_CACHES_BY_ENDPOINT_AND_BUCKET = 10000;
 
+namespace
+{
+
+/// The SDK marks an error whose code it does not know as not retryable whatever the HTTP status is,
+/// and S3-compatible storages send codes of their own (e.g. `GetQosTokenException` with 503).
+bool isRetryableError(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error)
+{
+    return error.ShouldRetry()
+        || (error.GetErrorType() == Aws::Client::CoreErrors::UNKNOWN && Aws::Http::IsRetryableHttpResponseCode(error.GetResponseCode()));
+}
+
+}
+
 Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStrategy & config_)
     : config(config_)
     , log(getLogger("S3ClientRetryStrategy"))
 {
-    chassert(config.max_delay_ms <= (1.0 + config.jitter_factor) * config.initial_delay_ms * (1ul << 31l));
     chassert(config.jitter_factor >= 0 && config.jitter_factor <= 1);
 }
 
@@ -130,6 +151,9 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
 bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attemptedRetries) const
 {
     if (error.GetResponseCode() == Aws::Http::HttpResponseCode::MOVED_PERMANENTLY)
+        return false;
+
+    if (S3NoSlowDownRetryScope::isActive() && isSlowDownError(static_cast<Aws::S3::S3Errors>(error.GetErrorType()), error.GetResponseCode()))
         return false;
 
     if (attemptedRetries >= config.max_retries)
@@ -142,7 +166,7 @@ bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client:
     if (useGCSRewrite(error))
         return false;
 
-    return error.ShouldRetry();
+    return isRetryableError(error);
 }
 
 bool Client::RetryStrategy::useGCSRewrite(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error)
@@ -185,7 +209,7 @@ void Client::RetryStrategy::RequestBookkeeping(const Aws::Client::HttpResponseOu
     if (!httpResponseOutcome.IsSuccess())
     {
         const auto & error = httpResponseOutcome.GetError();
-        if (error.ShouldRetry())
+        if (isRetryableError(error))
             LOG_TRACE(
                 log,
                 "Attempt {}/{} failed with a retryable error, HTTP response code: {}, error: {}",
@@ -253,11 +277,13 @@ std::unique_ptr<Client> Client::create(
     const PocoHTTPClientConfiguration & client_configuration,
     Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
     const ClientSettings & client_settings,
-    const std::shared_ptr<ClientCache> & shared_cache)
+    const std::shared_ptr<ClientCache> & shared_cache,
+    StorageCredentialsProviderPtr storage_credentials_provider)
 {
     verifyClientConfiguration(client_configuration);
     return std::unique_ptr<Client>(
-        new Client(max_redirects_, std::move(sse_kms_config_), credentials_provider, client_configuration, sign_payloads, client_settings, shared_cache));
+        new Client(max_redirects_, std::move(sse_kms_config_), credentials_provider, client_configuration, sign_payloads, client_settings, shared_cache,
+            std::move(storage_credentials_provider)));
 }
 
 std::unique_ptr<Client> Client::clone() const
@@ -306,7 +332,7 @@ std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
     endpoint.setHost(fmt::format("s3.{}.amazonaws.com", region));
 
     S3::URI result;
-    result.endpoint = endpoint.getScheme() + "://" + endpoint.getAuthority();
+    result.endpoint = S3::URI::makeEndpoint(endpoint);
     result.bucket = bucket;
     result.is_virtual_hosted_style = use_virtual_addressing;
     result.uri = endpoint;
@@ -326,9 +352,11 @@ Client::Client(
     const PocoHTTPClientConfiguration & client_configuration_,
     Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads_,
     const ClientSettings & client_settings_,
-    const std::shared_ptr<ClientCache> & shared_cache)
+    const std::shared_ptr<ClientCache> & shared_cache,
+    StorageCredentialsProviderPtr storage_credentials_provider_)
     : Aws::S3::S3Client(credentials_provider_, client_configuration_, sign_payloads_, client_settings_.use_virtual_addressing)
     , credentials_provider(credentials_provider_)
+    , storage_credentials_provider(std::move(storage_credentials_provider_))
     , client_configuration(client_configuration_)
     , sign_payloads(sign_payloads_)
     , client_settings(client_settings_)
@@ -381,6 +409,7 @@ Client::Client(
                         other.client_settings.use_virtual_addressing)
     , initial_endpoint(other.initial_endpoint)
     , credentials_provider(other.credentials_provider)
+    , storage_credentials_provider(other.storage_credentials_provider)
     , client_configuration(client_configuration_)
     , sign_payloads(other.sign_payloads)
     , client_settings(other.client_settings)
@@ -421,6 +450,62 @@ Aws::Auth::AWSCredentials Client::getCredentials() const
 bool Client::checkIfCredentialsChanged(const Aws::S3::S3Error & error) const
 {
     return error.GetExceptionName() == "AuthenticationRequired" || error.GetExceptionName() == "ExpiredToken";
+}
+
+UInt64 Client::getStorageCredentialsGeneration() const
+{
+    return storage_credentials_provider ? storage_credentials_provider->getGeneration() : 0;
+}
+
+bool Client::refreshCredentialsIfRejected(const Aws::S3::S3Error & error, UInt64 generation) const
+{
+    if (!storage_credentials_provider || !isCredentialsRejectedError(error))
+        return false;
+
+    LOG_INFO(log, "S3 rejected the credentials (HTTP status {}, error '{}'), refreshing them",
+        static_cast<int>(error.GetResponseCode()), error.GetExceptionName());
+    return storage_credentials_provider->refreshRejected(generation);
+}
+
+std::optional<String> Client::getCredentialsIdentityForCacheKey() const
+{
+    /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
+    /// (with a bearer token), so the identity is not known.
+    if (!client_configuration.http_client.empty())
+        return std::nullopt;
+
+    SipHash hash;
+    auto update = [&](std::string_view value)
+    {
+        hash.update(value);
+        hash.update('\0');
+    };
+
+    /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
+    /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
+    const auto credentials = getCredentials();
+    update(credentials.GetAWSAccessKeyId());
+    update(credentials.GetAWSSecretKey());
+    update(credentials.GetSessionToken());
+    for (const auto & header : client_configuration.extra_headers)
+    {
+        update(header.name);
+        update(header.value);
+    }
+
+    /// It is sent as an `Authorization` header too, but it is not in `extra_headers`.
+    if (client_configuration.bearer_token_provider)
+    {
+        const auto token = std::get<BearerToken>(client_configuration.bearer_token_provider->get().value);
+        /// An empty token does not authenticate, so it must not give one identity to all such readers.
+        if (token.empty())
+            return std::nullopt;
+        update("Authorization");
+        update("Bearer");
+        update(token.token);
+    }
+
+    return DB::toString(hash.get128());
 }
 
 bool Client::checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const
@@ -480,7 +565,10 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
 {
     /// One exit for all attempts (initial, wrong-region, redirected), so a killed query is reported
     /// as a cancellation instead of the stale S3/network outcome.
+    const auto credentials_generation = getStorageCredentialsGeneration();
     auto outcome = headObjectInternal(request);
+    if (!outcome.IsSuccess() && refreshCredentialsIfRejected(outcome.GetError(), credentials_generation))
+        outcome = headObjectInternal(request);
     if (!outcome.IsSuccess())
         CurrentThread::checkIfNotCancelled();
     return outcome;
@@ -503,7 +591,7 @@ std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) con
     const Poco::URI regional_endpoint(regional_uri->endpoint);
     if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), String(bucket)))
     {
-        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by the const overrideURI
+        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by overrideURI
         resolved_request.overrideURI(*regional_uri);
         auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
         auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
@@ -635,7 +723,19 @@ Model::ListObjectsOutcome Client::ListObjects(ListObjectsRequest & request) cons
 Model::GetObjectOutcome Client::GetObject(GetObjectRequest & request) const
 {
     return processRequestResult(
-        doRequest(request, [this](Model::GetObjectRequest & req) { return GetObject(req); }));
+        doRequest(request, [this](Model::GetObjectRequest & req) -> Model::GetObjectOutcome
+        {
+            /// Simulates `ExpiredToken` from S3 for all kinds of reads.
+            fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
+            {
+                return Aws::Client::AWSError<Aws::S3::S3Errors>(
+                    Aws::S3::S3Errors::UNKNOWN,
+                    "ExpiredToken",
+                    "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.",
+                    /*isRetryable*/ false);
+            });
+            return GetObject(req);
+        }));
 }
 
 Model::AbortMultipartUploadOutcome Client::AbortMultipartUpload(AbortMultipartUploadRequest & request) const
@@ -901,34 +1001,42 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
 
     bool found_new_endpoint = false;
-    // if we found correct endpoint after 301 responses, update the cache for future requests
-    SCOPE_EXIT(
-        if (found_new_endpoint)
-        {
-            auto uri_override = request.getURIOverride();
-            chassert(uri_override.has_value());
-            updateURIForBucket(bucket, std::move(*uri_override));
-        }
-    );
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
+    /// New credentials may not help, e.g. with `AccessDenied`, so they are requested only once for a request.
+    bool credentials_refreshed = false;
     for (size_t attempt = 0; ; ++attempt)
     {
-        chassert(attempt >= expired_token_retries);
-        const size_t effective_redirect_attempt = attempt - expired_token_retries;
+        chassert(attempt >= expired_token_retries + credentials_refreshed);
+        const size_t effective_redirect_attempt = attempt - expired_token_retries - credentials_refreshed;
         if (effective_redirect_attempt > max_redirects)
             break;
 
+        const auto credentials_generation = getStorageCredentialsGeneration();
         auto result = request_fn(request);
         if (result.IsSuccess())
+        {
+            if (found_new_endpoint)
+            {
+                auto uri_override = request.getURIOverride();
+                chassert(uri_override.has_value());
+                updateURIForBucket(bucket, std::move(*uri_override));
+            }
             return result;
+        }
 
         CurrentThread::checkIfNotCancelled();
 
         const auto & error = result.GetError();
 
-        if (checkIfCredentialsChanged(error))
+        if (!credentials_refreshed && refreshCredentialsIfRejected(error, credentials_generation))
+        {
+            credentials_refreshed = true;
+            continue;
+        }
+
+        if (!storage_credentials_provider && checkIfCredentialsChanged(error))
         {
             if (error.GetExceptionName() != "ExpiredToken")
             {
@@ -979,7 +1087,17 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         /// In that case, we need to update the region and try again
         bool is_illegal_constraint_exception = error.GetExceptionName() == "IllegalLocationConstraintException";
         if (error.GetResponseCode() != Aws::Http::HttpResponseCode::MOVED_PERMANENTLY && !is_illegal_constraint_exception)
+        {
+            if (found_new_endpoint
+                && error.GetResponseCode() != Aws::Http::HttpResponseCode::REQUEST_NOT_MADE
+                && error.GetResponseCode() != Aws::Http::HttpResponseCode::NO_RESPONSE)
+            {
+                auto uri_override = request.getURIOverride();
+                chassert(uri_override.has_value());
+                updateURIForBucket(bucket, std::move(*uri_override));
+            }
             return result;
+        }
 
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
@@ -1001,8 +1119,18 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (!new_uri)
             return result;
 
-        if (initial_endpoint.size() > 11 && initial_endpoint.substr(11) == "amazonaws.com") // Check if user didn't mention any region
+        if (Poco::URI(initial_endpoint.c_str()).getHost() == "s3.amazonaws.com") // Check if user didn't mention any region
             new_uri->addRegionToURI(request.getRegionOverride());
+
+        if (!is_illegal_constraint_exception)
+        {
+            /// The SDK picks the addressing style of the retry itself (e.g. path-style for a bucket name
+            /// that is not a valid host label, or a dotted one over HTTPS), so resolve the endpoint of
+            /// the actual retry and validate that.
+            auto redirected_request = request;
+            redirected_request.overrideURI(*new_uri);
+            checkURIForBucket(bucket, *new_uri, redirected_request.GetEndpointContextParams());
+        }
 
         const auto & current_uri_override = request.getURIOverride();
         /// we already tried with this URI
@@ -1228,6 +1356,8 @@ void Client::BuildHttpRequest(const Aws::AmazonWebServiceRequest& request,
 {
     Aws::S3::S3Client::BuildHttpRequest(request, httpRequest);
 
+    checkHttpRequestDestination(request, *httpRequest);
+
     if (api_mode == ApiMode::GCS)
         translateHeadersToGCS(*httpRequest);
 }
@@ -1309,15 +1439,7 @@ std::optional<S3::URI> Client::getURIFromError(const Aws::S3::S3Error & error) c
     auto uri = resolved_endpoint.GetResult().GetURI();
     uri.SetAuthority(endpoint);
 
-    S3::URI result(uri.GetURIString());
-
-    /// The endpoint is taken from an attacker-controllable 301 response (Location header or
-    /// <Endpoint> XML), so validate it against RemoteHostFilter before following the redirect,
-    /// otherwise a malicious S3 server can redirect us to internal hosts (SSRF). Unlike the Poco 307
-    /// path in PocoHTTPClient, this also accepts `<s3_bucket>` entries. Throws UNACCEPTABLE_URL.
-    result.checkRemoteHostFilter(client_configuration.remote_host_filter);
-
-    return result;
+    return S3::URI(uri.GetURIString());
 }
 
 // Do a list request because head requests don't have body in response
@@ -1329,6 +1451,7 @@ std::optional<Aws::S3::S3Error> Client::updateURIForBucketForHead(std::string_vi
     auto result = ListObjectsV2(req);
     if (result.IsSuccess())
         return std::nullopt;
+
     return result.GetError();
 }
 
@@ -1339,6 +1462,83 @@ std::optional<S3::URI> Client::getURIForBucket(std::string_view bucket) const
         return it->second;
 
     return std::nullopt;
+}
+
+void Client::checkURIForBucket(
+    std::string_view bucket, const S3::URI & uri, const Aws::Endpoint::EndpointParameters & endpoint_params) const
+{
+    Poco::URI endpoint_uri(uri.endpoint);
+    if (client_configuration.remote_host_filter.isBucketAllowed(endpoint_uri.getHost(), endpoint_uri.getPort(), String(bucket)))
+        return;
+
+    auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+    auto resolved_endpoint = endpoint_provider->ResolveEndpoint(endpoint_params);
+    /// The retry fails the same endpoint resolution before sending anything.
+    if (!resolved_endpoint.IsSuccess())
+        return;
+
+    client_configuration.remote_host_filter.checkURL(Poco::URI(resolved_endpoint.GetResult().GetURL().c_str()));
+}
+
+void Client::checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & request, const Aws::Http::HttpRequest & http_request) const
+{
+    const auto & remote_host_filter = client_configuration.remote_host_filter;
+    /// Parse the destination exactly as `PocoHTTPClient::makeRequestInternalImpl` does, rather than
+    /// copying the SDK's authority: the SDK does not stop the authority at characters such as `#`,
+    /// so e.g. `127.0.0.2#s3.amazonaws.com` is a single SDK authority, but the transport connects to `127.0.0.2`.
+    const Poco::URI destination(String(http_request.GetUri().GetURIString()));
+    const String & host = destination.getHost();
+    const UInt16 port = destination.getPort();
+
+    if (remote_host_filter.checkURL(destination, /*throw_on_error*/ false))
+        return;
+
+    const auto endpoint_params = request.GetEndpointContextParams();
+
+    String bucket;
+    for (const auto & param : endpoint_params)
+    {
+        if (param.GetName() == "Bucket")
+        {
+            Aws::String value;
+            param.GetString(value);
+            bucket = value;
+            break;
+        }
+    }
+
+    if (!bucket.empty())
+    {
+        /// A path-style request goes to `<endpoint host>/<bucket>/<key>`. Accept it only when the bucket
+        /// on the wire is the bucket of the request: an SDK authority rewrite keeps the original path, so a
+        /// virtual-hosted request for `root` with key `secret/key` becomes a request for bucket `secret`.
+        const String & path = destination.getPath();
+        const String path_bucket_prefix = "/" + bucket;
+        const bool path_addresses_bucket = path.starts_with(path_bucket_prefix)
+            && (path.size() == path_bucket_prefix.size() || path[path_bucket_prefix.size()] == '/');
+        if (path_addresses_bucket && remote_host_filter.isBucketAllowed(host, port, bucket))
+            return;
+
+        /// A virtual-hosted style request goes to `<bucket>.<endpoint host>`.
+        if (host.starts_with(bucket + ".") && remote_host_filter.isBucketAllowed(host.substr(bucket.size() + 1), port, bucket))
+            return;
+    }
+
+    /// The endpoint resolved for the request is either the configured one or a redirect target
+    /// that `doRequest` has already validated. The SDK rewrites the authority of a retry itself
+    /// when it follows a 301 response with a region hint (`AWSClient::AttemptExhaustively`),
+    /// taking the new authority from an attacker-controllable `Location` header or `<Endpoint>`,
+    /// so any other destination must pass `RemoteHostFilter` before the request is sent.
+    auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+    auto resolved_endpoint = endpoint_provider->ResolveEndpoint(endpoint_params);
+    if (resolved_endpoint.IsSuccess())
+    {
+        const Poco::URI resolved_uri(String(resolved_endpoint.GetResult().GetURL()));
+        if (resolved_uri.getHost() == host && resolved_uri.getPort() == port)
+            return;
+    }
+
+    remote_host_filter.checkURL(destination);
 }
 
 void Client::updateURIForBucket(std::string_view bucket, S3::URI new_uri) const
@@ -1409,7 +1609,8 @@ void ClientCacheRegistry::unregisterClient(ClientCache * client)
     auto it = client_caches.find(client);
     if (it == client_caches.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't unregister S3 client, either it was already unregistered or not registered at all");
-    if (--it->second.second == 0)
+    --it->second.second;
+    if (it->second.second == 0)
         client_caches.erase(it);
 }
 
@@ -1625,6 +1826,9 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
     /// Only after the credentials providers have taken their copies of the configuration: their
     /// requests are helper traffic and must not be reported as the connection of a logged request.
     client_configuration.publish_connection_info = true;
+    /// The token is for the storage only, so it must not get into the requests of those providers either.
+    if (usesBearerToken(credentials_configuration.credentials_provider))
+        client_configuration.bearer_token_provider = credentials_configuration.credentials_provider;
 
     /// Disable per-thread retry loops if global retry coordination is in use.
     if (client_configuration.s3_slow_all_threads_after_retryable_error)
@@ -1648,7 +1852,8 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
         client_settings.is_s3express_bucket ? Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::RequestDependent
                                             : Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
         client_settings,
-        shared_cache);
+        shared_cache,
+        credentials_configuration.credentials_provider);
 }
 
 PocoHTTPClientConfiguration ClientFactory::createClientConfiguration( // NOLINT
@@ -1725,7 +1930,9 @@ Model::PutObjectOutcome Client::putObjectWithGOOG4Signature(const Model::PutObje
     const String payload_sha256 = encodeSHA256(body);
     const String payload_hash = hexString(payload_sha256.data(), payload_sha256.size());
 
-    const Poco::URI endpoint(initial_endpoint.c_str());
+    /// Only the host and the port of the endpoint, without user information.
+    Poco::URI endpoint(initial_endpoint.c_str());
+    endpoint.setUserInfo("");
     const String host = endpoint.getAuthority();
     const String path = fmt::format("/{}/{}", request.GetBucket(), request.GetKey());
 

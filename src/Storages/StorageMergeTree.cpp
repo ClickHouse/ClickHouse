@@ -22,6 +22,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
+#include <Disks/SingleDiskVolume.h>
 #include <Disks/supportWritingWithAppend.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/copyData.h>
@@ -38,6 +39,7 @@
 #include <Parsers/ASTCheckQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTPartition.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -54,12 +56,14 @@
 #include <Storages/MergeTree/MergeTreeLeaderElection.h>
 #include <Storages/MergeTree/MergePlainMergeTreeTask.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/MergeTreeMutationStatus.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeSink.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSinkPatch.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/PartitionOfAdoptedParts.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
@@ -144,6 +148,7 @@ namespace FailPoints
     extern const char mt_pause_before_register_mutation[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
+    extern const char kill_mutation_pause_after_transaction_resolve[];
 }
 
 namespace Setting
@@ -178,6 +183,8 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsBool enable_replacing_merge_with_cleanup_for_min_age_to_force_merge;
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
+    extern const MergeTreeSettingsUInt64 index_granularity;
+    extern const MergeTreeSettingsUInt64 index_granularity_bytes;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
@@ -219,6 +226,7 @@ namespace ErrorCodes
     extern const int INVALID_TRANSACTION;
     extern const int FILE_DOESNT_EXIST;
     extern const int UNFINISHED;
+    extern const int READONLY_SETTING;
 }
 
 namespace ActionLocks
@@ -521,7 +529,7 @@ StorageMergeTree::StorageMergeTree(
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
 
-    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+    const auto broken_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -539,6 +547,17 @@ StorageMergeTree::StorageMergeTree(
 
     loadMutations();
     loadDeduplicationLog();
+
+    /// The entries go first, durably: if the load stops in between, the next one finds the part again.
+    for (const auto & part : broken_rolled_back_parts)
+    {
+        LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+            part->getDataPartStorage().getFullPath());
+        if (deduplication_log)
+            deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+        part->remove();
+    }
+
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
@@ -1206,6 +1225,34 @@ void StorageMergeTree::alter(
     commands.apply(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
 
+    bool granularity_changed = false;
+    if (std::ranges::any_of(commands, [](const AlterCommand & command)
+        {
+            return command.type == AlterCommand::MODIFY_SETTING || command.type == AlterCommand::RESET_SETTING;
+        }))
+    {
+        MergeTreeSettings new_storage_settings = *settings_defaults;
+        if (new_metadata.hasSettingsChanges())
+            new_storage_settings.applyChangesLeavingDiskUnresolved(new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes);
+
+        granularity_changed
+            = new_storage_settings[MergeTreeSetting::index_granularity] != (*old_storage_settings)[MergeTreeSetting::index_granularity]
+            || new_storage_settings[MergeTreeSetting::index_granularity_bytes] != (*old_storage_settings)[MergeTreeSetting::index_granularity_bytes];
+    }
+
+    /// A part brought into the table while the granularity changes could have been checked against the old value
+    /// and be read with the new one. So the change holds the lock of the operations that bring parts in from
+    /// before the new value is applied until it is committed or rolled back. It is not held while waiting for
+    /// a mutation: `DROP PARTITION` blocks the mutations of its partition before it takes the lock.
+    OperationDataPartsLock granularity_change_lock;
+    auto lock_for_granularity_change = [&]
+    {
+        if (!granularity_changed)
+            return;
+        granularity_change_lock = lockOperationsWithParts();
+        checkNoNonAdaptivePartsForGranularityChange();
+    };
+
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *old_storage_settings);
     addImplicitStatistics(new_metadata.columns, auto_statistics_types);
 
@@ -1241,6 +1288,7 @@ void StorageMergeTree::alter(
         /// "nothing is loading" fast path, and could therefore drop or replace a partition before the
         /// deferred outdated parts were loaded. So the flag is cleared only by the scope guard above,
         /// when the statement returns or unwinds, after the tail has brought the workers back.
+        lock_for_granularity_change();
         commit_of_readonly_table = (*old_storage_settings)[MergeTreeSetting::table_readonly];
         if (commit_of_readonly_table)
         {
@@ -1439,6 +1487,8 @@ void StorageMergeTree::alter(
                 LOG_DEBUG(log, "Mutation {} finished", mutation_to_wait);
             }
         }
+
+        lock_for_granularity_change();
 
         {
             /// Settings, the rename `mutation_*.txt`, and the durable metadata commit are
@@ -1650,10 +1700,15 @@ void StorageMergeTree::alter(
         /// the wait, otherwise a blocked mutation (e.g. after SYSTEM STOP MERGES) would block
         /// any concurrent DROP/RENAME on this table.
         ddl_guard.reset();
+        if (granularity_change_lock.owns_lock())
+            granularity_change_lock.unlock();
 
         if (!maybe_mutation_commands.empty() && query_settings[Setting::alter_sync] > 0)
             waitForMutation(mutation_version, false);
     }
+
+    if (granularity_change_lock.owns_lock())
+        granularity_change_lock.unlock();
 
     {
         /// Some additional changes in settings
@@ -2089,8 +2144,8 @@ void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
         auto it = current_mutations_by_version.find(version);
         if (it == current_mutations_by_version.end())
         {
-            /// `KILL MUTATION` erases the entry before the committing transaction stores the CSN,
-            /// and cannot roll that transaction back any more. The parts are already mutated; the
+            /// The entry was removed before the committing transaction stored the CSN, and that
+            /// transaction cannot be rolled back any more. The parts are already mutated; the
             /// file, if its deletion is still pending or failed, is resolved at the next load.
             LOG_WARNING(log, "Mutation {} was killed before its CSN {} could be stored", mutation_id, csn);
             return;
@@ -2353,7 +2408,8 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
             const auto & earlier_mutation = it->second;
             if (earlier_mutation.tid == mutation_entry.tid)
             {
-                if (++it != current_mutation_it)
+                ++it;
+                if (it != current_mutation_it)
                 {
                     result.latest_failed_part = "";
                     result.latest_fail_reason = fmt::format(
@@ -2549,8 +2605,47 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     if (!mutation_version)
         return CancellationCode::NotFound;
 
+    /// A transaction past its commit point stamps this mutation's CSN in `afterCommit` through
+    /// `setMutationCSN`, which needs the entry to still be registered.
+    MergeTreeTransactionPtr txn;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        auto it = current_mutations_by_version.find(mutation_version);
+        if (it == current_mutations_by_version.end())
+            return CancellationCode::NotFound;
+        txn = tryGetTransactionForMutation(it->second, log.load());
+    }
+
+    bool claimed_transaction = false;
+    if (txn && txn->getCSN() != Tx::RolledBackCSN)
+    {
+        /// Test-only: makes the CSN read above stale before the claim.
+        FailPointInjection::pauseFailPoint(FailPoints::kill_mutation_pause_after_transaction_resolve);
+
+        /// This CAS contends with the commit's on the same atomic, so exactly one of them wins.
+        claimed_transaction = TransactionManager::claimRollbackFor(txn);
+
+        if (!claimed_transaction && txn->getCSN() != Tx::RolledBackCSN)
+        {
+            /// The commit won. `beforeCommit` waits for all mutations of the transaction before its
+            /// CAS, so there is nothing left to cancel and the entry must survive for `setMutationCSN`.
+            LOG_TRACE(log, "Cannot kill mutation {}: transaction {} is already past its commit point", mutation_id, txn->tid);
+            return CancellationCode::CancelCannotBeSent;
+        }
+    }
+
     std::optional<MergeTreeMutationEntry> to_kill;
     {
+        /// A won claim is always followed by the rollback, also when the erase throws. It runs after
+        /// the erase and the unlock, so the rollback's re-entrant `killMutation` has nothing to remove.
+        SCOPE_EXIT({
+            if (claimed_transaction)
+            {
+                LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", txn->tid, mutation_id);
+                TransactionManager::instance().rollbackTransaction(txn, /* already_claimed */ true);
+            }
+        });
+
         std::lock_guard lock(currently_processing_in_background_mutex);
 
         auto it = current_mutations_by_version.find(mutation_version);
@@ -2558,8 +2653,9 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         {
             if (!it->second.is_done)
             {
-                decrementMutationsCounters(mutation_counters, *it->second.commands);
+                /// Can throw (it allocates), so it runs before the counters change.
                 rememberUnfinishedRemovedMutation(it->first);
+                decrementMutationsCounters(mutation_counters, *it->second.commands);
             }
 
             to_kill.emplace(std::move(it->second));
@@ -2569,14 +2665,9 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
 
     mutation_backoff_policy.resetMutationFailures();
 
+    /// A concurrent eraser may have taken the entry after our claim, which already cancelled it.
     if (!to_kill)
-        return CancellationCode::NotFound;
-
-    if (auto txn = tryGetTransactionForMutation(*to_kill, log.load()))
-    {
-        LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", to_kill->tid, mutation_id);
-        TransactionManager::instance().rollbackTransaction(txn);
-    }
+        return claimed_transaction ? CancellationCode::CancelSent : CancellationCode::NotFound;
 
     getContext()->getMergeList().cancelPartMutations(getStorageID(), {}, to_kill->block_number);
     to_kill->removeFile();
@@ -2611,7 +2702,7 @@ void StorageMergeTree::loadDeduplicationLog()
         /// if the transaction never committed.
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-                dropDeduplicationOfRolledBackPart(*part);
+                deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
     }
 }
 
@@ -2757,9 +2848,10 @@ void StorageMergeTree::loadMutations()
 
                 incrementMutationsCounters(mutation_counters, *entry_it->second.commands);
             }
-            else if (startsWith(name, "tmp_mutation_"))
+            else if (startsWith(name, "tmp_mutation_") && !disk->isReadOnly())
             {
                 /// A record repaired earlier in this pass may have consumed its temporary file.
+                /// A readonly disk does not own the temporary file: it may be the entry the owner is committing now.
                 disk->removeFileIfExists(path);
             }
         }
@@ -2774,10 +2866,11 @@ void StorageMergeTree::loadMutations()
 }
 
 std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree::selectPartsToMerge(
-    const StorageMetadataPtr & metadata_snapshot,
+    StorageMetadataPtr & metadata_snapshot,
     bool aggressive,
     const String & partition_id,
     bool final,
+    const StorageMetadataPtr & deduplicate_metadata_snapshot,
     TableLockHolder & /* table_lock_holder */,
     std::unique_lock<std::mutex> & lock,
     const MergeTreeTransactionPtr & txn,
@@ -2874,12 +2967,25 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint mt_fail_selected_merge_before_start_once is triggered");
         });
 
-        uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts, true);
+        uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpaceForMerge(future_part->parts, true);
         auto tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, needed_disk_space, *this, metadata_snapshot, false);
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
         entry->ttl_merge_slot = std::move(ttl_merge_slot);
         return entry;
+    };
+
+    const auto check_structure_for_deduplicate = [&](FutureMergedMutatedPartPtr future_part) -> std::expected<FutureMergedMutatedPartPtr, SelectMergeFailure>
+    {
+        if (deduplicate_metadata_snapshot && metadata_snapshot != deduplicate_metadata_snapshot
+            && (metadata_snapshot->getColumns() != deduplicate_metadata_snapshot->getColumns()
+                || metadata_snapshot->getProjections() != deduplicate_metadata_snapshot->getProjections()))
+            return std::unexpected(SelectMergeFailure{
+                .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                .explanation = PreformattedMessage::create("The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running"),
+            });
+
+        return future_part;
     };
 
     const auto select_without_hint = [&]() -> std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure>
@@ -2939,7 +3045,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
         try
         {
-            auto entry = construct_future_part(std::move(*select_result)).and_then(construct_merge_select_entry);
+            auto entry = construct_future_part(std::move(*select_result)).and_then(check_structure_for_deduplicate).and_then(construct_merge_select_entry);
             if (!entry.has_value())
                 rollback_ttl_merge_time();
             return entry;
@@ -3043,6 +3149,12 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                             .explanation = PreformattedMessage::create("Timeout ({} ms) while waiting for already running merges before running OPTIMIZE with FINAL.", timeout_ms),
                         });
 
+                    /// The wait released `lock`: select again from the metadata, mutations and parts as they are now.
+                    auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
+                    metadata_snapshot = metadata_snapshot_handle;
+                    merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
+                    parts_collector = std::make_shared<MergeTreePartsCollector>(*this, txn, merge_predicate);
+
                     continue;
                 }
                 else
@@ -3056,7 +3168,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     if (partition_id.empty())
         return select_without_hint();
     else
-        return select_in_partition().and_then(construct_merge_select_entry);
+        return select_in_partition().and_then(check_structure_for_deduplicate).and_then(construct_merge_select_entry);
 }
 
 bool StorageMergeTree::merge(
@@ -3065,6 +3177,7 @@ bool StorageMergeTree::merge(
     bool final,
     bool deduplicate,
     const Names & deduplicate_by_columns,
+    const StorageMetadataPtr & deduplicate_metadata_snapshot,
     bool cleanup,
     const MergeTreeTransactionPtr & txn,
     const ThreadGroupPtr & query_thread_group,
@@ -3122,6 +3235,7 @@ bool StorageMergeTree::merge(
                 aggressive,
                 partition_id,
                 final,
+                deduplicate ? deduplicate_metadata_snapshot : StorageMetadataPtr{},
                 table_lock_holder,
                 lock,
                 txn,
@@ -3387,7 +3501,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             /// Mutate visible parts only (similar to mutation with transaction)
             /// NOTE Do not mutate parts in an active transaction.
             /// Mutation without transaction should wait for the transaction to commit or rollback.
-            if (!part->version->isVisible(Tx::MaxCommittedCSN, Tx::EmptyTID))
+            if (!part->version->isVisibleByLatestSnapshot())
             {
                 LOG_DEBUG(log, "Cannot mutate part {} because it's not visible (outdated, being created or removed "
                           "in an active transaction) to mutation {}.",
@@ -3537,7 +3651,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             future_part->name = part->getNewName(new_part_info);
             future_part->part_format = part->getFormat();
 
-            tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, CompactionStatistics::estimateNeededDiskSpace({part}, false), *this, metadata_snapshot, true);
+            tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, CompactionStatistics::estimateNeededDiskSpaceForMutation(part), *this, metadata_snapshot, true);
             return std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), commands, txn, mutation_ids);
         }
     }
@@ -3560,7 +3674,7 @@ std::pair<UInt32, Int64> StorageMergeTree::getMaxLevelMutationInBetween(const Pa
     UInt32 level = 0;
     Int64 mutation = 0;
 
-    for (auto it = begin++; it != end; ++it)
+    for (auto it = begin; it != end; ++it)
     {
         if (it == data_parts_by_info.end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "left and right parts in the wrong order, left part {}, right part {}. It's a bug", left.name, right.name);
@@ -3631,7 +3745,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         }
         else
         {
-            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, shared_lock, lock, txn))
+            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, /*deduplicate_metadata_snapshot=*/ nullptr, shared_lock, lock, txn))
                 merge_entry = std::move(merge_select_result.value());
             else
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start merge: {}", merge_select_result.error().explanation.text);
@@ -4058,7 +4172,7 @@ size_t StorageMergeTree::clearOldPartsFromFilesystem(bool force, bool with_pause
 
 bool StorageMergeTree::optimize(
     const ASTPtr & /*query*/,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & query_metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -4088,6 +4202,20 @@ bool StorageMergeTree::optimize(
             LOG_DEBUG(log, "DEDUPLICATE BY all columns");
         else
             LOG_DEBUG(log, "DEDUPLICATE BY ('{}')", fmt::join(deduplicate_by_columns, "', '"));
+    }
+
+    /// `deduplicate_by_columns` were resolved against `query_metadata_snapshot`, an earlier read without `enable_shared_storage_snapshot_in_query`.
+    if (deduplicate && !deduplicate_by_columns.empty() && query_metadata_snapshot
+        && query_metadata_snapshot->getColumns().getNamesOfPhysical() != metadata_snapshot->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(log, message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
     }
 
     auto txn = local_context->getCurrentTransaction();
@@ -4162,7 +4290,7 @@ bool StorageMergeTree::optimize(
                 /// requires callbacks not to reference stack locals). `this` (the storage) and the
                 /// merge inputs outlive any such task.
                 runner.enqueueAndKeepTrack(
-                    [this, results, shared_partition_ids, next_partition_index, deduplicate, deduplicate_by_columns, cleanup, txn,
+                    [this, results, shared_partition_ids, next_partition_index, deduplicate, deduplicate_by_columns, metadata_snapshot, cleanup, txn,
                      query_thread_group, optimize_skip_merged_partitions]
                     {
                         while (true)
@@ -4178,6 +4306,7 @@ bool StorageMergeTree::optimize(
                                     true,
                                     deduplicate,
                                     deduplicate_by_columns,
+                                    metadata_snapshot,
                                     cleanup,
                                     txn,
                                     query_thread_group,
@@ -4203,7 +4332,7 @@ bool StorageMergeTree::optimize(
             for (const String & partition_id : partition_ids)
             {
                 PreformattedMessage partition_reason;
-                if (!merge(true, partition_id, true, deduplicate, deduplicate_by_columns, cleanup, txn, query_thread_group, partition_reason,
+                if (!merge(true, partition_id, true, deduplicate, deduplicate_by_columns, metadata_snapshot, cleanup, txn, query_thread_group, partition_reason,
                            optimize_skip_merged_partitions))
                 {
                     failure_reason = std::move(partition_reason);
@@ -4235,6 +4364,7 @@ bool StorageMergeTree::optimize(
                 final,
                 deduplicate,
                 deduplicate_by_columns,
+                metadata_snapshot,
                 cleanup,
                 txn,
                 query_thread_group,
@@ -4981,9 +5111,16 @@ void StorageMergeTree::dropPartsImpl(DataPartsVector && parts_to_remove, bool de
 PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     const PartitionCommand & command, const StorageMetadataPtr &, ContextPtr local_context)
 {
+    /// A part loaded here takes its granularity settings from the table, so a granularity change must not
+    /// interleave, see `alter`. Declared before `renamed_parts`, which renames the parts back on unwinding.
+    auto operation_data_parts_lock = lockOperationsWithParts();
+
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, local_context, renamed_parts);
+    /// An attached part gets a data version newer than every mutation, so no pending mutation applies to it.
+    /// That is why a `RENAME COLUMN` made while the part was detached is lost (#123956); fixing it means passing `true` here.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true, /* pending_metadata_mutations_apply */ false);
 
     /// The parts are committed one by one, so check the size limits of a temporary table for all of them
     /// beforehand: an `ATTACH PARTITION` that does not fit is rejected as a whole instead of being half attached.
@@ -5024,6 +5161,53 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     }
 
     return results;
+}
+
+void StorageMergeTree::checkNoNonAdaptivePartsForGranularityChange() const
+{
+    auto throw_non_adaptive_part = [this](const String & part_name)
+    {
+        throw Exception(ErrorCodes::READONLY_SETTING,
+            "Settings 'index_granularity' and 'index_granularity_bytes' cannot be changed for storage '{}', "
+            "because part {} has non-adaptive granularity", getName(), part_name);
+    };
+
+    /// A restart loads the parts in every state, and an outdated part may be activated again then.
+    waitForOutdatedPartsToBeLoaded();
+    {
+        /// A read-only table does not load its outdated parts, so their marks are unknown. An empty queue is not
+        /// enough: a load that started before the table became read-only has already taken its part from the queue
+        /// but has not registered it yet, and `waitForOutdatedPartsToBeLoaded` does not wait for a read-only table.
+        /// The loading is marked finished only after every load has completed and the queue is empty.
+        std::lock_guard lock(outdated_data_parts_mutex);
+        if (!outdated_data_parts_loading_finished)
+            throw Exception(ErrorCodes::READONLY_SETTING,
+                "Settings 'index_granularity' and 'index_granularity_bytes' cannot be changed for storage '{}' "
+                "while its outdated parts are not loaded ({} are waiting), for example because the table is read-only",
+                getName(), outdated_unloaded_data_parts.size());
+    }
+
+    const auto parts = getDataPartsVectorForInternalUsage(
+        {DataPartState::PreActive, DataPartState::Active, DataPartState::Outdated, DataPartState::Deleting, DataPartState::DeleteOnDestroy});
+    for (const auto & part : parts)
+    {
+        if (!part->index_granularity_info.mark_type.adaptive)
+            throw_non_adaptive_part(part->name);
+    }
+
+    /// The mark type is probed the way `ATTACH` loads the part, which also looks inside a packed part.
+    const String detached_path = pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME);
+    for (const auto & detached_part : getDetachedParts())
+    {
+        if (!detached_part.disk->existsDirectory(pathToGenericString(fs::path(detached_path) / detached_part.dir_name)))
+            continue;
+
+        auto volume = std::make_shared<SingleDiskVolume>("volume_" + detached_part.dir_name, detached_part.disk, 0);
+        const auto [storage, mark_type] = MergeTreeDataPartBuilder::getPartStorageAndMarkType(
+            volume, detached_path, detached_part.dir_name, getReadSettings());
+        if (mark_type && !mark_type->adaptive)
+            throw_non_adaptive_part(pathToGenericString(fs::path(DETACHED_DIR_NAME) / detached_part.dir_name));
+    }
 }
 
 void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr local_context)
