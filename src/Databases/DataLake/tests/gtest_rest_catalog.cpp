@@ -143,6 +143,8 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
+    /// Commit requests for `namespace.commit_table` that asked the catalog to vend storage credentials.
+    std::atomic<size_t> commits_with_access_delegation{0};
     /// `<method> <path>` of the requests a `UriOverride` catalog received after the config request.
     std::mutex uri_override_mutex;
     std::vector<std::string> uri_override_requests;
@@ -471,6 +473,8 @@ public:
             std::string request_body = DB::readRequestBody(request);
             if (counters)
             {
+                if (request.has("X-Iceberg-Access-Delegation"))
+                    ++counters->commits_with_access_delegation;
                 std::lock_guard lock(counters->commit_bodies_mutex);
                 counters->commit_bodies.push_back(std::move(request_body));
             }
@@ -950,9 +954,7 @@ TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
     EXPECT_EQ(counters.load_table_refs.load(), 1u);
 
     /// The vended-credentials refresh loads the table too. The response has no `config`, so it yields no credentials.
-    auto refresh_credentials = catalog->getCredentialsConfigurationCallback(DB::StorageID("db", "namespace.snapshots_table"), metadata);
-    ASSERT_TRUE(refresh_credentials.has_value());
-    EXPECT_EQ((*refresh_credentials)(), nullptr);
+    EXPECT_FALSE(catalog->fetchVendedCredentials("namespace", "snapshots_table"));
     EXPECT_EQ(counters.load_table_refs.load(), 2u);
     EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
 }
@@ -1025,6 +1027,32 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
 
     std::lock_guard lock(counters.commit_bodies_mutex);
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
+}
+
+TEST(RestCatalog, CommitRequestsVendedCredentialsOnlyWhenEnabled)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto commit = [&]
+    {
+        EXPECT_TRUE(catalog->updateMetadata(
+            "namespace", "commit_table", /* new_metadata_path */ "", /* base_catalog_metadata_location */ "",
+            Poco::JSON::Parser().parse(R"({"snapshot-id": 2})").extract<Poco::JSON::Object::Ptr>(), /* new_metadata */ nullptr));
+    };
+
+    commit();
+    EXPECT_EQ(counters.commits_with_access_delegation.load(), 1u);
+
+    catalog->setVendedCredentials(false);
+    commit();
+    EXPECT_EQ(counters.commits_with_access_delegation.load(), 1u);
+
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    EXPECT_EQ(counters.commit_bodies.size(), 2u);
 }
 
 /// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a

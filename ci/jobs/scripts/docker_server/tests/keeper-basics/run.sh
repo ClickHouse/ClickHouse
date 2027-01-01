@@ -1,6 +1,6 @@
 #!/bin/bash
-# Verify that the Keeper image starts with the defaults: the entrypoint (`entrypoint.sh`, or `clickhouse docker-init --keeper`
-# of the `FROM scratch` image) starts as root, prepares the directories, and runs Keeper as the `clickhouse` user.
+# Verify that the Keeper image starts with the defaults: the entrypoint, `clickhouse docker-init --keeper`,
+# starts as root, prepares the directories, and runs Keeper as the `clickhouse` user.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

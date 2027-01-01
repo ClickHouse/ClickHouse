@@ -1,6 +1,6 @@
 -- Tags: no-fasttest
 -- Tag justification:
---   no-fasttest: `encrypt` needs OpenSSL and the `NATS` engine needs its library, which a build without libraries does not have.
+--   no-fasttest: the `NATS` engine needs its library, which a build without libraries does not have.
 
 -- A value the query text hides is hidden in the messages of the query too, also when the hidden part of the query is
 -- not a string literal, like the arguments of `encrypt` after a column, or a numeric secret setting.

@@ -1,0 +1,26 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE texts (t String) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE strings (s String) ENGINE = MergeTree ORDER BY s</create_query>
+    <fill_query>INSERT INTO texts SELECT concat(repeat('Съешь ЖЕ ещё этих МЯГКИХ французских булок ', 2), toString(number)) FROM numbers(2000000)</fill_query>
+    <fill_query>INSERT INTO strings SELECT concat(lower(hex(sipHash64(number))), ' ', toString(number)) FROM numbers(5000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE strings FINAL</fill_query>
+
+    <!-- One call is left of the first query, and none of the second. -->
+    <query>SELECT lowerUTF8(l) FROM (SELECT lowerUTF8(t) AS l FROM texts) FORMAT Null</query>
+    <query>SELECT reverse(r) FROM (SELECT reverse(t) AS r FROM texts) FORMAT Null</query>
+
+    <!-- The primary key is used through the inverse. -->
+    <query>SELECT count() FROM strings WHERE reverse(s) = '7654321 0123456789abcdef'</query>
+    <query>SELECT count() FROM strings WHERE reverse(s) IN ('7654321 0123456789abcdef', '1234567 fedcba9876543210')</query>
+
+    <!-- `lower` never returns the first constant, so nothing is read. The second one is possible and serves as a control. -->
+    <query>SELECT count() FROM strings WHERE lower(s) = '0123456789ABCDEF 1234567'</query>
+    <query>SELECT count() FROM strings WHERE lower(s) = '0123456789abcdef 1234567'</query>
+
+    <drop_query>DROP TABLE IF EXISTS texts</drop_query>
+    <drop_query>DROP TABLE IF EXISTS strings</drop_query>
+</test>
