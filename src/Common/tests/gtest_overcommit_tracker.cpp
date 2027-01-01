@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <limits>
@@ -38,18 +40,28 @@ struct OvercommitTrackerForTest : BaseTracker
         return result;
     }
 
+    size_t countWaiters()
+    {
+        std::shared_lock lock(BaseTracker::overcommit_m);
+        return BaseTracker::waiters.size();
+    }
+
     void waitForWaiters(size_t count)
     {
         for (size_t i = 0; i < 10'000; ++i)
         {
-            {
-                std::shared_lock lock(BaseTracker::overcommit_m);
-                if (BaseTracker::waiters.size() >= count)
-                    return;
-            }
+            if (countWaiters() >= count)
+                return;
             std::this_thread::sleep_for(1ms);
         }
         ADD_FAILURE() << "the allocations do not wait";
+    }
+
+    /// `query` ends, and `next` is the one to pick if somebody still waits.
+    void stop(MemoryTracker * query, MemoryTracker * next = nullptr)
+    {
+        setCandidate(next);
+        BaseTracker::onQueryStop(query);
     }
 
     void free(Int64 size)
@@ -86,7 +98,7 @@ protected:
             query_selected.set_value();
     }
 
-    MemoryTracker * tracker = nullptr;
+    std::atomic<MemoryTracker *> tracker = nullptr;
 
 private:
     static constexpr Int64 LIMIT = 10000;
@@ -506,7 +518,7 @@ void query_stop_not_continue_test(T & overcommit_tracker)
         }
     );
     overcommit_tracker.waitForWaiters(1);
-    overcommit_tracker.onQueryStop(&picked);
+    overcommit_tracker.stop(&picked);
     thread.join();
 
     ASSERT_EQ(need_to_stop, 1);
@@ -527,7 +539,8 @@ TEST(OvercommitTracker, GlobalQueryStopNotContinue)
     query_stop_not_continue_test(global_overcommit_tracker);
 }
 
-/// The picked query frees `freed` and stops before the waiting query, which needs 100, runs again.
+/// The picked query frees `freed` and stops, but the waiting query needs 100. Another 50 are freed after that, when the next
+/// query is picked if there is one.
 template <typename T>
 OvercommitResult free_and_query_stop(T & overcommit_tracker, Int64 freed, bool pick_next_query)
 {
@@ -535,7 +548,7 @@ OvercommitResult free_and_query_stop(T & overcommit_tracker, Int64 freed, bool p
     MemoryTracker next_picked;
     MemoryTracker waiting;
     for (auto * tracker : {&picked, &next_picked, &waiting})
-        tracker->setOvercommitWaitingTime(WAIT_TIME);
+        tracker->setOvercommitWaitingTime(LONG_WAIT_TIME);
 
     overcommit_tracker.setCandidate(&picked);
     auto query_selected = overcommit_tracker.getSelectionFuture();
@@ -543,15 +556,14 @@ OvercommitResult free_and_query_stop(T & overcommit_tracker, Int64 freed, bool p
     query_selected.wait();
 
     overcommit_tracker.free(freed);
-    overcommit_tracker.onQueryStop(&picked);
+    overcommit_tracker.stop(&picked, pick_next_query ? &next_picked : nullptr);
     if (pick_next_query)
     {
-        overcommit_tracker.setCandidate(&next_picked);
-        EXPECT_EQ(overcommit_tracker.allocate(&next_picked, 100), OvercommitResult::SELECTED);
+        overcommit_tracker.free(50);
+        overcommit_tracker.stop(&next_picked);
     }
 
     auto result = wait_result.get();
-    overcommit_tracker.onQueryStop(&next_picked);
     overcommit_tracker.restoreUsage();
     return result;
 }
@@ -565,7 +577,7 @@ void free_and_query_stop_test(T & overcommit_tracker)
         ASSERT_EQ(free_and_query_stop(overcommit_tracker, 100, false), OvercommitResult::MEMORY_FREED);
         ASSERT_EQ(free_and_query_stop(overcommit_tracker, 50, false), OvercommitResult::NOT_ENOUGH_FREED);
         ASSERT_EQ(free_and_query_stop(overcommit_tracker, 100, true), OvercommitResult::MEMORY_FREED);
-        ASSERT_EQ(free_and_query_stop(overcommit_tracker, 50, true), OvercommitResult::NOT_ENOUGH_FREED);
+        ASSERT_EQ(free_and_query_stop(overcommit_tracker, 50, true), OvercommitResult::MEMORY_FREED);
     }
 }
 
@@ -631,7 +643,7 @@ static void out_of_range_waiting_time_test(UInt64 waiting_time)
     query_selected.wait();
     EXPECT_EQ(wait_result.wait_for(100ms), std::future_status::timeout);
 
-    overcommit_tracker.onQueryStop(&picked);
+    overcommit_tracker.stop(&picked);
     EXPECT_EQ(wait_result.get(), OvercommitResult::NOT_ENOUGH_FREED);
 }
 
@@ -713,6 +725,75 @@ TEST(OvercommitTracker, PickedQueryStopsWhileOthersWait)
 
     overcommit_tracker.onQueryStop(&picked);
     EXPECT_EQ(wait_result.get(), OvercommitResult::MEMORY_FREED);
+}
+
+/// When the picked query has stopped and the memory is still not enough, the next one is picked, and the others keep waiting.
+TEST(OvercommitTracker, QueriesStopOneByOne)
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
+
+    static constexpr size_t QUERIES = 4;
+    MemoryTracker picked;
+    std::array<MemoryTracker, QUERIES> trackers;
+    std::vector<std::future<OvercommitResult>> results;
+    overcommit_tracker.setCandidate(&picked);
+    for (size_t i = 0; i < QUERIES; ++i)
+    {
+        trackers[i].setOvercommitWaitingTime(LONG_WAIT_TIME);
+        results.push_back(std::async(std::launch::async, [&, i] { return overcommit_tracker.allocate(&trackers[i], 100); }));
+        overcommit_tracker.waitForWaiters(i + 1);
+    }
+
+    /// The query picked next waits itself: one that is not the first, then the first.
+    overcommit_tracker.stop(&picked, &trackers[2]);
+    EXPECT_EQ(results[2].get(), OvercommitResult::SELECTED);
+    overcommit_tracker.stop(&trackers[2], trackers.data());
+    EXPECT_EQ(results[0].get(), OvercommitResult::SELECTED);
+
+    for (size_t i : {1, 3})
+        EXPECT_EQ(results[i].wait_for(50ms), std::future_status::timeout);
+    overcommit_tracker.free(100);
+    EXPECT_EQ(results[1].get(), OvercommitResult::MEMORY_FREED);
+
+    /// There is no other query to pick.
+    overcommit_tracker.stop(trackers.data());
+    EXPECT_EQ(results[3].get(), OvercommitResult::NOT_ENOUGH_FREED);
+}
+
+/// The first waiter has to pick the next query, and it may leave before that.
+TEST(OvercommitTracker, NextQueryIsPickedWhenWaitersTimeOut)
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
+
+    /// The picked query stops around the deadline of the first waiter, a bit later in every round.
+    static constexpr auto DEADLINE = 20ms;
+    for (Int64 round = 0; round < 40; ++round)
+    {
+        MemoryTracker picked;
+        MemoryTracker impatient;
+        impatient.setOvercommitWaitingTime(DEADLINE / 1us);
+        MemoryTracker patient;
+        patient.setOvercommitWaitingTime(LONG_WAIT_TIME);
+
+        overcommit_tracker.setCandidate(&picked);
+        auto query_selected = overcommit_tracker.getSelectionFuture();
+        const auto start = std::chrono::steady_clock::now();
+        auto impatient_result = std::async(std::launch::async, [&] { return overcommit_tracker.allocate(&impatient, 100); });
+        query_selected.wait();
+        auto patient_result = std::async(std::launch::async, [&] { return overcommit_tracker.allocate(&patient, 100); });
+        while (overcommit_tracker.countWaiters() < 2 && impatient_result.wait_for(0s) != std::future_status::ready)
+            std::this_thread::yield();
+
+        std::this_thread::sleep_until(start + DEADLINE - 200us + round * 20us);
+        overcommit_tracker.stop(&picked, &patient);
+        EXPECT_EQ(patient_result.get(), OvercommitResult::SELECTED);
+        EXPECT_EQ(impatient_result.get(), OvercommitResult::TIMEOUTED);
+        overcommit_tracker.stop(&patient);
+    }
 }
 
 namespace

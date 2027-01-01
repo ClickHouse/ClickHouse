@@ -112,27 +112,28 @@ protected:
     /// An allocation waiting for memory. Lives on the stack of its thread.
     struct Waiter : boost::intrusive::list_base_hook<>
     {
-        explicit Waiter(Int64 amount_) : amount(amount_) {}
+        Waiter(const MemoryTracker * tracker_, Int64 amount_) : tracker(tracker_), amount(amount_) {}
 
+        /// The query.
+        const MemoryTracker * const tracker;
         const Int64 amount;
         /// Set under `overcommit_m` when the allocation is removed from `waiters`, except by its own thread.
         std::optional<OvercommitResult> result;
-        std::binary_semaphore finished{0};
+        /// Set under `overcommit_m` until the thread has woken to pick a query.
+        bool has_to_pick = false;
+        /// Released when `result` or `has_to_pick` is set.
+        std::counting_semaphore<> wakeup{0};
     };
 
-    /// In the order of arrival. Empty while no query is picked.
+    /// In the order of arrival. While no query is picked, the first one is woken to pick it.
     boost::intrusive::list<Waiter> waiters;
 
 private:
 
-    void pickQueryToExclude()
-    {
-        if (cancellation_state == QueryCancellationState::NONE)
-        {
-            pickQueryToExcludeImpl();
-            cancellation_state = QueryCancellationState::SELECTED;
-        }
-    }
+    void pickQueryToExclude();
+
+    /// Lets the first waiter pick a query if none is picked.
+    void requestPick();
 
     void reset() noexcept
     {
