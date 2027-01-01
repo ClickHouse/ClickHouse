@@ -7,6 +7,7 @@
 #include <Core/Settings.h>
 
 #include <Core/ParallelReplicasMode.h>
+#include <Core/Streaming/StreamColumns.h>
 #include <Common/quoteString.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/Arena.h>
@@ -62,7 +63,6 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/SortNode.h>
-#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
 
@@ -105,7 +105,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinOperator.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 
@@ -141,6 +141,7 @@ namespace Setting
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool optimize_trivial_view_pushdown_to_distributed;
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool optimize_skip_unused_shards;
@@ -752,7 +753,9 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
     if (!classified)
         return false;
 
-    auto stats = storage->getColumnDefaultnessStats(classified->column_name, query_context);
+    /// The snapshot that the row scan of the table would read, so that the stats are consistent with it.
+    const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
+    auto stats = storage->getColumnDefaultnessStats(classified->column_name, storage_snapshot, query_context);
     if (!stats)
         return false;
 
@@ -1122,6 +1125,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
     const StorageID & storage_id,
     SelectQueryInfo & table_expression_query_info,
     PlannerContextPtr & planner_context,
+    QueryPlan & query_plan,
     std::set<std::string> & used_row_policies,
     NameSet required_names_without_filter = {})
 {
@@ -1139,11 +1143,14 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         used_row_policies.emplace(std::move(name));
     }
 
+    auto policy_context = makeContextForRowPolicyFilter(query_context);
+    query_plan.addInterpreterContext(policy_context);
+
     /// A row policy is a stored definition: read table names in it as written.
     auto filter_query_tree = buildFilterQueryTree(
         row_policy_filter->expression,
         table_expression_query_info.table_expression,
-        query_context,
+        policy_context,
         planner_context->isViewSourceInSubqueries(),
         /*check_access_rights=*/ false,
         /*allow_compound_table_identifier_qualification=*/ false);
@@ -1241,6 +1248,10 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     if (storage->isSyntheticDataSource())
         return;
 
+    /// The inserted block that a materialized view reads is not the table of the caller's filters.
+    if (query_context->ignoresAdditionalTableFilters(*storage))
+        return;
+
     const auto & settings = query_context->getSettingsRef();
 
     auto const & additional_filters = settings[Setting::additional_table_filters].value;
@@ -1249,15 +1260,23 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
 
     auto const & storage_id = storage->getStorageID();
 
+    /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
+    /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
+    const bool ignore_case = query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+    auto names_equal = [ignore_case](std::string_view a, std::string_view b)
+    {
+        return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
+    };
+
     for (const auto & additional_filter : additional_filters)
     {
         const auto & tuple = additional_filter.safeGet<Tuple>();
         auto const & table = tuple.at(0).safeGet<String>();
         auto const & filter = tuple.at(1).safeGet<String>();
 
-        if (table == table_expression_alias ||
-            (table == storage_id.getTableName() && query_context->getCurrentDatabase() == storage_id.getDatabaseName()) ||
-            (table == storage_id.getFullNameNotQuoted()))
+        if (names_equal(table, table_expression_alias) ||
+            (names_equal(table, storage_id.getTableName()) && names_equal(query_context->getCurrentDatabase(), storage_id.getDatabaseName())) ||
+            (names_equal(table, storage_id.getFullNameNotQuoted())))
         {
             ParserExpression parser;
             table_expression_query_info.additional_filter_ast = parseQuery(
@@ -1795,70 +1814,8 @@ void pushOrderByIntoView(
             return;
     }
 
-    /// The pushed `ORDER BY`/`LIMIT` is evaluated by the view's inner query,
-    /// before `StorageView` converts the inner result to the view's declared
-    /// column structure (`StorageView::readImpl` adds a "Convert VIEW subquery
-    /// result to VIEW table structure" step). When a view declares a column type
-    /// that differs from the type produced by the inner expression — e.g.
-    /// `CREATE VIEW v (x String) AS SELECT toUInt64(id) AS x FROM dist` — the
-    /// conversion is not order-preserving: the inner query sorts numerically
-    /// (`2` before `10`), while the view's `String` output should sort
-    /// lexicographically (`'10'` before `'2'`). Pushing the sort/limit below the
-    /// conversion would truncate the wrong rows, so the outer query could no
-    /// longer recover the correct top-N.
-    ///
-    /// Only push when every `ORDER BY` column has the same type in the view's
-    /// declared structure and in the inner query's output. Resolving the inner
-    /// query may fail (e.g. `SQL SECURITY DEFINER`, table functions, missing
-    /// access); in that case we conservatively skip the optimization.
-    SharedHeader inner_header;
-    try
-    {
-        auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
-
-        /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
-        /// below that boundary, so the amount of data read would depend on the rows the view hides.
-        /// Checked here and not earlier, to build the context of the view once: all the checks above are cheap.
-        if (view && view->isSealed(*storage_snapshot->metadata, query_context, view_context)
-            && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
-            return;
-
-        /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
-        view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
-
-        /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
-        /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer
-        /// query context. The AST `SETTINGS` guard above only rejects `limit`/`offset`/
-        /// `prefer_column_name_to_alias` written in the view definition; it does not see
-        /// settings inherited through a `SQL SECURITY DEFINER` view's definer profile.
-        /// A definer profile `limit`/`offset` constrains which rows the view exposes
-        /// (just like an inner `LIMIT`/`OFFSET`), so re-sorting and truncating around it
-        /// changes the result; a definer profile `prefer_column_name_to_alias` reintroduces
-        /// the alias-vs-source-column ambiguity that the outer-context guard already excludes.
-        /// Check the effective context here and skip the pushdown when any of these is set.
-        const auto & view_settings = view_context->getSettingsRef();
-        if (view_settings[Setting::limit] != 0 || view_settings[Setting::offset] != 0 || view_settings[Setting::prefer_column_name_to_alias])
-            return;
-
-        inner_header = InterpreterSelectQueryAnalyzer::getSampleBlock(inner, view_context, SelectQueryOptions().analyze());
-    }
-    catch (const Exception &)
-    {
-        return;
-    }
-
-    for (const auto & node : order_list.getNodes())
-    {
-        const auto * col = node->as<SortNode>()->getExpression()->as<ColumnNode>();
-        if (!inner_header->has(col->getColumnName()))
-            return;
-        if (!col->getColumnType()->equals(*inner_header->getByName(col->getColumnName()).type))
-            return;
-    }
-
     /// Clone and add ORDER BY/LIMIT to the view's inner query.
-    /// Preserve every ORDER BY modifier (direction, NULLS FIRST/LAST, COLLATE,
-    /// etc.) by going through SortNode::toAST instead of rebuilding the AST.
+    /// Preserve every ORDER BY modifier (direction, NULLS FIRST/LAST, COLLATE, etc.).
     ASTPtr modified = inner->clone();
     sel = modified->as<ASTSelectWithUnionQuery>()->list_of_selects->children[0]->as<ASTSelectQuery>();
 
@@ -1889,6 +1846,87 @@ void pushOrderByIntoView(
     sel->setExpression(ASTSelectQuery::Expression::ORDER_BY, order_ast);
     sel->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, outer->getLimit()->toAST());
 
+    /// The pushed `ORDER BY`/`LIMIT` is evaluated by the view's inner query,
+    /// before `StorageView` converts the inner result to the view's declared
+    /// column structure (`StorageView::readImpl` adds a "Convert VIEW subquery
+    /// result to VIEW table structure" step). When a view declares a column type
+    /// that differs from the type produced by the inner expression — e.g.
+    /// `CREATE VIEW v (x String) AS SELECT toUInt64(id) AS x FROM dist` — the
+    /// conversion is not order-preserving: the inner query sorts numerically
+    /// (`2` before `10`), while the view's `String` output should sort
+    /// lexicographically (`'10'` before `'2'`). Pushing the sort/limit below the
+    /// conversion would truncate the wrong rows, so the outer query could no
+    /// longer recover the correct top-N.
+    ///
+    /// Only push when every `ORDER BY` column has the same type in the view's
+    /// declared structure and in the inner query's output. Resolving the inner
+    /// query may fail (e.g. `SQL SECURITY DEFINER`, table functions, missing
+    /// access); in that case we conservatively skip the optimization.
+    ///
+    /// The pushed key is resolved in the scope of the view, where the name of an output column
+    /// without an alias (e.g. `plus(a, 1)`) can belong to a source column or to nothing.
+    try
+    {
+        auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+
+        /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
+        /// below that boundary, so the amount of data read would depend on the rows the view hides.
+        /// Checked here and not earlier, to build the context of the view once: all the checks above are cheap.
+        if (view && view->isSealed(*storage_snapshot->metadata, query_context, view_context)
+            && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
+            return;
+
+        /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
+        view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
+        /// A stored body is read as written; a `view(...)` argument follows the setting (inherited through the context).
+        if (!(view && view->isQueryTableFunctionArgument()) && view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            view_context->setSetting("enable_case_insensitive_syntax", false);
+
+        /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
+        /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer
+        /// query context. The AST `SETTINGS` guard above only rejects `limit`/`offset`/
+        /// `prefer_column_name_to_alias` written in the view definition; it does not see
+        /// settings inherited through a `SQL SECURITY DEFINER` view's definer profile.
+        /// A definer profile `limit`/`offset` constrains which rows the view exposes
+        /// (just like an inner `LIMIT`/`OFFSET`), so re-sorting and truncating around it
+        /// changes the result; a definer profile `prefer_column_name_to_alias` reintroduces
+        /// the alias-vs-source-column ambiguity that the outer-context guard already excludes.
+        /// Check the effective context here and skip the pushdown when any of these is set.
+        const auto & view_settings = view_context->getSettingsRef();
+        if (view_settings[Setting::limit] != 0 || view_settings[Setting::offset] != 0 || view_settings[Setting::prefer_column_name_to_alias])
+            return;
+
+        /// Only the resolve passes: the optimization passes can drop or split sort keys.
+        InterpreterSelectQueryAnalyzer interpreter(modified, view_context, SelectQueryOptions().analyze().ignoreASTOptimizations());
+        const auto * view_query = interpreter.getQueryTree()->as<QueryNode>();
+        if (!view_query)
+            return;
+
+        const auto & view_columns = view_query->getProjectionColumns();
+        const auto & view_sort_keys = view_query->getOrderBy().getNodes();
+        const auto & outer_sort_keys = order_list.getNodes();
+        if (view_sort_keys.size() != outer_sort_keys.size())
+            return;
+
+        for (size_t i = 0; i < outer_sort_keys.size(); ++i)
+        {
+            const auto & col = outer_sort_keys[i]->as<SortNode &>().getExpression()->as<ColumnNode &>();
+            auto it = std::ranges::find(view_columns, col.getColumnName(), &NameAndTypePair::name);
+            if (it == view_columns.end())
+                return;
+            if (!col.getColumnType()->equals(*it->type))
+                return;
+
+            const auto & output_column = view_query->getProjection().getNodes()[it - view_columns.begin()];
+            if (!view_sort_keys[i]->as<SortNode &>().getExpression()->isEqual(*output_column, {.compare_aliases = false}))
+                return;
+        }
+    }
+    catch (const Exception &)
+    {
+        return;
+    }
+
     table_expression_query_info.view_query = modified;
 }
 
@@ -1897,18 +1935,17 @@ void pushOrderByIntoView(
 /// to the underlying MergeTree and applies the MergeTree / replication gates.
 bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const ContextPtr & context, const Settings & query_settings)
 {
-    const auto * table_ptr = current_storage.get();
+    /// Must own the table: some databases, e.g. `Remote`, create a new table object on every lookup.
+    StoragePtr storage = current_storage;
 
     if (query_settings[Setting::parallel_replicas_allow_view_over_mergetree])
     {
         const auto * view = typeid_cast<const StorageView *>(current_storage.get());
         if (view)
         {
-            auto underlying_storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
-            if (!underlying_storage)
+            storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context);
+            if (!storage)
                 return false;
-
-            table_ptr = underlying_storage.get();
         }
     }
 
@@ -1922,17 +1959,17 @@ bool parallelReplicasEnabledForStorage(const StoragePtr & current_storage, const
         if (mv->isRefreshable())
             return false;
 
-        table_ptr = mv->getTargetTable().get();
+        storage = mv->getTargetTable();
     }
 
-    if (!table_ptr->isMergeTree())
+    if (!storage->isMergeTree())
         return false;
 
     /// TODO(unique-key): support parallel replicas.
-    if (table_ptr->hasUniqueKey())
+    if (storage->hasUniqueKey())
         return false;
 
-    if (!table_ptr->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
+    if (!storage->supportsReplication() && !query_settings[Setting::parallel_replicas_for_non_replicated_merge_tree])
         return false;
 
     return true;
@@ -2547,7 +2584,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 auto row_policy_filter_info = buildRowPolicyFilterIfNeeded(
-                    storage, storage_id, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
+                    storage,
+                    storage_id,
+                    table_expression_query_info,
+                    planner_context,
+                    query_plan,
+                    used_row_policies,
+                    std::move(row_policy_required_names));
                 if (row_policy_filter_info)
                 {
                     /// The policy of a view is a filter above its plan, so the condition would see the rows that the policy hides.
@@ -2561,13 +2604,11 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         *storage, storage_snapshot->metadata->getColumns(), row_policy_filter_info->actions.getRequiredColumnsNames());
 
                     /// A logical plan (a serialized query plan or a parallel replicas plan) reads through a
-                    /// placeholder `ReadFromTableStep`, which cannot carry `row_level_filter`: the node that
-                    /// executes the plan rebuilds the read without it and would return the rows the policy
-                    /// excludes. For a storage whose PREWHERE support depends on the columns (e.g. `Memory`)
-                    /// that node cannot tell whether the policy was pushed down, so keep the policy as an
-                    /// explicit filter step of the plan, ahead of the PREWHERE filter step, so that the
-                    /// user's conditions never see the excluded rows.
-                    /// A table function read directly on that node loses a pushed-down policy whatever its contract.
+                    /// placeholder step. `ReadFromTableStep` carries `row_level_filter` to the node that
+                    /// executes the plan. For a storage whose PREWHERE support depends on the columns
+                    /// (e.g. `Memory`), and for a table function, whose step does not carry it, keep the
+                    /// policy as an explicit filter step of the plan, ahead of the PREWHERE filter step,
+                    /// so that the user's conditions never see the excluded rows.
                     if (select_query_options.build_logical_plan
                         && (storage->supportedPrewhereColumns().has_value() || (table_function_node && can_push_down_filter)))
                         where_filters.emplace(where_filters.begin(), std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
@@ -3090,14 +3131,15 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                             "Row policy filter for {} cannot be pushed into the storage read, and the storage processes "
                             "the query remotely, so the filter cannot be applied. Define the policy on the underlying "
-                            "tables instead; note that such a policy is not applied to reads shipped with "
-                            "`serialize_query_plan = 1`",
+                            "tables instead",
                             storage->getStorageID().getNameForLogs());
                 }
 
                 if (select_query_options.build_logical_plan)
                 {
-                    auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(columns_names));
+                    /// The storage applies `row_level_filter` inside the read, so the read returns the header after it.
+                    auto sample_block = std::make_shared<const Block>(SourceStepWithFilter::applyPrewhereActions(
+                        storage_snapshot->getSampleBlockForColumns(columns_names), table_expression_query_info.row_level_filter, nullptr));
 
                     /// The receiver rebuilds the read from these modifiers alone; a storage that re-analyzes
                     /// a query applies only the table's own modifiers.
@@ -3117,7 +3159,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         auto reading_from_table = std::make_unique<ReadFromTableStep>(
                             sample_block,
                             table_name,
-                            table_expression_modifiers);
+                            table_expression_modifiers,
+                            table_expression_query_info.row_level_filter);
 
                         query_plan.addStep(std::move(reading_from_table));
                     }
@@ -3502,11 +3545,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             {
                 /// Create step which reads from empty source if storage has no data.
                 const auto & column_names = table_expression_data.getColumnNames();
-                auto source_header = storage_snapshot->getSampleBlockForColumns(column_names);
-                if (const auto time_attribute = tryGetStreamColumnSource(table_expression, StreamColumn::TimeAttribute))
-                    source_header.insert({time_attribute->type->createColumn(), time_attribute->type, getStreamColumnName(StreamColumn::TimeAttribute)});
-
-                auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(std::move(source_header)));
+                auto read_nothing = ReadNothingStep::create(storage_snapshot, column_names, table_expression_query_info.table_expression_modifiers);
                 read_nothing->setStepDescription("Read from NullSource");
                 query_plan.addStep(std::move(read_nothing));
                 query_plan.setMaxThreads(max_threads_execute_query);
@@ -3529,7 +3568,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             for (auto & projection_column : projection_columns)
                 source_header.insert(ColumnWithTypeAndName(projection_column.type, projection_column.name));
 
-            auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(source_header));
+            auto read_nothing = ReadNothingStep::create(std::make_shared<const Block>(source_header));
             read_nothing->setStepDescription("Read from NullSource");
             query_plan.addStep(std::move(read_nothing));
         }
@@ -3777,7 +3816,7 @@ JoinTreeQueryPlan buildQueryPlanForCrossJoinNode(
     {
         if (plan.stage != QueryProcessingStage::FetchColumns)
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "JOIN {} table expression expected to process query to fetch columns stage. Actual {}",
+                "{} table expression expected to process query to fetch columns stage. Actual {}",
                 cross_join_node.formatASTForErrorMessage(),
                 QueryProcessingStage::toString(plan.stage));
     }
@@ -3903,7 +3942,7 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     auto & join_node = join_table_expression->as<JoinNode &>();
     if (left_join_tree_query_plan.stage != QueryProcessingStage::FetchColumns)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-            "JOIN {} left table expression expected to process query to fetch columns stage. Actual {}",
+            "{} left table expression expected to process query to fetch columns stage. Actual {}",
             join_node.formatASTForErrorMessage(),
             QueryProcessingStage::toString(left_join_tree_query_plan.stage));
 
@@ -3935,8 +3974,22 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         prepared_join = {};
     /// Only the direct join uses a key-value storage. Without it the right side stays an ordinary plan,
     /// so that filters are pushed down to it.
-    if (prepared_join.storage_key_value && !TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
+    if (prepared_join.storage_key_value && !isJoinAlgorithmEnabled(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
         prepared_join = {};
+    /// The prebuilt hash table has only the stored columns, not the ALIAS and virtual ones.
+    if (prepared_join.storage_join)
+    {
+        const auto metadata = prepared_join.storage_join->getInMemoryMetadataPtr(query_context, false);
+        const bool reads_only_stored_columns = std::ranges::all_of(
+            *right_join_tree_query_plan.query_plan.getCurrentHeader(),
+            [&](const auto & column)
+            {
+                auto it = prepared_join.column_mapping.find(column.name);
+                return it != prepared_join.column_mapping.end() && metadata->getColumns().hasPhysical(it->second);
+            });
+        if (!reads_only_stored_columns)
+            prepared_join = {};
+    }
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());
@@ -3964,7 +4017,7 @@ JoinTreeQueryPlan buildQueryPlanForArrayJoinNode(const QueryTreeNodePtr & array_
     auto & array_join_node = array_join_table_expression->as<ArrayJoinNode &>();
     if (join_tree_query_plan.stage != QueryProcessingStage::FetchColumns)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-            "ARRAY JOIN {} table expression expected to process query to fetch columns stage. Actual {}",
+            "{} table expression expected to process query to fetch columns stage. Actual {}",
             array_join_node.formatASTForErrorMessage(),
             QueryProcessingStage::toString(join_tree_query_plan.stage));
 
@@ -4053,7 +4106,7 @@ JoinTreeQueryPlan buildQueryPlanForArrayJoinNode(const QueryTreeNodePtr & array_
     };
 }
 
-const StorageDistributed * getDistributedStorageFromTableExpression(const QueryTreeNodePtr & table_expression)
+std::shared_ptr<const StorageDistributed> getDistributedStorageFromTableExpression(const QueryTreeNodePtr & table_expression)
 {
     StoragePtr storage;
     if (const auto * table_node = table_expression->as<TableNode>())
@@ -4068,7 +4121,7 @@ const StorageDistributed * getDistributedStorageFromTableExpression(const QueryT
     /// fans out across shards, so look through the wrappers before deciding.
     for (size_t i = 0; storage && i < 16; ++i)
     {
-        if (const auto * distributed = typeid_cast<const StorageDistributed *>(storage.get()))
+        if (auto distributed = typeid_cast<std::shared_ptr<const StorageDistributed>>(storage))
             return distributed;
 
         if (const auto * proxy = dynamic_cast<const StorageProxy *>(storage.get()))
@@ -4118,7 +4171,7 @@ void tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
 
     /// Only the left table fans the query out across shards, so only its shard count decides whether
     /// the rows of the preserved side get emitted more than once. What the right side is does not matter.
-    const auto * left_storage = getDistributedStorageFromTableExpression(join_node->getLeftTableExpressionNode());
+    const auto left_storage = getDistributedStorageFromTableExpression(join_node->getLeftTableExpressionNode());
     if (!left_storage || left_storage->getShardCount() < 2)
         return;
 
@@ -4379,7 +4432,7 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
           */
         if (!should_wrap_left_table && has_global_join_preserving_broadcast_rows)
         {
-            const auto * left_storage = getDistributedStorageFromTableExpression(left_table_expression);
+            const auto left_storage = getDistributedStorageFromTableExpression(left_table_expression);
             should_wrap_left_table = left_storage && left_storage->getShardCount() > 1;
         }
     }

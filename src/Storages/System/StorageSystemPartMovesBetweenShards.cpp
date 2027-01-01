@@ -136,24 +136,38 @@ void StorageSystemPartMovesBetweenShards::fillData(MutableColumns & res_columns,
             size_t col_num = 0;
 
             /// Table properties.
-            res_columns[col_num++]->insert(database);
-            res_columns[col_num++]->insert(table);
+            res_columns[col_num]->insert(database);
+            ++col_num;
+            res_columns[col_num]->insert(table);
+            ++col_num;
 
             /// Constant element properties.
-            res_columns[col_num++]->insert(entry.znode_name);
-            res_columns[col_num++]->insert(entry.task_uuid);
-            res_columns[col_num++]->insert(entry.create_time);
-            res_columns[col_num++]->insert(entry.part_name);
-            res_columns[col_num++]->insert(entry.part_uuid);
-            res_columns[col_num++]->insert(entry.to_shard);
-            res_columns[col_num++]->insert(entry.dst_part_name);
+            res_columns[col_num]->insert(entry.znode_name);
+            ++col_num;
+            res_columns[col_num]->insert(entry.task_uuid);
+            ++col_num;
+            res_columns[col_num]->insert(entry.create_time);
+            ++col_num;
+            res_columns[col_num]->insert(entry.part_name);
+            ++col_num;
+            res_columns[col_num]->insert(entry.part_uuid);
+            ++col_num;
+            res_columns[col_num]->insert(entry.to_shard);
+            ++col_num;
+            res_columns[col_num]->insert(entry.dst_part_name);
+            ++col_num;
 
             /// Processing status of item.
-            res_columns[col_num++]->insert(entry.update_time);
-            res_columns[col_num++]->insert(entry.state.toString());
-            res_columns[col_num++]->insert(entry.rollback);
-            res_columns[col_num++]->insert(entry.num_tries);
-            res_columns[col_num++]->insert(entry.last_exception_msg);
+            res_columns[col_num]->insert(entry.update_time);
+            ++col_num;
+            res_columns[col_num]->insert(entry.state.toString());
+            ++col_num;
+            res_columns[col_num]->insert(entry.rollback);
+            ++col_num;
+            res_columns[col_num]->insert(entry.num_tries);
+            ++col_num;
+            res_columns[col_num]->insert(entry.last_exception_msg);
+            ++col_num;
         }
     }
 }

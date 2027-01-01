@@ -16,15 +16,15 @@ REGISTER_FUNCTION(TimeSlot)
 Round the time to the start of a half-an-hour length interval.
 
 <Note>
-Although this function can take values of the extended types `Date32` and `DateTime64` as an argument,
-passing it a time outside the normal range (year 1970 to 2149 for `Date` / 2106 for `DateTime`) will produce wrong results.
+Although this function can take values of the extended type `DateTime64` as an argument,
+passing it a time outside the normal range (year 1970 to 2106 for `DateTime`) will produce wrong results.
 </Note>
     )";
     FunctionDocumentation::Syntax syntax = R"(
 timeSlot(time[, time_zone])
     )";
     FunctionDocumentation::Arguments arguments = {
-        {"time", "Time to round to the start of a half-an-hour length interval.", {"DateTime", "Date32", "DateTime64"}},
+        {"time", "Time to round to the start of a half-an-hour length interval.", {"DateTime", "DateTime64"}},
         {"time_zone", "Optional. A String type const value or an expression representing the time zone.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the time rounded to the start of a half-an-hour length interval.", {"DateTime"}};

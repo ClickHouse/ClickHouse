@@ -267,7 +267,7 @@ FramingSetting detectFramingSetting(const std::vector<Tok> & all_tokens)
                             break;
                         if (name == "framing_output_format")
                         {
-                            /// `framing_output_format` is a `String` setting, so the server rejects
+                            /// `framing_output_format` is not a `Bool` setting, so the server rejects
                             /// the shorthand form. Still count it as a query-level framing choice:
                             /// the page then adds no framing of its own and the user sees the
                             /// server's own error about the query they wrote.
@@ -600,8 +600,8 @@ TEST(PlayDetectFramingSetting, ShorthandSettingsInTheListAreConsumed)
         "INSERT INTO FUNCTION null('x UInt8') SETTINGS optimize_move_to_prewhere, framing_output_format = 'None' (SELECT 1)", false, true);
     /// A standalone `SET` with a leading shorthand entry is still a session-level change.
     expectFraming("SET optimize_move_to_prewhere, framing_output_format = 'JSONEachPacketString'", false, false, true);
-    /// The shorthand form of `framing_output_format` itself is rejected by the server (it is a
-    /// `String` setting), but it is still the query's own framing choice, so the page adds none.
+    /// The shorthand form of `framing_output_format` itself is rejected by the server (it is not a
+    /// `Bool` setting), but it is still the query's own framing choice, so the page adds none.
     expectFraming("SELECT 1 SETTINGS max_threads = 1, framing_output_format", true, false);
     /// A shorthand list without the framing setting is not a framing choice at all.
     expectFraming("SELECT 1 SETTINGS optimize_move_to_prewhere, allow_experimental_analyzer", false, false);
