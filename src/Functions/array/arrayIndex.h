@@ -17,7 +17,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
@@ -851,30 +850,7 @@ private:
         const auto needle_type = removeNullable(arguments[1].type);
         const auto * element_interval = checkAndGetDataType<DataTypeInterval>(element_type.get());
         const auto * needle_interval = checkAndGetDataType<DataTypeInterval>(needle_type.get());
-        if (!element_interval || !needle_interval)
-        {
-            /// The `Field`s of a constant array lose the kind of an `Interval` nested in a composite value, so compare those in the common type.
-            const auto is_interval = [](const IDataType & type) { return isInterval(type); };
-            if (!isColumnConst(*arguments[0].column) || element_type->equals(*needle_type)
-                || !(anyInTypeTree(*element_type, is_interval) || anyInTypeTree(*needle_type, is_interval)))
-                return nullptr;
-
-            /// The cast can wrap and unsort the array, which `executeConst` binary-searches for a constant needle;
-            /// a non-constant needle is searched linearly.
-            if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
-            {
-                if (isColumnConst(*arguments[1].column))
-                {
-                    ColumnsWithTypeAndName one_row = arguments;
-                    one_row[0].column = assert_cast<const ColumnConst &>(*arguments[0].column).getDataColumnPtr();
-                    one_row[1].column = assert_cast<const ColumnConst &>(*arguments[1].column).getDataColumnPtr();
-                    return result_type->createColumnConst(arguments[0].column->size(), (*executeInCommonType(one_row, result_type))[0]);
-                }
-            }
-            return executeInCommonType(arguments, result_type);
-        }
-
-        if (element_interval->getKind() == needle_interval->getKind())
+        if (!element_interval || !needle_interval || element_interval->getKind() == needle_interval->getKind())
             return nullptr;
 
         const bool needle_is_const = isColumnConst(*arguments[1].column);
@@ -978,9 +954,8 @@ private:
       */
     [[nodiscard]] ColumnPtr executeArrayImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
-        /// A `Nullable(Interval)` takes the generic path, the only one that converts different units before comparing.
         if (const auto * needle_nullable = checkAndGetColumnConstData<ColumnNullable>(arguments[1].column.get());
-            needle_nullable && !needle_nullable->isNullAt(0) && !isInterval(removeNullable(arguments[1].type)))
+            needle_nullable && !needle_nullable->isNullAt(0))
         {
             ColumnsWithTypeAndName new_arguments = arguments;
             new_arguments[1].column = ColumnConst::create(needle_nullable->getNestedColumnPtr(), arguments[1].column->size());
