@@ -13,6 +13,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -267,12 +268,9 @@ private:
     }
 };
 
-}
-
-bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
+/// Not inlined, to keep its variables out of the frame of `ParserDataType::parseImpl`, which can recurse on a small coroutine stack.
+NO_INLINE bool parseTypeName(IParser::Pos & pos, String & type_name, String & type_name_upper, Expected & expected)
 {
-    String type_name;
-
     ParserIdentifier name_parser{false, Highlight::builtin_name};
     ASTPtr identifier;
     if (!name_parser.parse(pos, identifier, expected))
@@ -314,7 +312,7 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
     }
 
-    String type_name_upper = Poco::toUpper(type_name);
+    type_name_upper = Poco::toUpper(type_name);
     String type_name_suffix;
 
     /// Special cases for compatibility with SQL standard. We can parse several words as type name
@@ -395,26 +393,45 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
     }
 
+    return true;
+}
+
+/// Not inlined for the same reason as `parseTypeName`. Returns false to fall back to the generic parser.
+NO_INLINE bool parseEnumType(IParser::Pos & pos, const String & type_name, ASTPtr & node, Expected & expected)
+{
+    auto saved_pos = pos;
+    ++pos;
+
+    auto enum_node = make_intrusive<ASTEnumDataType>();
+    enum_node->name = type_name;
+
+    if (parseEnumValues(pos, enum_node->values, expected) && pos->type == TokenType::ClosingRoundBracket)
+    {
+        ++pos;
+        enum_node->values.shrink_to_fit();
+        node = enum_node;
+        return true;
+    }
+    pos = saved_pos;
+    return false;
+}
+
+}
+
+bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
+{
+    checkStackSize();
+
+    String type_name;
+    String type_name_upper;
+    if (!parseTypeName(pos, type_name, type_name_upper, expected))
+        return false;
+
     /// Handle Enum types specially - parse directly into ASTEnumDataType
     /// to avoid creating hundreds of ASTLiteral nodes for large enums.
     /// Only handles fully explicit enums; falls back to generic parser for auto-assigned values.
-    if (isEnumType(type_name_upper) && pos->type == TokenType::OpeningRoundBracket)
-    {
-        auto saved_pos = pos;
-        ++pos;
-
-        auto enum_node = make_intrusive<ASTEnumDataType>();
-        enum_node->name = type_name;
-
-        if (parseEnumValues(pos, enum_node->values, expected) && pos->type == TokenType::ClosingRoundBracket)
-        {
-            ++pos;
-            enum_node->values.shrink_to_fit();
-            node = enum_node;
-            return true;
-        }
-        pos = saved_pos;
-    }
+    if (isEnumType(type_name_upper) && pos->type == TokenType::OpeningRoundBracket && parseEnumType(pos, type_name, node, expected))
+        return true;
 
     /// Handle Tuple types specially - parse directly into ASTTupleDataType
     /// to avoid creating ASTNameTypePair nodes for each named element.

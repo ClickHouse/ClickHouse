@@ -817,6 +817,12 @@
       "/clickstack/observability/integration-partners/telflo"
     ]
   ],
+  "/clickstack/managed-onboarding/building-your-first-app-serverless": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/managed-onboarding/building-your-first-app-serverless"
+    ]
+  ],
   "/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless": [
     [
       "ClickHouse Observability",

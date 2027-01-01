@@ -225,6 +225,9 @@ public:
             --depth;
         }
 
+        /// Count work that is not proportional to the query text. Throws if there is too much of it in the whole parse.
+        void addBacktracks(size_t count);
+
         Pos(const Pos & rhs) = default;
 
         Pos & operator=(const Pos & rhs);

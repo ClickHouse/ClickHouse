@@ -657,7 +657,7 @@
     M(UniqueKeyIndexCacheMisses, "Number of times an entry has not been found in the UNIQUE KEY index cache, so we had to load an SST block from disk.", ValueType::Number) \
     M(UniqueKeySSTReaderCacheHits, "Number of times an opened UNIQUE KEY SST reader was found in the reader cache, so the SST didn't have to be reopened.", ValueType::Number) \
     M(UniqueKeySSTReaderCacheMisses, "Number of times an opened UNIQUE KEY SST reader was not in the reader cache, so the SST had to be reopened (footer + index + filter blocks loaded).", ValueType::Number) \
-    M(UniqueKeySSTWriteMicroseconds, "Total wall-clock time spent inside an `SSTIndexWriter` lifetime — covers SST `Open`, every `addEncoded` Put, and `Finish` + `WriteBuffer` finalize (+ fsync) in `finish` (the SST bytes are streamed straight into the part storage's `WriteBuffer`). Excludes work the static helpers do before constructing the writer (encode + non-prefix-path sort). Emitted once per writer.", ValueType::Microseconds) \
+    M(UniqueKeySSTWriteMicroseconds, "Total wall-clock time spent inside an `SSTIndexWriter` lifetime — covers SST `Open`, every `addEncoded` Put, and `Finish` in `finishAsync` (the SST bytes are streamed straight into the part storage's `WriteBuffer`). Excludes the wait for the file in `waitFinished` and work the static helpers do before constructing the writer (encode + non-prefix-path sort). Emitted once per writer.", ValueType::Microseconds) \
     M(UniqueKeyLoadTimeSSTRebuildCount, "Number of UNIQUE KEY parts whose `unique_key_index.sst` was rebuilt at load time after the crash-before-flush window.", ValueType::Number) \
     M(UniqueKeyLoadTimeSSTRebuildMicroseconds, "Total time spent rebuilding `unique_key_index.sst` at load time (sequential read of UK columns + SST write).", ValueType::Microseconds) \
     M(SelectedParts, "Number of data parts selected to read from a MergeTree table.", ValueType::Number) \
@@ -1395,6 +1395,8 @@ The server successfully detected this situation and will download merged part fr
     M(KafkaCommitFailures, "Number of failed commits of consumed offsets to Kafka (usually is a sign of some data duplication)", ValueType::Number) \
     M(KafkaConsumerErrors, "Number of errors reported by the Kafka client during polls", ValueType::Number) \
     M(KafkaMVNotReady, "Number of failed attempts to stream data to a materialized view that is not ready", ValueType::Number) \
+    M(KafkaConsumerShortStall, "Number of Kafka consumer cycles that ended with a short stall (the Keeper session has ended or a Keeper operation failed) and were rescheduled after kafka_consumer_reschedule_ms / 10 instead of the full interval, so that the session is restored quickly", ValueType::Number) \
+    M(KafkaConsumerShortStallStreakStart, "Number of Kafka consumer cycles that started a streak of consecutive short stalls, i.e. the first short stall after a cycle without one. Compare with KafkaConsumerShortStall: close values mean rare isolated stalls, while a much larger KafkaConsumerShortStall means consumers are stuck in the fast reschedule mode", ValueType::Number) \
     M(KafkaWrites, "Number of writes (inserts) to Kafka tables ", ValueType::Number) \
     M(KafkaRowsWritten, "Number of rows inserted into Kafka tables", ValueType::Number) \
     M(KafkaProducerFlushes, "Number of explicit flushes to Kafka producer", ValueType::Number) \
@@ -2096,11 +2098,15 @@ The server successfully detected this situation and will download merged part fr
     M(VortexPrewhereConjunctsPushed, "Number of conjuncts of PREWHERE and row policies that a Vortex scan applies exactly, so that ClickHouse does not evaluate them", ValueType::Number) \
     M(VortexPrewhereStepRows, "Number of rows on which the Vortex reader evaluated the conditions of PREWHERE and row policies that the scan does not apply", ValueType::Number) \
     M(VortexTopKFilterPushdown, "Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it", ValueType::Number) \
-    M(VortexScanSplits, "Number of splits delivered by Vortex scans", ValueType::Number) \
-    M(VortexScanEmptySplits, "Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it", ValueType::Number) \
+    M(VortexScanSplits, "Number of splits of Vortex scans that returned rows. A split is a range of rows that a scan reads as one task", ValueType::Number) \
+    M(VortexScanEmptySplits, "Number of splits of Vortex scans that returned no rows, because the pushed-down filter dropped all of them", ValueType::Number) \
+    M(VortexPrunedFiles, "Number of Vortex files that a scan skipped whole, because the statistics of the file show that no row passes the pushed-down filter", ValueType::Number) \
+    M(VortexPrunedSplits, "Number of splits of Vortex scans that were skipped, because the statistics of their zones show that no row passes the pushed-down filter. These splits are also counted in `VortexScanEmptySplits`", ValueType::Number) \
     M(VortexScanSkippedBuckets, "Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not read, because the query condition cache knows that they have no row of the condition", ValueType::Number) \
     M(VortexReadRequests, "Number of read requests a Vortex scan issued through the ClickHouse read buffer", ValueType::Number) \
     M(VortexReadBytes, "Number of bytes a Vortex scan read through the ClickHouse read buffer", ValueType::Bytes) \
+    M(VortexFooterReadMicroseconds, "Time spent reading and parsing the footers of Vortex files that were not in the cache", ValueType::Microseconds) \
+    M(VortexDecodeMicroseconds, "Time spent decoding and filtering the data of Vortex files, including `VortexConvertMicroseconds`", ValueType::Microseconds) \
     M(VortexConvertMicroseconds, "Time spent exporting decoded Vortex splits into ClickHouse chunks", ValueType::Microseconds) \
     M(VortexReadWaitMicroseconds, "Time the pipeline spent waiting for a Vortex scan to deliver the next split", ValueType::Microseconds) \
     M(VortexReadMinMaxFromStatistics, "The number of Vortex files whose `min` / `max` were computed from the file statistics instead of reading the data (see `optimize_min_max_from_files`)", ValueType::Number) \
@@ -2181,6 +2187,7 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeDataflowStatisticsOutputNanoseconds, "Time spent during query execution collecting statistics on the number of bytes replicas would send to the initiator, for automatic parallel replicas", ValueType::Nanoseconds) \
     \
     M(S3CachedCredentialsProvidersReused, "Total number of reused credentials provider from the cache", ValueType::Number) \
+    M(S3RefreshableCredentialsRefreshes, "Number of times the temporary S3 credentials from a source that can renew them, such as a data lake catalog that vends credentials, were replaced with new ones", ValueType::Number) \
     M(S3CachedCredentialsProvidersAdded, "Total number of newly added credentials providers to the cache", ValueType::Number) \
     \
     M(RuntimeFiltersCreated, "Number of distinct JOIN Runtime Filters created within a query", ValueType::Number) \
@@ -2205,7 +2212,7 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeFilterJoinBloomFiltersDeclinedByCost, "Number of runtime filter targets left to the join that a hash join declined at its first decision, because the estimated saving on the remaining probe rows did not cover the build cost or the filter could not be sized. Counted even if a later decision builds the filter.", ValueType::Number) \
     M(RuntimeFilterJoinBloomFiltersDeclinedByFillLimit, "Number of runtime filter targets left to the join that a grace hash join discarded because its Bloom filter exceeded the maximal ratio of set bits or set every bit.", ValueType::Number) \
     M(RuntimeFilterJoinBloomFilterBuildMicroseconds, "Elapsed microseconds spent building runtime Bloom filters in the join, summed across participating threads.", ValueType::Microseconds) \
-    M(RuntimeFilterIndexAnalysisReads, "Number of reads set up to prune granules with a JOIN runtime filter at read time. Counted when the read reaches its pipeline carrying the descriptors and has a primary key or skip index to prune them with, whether or not a granule is later examined, so it shows that the descriptors survived every rebuild of the read step.", ValueType::Number) \
+    M(RuntimeFilterIndexAnalysisReads, "Number of reads set up to prune granules with a JOIN runtime filter at read time. Counted when the read reaches its pipeline carrying the descriptors and has a primary key, skip index, or column statistics to prune them with, whether or not a granule is later examined, so it shows that the descriptors survived every rebuild of the read step.", ValueType::Number) \
     M(RuntimeFilterGranulesConsidered, "Number of granules examined for read time pruning by JOIN Runtime Filters", ValueType::Number) \
     M(RuntimeFilterGranulesDropped, "Number of granules pruned at read time by JOIN Runtime Filters. For a part whose index read result was built again because the filters became ready after it was built, it also counts the granules that the tasks of the part which started before had read", ValueType::Number) \
     M(RuntimeFilterIndexReadResultRebuilds, "Number of times the index read result of a part was built again because the JOIN Runtime Filters became ready after it was built", ValueType::Number) \
