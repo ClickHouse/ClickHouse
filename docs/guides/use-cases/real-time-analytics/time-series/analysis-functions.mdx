@@ -2,7 +2,6 @@
 title: 'Analysis functions - time-series'
 sidebarTitle: 'Analysis functions'
 description: 'Functions for analyzing time-series data in ClickHouse.'
-slug: /use-cases/time-series/analysis-functions
 keywords: ['time-series', 'analysis functions', 'window functions', 'aggregation functions', 'moving averages', 'trend analysis']
 show_related_blogs: true
 doc_type: 'reference'
@@ -18,6 +17,8 @@ When working with time series data, you'll typically encounter three main types 
 Common analysis patterns for these metrics include comparing values between periods, calculating cumulative totals, determining rates of change, and analyzing distributions. 
 These can all be achieved through combinations of aggregations, window functions like `sum() OVER`, and specialized functions like `histogram()`.
 
+The first three queries use `datasets.wikistat` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). The sample results below come from the smaller `wikistat` table loaded in the previous guide.
+
 ## Period-over-period changes {#time-series-period-over-period-changes}
 
 When analyzing time series data, we often need to understand how values change between time periods. 
@@ -31,11 +32,12 @@ The trend column shows whether traffic increased (positive values) or decreased 
 SELECT
     toDate(time) AS day,
     sum(hits) AS h,
-    lagInFrame(h) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS p,
+    lagInFrame(h) OVER (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS p,
     h - p AS trend
-FROM wikistat
+FROM datasets.wikistat
 WHERE path = '"Weird_Al"_Yankovic'
 GROUP BY ALL
+ORDER BY day
 LIMIT 10;
 ```
 
@@ -65,9 +67,9 @@ The following query demonstrates this by using the `sum() OVER` clause, which cr
 SELECT
     toDate(time) AS day,
     sum(hits) AS h,
-    sum(h) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND 0 FOLLOWING) AS c,
+    sum(h) OVER (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND 0 FOLLOWING) AS c,
     bar(c, 0, 50000, 25) AS b
-FROM wikistat
+FROM datasets.wikistat
 WHERE path = '"Weird_Al"_Yankovic'
 GROUP BY ALL
 ORDER BY day
@@ -101,9 +103,10 @@ SELECT
     sum(hits) AS hits,
     round(hits / (60 * 60), 2) AS rate,
     bar(rate * 10, 0, max(rate * 10) OVER (), 25) AS b
-FROM wikistat
+FROM datasets.wikistat
 WHERE path = '"Weird_Al"_Yankovic'
 GROUP BY time
+ORDER BY time
 LIMIT 10;
 ```
 

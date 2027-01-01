@@ -66,11 +66,12 @@ namespace FailPoints
 }
 
 RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, String initial_query_id_, size_t workers, UInt64 query_lease_ms_,
-    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_,
-    DistributedPlanStageProgressPtr stage_progress_)
+    UInt64 formats_version_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_,
+    LoggerPtr logger_, DistributedPlanStageProgressPtr stage_progress_)
     : unique_query_id(std::move(unique_query_id_))
     , initial_query_id(std::move(initial_query_id_))
     , query_lease_ms(query_lease_ms_)
+    , formats_version(formats_version_)
     , stage_progress(std::move(stage_progress_))
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
@@ -421,7 +422,8 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & t
         try
         {
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
-            reply = getTaskStatuses(endpoint_uri, unique_query_id, token, wait_ms, wait_ms + POLL_REPLY_MARGIN_MS, acknowledged, context);
+            reply = getTaskStatuses(
+                endpoint_uri, unique_query_id, token, wait_ms, wait_ms + POLL_REPLY_MARGIN_MS, acknowledged, formats_version, context);
         }
         catch (...)
         {
