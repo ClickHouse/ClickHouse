@@ -1544,7 +1544,7 @@ SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 720, index_granularity_bytes = 262144
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 720, index_granularity_bytes = 262144, merge_selector_base = 10
 RECENT SAMPLES INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID),
@@ -1557,7 +1557,7 @@ RECENT SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, min_partition_age_to_force_merge_seconds = 900
 TAGS INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags))),
@@ -1604,7 +1604,7 @@ CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 ORDER BY (id, bucket)
-SETTINGS index_granularity = 720, index_granularity_bytes = 262144
+SETTINGS index_granularity = 720, index_granularity_bytes = 262144, merge_selector_base = 10
 ```
 
 ```sql
@@ -1624,7 +1624,7 @@ ENGINE = AggregatingMergeTree
 PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))
 ORDER BY (id, bucket)
 TTL toDateTime(bucket) + toIntervalSecond(345600)
-SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, min_partition_age_to_force_merge_seconds = 900
 ```
 
 ```sql
@@ -1758,6 +1758,15 @@ and the ranges of the same time series must be merged into one;
 - the [metric families](#metric-families-table) table uses [ReplacingMergeTree](/reference/engines/table-engines/mergetree-family/replacingmergetree) because the same data is often inserted multiple times to this table so we need a way
 to remove duplicates. Most duplicates don't even reach the table: the deduplication cache of the `TimeSeries` table skips the metric families
 written recently (see the `metric_families_deduplication_cache_expiration_seconds` setting).
+
+New tables of [version](#schema-versioning) )DOCS_MD" + small_tags_granules_version + R"DOCS_MD( or later also get merge settings for a stream of small inserts:
+- the [samples](#samples-table) table gets `merge_selector_base = 10`, so its rows are rewritten by fewer merges and it has a few more parts. It isn't set if
+`recent_samples_ttl_seconds = 0`, because all the queries read this table then;
+- the [recent samples](#recent-samples-table) table gets `min_partition_age_to_force_merge_seconds = 900`, so the parts of a partition are merged after its inserts have stopped.
+
+The `INNER SETTINGS` of the query and the `merge_tree` section of the server configuration override these settings.
+`min_partition_age_to_force_merge_seconds` isn't added if `min_age_to_force_merge_seconds` is set in either of them, or if the
+table has its own partition key.
 
 The engine family of the generated inner tables follows the `default_table_engine` query-level setting:
 with `default_table_engine = ReplicatedMergeTree` or `SharedMergeTree` the inner tables use the corresponding
@@ -1936,7 +1945,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
 | )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
-| )DOCS_MD" + small_tags_granules_version + R"DOCS_MD( | The default of [`tags_index_granularity`](#settings) is 1024 instead of 8192: a row of the inner [tags](#tags-table) table is one time series in one time bucket, so a selector matching a few of the time series of a bucket reads fewer rows. The default of [`samples_index_granularity`](#settings) is 720 instead of 256, which reduces the CPU time of remote-write inserts into the inner [samples](#samples-table) table and of its merges. Tables of earlier versions keep their defaults. New tables get this version since ClickHouse 27.1 |
+| )DOCS_MD" + small_tags_granules_version + R"DOCS_MD( | The default of [`tags_index_granularity`](#settings) is 1024 instead of 8192: a row of the inner [tags](#tags-table) table is one time series in one time bucket, so a selector matching a few of the time series of a bucket reads fewer rows. The default of [`samples_index_granularity`](#settings) is 720 instead of 256, which reduces the CPU time of remote-write inserts into the inner [samples](#samples-table) table and of its merges. New inner samples and recent samples tables get their own merge settings (see [Table engines of inner target tables](#inner-table-engines)). Tables of earlier versions keep their defaults. New tables get this version since ClickHouse 27.1 |
 
 # Functions {#functions}
 

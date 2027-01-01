@@ -1,0 +1,6 @@
+-- the default configuration
+recentsamples	['min_partition_age_to_force_merge_seconds = 900']
+samples	['merge_selector_base = 10']
+-- a configuration with merge settings
+recentsamples	[]
+samples	[]
