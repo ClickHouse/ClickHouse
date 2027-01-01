@@ -658,6 +658,15 @@ bool childResolvesSubcolumnToAnotherColumn(
     return child_name_in_storage != merge_column->getNameInStorage();
 }
 
+std::optional<OrderBreakingConversion> findOrderBreakingConversionOfChild(
+    const StorageSnapshot & child_snapshot, const StorageSnapshot & merge_snapshot)
+{
+    return findOrderBreakingConversion(child_snapshot, merge_snapshot, /*names=*/ nullptr, [&](const String & name)
+    {
+        return childResolvesSubcolumnToAnotherColumn(name, child_snapshot.metadata->getColumns(), merge_snapshot.metadata->getColumns());
+    });
+}
+
 /// The `ALIAS` column of the child that the `Merge` table gives `column_name` as a subcolumn of, when the child resolves
 /// the name to a subcolumn of another column (see `childResolvesSubcolumnToAnotherColumn`). `ColumnsDescription` does not
 /// register the subcolumns of an `ALIAS` column, so next to a `JSON` column `a` and an `ALIAS` column `a.x Tuple(y UInt64)`
@@ -1079,7 +1088,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     {
         for (const auto & [table, table_metadata] : selected_tables)
         {
-            if (findOrderBreakingConversion(*table->getStorageSnapshotWithoutData(table_metadata, local_context), *storage_snapshot))
+            if (findOrderBreakingConversionOfChild(*table->getStorageSnapshotWithoutData(table_metadata, local_context), *storage_snapshot))
                 return QueryProcessingStage::FetchColumns;
         }
     }
@@ -1728,7 +1737,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// own sort or aggregation, so this fails the query instead of returning wrong rows.
             if (common_processed_stage > QueryProcessingStage::FetchColumns)
             {
-                if (auto conversion = findOrderBreakingConversion(*nested_storage_snapshot, *merge_storage_snapshot))
+                if (auto conversion = findOrderBreakingConversionOfChild(*nested_storage_snapshot, *merge_storage_snapshot))
                     throw Exception(
                         ErrorCodes::INCOMPATIBLE_COLUMNS,
                         "Column {} of table {} has type {}, which does not preserve the order when converted to "

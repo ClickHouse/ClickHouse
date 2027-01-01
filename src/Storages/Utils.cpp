@@ -37,11 +37,19 @@ namespace DB
     }
 
     std::optional<OrderBreakingConversion> findOrderBreakingConversion(
-        const StorageSnapshot & source, const StorageSnapshot & declared, const NameSet * names)
+        const StorageSnapshot & source,
+        const StorageSnapshot & declared,
+        const NameSet * names,
+        const std::function<bool(const String &)> & is_missing_in_source)
     {
         const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases)
                                  .withSubcolumns()
                                  .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+
+        auto breaks_order = [&](const String & name, const DataTypePtr & source_type, const DataTypePtr & declared_type)
+        {
+            return !conversionPreservesOrder(*source_type, *declared_type) && !(is_missing_in_source && is_missing_in_source(name));
+        };
 
         if (names)
         {
@@ -49,7 +57,7 @@ namespace DB
             {
                 auto source_column = source.tryGetColumn(options, name);
                 auto declared_column = declared.tryGetColumn(options, name);
-                if (source_column && declared_column && !conversionPreservesOrder(*source_column->type, *declared_column->type))
+                if (source_column && declared_column && breaks_order(name, source_column->type, declared_column->type))
                     return OrderBreakingConversion{name, source_column->type, declared_column->type};
             }
             return {};
@@ -59,13 +67,13 @@ namespace DB
         for (const auto & source_column : source.getColumns(options))
         {
             auto declared_column = declared.tryGetColumn(options, source_column.name);
-            if (declared_column && !conversionPreservesOrder(*source_column.type, *declared_column->type))
+            if (declared_column && breaks_order(source_column.name, source_column.type, declared_column->type))
                 return OrderBreakingConversion{source_column.name, source_column.type, declared_column->type};
         }
         for (const auto & declared_column : declared.getColumns(options))
         {
             auto source_column = source.tryGetColumn(options, declared_column.name);
-            if (source_column && !conversionPreservesOrder(*source_column->type, *declared_column.type))
+            if (source_column && breaks_order(declared_column.name, source_column->type, declared_column.type))
                 return OrderBreakingConversion{declared_column.name, source_column->type, declared_column.type};
         }
         return {};
