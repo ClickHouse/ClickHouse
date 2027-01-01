@@ -9,6 +9,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Analyzer/IQueryTreeNode.h>
+#include <Databases/LoadingStrictnessLevel.h>
 
 #include <memory>
 #include <string>
@@ -69,6 +70,21 @@ public:
     /// where an argument such as `untuple(...)` is already expanded into several arguments.
     virtual bool skipAnalysisForArgumentAtPosition(size_t /*position*/) const { return false; }
 
+    /** Return true if `function_name` is a special wrapper argument of this table function (for example, `body` of `url`).
+      * Its index must be returned by `skipAnalysisForArguments`, because the wrapper itself is not a regular function,
+      * but its first argument is still resolved in the enclosing scope, so that it can use `WITH` aliases and CTEs
+      * of the enclosing query. The first argument must resolve to a constant or to a non-correlated subquery.
+      */
+    virtual bool isWrapperWithResolvedFirstArgument(const String & /*function_name*/) const { return false; }
+
+    /** Called by the analyzer before `parseArguments` when the resolved first argument of a wrapper reported by
+      * `isWrapperWithResolvedFirstArgument` is a subquery. The AST passed to `parseArguments` is printed from the
+      * resolved query tree, and it does not keep everything the resolution did: positional arguments are already
+      * replaced by the expressions they refer to, and inlined `SQL SECURITY DEFINER` views lose the definer's context.
+      * So a table function that executes the subquery later has to keep and plan this resolved query tree instead.
+      */
+    virtual void setResolvedSubqueryOfWrapper(const String & /*function_name*/, const QueryTreeNodePtr & /*subquery*/) {}
+
     /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
     /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
     virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
@@ -77,6 +93,9 @@ public:
     /// itself (`CREATE TABLE ... AS f(...)` loaded back from metadata), see `isReplayedTableDefinition`.
     /// Such a definition has to load even if a newer version validates the arguments more strictly.
     void setReplayedDefinition(bool value) { arguments_from_stored_definition = value; }
+
+    /// Set before `execute`, see `isReplayedNewTableDefinition`.
+    void setReplaysNewDefinition(bool value) { replays_new_definition = value; }
 
     /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
     void setCreatesTable(bool value) { creates_table = value; }
@@ -155,6 +174,9 @@ public:
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
     void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }
 
+    /// For `CREATE TABLE ... AS f(...)`: how the table definition is loaded. Set before `parseArguments`.
+    virtual void setLoadingStrictnessLevel(LoadingStrictnessLevel) {}
+
     /// Create storage according to the query.
     /// `check_create_temporary_table` is passed as false by database engines that resolve their
     /// tables through a table function (e.g. the `URL` database): the table is referenced in the
@@ -219,6 +241,10 @@ protected:
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
 
+    /// Whether a stored definition is built now, when it is loaded, and nothing retries a failure.
+    /// Else `StorageTableFunctionProxy` builds it on first use, or the DDL queue retries it. Must match the branches of `execute`.
+    bool mayKeepFormatUnresolved(const ColumnsDescription & cached_columns, const ColumnsDescription & columns) const;
+
     /// The context for the arguments in `parseArguments`: for a call that builds a table, a copy of `context` (same user) with the
     /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.
     ContextPtr getContextToEvaluateArguments(const ContextPtr & context) const;
@@ -258,6 +284,7 @@ private:
 
 protected:
     bool arguments_from_stored_definition = false;
+    bool replays_new_definition = false;
     bool creates_table = false;
 };
 

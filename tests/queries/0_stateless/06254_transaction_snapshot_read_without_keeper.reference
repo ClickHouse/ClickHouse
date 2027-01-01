@@ -1,0 +1,5 @@
+rolling back	[0,2]
+committed in Keeper 1
+tx2	not loaded	[(1,'a')]
+keeper	rolling back	0
+keeper	not loaded	0

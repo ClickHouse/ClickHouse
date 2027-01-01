@@ -35,7 +35,7 @@ How many missed rows a thread of the adaptive aggregation combined into a record
 
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
-How many merge units of the adaptive aggregation counted their groups first and built the other aggregate states only for the best groups by the count, because the aggregation feeds `ORDER BY count() LIMIT n` and its final conversion keeps only those.
+Number of adaptive merge units that counted the groups first and used the qualifying hashes to filter the inputs of the other aggregates. With additional sort keys, all groups tied at the cutoff qualify.
 
 ### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
 
@@ -59,15 +59,15 @@ How many merge units, runs of the partitions of a two-level bucket merged in one
 
 ### AdaptiveAggregationProbeBypasses {#adaptiveaggregationprobebypasses}
 
-How many threads stopped probing their frozen local table in the adaptive aggregation because almost no row hit it.
+How many times a thread stopped probing its frozen local table in the adaptive aggregation because too few rows hit it.
 
 ### AdaptiveAggregationPrunedRecords {#adaptiveaggregationprunedrecords}
 
-How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups. This counts both staged records and groups from spilled local tables.
+How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max`, an ascending `min`, an `avg` in either order, or a descending `sum`, `countIf` or `sumIf` needed none of their groups. This counts both staged records and groups from spilled local tables.
 
 ### AdaptiveAggregationPrunedUnits {#adaptiveaggregationprunedunits}
 
-How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
+How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max`, an ascending `min`, an `avg` in either order, or a descending `sum`, `countIf` or `sumIf` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
 
 ### AdaptiveAggregationSpilledBytes {#adaptiveaggregationspilledbytes}
 
@@ -163,7 +163,7 @@ Number of groups whose key columns were not materialized while a two-level bucke
 
 ### AggregationIndexedTables {#aggregationindexedtables}
 
-How many single-level aggregation hash tables had their cells indexed by partitions of the hashes, so that the merges read the cells of a part of a table without converting it to two-level or walking the whole table. The adaptive aggregation indexes the single-level table of each thread when the thread finishes.
+How many single-level aggregation hash tables were indexed by hash partition for merging or spilling. The index lets ClickHouse read one partition at a time without converting the table to two levels or scanning the whole table. A thread can index several tables during adaptive aggregation.
 
 ### AggregationOptimizedEqualRangesOfKeys {#aggregationoptimizedequalrangesofkeys}
 
@@ -532,6 +532,10 @@ Number of times automatic parallel replicas did not even build the plan with par
 ### AutoParallelReplicasStatisticsDrifted {#autoparallelreplicasstatisticsdrifted}
 
 Number of times the rows read from storage differed from the cached statistics by more than `automatic_parallel_replicas_statistics_drift_ratio`, so automatic parallel replicas recollected them instead of deciding
+
+### AutoParallelReplicasStatisticsReceived {#autoparallelreplicasstatisticsreceived}
+
+Number of times this server stored automatic parallel replicas statistics sent by the initiator of a parallel replicas query. Not counted when the server already had statistics for that query
 
 ### AzureClients {#azureclients}
 
@@ -941,6 +945,18 @@ Number of bytes evicted from the columns cache.
 
 Number of entries evicted from the columns cache.
 
+### ColumnsCacheFillWaitMicroseconds {#columnscachefillwaitmicroseconds}
+
+Time spent waiting for another read to write stripes to the columns cache.
+
+### ColumnsCacheFillWaits {#columnscachefillwaits}
+
+Number of times a read waited for another read to write the stripes it was about to read from the part to the columns cache.
+
+### ColumnsCacheFillWaitTimeouts {#columnscachefillwaittimeouts}
+
+Number of times a read stopped waiting for another read to write stripes to the columns cache, because reading them itself was expected to be faster.
+
 ### ColumnsCacheHits {#columnscachehits}
 
 Number of times a deserialized column was found in the columns cache.
@@ -948,6 +964,10 @@ Number of times a deserialized column was found in the columns cache.
 ### ColumnsCacheMisses {#columnscachemisses}
 
 Number of times a deserialized column was not found in the columns cache.
+
+### ColumnsCacheRedundantWrites {#columnscacheredundantwrites}
+
+Number of entries written to the columns cache whose granules the cache held already: the work of reading them from the part was duplicated.
 
 ### CommonBackgroundExecutorTaskCancelMicroseconds {#commonbackgroundexecutortaskcancelmicroseconds}
 
@@ -3167,6 +3187,10 @@ Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggr
 
 Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.
 
+### GPUQueryMemoryPeakBytes {#gpuquerymemorypeakbytes}
+
+The most device memory that a query of the experimental GPU aggregation held at once. Of the server, the sum of those of its queries.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.
@@ -3426,6 +3450,14 @@ Number of times index analysis was performed within the query.
 ### IndexBinarySearchAlgorithm {#indexbinarysearchalgorithm}
 
 Number of times the binary search algorithm is used over the index marks
+
+### IndexBulkFilteringBatches {#indexbulkfilteringbatches}
+
+Number of batches of skip-index granules evaluated by bulk filtering. The condition of the index is calculated once per batch, and a batch can hold the granules of many mark ranges.
+
+### IndexBulkFilteringEvaluatedGranules {#indexbulkfilteringevaluatedgranules}
+
+Number of skip-index granules evaluated by bulk filtering (in batches instead of one at a time). It counts the granules of every index that takes this path, such as `set` and, with `use_minmax_index_bulk_filtering`, `minmax`.
 
 ### IndexGenericExclusionSearchAlgorithm {#indexgenericexclusionsearchalgorithm}
 
@@ -3818,6 +3850,10 @@ Number of get requests
 ### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
 
 Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered
+
+### KeeperIncrementRequest {#keeperincrementrequest}
+
+Number of increment requests
 
 ### KeeperLatency {#keeperlatency}
 
@@ -5451,6 +5487,10 @@ Approximate number of bytes evicted from the parquet metadata cache.
 
 Number of parquet data pages whose decompression was triggered by skipping rows filtered out by PREWHERE (the page may also serve rows read later).
 
+### ParquetPrefetcherAdaptiveGapReads {#parquetprefetcheradaptivegapreads}
+
+Read tasks of DB::Parquet::Prefetcher planned with a coalescing gap below `remote_read_min_bytes_for_seek`, measured from the S3 requests of the table read (see `input_format_parquet_adaptive_remote_min_bytes_for_seek`).
+
 ### ParquetPrefetcherReadBytes {#parquetprefetcherreadbytes}
 
 Total bytes read from parquet files by DB::Parquet::Prefetcher. It is larger than `ParquetPrefetcherUsedBytes` when reads are coalesced over ranges that are not used in the end, e.g. column chunks of row groups pruned later by bloom filters.
@@ -5485,7 +5525,7 @@ The total number of row groups pruned from parquet data before reading them (by 
 
 ### ParquetReadMinMaxFromStatistics {#parquetreadminmaxfromstatistics}
 
-The number of parquet files whose `min` / `max` were computed from column chunk statistics instead of reading the data (see `optimize_min_max_from_files`)
+The number of parquet files (or row group buckets, if a file is read in several parts) whose `min` / `max` were computed from column chunk statistics instead of reading the data (see `optimize_min_max_from_files`)
 
 ### ParquetReadPages {#parquetreadpages}
 
@@ -5679,6 +5719,22 @@ Stalled cycles during issue.
 
 A clock count specific to the task that is running
 
+### PersistentRemovalQueueFollowerRequests {#persistentremovalqueuefollowerrequests}
+
+Number of removal requests that joined an existing batch.
+
+### PersistentRemovalQueueFollowerWaitMicroseconds {#persistentremovalqueuefollowerwaitmicroseconds}
+
+Total time other submitters spent waiting for the batch writer to complete their removal requests.
+
+### PersistentRemovalQueueWriterElapsedMicroseconds {#persistentremovalqueuewriterelapsedmicroseconds}
+
+Total time batch writers spent waiting for the persistent removal log lock and flushing their batches, including log sync and in-memory queue updates.
+
+### PersistentRemovalQueueWriterRequests {#persistentremovalqueuewriterrequests}
+
+Number of removal requests that started a new batch.
+
 ### PreferredWarmedUnmergedParts {#preferredwarmedunmergedparts}
 
 See setting prefer_warmed_unmerged_parts_seconds. Number of times read queries used outdated pre-merge parts that are in cache instead of merged part that wasn't pulled into cache by CacheWarmer yet.
@@ -5758,6 +5814,10 @@ The number of (uncompressed) bytes read from the query cache.
 ### QueryCacheReadRows {#querycachereadrows}
 
 The number of rows read from the query cache.
+
+### QueryCacheWaits {#querycachewaits}
+
+Number of waits for a concurrent query to populate the query result cache, including retries after failures.
 
 ### QueryCacheWrittenBytes {#querycachewrittenbytes}
 
@@ -5905,7 +5965,11 @@ Time spent on reading from Azure.
 
 ### ReadBufferFromAzureRequestsErrors {#readbufferfromazurerequestserrors}
 
-Number of exceptions while reading from Azure
+Number of errors while reading from Azure, including those followed by a successful retry.
+
+### ReadBufferFromAzureRequestsFailed {#readbufferfromazurerequestsfailed}
+
+Number of Azure read requests that failed because the error was not retryable or all attempts failed.
 
 ### ReadBufferFromFileDescriptorPageCacheHitBytes {#readbufferfromfiledescriptorpagecachehitbytes}
 
@@ -5937,7 +6001,7 @@ Time spent on reading from GCS.
 
 ### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
 
-Number of exceptions while reading from GCS.
+Number of failed reads reported by the native GCS client. Errors that the client resolves by retrying are excluded.
 
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
@@ -5957,7 +6021,11 @@ Number of requests from S3 disks cut to one buffer fill because the connection g
 
 ### ReadBufferFromS3RequestsErrors {#readbufferfroms3requestserrors}
 
-Number of exceptions while reading from S3.
+Number of exceptions while reading from S3, including those followed by a successful retry.
+
+### ReadBufferFromS3RequestsFailed {#readbufferfroms3requestsfailed}
+
+Number of S3 read requests that failed with an exception that was not retried or after the last retry.
 
 ### ReadBufferSeekCancelConnection {#readbufferseekcancelconnection}
 
@@ -5997,7 +6065,7 @@ Number of those waits that came back short of the requested overlap. A short but
 
 ### ReaderExecutorDecryptMicroseconds {#readerexecutordecryptmicroseconds}
 
-Time ReaderExecutor spent decrypting served payload in place (CTR, position-addressable). Zero for unencrypted reads and in builds without SSL.
+Time ReaderExecutor spent decrypting served payload in place (CTR, position-addressable). Zero for unencrypted reads.
 
 ### ReaderExecutorDeliveredBytes {#readerexecutordeliveredbytes}
 
@@ -6270,6 +6338,10 @@ Total size of files skipped while restoring parts
 ### RestorePartsSkippedFiles {#restorepartsskippedfiles}
 
 Number of files skipped while restoring parts
+
+### RobinHoodHashTableFallbacks {#robinhoodhashtablefallbacks}
+
+Number of times a large hash table of `GROUP BY`, `uniqExact` or `JOIN` in the Robin Hood mode went back to growing when it is half full, because the inserts were moving too many cells. This happens when the keys come in the order of their places in the hash table, for example from an inner `GROUP BY` by the same keys, or when the hash function spreads them unevenly. Each bucket of a two-level hash table counts separately.
 
 ### RoleCacheRecalculationMicroseconds {#rolecacherecalculationmicroseconds}
 
@@ -7537,7 +7609,7 @@ Number of rows of the text formats (`CSV`, `TabSeparated`) parsed in batches of 
 
 ### TextFormatRowsSkippedInBatches {#textformatrowsskippedinbatches}
 
-Number of rows of the text formats (`CSV`, `TabSeparated`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split `CSV` data into segments for parallel parsing.
+Number of rows of the text formats (`CSV`, `TabSeparated`, `TSKV`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split the data into segments for parallel parsing.
 
 ### TextIndexAnalysisPackedBlocksDecoded {#textindexanalysispackedblocksdecoded}
 

@@ -32,7 +32,7 @@ INSERT INTO build_mostly_nulls SELECT if(number % 100 = 1, number * 1000003, NUL
 SELECT '{{ algorithm }}, {{ key }}', count() FROM probe AS p INNER JOIN build AS b ON p.{{ key }} = b.{{ key }}
 SETTINGS join_algorithm = '{{ algorithm }}';
 SELECT '{{ algorithm }}, {{ key }}, null probe', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.{{ key }} = b.{{ key }}
-SETTINGS join_algorithm = '{{ algorithm }}', log_comment = '{{ algorithm }}, {{ key }}, null probe';
+SETTINGS join_algorithm = '{{ algorithm }}', enable_join_runtime_filters_index_analysis = 0, log_comment = '{{ algorithm }}, {{ key }}, null probe';
 {% endfor %}
 {#- A `hash` join builds the filter from its hash table, which has no NULL keys, and a `LowCardinality` NULL has no
     nested value. #}

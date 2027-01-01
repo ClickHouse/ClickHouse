@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Core/Settings.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionsComparison.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
@@ -195,6 +196,9 @@ bool atomSafelySubstitutable(const ActionsDAG::Node * node, const SubstitutionMa
             /// Substituting a column of another type would change the atom, and `FunctionIn`
             /// rejects a left argument that does not match the type the set was built with
             if (!it->second.type->equals(*child->result_type))
+                return false;
+            /// `IN` compares floats bitwise, while a sort-based join takes every NaN as one key
+            if (is_set_check && hasTypeThatCanContainFloat(child->result_type))
                 return false;
             ++substituted_keys;
         }
