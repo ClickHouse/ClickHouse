@@ -703,6 +703,11 @@ void MemoryWorker::start()
 
 MemoryWorker::~MemoryWorker()
 {
+    stop();
+}
+
+void MemoryWorker::stop()
+{
     {
         std::scoped_lock lock(rss_update_mutex, purge_dirty_pages_mutex);
         shutdown = true;

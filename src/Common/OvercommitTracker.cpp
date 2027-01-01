@@ -35,6 +35,12 @@ OvercommitTracker::OvercommitTracker(DB::ProcessList * process_list_)
     , required_memory(0)
 {}
 
+OvercommitTracker::~OvercommitTracker()
+{
+    /// Another thread may be finishing `tryContinueQueryExecutionAfterFree`.
+    std::lock_guard lk(overcommit_m);
+}
+
 OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int64 amount, const MemoryTracker & limited_tracker)
 {
     DENY_ALLOCATIONS_IN_SCOPE;

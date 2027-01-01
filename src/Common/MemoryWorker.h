@@ -149,6 +149,9 @@ public:
 
     void start();
 
+    /// Waits for the background threads. Can be called more than once.
+    void stop();
+
     /// Update the dynamic hard-limit settings from a config reload, and atomically apply
     /// `ceiling` as the new `total_memory_tracker` hard limit.
     ///   * `ceiling` is the configured `max_server_memory_usage` (after applying the ratio);

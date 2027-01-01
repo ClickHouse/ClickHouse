@@ -79,7 +79,7 @@ struct OvercommitTracker : boost::noncopyable
 
     void onQueryStop(MemoryTracker * tracker);
 
-    virtual ~OvercommitTracker() = default;
+    virtual ~OvercommitTracker();
 
 protected:
     explicit OvercommitTracker(DB::ProcessList * process_list_);

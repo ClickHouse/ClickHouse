@@ -1817,6 +1817,9 @@ try
 
         global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
+        /// It updates the memory tracker, which uses the overcommit tracker of the context.
+        memory_worker.stop();
+
         /** Explicitly destroy Context. It is more convenient than in destructor of Server, because logger is still available.
           * At this moment, no one could own shared part of Context.
           */
