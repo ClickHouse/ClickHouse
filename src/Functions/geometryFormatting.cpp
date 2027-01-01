@@ -150,4 +150,24 @@ void writeWKT(WriteBuffer & out, const Geo::GeometryView & geometry, GeometryKin
     }
 }
 
+void writeWKT(WriteBuffer & out, ColumnGeometryCollections & collections, size_t row)
+{
+    const size_t begin = collections.memberBegin(row);
+    const size_t end = collections.memberEnd(row);
+    if (begin == end)
+    {
+        writeCString("GEOMETRYCOLLECTION EMPTY", out);
+        return;
+    }
+
+    writeCString("GEOMETRYCOLLECTION(", out);
+    for (size_t member = begin; member < end; ++member)
+    {
+        if (member != begin)
+            writeChar(',', out);
+        writeWKT(out, collections.getMember(member), collections.memberKind(member));
+    }
+    writeChar(')', out);
+}
+
 }

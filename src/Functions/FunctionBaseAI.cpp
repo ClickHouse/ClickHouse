@@ -26,6 +26,7 @@
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <base/scope_guard.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -179,6 +180,8 @@ AIParamSpecs FunctionBaseAI::commonParams()
         /// `model` is required, but is normally supplied by the named collection.
         {"model", AIParamKind::String, std::nullopt, /*inherit_from_collection=*/ true},
         {"max_tokens", AIParamKind::UInt, Field(DEFAULT_AI_MAX_TOKENS), /*inherit_from_collection=*/ true},
+        /// `temperature` is sent only when set: some models reject it.
+        {"temperature", AIParamKind::Float, std::nullopt, /*inherit_from_collection=*/ false, /*optional=*/ true},
     };
 }
 
@@ -306,6 +309,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     params.collection.endpoint = collection->getOrDefault<String>("endpoint", "");
     params.collection.api_key = collection->getOrDefault<SecretString>("api_key");
     params.collection.api_version = collection->getOrDefault<String>("api_version", "");
+    params.collection.headers = getHeadersFromNamedCollection(*collection);
 
     if (params.collection.provider.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI named collection '{}' must have 'provider'", credentials);
@@ -340,6 +344,11 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
             "'allow_insecure_endpoint = 1' in the named collection to allow plaintext requests to remote hosts.",
             credentials);
 
+    /// Newer OpenAI models reject `max_tokens`. Other OpenAI-compatible servers may ignore `max_completion_tokens`.
+    /// Azure accepts `max_completion_tokens` only since `api-version` `2024-09-01-preview`, so it is not in the default.
+    const bool is_openai_host = endpoint_uri.getHost() == "api.openai.com";
+    params.collection.use_max_completion_tokens = collection->getOrDefault<bool>("use_max_completion_tokens", is_openai_host);
+
     /// A function that does not declare `model` (i.e. `aiEmbed`, which takes it as an argument) must
     /// not silently ignore a `model` defined in the named collection: reject it instead.
     const bool declares_model = std::any_of(spec.begin(), spec.end(), [](const AIParamSpec & p) { return p.name == "model"; });
@@ -360,7 +369,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
             params.values.emplace(String(p.name), readAIParamFromCollection(p.kind, collection, p.name));
         else if (p.default_value)
             params.values.emplace(String(p.name), *p.default_value);
-        else
+        else if (!p.optional)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "AI named collection '{}' must have '{}', or it must be passed in the parameter map", credentials, p.name);
     }
@@ -414,7 +423,7 @@ void FunctionBaseAI::checkHasUser(const ContextPtr & context)
         "AI functions cannot be executed without a user, e.g. in background merges, mutations or `Buffer` flushes");
 }
 
-void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
+void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context, std::string_view function_name)
 {
     if (!context->getSettingsRef()[Setting::allow_ai_functions])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AI functions are disabled. Set `allow_ai_functions` to enable them");
@@ -423,6 +432,8 @@ void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "AI functions cannot be used in expressions executed in the background: mutations, keys, TTL, skip indexes "
             "and projections. Use a lightweight `UPDATE` or `INSERT ... SELECT` instead");
+
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::AIFunction, String(function_name));
 }
 
 AIParamSpecs FunctionBaseAI::embeddingParams()
@@ -462,6 +473,13 @@ void FunctionBaseAI::AINamedCollectionConfig::updateHash(SipHash & hash) const
     /// Keys at the same endpoint can reach different accounts, deployments or policies, and a key that the provider
     /// would reject must not get a response cached for another key. Only the hash keeps the key, not the key itself.
     hashString(hash, api_key);
+    hash.update(headers.size());
+    for (const auto & header : headers)
+    {
+        hashString(hash, header.name);
+        hashString(hash, header.value);
+    }
+    hash.update(use_max_completion_tokens);
 }
 
 namespace
@@ -744,7 +762,9 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
 
     String model = params.getString("model");
     UInt64 max_tokens = params.getUInt("max_tokens");
-    float temperature = static_cast<float>(params.getFloat("temperature"));
+    std::optional<float> temperature;
+    if (params.has("temperature"))
+        temperature = static_cast<float>(params.getFloat("temperature"));
 
     /// Row-independent validation must run before the zero-row fast path so malformed constant
     /// arguments fail consistently regardless of source size.
@@ -755,7 +775,12 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     /// Shared with the submitted requests so each one is self-contained and nothing dangles even
     /// if this call stops waiting for a future it handed out.
     std::shared_ptr<IAIProvider> provider = createAIProvider(
-        getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+        getContext(),
+        params.collection.provider,
+        params.collection.endpoint,
+        params.collection.api_key,
+        params.collection.api_version,
+        params.collection.headers);
 
     if (input_rows_count == 0)
         return result_type->createColumn();
@@ -779,25 +804,24 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     const String & initial_query_id = getContext()->getClientInfo().initial_query_id;
 
     /// A non-zero `temperature` asks the model for a new sample with every request, so such requests are neither
-    /// answered from the cache nor stored in it.
-    auto result_cache = temperature > 0 ? nullptr : getResultCache(getContext());
+    /// answered from the cache nor stored in it. Without `temperature` the provider's default applies.
+    const bool use_result_cache = temperature ? *temperature <= 0 : cachesWithoutTemperature();
+    auto result_cache = use_result_cache ? getResultCache(getContext()) : nullptr;
 
     /// The other arguments are constant, so the requests of this call differ only in the user message.
     SipHash request_prefix;
     if (result_cache)
     {
         request_prefix = hashRequestPrefix(getName(), params.collection, model, getContext()->getUserID());
-        request_prefix.update(temperature);
+        request_prefix.update(temperature.has_value());
+        if (temperature)
+            request_prefix.update(*temperature);
         request_prefix.update(max_tokens);
         hashString(request_prefix, system_prompt);
         const bool has_response_format = static_cast<bool>(response_format);
         request_prefix.update(has_response_format);
         if (has_response_format)
-        {
-            std::ostringstream format_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            response_format->stringify(format_stream);
-            hashString(request_prefix, format_stream.str());
-        }
+            hashString(request_prefix, response_format->stringify());
     }
 
     auto result_col = removeNullable(result_type)->createColumn();
@@ -857,7 +881,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             const size_t slot = row - wave_begin;
 
             /// A NULL prompt produces NULL without a request, so the row's slot stays an empty future.
-            if (prompt_nullable && prompt_nullable->getNullMapData()[row])
+            if (prompt_nullable && prompt_nullable->isNullAt(row))
             {
                 wave.emplace_back();
                 continue;
@@ -907,6 +931,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             ai_request.model = model;
             ai_request.temperature = temperature;
             ai_request.max_tokens = max_tokens;
+            ai_request.use_max_completion_tokens = params.collection.use_max_completion_tokens;
             ai_request.function_name = getName();
             ai_request.query_id = query_id;
             ai_request.initial_query_id = initial_query_id;
@@ -919,7 +944,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             const size_t row = wave_begin + k;
 
             /// A NULL prompt produces NULL without a request.
-            if (prompt_nullable && prompt_nullable->getNullMapData()[row])
+            if (prompt_nullable && prompt_nullable->isNullAt(row))
             {
                 result_col->insertDefault();
                 null_map_col->getData()[row] = 1;

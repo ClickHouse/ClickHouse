@@ -2,8 +2,6 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <Common/getMultipleKeysFromConfig.h>
-#include <Poco/Util/AbstractConfiguration.h>
 
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -12,6 +10,7 @@
 
 #include <Common/SipHash.h>
 #include <base/arithmeticOverflow.h>
+#include <Poco/Util/AbstractConfiguration.h>
 
 #include <algorithm>
 #include <limits>
@@ -41,8 +40,8 @@ namespace Setting
     extern const SettingsBool exact_rows_before_limit;
     extern const SettingsBool distributed_plan_optimize_exchanges;
     extern const SettingsBool cascades_aggregation_pushdown;
+    extern const SettingsBool cascades_distinct_aggregation_split;
     extern const SettingsBool enable_cascades_optimizer;
-    extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_join_runtime_filters;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool force_optimize_projection;
@@ -56,6 +55,7 @@ namespace Setting
     extern const SettingsBool group_by_top_k_optimization_shared_boundary;
     extern const SettingsBool distributed_plan_fallback_to_local_execution;
     extern const SettingsBool distributed_plan_execute_locally;
+    extern const SettingsUInt64 distributed_execution_formats_version;
     extern const SettingsBool optimize_aggregation_in_order;
     extern const SettingsBool allow_experimental_gpu_aggregation;
     extern const SettingsBool optimize_distinct_in_order;
@@ -80,8 +80,6 @@ namespace Setting
     extern const SettingsBool query_plan_filter_push_down_below_limit_by;
     extern const SettingsBool query_plan_propagate_predicate_across_join;
     extern const SettingsBool query_plan_fuse_filter_into_array_join;
-    extern const SettingsBool query_plan_lower_array_join_function;
-    extern const SettingsBool legacy_array_join_function_nondeterministic_evaluation;
     extern const SettingsBool enable_lazy_columns_replication;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsBool query_plan_join_shard_by_pk_ranges;
@@ -101,17 +99,20 @@ namespace Setting
     extern const SettingsBool query_plan_optimize_lazy_materialization_for_file;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool query_plan_lazy_materialization_for_join;
+    extern const SettingsBool query_plan_lazy_materialization_with_ties;
     extern const SettingsBool query_plan_push_down_volume_reducing_functions;
-    extern const SettingsBool optimize_prewhere_after_pushdown;
+    extern const SettingsBool query_plan_push_down_expressions_below_window;
     extern const SettingsBool query_plan_push_down_limit;
     extern const SettingsBool query_plan_push_limit_by_into_sort;
     extern const SettingsBool query_plan_push_down_limit_below_limit_by;
     extern const SettingsBool query_plan_top_k_through_join;
     extern const SettingsBool query_plan_top_k_through_array_join;
+    extern const SettingsBool optimize_idempotent_and_involutive_functions;
     extern const SettingsBool optimize_min_max_from_files;
     extern const SettingsBoolForce query_plan_read_in_order_through_join;
     extern const SettingsBool optimize_aggregation_in_order_limit;
     extern const SettingsBool query_plan_remove_redundant_distinct;
+    extern const SettingsBool optimize_uniq_to_count;
     extern const SettingsBool query_plan_remove_redundant_sorting;
     extern const SettingsBool query_plan_use_shuffle_for_order_by_rand;
     extern const SettingsBool query_plan_remove_unused_columns;
@@ -257,7 +258,7 @@ UInt64 parallelReplicasBoundarySettingsHash(const Settings & settings)
 QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     const Settings & from,
     UInt64 max_entries_for_hash_table_stats_,
-    String initial_query_id_,
+    const String & initial_query_id_,
     ExpressionActionsSettings actions_settings_,
     PreparedSetsCachePtr prepared_sets_cache_)
 {
@@ -273,6 +274,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     split_filter = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_split_filter];
     merge_expressions = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_merge_expressions];
     merge_filters = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_merge_filters];
+    simplify_nested_functions
+        = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_idempotent_and_involutive_functions];
     push_limit_by_into_sort = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_limit_by_into_sort];
     push_down_limit_below_limit_by = from[Setting::query_plan_push_down_limit_below_limit_by];
     filter_push_down = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_filter_push_down];
@@ -281,13 +284,13 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     propagate_predicate_across_join = from[Setting::query_plan_enable_optimizations]
         && from[Setting::query_plan_propagate_predicate_across_join];
     fuse_filter_into_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_fuse_filter_into_array_join];
-    /// the old evaluation is the function inside the expression
-    lower_array_join_function = from[Setting::query_plan_lower_array_join_function]
-        && !from[Setting::legacy_array_join_function_nondeterministic_evaluation];
+    lower_array_join_function = true;
     enable_lazy_columns_replication = from[Setting::enable_lazy_columns_replication];
     short_circuit_function_evaluation_disabled = from[Setting::short_circuit_function_evaluation] == ShortCircuitFunctionEvaluation::DISABLE;
     push_down_volume_reducing_functions
         = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_volume_reducing_functions];
+    push_down_expressions_below_window
+        = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_expressions_below_window];
     convert_outer_join_to_inner_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_convert_outer_join_to_inner_join];
     convert_outer_join_to_inner_join_transitively = convert_outer_join_to_inner_join && from[Setting::query_plan_convert_outer_join_to_inner_join_transitively];
     short_circuit_constant_false_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_short_circuit_constant_false_join];
@@ -297,6 +300,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     lift_up_union = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_lift_up_union];
     aggregate_partitions_independently = from[Setting::query_plan_enable_optimizations] && from[Setting::allow_aggregate_partitions_independently];
     remove_redundant_distinct = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_redundant_distinct];
+    convert_uniq_to_count = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_uniq_to_count];
     try_use_vector_search = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_try_use_vector_search];
     convert_join_to_in = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_convert_join_to_in];
     merge_filter_into_join_condition = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_merge_filter_into_join_condition];
@@ -348,7 +352,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     remove_unused_subcolumns = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_unused_subcolumns];
 
     optimize_prewhere = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_move_to_prewhere];
-    optimize_prewhere_after_pushdown = optimize_prewhere && from[Setting::optimize_prewhere_after_pushdown];
     read_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_read_in_order];
     distinct_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_distinct_in_order];
     limit_by_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_limit_by_in_order];
@@ -374,15 +377,10 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     query_plan_optimize_count_from_text_index = direct_read_from_text_index
         && from[Setting::query_plan_optimize_count_from_text_index]
         && from[Setting::optimize_trivial_count_query];
-    enable_full_text_index = from[Setting::enable_full_text_index];
     const auto & through_join = from[Setting::query_plan_read_in_order_through_join];
     read_in_order_through_join = through_join.is_keyword ? 2 : through_join.base.value;
-    /// In-memory buffer for correlated subqueries uses a non-serializable ChunkBuffer,
-    /// incompatible with distributed execution. When make_distributed_plan is enabled,
-    /// always use the materialization path (materializeQueryPlanReferences) instead.
     correlated_subqueries_use_in_memory_buffer = from[Setting::correlated_subqueries_use_in_memory_buffer]
-        && from[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
-        && !from[Setting::make_distributed_plan];
+        && from[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT;
 
     optimize_use_implicit_projections = optimize_projection && from[Setting::optimize_use_implicit_projections];
     force_use_projection = optimize_projection && from[Setting::force_optimize_projection];
@@ -405,6 +403,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     /// the decision on whether the plan is distributed at all.
     distributed_plan_fallback_to_local_execution = from[Setting::distributed_plan_fallback_to_local_execution];
     distributed_plan_execute_locally = from[Setting::distributed_plan_execute_locally];
+    distributed_execution_formats_version = from[Setting::distributed_execution_formats_version];
     distributed_plan_default_shuffle_join_bucket_count = from[Setting::distributed_plan_default_shuffle_join_bucket_count];
     distributed_plan_default_reader_bucket_count = from[Setting::distributed_plan_default_reader_bucket_count];
     distributed_plan_min_rows_per_reader = from[Setting::distributed_plan_min_rows_per_reader];
@@ -433,11 +432,13 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
 
     enable_cascades_optimizer = from[Setting::enable_cascades_optimizer];
     cascades_aggregation_pushdown = from[Setting::cascades_aggregation_pushdown];
+    cascades_distinct_aggregation_split = from[Setting::cascades_distinct_aggregation_split];
 
     optimize_lazy_materialization = from[Setting::query_plan_optimize_lazy_materialization];
     optimize_lazy_materialization_for_object_storage = from[Setting::query_plan_optimize_lazy_materialization_for_object_storage];
     optimize_lazy_materialization_for_file = from[Setting::query_plan_optimize_lazy_materialization_for_file];
     lazy_materialization_for_join = from[Setting::query_plan_lazy_materialization_for_join];
+    lazy_materialization_with_ties = from[Setting::query_plan_lazy_materialization_with_ties];
     max_limit_for_lazy_materialization = from[Setting::query_plan_max_limit_for_lazy_materialization];
 
     optimize_lazy_final = from[Setting::query_plan_optimize_lazy_final];
@@ -532,11 +533,15 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         ExpressionActionsSettings(from),
         from->getPreparedSetsCache())
 {
-    skip_forced_projection_check = from->skipsForcedProjectionCheck();
+    skip_forced_projection_check = from->isExplainWhatIf();
+    automatic_parallel_replicas_mode = from->getAutomaticParallelReplicasMode();
     if (from->canUseParallelReplicasOnFollower())
         distributed_group_by_top_k = from->getSettingsRef()[Setting::distributed_group_by_top_k];
     distributed_plan_local_object = from->getDistributedPlanLocalObject();
+    if (from->hasQueryContext())
+        distributed_plan_query_context = from->getQueryContext();
     max_parallel_replicas = from->getSettingsRef()[Setting::max_parallel_replicas];
+    query_folded_constants = from->getQueryFoldedConstantsCache();
     if (auto cluster_name = from->getSettingsRef()[Setting::cluster_for_parallel_replicas].value; !cluster_name.empty())
     {
         if (auto cluster = from->tryGetCluster(cluster_name))
@@ -544,19 +549,18 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
                 max_parallel_replicas = std::min<size_t>(nodes, max_parallel_replicas);
     }
 
+    /// Checked before the exchange kind is selected below: only a kind forced by the user forbids the `Persisted` exchange.
+    distributed_plan_can_share_subplan_results = enable_cascades_optimizer
+        && distributed_plan_force_exchange_kind != "Streaming"
+        && (distributed_plan_execute_locally || from->getConfigRefSlow().has("distributed_query.temporary_files_storage"));
+
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener will
-    /// run (both the port and a listen host are configured), otherwise Persisted. This avoids planning
+    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener is
+    /// running (both the port and a listen host are configured), otherwise Persisted. This avoids planning
     /// Streaming exchanges that would connect to a listener that was never started. A forced kind and
     /// local execution (which routes exchanges through in-memory queues) are left untouched.
     if (distributed_plan_force_exchange_kind.empty() && !distributed_plan_execute_locally)
-    {
-        const auto & config = from->getConfigRef();
-        const bool streaming_listener_configured =
-            config.getUInt("distributed_query.streaming_exchange_port", 0) != 0
-            && !getMultipleValuesFromConfig(config, "distributed_query", "streaming_exchange_listen_host").empty();
-        distributed_plan_force_exchange_kind = streaming_listener_configured ? "Streaming" : "Persisted";
-    }
+        distributed_plan_force_exchange_kind = from->getStreamingExchangeListenerPort() != 0 ? "Streaming" : "Persisted";
 #endif
 
     if (make_distributed_plan && !enable_cascades_optimizer && distributed_plan_default_reader_bucket_count == 0)

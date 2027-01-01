@@ -17,6 +17,7 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
@@ -203,7 +204,7 @@ public:
             ColumnPtr full_column = arg.column->convertToFullColumnIfConst();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(full_column.get()))
             {
-                null_map = nullable->getNullMapColumnPtr();
+                null_map = nullable->tryGetNullMapColumnPtr();
                 nested.column = nullable->getNestedColumnPtr();
                 nested.type = removeNullable(arg.type);
             }
@@ -221,6 +222,14 @@ public:
         ColumnWithTypeAndName right_nested;
         extract_nested_column_info(columns_with_type_and_name[0], left_null_map, left_nested);
         extract_nested_column_info(columns_with_type_and_name[1], right_null_map, right_nested);
+
+        /// A `Nullable` tuple can still have a `Nothing` element, which the nested comparison cannot execute.
+        if (containsNothing(left_nested.type) || containsNothing(right_nested.type))
+        {
+            if (input_rows_count > 0)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot create non-empty column with type Nothing");
+            return ColumnUInt8::create();
+        }
 
         /// Accurate value comparison of the non-Nullable nested columns (always yields UInt8).
         FunctionOverloadResolverPtr comparator = std::make_unique<FunctionToOverloadResolverAdaptor>(
@@ -270,6 +279,14 @@ public:
                             backQuote(name),
                             left_col ? "NOT NULL" : "NULL",
                             right_col ? "NOT NULL" : "NULL");
+        }
+
+        /// `getReturnTypeImpl` also returns `Nothing` for a `Nothing` tuple element, which the default implementation for `Nothing` does not see.
+        if (isNothing(result_type))
+        {
+            if (input_rows_count > 0)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot create non-empty column with type Nothing");
+            return result_type->createColumn();
         }
 
         // To address:

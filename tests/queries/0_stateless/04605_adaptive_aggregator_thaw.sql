@@ -9,8 +9,8 @@
 
 SET max_block_size = 8192;
 SET adaptive_aggregator_freeze_threshold = 128;
--- The hash-table statistics remember the thaw verdict and later runs of a marked query skip the
--- adaptive engagement, so with them on only the first run of each cell would exercise the thaw.
+-- The hash-table statistics remember the thaw verdict, and the tables of later runs of a marked query
+-- start thawed, so with them on only the first run of each cell would exercise the thaw.
 SET collect_hash_table_stats_during_aggregation = 0;
 
 SELECT 'Thaw: general aggregate (sum)';

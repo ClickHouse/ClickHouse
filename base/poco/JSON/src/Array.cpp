@@ -152,37 +152,37 @@ bool Array::isObject(ConstIterator& it) const
 }
 
 
-void Array::stringify(std::ostream& out, unsigned int indent, int step) const
+void Array::stringify(std::string& out, unsigned int indent, int step) const
 {
 	int options = Poco::JSON_WRAP_STRINGS;
 	options |= _escapeUnicode ? Poco::JSON_ESCAPE_UNICODE : 0;
 
 	if (step == -1) step = indent;
 
-	out << "[";
+	out.push_back('[');
 
-	if (indent > 0) out << std::endl;
+	if (indent > 0) out.push_back('\n');
 
 	for (ValueVec::const_iterator it = _values.begin(); it != _values.end();)
 	{
-		for (int i = 0; i < indent; i++) out << ' ';
+		out.append(indent, ' ');
 
 		Stringifier::stringify(*it, out, indent + step, step, options);
 
 		if (++it != _values.end())
 		{
-			out << ",";
-			if (step > 0) out << '\n';
+			out.push_back(',');
+			if (step > 0) out.push_back('\n');
 		}
 	}
 
-	if (step > 0) out << '\n';
+	if (step > 0) out.push_back('\n');
 
 	if (indent >= step) indent -= step;
 
-	for (int i = 0; i < indent; i++) out << ' ';
+	out.append(indent, ' ');
 
-	out << "]";
+	out.push_back(']');
 }
 
 

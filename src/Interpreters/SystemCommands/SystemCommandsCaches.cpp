@@ -14,6 +14,7 @@
 #include <Interpreters/JIT/CHJIT.h>
 #include <Interpreters/JIT/CompileRegexp.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/ColumnsDescription.h>
@@ -22,6 +23,7 @@
 #include <Storages/ObjectStorage/GCS/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageProxy.h>
@@ -72,6 +74,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsMaxThreads max_threads;
 }
 
@@ -94,6 +97,7 @@ public:
     void clearTimeSeriesCaches();
     void prewarmMarkCache();
     void prewarmPrimaryIndexCache();
+    void prewarmVectorSimilarityIndexCache(const ASTSystemQuery & query);
 };
 
 void TableCacheCommands::clearTimeSeriesCaches()
@@ -160,6 +164,31 @@ void TableCacheCommands::prewarmPrimaryIndexCache()
     merge_tree->prewarmCaches(pool, caches);
 }
 
+void TableCacheCommands::prewarmVectorSimilarityIndexCache(const ASTSystemQuery & query)
+{
+    if (table_id.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table is not specified for PREWARM VECTOR SIMILARITY INDEX CACHE command");
+
+    getContext()->checkAccess(AccessType::SYSTEM_PREWARM_VECTOR_SIMILARITY_INDEX_CACHE, table_id);
+
+    auto table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
+    auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    if (!merge_tree)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Command PREWARM VECTOR SIMILARITY INDEX CACHE is supported only for MergeTree tables, but got: {}", table->getName());
+
+    const auto & settings = getContext()->getSettingsRef();
+    auto table_lock = merge_tree->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    getContext()->onQueryExecutionStarted();
+    ThreadPool pool(
+        CurrentMetrics::MergeTreePartsLoaderThreads,
+        CurrentMetrics::MergeTreePartsLoaderThreadsActive,
+        CurrentMetrics::MergeTreePartsLoaderThreadsScheduled,
+        settings[Setting::max_threads]);
+
+    merge_tree->prewarmVectorSimilarityIndexCache(pool, getContext(), query.getIndex());
+}
+
 }
 
 void registerSystemCommandsCaches(SystemCommandFactory & factory)
@@ -214,6 +243,15 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         });
 
     factory.registerCommand(
+        Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE,
+        tableAccessOnCluster(AccessType::SYSTEM_PREWARM_VECTOR_SIMILARITY_INDEX_CACHE),
+        [](ASTSystemQuery & query, SystemCommandContext & context)
+        {
+            TableCacheCommands(context).prewarmVectorSimilarityIndexCache(query);
+            return BlockIO{};
+        });
+
+    factory.registerCommand(
         Type::CLEAR_TIME_SERIES_CACHES,
         tableAccessOnCluster(AccessType::SYSTEM_DROP_TIME_SERIES_CACHES),
         [](ASTSystemQuery &, SystemCommandContext & context)
@@ -264,6 +302,18 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerCommand(Type::CLEAR_PARQUET_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_PARQUET_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Parquet");
+    });
+#endif
+
+#if USE_VORTEX
+    factory.registerSimpleCommand(Type::CLEAR_VORTEX_METADATA_CACHE, AccessType::SYSTEM_DROP_VORTEX_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        context.system_context->clearVortexMetadataCache();
+    });
+#else
+    factory.registerCommand(Type::CLEAR_VORTEX_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_VORTEX_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Vortex");
     });
 #endif
 
@@ -353,6 +403,11 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerSimpleCommand(Type::CLEAR_QUERY_CONDITION_CACHE, AccessType::SYSTEM_DROP_QUERY_CONDITION_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearQueryConditionCache();
+    });
+
+    factory.registerSimpleCommand(Type::CLEAR_AUTOMATIC_PARALLEL_REPLICAS_CACHES, AccessType::SYSTEM_DROP_AUTOMATIC_PARALLEL_REPLICAS_CACHES, [](ASTSystemQuery &, SystemCommandContext &)
+    {
+        getRuntimeDataflowStatisticsCache().clear();
     });
 
     factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
@@ -488,9 +543,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
                     size_t i = 0;
                     /// `file_segment.path` already reflects the real on-disk name (including the
                     /// size suffix for downloaded segments); do not recompute it from the offset.
-                    res_columns[i++]->insert(cache_name);
-                    res_columns[i++]->insert(file_segment.path);
-                    res_columns[i++]->insert(file_segment.downloaded_size);
+                    res_columns[i]->insert(cache_name);
+                    ++i;
+                    res_columns[i]->insert(file_segment.path);
+                    ++i;
+                    res_columns[i]->insert(file_segment.downloaded_size);
+                    ++i;
                 }
             };
 
@@ -546,7 +604,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     {
         std::unordered_set<String> caches_to_drop;
         if (query.schema_cache_storage.empty())
-            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS"};
+            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS", "SFTP"};
         else
             caches_to_drop = {query.schema_cache_storage};
 
@@ -570,6 +628,10 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         if (caches_to_drop.contains("GCS"))
             StorageObjectStorage::getSchemaCache(context.getContext(), StorageGCSConfiguration::type_name).clear();
 #endif
+#if USE_SSH
+        if (caches_to_drop.contains("SFTP"))
+            StorageObjectStorage::getSchemaCache(context.getContext(), StorageSFTPConfiguration::type_name).clear();
+#endif
     });
 
     factory.registerSimpleCommand(Type::CLEAR_FORMAT_SCHEMA_CACHE, AccessType::SYSTEM_DROP_FORMAT_SCHEMA_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
@@ -585,20 +647,8 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #endif
         if (caches_to_drop.contains("Files"))
         {
-            fs::path format_schema_cached_dir = fs::path(context.system_context->getFormatSchemaPath()) / FormatSchemaInfo::CACHE_DIR_NAME;
-            if (fs::exists(format_schema_cached_dir))
-            {
-                size_t count = 0;
-                for (const auto & entry : fs::directory_iterator(format_schema_cached_dir))
-                {
-                    if (entry.is_regular_file())
-                    {
-                        fs::remove(entry.path());
-                        count++;
-                    }
-                }
-                LOG_INFO(context.log, "Cleared format schema cache files {}", count);
-            }
+            size_t count = FormatSchemaInfo::clearCachedFiles(context.system_context->getFormatSchemaPath());
+            LOG_INFO(context.log, "Cleared format schema cache files {}", count);
         }
     });
 }

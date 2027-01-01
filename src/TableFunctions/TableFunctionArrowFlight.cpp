@@ -48,6 +48,7 @@ void TableFunctionArrowFlight::parseArguments(const ASTPtr & ast_function, Conte
 
     /// ArrowFlightConnection will establish connection lazily.
     connection = std::make_shared<ArrowFlightConnection>(config);
+    target = connection->getTarget();
 }
 
 void registerTableFunctionArrowFlight(TableFunctionFactory & factory)

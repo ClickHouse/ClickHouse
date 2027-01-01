@@ -20,6 +20,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Common/Exception.h>
 #include <Common/WKB.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -582,7 +583,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    NullMapView null_map = column_nullable->getNullMapData();
+    std::optional<NullMapView> null_map = column_nullable->tryGetNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();
@@ -621,7 +622,10 @@ void prepareColumnNullable(
     for (size_t i = child_states_begin; i < states.size(); ++i)
     {
         auto & s = states[i];
-        updateRepDefLevelsAndFilterColumnForNullable(s, null_map);
+        if (null_map)
+            updateRepDefLevelsAndFilterColumnForNullable(s, *null_map);
+        else
+            updateDefLevelsForAlwaysPresentOptionalGroup(s);
     }
 }
 
@@ -981,6 +985,8 @@ void prepareColumnRecursive(
     ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
     const String & column_path, const IcebergOptionality & iceberg_optionality)
 {
+    checkStackSize();
+
     /// Remove const and sparse but leave LowCardinality as the encoder can directly use it for
     /// parquet dictionary-encoding.
     column = removeSpecialRepresentations(column)->convertToFullColumnIfConst();
@@ -1096,6 +1102,8 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
                 transforms[i] = std::make_shared<WKBMultiLineStringTransform>();
             else if (variant_name == WKBMultiPolygonTransform::name)
                 transforms[i] = std::make_shared<WKBMultiPolygonTransform>();
+            else if (variant_name == WKBGeometryCollectionTransform::name)
+                transforms[i] = std::make_shared<WKBGeometryCollectionTransform>();
         }
 
         auto result = ColumnString::create();
@@ -1118,9 +1126,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
                     "Cannot encode Geometry sub-type '{}' as WKB",
                     variants[global_discriminator]->getName());
             const auto & sub_column = col_variant.getVariantByLocalDiscriminator(local_discriminator);
-            Field field;
-            sub_column.get(col_variant.offsetAt(i), field);
-            result->insert(transforms[global_discriminator]->dumpObject(field));
+            result->insert(transforms[global_discriminator]->dumpObject(sub_column, col_variant.offsetAt(i)));
             null_map->insertValue(0);
         }
         column = ColumnNullable::create(std::move(result), std::move(null_map));
@@ -1141,6 +1147,8 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
         transform = std::make_shared<WKBMultiLineStringTransform>();
     if (type->getCustomName()->getName() == WKBMultiPolygonTransform::name)
         transform = std::make_shared<WKBMultiPolygonTransform>();
+    if (type->getCustomName()->getName() == WKBGeometryCollectionTransform::name)
+        transform = std::make_shared<WKBGeometryCollectionTransform>();
 
     if (!transform)
         return false;
@@ -1148,9 +1156,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
     auto transformed_column = ColumnString::create();
     for (size_t i = 0; i < column->size(); ++i)
     {
-        Field current_field;
-        column->get(i, current_field);
-        auto transformed_field = transform->dumpObject(current_field);
+        auto transformed_field = transform->dumpObject(*column, i);
         transformed_column->insert(transformed_field);
     }
     column = std::move(transformed_column);

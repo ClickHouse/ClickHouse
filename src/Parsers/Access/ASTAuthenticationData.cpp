@@ -1,4 +1,5 @@
 #include <Parsers/Access/ASTAuthenticationData.h>
+#include <Parsers/HiddenSecretsCollector.h>
 
 #include <Common/Exception.h>
 #include <Parsers/ASTLiteral.h>
@@ -228,6 +229,12 @@ void ASTAuthenticationData::formatImpl(WriteBuffer & ostr, const FormatSettings 
 
     if (password && !settings.show_secrets)
     {
+        if (settings.hidden_secrets)
+        {
+            settings.hidden_secrets->add(*children[0]);
+            if (salt)
+                settings.hidden_secrets->add(*children[1]);
+        }
         prefix = "";
         password = false;
         salt = false;

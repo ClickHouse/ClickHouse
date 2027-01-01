@@ -2,9 +2,10 @@ SET min_marks_per_part_to_load_statistics = 0;
 SET use_statistics_for_part_pruning = 0;
 SET use_query_cache = 0, use_query_condition_cache = 0;
 SET materialize_statistics_on_insert = 1, max_threads = 1;
--- `optimize_move_to_prewhere` is pinned because the test harness randomizes it off, and the
--- probe below counts the part-statistics loads that the plan-level `PREWHERE` optimization performs.
-SET optimize_move_to_prewhere = 1, enable_parallel_replicas = 0;
+-- `optimize_move_to_prewhere` and `allow_reorder_prewhere_conditions` are pinned because the test harness
+-- randomizes them off, and the probe below counts the part-statistics loads that the plan-level `PREWHERE`
+-- optimization performs.
+SET optimize_move_to_prewhere = 1, allow_reorder_prewhere_conditions = 1, enable_parallel_replicas = 0;
 
 CREATE TABLE prewhere_planning_statistics (p UInt64, value UInt64)
 ENGINE = MergeTree PARTITION BY p ORDER BY tuple()

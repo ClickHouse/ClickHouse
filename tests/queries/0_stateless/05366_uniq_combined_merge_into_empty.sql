@@ -1,6 +1,7 @@
 -- `uniqCombined` merge where the right-hand state is in a bigger container than the left-hand one (in particular, merge into an empty state).
--- A right-hand `HyperLogLogCounter` is copied and the left-hand values are inserted into it. The results must not change,
--- including those which depend on the order of insertion into the medium set (the last two queries).
+-- A right-hand `HyperLogLogCounter` is copied and the left-hand values are inserted into it. The results must
+-- not change. The unions of the last two queries fill the medium set exactly. A full medium set turns into
+-- `HyperLogLogCounter` only on a new value, so their counts stay exact in any order of insertion.
 -- The small set holds 16 values. The medium hash set holds 2^(K - 5) values with 64-bit hashes and twice as many with 32-bit hashes:
 -- 8192 for `uniqCombined` (K = 17, 32-bit), 4096 for `uniqCombined64` (K = 17, 64-bit), 256 for `uniqCombined(12)` (32-bit).
 

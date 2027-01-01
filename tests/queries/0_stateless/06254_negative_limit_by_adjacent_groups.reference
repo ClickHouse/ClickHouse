@@ -1,0 +1,36 @@
+plan	1
+limit -1
+x	1	1
+x	2	17
+x	3	3
+x	4	7
+x	5	8
+x	6	18
+x	\N	10
+y	1	15
+y	2	16
+z	\N	19
+limit -2
+x	1	1
+x	2	2
+x	2	17
+x	3	3
+x	4	6
+x	4	7
+x	5	8
+x	6	18
+x	\N	9
+x	\N	10
+y	1	14
+y	1	15
+y	2	16
+z	\N	19
+limit -2 offset -1
+x	2	2
+x	4	5
+x	4	6
+x	\N	9
+y	1	13
+y	1	14
+unique keys	1
+limit -2 offset -1 oracle	1

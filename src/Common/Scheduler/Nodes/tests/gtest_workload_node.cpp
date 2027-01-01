@@ -10,6 +10,7 @@
 
 #include <Common/Priority.h>
 #include <Common/Scheduler/Nodes/TimeShared/FairPolicy.h>
+#include <Common/Scheduler/Nodes/TimeShared/PriorityPolicy.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 
 using namespace DB;
@@ -645,6 +646,63 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdatePriorityOfIntermediateNode)
     t.consumed("Y2", 20);
 }
 
+TEST(SchedulerTimeSharedWorkloadNode, UpdatePriorityOfLastActiveChildOfFairPolicy)
+{
+    ResourceTest t;
+
+    auto all = t.createUnifiedNode("all");
+    auto a = t.createUnifiedNode("A", all);
+    auto b = t.createUnifiedNode("B", all);
+    auto c = t.createUnifiedNode("C", all);
+    auto h = t.createUnifiedNode("H", all, {.priority = Priority{1}, .precedence = Priority{}});
+
+    PriorityPolicy * prio = nullptr;
+    all->forEachSchedulerNode([&](ISchedulerNode * node)
+    {
+        if (auto * p = dynamic_cast<PriorityPolicy *>(node))
+            prio = p;
+    });
+    ASSERT_NE(prio, nullptr);
+
+    // The fair node of priority 0 loses its only active child A, then it is activated again by B
+    t.enqueue(a, {10});
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{2}, .precedence = Priority{}});
+    t.enqueue(b, {10});
+    ASSERT_EQ(prio->activeChildren(), 2); // The fair node and A
+
+    // The fair node is destroyed
+    t.updateUnifiedNode(c, all, all, {.priority = Priority{3}, .precedence = Priority{}});
+    EXPECT_EQ(prio->activeChildren(), 2); // A and B
+
+    t.dequeue();
+    t.consumed("A", 10);
+    t.consumed("B", 10);
+}
+
+TEST(SchedulerTimeSharedWorkloadNode, NewPriorityPolicyAdoptsEmptiedFairPolicy)
+{
+    ResourceTest t;
+
+    auto all = t.createUnifiedNode("all");
+    auto a = t.createUnifiedNode("A", all);
+    auto b = t.createUnifiedNode("B", all);
+    auto c = t.createUnifiedNode("C", all);
+
+    // The fair node loses its only active child A, and the priority node created for A adopts the emptied fair node
+    t.enqueue(a, {10});
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{2}, .precedence = Priority{}});
+
+    t.dequeue();
+    t.consumed("A", 10);
+
+    // The dequeue above dropped the emptied fair node, so B and C activate it again
+    t.enqueue(b, {10});
+    t.enqueue(c, {10});
+    t.dequeue();
+    t.consumed("B", 10);
+    t.consumed("C", 10);
+}
+
 TEST(SchedulerTimeSharedWorkloadNode, UpdateParentOfIntermediateNode)
 {
     ResourceTest t;
@@ -809,6 +867,72 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreCancelsStaleActivation)
     t.dequeue();
     delete r1;
     delete r2;
+}
+
+TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreFinishBeforeNextDequeue)
+{
+    ResourceTest t;
+
+    auto all = t.createUnifiedNode("all");
+    auto a = t.createUnifiedNode("A", all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 30});
+
+    t.enqueue(a, {10, 10, 10, 10});
+    ResourceRequest * r1 = t.getRoot().dequeueRequest().first;
+    ResourceRequest * r2 = t.getRoot().dequeueRequest().first;
+
+    // Lower the limit to the in-flight amount. The parent counts the semaphore as active until its next dequeue.
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 20});
+
+    // Brings the semaphore back under the limit and queues its activation
+    r1->finish();
+
+    // This dequeue fills the semaphore up to the limit of 20. The queued activation must not make it active again:
+    // it would admit one more request, 30 in flight.
+    ResourceRequest * r3 = t.getRoot().dequeueRequest().first;
+    t.processEvents();
+    EXPECT_FALSE(t.getRoot().isActive());
+
+    // The next finished request still activates the semaphore
+    r2->finish();
+    t.processEvents();
+    EXPECT_TRUE(t.getRoot().isActive());
+
+    t.dequeue();
+    r3->finish();
+    for (auto * request : {r1, r2, r3})
+        delete request;
+}
+
+TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreFinishActivatesAfterExceededLimit)
+{
+    ResourceTest t;
+
+    auto all = t.createUnifiedNode("all");
+    auto a = t.createUnifiedNode("A", all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 30});
+
+    t.enqueue(a, {10, 10, 10});
+    ResourceRequest * r1 = t.getRoot().dequeueRequest().first;
+    ResourceRequest * r2 = t.getRoot().dequeueRequest().first;
+
+    // Lower the limit below the in-flight amount. The next dequeue returns nothing and deactivates the semaphore.
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 10});
+    EXPECT_EQ(t.getRoot().dequeueRequest().first, nullptr);
+    EXPECT_FALSE(t.getRoot().isActive());
+
+    // Still at the limit
+    r1->finish();
+    t.processEvents();
+    EXPECT_FALSE(t.getRoot().isActive());
+
+    // Under the limit
+    r2->finish();
+    t.processEvents();
+    EXPECT_TRUE(t.getRoot().isActive());
+
+    t.dequeue();
+    t.consumed("A", 10);
+    for (auto * request : {r1, r2})
+        delete request;
 }
 
 /// Checks that the `fair` node of `parent` counts exactly its active `children`

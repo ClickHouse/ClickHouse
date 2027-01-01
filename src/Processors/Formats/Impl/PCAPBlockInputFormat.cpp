@@ -195,7 +195,10 @@ void insertTCPFlags(ColumnString & column, UInt8 flags)
         if ((flags & flag) == 0)
             continue;
         if (size != 0)
-            text[size++] = ',';
+        {
+            text[size] = ',';
+            ++size;
+        }
         memcpy(text + size, name.data(), name.size());
         size += name.size();
     }
@@ -476,7 +479,9 @@ Chunk PCAPBlockInputFormat::read()
     cols.reserve(header.columns());
     /// A NULL, such as the port of an ICMP packet, read into a non-Nullable column is the default of the column
     /// with `input_format_null_as_default`, as in the other input formats.
-    const RequestedTypeCastSettings cast_settings{.null_as_default = format_settings.null_as_default};
+    const RequestedTypeCastSettings cast_settings{
+        .null_as_default = format_settings.null_as_default,
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
     /// The `DEFAULT` expression of the column replaces such a NULL only with `input_format_defaults_for_omitted_fields`;
     /// otherwise the row keeps the default of the requested type.
     BlockMissingValues * missing_values = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
