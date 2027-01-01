@@ -347,7 +347,26 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
             unalignedStoreLittleEndian<T>(dest, prev_value);
             dest += sizeof(T);
             --remaining;
-            bit_offset += prefix_bits + data_bits;
+            const unsigned record_bits = prefix_bits + data_bits;
+            bit_offset += record_bits;
+
+            /// A following 10 prefix reuses the same width and shift. Both XOR payloads
+            /// can be extracted from this load, but the values must be restored in order.
+            if constexpr (value_bits <= 32)
+            {
+                /// Allow for up to seven skipped bits, a new window and a reuse record.
+                static_assert(7 + header_bits + value_bits + 2 + value_bits <= buffer_bits);
+                const BitBuffer next = bits << record_bits;
+                if (remaining && (next >> (buffer_bits - 2)) == 0b10)
+                {
+                    const auto next_data = static_cast<UInt64>((next << 2) >> (buffer_bits - data_bits));
+                    prev_value ^= static_cast<T>(next_data << trailing_zero_bits);
+                    unalignedStoreLittleEndian<T>(dest, prev_value);
+                    dest += sizeof(T);
+                    --remaining;
+                    bit_offset += 2 + data_bits;
+                }
+            }
         }
 
         /// Reject a record that used any of the zero padding in the temporary buffer.
