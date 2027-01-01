@@ -15,7 +15,7 @@ SELECT 'no primary key', count() FROM t_map_first WHERE j.m.size0 = 3 SETTINGS u
 SELECT 'partition', groupArray((j.m.size0, _partition_id)) FROM (SELECT j.m.size0, _partition_id FROM t_json_first ORDER BY id);
 SELECT 'reorder allowed';
 ALTER TABLE t_map_first MODIFY COLUMN j JSON(`m.size0` UInt64) FIRST;
-DETACH TABLE t_map_first;
+DETACH TABLE t_map_first SYNC;
 ATTACH TABLE t_map_first;
 SELECT 'after reorder', groupArray(j.m.size0) FROM (SELECT j.m.size0 FROM t_map_first ORDER BY id);
 DROP TABLE t_map_first;
@@ -107,7 +107,7 @@ OPTIMIZE TABLE t_declared_ttl FINAL;
 SELECT 'ttl', groupArray(a.b.x) FROM (SELECT a.b.x FROM t_declared_ttl ORDER BY a.b.x);
 ALTER TABLE t_declared MODIFY COLUMN a JSON(`b.x` UInt64) FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_declared ADD COLUMN y UInt8;
-DETACH TABLE t_declared;
+DETACH TABLE t_declared SYNC;
 ATTACH TABLE t_declared;
 SELECT 'after reattach', arraySort(groupArray(a.b.x)) FROM t_declared;
 DROP TABLE t_declared;
@@ -236,6 +236,8 @@ DROP TABLE t_typed_path_column;
 DROP TABLE t_typed_path_column_map_first;
 
 SELECT '-- ignoring case, the same column whatever the spelling';
+-- A replica resolves the query text ignoring case too, so `j.b.x` and `J.B.X` of one query collide there.
+SET enable_parallel_replicas = 0;
 DROP TABLE IF EXISTS t_case;
 CREATE TABLE t_case
 (
