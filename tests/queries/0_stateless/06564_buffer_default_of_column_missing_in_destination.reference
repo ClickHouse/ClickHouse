@@ -46,15 +46,15 @@ SELECT k, v, w FROM buf ORDER BY k;
 1	3	3
 2	4	3
 3	5	3
--- The default of `u` uses an alias that the default of `b` declares, and the destination has `b`.
+-- The destination has `b`, so the default of `b` is not used, and `e` is the column, not the alias in that default.
 SELECT k, u FROM buf ORDER BY k;
-1	110
-2	110
-3	12
-SELECT k, b, u FROM buf ORDER BY k;
-1	105	110
-2	105	110
-3	7	12
+1	30
+2	30
+3	70
+SELECT k, b, e, u FROM buf ORDER BY k;
+1	10	20	30
+2	10	20	30
+3	30	40	70
 CREATE ROW POLICY p ON buf USING a = 100 TO ALL;
 SELECT k, x FROM buf ORDER BY k;
 1	101
