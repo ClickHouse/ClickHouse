@@ -4,8 +4,8 @@ group is not mergeable and remove the pull request that broke it from the queue.
 
 The merge queue builds a stack: the group of the first entry is the base branch plus
 its pull request, the group of every next entry is the group below plus one more pull
-request. Each group gets its own workflow run. When a pull request breaks a job, its
-group fails, and so does every group above it, because they all contain it.
+request. Each group gets its own workflow run. When a pull request breaks a job, the
+groups above it inherit the failure, even if some of them skip the job.
 
 GitHub removes a failing pull request only when its group is the first one of the
 queue. A pull request that fails in the middle of the stack stays there until the
@@ -19,9 +19,9 @@ request of this group, or it is a flaky failure of this group: either way the qu
 would remove this pull request once it reaches the head. This hook removes it at once,
 so the groups above are rebuilt without it.
 
-Nothing is removed when the group below failed the same job (the culprit is below, and
-its own run removes it), when the group below has not said yet (see `wait_s`), or when
-the queue has already rebuilt the entry and this run is not its current one.
+Nothing is removed when the group below failed or skipped the same job, when it has
+not finished the job yet (see `wait_s`), or when the queue has already rebuilt the
+entry and this run is not its current one.
 
 It is wired both as a post-hook of every job and as a workflow post-hook:
 - As a job post-hook it runs right after the job fails, so it acts earlier than the
@@ -64,15 +64,6 @@ class MergeQueue:
         NOT_CULPRIT = "not the culprit"
         UNDECIDED = "undecided"
 
-    # Conclusions of a GitHub Actions job that mean it did not pass.
-    _NOT_PASSED_CONCLUSIONS = (
-        "failure",
-        "cancelled",
-        "timed_out",
-        "startup_failure",
-        "action_required",
-        "stale",
-    )
     POLL_INTERVAL_S = 60
     # How many times to ask GitHub to remove the pull request, see `remove_culprit`.
     DEQUEUE_ATTEMPTS = 3
@@ -118,7 +109,9 @@ mutation($id: ID!) {
         )
 
     @classmethod
-    def mark_not_mergeable(cls, workflow_name: str, failed_job_names: List[str]) -> None:
+    def mark_not_mergeable(
+        cls, workflow_name: str, failed_job_names: List[str]
+    ) -> None:
         """Set the required `Mergeable Check` commit status of the merge group to a
         failure, so GitHub knows the group is not mergeable without waiting for the
         final job (the only other place that sets it). Best effort: an error is reported
@@ -154,26 +147,16 @@ mutation($id: ID!) {
         """
         if base_run is None:
             return cls.Verdict.NOT_PASSED
-        base_jobs = base_run["jobs"]
-        job = next((j for j in base_jobs if j.get("name") == job_name), None)
+        job = next((j for j in base_run["jobs"] if j.get("name") == job_name), None)
         if job is None or job.get("status") != "completed":
             # A job that waits for its dependencies is not listed yet. In a run that
             # has ended it will never be.
             if base_run["status"] == "completed":
                 return cls.Verdict.NOT_PASSED
             return cls.Verdict.PENDING
-        conclusion = job.get("conclusion")
-        if conclusion == "success":
-            return cls.Verdict.PASSED
-        if conclusion == "skipped":
-            # Skipped because the cache has a successful run with the same digest, or
-            # because the changes do not affect the job: the job does not fail on
-            # the base. Skipped because a job it depends on failed: it did not run.
-            # In the second case the failed job is in the list by now.
-            if any(
-                j.get("conclusion") in cls._NOT_PASSED_CONCLUSIONS for j in base_jobs
-            ):
-                return cls.Verdict.NOT_PASSED
+        # A test-only change can skip a build that an earlier pull request broke.
+        # GitHub reports both such skips and cache hits as `skipped`.
+        if job.get("conclusion") == "success":
             return cls.Verdict.PASSED
         return cls.Verdict.NOT_PASSED
 

@@ -1,4 +1,5 @@
 import base64
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -47,6 +48,11 @@ class LaunchTemplate:
         root_volume_size_gb: int = 0
         root_volume_type: str = "gp3"
         root_volume_delete_on_termination: bool = True
+        # Provisioned EBS IO for the root volume. 0 leaves the volume at its
+        # type's baseline (gp3: 3000 IOPS / 125 MiB/s). gp3 accepts 3000-16000
+        # IOPS and 125-1000 MiB/s (throughput capped at IOPS/4 by AWS).
+        root_volume_iops: int = 0
+        root_volume_throughput: int = 0
 
         # Extra block device mappings (passed through as LaunchTemplateData.BlockDeviceMappings).
         # Example: [{"DeviceName": "/dev/xvda",
@@ -176,10 +182,13 @@ class LaunchTemplate:
                 )
                 return self.image_id
 
-            # Detect architecture from instance type: Graviton families end in 'g'
-            # (t4g, m6g, c6g, r6g, ...). Everything else is x86_64.
+            # Detect architecture from instance type: Graviton (arm64) families
+            # have a 'g' immediately after the generation number, optionally
+            # followed by suffix letters (t4g, c6g, c7gn, c7gd, m7gd, im4gn, ...).
+            # Everything else is x86_64. Matching just endswith("g") missed the
+            # 'gn'/'gd' network/disk-optimized variants.
             family = (self.instance_type or "").split(".")[0]
-            is_arm = family.endswith("g")
+            is_arm = bool(re.search(r"[0-9]g[a-z]*$", family))
             if is_arm:
                 from .native.configs import resolve_al2023_arm64_ami
                 self.image_id = resolve_al2023_arm64_ami(self.region)
@@ -189,19 +198,23 @@ class LaunchTemplate:
             return self.image_id
 
         def _current_launch_template_image_id(self, ec2, lt_id: str) -> str:
+            # Read $Default, not $Latest: Image Builder owns the AMI via
+            # setDefaultVersion, so $Default is the authoritative current AMI.
+            # A stray newer non-default version could carry an older AMI, and
+            # preserving that would re-introduce a stale AMI.
             resp = ec2.describe_launch_template_versions(
                 LaunchTemplateId=lt_id,
-                Versions=["$Latest"],
+                Versions=["$Default"],
             )
             versions = resp.get("LaunchTemplateVersions", [])
             if not versions:
                 raise Exception(
-                    f"Launch Template '{self.name}' has no latest version to reuse"
+                    f"Launch Template '{self.name}' has no default version to reuse"
                 )
             image_id = versions[0].get("LaunchTemplateData", {}).get("ImageId", "")
             if not image_id:
                 raise Exception(
-                    f"Launch Template '{self.name}' latest version has no ImageId"
+                    f"Launch Template '{self.name}' default version has no ImageId"
                 )
             return image_id
 
@@ -295,6 +308,10 @@ class LaunchTemplate:
                 }
                 if self.root_volume_type:
                     ebs["VolumeType"] = self.root_volume_type
+                if self.root_volume_iops:
+                    ebs["Iops"] = int(self.root_volume_iops)
+                if self.root_volume_throughput:
+                    ebs["Throughput"] = int(self.root_volume_throughput)
                 block_device_mappings.append(
                     {
                         "DeviceName": self._resolve_root_device_name(
@@ -426,6 +443,33 @@ class LaunchTemplate:
                 print(
                     f"Launch Template {self.name} does not exist yet, will create new"
                 )
+
+            # Image Builder owns the AMI on an image-builder-backed template: its
+            # distribution config rolls a new version with the latest AMI and
+            # sets it default. So for a template that already exists, pin the AMI
+            # to what the live template carries instead of re-resolving "latest"
+            # (a moving, eventually-consistent target) — that keeps deploy
+            # idempotent and stops it fighting Image Builder over the AMI. On
+            # first create there is nothing to pin, so we resolve one to seed it.
+            if (
+                exists
+                and not self.image_id
+                and (self.image_builder or self.image_builder_pipeline_name)
+            ):
+                # Must read the live AMI to pin it. If that fails we must NOT fall
+                # back to re-resolving "latest" (that is exactly the AMI rewrite
+                # this guards against) — abort loudly instead.
+                try:
+                    self.image_id = self._current_launch_template_image_id(
+                        ec2, self._resolve_launch_template_id()
+                    )
+                except Exception as e:
+                    raise RuntimeError(
+                        f"Launch Template '{self.name}' exists but its current AMI "
+                        f"could not be read ({e}); refusing to re-resolve 'latest' "
+                        f"and risk rewriting the Image Builder-managed AMI. Re-run "
+                        f"once the template is readable."
+                    ) from e
 
             try:
                 launch_template_data = self._build_launch_template_data()

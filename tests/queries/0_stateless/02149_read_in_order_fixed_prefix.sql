@@ -1,5 +1,7 @@
 -- Disable force_primary_key_reverse_order: Tests read-in-order optimization sensitive to sort direction
 SET force_primary_key_reverse_order = 0;
+-- The key `toStartOfDay(dt)` is in the time zone of the server, and a query in another time zone does not read in its order.
+SET session_timezone = '';
 
 SET max_threads=0;
 -- Do not lower `max_threads = auto` to the fair share of CPU slots under concurrent queries: the pipeline shape depends on it.

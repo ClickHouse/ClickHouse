@@ -40,6 +40,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Native.h>
 #include <DataTypes/NumberTraits.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Utils.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <Functions/DateTimeTransforms.h>
@@ -498,7 +499,7 @@ struct FixedStringOperationImpl
     template <OpCase op_case>
     static void NO_INLINE process(
         const UInt8 * __restrict a, const UInt8 * __restrict b, UInt8 * __restrict result,
-        size_t size, [[maybe_unused]] size_t N)
+        size_t size, size_t N)
     {
         if constexpr (op_case == OpCase::Vector)
             for (size_t i = 0; i < size; ++i)
@@ -2888,13 +2889,15 @@ public:
                 return true;
         }
 
-        /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
-        /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
+        /// A division of a `Decimal` can throw for a zero divisor, also if the `Decimal` is inside a tuple.
+        const auto has_decimal = [](const auto & argument)
+        {
+            return anyInTypeTree(*argument.type, [](const IDataType & type) { return isDecimal(type); });
+        };
+
         return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::modulo_legacy
                     || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
-            || (IsOperation<Op>::div_floating
-                && (isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[0].type))
-                    || isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[1].type))));
+            || (IsOperation<Op>::div_floating && std::ranges::any_of(arguments, has_decimal));
     }
 
     /// Only the operations on native numbers that are known not to throw are described, everything else
@@ -4342,12 +4345,6 @@ template <typename LeftColumnType, typename A, typename B>
 
         /// Process special case when operation is divide, intDiv or modulo and denominator
         /// is Nullable(Something) to prevent division by zero error.
-        ///
-        /// `division_by_nullable` is captured at build time from the original arguments. When the
-        /// function is invoked recursively with already-stripped element types (e.g. from
-        /// `executeArrayWithNumericImpl` for `intDiv(Array, Nullable(N))`, where the framework
-        /// wraps a non-Nullable `Array` result), `right_argument.type` is no longer Nullable.
-        /// The Nullable special-case has already been handled by the outer call, so skip it here.
         if (division_by_nullable && !right_nullmap && right_argument.type->isNullable())
         {
             bool is_const = checkColumnConst<ColumnNullable>(right_argument.column.get());
@@ -4356,10 +4353,6 @@ template <typename LeftColumnType, typename A, typename B>
 
             /// Without a null map the denominator has no NULLs, so there are no rows to skip.
             auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, nullable_column->tryGetNullMapData());
-            /// When the framework declared a non-Nullable result type (e.g. `Array` via `makeNullableSafe`),
-            /// `wrapInNullable` would produce a `ColumnNullable` that disagrees with `result_type`.
-            if (!result_type->isNullable())
-                return res;
             return wrapInNullable(res, arguments, result_type, input_rows_count);
         }
 
@@ -4596,13 +4589,15 @@ template <typename LeftColumnType, typename A, typename B>
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
         /// `intDivOrZero`, `least` and `greatest` that throw for some rows can throw for a value that no row uses: an unreferenced
-        /// `LowCardinality` dictionary entry or a value behind a NULL.
-        if constexpr (IsOperation<Op>::int_div_or_zero || IsOperation<Op>::least || IsOperation<Op>::greatest)
+        /// `LowCardinality` dictionary entry or a value behind a NULL. So can `divide` with an array and a `Decimal`.
+        if constexpr (IsOperation<Op>::int_div_or_zero || IsOperation<Op>::least || IsOperation<Op>::greatest || IsOperation<Op>::div_floating)
         {
+            /// This decides the result for a NULL if it is an array, so it must not depend on whether an argument is constant.
             DataTypesWithConstInfo types;
             for (const auto & argument : arguments)
-                types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
-            if (types.size() == 2 && isSuitableForShortCircuitArgumentsExecution(types))
+                types.push_back({argument.type, !array_element_function && argument.column && isColumnConst(*argument.column)});
+            if (types.size() == 2 && (!IsOperation<Op>::div_floating || array_element_function)
+                && isSuitableForShortCircuitArgumentsExecution(types))
                 return false;
         }
         return canBeExecutedOnDefaultArguments() && !prepared_tuple_function && !prepared_tuple_and_number_function
@@ -5474,10 +5469,11 @@ public:
             /// `LowCardinality(Nullable(...))` denominator the NULL-masking variant was not selected and
             /// the NULL rows divided by the nested default `0`, throwing `Division by zero` on data
             /// where the plain `Nullable(...)` denominator returns NULL.
+            /// An array result has no null map, so there the default implementation for nulls skips the rows with NULL.
             const auto left_type = recursiveRemoveLowCardinality(arguments[0].type);
             const auto right_type = recursiveRemoveLowCardinality(arguments[1].type);
 
-            division_by_nullable = !left_type->onlyNull() && !right_type->onlyNull() && right_type->isNullable()
+            division_by_nullable = !left_type->onlyNull() && !right_type->onlyNull() && right_type->isNullable() && !isArray(return_type)
                 && (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo
                     || (IsOperation<Op>::div_floating
                         && (isDecimalOrNullableDecimal(left_type) || isDecimalOrNullableDecimal(right_type))));
