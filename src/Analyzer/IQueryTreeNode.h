@@ -73,6 +73,15 @@ using TableExpressionNodePtr = std::shared_ptr<ITableExpressionNode>;
 using TableExpressionNodeWeakPtr = std::weak_ptr<ITableExpressionNode>;
 using TableExpressionNodes = std::vector<TableExpressionNodePtr>;
 
+/// An argument that got an alias, and its function.
+struct ArgumentNameAlias
+{
+    ASTPtr argument;
+    ASTPtr function;
+};
+
+using ArgumentNameAliases = VectorWithMemoryTracking<ArgumentNameAlias>;
+
 struct ConvertToASTOptions
 {
     /// Add _CAST if constant literal type is different from column type
@@ -95,8 +104,8 @@ struct ConvertToASTOptions
     bool set_subquery_cte_name = true;
 
     /// If set, an argument of a function that writes the names of its arguments into its result (`formatRow`, a named `tuple`)
-    /// is written with that name as an alias, and the argument's AST is added here.
-    VectorWithMemoryTracking<ASTPtr> * argument_name_aliases = nullptr;
+    /// is written with that name as an alias and added here.
+    ArgumentNameAliases * argument_name_aliases = nullptr;
 };
 
 /** The part of a query tree node that is the same for all node types: the type, the children, the aliases and the

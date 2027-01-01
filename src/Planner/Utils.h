@@ -51,7 +51,7 @@ void addConvertingToCommonHeaderActionsIfNeeded(
 ASTPtr queryNodeToSelectQuery(
     const QueryTreeNodePtr & query_node,
     bool set_subquery_cte_name = true,
-    VectorWithMemoryTracking<ASTPtr> * argument_name_aliases = nullptr);
+    ArgumentNameAliases * argument_name_aliases = nullptr);
 
 /// Convert query node to ASTSelectQuery for distributed processing
 /// `shard_filter_generator` makes the filter added to `WHERE` for each replica afterwards (parallel replicas with a custom key).

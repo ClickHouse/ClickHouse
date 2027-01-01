@@ -82,6 +82,13 @@ SELECT toJSONString(tuple(number + 1 AS v)) AS x FROM remote('127.0.0.2', number
 SELECT toJSONString(tuple(number + 1 AS v)) AS x FROM numbers(2) ORDER BY 1;
 SELECT toJSONString(tuple(n + 1 AS v)) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT toJSONString(tuple(n + 1 AS v)) FROM t_06037;
+SELECT tuple(k AS a, n) AS x, toJSONString(x) FROM du_06037 WHERE k = 1 SETTINGS prefer_localhost_replica = 0;
+SELECT tuple(k AS a, n) AS x, toJSONString(x) FROM u_06037 WHERE k = 1;
+-- The tuple is cast to the type with the local names: if only some of them matched, the other elements would become 0.
+SELECT tuple(k AS a, n AS b), tuple(k AS a, n + 1 AS b) FROM du_06037 WHERE k = 1 SETTINGS prefer_localhost_replica = 0;
+SELECT tuple(k AS a, n AS b), tuple(k AS a, n + 1 AS b) FROM u_06037 WHERE k = 1;
+SELECT tuple(l.k AS a, l.n AS b), r.b FROM du_06037 AS l JOIN (SELECT 1 AS k, 7 AS b) AS r ON l.k = r.k SETTINGS prefer_localhost_replica = 0;
+SELECT tuple(l.k AS a, l.n AS b), r.b FROM u_06037 AS l JOIN (SELECT 1 AS k, 7 AS b) AS r ON l.k = r.k;
 SET enable_named_columns_in_function_tuple = 0;
 
 -- A name that the remote server would bind to something else is not written, so these queries do not fail.

@@ -188,7 +188,7 @@ public:
     }
 
     /// Convert join node to ASTTableJoin
-    [[nodiscard]] ASTPtr toASTTableJoin(VectorWithMemoryTracking<ASTPtr> * argument_name_aliases = nullptr) const;
+    [[nodiscard]] ASTPtr toASTTableJoin(ArgumentNameAliases * argument_name_aliases = nullptr) const;
 
     /*
      * Convert CROSS to INNER JOIN - changes JOIN kind and sets a new join expression

@@ -314,7 +314,7 @@ void addConvertingToCommonHeaderActionsIfNeeded(
 }
 
 ASTPtr queryNodeToSelectQuery(
-    const QueryTreeNodePtr & query_node, bool set_subquery_cte_name, VectorWithMemoryTracking<ASTPtr> * argument_name_aliases)
+    const QueryTreeNodePtr & query_node, bool set_subquery_cte_name, ArgumentNameAliases * argument_name_aliases)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
 
@@ -476,12 +476,30 @@ NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const 
     return called_functions;
 }
 
+/// Arguments with an alias from `ConvertToASTOptions::argument_name_aliases`, and their functions.
+using InjectedAliases = UnorderedMapWithMemoryTracking<const IAST *, const ASTFunction *>;
+
+/// A named `Tuple` is cast by element names if at least one of them matches, and the other elements get default values, so a
+/// `tuple` keeps all its aliases or none of them. A column with an alias equal to its own name does not need it.
+void removeInjectedAlias(ASTWithAlias & argument, const InjectedAliases & injected)
+{
+    const auto * function = injected.at(&argument);
+    const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument);
+    const bool is_named_after_column = identifier && identifier->name_parts.back() == argument.alias;
+    argument.setAlias(String());
+
+    if (function->name == "tuple" && !is_named_after_column)
+        for (const auto & element : function->arguments->children)
+            if (injected.contains(element.get()))
+                element->setAlias(String());
+}
+
 /// An identifier named after a parameter of an enclosing lambda binds to it before any alias outside that lambda, and an
 /// argument name alias inside the lambda with such a name could hide it, so it is removed.
 /// `column_names`, if set, gets the column name of each qualified identifier outside nested `SELECT`s.
 void collectIdentifierNames(
     const ASTPtr & ast,
-    const UnorderedSetWithMemoryTracking<const IAST *> & injected,
+    const InjectedAliases & injected,
     UnorderedSetWithMemoryTracking<String> & names,
     UnorderedSetWithMemoryTracking<String> * column_names,
     const UnorderedSetWithMemoryTracking<String> * lambda_parameters)
@@ -508,7 +526,7 @@ void collectIdentifierNames(
     {
         auto * with_alias = dynamic_cast<ASTWithAlias *>(ast.get());
         if (with_alias && lambda_parameters->contains(with_alias->alias))
-            with_alias->setAlias(String());
+            removeInjectedAlias(*with_alias, injected);
     }
 
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(ast.get());
@@ -549,7 +567,7 @@ void collectAliasedNodes(
 /// expression of the same `SELECT` with that alias.
 void removeConflictingArgumentNameAliases(
     ASTSelectQuery & select_query,
-    const UnorderedSetWithMemoryTracking<const IAST *> & injected,
+    const InjectedAliases & injected,
     const UnorderedSetWithMemoryTracking<String> & identifier_names)
 {
     /// Removing an alias changes the hashes of the expressions that contain it, so repeat until nothing is removed.
@@ -577,13 +595,13 @@ void removeConflictingArgumentNameAliases(
             break;
 
         for (auto * node : to_remove)
-            node->setAlias(String());
+            removeInjectedAlias(*node, injected);
     }
 }
 
 void removeConflictingArgumentNameAliasesRecursive(
     const ASTPtr & ast,
-    const UnorderedSetWithMemoryTracking<const IAST *> & injected,
+    const InjectedAliases & injected,
     const UnorderedSetWithMemoryTracking<String> & identifier_names)
 {
     for (const auto & child : ast->children)
@@ -598,7 +616,7 @@ void removeConflictingArgumentNameAliasesRecursive(
 ASTPtr queryNodeToDistributedSelectQuery(
     const QueryTreeNodePtr & query_node, const std::function<ASTPtr(uint64_t)> & shard_filter_generator)
 {
-    VectorWithMemoryTracking<ASTPtr> argument_name_aliases;
+    ArgumentNameAliases argument_name_aliases;
 
     /// Remove CTEs information from distributed queries.
     /// Now, if cte_name is set for subquery node, AST -> String serialization will only print cte name.
@@ -611,9 +629,9 @@ ASTPtr queryNodeToDistributedSelectQuery(
 
     if (!argument_name_aliases.empty())
     {
-        UnorderedSetWithMemoryTracking<const IAST *> injected;
-        for (const auto & node : argument_name_aliases)
-            injected.insert(node.get());
+        InjectedAliases injected;
+        for (const auto & [argument, function] : argument_name_aliases)
+            injected.emplace(argument.get(), function->as<ASTFunction>());
 
         UnorderedSetWithMemoryTracking<String> identifier_names;
         UnorderedSetWithMemoryTracking<String> top_level_names;

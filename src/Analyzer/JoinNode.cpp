@@ -115,7 +115,7 @@ static ASTPtr makeUsingAST(const QueryTreeNodePtr & node)
     return expr_list;
 }
 
-ASTPtr JoinNode::toASTTableJoin(VectorWithMemoryTracking<ASTPtr> * argument_name_aliases) const
+ASTPtr JoinNode::toASTTableJoin(ArgumentNameAliases * argument_name_aliases) const
 {
     auto join_ast = make_intrusive<ASTTableJoin>();
     join_ast->locality = locality;
