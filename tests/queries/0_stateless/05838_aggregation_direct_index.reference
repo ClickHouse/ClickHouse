@@ -19,3 +19,5 @@
 16 sorted keys, count	1
 16 late rejection, count	1
 17 rejection in a group of one key, count	1
+18 IPv4 x UInt8, count	1
+18 IPv4 x UInt8, sum	1

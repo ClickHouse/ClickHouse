@@ -39,30 +39,34 @@ bool withIntegerValues(const IColumn & column, F && f)
     const auto try_type = [&]<typename T>()
     {
         const auto * typed_column = typeid_cast<const ColumnVector<T> *>(&column);
-        if (!typed_column)
-            return false;
-        if constexpr (std::is_same_v<T, IPv4>)
-            return f(&typed_column->getData().data()->toUnderType());
-        else
-            return f(typed_column->getData().data());
+        return typed_column && f(typed_column->getData().data());
     };
     const auto try_types = [&]<typename... Ts>() { return (try_type.template operator()<Ts>() || ...); };
     return try_types.template operator()<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, IPv4>();
+}
+
+template <typename T>
+ALWAYS_INLINE auto toInteger(T value)
+{
+    if constexpr (std::is_same_v<T, IPv4>)
+        return value.toUnderType();
+    else
+        return value;
 }
 
 /// The smallest of `rows` values and the number of values from it to the largest one; false if that exceeds `max_range`.
 template <typename T>
 bool findRange(const T * __restrict data, size_t rows, UInt64 max_range, UInt64 & min_out, UInt64 & range_out)
 {
-    T min_value = data[0];
-    T max_value = data[0];
+    auto min_value = toInteger(data[0]);
+    auto max_value = min_value;
     for (size_t chunk_begin = 0; chunk_begin < rows; chunk_begin += chunk_rows)
     {
         const size_t chunk_end = std::min(rows, chunk_begin + chunk_rows);
         for (size_t i = chunk_begin; i < chunk_end; ++i)
         {
-            min_value = std::min(min_value, data[i]);
-            max_value = std::max(max_value, data[i]);
+            min_value = std::min(min_value, toInteger(data[i]));
+            max_value = std::max(max_value, toInteger(data[i]));
         }
         /// The difference of the two's complement representations is right for signed keys as well.
         if (common::subIgnoreOverflow(static_cast<UInt64>(max_value), static_cast<UInt64>(min_value)) >= max_range)
@@ -78,7 +82,7 @@ void addKeyToCells(const T * __restrict data, size_t rows, UInt64 min_value, UIn
 {
     for (size_t i = 0; i < rows; ++i)
     {
-        const UInt32 offset = static_cast<UInt32>(common::subIgnoreOverflow(static_cast<UInt64>(data[i]), min_value)) * stride;
+        const UInt32 offset = static_cast<UInt32>(common::subIgnoreOverflow(static_cast<UInt64>(toInteger(data[i])), min_value)) * stride;
         if constexpr (first)
             cells[i] = offset;
         else
