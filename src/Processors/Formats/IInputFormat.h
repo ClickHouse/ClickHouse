@@ -92,9 +92,8 @@ struct IBucketSplitter
         const FormatSettings & format_settings_,
         const ContextPtr & context) = 0;
 
-    /// Splits a file into buckets, to be read in parallel by `num_readers` input formats within one
-    /// query. The readers take the buckets one at a time, in the returned order. With `has_filter`, some
-    /// row groups may be skipped or give few rows. Unlike `splitToBuckets`, the buckets may carry state
+    /// Splits a file into buckets, taken in the returned order and read in parallel by `num_readers`
+    /// separate input formats within one query. Unlike `splitToBuckets`, the buckets may carry state
     /// that is not serialized, e.g. the parsed file metadata, so that their readers don't have to
     /// read it again. `object_with_metadata` identifies the version of the file for the format's
     /// metadata cache, as in `FormatFactory::getInputWithMetadata`. Returns less than two buckets if

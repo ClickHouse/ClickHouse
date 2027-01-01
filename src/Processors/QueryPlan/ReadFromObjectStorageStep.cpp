@@ -117,7 +117,6 @@ struct DeferredObjectSplit : public IObjectIterator
         }
         if (!buckets.empty())
         {
-            /// The splitter has ordered the buckets, see `IBucketSplitter::splitForParallelReading`.
             size_t index = next_bucket.fetch_add(1, std::memory_order_relaxed);
             return index < buckets.size() ? buckets[index] : nullptr;
         }
@@ -735,10 +734,10 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
     if (object.metadata->getContentCacheToken().has_value())
         object_with_metadata.emplace(object);
 
-    /// A filter may prune some of the row groups of a bucket once it is opened.
     const bool has_filter = format_filter_info->hasFilter() || format_filter_info->join_runtime_filter_predicate;
 
-    /// The readers of the next buckets are created ahead and shared by the sources (see
+    /// Several buckets per source, so that a source that finishes early takes more: the buckets can take very different
+    /// times to read. The readers of the next buckets are created ahead and shared by the sources (see
     /// `StorageObjectStorageSource::createReaderAhead`), so a bucket taken ahead goes to the source that is free first.
     auto object_buckets = FormatFactory::instance().getSplitter(configuration->format)->splitForParallelReading(
         num_sources, has_filter, *read_buf, format_settings ? *format_settings : getFormatSettings(context),
@@ -794,7 +793,8 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
     LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Object {} is split into {} parts read by {} sources",
         object_info->getPath(), object_buckets.size(), num_sources);
 
-    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter.
+    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
+    /// some of their row groups once they are opened.
     if (rows_to_read_total && !has_filter)
         if (const auto rows = getNumRowsOfBuckets(object_buckets))
             rows_to_read_total->setTotal(*rows);
