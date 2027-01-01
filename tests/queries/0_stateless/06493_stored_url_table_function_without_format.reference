@@ -1,0 +1,15 @@
+t_static	1
+t_static	2
+t_lazy	1
+t_lazy	2
+-- The endpoint is down when the tables are loaded
+t_static	1
+UNKNOWN_TABLE
+t_lazy	1
+UNKNOWN_TABLE
+-- The endpoint is up again
+t_lazy	1
+t_lazy	2
+run DETACH TABLE
+t_static	1
+t_static	2

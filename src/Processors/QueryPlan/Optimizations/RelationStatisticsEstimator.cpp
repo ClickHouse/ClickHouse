@@ -3,7 +3,10 @@
 
 #include <algorithm>
 
+#include <Core/Block.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -20,6 +23,7 @@
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
@@ -40,6 +44,8 @@
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Common/StackWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
@@ -62,18 +68,19 @@ namespace
 /// The sizes of the arrays are unknown, so an array join is assumed to produce this many rows per input row.
 constexpr Float64 array_join_rows_multiplier = 100;
 
-/// The statistics of an aggregation with `aggregator_params` over `input_stats`: an `AggregatingStep`, or the
+/// The statistics of an aggregation over `input_stats`: an `AggregatingStep`, or the
 /// `MergingAggregatedStep` that finishes an aggregation split into partial ones.
 RelationStats
-estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool is_grouping_sets, const RelationStats & input_stats)
+estimateAggregatingStepStats(const AggregationDescription & description, const AggregationSettings & settings, const RelationStats & input_stats)
 {
+    const bool is_grouping_sets = !description.grouping_sets.empty();
     std::optional<Float64> total_number_of_distinct_values = 1;
     bool multiplies_clamped_ndv = false;
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
     aggregation_stats.source = input_stats.source;
-    for (const auto & key : aggregator_params.keys)
+    for (const auto & key : description.getKeyNames())
     {
         auto key_stats = input_stats.column_stats.find(key);
         if (key_stats == input_stats.column_stats.end())
@@ -100,19 +107,19 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     }
 
     /// A global aggregation emits one row even on empty input by default.
-    if (aggregator_params.keys.empty() && !is_grouping_sets && !aggregator_params.empty_result_for_aggregation_by_empty_set)
+    if (description.keys.empty() && !is_grouping_sets && !settings.empty_result_for_aggregation_by_empty_set)
         aggregation_stats.estimated_rows = 1;
     else if (total_number_of_distinct_values && input_stats.estimated_rows)
         aggregation_stats.estimated_rows = toUInt64Saturating(std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows)));
     else
         aggregation_stats.estimated_rows = input_stats.estimated_rows;
 
-    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
+    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !description.keys.empty()
         && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
-    if (is_grouping_sets || aggregator_params.overflow_row)
+    if (is_grouping_sets || description.overflow_row)
     {
         aggregation_stats.addTransformation(Unmodeled);
         if (aggregation_stats.source == RowEstimateSource::PrimaryIndex)
@@ -121,7 +128,7 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
 
     /// `max_rows_to_group_by` with overflow mode ANY keeps the first keys seen and BREAK stops reading:
     /// either way the output keys are a subset of the input's.
-    if (aggregator_params.max_rows_to_group_by && aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
+    if (settings.max_rows_to_group_by && settings.group_by_overflow_mode != OverflowMode::THROW)
         aggregation_stats.addTransformation(RowSubset);
 
     /// Grouping keys used to come without a value range. They keep one only while it encloses the output keys, which
@@ -267,6 +274,68 @@ bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
     return false;
 }
 
+/// The input columns of `step` whose statistics give its `required_outputs` in `estimateUnaryStepStats`.
+NameSet getRequiredInputColumns(const IQueryPlanStep & step, const NameSet & required_outputs)
+{
+    const ActionsDAG * actions = nullptr;
+    if (const auto * expression_step = typeid_cast<const ExpressionStep *>(&step))
+        actions = &expression_step->getExpression();
+    else if (const auto * filter_step = typeid_cast<const FilterStep *>(&step))
+        actions = &filter_step->getExpression();
+
+    if (actions)
+    {
+        /// The input an output is traced to by `traceActionsDAGLineage`, walked only for the required outputs.
+        NameSet required_inputs;
+        for (const auto * output : actions->getOutputs())
+        {
+            if (!required_outputs.contains(output->result_name))
+                continue;
+            const ActionsDAG::Node * node = output;
+            while (node->type != ActionsDAG::ActionType::INPUT && describeActionsDAGLineageHop(*node))
+                node = node->children.front();
+            if (node->type == ActionsDAG::ActionType::INPUT)
+                required_inputs.insert(node->result_name);
+        }
+        return required_inputs;
+    }
+
+    /// The estimated rows of an aggregation multiply the distinct counts of all its keys.
+    if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(&step))
+    {
+        const Names keys = aggregating_step->getKeyNames();
+        return NameSet(keys.begin(), keys.end());
+    }
+    if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(&step))
+    {
+        const Names keys = merging_aggregated_step->getKeyNames();
+        return NameSet(keys.begin(), keys.end());
+    }
+
+    /// The other steps keep the statistics of their input under the same names.
+    return required_outputs;
+}
+
+void collectNodeNames(const ActionsDAG::Node * node, NameSet & names)
+{
+    if (!node)
+        return;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes_to_visit;
+    nodes_to_visit.push(node);
+    while (!nodes_to_visit.empty())
+    {
+        const auto * current = nodes_to_visit.top();
+        nodes_to_visit.pop();
+        if (!visited.insert(current).second)
+            continue;
+        names.insert(current->result_name);
+        for (const auto * child : current->children)
+            nodes_to_visit.push(child);
+    }
+}
+
 /// The conditions on the rows of a read: the filter above it and the `PREWHERE`, as MergeTree estimates them, and the row policy.
 std::vector<RPNBuilderTreeNode> getConditionsToEstimate(const SourceStepWithFilter & reading, const ActionsDAG::Node * filter) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ConditionSelectivityEstimator::estimateRelationProfile` takes std::vector
 {
@@ -343,13 +412,13 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         }
         case UnaryStepStatsKind::Aggregating: {
             const auto & aggregating_step = static_cast<const AggregatingStep &>(step);
-            return estimateAggregatingStepStats(aggregating_step.getAggregatorParameters(), aggregating_step.isGroupingSets(), input_stats);
+            return estimateAggregatingStepStats(aggregating_step.getDescription(), aggregating_step.getSettings(), input_stats);
         }
         case UnaryStepStatsKind::MergingAggregated: {
             /// It keeps the keys, the grouping sets and the limits of the aggregation it finishes (see
             /// `makeMergeOfPartialStates`), so its output is estimated like that of the aggregation.
             const auto & merging_aggregated_step = static_cast<const MergingAggregatedStep &>(step);
-            return estimateAggregatingStepStats(merging_aggregated_step.getParams(), merging_aggregated_step.isGroupingSets(), input_stats);
+            return estimateAggregatingStepStats(merging_aggregated_step.getDescription(), merging_aggregated_step.getSettings(), input_stats);
         }
         case UnaryStepStatsKind::Sorting:
         {
@@ -567,9 +636,15 @@ std::optional<RelationStats> estimateDirectRelationStats(
                 /// At this stage, however, later planning may make the executed read exempt from those
                 /// limits. In that case use an estimation-only analysis; execution will analyze again
                 /// after its final read mode is known.
-                analyzed_result = reading->hasThrowingReadRowLimit()
-                    ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
-                    : reading->selectRangesToRead();
+                if (reading->hasThrowingReadRowLimit())
+                {
+                    if (options.only_avg_bytes)
+                        analyzed_result = reading->getAnalyzedResultForEstimation();
+                    if (!analyzed_result)
+                        analyzed_result = reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true);
+                }
+                else
+                    analyzed_result = reading->selectRangesToRead();
             }
         }
 
@@ -635,10 +710,25 @@ std::optional<RelationStats> estimateDirectRelationStats(
         const bool use_statistics = reading->getContext()->getSettingsRef()[Setting::use_statistics];
         if (use_statistics)
         {
+            Names statistics_columns = reading->getAllColumnNames();
+            if (options.required_columns)
+            {
+                NameSet condition_columns;
+                if (!options.only_avg_bytes)
+                {
+                    collectNodeNames(plan_time_filter, condition_columns);
+                    collectNodeNames(prewhere_node, condition_columns);
+                }
+                std::erase_if(statistics_columns, [&](const String & column)
+                {
+                    return !options.required_columns->contains(column) && !condition_columns.contains(column);
+                });
+            }
+
             /// The rows of the read do not depend on which of its columns have statistics: a read of subcolumns of a
             /// `JSON` column only is estimated like a read that also takes a column with statistics.
             if (auto estimator = reading->getConditionSelectivityEstimator(
-                    reading->getAllColumnNames(), analyzed_result, /*allow_without_column_statistics=*/ true))
+                    statistics_columns, analyzed_result, /*allow_without_column_statistics=*/ true))
             {
                 auto relation_profile = estimator->estimateRelationProfile(reading->getStorageMetadata(), plan_time_filter, prewhere_node);
                 RelationStats stats{
@@ -866,6 +956,13 @@ RelationStats estimateRelationStatsUnderFilter(
         child_filter_over_expressions = !filter || prunesNothingAtPlanTime(filter) || filter_over_expressions;
     }
 
+    NameSet child_required_columns;
+    if (options.required_columns)
+    {
+        child_required_columns = getRequiredInputColumns(*node.step, *options.required_columns);
+        options.required_columns = &child_required_columns;
+    }
+
     auto input_stats = estimateRelationStatsUnderFilter(*node.children.front(), child_filter, child_filter_over_expressions, options);
     auto stats = estimateUnaryStepStats(*node.step, std::move(input_stats));
     if (stats && kind == UnaryStepStatsKind::ArrayJoin && filter)
@@ -878,6 +975,15 @@ RelationStats estimateRelationStatsUnderFilter(
 RelationStats estimateReadRowsCount(QueryPlan::Node & node, RelationStatsOptions options)
 {
     return estimateRelationStatsUnderFilter(node, /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
+}
+
+NameSet getStringColumnNames(const Block & header)
+{
+    NameSet names;
+    for (const auto & column : header)
+        if (isString(removeNullable(removeLowCardinality(column.type))))
+            names.insert(column.name);
+    return names;
 }
 }
 }

@@ -154,6 +154,8 @@ The snapshot was created on 2022-05-29.
 
 ## Queries {#queries}
 
+Run the queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) or remove the `datasets.` prefix to query your own `ontime` table.
+
 Q0.
 
 ```sql
@@ -161,7 +163,7 @@ SELECT avg(c1)
 FROM
 (
     SELECT Year, Month, count(*) AS c1
-    FROM ontime
+    FROM datasets.ontime
     GROUP BY Year, Month
 );
 ```
@@ -170,7 +172,7 @@ Q1. The number of flights per day from the year 2000 to 2008
 
 ```sql
 SELECT DayOfWeek, count(*) AS c
-FROM ontime
+FROM datasets.ontime
 WHERE Year>=2000 AND Year<=2008
 GROUP BY DayOfWeek
 ORDER BY c DESC;
@@ -180,7 +182,7 @@ Q2. The number of flights delayed by more than 10 minutes, grouped by the day of
 
 ```sql
 SELECT DayOfWeek, count(*) AS c
-FROM ontime
+FROM datasets.ontime
 WHERE DepDelay>10 AND Year>=2000 AND Year<=2008
 GROUP BY DayOfWeek
 ORDER BY c DESC;
@@ -190,7 +192,7 @@ Q3. The number of delays by the airport for 2000-2008
 
 ```sql
 SELECT Origin, count(*) AS c
-FROM ontime
+FROM datasets.ontime
 WHERE DepDelay>10 AND Year>=2000 AND Year<=2008
 GROUP BY Origin
 ORDER BY c DESC
@@ -201,7 +203,7 @@ Q4. The number of delays by carrier for 2007
 
 ```sql
 SELECT IATA_CODE_Reporting_Airline AS Carrier, count(*)
-FROM ontime
+FROM datasets.ontime
 WHERE DepDelay>10 AND Year=2007
 GROUP BY Carrier
 ORDER BY count(*) DESC;
@@ -216,7 +218,7 @@ FROM
     SELECT
         IATA_CODE_Reporting_Airline AS Carrier,
         count(*) AS c
-    FROM ontime
+    FROM datasets.ontime
     WHERE DepDelay>10
         AND Year=2007
     GROUP BY Carrier
@@ -226,7 +228,7 @@ JOIN
     SELECT
         IATA_CODE_Reporting_Airline AS Carrier,
         count(*) AS c2
-    FROM ontime
+    FROM datasets.ontime
     WHERE Year=2007
     GROUP BY Carrier
 ) qq USING Carrier
@@ -237,7 +239,7 @@ Better version of the same query:
 
 ```sql
 SELECT IATA_CODE_Reporting_Airline AS Carrier, avg(DepDelay>10)*100 AS c3
-FROM ontime
+FROM datasets.ontime
 WHERE Year=2007
 GROUP BY Carrier
 ORDER BY c3 DESC
@@ -252,7 +254,7 @@ FROM
     SELECT
         IATA_CODE_Reporting_Airline AS Carrier,
         count(*) AS c
-    FROM ontime
+    FROM datasets.ontime
     WHERE DepDelay>10
         AND Year>=2000 AND Year<=2008
     GROUP BY Carrier
@@ -262,7 +264,7 @@ JOIN
     SELECT
         IATA_CODE_Reporting_Airline AS Carrier,
         count(*) AS c2
-    FROM ontime
+    FROM datasets.ontime
     WHERE Year>=2000 AND Year<=2008
     GROUP BY Carrier
 ) qq USING Carrier
@@ -273,7 +275,7 @@ Better version of the same query:
 
 ```sql
 SELECT IATA_CODE_Reporting_Airline AS Carrier, avg(DepDelay>10)*100 AS c3
-FROM ontime
+FROM datasets.ontime
 WHERE Year>=2000 AND Year<=2008
 GROUP BY Carrier
 ORDER BY c3 DESC;
@@ -288,7 +290,7 @@ FROM
     SELECT
         Year,
         count(*)*100 AS c1
-    FROM ontime
+    FROM datasets.ontime
     WHERE DepDelay>10
     GROUP BY Year
 ) q
@@ -297,7 +299,7 @@ JOIN
     SELECT
         Year,
         count(*) AS c2
-    FROM ontime
+    FROM datasets.ontime
     GROUP BY Year
 ) qq USING (Year)
 ORDER BY Year;
@@ -307,7 +309,7 @@ Better version of the same query:
 
 ```sql
 SELECT Year, avg(DepDelay>10)*100
-FROM ontime
+FROM datasets.ontime
 GROUP BY Year
 ORDER BY Year;
 ```
@@ -316,7 +318,7 @@ Q8. The most popular destinations by the number of directly connected cities for
 
 ```sql
 SELECT DestCityName, uniqExact(OriginCityName) AS u
-FROM ontime
+FROM datasets.ontime
 WHERE Year >= 2000 AND Year <= 2010
 GROUP BY DestCityName
 ORDER BY u DESC LIMIT 10;
@@ -326,7 +328,7 @@ Q9.
 
 ```sql
 SELECT Year, count(*) AS c1
-FROM ontime
+FROM datasets.ontime
 GROUP BY Year;
 ```
 
@@ -337,7 +339,7 @@ SELECT
    min(Year), max(Year), IATA_CODE_Reporting_Airline AS Carrier, count(*) AS cnt,
    sum(ArrDelayMinutes>30) AS flights_delayed,
    round(sum(ArrDelayMinutes>30)/count(*),2) AS rate
-FROM ontime
+FROM datasets.ontime
 WHERE
    DayOfWeek NOT IN (6,7) AND OriginState NOT IN ('AK', 'HI', 'PR', 'VI')
    AND DestState NOT IN ('AK', 'HI', 'PR', 'VI')
@@ -355,38 +357,44 @@ SELECT avg(cnt)
 FROM
 (
     SELECT Year,Month,count(*) AS cnt
-    FROM ontime
+    FROM datasets.ontime
     WHERE DepDel15=1
     GROUP BY Year,Month
 );
+```
 
+```sql
 SELECT avg(c1) FROM
 (
     SELECT Year,Month,count(*) AS c1
-    FROM ontime
+    FROM datasets.ontime
     GROUP BY Year,Month
 );
+```
 
+```sql
 SELECT DestCityName, uniqExact(OriginCityName) AS u
-FROM ontime
+FROM datasets.ontime
 GROUP BY DestCityName
 ORDER BY u DESC
 LIMIT 10;
+```
 
+```sql
 SELECT OriginCityName, DestCityName, count() AS c
-FROM ontime
+FROM datasets.ontime
 GROUP BY OriginCityName, DestCityName
-ORDER BY c DESC
-LIMIT 10;
-
-SELECT OriginCityName, count() AS c
-FROM ontime
-GROUP BY OriginCityName
 ORDER BY c DESC
 LIMIT 10;
 ```
 
-You can also play with the data in Playground, [example](https://sql.clickhouse.com?query_id=M4FSVBVMSHY98NKCQP8N4K).
+```sql
+SELECT OriginCityName, count() AS c
+FROM datasets.ontime
+GROUP BY OriginCityName
+ORDER BY c DESC
+LIMIT 10;
+```
 
 This performance test was created by Vadim Tkachenko. See:
 
