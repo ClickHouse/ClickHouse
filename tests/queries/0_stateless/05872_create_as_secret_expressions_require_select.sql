@@ -1,7 +1,7 @@
 -- Tags: no-fasttest
 -- no-fasttest: the fast test does not build the encryption functions
 
--- An expression copied from the source can hold credentials, which `SHOW CREATE TABLE` masks, so copying it needs `SELECT` on the source.
+-- An expression copied from the source can hold credentials, which `SHOW CREATE TABLE` masks, so copying it needs `INHERIT TABLE SECRETS` on the source.
 
 DROP USER IF EXISTS {CLICKHOUSE_DATABASE:Identifier};
 CREATE USER {CLICKHOUSE_DATABASE:Identifier};
@@ -30,11 +30,15 @@ EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE constraint_copy AS cons
 -- an explicit engine inherits no storage definition, but the keys are still copied
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE order_by_copy AS order_by_src ENGINE = MergeTree; -- { serverError ACCESS_DENIED }
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE partition_by_copy AS partition_by_src ENGINE = MergeTree; -- { serverError ACCESS_DENIED }
--- an `Alias` gives the metadata of its target, so the copy needs `SELECT` on the target
-GRANT SELECT ON alias_engine_src TO {CLICKHOUSE_DATABASE:Identifier};
+-- an `Alias` gives the metadata of its target, so the copy needs `INHERIT TABLE SECRETS` on the target
+GRANT INHERIT TABLE SECRETS ON alias_engine_src TO {CLICKHOUSE_DATABASE:Identifier};
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE alias_engine_copy AS alias_engine_src ENGINE = MergeTree; -- { serverError ACCESS_DENIED }
 
+-- `SELECT` on the source is not enough
 GRANT SELECT ON * TO {CLICKHOUSE_DATABASE:Identifier};
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE default_copy AS default_src; -- { serverError ACCESS_DENIED }
+
+GRANT INHERIT TABLE SECRETS ON * TO {CLICKHOUSE_DATABASE:Identifier};
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE default_copy AS default_src;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE materialized_copy AS materialized_src;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE TABLE alias_copy AS alias_src;
