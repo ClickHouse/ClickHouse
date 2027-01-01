@@ -23,19 +23,19 @@ DROP TABLE IF EXISTS ts_str;
 CREATE TABLE ts_str ENGINE = TimeSeries;
 
 SELECT '--- one-character escapes, doubled backslash, enclosing quote ---';
-SELECT hex(value) FROM prometheusQuery('ts_str', $$"\a\b\f\n\r\t\v"$$, 1000);
-SELECT hex(value) FROM prometheusQuery('ts_str', $$"\\"$$, 1000);
-SELECT hex(value) FROM prometheusQuery('ts_str', $$"\""$$, 1000);
-SELECT hex(value) FROM prometheusQuery('ts_str', $$'\''$$, 1000);
+SELECT hex(value) FROM prometheusQuery('ts_str', $$"\a\b\f\n\r\t\v"$$, time = 1000);
+SELECT hex(value) FROM prometheusQuery('ts_str', $$"\\"$$, time = 1000);
+SELECT hex(value) FROM prometheusQuery('ts_str', $$"\""$$, time = 1000);
+SELECT hex(value) FROM prometheusQuery('ts_str', $$'\''$$, time = 1000);
 
 SELECT '--- byte escapes and code point escapes ---';
-SELECT value FROM prometheusQuery('ts_str', $$"\x51\x71"$$, 1000);
-SELECT hex(value) FROM prometheusQuery('ts_str', $$"\000\111\222\333"$$, 1000);
-SELECT value FROM prometheusQuery('ts_str', $$"Q\U00000071"$$, 1000);
-SELECT hex(value) FROM prometheusQuery('ts_str', $$"\U0001F600\U0010FFFF"$$, 1000);
+SELECT value FROM prometheusQuery('ts_str', $$"\x51\x71"$$, time = 1000);
+SELECT hex(value) FROM prometheusQuery('ts_str', $$"\000\111\222\333"$$, time = 1000);
+SELECT value FROM prometheusQuery('ts_str', $$"Q\U00000071"$$, time = 1000);
+SELECT hex(value) FROM prometheusQuery('ts_str', $$"\U0001F600\U0010FFFF"$$, time = 1000);
 
 SELECT '--- a literal in backticks keeps its backslashes ---';
-SELECT hex(value) FROM prometheusQuery('ts_str', $$`a\nb`$$, 1000);
+SELECT hex(value) FROM prometheusQuery('ts_str', $$`a\nb`$$, time = 1000);
 
 -- Known gap, left unasserted on purpose: the three hexadecimal forms hand a
 -- fixed-width substring to tryParseIntInBase<16>, which accepts a leading '+', so
@@ -47,31 +47,31 @@ SELECT hex(value) FROM prometheusQuery('ts_str', $$`a\nb`$$, 1000);
 -- cases below use only inputs whose correct result is not in doubt.
 
 SELECT '--- malformed: hexadecimal byte escape ---';
-SELECT * FROM prometheusQuery('ts_str', $$"\x"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\xZZ"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\x"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\xZZ"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
 
 SELECT '--- malformed: octal byte escape ---';
-SELECT * FROM prometheusQuery('ts_str', $$"\12"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\19a"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\12"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\19a"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
 -- three octal digits whose first digit is above 3 are always greater than 0xFF
-SELECT * FROM prometheusQuery('ts_str', $$"\400"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\500"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\600"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\777"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\400"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\500"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\600"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\777"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
 
 SELECT '--- malformed: four-digit code point escape ---';
-SELECT * FROM prometheusQuery('ts_str', $$"\u00"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\uZZZZ"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\uD800"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\u00"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\uZZZZ"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\uD800"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
 
 SELECT '--- malformed: eight-digit code point escape ---';
-SELECT * FROM prometheusQuery('ts_str', $$"\U00"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\UZZZZZZZZ"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\U00110000"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\U0000D800"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\U00"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\UZZZZZZZZ"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\U00110000"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\U0000D800"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
 
 SELECT '--- malformed: unknown escape, quote that does not enclose the literal ---';
-SELECT * FROM prometheusQuery('ts_str', $$"\q"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery('ts_str', $$"\'"$$, 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\q"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('ts_str', $$"\'"$$, time = 1000); -- { serverError CANNOT_PARSE_PROMQL_QUERY }
 
 DROP TABLE ts_str;

@@ -1694,9 +1694,10 @@ protected:
         const String & user_name,
         const String & password,
         Session & session,
-        const Poco::Net::SocketAddress & address)
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address)
     {
-        session.authenticate(user_name, password, address);
+        session.authenticate(user_name, password, address, connection_address);
     }
 
 public:
@@ -1709,7 +1710,8 @@ public:
         const String & user_name,
         Session & session,
         Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) = 0;
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address) = 0;
 
     [[nodiscard]] virtual AuthenticationType getType() const = 0;
 
@@ -1723,9 +1725,10 @@ public:
         const String & user_name,
         Session & session,
         [[maybe_unused]] Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) override
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address) override
     {
-        setPassword(user_name, "", session, address);
+        setPassword(user_name, "", session, address, connection_address);
     }
 
     [[nodiscard]] AuthenticationType getType() const override
@@ -2056,7 +2059,8 @@ public:
         const String & user_name,
         Session & session,
         Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) override
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address) override
     {
         const auto scram_salt = getScramSalt(user_name, session);
         if (scram_salt.kind == ScramSaltKind::UnsupportedConfiguration || scram_salt.kind == ScramSaltKind::NoScram)
@@ -2068,7 +2072,7 @@ public:
 
         const auto result = exchange(scram_salt.salt, mt);
         auto credentials = ScramSHA256Credentials(user_name, result.proof, result.auth_message, num_iterations, scram_salt.salt);
-        session.authenticate(credentials, address);
+        session.authenticate(credentials, address, connection_address);
         mt.send(Messaging::AuthenticationSASLFinal(
             Authentication::computeScramServerFinalMessage(credentials, session.getUserAuthenticatedWith())));
     }
@@ -2114,7 +2118,8 @@ public:
         const String & user_name,
         Session & session,
         Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address)
+        const Poco::Net::SocketAddress & address,
+        const Poco::Net::SocketAddress & connection_address)
     {
         try
         {
@@ -2138,7 +2143,7 @@ public:
                         /// `NoPasswordAuth` sends nothing before it logs in, so a denied login looks like any other.
                         try
                         {
-                            type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address);
+                            type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address, connection_address);
                         }
                         catch (...)
                         {
@@ -2147,7 +2152,7 @@ public:
                         }
                     }
                     else
-                        type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address);
+                        type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address, connection_address);
 
                     mt.send(Messaging::AuthenticationOk(), true);
                     LOG_DEBUG(log, "Authentication for user {} was successful.", user_name);
