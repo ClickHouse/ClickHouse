@@ -4,6 +4,7 @@
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <optional>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -47,7 +48,7 @@ public:
     /// every stored expression (the division of integers, the mode of `UNION`). But a pass that replaces
     /// something with its value in the session of that query has to skip the filters: `currentDatabase`
     /// in a filter is the database of the reader. See `AddDefaultDatabaseVisitor::visitDDLWithParent`.
-    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
+    VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> filters;
 
     /// A query can set the filter of one type more than once (`USING a, USING b`). The last one is in effect:
     /// `InterpreterCreateRowPolicyQuery` applies them in order. Every one of them is kept and is formatted,

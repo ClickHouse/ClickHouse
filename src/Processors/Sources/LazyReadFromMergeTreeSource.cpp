@@ -24,6 +24,7 @@ namespace Setting
 {
     extern const SettingsUInt64 preferred_block_size_bytes;
     extern const SettingsUInt64 preferred_max_column_in_block_size_bytes;
+    extern const SettingsUInt64 max_streams_for_merge_tree_reading;
     extern const SettingsBool merge_tree_use_const_size_tasks_for_remote_reading;
     extern const SettingsBool use_uncompressed_cache;
     extern const SettingsBool use_columns_cache;
@@ -54,7 +55,7 @@ LazyReadFromMergeTreeSource::LazyReadFromMergeTreeSource(
     , max_threads(max_threads_)
     , min_marks_for_concurrent_read(min_marks_for_concurrent_read_)
     , actions_settings(actions_settings_)
-    , reader_settings(reader_settings_)
+    , reader_settings(std::move(reader_settings_))
     , mutations_snapshot(std::move(mutations_snapshot_))
     , storage_snapshot(std::move(storage_snapshot_))
     , context(std::move(context_))
@@ -70,7 +71,11 @@ RangesInDataParts LazyReadFromMergeTreeSource::splitRanges(RangesInDataParts par
 {
     /// Split ranges to read more concurrently.
     /// We need to keep an order of parts and ranges, but we can read the same part from multiple readers.
-    const size_t marks_per_stream = total_marks / std::max<size_t>(max_threads, 1) + 1;
+    /// Asynchronous readers wait in the IO thread pool, not in a thread, so read with as many streams as a `ReadFromMergeTree` would.
+    size_t num_streams = max_threads;
+    if (reader_settings.use_asynchronous_read_from_pool && num_streams > 1)
+        num_streams = std::max<size_t>(num_streams, context->getSettingsRef()[Setting::max_streams_for_merge_tree_reading]);
+    const size_t marks_per_stream = total_marks / std::max<size_t>(num_streams, 1) + 1;
 
     RangesInDataParts split_parts_and_ranges;
 
@@ -361,6 +366,10 @@ VectorWithMemoryTracking<Names> LazyReadFromMergeTreeSource::splitColumnsIntoGro
     if (max_column_groups <= 1 || threads <= 1 || num_streams == 0)
         return column_groups;
 
+    /// This lazy read counts its rows (see `MergeTreeSelectProcessor::readsCountedRows`): each reader would count them again.
+    if (lazy_materializing_rows->projection_parts_by_parent_part_offsets)
+        return column_groups;
+
     /// Each reader would compute these values on its own instead of reading them.
     if ((mutations_snapshot && mutations_snapshot->hasDataMutations())
         || MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts_with_ranges, mutations_snapshot)
@@ -557,14 +566,11 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
                 /*index_build_context*/ nullptr,
                 lazy_materializing_rows);
 
+            const bool reads_counted_rows = processor->readsCountedRows();
             auto source = std::make_shared<MergeTreeSource>(std::move(processor), log_name);
             source->keepReadingOnPartialResult();
-
-            /// The readers of the other column groups read the same rows again.
-            if (column_group == 0)
+            if (!reads_counted_rows)
                 source->addTotalRowsApprox(total_rows);
-            else
-                source->doNotCountReadRows();
 
             processors.emplace_back(std::move(source));
         }

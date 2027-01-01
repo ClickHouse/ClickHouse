@@ -275,7 +275,7 @@ private:
         bad_index.reset();
         try
         {
-            auto new_connection = std::make_unique<DataNodeConnection>(nodes[0], settings.use_datanode_hostname,
+            auto new_connection = std::make_unique<DataNodeConnection>(nodes[0], settings,
                 settings.output_connect_timeout, settings.output_read_timeout, settings.output_write_timeout);
 
             ExtendedBlock header_block = block;
@@ -338,7 +338,8 @@ private:
     {
         PacketHeader header;
         header.offset_in_block = static_cast<Int64>(buffer_offset);
-        header.seqno = context.next_seqno++;
+        header.seqno = context.next_seqno;
+        ++context.next_seqno;
         header.last_packet_in_block = last;
         header.sync_block = sync_block;
         header.data_length = static_cast<Int32>(buffer.size());
@@ -545,7 +546,7 @@ private:
         const DatanodeInfo & source = nodes[*new_index > 0 ? *new_index - 1 : 1];
         try
         {
-            DataNodeConnection transfer(source, settings.use_datanode_hostname,
+            DataNodeConnection transfer(source, settings,
                 settings.output_connect_timeout, settings.output_read_timeout, settings.output_write_timeout);
             /// `OpTransferBlockProto` of `datatransfer.proto`, the same as `Sender.transferBlock` in Hadoop.
             String request;

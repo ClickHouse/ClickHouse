@@ -300,6 +300,11 @@ O cache de expressões compiladas é ativado/desativado pela configuração [`co
 
 Limpa o cache de condições de consulta.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Limpa o [cache de resultados de chamadas de IA](/pt-BR/reference/functions/regular-functions/ai-functions#ai-call-result-cache), que armazena as respostas dos provedores de IA.
+Seu tamanho é definido pela configuração do servidor `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 Limpa o cache de cabeçalhos de criptografia. Esse cache armazena os cabeçalhos de criptografia lidos no início de arquivos criptografados para evitar relê-los; seu tamanho é configurado pela configuração do servidor `encryption_header_cache_size`.
@@ -1056,10 +1061,9 @@ Os caches limpos incluem:
 * [página](#drop-page-cache)
 * [colunas](#drop-columns-cache)
 * [condição de consulta](#drop-query-condition-cache)
-* [cabeçalhos de criptografia](#drop-encryption-headers-cache)
 * Caches de bitmap de exclusão de `UNIQUE KEY`
 
-O [cache de consultas](#drop-query-cache) e o [cache do sistema de arquivos](#drop-filesystem-cache) são mantidos.
+O [cache de consultas](#drop-query-cache), o [cache do sistema de arquivos](#drop-filesystem-cache) e o [cache de cabeçalhos de criptografia](#drop-encryption-headers-cache) são mantidos.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 

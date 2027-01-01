@@ -1,0 +1,19 @@
+-- HTTP named session, after EXECUTE AS
+1	1
+1
+[1,1]
+[1]
+-- the target user directly
+[1,1]
+-- another named session without EXECUTE AS
+1
+-- a named session whose EXECUTE AS target is dropped
+1
+1
+-- a named session whose EXECUTE AS target is dropped still expires
+1
+1
+-- background queries after EXECUTE AS
+http	1	[1]
+native	1	[1]
+1	1

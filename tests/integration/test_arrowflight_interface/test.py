@@ -1,5 +1,6 @@
 # coding: utf-8
 
+import grpc
 import os
 import pytest
 import pyarrow as pa
@@ -33,7 +34,7 @@ node = cluster.add_instance(
 )
 
 
-def get_client():
+def get_client(username="user1", password="qwe123"):
     with open(os.path.join(SCRIPT_DIR, "certs/ca-cert.pem"), "rb") as file:
         tls_root_certs = file.read()
     client = flight.FlightClient(
@@ -41,9 +42,22 @@ def get_client():
         tls_root_certs=tls_root_certs,
         override_hostname=SSL_HOST,
     )
-    token = client.authenticate_basic_token("user1", "qwe123")
+    token = client.authenticate_basic_token(username, password)
     options = flight.FlightCallOptions(headers=[token])
     return client, options
+
+
+def get_sql_client(username, password):
+    with open(os.path.join(SCRIPT_DIR, "certs/ca-cert.pem"), "rb") as file:
+        tls_root_certs = file.read()
+    return FlightSQLClient(
+        host=node.ip_address,
+        port=8888,
+        tls_root_certs=tls_root_certs,
+        override_hostname=SSL_HOST,
+        username=username,
+        password=password,
+    )
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -992,3 +1006,150 @@ def test_table_function():
     assert node.query(
         "SELECT * FROM arrowFlight(flight1, dataset = 'mytable') ORDER BY id"
     ) == TSV([[1, "a"], [2, "b"], [3, "c"]])
+
+
+def test_ticket_and_poll_descriptor_not_usable_by_other_user():
+    node.query("CREATE TABLE mytable (id Int64) ORDER BY id")
+    node.query("INSERT INTO mytable VALUES (10), (20)")
+    node.query("CREATE USER OR REPLACE flight_other IDENTIFIED BY 'p2'")
+    try:
+        query = "SELECT id FROM mytable ORDER BY id"
+        client, options = get_client()
+        other, other_options = get_client("flight_other", "p2")
+
+        # The other user cannot read the table itself.
+        with pytest.raises(flight.FlightServerError, match="ACCESS_DENIED"):
+            other.do_get(flight.Ticket(query.encode()), other_options).read_all()
+
+        ticket = client.get_flight_info(
+            flight.FlightDescriptor.for_command(query), options
+        ).endpoints[0].ticket
+        with pytest.raises(pa.lib.ArrowKeyError, match="Ticket .* not found"):
+            other.do_get(ticket, other_options).read_all()
+        # The owner can use its ticket from another connection.
+        new_client, new_options = get_client()
+        assert new_client.do_get(ticket, new_options).read_all().column(
+            "id"
+        ).to_pylist() == [10, 20]
+
+        owner_sql = get_sql_client("user1", "qwe123")
+        poll = owner_sql.poll_flight_info(flight.FlightDescriptor.for_command(query))
+        descriptor = poll.flight_descriptor
+        with pytest.raises(grpc.RpcError) as error:
+            get_sql_client("flight_other", "p2").poll_flight_info(descriptor)
+        assert error.value.code() == grpc.StatusCode.NOT_FOUND
+        with pytest.raises(pa.lib.ArrowKeyError, match="Poll descriptor .* not found"):
+            other.get_schema(descriptor, other_options)
+        assert new_client.get_schema(descriptor, new_options).schema.names == ["id"]
+
+        while poll.flight_descriptor is not None:
+            poll = owner_sql.poll_flight_info(poll.flight_descriptor)
+        rows = pa.concat_tables(
+            [owner_sql.do_get(e.ticket).read_all() for e in poll.info.endpoints]
+        )
+        assert rows.column("id").to_pylist() == [10, 20]
+    finally:
+        node.query("DROP USER IF EXISTS flight_other")
+
+
+def test_ticket_of_dropped_user_not_usable_by_recreated_user():
+    node.query("CREATE TABLE mytable (id Int64) ORDER BY id")
+    node.query("INSERT INTO mytable VALUES (10), (20)")
+    node.query("CREATE USER OR REPLACE flight_dropped IDENTIFIED BY 'p1'")
+    node.query("GRANT SELECT ON mytable TO flight_dropped")
+    try:
+        client, options = get_client("flight_dropped", "p1")
+        ticket = client.get_flight_info(
+            flight.FlightDescriptor.for_command("SELECT id FROM mytable ORDER BY id"),
+            options,
+        ).endpoints[0].ticket
+        assert client.do_get(ticket, options).read_all().column(
+            "id"
+        ).to_pylist() == [10, 20]
+
+        node.query("DROP USER flight_dropped")
+        node.query("CREATE USER flight_dropped IDENTIFIED BY 'p2'")
+        new_client, new_options = get_client("flight_dropped", "p2")
+        with pytest.raises(pa.lib.ArrowKeyError, match="Ticket .* not found"):
+            new_client.do_get(ticket, new_options).read_all()
+    finally:
+        node.query("DROP USER IF EXISTS flight_dropped")
+
+
+def test_ticket_and_poll_descriptor_not_usable_with_narrower_grants():
+    node.query("CREATE TABLE mytable (id Int64) ORDER BY id")
+    node.query("INSERT INTO mytable VALUES (10), (20)")
+    node.query("CREATE TABLE other_table (id Int64) ORDER BY id")
+    node.query(
+        "CREATE USER OR REPLACE flight_limited IDENTIFIED WITH plaintext_password BY 'full', "
+        "plaintext_password BY 'limited' GRANTS (SELECT ON default.other_table), "
+        "plaintext_password BY 'limited_same' GRANTS (SELECT ON default.other_table), "
+        "plaintext_password BY 'limited_other' GRANTS (SELECT ON default.mytable)"
+    )
+    node.query("GRANT SELECT ON default.mytable TO flight_limited")
+    node.query("GRANT SELECT ON default.other_table TO flight_limited")
+    try:
+        query = "SELECT id FROM mytable ORDER BY id"
+        full, full_options = get_client("flight_limited", "full")
+        limited, limited_options = get_client("flight_limited", "limited")
+
+        # The password limited by GRANTS cannot read the table itself.
+        with pytest.raises(flight.FlightServerError, match="ACCESS_DENIED"):
+            limited.do_get(flight.Ticket(query.encode()), limited_options).read_all()
+
+        ticket = full.get_flight_info(
+            flight.FlightDescriptor.for_command(query), full_options
+        ).endpoints[0].ticket
+        with pytest.raises(pa.lib.ArrowKeyError, match="Ticket .* not found"):
+            limited.do_get(ticket, limited_options).read_all()
+        assert full.do_get(ticket, full_options).read_all().column(
+            "id"
+        ).to_pylist() == [10, 20]
+
+        full_sql = get_sql_client("flight_limited", "full")
+        poll = full_sql.poll_flight_info(flight.FlightDescriptor.for_command(query))
+        descriptor = poll.flight_descriptor
+        with pytest.raises(grpc.RpcError) as error:
+            get_sql_client("flight_limited", "limited").poll_flight_info(descriptor)
+        assert error.value.code() == grpc.StatusCode.NOT_FOUND
+        with pytest.raises(pa.lib.ArrowKeyError, match="Poll descriptor .* not found"):
+            limited.get_schema(descriptor, limited_options)
+        assert full.get_schema(descriptor, full_options).schema.names == ["id"]
+        while poll.flight_descriptor is not None:
+            poll = full_sql.poll_flight_info(poll.flight_descriptor)
+
+        # The limited password can use its own ticket, and so can another password with the same GRANTS clause.
+        own = limited.get_flight_info(
+            flight.FlightDescriptor.for_command("SELECT count() AS c FROM other_table"),
+            limited_options,
+        ).endpoints[0].ticket
+        assert limited.do_get(own, limited_options).read_all().column(
+            "c"
+        ).to_pylist() == [0]
+        same, same_options = get_client("flight_limited", "limited_same")
+        assert same.do_get(own, same_options).read_all().column("c").to_pylist() == [0]
+        # A password with another GRANTS clause cannot.
+        other, other_options = get_client("flight_limited", "limited_other")
+        with pytest.raises(pa.lib.ArrowKeyError, match="Ticket .* not found"):
+            other.do_get(own, other_options).read_all()
+    finally:
+        node.query("DROP USER IF EXISTS flight_limited")
+        node.query("DROP TABLE IF EXISTS other_table SYNC")
+
+
+def test_table_function_enum_check():
+    node.query("CREATE TABLE mytable (x Int8) ENGINE = MergeTree ORDER BY x")
+    node.query("INSERT INTO mytable VALUES (5), (7)")
+    node.query(
+        "CREATE TABLE enum_flight (x Enum8('a' = 5, 'b' = 6)) ENGINE = ArrowFlight(flight1, dataset = 'mytable')"
+    )
+    try:
+        assert "UNKNOWN_ELEMENT_OF_ENUM" in node.query_and_get_error(
+            "SELECT CAST(x, 'Int8') FROM enum_flight"
+        )
+        assert node.query(
+            "SELECT CAST(x, 'Int8') AS v FROM enum_flight ORDER BY v",
+            settings={"check_conversion_from_numbers_to_enum": 0},
+        ) == TSV([[5], [7]])
+    finally:
+        node.query("DROP TABLE enum_flight")

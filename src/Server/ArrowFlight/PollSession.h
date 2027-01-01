@@ -50,6 +50,7 @@ private:
     ContextPtr query_context;
     ThreadGroupPtr thread_group;
     BlockIO block_io;
+    /// Reset before every `block_io.on*()` call: those release the table locks, which its processors must not outlive.
     std::optional<PullingPipelineExecutor> executor;
     String schema;
     BlockModifier block_modifier;

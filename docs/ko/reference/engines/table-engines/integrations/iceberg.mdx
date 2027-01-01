@@ -139,7 +139,7 @@ ClickHouse는 Iceberg 테이블에 대한 SELECT 쿼리에서 파티션 프루�
 
 이 작업을 사용하려면 `allow_insert_into_iceberg`를 활성화하십시오.
 
-이 작업은 파티션 spec이 하나뿐이고 변경(evolution)된 적이 없는 Iceberg `format-version` 2 테이블에서만 지원됩니다. 선택한 파티션을 포함하는 각 매니페스트에는 다른 파티션의 파일이 없어야 합니다. 선택한 파티션과 다른 파티션이 하나의 매니페스트를 공유하면 작업은 테이블을 변경하지 않은 채 실패합니다. `iceberg_insert_single_manifest_for_all_partitions`가 활성화되어 있으면 `INSERT`의 각 삽입 스트림이 수신한 모든 파티션의 파일을 하나의 매니페스트에 기록합니다(`max_insert_threads = 1`이면 `INSERT`당 정확히 하나의 매니페스트). 따라서 다른 파티션과 같은 `INSERT`로 기록된 파티션은 삭제할 수 없습니다. 또한 영향을 받는 매니페스트에 동등 삭제(equality-delete) 파일이 포함되어 있으면 작업이 거부됩니다.
+이 작업은 파티션 명세(partition spec)가 하나뿐이고 변경(evolution)된 적이 없는 Iceberg `format-version` 2 테이블에서만 지원됩니다. 다른 파티션의 파일도 함께 포함하는 데이터 매니페스트(예: `INSERT` 시 머지된 매니페스트 또는 `iceberg_insert_single_manifest_for_all_partitions`가 활성화된 상태에서 기록된 매니페스트)는 삭제 대상 파티션의 파일을 제외한 형태로 재작성됩니다. 이러한 매니페스트를 재작성할 수 없는 경우(데이터 파일이 파일별 `key_metadata`로 암호화되어 있거나, ClickHouse가 기록할 수 없는 파티션 값을 포함하거나, 스키마(schema)에 `schema-id`가 없고 테이블 메타데이터에 속한 스키마도 아닌 경우)에는 테이블을 변경하지 않은 채 `NOT_IMPLEMENTED` 예외와 함께 작업이 실패합니다. 또한 영향을 받는 매니페스트에 동등 삭제(equality-delete) 파일이 포함되어 있거나, 삭제 매니페스트에 다른 파티션의 파일도 포함되어 있으면 작업이 거부됩니다.
 
 파티션 값은 `MergeTree`와 동일한 규칙을 따릅니다. 단일 컬럼 파티션에는 스칼라 리터럴을, 다중 컬럼 파티션에는 값으로 구성된 튜플을 전달하십시오:
 
@@ -180,6 +180,13 @@ OPTIMIZE TABLE example_table MANIFEST SETTINGS allow_experimental_iceberg_compac
 * `OPTIMIZE TABLE ... MANIFEST`는 Iceberg 테이블에서만 지원됩니다. 다른 테이블 엔진에 대해 실행하면 예외가 발생합니다.
 * `OPTIMIZE TABLE ... MANIFEST`는 Iceberg 형식 버전 2 테이블에서만 지원됩니다. 형식 버전 1 테이블에 대해 실행하면 예외가 발생하며, 형식 버전 3 테이블에 대해서도 마찬가지입니다. v3 행 계보(row-lineage) `first_row_id` 메타데이터가 아직 manifest 재작성을 거치는 과정에서 round-trip되지 않기 때문입니다.
 * `OPTIMIZE TABLE ... MANIFEST`는 데이터 파일에 파일별 `key_metadata`가 포함된 암호화된 Iceberg 테이블에서는 지원되지 않습니다. manifest 재작성 과정에서 이 암호화 메타데이터를 보존하는 기능이 아직 구현되지 않았으므로, 해당 구문은 `NOT_IMPLEMENTED` 예외를 발생시킵니다.
+
+### 삽입 시 매니페스트 파일 머지 {#manifest-merge-on-insert}
+
+`INSERT`를 실행할 때마다 테이블에 새 매니페스트 파일이 추가되므로, 컴팩션을 하지 않으면 매니페스트 파일 수가 삽입 횟수에 비례하여 늘어납니다. 다른 Iceberg writer와 마찬가지로 `INSERT`는 현재 스냅샷의 작은 매니페스트 파일을 같은 커밋 안에서 머지합니다. 실험적 설정은 필요하지 않으며 별도의 스냅샷도 생성되지 않습니다. 새 `append` 스냅샷은 동일한 데이터 파일을 나열하므로 매니페스트 계층만 재구성됩니다. 머지는 Iceberg 형식 버전 2 테이블에서만 수행되며, `iceberg_insert_merge_manifests` 설정(기본적으로 활성화됨)으로 끌 수 있습니다. 머지는 두 단계로 이루어집니다.
+
+* 새 매니페스트 파일을 포함하여 해당 파티션의 매니페스트 파일이 `iceberg_insert_manifest_min_count_to_merge`(기본값 `20`)개 이상이 되면, 파티션의 새 매니페스트 파일은 같은 단일 파티션에 속한 가장 최신 매니페스트 파일들의 엔트리를 최대 `iceberg_insert_manifest_target_size_bytes` 바이트까지 넘겨받습니다. 이 방식으로는 삽입과 파티션 명세(partition spec), 스키마(schema), 파일 포맷이 같은 매니페스트 파일만 머지되며, `iceberg_insert_single_manifest_for_all_partitions`가 활성화되어 있으면 머지되지 않습니다.
+* 남은 작은 데이터 매니페스트 파일은 파티션, 파티션 명세, 스키마와 관계없이, 새 스냅샷에서 그 수가 테이블 속성 `commit.manifest.min-count-to-merge`(속성이 설정되지 않았다면 `iceberg_manifest_min_count_to_compact` 설정, 기본값 `100`)를 초과하게 되면 더 적은 수의 더 큰 파일로 머지됩니다. 이렇게 머지된 매니페스트 파일은 여러 파티션에 걸쳐 있으며, 테이블 속성 `commit.manifest.target-size-bytes`(기본값 8 MiB)에 들어갈 수 있는 만큼의 엔트리를 담습니다. 데이터 매니페스트 파일은 그 크기의 절반 미만을 담고 있으면 작은 파일로 간주됩니다. 이보다 큰 파일은 그대로 유지되며, 암호화된 데이터 파일을 포함하거나 ClickHouse가 쓸 수 없는 파티션 값을 가진 매니페스트 파일도 마찬가지로 유지됩니다. 테이블 속성 `commit.manifest-merge.enabled`를 `false`로 설정하면 이 단계가 비활성화됩니다.
 
 ## 삭제된 행이 포함된 테이블 처리 {#deleted-rows}
 

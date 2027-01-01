@@ -45,7 +45,7 @@ ColumnPtr runReinterpret(const DataTypePtr & from_type, ColumnPtr from_column, c
 
     ColumnPtr type_const = DataTypeString().createColumnConst(1, target_type_name);
     ColumnWithTypeAndName from_arg(from_column, from_type, "x");
-    ColumnWithTypeAndName type_arg(type_const, std::make_shared<DataTypeString>(), "type");
+    ColumnWithTypeAndName type_arg(type_const, make_intrusive<DataTypeString>(), "type");
 
     ColumnsWithTypeAndName args{from_arg, type_arg};
 
@@ -64,7 +64,7 @@ ColumnPtr runReinterpret(const DataTypePtr & from_type, ColumnPtr from_column, c
 TEST(ReinterpretDecimalScale, SameWidthDifferentScale)
 {
     /// Decimal(38, 33) -> Decimal128(2): same physical type (Decimal128), declared scale must be 2.
-    auto from_type = std::make_shared<DataTypeDecimal<Decimal128>>(38, 33);
+    auto from_type = make_intrusive<DataTypeDecimal<Decimal128>>(38, 33);
     auto result = runReinterpret(from_type, makeOneRowDecimal<Decimal128>(33, Int128(123)), "Decimal128(2)");
 
     const auto & col_res = assert_cast<const ColumnDecimal<Decimal128> &>(*result);
@@ -75,7 +75,7 @@ TEST(ReinterpretDecimalScale, SameWidthDifferentScale)
 
 TEST(ReinterpretDecimalScale, Decimal64SameWidthDifferentScale)
 {
-    auto from_type = std::make_shared<DataTypeDecimal<Decimal64>>(18, 10);
+    auto from_type = make_intrusive<DataTypeDecimal<Decimal64>>(18, 10);
     auto result = runReinterpret(from_type, makeOneRowDecimal<Decimal64>(10, Int64(456)), "Decimal64(3)");
 
     const auto & col_res = assert_cast<const ColumnDecimal<Decimal64> &>(*result);
@@ -85,7 +85,7 @@ TEST(ReinterpretDecimalScale, Decimal64SameWidthDifferentScale)
 
 TEST(ReinterpretDecimalScale, Decimal256SameWidthDifferentScale)
 {
-    auto from_type = std::make_shared<DataTypeDecimal<Decimal256>>(76, 50);
+    auto from_type = make_intrusive<DataTypeDecimal<Decimal256>>(76, 50);
     auto result = runReinterpret(from_type, makeOneRowDecimal<Decimal256>(50, Int256(789)), "Decimal256(4)");
 
     const auto & col_res = assert_cast<const ColumnDecimal<Decimal256> &>(*result);
@@ -96,7 +96,7 @@ TEST(ReinterpretDecimalScale, Decimal256SameWidthDifferentScale)
 TEST(ReinterpretDecimalScale, SameWidthSameScalePreservesColumn)
 {
     /// When the scales already match, the column is returned as-is (no rebuild).
-    auto from_type = std::make_shared<DataTypeDecimal<Decimal128>>(38, 2);
+    auto from_type = make_intrusive<DataTypeDecimal<Decimal128>>(38, 2);
     auto result = runReinterpret(from_type, makeOneRowDecimal<Decimal128>(2, Int128(321)), "Decimal128(2)");
 
     const auto & col_res = assert_cast<const ColumnDecimal<Decimal128> &>(*result);
@@ -109,7 +109,7 @@ TEST(ReinterpretDecimalScale, DateTime64SameWidthDifferentScale)
     /// DateTime64 satisfies IsDataTypeDecimal and is a reachable reinterpret target
     /// (canBeReinterpretedAsNumeric accepts isDateTime64), so DateTime64(9) -> DateTime64(2)
     /// exercises the same scale-rebuild branch as the Decimal cases.
-    auto from_type = std::make_shared<DataTypeDateTime64>(9);
+    auto from_type = make_intrusive<DataTypeDateTime64>(9);
     auto result = runReinterpret(from_type, makeOneRowDecimal<DateTime64>(9, Int64(1700000000123456789LL)), "DateTime64(2)");
 
     const auto & col_res = assert_cast<const ColumnDecimal<DateTime64> &>(*result);
@@ -122,7 +122,7 @@ TEST(ReinterpretDecimalScale, Time64IsNotAReinterpretTarget)
     /// Time64 also satisfies IsDataTypeDecimal, but unlike DateTime64 it is not in the
     /// canBeReinterpretedAsNumeric gate, so reinterpret rejects it in getReturnTypeImpl
     /// before the scale-rebuild branch is ever reached. Document that it throws.
-    auto from_type = std::make_shared<DataTypeDecimal<Decimal64>>(18, 9);
+    auto from_type = make_intrusive<DataTypeDecimal<Decimal64>>(18, 9);
     try
     {
         runReinterpret(from_type, makeOneRowDecimal<Decimal64>(9, Int64(1)), "Time64(2)");

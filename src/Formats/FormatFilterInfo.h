@@ -4,6 +4,7 @@
 #include <exception>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
@@ -27,6 +28,7 @@ using FilterDAGInfoPtr = std::shared_ptr<FilterDAGInfo>;
 class ITopKThresholdTracker;
 using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
 class RuntimeFilterPruningPredicate;
+class AdaptivePrewhereStepOrder;
 
 /// The settings of the file format readers that change which row groups a read prunes or which
 /// physical column it binds a column to. They are folded into the query condition cache keys of files.
@@ -38,12 +40,13 @@ UInt64 fileFormatPruningSettingsSalt(const FormatSettings & format_settings);
 /// that cannot enter the query's top-K, and skip whole row groups / pages whose statistics prove
 /// the same, by comparing the sort column against the running threshold of the top-K heap
 /// (published by the sorting transforms into the shared tracker). The tracker carries the sort
-/// direction, NULLS FIRST/LAST and collation. Only supported by the Parquet format.
+/// direction, NULLS FIRST/LAST and collation. Supported by the Parquet and Vortex formats.
 struct FormatTopKFilterInfo
 {
     /// Name of the first ORDER BY column in the format's output block.
     String column_name;
     TopKThresholdTrackerPtr threshold_tracker;
+    bool single_sort_column = false;
     /// Hash of the planning-time parameters of the TopK (sort column and its type, number of sort
     /// columns, `LIMIT`, direction, NULLS FIRST/LAST, collation). Which row groups the filter lets
     /// through depends on these, so a query condition cache entry written by a TopK read is keyed
@@ -63,6 +66,24 @@ struct FormatTopKFilterInfo
 /// Throws INCORRECT_DATA if `type` at `path`, or any field nested in it, has no id in `field_ids` (a `ColumnMapper` storage encoding).
 void validateIcebergFieldIds(const DataTypePtr & type, const String & path, const ColumnNameToFieldId & field_ids);
 
+/// Iceberg `schema.name-mapping.default`: field ids by the names a field may have in a data file without field ids.
+struct IcebergNameMapping
+{
+    struct Field
+    {
+        std::optional<Int64> field_id;
+        /// Mapping of the struct fields, list `element`, map `key` and `value`.
+        std::shared_ptr<const IcebergNameMapping> nested;
+    };
+    UnorderedMapWithMemoryTracking<String, Field> fields;
+    /// Field ids (top level and in structs) to which some schema of the table gives a name that the mapping does not
+    /// map to them. Filled at the root only.
+    UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
+    /// Of the JSON text, a part of the cache keys of the files read through the mapping.
+    UInt64 hash = 0;
+};
+using IcebergNameMappingPtr = std::shared_ptr<const IcebergNameMapping>;
+
 /// Some formats needs to custom mapping between columns in file and clickhouse columns.
 class ColumnMapper
 {
@@ -81,11 +102,27 @@ public:
     {
         Field value;
         DataTypePtr type;
+        /// The defaults are keyed by the dot-joined names of the fields, and two fields of a schema can have the same one
+        /// (a column `s.c` and the field `c` of a struct `s`): each has its own default, and the id tells whose it is.
+        Int64 field_id = 0;
+        /// The field is a column: a top-level field of the schema, not a field of a struct.
+        bool is_column = false;
+    };
+
+    /// Which of the two fields a path is, if a column and a field of a struct have this dot-joined name. Every lookup states
+    /// it: the caller knows which field it means. A name that only one field has is this field, whatever the kind.
+    enum class IcebergPathKind : uint8_t
+    {
+        /// The column: a column name of a header, or the field that has a subcolumn path of it (a column name is resolved
+        /// before a subcolumn).
+        Column,
+        /// The field of a struct: an element of a tuple that a reader fills, or a struct in a column that has a requested field.
+        StructField,
     };
 
     using Paths = UnorderedSetWithMemoryTracking<String>;
     using FieldIds = UnorderedSetWithMemoryTracking<Int64>;
-    using IcebergInitialDefaults = UnorderedMapWithMemoryTracking<String, IcebergInitialDefault>;
+    using IcebergInitialDefaults = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<IcebergInitialDefault>>;
     using StructPaths = UnorderedMapWithMemoryTracking<String, String>;
 
     /// Reserved Iceberg field ids (https://iceberg.apache.org/spec/#reserved-field-ids) are in no schema: a data file field
@@ -131,21 +168,40 @@ public:
     [[nodiscard]] bool isIcebergTimeFieldId(Int64 field_id) const { return iceberg_time_field_ids.contains(field_id); }
     [[nodiscard]] bool hasIcebergTimeFieldIds() const { return !iceberg_time_field_ids.empty(); }
 
-    /// Iceberg `initial-default` of fields, keyed like the storage encoding.
-    void setIcebergInitialDefaults(IcebergInitialDefaults && iceberg_initial_defaults_)
+    /// Iceberg `initial-default` of fields, keyed like the storage encoding, with the defaults of all the fields that have one
+    /// dot-joined name. `iceberg_ambiguous_names_` has the names of the columns that are the dot-joined names of fields of
+    /// structs as well, and `iceberg_fields_of_ambiguous_columns_` has the paths of the fields of these columns (of a struct,
+    /// or the element of a list, or the key and the value of a map).
+    void setIcebergInitialDefaults(
+        IcebergInitialDefaults && iceberg_initial_defaults_, Paths && iceberg_ambiguous_names_, Paths && iceberg_fields_of_ambiguous_columns_)
     {
         iceberg_initial_defaults = std::move(iceberg_initial_defaults_);
+        iceberg_ambiguous_names = std::move(iceberg_ambiguous_names_);
+        iceberg_fields_of_ambiguous_columns = std::move(iceberg_fields_of_ambiguous_columns_);
     }
-    [[nodiscard]] const Field * getIcebergInitialDefault(const String & path) const
+    /// The default of the field that `path` is, with its type and the id of its field, or nullptr. Of a column and a field
+    /// of a struct with one name, neither gets the default of the other.
+    [[nodiscard]] const IcebergInitialDefault * findIcebergInitialDefault(const String & path, IcebergPathKind kind) const;
+    [[nodiscard]] const Field * getIcebergInitialDefault(const String & path, IcebergPathKind kind) const
     {
-        auto it = iceberg_initial_defaults.find(path);
-        return it == iceberg_initial_defaults.end() ? nullptr : &it->second.value;
+        const auto * initial_default = findIcebergInitialDefault(path, kind);
+        return initial_default ? &initial_default->value : nullptr;
     }
     /// The `initial-default` of the field `field` as a value of `type`, the type that a reader reads the field with. It can have only
     /// some of the elements of a struct, at any depth (a read of some of its subcolumns): they are taken from the default by name.
     /// If `path` is a subcolumn of the field (`l.y` of a list of structs `l`), the subcolumn of the field's default.
-    [[nodiscard]] std::optional<Field> getIcebergInitialDefault(const String & field, const String & path, const DataTypePtr & type) const;
-    void removeIcebergInitialDefault(const String & path) { iceberg_initial_defaults.erase(path); }
+    [[nodiscard]] std::optional<Field> getIcebergInitialDefault(
+        const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind) const;
+    /// The defaults of all the fields with the dot-joined name `path`, or nullptr if none has one.
+    [[nodiscard]] const VectorWithMemoryTracking<IcebergInitialDefault> * getIcebergInitialDefaultsOfName(const String & path) const
+    {
+        auto it = iceberg_initial_defaults.find(path);
+        return it == iceberg_initial_defaults.end() ? nullptr : &it->second;
+    }
+    /// Sets the default of the field `initial_default.field_id`, whose dot-joined name is `path`.
+    void setIcebergInitialDefault(const String & path, IcebergInitialDefault && initial_default);
+    /// Removes the default of the field `field_id`, whose dot-joined name is `path`: another field with this name keeps its own.
+    void removeIcebergInitialDefault(const String & path, Int64 field_id);
     [[nodiscard]] bool hasIcebergInitialDefaults() const { return !iceberg_initial_defaults.empty(); }
     /// 0 if there are no defaults.
     [[nodiscard]] UInt64 getIcebergInitialDefaultsHash() const;
@@ -161,8 +217,19 @@ public:
         auto it = iceberg_struct_paths.find(path);
         return it == iceberg_struct_paths.end() ? nullptr : &it->second;
     }
+    /// Whether the schema has a column (a top-level field) with the name `name`. A reader names a field inside a column by a
+    /// dot-joined path in which the lists are not named (`a.b` is the field `b` of a struct `a`, and of the structs of a list
+    /// `a`), and a column can have this name too. A requested column with the name of a column is this column: a column name is
+    /// resolved before a subcolumn.
+    [[nodiscard]] bool isIcebergColumnName(const String & name) const;
     /// The path of the struct, list or map that has the field `path`, empty for a top-level field.
     [[nodiscard]] String getIcebergParentPath(const String & path) const;
+    /// Which of the two fields has the field `path`, if a column and a field of a struct have the dot-joined name
+    /// `getIcebergParentPath(path)`. The field `zip` of the struct `extra` of a column `address` is not in a column `address.extra`.
+    [[nodiscard]] IcebergPathKind getIcebergParentKind(const String & path) const
+    {
+        return iceberg_fields_of_ambiguous_columns.contains(path) ? IcebergPathKind::Column : IcebergPathKind::StructField;
+    }
     /// The field of the storage encoding that is the subcolumn path `path` or has it as a subcolumn (the longest such prefix,
     /// reached from `root`, the top level or a struct under a list or map, through structs only), empty if none.
     [[nodiscard]] String getIcebergFieldPath(const String & path, const String & root = {}) const;
@@ -170,6 +237,9 @@ public:
     /// Built from an Iceberg schema: a writer stores values in the physical types the Iceberg spec gives them.
     void setIcebergSchema() { is_iceberg_schema = true; }
     [[nodiscard]] bool isIcebergSchema() const { return is_iceberg_schema; }
+
+    void setIcebergNameMapping(IcebergNameMappingPtr iceberg_name_mapping_) { iceberg_name_mapping = std::move(iceberg_name_mapping_); }
+    [[nodiscard]] const IcebergNameMappingPtr & getIcebergNameMapping() const { return iceberg_name_mapping; }
 
     /// clickhouse_column_name -> format_column_name (just join the maps above by field_id).
     [[nodiscard]] std::pair<ColumnNameMap, ColumnNameMap> makeMapping(const FieldIdToColumnName & format_encoding) const;
@@ -185,7 +255,10 @@ private:
     FieldIds iceberg_time_field_ids;
     bool is_iceberg_schema = false;
     IcebergInitialDefaults iceberg_initial_defaults;
+    Paths iceberg_ambiguous_names;
+    Paths iceberg_fields_of_ambiguous_columns;
     StructPaths iceberg_struct_paths;
+    IcebergNameMappingPtr iceberg_name_mapping;
 };
 
 using ColumnMapperPtr = std::shared_ptr<ColumnMapper>;
@@ -279,6 +352,10 @@ private:
     bool prewhere_pass_condition_built TSA_GUARDED_BY(prewhere_pass_condition_mutex) = false;
     std::shared_ptr<const KeyCondition> prewhere_pass_condition TSA_GUARDED_BY(prewhere_pass_condition_mutex);
 
+    std::mutex prewhere_step_order_mutex;
+    bool prewhere_step_order_built TSA_GUARDED_BY(prewhere_step_order_mutex) = false;
+    std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order TSA_GUARDED_BY(prewhere_step_order_mutex);
+
 public:
     using SetHashes = std::shared_ptr<const VectorWithMemoryTracking<UInt64>>;
 
@@ -316,6 +393,14 @@ public:
     /// filter rows, or if the condition cannot show that every row passes (see `KeyCondition::isRelaxed`).
     /// Call after `initKeyConditionOnce`.
     std::shared_ptr<const KeyCondition> getPrewherePassCondition(const Block & keys);
+
+    /// The step order shared by the formats that share this struct, or that of the struct given to
+    /// `sharePrewhereStepOrder`, see `AdaptivePrewhereStepOrder`. Null if the context has expired or `create`
+    /// makes none, as when `parquet_adaptive_prewhere_step_order` is off. Only Parquet uses it.
+    std::shared_ptr<AdaptivePrewhereStepOrder> getPrewhereStepOrder();
+
+    /// Makes this struct, a copy of `other` with the same `prewhere_info`, return the step order of `other`.
+    void sharePrewhereStepOrder(FormatFilterInfo & other);
 
     /// The query condition cache key of the rows `filter_actions_dag` and `prewhere_info` keep, if
     /// the condition is deterministic and covers `prewhere_info`.

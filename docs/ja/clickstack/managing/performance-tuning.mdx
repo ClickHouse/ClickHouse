@@ -835,9 +835,7 @@ Map 添字形式にフォールバックします。
   有効期限 (TTL) ポリシーを設定している場合 (推奨)、書き込みを受けなくなった古い主キーのテーブルは、データの有効期限切れに伴って徐々に空になります。これらのテーブルは監視し、データがなくなった段階で定期的にクリーンアップする必要があります。現時点では、このクリーンアップは手動で行います。
 </Info>
 
-<div id="row-lookup-block-columns">
-  ### blockカラムによる行ルックアップの高速化 {#row-lookup-block-columns}
-</div>
+### blockカラムによる行ルックアップの高速化 {#row-lookup-block-columns}
 
 デフォルトのClickStackログスキーマでは、クエリパフォーマンスに直接
 影響するわけではないものの、ClickStack UIでの行詳細のルックアップを
@@ -860,15 +858,12 @@ ClickStack はテーブルの `CREATE` ステートメントからこの設定�
 両方のカラムが有効になっている場合は、より簡潔な `WHERE` 句を自動的に生成します。アプリケーションの
 設定を変更する必要はありません。
 
-既存のログまたはトレース テーブルでこの最適化を有効にするには:
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-これらの設定は、`ALTER` 後に書き込まれたデータに適用されます。既存のパーツは、
-マージによって書き換えられるまでは引き続き古い行単位のルックアップを使用します。
+これら 2 つの設定は、テーブル作成時にのみ指定できます。既存のテーブルに対して
+`ALTER TABLE ... MODIFY SETTING` で変更することはできません。既存の
+パーツは書き込まれた時点のカラム構成を保持するため、そこに含まれる
+`(_block_number, _block_offset)` の組が一意にならないためです。既存のログまたはトレース テーブルで
+この最適化を有効にするには、両方の設定を有効にした新しいテーブルを作成し、`INSERT ... SELECT` でデータをコピーしてください。
+既存のテーブルで許可される変更は、両方の設定を同時に無効化することのみです。
 
 <div id="exploiting-materialized-views">
   ## 最適化 5. materialized view の活用 {#exploiting-materialized-views}

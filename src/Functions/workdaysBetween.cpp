@@ -126,7 +126,7 @@ public:
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -149,7 +149,7 @@ public:
         WorkdayCalendar calendar(weekend, std::move(holidays));
 
         /// The cast uses the time zone of the argument for DateTime and DateTime64.
-        auto date_type = std::make_shared<DataTypeDate32>();
+        auto date_type = make_intrusive<DataTypeDate32>();
         ColumnPtr col_from = castColumn(arguments[0], date_type);
         ColumnPtr col_to = castColumn(arguments[1], date_type);
 

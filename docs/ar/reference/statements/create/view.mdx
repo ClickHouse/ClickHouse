@@ -431,6 +431,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 * `refresh_retry_max_backoff_ms` - الحد الأقصى للزيادة الأسية في مدة التأخير بين محاولات التحديث. القيمة الافتراضية: 60000 مللي ثانية (دقيقة واحدة).
 * `all_replicas` - في [قاعدة بيانات Replicated](/ar/reference/engines/database-engines/replicated) مع `APPEND`، يحدّد ما إذا كانت جميع النسخ المتماثلة تُحدَّث بشكل مستقل، أو ما إذا كانت نسخة متماثلة واحدة فقط تُجري التحديث في كل وقت مجدول. لا يمكن تغيير هذا الإعداد بعد إنشاء العرض. القيمة الافتراضية: `false`.
 * `refresh_coordination_jitter_ms` - إذا كانت عمليات التحديث منسَّقة عبر النسخ المتماثلة، فإن كل نسخة متماثلة تنتظر مدة تأخير عشوائية لا تتجاوز هذه القيمة قبل بدء تحديث حان موعده، بحيث تتوزع عمليات التحديث على النسخ المتماثلة حتى من دون `RANDOMIZE FOR`. لا تنعكس مدة التأخير هذه في `next_refresh_time`. تؤدي القيمة 0 إلى تعطيل التأخير. القيمة الافتراضية: 1000 مللي ثانية.
+* `allow_refresh` - يحدّد ما إذا كانت هذه النسخة المتماثلة تبدأ عمليات التحديث. إذا كانت القيمة `false`، فلن تبدأ النسخة المتماثلة أي عمليات تحديث جديدة، وسيُستكمل التحديث الجاري بالفعل، وسيعرض [`system.view_refreshes`](/ar/reference/system-tables/view_refreshes) الحالة `RefreshNotAllowed`. في ClickHouse Cloud، يمكن تغيير هذا الإعداد لخدمة واحدة باستخدام [`MODIFY SETTING ... ON LOCAL GROUP`](/ar/reference/statements/alter/setting#on-local-group)، كأن يُقتصر تحديث عرضٍ ما على خدمة واحدة فقط ضمن المستودع. القيمة الافتراضية: `true`.
 
 ### تغيير معلمات التحديث {#changing-refresh-parameters}
 

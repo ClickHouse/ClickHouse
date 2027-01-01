@@ -22,7 +22,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 
 #include <DataTypes/DataTypesNumber.h>
 
@@ -44,7 +44,7 @@ namespace
 
 SharedHeader numbersHeader()
 {
-    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "number")});
+    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "number")});
 }
 
 Pipe numbersSource(size_t chunks, size_t rows_per_chunk, UInt64 first, UInt64 stride)
@@ -116,7 +116,7 @@ void addFunction(
     std::initializer_list<UInt64> constants = {})
 {
     ActionsDAG dag(plan.getCurrentHeader()->getNamesAndTypesList());
-    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto type = make_intrusive<DataTypeUInt64>();
 
     ActionsDAG::NodeRawConstPtrs arguments{&dag.findInOutputs(input_name)};
     for (const UInt64 constant : constants)
@@ -163,13 +163,17 @@ void addLimit(QueryPlan & plan, UInt64 limit)
 void addAggregatingStep(
     QueryPlan & plan, const String & key_name, size_t max_block_size, size_t max_threads, const SortDescription & order, size_t in_order_max_block_bytes)
 {
-    Aggregator::Params params(
-        Names{key_name}, AggregateDescriptions{}, /*overflow_row=*/ false, max_threads, max_block_size, 0.5f,
-        /*serialize_string_with_zero_byte=*/ false, /*enable_packed_string_keys=*/ true, /*enable_fixed_and_packed_string_keys=*/ true);
+    AggregationDescription description(
+        plan.getCurrentHeader(), Names{key_name}, AggregateDescriptions{}, /*grouping_sets_=*/ {}, {.final = true, .only_merge = true}, {});
+    AggregationSettings settings{
+        .max_block_size = max_block_size,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+        .max_threads = max_threads,
+    };
 
     plan.addStep(std::make_unique<AggregatingStep>(
-        plan.getCurrentHeader(), std::move(params), GroupingSetsParamsList{}, /*final=*/ true, max_block_size, in_order_max_block_bytes,
-        max_threads, max_threads, /*storage_has_evenly_distributed_read=*/ false, /*group_by_use_nulls=*/ false, order, order,
+        std::move(description), std::move(settings), in_order_max_block_bytes,
+        max_threads, max_threads, /*storage_has_evenly_distributed_read=*/ false, order, order,
         /*should_produce_results_in_order_of_bucket_number=*/ false, /*memory_bound_merging_of_aggregation_results_enabled=*/ false,
         /*explicit_sorting_required_for_aggregation_in_order=*/ false));
 }
@@ -191,20 +195,33 @@ void addHashJoin(
     const auto header = plan.getCurrentHeader();
     const auto build_header = build.getCurrentHeader();
 
-    auto table_join = std::make_shared<TableJoin>(context->getSettingsRef(), JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->getTableJoin().kind = JoinKind::Inner;
-    table_join->getTableJoin().strictness = JoinStrictness::All;
-    table_join->addDisjunct();
-    table_join->getClauses().back().addKey(key_name, build_key_name, /*null_safe_comparison=*/ false);
-    table_join->setColumnsFromJoinedTable(build_header->getNamesAndTypesList(), header->getNameSet(), "", header->getNamesAndTypesList());
-    table_join->setColumnsAddedByJoin(build_header->getNamesAndTypesList());
+    /// The join returns all the columns of the left input and then all the columns of the right input.
+    auto join_spec = std::make_shared<JoinSpec>();
+    join_spec->left_header = header;
+    join_spec->right_header = build_header;
+    join_spec->kind = JoinKind::Inner;
+    join_spec->strictness = JoinStrictness::All;
+    join_spec->clauses.emplace_back().keys.push_back(
+        {.left = header->getPositionByName(key_name), .right = build_header->getPositionByName(build_key_name), .null_safe = false});
+    ColumnsWithTypeAndName result_columns;
+    for (auto side : {JoinTableSide::Left, JoinTableSide::Right})
+    {
+        const auto & side_header = side == JoinTableSide::Left ? *header : *build_header;
+        for (size_t position = 0; position < side_header.columns(); ++position)
+        {
+            join_spec->outputs.push_back({side, position});
+            result_columns.push_back(side_header.getByPosition(position));
+        }
+    }
+    join_spec->result_header = std::make_shared<const Block>(Block(std::move(result_columns)));
+    join_spec->validate();
 
-    auto output_names = header->getNameSet();
-    output_names.merge(build_header->getNameSet());
+    auto parameters = std::make_shared<JoinParameters>();
+    parameters->spec = std::move(join_spec);
+    parameters->settings = JoinSettings(context->getSettingsRef(), JoinAnalyzeMode::None);
 
-    auto join = HashJoin::create(table_join, build_header, HashJoinBuildLayout::twoLevel(max_streams));
-    auto step = std::make_unique<JoinStep>(
-        header, build_header, std::move(join), max_block_size, 0, 0, max_streams, std::move(output_names), /*use_new_analyzer=*/ true);
+    auto join = HashJoin::create(parameters, build_header, HashJoinBuildLayout::twoLevel(max_streams));
+    auto step = std::make_unique<JoinStep>(header, build_header, std::move(join), max_block_size, 0, 0, max_streams);
 
     QueryPlanPtrs sides;
     sides.push_back(std::make_unique<QueryPlan>(std::move(plan)));

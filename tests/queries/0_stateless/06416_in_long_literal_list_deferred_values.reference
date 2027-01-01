@@ -1,0 +1,25 @@
+Tuple(Int8, Int8, Int8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
+(-1, -2, -3, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39)
+(-1,-2,-3,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39)
+41
+79
+(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 18446744073709551615)
+(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,18446744073709551615)
+40
+(\'a\\\'b\', \'c\\\\d\', \'e\\nf\', \'\', \'é\', \'s0\', \'s1\', \'s2\', \'s3\', \'s4\', \'s5\', \'s6\', \'s7\', \'s8\', \'s9\', \'s10\', \'s11\', \'s12\', \'s13\', \'s14\', \'s15\', \'s16\', \'s17\', \'s18\', \'s19\', \'s20\', \'s21\', \'s22\', \'s23\', \'s24\', \'s25\', \'s26\', \'s27\', \'s28\', \'s29\', \'s30\', \'s31\', \'s32\', \'s33\', \'s34\', \'s35\', \'s36\', \'s37\', \'s38\', \'s39\')
+('a\'b','c\\d','e\nf','','é','s0','s1','s2','s3','s4','s5','s6','s7','s8','s9','s10','s11','s12','s13','s14','s15','s16','s17','s18','s19','s20','s21','s22','s23','s24','s25','s26','s27','s28','s29','s30','s31','s32','s33','s34','s35','s36','s37','s38','s39')
+6
+Tuple(String, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
+(\'x\', 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39)
+('x',0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39)
+0	0	962
+0	1	1
+1	0	1
+1	1	37
+0	12
+1	38
+            CONSTANT id: 6, constant_value: Tuple_(Int64_-1, Int64_-2, Int64_-3, UInt64_2, UInt64_3, UInt64_4, UInt64_5, UInt64_6, UInt64_7, UInt64_8, UInt64_9, UInt64_10, UInt64_11, UInt64_12, UInt64_13, UInt64_14, UInt64_15, UInt64_16, UInt64_17, UInt64_18, UInt64_19, UInt64_20, UInt64_21, UInt64_22, UInt64_23, UInt64_24, UInt64_25, UInt64_26, UInt64_27, UInt64_28, UInt64_29, UInt64_30, UInt64_31, UInt64_32, UInt64_33, UInt64_34, UInt64_35, UInt64_36, UInt64_37, UInt64_38, UInt64_39), constant_value_type: Tuple(Int8, Int8, Int8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8)
+          CONSTANT id: 8, constant_value: UInt64_1, constant_value_type: UInt8
+82
+80
+2

@@ -11,6 +11,7 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并由 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
@@ -21,6 +22,16 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "`GROUP BY` 的两级转换仅将聚合状态占用的内存与 `group_by_two_level_threshold_bytes` 进行比较，该内存由专用的内存跟踪器测量（https:\/\/github.com\/ClickHouse\/ClickHouse\/pull\/107490）。在 26.7 之前，比较的是整个查询内存使用量的增长量。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "新增设置，用于选择 `GROUP BY` 两级转换测量聚合内存的方式。该设置所控制的变更已在 26.7 中发布，其导致的内存回归问题已在 26.9 中修复。"}]}]} />
 
 使用聚合专用的内存跟踪器测量聚合状态的大小，并将其与 `group_by_two_level_threshold_bytes` 进行比较。禁用时，大小按聚合创建以来整个查询内存使用量的增长量计算，因此即使聚合状态很小，也可能被转换为两级。
+
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置"}]}]} />
+
+启用后，对于同一用户的相同请求，如果服务器已在当前查询或之前的查询中收到过响应，AI 函数将直接复用该响应，而不会再次向提供商发送请求。`temperature` 非零的请求始终会发送。缓存大小由服务器设置 [`ai_call_result_cache_size`](/zh/reference/settings/server-settings/settings) 指定。
 
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
@@ -46,18 +57,18 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 ## use_columns_cache {#use_columns_cache}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "新增实验性设置，用于为 MergeTree 表启用列缓存，默认禁用。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "列缓存已进入 Beta 阶段。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "新增实验性设置，用于为 MergeTree 表启用列缓存，默认禁用。"}]}]} />
 
 是否使用列缓存。可取值为 0 或 1。默认值为 0 (禁用) 。
 列缓存用于存储从 `MergeTree` 表中反序列化得到的列，从而避免对热点数据反复进行解压缩和反序列化。对于针对相同数据的重复查询，这可以显著降低延迟。缓存以表 UUID、数据分区片段名称、列名以及一个条带 (由约 65536 行的连续粒度组成) 为键。
 
 由于缓存条目以表 UUID 为键，因此该缓存仅对会分配 UUID 的数据库中的表生效，例如 `Atomic`、`Replicated` 和 `Shared` (ClickHouse Cloud 中的默认数据库引擎) ；旧版 `Ordinary` 数据库中的 `MergeTree` 表的 UUID 为空，会静默忽略此设置。
 
-该缓存同时适用于 wide 数据分区片段和 compact 数据分区片段，也包括投影的数据分区片段。
+该缓存同时适用于 wide 数据分区片段和紧凑数据部件，也包括投影的数据分区片段。
 
 每个缓存条目保存某个条带内的一段连续粒度：只有当某个粒度从第一行到最后一行都被完整读取后，它才会进入缓存；从缓存读取时按粒度逐个提供数据；不同读取操作写入的范围会被合并，因此即使各次读取将同一个数据分区片段划分为不同的标记范围，也能共享这些缓存条目。
 

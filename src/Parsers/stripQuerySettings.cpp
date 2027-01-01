@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -97,7 +98,7 @@ ASTPtr findOwningChild(const IAST & owner, const IAST * raw)
 template <typename Visitor>
 void visitAllNodes(const ASTPtr & ast, Visitor && visit)
 {
-    std::vector<IAST *> nodes_to_process{ast.get()};
+    VectorWithMemoryTracking<IAST *> nodes_to_process{ast.get()};
     while (!nodes_to_process.empty())
     {
         auto * node = nodes_to_process.back();
