@@ -736,9 +736,8 @@ bool isSubcolumnOfDefaultValue(const NameAndTypePair & column)
         || DataTypeFactory::instance().get(type->getName())->hasSubcolumn(column.getSubcolumnName());
 }
 
-/// `addMissingDefaults` gives a member of a `Nested` that a child lacks (`n.b`) the sizes of a member in the stream (`n.a`).
-/// Returns one such member for each `Nested` that needs it, or, if the child stores none without a default, the arrays of
-/// this `Nested` that the query reads. An array that only a filter reads is not in `header`.
+/// For each `Nested` with a requested member that the child lacks: one stored member to read for the sizes, or, if the child
+/// stores none without a default, the arrays of this `Nested` that the query reads outside its filters.
 Names getNestedSizesSourcesToRead(
     const Names & column_names,
     const NameSet & column_names_to_read,
@@ -775,7 +774,6 @@ Names getNestedSizesSourcesToRead(
         if (member_name.empty() || !is_granted(source.name))
             continue;
 
-        /// A member that is not an array in the `Merge` table does not give sizes, whether the query reads it or not.
         const auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, source.name);
         if (merge_column && !isArray(merge_column->type))
             continue;
@@ -1832,7 +1830,6 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             const auto * merge_tree
                 = loaded_merge_tree ? loaded_merge_tree.get() : dynamic_cast<const MergeTreeData *>(&nested_storage_snapshot->storage);
             const bool share_nested_offsets = !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-            /// If set, the only columns of the child whose sizes the missing members of a `Nested` take.
             std::optional<NameSet> nested_sizes_sources;
 
             Names column_names_as_aliases;
@@ -2025,7 +2022,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                             modified_query_info.prewhere_info->prewhere_actions.tryRestoreColumn(source);
                         if (modified_query_info.row_level_filter)
                             modified_query_info.row_level_filter->actions.tryRestoreColumn(source);
-                        /// Any other array is here only because the query reads it, so what it is made of is already read.
+                        /// A source that is not physical comes from the query, so what it is made of is already read.
                         if (child_table_columns.hasPhysical(source) && resolved_column_names_set.emplace(source).second)
                             resolved_column_names.push_back(std::move(source));
                     }
@@ -3609,7 +3606,6 @@ void ReadFromMerge::convertAndFilterSourceStream(
             }
         }
 
-        /// The missing members of its `Nested` take the sizes of this column below.
         if (nested_sizes_sources)
             std::erase_if(columns_to_drop, [&](const auto & column_name) { return nested_sizes_sources->contains(column_name); });
 
