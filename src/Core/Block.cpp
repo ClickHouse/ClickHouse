@@ -453,18 +453,31 @@ void Block::erase(size_t position)
 
 void Block::eraseImpl(size_t position)
 {
+    const String name = std::move(data[position].name);
     data.erase(data.begin() + position);
 
+    bool is_erased_from_index = false;
     for (auto it = index_by_name.begin(); it != index_by_name.end();)
     {
         if (it->second == position)
+        {
             it = index_by_name.erase(it);
+            is_erased_from_index = true;
+        }
         else
         {
             if (it->second > position)
                 --it->second;
             ++it;
         }
+    }
+
+    /// Another column can have the same name.
+    if (is_erased_from_index && index_by_name.size() < data.size())
+    {
+        auto it = std::ranges::find(data, name, &ColumnWithTypeAndName::name);
+        if (it != data.end())
+            index_by_name.emplace(name, it - data.begin());
     }
 }
 
