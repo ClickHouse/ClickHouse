@@ -744,7 +744,10 @@ private:
             static_cast<void>(group_format.checkedEnd(block, null_group, streamed));
             if constexpr (supports_adaptive_range<Method>)
                 if (!null_group)
-                    check_key(group_format.readKey(block.data(), 0));
+                {
+                    const char * record = block.data();
+                    check_key(group_format.readKey(record, 0));
+                }
         }
         else
             check_records(group_format);
