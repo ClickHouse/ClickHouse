@@ -196,7 +196,7 @@ bool S3TablesCatalog::tryGetTableMetadata(
         LOG_DEBUG(log, "S3 Tables: no vended credentials for {}.{}, injecting catalog IAM credentials", namespace_name, table_name);
         result.withStorageCredentials();
         result.setStorageCredentials(
-            DB::S3::toAWSKeys(credentials_provider->GetAWSCredentials()),
+            DB::S3::toStorageCredentials(credentials_provider->GetAWSCredentials()),
             std::make_shared<DB::S3::AWSCredentialsSource>(credentials_provider));
     }
 
