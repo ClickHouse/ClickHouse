@@ -202,13 +202,14 @@ ActionsDAG buildDefaultsActions(
 {
     /// All defaults are resolved at once, like in `CREATE TABLE`: a default can use an alias that another default declares.
     /// The value of an available column is not its default, so such a default gets another name.
+    size_t name_index = 0;
     for (const auto & column : available_columns)
     {
         auto description = columns.get(column.name);
         if (description.default_desc.expression && containsAlias(description.default_desc.expression))
         {
             do
-                description.name = "__default_of_" + description.name;
+                description.name = "__default_" + std::to_string(name_index++);
             while (columns.has(description.name));
             columns.add(std::move(description));
         }

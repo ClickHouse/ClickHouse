@@ -1,17 +1,17 @@
 -- https://github.com/ClickHouse/ClickHouse/issues/148619
 -- A default of a `Buffer` column that the destination lacks is computed from the columns it reads, whatever the query selects.
 
-SET send_logs_level = 'error'; -- the read warns about each missing column
+SET send_logs_level = 'fatal'; -- the read warns about each missing column
 
 DROP TABLE IF EXISTS buf;
 DROP TABLE IF EXISTS dst;
 
-CREATE TABLE dst (k UInt64, a UInt64, arr Array(UInt8), s String, b UInt64, __default_of_b UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE dst (k UInt64, a UInt64, arr Array(UInt8), s String, b UInt64, __default_0 UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO dst VALUES (1, 100, [1, 2, 3], '[1,2,3]', 105, 0), (3, 200, [4], '[4]', 7, 0);
 
 CREATE TABLE buf
 (
-    k UInt64, a UInt64, arr Array(UInt8), s Array(UInt8), b UInt64 DEFAULT a + (5 AS p), __default_of_b UInt64,
+    k UInt64, a UInt64, arr Array(UInt8), s Array(UInt8), b UInt64 DEFAULT a + (5 AS p), __default_0 UInt64,
     x UInt64 DEFAULT a + 1,
     y UInt64 DEFAULT x + 10,
     m UInt64 MATERIALIZED a + 2,
@@ -57,6 +57,9 @@ SELECT k, x FROM buf ORDER BY k;
 DROP ROW POLICY p ON buf;
 
 -- { echoOff }
+
+INSERT INTO dst (k, s) VALUES (4, 'not an array');
+SELECT k, l FROM buf FORMAT Null; -- { serverError CANNOT_READ_ARRAY_FROM_TEXT }
 
 DROP TABLE buf;
 DROP TABLE dst;
