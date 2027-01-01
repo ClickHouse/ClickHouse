@@ -200,7 +200,8 @@ void ExecutorTasks::pushTasks(Queue & queue, Queue & async_queue, ExecutionThrea
     if (!queue.empty() && !has_fast_tasks.load(std::memory_order_relaxed)
         && context.num_scheduled_local_tasks < ExecutionThreadContext::max_scheduled_local_tasks
         && !(num_threads == 1 && (!async_queue.empty() || has_async_tasks.load(std::memory_order_relaxed))
-            && clock_gettime_ns(CLOCK_MONOTONIC_COARSE) - context.last_async_poll_ns >= ExecutionThreadContext::max_ns_without_async_poll))
+            && clock_gettime_ns_adjusted(context.last_async_poll_ns, CLOCK_MONOTONIC_COARSE) - context.last_async_poll_ns
+                >= ExecutionThreadContext::max_ns_without_async_poll))
     {
         ++context.num_scheduled_local_tasks;
         context.setTask(queue.front());
