@@ -121,10 +121,13 @@ PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
     , secure_required(secure_required_)
     , default_session_user(std::move(default_session_user_))
 {
+    /// A config reload can recreate only some of the listeners, and all of them must send the same salt for a name.
+    static const String mock_salt_secret = loadMockSaltSecret(server);
+
     auth_methods =
     {
         std::make_shared<PostgreSQLProtocol::PGAuthentication::NoPasswordAuth>(),
-        std::make_shared<PostgreSQLProtocol::PGAuthentication::ScrambleSHA256Auth>(loadMockSaltSecret(server)),
+        std::make_shared<PostgreSQLProtocol::PGAuthentication::ScrambleSHA256Auth>(mock_salt_secret),
     };
 }
 

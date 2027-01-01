@@ -48,9 +48,9 @@ def read_message(sock):
     return message_type, recv_exactly(length - 4)
 
 
-def salt_of(node, user):
+def salt_of(node, user, port=PORT):
     """The salt that the server sends in `AuthenticationSASLContinue` for the name."""
-    with socket.create_connection((node.ip_address, PORT), timeout=30) as sock:
+    with socket.create_connection((node.ip_address, port), timeout=30) as sock:
         payload = ("user\x00" + user + "\x00\x00").encode()
         sock.sendall(struct.pack(">ii", 8 + len(payload), 196608) + payload)
         message_type, body = read_message(sock)
@@ -105,3 +105,18 @@ def test_generated_secret_persists():
 
     node2.restart_clickhouse()
     assert salt_of(node2, "unknown_user") == salt
+
+
+def test_reload_does_not_change_secret():
+    # A reload recreates only the listeners whose configuration changed, and all listeners must use the same secret.
+    salt = salt_of(node2, "unknown_user")
+    with node2.with_replace_config(
+        "/etc/clickhouse-server/config.d/postgresql.xml",
+        f"""<clickhouse>
+            <postgresql_port>{PORT + 1}</postgresql_port>
+            <postgresql_mock_salt_secret>{SECRET}</postgresql_mock_salt_secret>
+        </clickhouse>""",
+        reload_before=True,
+        reload_after=True,
+    ):
+        assert salt_of(node2, "unknown_user", PORT + 1) == salt
