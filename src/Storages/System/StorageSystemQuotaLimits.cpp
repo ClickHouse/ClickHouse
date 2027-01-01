@@ -94,9 +94,12 @@ void StorageSystemQuotaLimits::fillData(MutableColumns & res_columns, ContextPtr
     std::vector<UUID> ids = access_control.findAll<Quota>();
 
     size_t column_index = 0;
-    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_duration = assert_cast<ColumnUInt32 &>(*res_columns[column_index++]).getData();
-    auto & column_is_randomized_interval = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_quota_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_duration = assert_cast<ColumnUInt32 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_randomized_interval = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
 
     IColumn * column_max[static_cast<size_t>(QuotaType::MAX)];
     NullMap * column_max_null_map[static_cast<size_t>(QuotaType::MAX)];
@@ -104,10 +107,12 @@ void StorageSystemQuotaLimits::fillData(MutableColumns & res_columns, ContextPtr
     {
         auto quota_type_i = static_cast<size_t>(quota_type);
         column_max[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn();
-        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+        column_max_null_map[quota_type_i] = &assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+        ++column_index;
     }
 
-    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index++]);
+    auto & column_max_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
 
     auto add_row = [&](const String & quota_name, const Quota::Limits & limits)
     {

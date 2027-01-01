@@ -69,6 +69,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageQueueSuccessfulCommits;
     extern const Event ObjectStorageQueueUnsuccessfulCommits;
     extern const Event ObjectStorageQueueInsertIterations;
+    extern const Event ObjectStorageQueueIteratorInvalidations;
     extern const Event ObjectStorageQueueProcessedRows;
     extern const Event ObjectStorageQueueRemoveObjectFailures;
     extern const Event ZooKeeperWatchTriggeredObjectStorageQueue;
@@ -410,6 +411,19 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     /// A stored definition is not validated again.
     const bool is_attach = !isFreshDefinition(mode);
     validateSettings(*queue_settings_, type, context_->getRemoteHostFilter(), is_attach, isLoadingFromExistingMetadata(mode));
+    /// A replayed definition (also a short `ATTACH`) may have user information in the S3 move URL from an older version: it is ignored.
+    if (type == ObjectStorageType::S3
+        && objectStorageQueueS3MoveDestinationHasUserInfo((*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_uri].value))
+    {
+        if (!configuration->is_replayed_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in `after_processing_move_uri`");
+
+        LOG_WARNING(
+            log,
+            "The S3 move destination of table {} has user information. User information is not supported in an S3 URL, so it is "
+            "ignored. Remove it from `after_processing_move_uri`.",
+            table_id_.getNameForLogs());
+    }
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
     /// per-session credential restriction must be captured now from the CREATE query (its
@@ -438,7 +452,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         "s3_allow_server_credentials_in_user_queries",
         allow_server_credentials_in_user_queries_);
 
-    object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, std::nullopt);
+    object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, /* credentials_provider */ nullptr);
     FormatFactory::instance().checkFormatName(configuration->format);
     configuration->check(context_);
 
@@ -1306,6 +1320,18 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         const auto transaction_start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 
+        /// In ordered mode a file which was not committed as processed must be retried before
+        /// any newer file is committed, so do not continue with the files listed after it.
+        const bool is_ordered = metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED;
+        bool has_files_for_retry = is_ordered;
+        SCOPE_EXIT({
+            if (has_files_for_retry)
+            {
+                file_iterator->invalidate();
+                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueIteratorInvalidations);
+            }
+        });
+
         try
         {
             std::atomic_bool cancelled_mid_insert = false;
@@ -1345,6 +1371,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     message,
                     error_code);
 
+                has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ false); });
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
 
@@ -1380,6 +1407,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
+        has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ true); });
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
@@ -1392,14 +1420,6 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             max_files_override.resetAfterSuccess(batch_size_override);
 
         total_rows += rows;
-
-        /// Park after the durable boundary and before the blocked check below, so a test can
-        /// observe a frozen row count with the backlog still pending and have a SYSTEM PAUSE
-        /// issued while parked be seen by that very check. No-op unless explicitly enabled.
-        /// Only a cycle that produced rows parks: the failpoint is process-global and one-shot,
-        /// so an idle table polling concurrently must not consume the pause.
-        if (rows > 0)
-            FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_after_commit);
 
         if (stream_control.isBlocked())
             break;
@@ -1589,6 +1609,9 @@ void StorageObjectStorageQueue::commit(
             }
             throw zkutil::KeeperMultiException(code.value(), requests, responses);
         }
+
+        /// Process-wide and one-shot: a cycle with nothing to commit returns above, so an idle table cannot consume it.
+        FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_after_commit);
     }
 
     const auto commit_id = generateCommitID();
@@ -1909,9 +1932,13 @@ void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & comma
         if (type == ObjectStorageType::Azure && !move_connection_string.empty())
             ObjectStorageQueuePostProcessor::checkAzureMoveDestination(move_connection_string, move_container);
 
+        const String move_uri = get_move_destination_value(&new_settings, "after_processing_move_uri");
+        if (type == ObjectStorageType::S3 && objectStorageQueueS3MoveDestinationHasUserInfo(move_uri))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in `after_processing_move_uri`");
+
         checkMoveDestinationHost(
             type,
-            get_move_destination_value(&new_settings, "after_processing_move_uri"),
+            move_uri,
             move_connection_string,
             move_container,
             local_context->getRemoteHostFilter());

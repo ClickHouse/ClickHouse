@@ -67,15 +67,24 @@ ColumnsDescription DeltaMetadataLogElement::getColumnsDescription()
 void DeltaMetadataLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_index = 0;
-    columns[column_index++]->insert(getFQDNOrHostName());
-    columns[column_index++]->insert(VERSION_STRING);
-    columns[column_index++]->insert(SYSTEM_PROCESSOR);
-    columns[column_index++]->insert(DateLUT::instance().toDayNum(current_time).toUnderType());
-    columns[column_index++]->insert(current_time);
-    columns[column_index++]->insert(query_id);
-    columns[column_index++]->insert(table_path);
-    columns[column_index++]->insert(file_path);
-    columns[column_index++]->insert(metadata_content);
+    columns[column_index]->insert(getFQDNOrHostName());
+    ++column_index;
+    columns[column_index]->insert(VERSION_STRING);
+    ++column_index;
+    columns[column_index]->insert(SYSTEM_PROCESSOR);
+    ++column_index;
+    columns[column_index]->insert(DateLUT::instance().toDayNum(current_time).toUnderType());
+    ++column_index;
+    columns[column_index]->insert(current_time);
+    ++column_index;
+    columns[column_index]->insert(query_id);
+    ++column_index;
+    columns[column_index]->insert(table_path);
+    ++column_index;
+    columns[column_index]->insert(file_path);
+    ++column_index;
+    columns[column_index]->insert(metadata_content);
+    ++column_index;
 }
 
 void insertDeltaRowToLogTable(
