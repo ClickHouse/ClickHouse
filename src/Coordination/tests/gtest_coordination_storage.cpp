@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <deque>
+#include <limits>
 #include <map>
 #include <thread>
 #include <unordered_set>
@@ -4022,7 +4023,7 @@ TEST_P(CoordinationTest, TestPreprocessPrefetchSeesNodesCreatedEarlierInMulti)
 }
 
 /// All requests are preprocessed before the first one is committed, so every lookup of a path that an earlier request
-/// touched must come from the uncommitted state, not from the committed nodes or the absent set.
+/// touched must come from the uncommitted state, not from the committed nodes or the prefetched ones.
 TEST_P(CoordinationTest, TestPreprocessPrefetchSeesEarlierUncommittedRequests)
 {
     using namespace Coordination;
@@ -4551,6 +4552,38 @@ TEST_P(CoordinationTest, TestPreprocessWithRandomRollbacksMatchesSequential)
     EXPECT_GT(rolled_back, 1000);
     EXPECT_GT(removed_recursively, 100);
     EXPECT_GT(too_many_nodes, 50);
+}
+
+/// The suffix of a sequential node is the counter of the parent, padded on the left with zeros to 10 characters.
+/// Every server of a cluster computes it, also during an upgrade, so the format must not change.
+TEST_P(CoordinationTest, TestSequentialNodeSuffix)
+{
+    using namespace Coordination;
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+
+    const std::vector<std::pair<int64_t, std::string>> cases{
+        {0, "0000000000"},
+        {42, "0000000042"},
+        {12345678901, "12345678901"},
+        {-5, "00000000-5"},
+        {std::numeric_limits<int64_t>::min(), "-9223372036854775808"},
+    };
+
+    for (size_t i = 0; i < cases.size(); ++i)
+    {
+        const auto & [seq_num, suffix] = cases[i];
+        const auto parent = fmt::format("/p{}", i);
+        addNode(storage, parent, "", /*ephemeral_owner=*/0, /*acl_id=*/0, seq_num);
+
+        const auto request = makeCreateOp(parent + "/n-", "", /*sequential=*/true);
+        const auto zxid = static_cast<int64_t>(i + 1);
+        request->xid = static_cast<XID>(zxid);
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, 1, zxid);
+        EXPECT_EQ(createdPaths(responses, request), std::vector<std::string>{parent + "/n-" + suffix});
+    }
 }
 
 #endif
