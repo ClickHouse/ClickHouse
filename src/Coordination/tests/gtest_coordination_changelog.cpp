@@ -11241,6 +11241,33 @@ TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfStartupPlacementMoveFailsRe
     }
 }
 
+TYPED_TEST(CoordinationChangelogTest, StartupKeepsSnapshotMoveMarkerOnSharedDisk)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the inventory of move markers is independent of compression";
+
+    /// Changelogs and snapshots can share a disk. The snapshot recovery keeps the marker of a retained snapshot
+    /// recovery copy, and the changelog startup must not remove it as an orphan changelog marker.
+    ChangelogDirTest logs("./logs_shared_snapshot_marker");
+    DB::DiskPtr disk = std::make_shared<DB::DiskLocal>("shared", logs.path);
+    this->keeper_context->setLogDisk(disk);
+    this->keeper_context->setLatestLogDisk(disk);
+
+    const std::string snapshot_path = "snapshot_10_copy.bin.zstd";
+    for (const auto & path : {snapshot_path, "tmp_" + snapshot_path})
+    {
+        auto file = disk->writeFile(path);
+        file->write("x", 1);
+        file->finalize();
+    }
+
+    const DB::LogFileSettings settings{.force_sync = true, .compress_logs = false, .rotate_interval = 10};
+    DB::Changelog changelog(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    ASSERT_NO_THROW(changelog.readChangelogAndInitWriter(0, 0));
+    EXPECT_TRUE(disk->existsFile(snapshot_path));
+    EXPECT_TRUE(disk->existsFile("tmp_" + snapshot_path));
+}
+
 TEST(KeeperContextDisks, RejectsTwoPlainObjectStorageDisksOnOneLocation)
 {
     getContext(); /// needed for the disk selector

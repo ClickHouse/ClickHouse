@@ -4184,6 +4184,10 @@ std::vector<DiskInventory> inventoryDisks(
             /// name `zero_filled_changelog.bin` for, so a spare that a crash left is removed as an orphan marker. Do not change it without it.
             if (name.starts_with(tmp_keeper_file_prefix))
             {
+                /// A disk can hold snapshots too. The snapshot recovery handles their markers, and it keeps the marker
+                /// of a retained snapshot recovery copy, which must not be removed here as an orphan.
+                if (std::string_view(name).substr(tmp_keeper_file_prefix.size()).starts_with("snapshot_"))
+                    continue;
                 LOG_TRACE(log, "Found changelog move marker {} on disk {}", it->path(), inventory.disk->getName());
                 inventory.markers.emplace_back(name.substr(tmp_keeper_file_prefix.size()), it->path());
                 continue;

@@ -688,7 +688,9 @@ std::vector<DiskInventory> inventoryDisks(
         for (auto it = inventory.disk->iterateDirectory(""); it->isValid(); it->next())
         {
             const auto & name = it->name();
-            if (name.starts_with(tmp_keeper_file_prefix))
+            /// A disk can hold changelogs too: their move markers are left to the changelog recovery,
+            /// which runs later and must still find them.
+            if (name.starts_with(tmp_keeper_file_prefix) && std::string_view(name).substr(tmp_keeper_file_prefix.size()).starts_with("snapshot_"))
             {
                 LOG_TRACE(log, "Found snapshot move marker {} on disk {}", it->path(), inventory.disk->getName());
                 inventory.markers.emplace_back(name.substr(tmp_keeper_file_prefix.size()), it->path());

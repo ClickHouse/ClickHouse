@@ -1678,6 +1678,34 @@ TEST_P(CoordinationTest, StartupRemovesValidatedSnapshotMarkerImmediately)
     EXPECT_EQ(committedNodeData(state_machine->getStorageUnsafe(), "/survives"), "complete");
 }
 
+TEST_P(CoordinationTest, StartupKeepsChangelogMoveMarkerOnSharedDisk)
+{
+    /// Changelogs and snapshots can share a disk. The snapshot startup runs before the changelog one, and the
+    /// marker of an incomplete changelog move must survive it: without the marker, the changelog recovery would
+    /// take the incomplete destination for a complete changelog.
+    ChangelogDirTest snapshots("./snapshots_shared_changelog_marker");
+    auto ctx = makeContextForSnapshotApply(GetParam(), snapshots.path);
+    const auto disk = ctx->getSnapshotDisk();
+
+    const std::string changelog_path = "changelog_1_100.bin";
+    {
+        auto changelog = disk->writeFile(changelog_path);
+        changelog->write("partial", 7);
+        changelog->finalize();
+    }
+    {
+        auto marker = disk->writeFile("tmp_" + changelog_path);
+        const std::string payload = "not a snapshot marker";
+        marker->write(payload.data(), payload.size());
+        marker->finalize();
+    }
+
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    EXPECT_TRUE(disk->existsFile(changelog_path));
+    EXPECT_TRUE(disk->existsFile("tmp_" + changelog_path));
+}
+
 TEST_P(CoordinationTest, StartupRemovesPartialSnapshotWithLegacyEmptyMarker)
 {
     ChangelogDirTest snapshots("./snapshots_partial_legacy_marker");
