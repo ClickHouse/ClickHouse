@@ -3,6 +3,9 @@
 -- Nullable columns with scattered NULLs and with all-NULL pages, PLAIN and dictionary-encoded pages, small pages that
 -- straddle the 1000-row blocks; strings and arrays are read too.
 
+-- A column served from the columns cache is not decoded.
+SET use_columns_cache = 0;
+
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS pq_idx;
 DROP TABLE IF EXISTS pq_noidx;
