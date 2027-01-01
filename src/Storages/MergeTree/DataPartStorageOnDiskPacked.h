@@ -5,6 +5,7 @@
 #include <IO/PackedFilesWriter.h>
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadPipeline.h>
+#include <Common/MultiVersion.h>
 
 namespace DB
 {
@@ -48,13 +49,6 @@ public:
     UInt32 getRefCount(const std::string & file_name) const override;
     std::vector<std::string> getRemotePaths(const std::string & file_name) const override;
     String getUniqueId() const override;
-
-    void rename(
-        std::string new_root_path,
-        std::string new_part_dir,
-        LoggerPtr log,
-        bool remove_new_dir_if_exists,
-        bool fsync_part_dir) override;
 
     void createProjection(const std::string & name) override;
 
@@ -123,7 +117,8 @@ public:
 private:
     /// Reader is initialized from index of archive if file
     /// with archive exists or after finalization of writer.
-    std::optional<PackedFilesReader> reader;
+    /// Other threads read it while a commit or removal replaces it (e.g. serializeAuxiliaryInfo).
+    MultiVersion<PackedFilesReader> reader;
 
     /// Writer is initialized after creating a disk transaction.
     std::optional<PackedFilesWriter> writer;

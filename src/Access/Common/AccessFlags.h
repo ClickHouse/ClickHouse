@@ -169,7 +169,7 @@ public:
     /// The same as allColumnFlags().
     static AccessFlags allFlagsGrantableOnColumnLevel();
 
-    static constexpr size_t SIZE = 512;
+    static constexpr size_t SIZE = 320;
 private:
     using Flags = std::bitset<SIZE>;
     Flags flags;

@@ -10,6 +10,7 @@
 namespace DB
 {
 
+class ColumnNode;
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 
@@ -32,6 +33,13 @@ struct AggregatesValidationParams
   * 5. Throws exception if there is GROUPING SETS or ROLLUP or CUBE or WITH TOTALS without aggregation.
   */
 void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidationParams params);
+
+/// Returns a column that the node reads and that belongs to a lambda or to `INTERPOLATE` around the node, or nullptr.
+const ColumnNode * findColumnOfOuterExpression(const QueryTreeNodePtr & node);
+
+/// Aggregate and window functions are calculated before the expression around them, so they cannot read its columns.
+/// Query tree passes can remove such a read, so validate after them.
+void validateAggregateAndWindowFunctionArguments(const std::vector<QueryTreeNodePtr> & function_nodes);
 
 /** Assert that there are no function nodes with specified function name in node children.
   * Do not visit subqueries.
@@ -59,6 +67,9 @@ void validateTreeSize(const QueryTreeNodePtr & node,
   * Unlike validateTreeSize, it does not count the source expressions of constants: a traversal does not visit them.
   */
 void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size);
+
+/// The same, but adds the visited nodes to `traversal_size`, so the limit applies to the sum over several trees.
+void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size, size_t & traversal_size);
 
 void validateSubqueryDepth(const QueryTreeNodePtr & node, size_t initial_subquery_depth, size_t max_subquery_depth);
 

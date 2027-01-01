@@ -1,0 +1,92 @@
+---
+title: 'Billable Azure services'
+sidebarTitle: 'Billable Azure services'
+keywords: ['BYOC', 'bring your own cloud', 'Azure', 'billing', 'cost', 'AKS', 'Virtual Machines', 'Managed Disks', 'Storage account', 'NAT Gateway', 'Private Link']
+description: 'Azure services provisioned by ClickHouse BYOC, the default node pools, and which resources contribute to your Azure bill'
+doc_type: 'reference'
+---
+
+ClickHouse BYOC provisions a self-contained data plane in your Azure subscription. This page lists every Azure service the deployment uses, classifies each as mandatory or optional, and describes the default node pools.
+
+<Note>
+Microsoft bills your subscription directly for these resources, independently of your ClickHouse Cloud subscription. ClickHouse Cloud charges are based on the memory allocated to your ClickHouse services.
+</Note>
+
+## Mandatory services {#mandatory-services}
+
+These services are provisioned in every BYOC deployment.
+
+| Service | Purpose | Billable? |
+|---------|---------|-----------|
+| **Azure Kubernetes Service (AKS)**, Standard tier | Managed Kubernetes cluster that runs the ClickHouse data plane, with nodes in three availability zones. | Yes — per cluster-hour |
+| **Virtual Machines** (VMs in AKS node pools) | Compute for ClickHouse servers, ClickHouse Keeper, and platform components. See [default node pools](#default-node-pools). | Yes — per VM-hour |
+| **Managed Disks** | A 128 GiB Premium SSD OS disk for each AKS default, system, and Keeper node. Premium SSD v2 disks for ClickHouse Keeper, and zone-redundant Standard SSD disks for the monitoring stack. ClickHouse server nodes use ephemeral OS disks on the VM's local storage and have no managed disk. | Yes — per disk-month |
+| **Storage accounts** (Standard, zone-redundant) | ClickHouse table data and backups, with one storage account per warehouse, and a separate storage account for platform monitoring data. | Yes — capacity, transactions, and data transfer |
+| **Load Balancer** (Standard) | Client traffic to your ClickHouse services: a public load balancer with a static public IP address for the public endpoint, an internal load balancer for private connectivity (VNet peering and Private Link), or both, shared by all services on the infrastructure. See [load balancers](/products/bring-your-own-cloud/configuration/configurations#load-balancers) for the defaults. | Yes — per rule-hour and data processed, plus public IP addresses |
+| **NAT Gateway** with a static public IP address, one per availability zone | Outbound internet access from the cluster: control plane connectivity, image pulls, and telemetry. | Yes — per gateway-hour and data processed, plus public IP addresses |
+| **Virtual Network** (VNet, subnets, network security group) | Network isolation for the data plane. Traffic to Azure Storage in the same region stays on the Azure backbone and doesn't pass through the NAT gateways. | No |
+| **Resource groups, Microsoft Entra ID application and service principal, managed identities, custom role definitions, and role assignments** | Organize the deployment and grant access to ClickHouse Cloud and the AKS cluster. In-cluster components use workload identity federation. | No |
+
+BYOC doesn't create Log Analytics workspaces or turn on Container Insights. The monitoring stack runs inside the cluster.
+
+## Optional services {#optional-services}
+
+These services are provisioned only when the corresponding feature is enabled.
+
+| Service | Enabled when | Billable? |
+|---------|--------------|-----------|
+| **Private Link Service** (client traffic) | You [set up Private Link](/products/bring-your-own-cloud/onboarding/network-azure#setup-privatelink) for private client connectivity. | No charge for the Private Link Service. Private endpoints are billed to the subscription that owns them. |
+| **Private Link Service and private DNS zone** (Kubernetes API) | You use a [private Kubernetes API connection](/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection-azure). | No charge for the Private Link Service; its private endpoint is in ClickHouse's subscription. The private DNS zone is billed per zone and per query. |
+| **VNet peering** | You [peer](/products/bring-your-own-cloud/onboarding/network-azure#azure-vnet-peering) the BYOC VNet with another VNet. | Yes — inbound and outbound data transfer across the peering |
+| **Key Vault** (Standard, one vault and RSA key per feature) | You enable [Transparent Data Encryption](/products/bring-your-own-cloud/reference/encryption) or secure named collections. | Yes — per key operation |
+
+## Default node pools {#default-node-pools}
+
+Node pools span the three availability zones of the region, use x86 VMs, and scale automatically. These are today's defaults: ClickHouse adjusts them as the platform evolves, and they can be [customized](/products/bring-your-own-cloud/configuration/configurations#customizing-node-groups) through support.
+
+| Node pool | VM size | Typical count | Notes |
+|-----------|---------|---------------|-------|
+| **AKS default** | `Standard_D2s_v6` | 1 | Runs AKS's own add-ons. |
+| **System** | `Standard_D8s_v6` | 10 to 12, spread across the three zones | Runs the ClickHouse operator, Istio ingress, the monitoring stack, and other platform components. Always on. The count follows the resource requests of these components and doesn't grow linearly with the number or size of your services. |
+| **ClickHouse Keeper** | `Standard_E4ds_v6` | 3 (one per zone) once any service is running. More nodes are added as Keeper ensembles accumulate. | Each warehouse runs its own three-replica Keeper ensemble, and ensembles from several warehouses share these nodes. |
+| **ClickHouse server** | Matched to replica size (see the following table) | One node per replica | Replicas are never packed onto a shared node. Scales to zero when the service is idle. |
+
+| Replica memory | Server VM size |
+|----------------|----------------|
+| 8 GiB | `Standard_D4ds_v6` |
+| 24 GiB | `Standard_D8ds_v6` |
+| 48 GiB | `Standard_D16ds_v6` |
+| 112 GiB | `Standard_D32ds_v6` |
+| 172 GiB | `Standard_D48ds_v6` |
+| 232 GiB | `Standard_D64ds_v6` |
+
+Server VMs use their local SSD storage as a cache. In regions where the v6 series isn't available in all three zones, an equivalent earlier-generation size is used for all node pools.
+
+For example, an infrastructure running one service with three 48 GiB replicas uses 17 to 19 nodes: 1 AKS default, 10 to 12 system, 3 Keeper, and 3 server.
+
+### Storage that persists while services idle {#persistent-storage}
+
+Idling a service stops its server nodes and, after an idle timeout, its Keeper ensemble. Its storage is kept:
+
+- **Storage account** with the warehouse's table data and backups.
+- **Keeper disks:** three 50 GiB Premium SSD v2 disks per warehouse.
+- **Monitoring disks:** about 1 TiB of Standard SSD managed disks for the monitoring stack, shared by the whole infrastructure.
+
+## Data transfer charges {#data-transfer-charges}
+
+Even when individual resources are free, Azure network charges apply:
+
+- **Internet egress through the NAT gateways**, for control plane connectivity, telemetry, and image pulls.
+- **Egress to client networks** through the load balancer, Private Link, or VNet peering.
+
+See [Azure bandwidth pricing](https://azure.microsoft.com/pricing/details/bandwidth/) for current rates.
+
+## Resources hosted by ClickHouse {#resources-hosted-by-clickhouse}
+
+The DNS zones for your service endpoints and the container image registry are in ClickHouse-owned subscriptions. They don't appear on your Azure bill.
+
+## Related {#related}
+
+- [BYOC architecture](/products/bring-your-own-cloud/overview/architecture) — components ClickHouse Cloud deploys in your account
+- [Network setup for Azure](/products/bring-your-own-cloud/onboarding/network-azure) — private load balancer, VNet peering, and Private Link
+- [Billable AWS services](/products/bring-your-own-cloud/reference/billable-aws-services) and [Billable GCP services](/products/bring-your-own-cloud/reference/billable-gcp-services) — the same inventory for the other clouds

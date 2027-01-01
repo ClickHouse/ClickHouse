@@ -13,6 +13,8 @@ public:
     [[nodiscard]] const char * getName() const override { return "STREAM Settings"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
+
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 };
 
 }
