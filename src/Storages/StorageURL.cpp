@@ -908,7 +908,8 @@ StorageURLSource::StorageURLSource(
         std::optional<size_t> num_rows_from_cache = std::nullopt;
         /// The number of rows from the cache is returned without a request for the data, while the `_headers`
         /// virtual column is the headers of the response to that request. Do the request when `_headers` is requested.
-        if (need_only_count && !need_headers_virtual_column && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
+        if (need_only_count && !need_headers_virtual_column && !(format_filter_info && format_filter_info->sampling)
+            && getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files])
             num_rows_from_cache = tryGetNumRowsFromCache(curr_uri.toString(), current_file_last_modified);
 
         if (num_rows_from_cache)
@@ -947,6 +948,8 @@ StorageURLSource::StorageURLSource(
                 compression_method,
                 need_only_count);
 
+            if (format_filter_info && format_filter_info->sampling)
+                input_format->setSamplingSeed(sipHash64(curr_uri.toString()));
             input_format->setSerializationHints(info.serialization_hints);
             input_format->setMapColumnsReadByOneSide(info.map_columns_read_by_keys, info.map_columns_read_by_values);
             input_format->setBucketsToRead(buckets_to_read);
@@ -2141,6 +2144,11 @@ bool IStorageURLBase::supportsSubsetOfColumns(const ContextPtr & context) const
     return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(format_name, context, format_settings);
 }
 
+bool IStorageURLBase::supportsSampling() const
+{
+    return !distributed_processing && boost::iequals(format_name, "Parquet");
+}
+
 bool IStorageURLBase::supportsPrewhere() const
 {
     return supports_prewhere;
@@ -2253,6 +2261,7 @@ public:
         , storage(std::move(storage_))
         , uri_options(uri_options_)
         , info(std::move(info_))
+        , sampling(FileSampling::fromQuery(query_info_, context_))
         , need_only_count(need_only_count_)
         , read_uri_params(std::move(read_uri_params_))
         , read_post_data_callback(std::move(read_post_data_callback_))
@@ -2267,6 +2276,7 @@ private:
     std::vector<String> * uri_options;
 
     ReadFromFormatInfo info;
+    const std::optional<FileSampling> sampling;
     const bool need_only_count;
     std::vector<std::pair<std::string, std::string>> read_uri_params;
     std::function<void(WriteBuffer &)> read_post_data_callback;
@@ -2288,13 +2298,16 @@ private:
 
 bool ReadFromURL::supportsMinMaxFromStatistics() const
 {
-    return boost::iequals(storage->format_name, "Parquet") && !need_only_count
+    return boost::iequals(storage->format_name, "Parquet") && !sampling && !need_only_count
         && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
         && info.formatReturnsColumnsUnchanged(*getOutputHeader());
 }
 
 bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
+    if (sampling)
+        return false;
+
     if (!formatSupportsTopKDynamicFilter(
             storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
         return false;
@@ -2500,7 +2513,7 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
 
     auto parser_shared_resources = std::make_shared<FormatParserSharedResources>(settings, num_streams);
     auto format_filter_info = std::make_shared<FormatFilterInfo>(
-        info.getFormatFilter(filter_actions_dag), context, nullptr, query_info.row_level_filter, query_info.prewhere_info);
+        info.getFormatFilter(filter_actions_dag), context, nullptr, query_info.row_level_filter, query_info.prewhere_info, sampling);
     format_filter_info->min_max_from_statistics = read_min_max_from_statistics && supportsMinMaxFromStatistics();
     format_filter_info->need_row_numbers = VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
     format_filter_info->top_k_filter = top_k_filter;
@@ -3498,6 +3511,7 @@ public:
     {
         return nested->supportsTrivialCountOptimization(storage_snapshot, query_context);
     }
+    bool supportsTrivialCountWithSampling() const override { return nested->supportsTrivialCountWithSampling(); }
 
     /// Keep the persisted syntax as `URL(...)`, but materialize the `url_base`-resolved URL into the
     /// stored arguments. Otherwise a relative reference resolved via `url_base` (e.g.
@@ -4058,9 +4072,10 @@ SELECT * FROM url_engine_table
 ## Details of Implementation {#details-of-implementation}
 
 - Reads and writes can be parallel
+- [Fractional sampling](/reference/statements/select/sample#sample-parquet) is available for Parquet files.
 - Patterns in `{ }` in the URL generate a set of addresses, as described for the [url](/reference/functions/table-functions/url#globs-in-url) table function. The addresses are generated one by one as the query reads them, so [glob_expansion_max_elements](/reference/settings/session-settings/other#glob_expansion_max_elements) limits how many of them a single query may read rather than how large the pattern is.
 - Not supported:
-  - `ALTER` and `SELECT...SAMPLE` operations.
+  - `ALTER` operations.
   - Indexes.
   - Replication.
 

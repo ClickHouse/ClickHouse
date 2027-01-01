@@ -141,6 +141,7 @@ public:
 
     /// Things required for PREWHERE.
     bool supportsPrewhere() const override;
+    bool supportsSampling() const override;
     bool canMoveConditionsToPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     ColumnSizeByName getColumnSizes() const override;
@@ -184,6 +185,7 @@ public:
     static void checkAccessForWritingFiles(const ContextPtr & context);
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
+    bool supportsTrivialCountWithSampling() const override { return supportsSampling(); }
 
     void addInferredEngineArgsToCreateQuery(ASTs & args, const ContextPtr & context) const override;
 
@@ -579,6 +581,7 @@ public:
         , storage(std::move(storage_))
         , paths_snapshot(storage->getPathsSnapshot())
         , info(std::move(info_))
+        , sampling(FileSampling::fromQuery(query_info_, context_))
         , need_only_count(need_only_count_)
         , max_block_size(max_block_size_)
         , max_num_streams(num_streams_)
@@ -611,6 +614,7 @@ private:
     std::shared_ptr<StorageFile> storage;
     const Strings paths_snapshot;
     ReadFromFormatInfo info;
+    const std::optional<FileSampling> sampling;
     const bool need_only_count;
 
     size_t max_block_size;

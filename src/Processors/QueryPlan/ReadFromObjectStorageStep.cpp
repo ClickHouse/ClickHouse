@@ -175,6 +175,7 @@ ReadFromObjectStorageStep::ReadFromObjectStorageStep(
     , object_storage(object_storage_)
     , configuration(configuration_)
     , info(std::move(info_))
+    , sampling(FileSampling::fromQuery(query_info_, context_))
     , virtual_columns(virtual_columns_)
     , format_settings(format_settings_)
     , need_only_count(need_only_count_)
@@ -219,6 +220,9 @@ void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
 
 bool ReadFromObjectStorageStep::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
+    if (sampling)
+        return false;
+
     if (!formatSupportsTopKDynamicFilter(
             configuration->format, sort_column.type, format_settings ? *format_settings : getFormatSettings(getContext())))
         return false;
@@ -239,7 +243,7 @@ bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics() const
 {
     /// In a data lake, deletes and schema evolution decide which rows of a data file the table holds and what its
     /// columns are, so the file's statistics do not describe them.
-    return boost::iequals(configuration->format, "Parquet") && !need_only_count
+    return boost::iequals(configuration->format, "Parquet") && !sampling && !need_only_count
         && !configuration->isDataLakeConfiguration() && !configuration->isArchive()
         && !filter_actions_dag && !query_info.prewhere_info && !query_info.row_level_filter
         && info.formatReturnsColumnsUnchanged(*getOutputHeader());
@@ -447,7 +451,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             context,
             configuration->getColumnMapperForCurrentSchema(storage_snapshot->metadata, context),
             query_info.row_level_filter,
-            query_info.prewhere_info);
+            query_info.prewhere_info,
+            sampling);
         result->current_schema_column_mapper
             = configuration->getCurrentSchemaColumnMapperForFilters(storage_snapshot->metadata, context);
         if (result->condition_hash && result->current_schema_column_mapper)

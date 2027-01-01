@@ -34,8 +34,12 @@ struct JoinTreeQueryPlan
 
 /// Whether an aggregate over every row of `table_expression`, read without WHERE and PREWHERE, can be computed from
 /// the table's metadata, as for trivial count. `needs_stored_values` also requires the stored values of every row.
+/// `allow_sampled_count_in_read` additionally accepts a storage that can count a sample in its own reader.
 bool canAnswerWholeTableAggregateFromMetadata(
-    const QueryTreeNodePtr & table_expression, const ContextPtr & context, bool needs_stored_values);
+    const QueryTreeNodePtr & table_expression,
+    const ContextPtr & context,
+    bool needs_stored_values,
+    bool allow_sampled_count_in_read = false);
 
 /// Throw if a subquery of `node` with parallel replicas enabled uses a different implementation
 /// (query-based or plan-based) than the query (`query_context`).
