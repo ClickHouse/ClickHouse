@@ -87,6 +87,18 @@ alias over a nondeterministic function is not applied on the fly
 a name can also call a function or read a table
 ['7','8']	[8,9]	v	[14,16]
 ['7','8']	[8,9]	v	[14,16]
+an expression alias can be named like a function
+2	4
+3	6
+10	20
+2	9
+3	16
+10	121
+2
+3	6	16
+10	20	121
+3	6	16
+10	20	121
 a qualified name reads only the column the analyzer binds it to
 1	7
 2	8

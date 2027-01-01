@@ -50,8 +50,8 @@ String placeholderName(size_t placeholder_number)
     return "_" + std::to_string(placeholder_number);
 }
 
-}
-
+/// Returns 0 for the anonymous placeholder `_`, N for a numbered placeholder `_N`
+/// (a positive integer without leading zeros), and nothing for any other name.
 std::optional<size_t> parsePlaceholderName(const String & name)
 {
     if (name.empty() || name.front() != '_')
@@ -77,9 +77,6 @@ std::optional<size_t> parsePlaceholderName(const String & name)
 
     return number;
 }
-
-namespace
-{
 
 std::optional<size_t> tryGetPlaceholder(const IQueryTreeNode & node)
 {

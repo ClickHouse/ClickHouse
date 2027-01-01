@@ -2382,6 +2382,29 @@ QueryTreeNodePtr makeDeletingCommandIndexNode(
     return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
 }
 
+/// An on-fly read evaluates the pending commands itself, so they must depend only on the columns of the table. The names must already
+/// be bound: `currentDatabase` and `arrayMap(rand, arr)` call a function, unless the name is an alias, and `x IN t` reads a table.
+void checkCommandsCanBeAppliedOnFly(const QueryTreeNodePtr & node)
+{
+    const auto node_type = node->getNodeType();
+    if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "ALTER UPDATE/ALTER DELETE statement that reads a table cannot be applied on fly: {}", node->formatASTForErrorMessage());
+
+    const auto * function_node = node->as<FunctionNode>();
+    const auto function = function_node ? function_node->getFunction() : nullptr;
+    /// The analyzer folds a call such as `currentDatabase()` into a constant.
+    const auto * constant_node = node->as<ConstantNode>();
+    if ((function && !function->isDeterministic()) || (constant_node && !constant_node->isDeterministic()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "ALTER UPDATE/ALTER DELETE statement with a non-deterministic expression cannot be applied on fly: {}",
+            node->toAST({.use_source_expression_for_constants = true})->formatForErrorMessage());
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            checkCommandsCanBeAppliedOnFly(child);
+}
+
 }
 
 void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_stages, bool dry_run)
@@ -2508,6 +2531,10 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
         query_analyzer.resolve(expression, table_node, execution_context);
         createUniqueAliasesIfNecessary(expression, execution_context);
+
+        /// The other stages recalculate `MATERIALIZED` columns.
+        if (settings.apply_on_fly_for_read && (!stage.filters.empty() || stage.has_command_assignments))
+            checkCommandsCanBeAppliedOnFly(expression);
 
         /// 2. Set up PlannerContext, collect source columns and sets.
         auto global_planner_context = std::make_shared<GlobalPlannerContext>(

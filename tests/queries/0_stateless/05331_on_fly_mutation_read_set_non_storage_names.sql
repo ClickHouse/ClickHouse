@@ -287,6 +287,33 @@ SELECT f, g, h, i FROM t_names;
 DROP TABLE t_names;
 DROP TABLE t_names_set;
 
+SELECT 'an expression alias can be named like a function';
+
+DROP TABLE IF EXISTS t_function_alias;
+
+CREATE TABLE t_function_alias (id UInt8, a Array(UInt64), al UInt64 ALIAS (id + 1 AS now) * now, b UInt64, c UInt64, d String)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_function_alias (id, a) VALUES (1, [1]), (2, [2]), (3, [3]);
+SYSTEM STOP MERGES t_function_alias;
+
+ALTER TABLE t_function_alias UPDATE id = 10 WHERE id = 1;
+-- In `d` the alias `now` names a function, so the analyzer binds the other `now` to the function of that name.
+ALTER TABLE t_function_alias UPDATE
+    b = (id AS rand) + rand, c = al, d = concat(toString(arrayMap(toString AS now, a)), toString(now))
+WHERE 1;
+SELECT id, b FROM t_function_alias ORDER BY id;
+SELECT id, c FROM t_function_alias ORDER BY id;
+SELECT id, d FROM t_function_alias ORDER BY id; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_function_alias DELETE WHERE (id AS version) + version = 4;
+SELECT count() FROM t_function_alias;
+SELECT id, b, c FROM t_function_alias ORDER BY id;
+
+SYSTEM START MERGES t_function_alias;
+ALTER TABLE t_function_alias UPDATE a = a WHERE 1 SETTINGS mutations_sync = 2;
+SELECT id, b, c FROM t_function_alias ORDER BY id;
+
+DROP TABLE t_function_alias;
+
 SELECT 'a qualified name reads only the column the analyzer binds it to';
 
 DROP TABLE IF EXISTS t_collision;
