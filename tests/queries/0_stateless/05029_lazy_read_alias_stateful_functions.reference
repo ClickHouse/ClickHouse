@@ -1,0 +1,24 @@
+plain_alias_plan
+LazilyReadFromMergeTree
+stateful_result
+5	short
+6	long
+7	long
+8	long
+9	long
+10	long
+11	long
+12	long
+13	long
+14	long
+stateful_result_without_optimization
+5	short
+6	long
+7	long
+8	long
+9	long
+10	long
+11	long
+12	long
+13	long
+14	long
