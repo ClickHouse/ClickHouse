@@ -381,7 +381,7 @@ private:
     /// Release the reader, the format and the HTTP buffer - see the definition.
     void releaseReader();
 
-    /// The format for a response with server-sent events. It applies the default expressions itself.
+    /// The returned format applies the default expressions itself.
     std::shared_ptr<IInputFormat> createEventStreamFormat(CompressionMethod compression_method, size_t max_block_size);
 
     void addNumRowsToCache(const String & uri, size_t num_rows);

@@ -136,7 +136,6 @@ VirtualColumnsDescription getVirtualsForFileLikeStorage(
 /// The overloads without format settings exist so that this header does not need the definition of FormatSettings.
 VirtualColumnsDescription getVirtualsForFileLikeStorage(ColumnsDescription & storage_columns, ContextPtr context);
 
-/// The names that `addEventStreamVirtuals` can use.
 NameSet getPossibleEventStreamVirtualNames();
 
 /// Adds the columns with the fields of a server-sent event: `event`, `id`, `retry` and `data`. A name that is already

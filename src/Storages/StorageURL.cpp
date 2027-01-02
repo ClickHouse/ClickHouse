@@ -759,7 +759,6 @@ namespace
         return hash.get128();
     }
 
-    /// Whether the rows have to be returned soon after they arrive.
     bool shouldReadAsArrives(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
     {
         const UInt64 max_block_wait_ms
@@ -2316,7 +2315,7 @@ namespace
                 }
 
                 auto first_option = url_options_to_check[current_index].cbegin();
-                /// The cancellation lets a soft time limit end the wait for a silent stream, here and in `EventStreamPayloadReadBuffer`.
+                /// Without a `Cancellation`, a soft time limit does not end the wait for a silent stream.
                 try
                 {
                     uri_and_buf = StorageURLSource::getFirstAvailableURIAndReadBuffer(
@@ -2584,7 +2583,6 @@ namespace
         Poco::Net::HTTPBasicCredentials credentials;
         const std::optional<FormatSettings> & format_settings;
         const bool check_redirect_access;
-        /// What the stream returns is different every time, so nothing about it is cached.
         const bool is_event_stream;
     };
 }

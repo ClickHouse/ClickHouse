@@ -64,7 +64,6 @@ EventStreamReader::Result EventStreamReader::readEvent(ServerSentEvent & event, 
             event.data = std::move(*decoded);
         }
 
-        /// The event was copied out of the buffer since the last check.
         CurrentMemoryTracker::check();
         return Result::Event;
     }

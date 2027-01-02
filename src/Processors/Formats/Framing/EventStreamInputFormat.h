@@ -20,11 +20,8 @@ struct ChunkInfoEventStreamFields : public ChunkInfoCloneable<ChunkInfoEventStre
     MapWithMemoryTracking<String, ColumnPtr> columns;
 };
 
-/** Reads a stream of server-sent events. The `data` of each event is read on its own by the input format that
-  * `create_format` makes, like a message of Kafka, so an event is never split between blocks.
-  *
-  * A block ends at the limits of `Params`. They are checked between the events.
-  */
+/// Reads a stream of server-sent events. The `data` of each event is read on its own by the input format that
+/// `create_format` makes, like a message of Kafka, so an event is never split between blocks.
 class EventStreamInputFormat final : public IInputFormat
 {
 public:
@@ -60,7 +57,6 @@ private:
 
     Chunk read() override;
 
-    /// Reads the next event, or ends the stream after a connection error that `connection_handling` allows.
     EventStreamReader::Result readEvent(EventStreamReader::Deadline deadline);
 
     size_t onError(const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e);

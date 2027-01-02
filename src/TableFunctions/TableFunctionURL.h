@@ -128,7 +128,6 @@ protected:
     bool is_relative_url = false;
     /// Whether the structure is a `NOT OVERRIDABLE` "auto" of a named collection, so it cannot be sent to the nodes of a cluster.
     bool is_structure_not_overridable = false;
-    /// Whether the response is read as a stream of server-sent events.
     bool is_event_stream = false;
 
     /// How the surface the user invoked is named when a glob in the URL generates more addresses

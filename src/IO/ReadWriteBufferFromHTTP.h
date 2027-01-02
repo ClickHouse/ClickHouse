@@ -355,7 +355,7 @@ public:
 
     const std::string & getCompressionMethod() const;
 
-    /// The `Content-Type` of the response. Empty until the response is received.
+    /// Empty until the response is received.
     const std::string & getContentType() const { return content_type; }
 
     std::optional<time_t> tryGetLastModificationTime();

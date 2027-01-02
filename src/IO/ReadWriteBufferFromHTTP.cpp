@@ -962,7 +962,7 @@ bool ReadWriteBufferFromHTTP::nextImpl()
                 impl->position() = position();
             }
 
-            /// A `GET` is sent again as long as nothing was returned. A `POST` is not, once it is answered: it can cost money.
+            /// An answered `POST` must not be sent again: it can cost money.
             if (read_as_arrives && (offset_from_begin_pos || method == Poco::Net::HTTPRequest::HTTP_POST)
                 && Poco::Net::MediaType(content_type).matches("text", "event-stream"))
                 next_result = readWithoutRetry([&] { return impl->next(); });
