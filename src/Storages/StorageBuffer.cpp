@@ -14,6 +14,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/ExpressionActions.h>
@@ -37,10 +38,15 @@
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
 #include <Processors/Transforms/ReverseTransform.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/NestedUtils.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
+#include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
@@ -106,6 +112,11 @@ namespace Setting
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 readonly;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace ErrorCodes
@@ -539,6 +550,9 @@ void StorageBuffer::read(
                     header.insert(ColumnWithTypeAndName(our_column->type, column_name));
             }
 
+            const auto & our_table_columns = metadata_snapshot->getColumns();
+            std::map<String, NamesAndTypesList> missing_nested_members;
+
             Names columns_intersection = column_names;
             Block header_after_adding_defaults = header;
             for (const String & column_name : column_names)
@@ -548,6 +562,14 @@ void StorageBuffer::read(
                 {
                     LOG_WARNING(log, "Destination table {} doesn't have column {}. The default values are used.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name));
                     std::erase(columns_intersection, column_name);
+
+                    if (auto our_column = get_our_column(column_name); our_column && isArray(our_column->getTypeInStorage()))
+                    {
+                        const String name = our_column->getNameInStorage();
+                        const auto [nested_name, member_name] = Nested::splitName(name);
+                        if (!member_name.empty() && !our_table_columns.hasDefault(name) && !get_destination_column(name))
+                            missing_nested_members[nested_name].push_back(*our_column);
+                    }
                     continue;
                 }
                 auto our_column = get_our_column(column_name);
@@ -555,6 +577,62 @@ void StorageBuffer::read(
                 {
                     LOG_WARNING(log, "Destination table {} has different type of column {} ({} != {}). Data from destination table are converted.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name), dest_column->type->getName(), our_column->type->getName());
                     header_after_adding_defaults.getByName(column_name) = ColumnWithTypeAndName(dest_column->type, column_name);
+                }
+            }
+
+            bool share_nested_offsets = true;
+            if (const auto merge_tree = castStorage<MergeTreeData>(destination, DeferredTable::Load))
+                share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
+            /// The arrays of a `Nested` have equal sizes, so a missing member takes them from an array that the destination stores.
+            NamesAndTypesList nested_members_to_fill;
+            Names nested_sizes_sources;
+            NameSet nested_sizes_sources_to_drop;
+            /// A remote table, a view and a wrapper read other tables by a query of their own, with the grants on those tables.
+            if (share_nested_offsets && processed_stage <= QueryProcessingStage::FetchColumns
+                && !destination->isRemote() && !destination->isView() && !destination->readsFromOtherTables())
+            {
+                const auto & destination_table_columns = destination_snapshot->metadata->getColumns();
+                const auto storage_id = destination->getStorageID();
+                for (auto & [nested_name, members] : missing_nested_members)
+                {
+                    /// With the types of the elements, because `getSmallestColumn` does not tell arrays apart.
+                    NamesAndTypesList sources;
+                    for (const auto & [name, _] : getNestedSizesSourcesInPart(
+                             {nested_name}, our_table_columns, destination_table_columns, nullptr, share_nested_offsets))
+                    {
+                        if (Nested::splitName(name).second.empty())
+                            continue;
+
+                        if (std::ranges::contains(columns_intersection, name)
+                            || local_context->getAccess()->isGranted(
+                                AccessType::SELECT, storage_id.getDatabaseName(), storage_id.getTableName(),
+                                destination_table_columns.getColumnNamesForSelectAccessCheck({name}, local_context, storage_id)))
+                        {
+                            const auto type = destination_table_columns.getPhysical(name).type;
+                            sources.emplace_back(name, assert_cast<const DataTypeArray &>(*type).getNestedType());
+                        }
+                    }
+                    if (sources.empty())
+                        continue;
+
+                    auto prefer = [&](auto && is_preferred)
+                    {
+                        if (std::ranges::any_of(sources, is_preferred))
+                            sources.remove_if([&](const auto & source) { return !is_preferred(source); });
+                    };
+                    /// Parts that do not store an array with a default evaluate the default, which can have other sizes.
+                    prefer([&](const auto & source) { return !destination_table_columns.hasDefault(source.name); });
+                    prefer([&](const auto & source) { return std::ranges::contains(columns_intersection, source.name); });
+
+                    const auto name = ExpressionActions::getSmallestColumn(sources).name;
+                    if (!std::ranges::contains(columns_intersection, name))
+                    {
+                        columns_intersection.push_back(name);
+                        nested_sizes_sources_to_drop.insert(name);
+                    }
+                    nested_sizes_sources.push_back(name);
+                    nested_members_to_fill.splice(nested_members_to_fill.end(), members);
                 }
             }
 
@@ -582,6 +660,16 @@ void StorageBuffer::read(
                 /// column through must keep the type the destination will actually produce.
                 auto merge_converting_prefix = [&](ActionsDAG filter_dag, String & filter_column_name, bool & remove_filter_column)
                 {
+                    /// The filter drops an array that only it reads, and the sizes are taken after it.
+                    for (const auto & name : nested_sizes_sources)
+                    {
+                        if (!filter_dag.tryFindInOutputs(name) && filter_dag.tryRestoreColumn(name))
+                        {
+                            nested_sizes_sources_to_drop.insert(name);
+                            header_after_adding_defaults.getByName(name) = header.getByName(name);
+                        }
+                    }
+
                     /// A bare predicate ("USING f", "PREWHERE f") is the very node it carries as data,
                     /// so one name would have to hold both types at once. An alias separates the two
                     /// roles; a computed predicate is already distinct and needs nothing.
@@ -690,11 +778,39 @@ void StorageBuffer::read(
                       * This conversion is not applicable for processed_stage > FetchColumns.
                       * Instead, we rely on the converting actions at the end of this function.
                       */
+                    if (!nested_members_to_fill.empty())
+                    {
+                        const auto read_header = query_plan.getCurrentHeader();
+                        /// Only the chosen arrays: the query can read other arrays of the `Nested`, with other sizes.
+                        Block sizes_header;
+                        NamesAndTypesList columns;
+                        for (const auto & name : nested_sizes_sources)
+                        {
+                            const auto & source = read_header->getByName(name);
+                            sizes_header.insert(source);
+                            if (!nested_sizes_sources_to_drop.contains(name))
+                                columns.emplace_back(source.name, source.type);
+                        }
+                        for (const auto & member : nested_members_to_fill)
+                            if (!columns.contains(member.getNameInStorage()))
+                                columns.emplace_back(member.getNameInStorage(), member.getTypeInStorage());
+
+                        auto filling_dag = addMissingDefaults(sizes_header, columns, our_table_columns, local_context);
+                        auto extracting_dag = createSubcolumnsExtractionActions(
+                            Block(filling_dag.getResultColumns()), nested_members_to_fill.getNames(), local_context, &our_table_columns, /*with_ephemeral=*/ false);
+
+                        auto filling = std::make_unique<ExpressionStep>(read_header, ActionsDAG::merge(std::move(filling_dag), std::move(extracting_dag)));
+                        filling->setStepDescription("Fill members of Nested missing in destination table");
+                        query_plan.addStep(std::move(filling));
+                    }
+
                     auto actions = addMissingDefaults(
                             *query_plan.getCurrentHeader(),
                             header_after_adding_defaults.getNamesAndTypesList(),
-                            metadata_snapshot->getColumns(),
-                            local_context);
+                            our_table_columns,
+                            local_context,
+                            /*null_as_default=*/ false,
+                            share_nested_offsets);
 
                     auto adding_missed = std::make_unique<ExpressionStep>(
                             query_plan.getCurrentHeader(),
