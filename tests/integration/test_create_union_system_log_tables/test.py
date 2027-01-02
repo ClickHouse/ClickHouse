@@ -432,20 +432,41 @@ def test_skip_unavailable_replicas(start_cluster):
 
 
 def test_metric_log_keys_are_read_by_name(start_cluster):
-    # The keys of `metrics` are numbered by the position of a metric, which changes between versions.
+    # Two rotations assign opposite numbers to the same metrics. Use known values from
+    # both tables so the result does not depend on live counters.
     node3.query("SYSTEM FLUSH LOGS metric_log")
-    node3.query(
-        "CREATE TABLE system.metric_log_1000 (event_time DateTime, "
-        "metrics Map(Enum16('CurrentMetric_Query' = 1, 'ProfileEvent_Query' = 2), Int64)) "
-        "ENGINE = MergeTree ORDER BY event_time"
-    )
-    node3.query(
-        "INSERT INTO system.metric_log_1000 VALUES (now(), {'CurrentMetric_Query': 5, 'ProfileEvent_Query': 7})"
-    )
-    assert (
-        node3.query(
-            "SELECT metrics FROM system.all_metric_log WHERE _table = 'metric_log_1000'"
+    try:
+        for suffix, current, profile, values in [
+            (1000, 1, 2, "{'CurrentMetric_Query': 5, 'ProfileEvent_Query': 7}"),
+            (1001, 2, 1, "{'CurrentMetric_Query': 11, 'ProfileEvent_Query': 13}"),
+        ]:
+            node3.query(
+                f"CREATE TABLE system.metric_log_{suffix} (event_time DateTime, "
+                f"metrics Map(Enum16('CurrentMetric_Query' = {current}, 'ProfileEvent_Query' = {profile}), Int64), "
+                "CurrentMetric_Query Int64 ALIAS metrics['CurrentMetric_Query'], "
+                "ProfileEvent_Query UInt64 ALIAS metrics['ProfileEvent_Query']) "
+                "ENGINE = MergeTree ORDER BY event_time"
+            )
+            node3.query(
+                f"INSERT INTO system.metric_log_{suffix} VALUES (now(), {values})"
+            )
+
+        assert (
+            node3.query(
+                "SELECT metrics FROM system.all_metric_log WHERE _table = 'metric_log_1000'"
+            )
+            == "{'CurrentMetric_Query':5,'ProfileEvent_Query':7}\n"
         )
-        == "{'CurrentMetric_Query':5,'ProfileEvent_Query':7}\n"
-    )
-    node3.query("DROP TABLE system.metric_log_1000")
+
+        # The dashboards use `merge` directly, which infers its own schema.
+        assert (
+            node3.query(
+                "SELECT _table, max(ProfileEvent_Query), max(CurrentMetric_Query) "
+                "FROM merge('system', '^metric_log') WHERE _table IN ('metric_log_1000', 'metric_log_1001') "
+                "GROUP BY _table ORDER BY _table"
+            )
+            == "metric_log_1000\t7\t5\nmetric_log_1001\t13\t11\n"
+        )
+    finally:
+        node3.query("DROP TABLE IF EXISTS system.metric_log_1000")
+        node3.query("DROP TABLE IF EXISTS system.metric_log_1001")
