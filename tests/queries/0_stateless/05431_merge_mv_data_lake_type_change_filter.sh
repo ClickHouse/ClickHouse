@@ -112,6 +112,18 @@ SELECT count(), sum(k) FROM mv7; -- { serverError INCORRECT_DATA }
 SELECT count(), sum(k) FROM mv7_definer; -- { serverError INCORRECT_DATA }
 "
 
+# The same for a lazily loaded child when the database replaces its stand-in with the loaded table between the refresh
+# and the read: the first query holds the stand-in, and ends while the second one sleeps after its refresh.
+$CLIENT -q "DETACH DATABASE ${DB_LAZY}; ATTACH DATABASE ${DB_LAZY}"
+$CLIENT -q "SELECT sleep(3) FROM ${DB_LAZY}.t_lake LIMIT 1 FORMAT Null" &
+for _ in {1..600}; do
+    [ "$($CLIENT -q "SELECT engine FROM system.tables WHERE database = '${DB_LAZY}' AND name = 't_lake'")" = IcebergLocal ] && break
+    sleep 0.1
+done
+echo '{' > "${DIR}_6/metadata/v99.metadata.json"
+$CLIENT -q "SELECT (SELECT sleep(3)), count(), sum(k) FROM ${DB_LAZY}.t_merge -- { serverError INCORRECT_DATA }"
+wait
+
 # `DESCRIBE` of a `Merge` table over `Merge` tables that read each other works, without walking every path through
 # them first.
 $CLIENT -m -q "

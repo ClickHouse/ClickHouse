@@ -3,13 +3,13 @@
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <base/defines.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <vector>
 
 namespace DB
 {
@@ -41,14 +41,14 @@ private:
     struct QueryErrors
     {
         std::weak_ptr<const QueryStatus> query;
-        std::vector<KeptError> errors;
+        VectorWithMemoryTracking<KeptError> errors;
     };
 
     /// Called on every access, so the errors of a finished query are released by the next access.
     void removeFinishedQueries() const TSA_REQUIRES(mutex);
 
     mutable std::mutex mutex;
-    mutable std::vector<QueryErrors> queries TSA_GUARDED_BY(mutex);
+    mutable VectorWithMemoryTracking<QueryErrors> queries TSA_GUARDED_BY(mutex);
     /// `!queries.empty()`, readable without `mutex`.
     mutable std::atomic<bool> has_queries = false;
 };

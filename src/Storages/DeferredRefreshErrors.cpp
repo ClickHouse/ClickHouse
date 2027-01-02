@@ -80,8 +80,8 @@ void DeferredRefreshErrors::refresh(const ContextPtr & context, const StoragePtr
         auto it = std::ranges::find_if(queries, [&](const QueryErrors & errors) { return errors.query.lock() == query; });
         if (it == queries.end())
             it = queries.insert(queries.end(), QueryErrors{query, {}});
-        it->errors.push_back({loaded_table, std::current_exception()});
         has_queries = true;
+        it->errors.push_back({loaded_table, std::current_exception()});
         return;
     }
 
