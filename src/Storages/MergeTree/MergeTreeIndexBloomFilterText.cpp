@@ -32,6 +32,9 @@
 #include <Poco/Logger.h>
 #include <Common/StringUtils.h>
 
+#include <algorithm>
+#include <ranges>
+
 
 namespace DB
 {
@@ -157,6 +160,56 @@ void MergeTreeIndexAggregatorBloomFilterText::update(const Block & block, size_t
     *pos += rows_read;
 }
 
+MergeTreeConditionBloomFilterText::TokenizedNeedles::TokenizedNeedles(const BloomFilterParameters & params_)
+    : params(params_)
+{
+}
+
+void MergeTreeConditionBloomFilterText::TokenizedNeedles::addToken(const char * data, size_t length)
+{
+    const auto hash_pair = BloomFilter::computeHashPair(data, length, params.seed);
+    words.push_back(hash_pair.hash1);
+    words.push_back(hash_pair.hash2);
+}
+
+void MergeTreeConditionBloomFilterText::TokenizedNeedles::finishNeedle()
+{
+    const size_t begin = beginOf(offsets.size());
+
+    /// The margin is for the spare capacity of `words`, so that the hashes never take more memory than the filters would.
+    static constexpr size_t min_ratio_of_filter_to_hashes = 4;
+    if ((words.size() - begin) * sizeof(UInt64) * min_ratio_of_filter_to_hashes > params.filter_size)
+    {
+        auto & filter = filters.emplace_back(params);
+        for (size_t i = begin; i < words.size(); i += 2)
+            filter.addHashPair({words[i], words[i + 1]});
+
+        words.resize(begin + 2);
+        words.push_back(filters.size() - 1);
+    }
+
+    offsets.push_back(words.size());
+}
+
+void MergeTreeConditionBloomFilterText::TokenizedNeedles::addNeedle(const VectorWithMemoryTracking<String> & tokens)
+{
+    for (const auto & token : tokens)
+        addToken(token.data(), token.size());
+    finishNeedle();
+}
+
+bool MergeTreeConditionBloomFilterText::TokenizedNeedles::isContainedIn(BloomFilter & granule_filter, size_t needle) const
+{
+    size_t i = beginOf(needle);
+    const size_t end = offsets[needle];
+
+    for (; i + 1 < end; i += 2)
+        if (!granule_filter.findHashPair({words[i], words[i + 1]}))
+            return false;
+
+    return i == end || granule_filter.contains(filters[words[i]]);
+}
+
 MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
     const ActionsDAG::Node * predicate,
     ContextPtr context,
@@ -190,47 +243,49 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
             return true;
         });
     rpn = std::move(builder).extractRPN();
+    disableUselessNotIn(rpn);
 }
 
-bool MergeTreeConditionBloomFilterText::canRejectSomeGranule(RPNElement & out)
+bool MergeTreeConditionBloomFilterText::canRejectSomeGranule(const RPNElement & element)
 {
-    auto is_unconstraining = [](const BloomFilter & filter) { return filter.isEmpty(); };
+    auto all_needles_have_tokens = [&]
+    {
+        const auto & needles = element.set_needles[0];
+        return std::ranges::all_of(needles.indices(), [&](size_t i) { return needles.hasTokens(i); });
+    };
 
-    switch (out.function)
+    switch (element.function)
     {
         case RPNElement::FUNCTION_EQUALS:
         case RPNElement::FUNCTION_NOT_EQUALS:
         case RPNElement::FUNCTION_HAS:
-            return !is_unconstraining(*out.bloom_filter);
+            return !element.bloom_filter->isEmpty();
 
         case RPNElement::FUNCTION_MATCH:
             /// When alternatives are present, `bloom_filter` is allocated but empty and unused.
-            if (!out.set_bloom_filters.empty())
-                return std::ranges::none_of(out.set_bloom_filters[0], is_unconstraining);
-            return out.bloom_filter && !is_unconstraining(*out.bloom_filter);
+            if (!element.set_needles.empty())
+                return all_needles_have_tokens();
+            return element.bloom_filter && !element.bloom_filter->isEmpty();
 
         case RPNElement::FUNCTION_MULTI_SEARCH:
         case RPNElement::FUNCTION_HAS_ANY:
             /// An empty needle list makes the function always false, so it does reject every granule.
-            return std::ranges::none_of(out.set_bloom_filters[0], is_unconstraining);
+            return all_needles_have_tokens();
 
         case RPNElement::FUNCTION_HAS_ALL:
-            std::erase_if(out.set_bloom_filters[0], is_unconstraining);
-            return !out.set_bloom_filters[0].empty();
+        {
+            const auto & needles = element.set_needles[0];
+            return std::ranges::any_of(needles.indices(), [&](size_t i) { return needles.hasTokens(i); });
+        }
 
         case RPNElement::FUNCTION_IN:
         case RPNElement::FUNCTION_NOT_IN:
         {
-            const size_t num_rows = out.set_bloom_filters.back().size();
-            for (size_t row = 0; row < num_rows; ++row)
+            /// A row of the set is unconstraining if it has no tokens in any of the key columns.
+            return std::ranges::all_of(element.set_needles[0].indices(), [&](size_t row)
             {
-                bool row_unconstraining = true;
-                for (const auto & column : out.set_bloom_filters)
-                    row_unconstraining = row_unconstraining && is_unconstraining(column[row]);
-                if (row_unconstraining)
-                    return false;
-            }
-            return true;
+                return std::ranges::any_of(element.set_needles, [&](const auto & needles) { return needles.hasTokens(row); });
+            });
         }
 
         case RPNElement::FUNCTION_UNKNOWN:
@@ -241,6 +296,35 @@ bool MergeTreeConditionBloomFilterText::canRejectSomeGranule(RPNElement & out)
         case RPNElement::ALWAYS_TRUE:
             return true;
         /// No `default:` to make the compiler warn if not all enum values are handled.
+    }
+}
+
+void MergeTreeConditionBloomFilterText::disableUselessNotIn(RPN & rpn)
+{
+    /// A filter can show that a granule has no value from the set, but not that it has only such values.
+    /// So `NOT IN` is always may-be-true, and a lookup of the set tells if it is may-be-false, which matters only under a `NOT`.
+    ///
+    /// The RPN is walked from operators to their operands. The stack has a flag for every operand that is not visited yet.
+    VectorWithMemoryTracking<bool> under_not{false};
+    for (auto & element : rpn | std::views::reverse)
+    {
+        const bool is_under_not = under_not.back();
+        under_not.pop_back();
+
+        if (element.function == RPNElement::FUNCTION_NOT)
+        {
+            under_not.push_back(true);
+        }
+        else if (element.function == RPNElement::FUNCTION_AND || element.function == RPNElement::FUNCTION_OR)
+        {
+            under_not.push_back(is_under_not);
+            under_not.push_back(is_under_not);
+        }
+        else if (element.function == RPNElement::FUNCTION_NOT_IN && !is_under_not)
+        {
+            element.cannot_reject_granule = true;
+            element.set_needles.clear();
+        }
     }
 }
 
@@ -267,6 +351,20 @@ bool MergeTreeConditionBloomFilterText::mayBeTrueOnGranule(const MergeTreeIndexG
             = std::dynamic_pointer_cast<MergeTreeIndexGranuleBloomFilterText>(idx_granule);
     if (!granule)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "BloomFilter index condition got a granule with the wrong type.");
+
+    auto may_contain_any_needle = [&](const RPNElement & element)
+    {
+        const auto & needles = element.set_needles[0];
+        auto & filter = granule->bloom_filters[element.key_column];
+        return std::ranges::any_of(needles.indices(), [&](size_t i) { return needles.isContainedIn(filter, i); });
+    };
+
+    auto may_contain_all_needles = [&](const RPNElement & element)
+    {
+        const auto & needles = element.set_needles[0];
+        auto & filter = granule->bloom_filters[element.key_column];
+        return std::ranges::all_of(needles.indices(), [&](size_t i) { return needles.isContainedIn(filter, i); });
+    };
 
     /// Check like in KeyCondition.
     std::vector<BoolMask> rpn_stack;
@@ -301,52 +399,32 @@ bool MergeTreeConditionBloomFilterText::mayBeTrueOnGranule(const MergeTreeIndexG
             case RPNElement::FUNCTION_IN:
             case RPNElement::FUNCTION_NOT_IN:
             {
-                std::vector<bool> result(element.set_bloom_filters.back().size(), true);
-
-                for (size_t column = 0; column < element.set_key_position.size(); ++column)
+                /// A row of the set matches if the filters of all key columns contain it.
+                auto may_contain_row = [&](size_t row)
                 {
-                    const size_t key_idx = element.set_key_position[column];
+                    for (size_t column = 0; column < element.set_needles.size(); ++column)
+                        if (!element.set_needles[column].isContainedIn(granule->bloom_filters[element.set_key_position[column]], row))
+                            return false;
+                    return true;
+                };
 
-                    const auto & bloom_filters = element.set_bloom_filters[column];
-                    for (size_t row = 0; row < bloom_filters.size(); ++row)
-                        result[row] = result[row] && granule->bloom_filters[key_idx].contains(bloom_filters[row]);
-                }
-
-                rpn_stack.emplace_back(
-                        std::find(std::cbegin(result), std::cend(result), true) != std::end(result), true);
+                rpn_stack.emplace_back(std::ranges::any_of(element.set_needles[0].indices(), may_contain_row), true);
                 if (element.function == RPNElement::FUNCTION_NOT_IN)
                     rpn_stack.back() = !rpn_stack.back();
                 break;
             }
             case RPNElement::FUNCTION_MULTI_SEARCH:
             case RPNElement::FUNCTION_HAS_ANY:
-            case RPNElement::FUNCTION_HAS_ALL:
-            {
-                std::vector<bool> result(element.set_bloom_filters.back().size(), true);
-
-                const auto & bloom_filters = element.set_bloom_filters[0];
-
-                for (size_t row = 0; row < bloom_filters.size(); ++row)
-                    result[row] = result[row] && granule->bloom_filters[element.key_column].contains(bloom_filters[row]);
-
-                if (element.function == RPNElement::FUNCTION_HAS_ALL)
-                    rpn_stack.emplace_back(std::find(std::cbegin(result), std::cend(result), false) == std::end(result), true);
-                else
-                    rpn_stack.emplace_back(std::find(std::cbegin(result), std::cend(result), true) != std::end(result), true);
+                rpn_stack.emplace_back(may_contain_any_needle(element), true);
                 break;
-            }
+            case RPNElement::FUNCTION_HAS_ALL:
+                rpn_stack.emplace_back(may_contain_all_needles(element), true);
+                break;
             case RPNElement::FUNCTION_MATCH:
-                if (!element.set_bloom_filters.empty())
+                if (!element.set_needles.empty())
                 {
                     /// Alternative substrings
-                    std::vector<bool> result(element.set_bloom_filters.back().size(), true);
-
-                    const auto & bloom_filters = element.set_bloom_filters[0];
-
-                    for (size_t row = 0; row < bloom_filters.size(); ++row)
-                        result[row] = result[row] && granule->bloom_filters[element.key_column].contains(bloom_filters[row]);
-
-                    rpn_stack.emplace_back(std::find(std::cbegin(result), std::cend(result), true) != std::end(result), true);
+                    rpn_stack.emplace_back(may_contain_any_needle(element), true);
                 }
                 else if (element.bloom_filter)
                 {
@@ -885,19 +963,18 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         out.key_column = *key_index;
         out.function = function_name == "hasAll" ? RPNElement::FUNCTION_HAS_ALL : RPNElement::FUNCTION_HAS_ANY;
 
-        // 2d vector is not needed here but is used because already exists for FUNCTION_IN
-        std::vector<std::vector<BloomFilter>> bloom_filters;
-        bloom_filters.emplace_back();
+        TokenizedNeedles needles(params);
         for (const auto & element : const_value.safeGet<Array>())
         {
             if (element.getType() != Field::Types::String)
                 return false;
 
-            bloom_filters.back().emplace_back(params);
             const auto & value = element.safeGet<String>();
-            tokenizer->stringToBloomFilter(value.data(), value.size(), bloom_filters.back().back());
+            VectorWithMemoryTracking<String> tokens;
+            tokenizer->stringToTokens(value.data(), value.size(), tokens);
+            needles.addNeedle(tokens);
         }
-        out.set_bloom_filters = std::move(bloom_filters);
+        out.set_needles.push_back(std::move(needles));
         return true;
     }
     if (function_name == "has")
@@ -984,9 +1061,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         out.key_column = *key_index;
         out.function = RPNElement::FUNCTION_MULTI_SEARCH;
 
-        /// 2d vector is not needed here but is used because already exists for FUNCTION_IN
-        std::vector<std::vector<BloomFilter>> bloom_filters;
-        bloom_filters.emplace_back();
+        TokenizedNeedles needles(params);
         for (const auto & element : const_value.safeGet<Array>())
         {
             if (element.getType() != Field::Types::String)
@@ -995,10 +1070,11 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             const auto & value = element.safeGet<String>();
             if (!canTokenizeNeedle(*tokenizer, value))
                 return false;
-            bloom_filters.back().emplace_back(params);
-            tokenizer->substringToBloomFilter(value.data(), value.size(), bloom_filters.back().back(), false, false);
+            VectorWithMemoryTracking<String> tokens;
+            tokenizer->substringToTokens(value.data(), value.size(), tokens, false, false);
+            needles.addNeedle(tokens);
         }
-        out.set_bloom_filters = std::move(bloom_filters);
+        out.set_needles.push_back(std::move(needles));
         return true;
     }
     if (function_name == "match" || function_name == "fullMatch")
@@ -1025,18 +1101,18 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
                                         : !std::ranges::all_of(result.alternatives, can_tokenize))
             return false;
 
-        /// out.set_bloom_filters means alternatives exist
+        /// out.set_needles means alternatives exist
         /// out.bloom_filter means required_substring exists
         if (!result.alternatives.empty())
         {
-            std::vector<std::vector<BloomFilter>> bloom_filters;
-            bloom_filters.emplace_back();
+            TokenizedNeedles needles(params);
             for (const auto & alternative : result.alternatives)
             {
-                bloom_filters.back().emplace_back(params);
-                tokenizer->substringToBloomFilter(alternative.data(), alternative.size(), bloom_filters.back().back(), false, false);
+                VectorWithMemoryTracking<String> tokens;
+                tokenizer->substringToTokens(alternative.data(), alternative.size(), tokens, false, false);
+                needles.addNeedle(tokens);
             }
-            out.set_bloom_filters = std::move(bloom_filters);
+            out.set_needles.push_back(std::move(needles));
         }
         else
         {
@@ -1092,7 +1168,7 @@ bool MergeTreeConditionBloomFilterText::tryPrepareSetBloomFilter(
             return false;
     }
 
-    std::vector<std::vector<BloomFilter>> bloom_filters;
+    VectorWithMemoryTracking<TokenizedNeedles> set_needles;
     std::vector<size_t> key_position;
 
     Columns columns = prepared_set->getSetElements();
@@ -1100,7 +1176,7 @@ bool MergeTreeConditionBloomFilterText::tryPrepareSetBloomFilter(
 
     for (const auto & elem : key_tuple_mapping)
     {
-        bloom_filters.emplace_back();
+        auto & needles = set_needles.emplace_back(params);
         key_position.push_back(elem.key_index);
 
         size_t tuple_idx = elem.tuple_index;
@@ -1124,8 +1200,6 @@ bool MergeTreeConditionBloomFilterText::tryPrepareSetBloomFilter(
             if (convert && !convertConstantToIndexDomain(indexed_type, element_type, (*column)[row], converted))
                 return false;
 
-            bloom_filters.back().emplace_back(params);
-
             std::string_view element = converted;
             if (!convert)
             {
@@ -1135,12 +1209,17 @@ bool MergeTreeConditionBloomFilterText::tryPrepareSetBloomFilter(
                     trimRight(element, '\0');
             }
 
-            forEachTokenToBloomFilter(*tokenizer, element.data(), element.size(), bloom_filters.back().back());
+            forEachToken(*tokenizer, element.data(), element.size(), [&](const char * token, size_t token_length)
+            {
+                needles.addToken(token, token_length);
+                return false;
+            });
+            needles.finishNeedle();
         }
     }
 
     out.set_key_position = std::move(key_position);
-    out.set_bloom_filters = std::move(bloom_filters);
+    out.set_needles = std::move(set_needles);
 
     return true;
 }

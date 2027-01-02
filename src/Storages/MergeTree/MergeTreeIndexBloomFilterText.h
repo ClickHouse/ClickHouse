@@ -1,12 +1,15 @@
 #pragma once
 
 #include <memory>
+#include <ranges>
 
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Interpreters/BloomFilter.h>
 #include <Interpreters/ITokenizer.h>
+#include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -89,6 +92,38 @@ private:
         size_t tuple_index;
         size_t key_index;
     };
+
+    /// Strings whose tokens are looked up in the filter of a granule, such as the elements of an `IN` set.
+    /// The hashes of a few tokens take much less memory than a Bloom filter and are faster to look up,
+    /// so only a needle with many tokens is stored as a filter.
+    class TokenizedNeedles
+    {
+    public:
+        explicit TokenizedNeedles(const BloomFilterParameters & params_);
+
+        /// The tokens added since the previous `finishNeedle` belong to the needle that the next `finishNeedle` completes.
+        void addToken(const char * data, size_t length);
+        void finishNeedle();
+        void addNeedle(const VectorWithMemoryTracking<String> & tokens);
+
+        auto indices() const { return std::views::iota(size_t(0), offsets.size()); }
+
+        /// A needle without tokens is contained in every filter.
+        bool hasTokens(size_t needle) const { return beginOf(needle) != offsets[needle]; }
+        bool isContainedIn(BloomFilter & granule_filter, size_t needle) const;
+
+    private:
+        size_t beginOf(size_t needle) const { return needle == 0 ? 0 : offsets[needle - 1]; }
+
+        BloomFilterParameters params;
+        /// A needle is a list of hash pairs, two words each. An odd number of words means that the needle is stored as a filter:
+        /// the last word is its position in `filters`, and the pair before it is of the first token, which is enough to reject most granules.
+        PODArray<UInt64> words;
+        /// The end of every needle in `words`.
+        PODArray<UInt64> offsets;
+        VectorWithMemoryTracking<BloomFilter> filters;
+    };
+
     /// Uses RPN like KeyCondition
     struct RPNElement
     {
@@ -125,13 +160,15 @@ private:
         /// For FUNCTION_EQUALS, FUNCTION_NOT_EQUALS
         std::unique_ptr<BloomFilter> bloom_filter;
 
-        /// For FUNCTION_IN, FUNCTION_NOT_IN, FUNCTION_MULTI_SEARCH and FUNCTION_HAS_ANY
-        std::vector<std::vector<BloomFilter>> set_bloom_filters;
+        /// For FUNCTION_IN, FUNCTION_NOT_IN (one per key column), FUNCTION_MULTI_SEARCH, FUNCTION_HAS_ANY, FUNCTION_HAS_ALL
+        /// and FUNCTION_MATCH with alternatives (exactly one)
+        VectorWithMemoryTracking<TokenizedNeedles> set_needles;
 
         /// For FUNCTION_IN and FUNCTION_NOT_IN
         std::vector<size_t> set_key_position;
 
-        /// No granule filter can fail to contain this element's filters, so it is may-be-true everywhere.
+        /// The element is may-be-true for every granule: no granule filter can fail to contain its filters,
+        /// or it is a `NOT IN`, which a granule filter cannot refute.
         bool cannot_reject_granule = false;
     };
 
@@ -139,8 +176,10 @@ private:
 
     bool extractAtomFromTree(const RPNBuilderTreeNode & node, RPNElement & out);
 
-    /// Mutates `out`: drops the `hasAll` needles that no granule filter can fail to contain.
-    static bool canRejectSomeGranule(RPNElement & out);
+    static bool canRejectSomeGranule(const RPNElement & element);
+
+    /// Turns off the evaluation of the `NOT IN` elements that cannot affect the result.
+    static void disableUselessNotIn(RPN & rpn);
 
     bool traverseTreeEquals(
         const String & function_name,

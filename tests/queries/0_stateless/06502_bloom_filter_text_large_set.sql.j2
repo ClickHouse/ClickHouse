@@ -1,0 +1,98 @@
+-- The needles of `IN`, `hasAny`, `hasAll`, `multiSearchAny` and `match` are looked up in the `tokenbf_v1` and `ngrambf_v1` indexes
+-- one by one, and `NOT IN` is looked up only under a `NOT`. Check the selected granules, and that the index does not lose rows.
+
+SET explain_query_plan_default = 'legacy';
+SET enable_analyzer = 1;
+SET use_skip_indexes = 1;
+SET use_skip_indexes_on_data_read = 0;
+SET use_query_condition_cache = 0;
+SET use_statistics_for_part_pruning = 0;
+SET parallel_replicas_local_plan = 1;
+SET use_skip_indexes_for_disjunctions = 0;
+
+DROP TABLE IF EXISTS tab;
+
+{# Prints the granules selected by every index, the number of rows, and whether the same rows are selected without the indexes. -#}
+{% macro check(predicate) -%}
+SELECT
+    (SELECT arrayStringConcat(groupArray(extract(explain, 'Granules: (.+)')), ' ') FROM (EXPLAIN indexes = 1 SELECT id FROM tab WHERE {{ predicate }}) WHERE explain LIKE '%Granules:%') AS granules,
+    (SELECT arraySort(groupArray(id)) FROM tab WHERE {{ predicate }}) AS ids,
+    length(ids) AS num_rows,
+    ids = (SELECT arraySort(groupArray(id)) FROM tab WHERE {{ predicate }} SETTINGS use_skip_indexes = 0) AS is_same,
+    $${{ predicate }}$$ AS predicate
+FORMAT TSVRaw;
+{%- endmacro -%}
+
+{# The filters of the last index are so small that a needle of several n-grams is stored as a filter, not as token hashes. -#}
+{% for index_type in ['tokenbf_v1(1024, 3, 0)', 'ngrambf_v1(3, 1024, 3, 0)', 'ngrambf_v1(3, 64, 2, 7)'] -%}
+
+SELECT '-- {{ index_type }}';
+
+CREATE TABLE tab
+(
+    id UInt32,
+    s String,
+    tag String,
+    arr Array(String),
+    INDEX idx_s_tag (s, tag) TYPE {{ index_type }} GRANULARITY 1,
+    INDEX idx_arr arr TYPE {{ index_type }} GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 2, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_string_columns = 0;
+
+INSERT INTO tab
+SELECT number, 'begin ' || word || ' end', 'tag_' || word, ['item_' || word, 'shared']
+FROM (SELECT number, ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliett', 'kilo', 'lima', 'mike', 'november', 'oscar', 'papa'][number + 1] AS word FROM numbers(16));
+
+{% for predicate in [
+    "s IN ('begin charlie end', 'begin mike end', 'begin zulu end')",
+    "s IN ('charlie', 'mike', 'zulu')",
+    "s IN ('begin charlie zulu', 'zulu mike end')",
+    "s IN ('begin charlie end', '!')",
+    "s IN (SELECT 'zulu' || number FROM numbers(10000))",
+    "s IN (SELECT if(number = 9999, 'begin charlie end', 'zulu' || number) FROM numbers(10000))",
+    "s IN (SELECT 'zulu' WHERE 0)",
+    "(s, tag) IN (('begin charlie end', 'tag_charlie'), ('begin echo end', 'tag_mike'), ('begin zulu end', 'tag_alpha'))",
+    "(s, tag) IN (('begin charlie end', 'tag_charlie'), ('!', 'tag_mike'))",
+    "(s, tag) IN (('begin charlie end', 'tag_charlie'), ('!', '!'))",
+    "(concat(s, ''), tag) IN (('begin charlie end', 'tag_charlie'), ('begin zulu end', 'tag_mike'))",
+    "s NOT IN ('begin charlie end', 'begin delta end')",
+    "s NOT IN ('begin charlie end', '!')",
+    "(s, tag) NOT IN (('begin charlie end', 'tag_charlie'))",
+    "NOT (s NOT IN ('begin charlie end', 'begin mike end'))",
+    "NOT (s NOT IN ('begin charlie end', 'begin mike end') OR hasToken(tag, 'zulu'))",
+    "NOT (s IN ('begin charlie end', 'begin delta end'))",
+    "s NOT IN ('begin charlie end', 'begin delta end') AND tag IN ('tag_charlie', 'tag_mike')",
+    "s NOT IN ('begin charlie end', 'begin delta end') AND NOT has(arr, 'item_mike')",
+    "hasAny(arr, ['item_charlie', 'item_mike', 'item_zulu'])",
+    "hasAny(arr, ['item_zulu', 'item_yankee'])",
+    "hasAny(arr, ['item_charlie', '!'])",
+    "hasAll(arr, ['item_charlie', 'shared'])",
+    "hasAll(arr, ['item_charlie', 'item_mike'])",
+    "hasAll(arr, ['item_charlie', '!'])",
+    "hasAll(arr, ['!', ''])",
+    "NOT hasAny(arr, ['item_charlie', 'item_delta'])",
+    "multiSearchAny(s, ['begin charlie end', 'begin mike end', 'begin zulu end'])",
+    "multiSearchAny(s, ['begin zulu end', 'begin yankee end'])",
+    "multiSearchAny(s, ['begin charlie end', '!'])",
+    "match(s, 'begin charlie end|begin mike end|begin zulu end')",
+    "match(s, 'begin zulu end|begin yankee end')",
+] -%}
+{{ check(predicate) }}
+{% endfor %}
+-- `NOT IN` does not select granules, but it still uses the index.
+SELECT count() FROM tab WHERE s NOT IN ('begin charlie end') SETTINGS force_data_skipping_indices = 'idx_s_tag';
+
+SET use_skip_indexes_for_disjunctions = 1;
+{% for predicate in [
+    "s IN ('begin charlie end', 'begin zulu end') OR hasAny(arr, ['item_mike', 'item_zulu'])",
+    "s NOT IN ('begin charlie end', 'begin delta end') OR hasAny(arr, ['item_mike'])",
+    "(s NOT IN ('begin mike end', 'begin zulu end') AND tag IN ('tag_mike', 'tag_charlie')) OR hasAll(arr, ['item_golf', 'shared'])",
+    "NOT (s NOT IN ('begin charlie end')) OR hasAny(arr, ['item_mike'])",
+] -%}
+{{ check(predicate) }}
+{% endfor -%}
+SET use_skip_indexes_for_disjunctions = 0;
+
+DROP TABLE tab;
+{% endfor -%}

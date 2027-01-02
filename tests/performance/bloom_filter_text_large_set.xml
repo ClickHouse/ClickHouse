@@ -1,0 +1,27 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_skip_indexes_on_data_read>0</use_skip_indexes_on_data_read>
+    </settings>
+
+    <create_query>
+        CREATE TABLE t_bf_text_large_set
+        (
+            trace_id String,
+            INDEX idx trace_id TYPE tokenbf_v1(10000, 5, 0) GRANULARITY 1
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192
+    </create_query>
+    <fill_query>INSERT INTO t_bf_text_large_set SELECT lower(hex(sipHash128(number))) FROM numbers_mt(1000000) SETTINGS max_insert_threads = 1</fill_query>
+    <fill_query>OPTIMIZE TABLE t_bf_text_large_set FINAL</fill_query>
+
+    <!-- The set has a match in every granule. -->
+    <query>SELECT count() FROM t_bf_text_large_set WHERE trace_id IN (SELECT lower(hex(sipHash128(number * 100))) FROM numbers(20000))</query>
+    <!-- No granule matches, so the whole set is looked up in each. One absent token would be a false positive for 1% of the elements. -->
+    <query>SELECT count() FROM t_bf_text_large_set WHERE trace_id IN (SELECT arrayStringConcat(arrayMap(i -> lower(hex(sipHash128(number, i))), [1, 2, 3]), ' ') FROM numbers(20000))</query>
+    <query>SELECT count() FROM t_bf_text_large_set WHERE trace_id NOT IN (SELECT lower(hex(sipHash128(number + 1000000000))) FROM numbers(20000))</query>
+
+    <drop_query>DROP TABLE IF EXISTS t_bf_text_large_set</drop_query>
+</test>
