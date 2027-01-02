@@ -194,6 +194,7 @@ public:
     NameSet grabMaterializedIndices() { return std::move(materialized_indices); }
 
     NameSet grabDroppedIndices() { return std::move(dropped_indices); }
+    NameSet grabDroppedProjections() { return std::move(dropped_projections); }
 
     NameSet grabMaterializedStatistics() { return std::move(materialized_statistics); }
 
@@ -241,6 +242,9 @@ public:
         [[nodiscard]] bool hasProjection(const String & name) const;
         [[nodiscard]] bool hasBrokenProjection(const String & name) const;
         [[nodiscard]] bool shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
+        /// Whether the part stores every input of the projection, or it is written by the mutation, or it is filled correctly without it.
+        [[nodiscard]] bool storesProjectionInputs(
+            const ProjectionDescription & projection, const ColumnsDescription & table_columns, const NameSet & written_columns) const;
         [[nodiscard]] bool hasUnloadedProjection(const String & name) const;
         [[nodiscard]] bool isCompactPart() const;
 
@@ -417,6 +421,7 @@ private:
     NameSet materialized_projections;
     NameSet materialized_statistics;
     NameSet dropped_indices; /// Indices dropped by mutation due to alter_column_secondary_index_mode
+    NameSet dropped_projections; /// Projections left out of the new part, see `projections_kept_on_materialize`
 
     MutationKind mutation_kind; /// Do we meet any index or projection mutation.
 
