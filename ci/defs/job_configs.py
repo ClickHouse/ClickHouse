@@ -149,12 +149,14 @@ PERF_SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_select_tests_
 SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
 CI_TESTS_SLICE_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py"
 
-BINARY_DOCKER_COMMAND = (
-    f"clickhouse/binary-builder{HOST_NETWORK}"
+BINARY_DOCKER_OPTIONS = (
+    f"{HOST_NETWORK}"
     f"+--memory={BINARY_DOCKER_MEM * 95 // 100}"
     f"+--memory-reservation={BINARY_DOCKER_MEM * 9 // 10}"
     f"+--volume=.:/ClickHouse"
 )
+BINARY_DOCKER_COMMAND = f"clickhouse/binary-builder{BINARY_DOCKER_OPTIONS}"
+CLANG_TIDY_DOCKER_COMMAND = f"clickhouse/clang-tidy-builder{BINARY_DOCKER_OPTIONS}"
 
 if Utils.is_arm():
     docker_sock_mount = "--volume=/var/run:/run/host:ro"
@@ -606,6 +608,22 @@ class JobConfigs:
         run_in_docker=BINARY_DOCKER_COMMAND,
         timeout=3600 * 2,
         digest_config=tidy_changed_files_digest_config,
+        needs_submodules=True,
+    )
+    # The checks of the fields of AST classes (`utils/clang-tidy-plugin`) on
+    # the lines a pull request changes. The tree has hundreds of fields they
+    # report, so they are requirements for new code and not a part of the
+    # full clang-tidy check. It is a `build_clickhouse.py` build type for the
+    # reason the limited clang-tidy check is one: it needs the checkout, version
+    # and cmake steps of the tidy build. It has no digest: the result depends on
+    # the base of the pull request too, so it is not cached, and whether the job
+    # runs is decided by `should_skip_job` in `filter_job.py`.
+    ast_ownership_job = Job.Config(
+        name=JobNames.AST_OWNERSHIP_CHANGED_LINES,
+        runs_on=RunnerLabels.ARM_LARGE,
+        command=f'python3 ./ci/jobs/build_clickhouse.py --build-type "{BuildTypes.ARM_TIDY_AST_OWNERSHIP}"',
+        run_in_docker=CLANG_TIDY_DOCKER_COMMAND,
+        timeout=3600 * 2,
         needs_submodules=True,
     )
     build_jobs = common_build_job_config.set_post_hooks(
