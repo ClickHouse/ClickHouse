@@ -1,0 +1,45 @@
+-- $mod
+4
+9
+Code: 36. The divisor of '$mod' must not be zero
+Code: 36. The divisor of '$mod' must fit into a 64-bit integer
+Code: 36. The divisor of '$mod' must be a number
+-- $not
+Code: 36. The argument of '$not' must be an operator document or a regular expression
+Code: 36. The argument of '$not' must be an operator document or a regular expression
+2
+4
+ABC
+-- $regex with $options
+ABC
+abc
+Code: 36. The options of a regular expression are set both in '$regex' and in '$options'
+Code: 36. The value of '$options' must be a string
+2
+-- $substr
+		bc
+		bc
+Code: 36. The starting index of '$substrCP' must not be negative
+The starting index of '$substrCP' must not be negative
+-- a zero byte in a field name
+Code: 36. A field name must not contain a zero byte
+Code: 36. A field name must not contain a zero byte
+2
+-- sibling fields
+Identifier '__mongo_input.q' cannot be resolved
+Identifier '__mongo_input.q' cannot be resolved
+2	104
+2	109
+1	4
+1	9
+4	1
+9	1
+5	6
+5	6
+-- a non-ASCII field name
+10
+20
+4
+9
+10
+20

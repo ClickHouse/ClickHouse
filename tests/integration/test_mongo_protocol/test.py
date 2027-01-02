@@ -3937,3 +3937,62 @@ def test_a_field_of_a_variable_in_a_document_collection(started_cluster):
             [{"$project": {"_id": 0, "v": {"$map": {"input": [{"$literal": {"a": 1}}], "as": "x", "in": "$$x.a"}}}}]
         )
     ) == [{"v": [1]}]
+
+
+def test_a_delete_statement_without_a_limit_is_refused(started_cluster):
+    """`q` and `limit` are required fields of a statement of `delete`. A statement without a `limit`
+    is refused before anything is deleted, rather than taken for `deleteMany`."""
+    database = make_client()["db"]
+    collection = database["delete_without_limit"]
+    collection.drop()
+    collection.insert_many([{"_id": "a", "a": 1}, {"_id": "b", "a": 2}])
+
+    for statements in [[{"q": {}}], [{"q": {"a": 1}, "limit": 0}, {"q": {"a": 2}}], [{"limit": 0}]]:
+        with pytest.raises(pymongo.errors.OperationFailure, match="must contain"):
+            database.command({"delete": "delete_without_limit", "deletes": statements})
+
+    assert sorted(document["_id"] for document in collection.find({})) == ["a", "b"]
+
+
+def test_a_deeply_dotted_result_field_is_refused(started_cluster):
+    """A computed field of a projection may be named by a dotted path of any length, and the reply
+    nests one document per component. A path deeper than Mongo nests documents is refused rather
+    than exhausting the stack."""
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    node.query("DROP TABLE IF EXISTS db.deep_fields", password="123")
+    node.query("CREATE TABLE db.deep_fields (v UInt8) ENGINE = Memory", password="123")
+    node.query("INSERT INTO db.deep_fields VALUES (1)", password="123")
+    database = make_client()["db"]
+
+    with pytest.raises(pymongo.errors.OperationFailure, match="nested more than 100 levels"):
+        database.command(
+            {"find": "deep_fields", "filter": {}, "projection": {"_id": 0, ".".join(["a"] * 1000): {"$literal": 1}}}
+        )
+
+    reply = database.command(
+        {"find": "deep_fields", "filter": {}, "projection": {"_id": 0, ".".join(["a"] * 50): {"$literal": 1}}}
+    )
+    value = reply["cursor"]["firstBatch"][0]
+    for _ in range(50):
+        value = value["a"]
+    assert value == 1
+
+    node.query("DROP TABLE db.deep_fields", password="123")
+
+
+def test_a_computed_field_reads_the_input_in_a_document_collection(started_cluster):
+    """A computed field of a stage reads the document the stage receives, never a field the same
+    stage computes: a document without `a` has no `a` for `b` to read, even next to a computed `a`."""
+    collection = make_client()["db"]["sibling_fields"]
+    collection.drop()
+    collection.insert_many([{"_id": "x", "a": 5}, {"_id": "y"}])
+
+    assert list(
+        collection.aggregate(
+            [
+                {"$sort": {"_id": 1}},
+                {"$project": {"_id": 1, "a": {"$literal": 2}, "b": {"$ifNull": ["$a", 99]}}},
+            ]
+        )
+    ) == [{"_id": "x", "a": 2, "b": 5}, {"_id": "y", "a": 2, "b": 99}]
