@@ -14,12 +14,14 @@ INSERT INTO test_table (key) SELECT number
 FROM numbers(10);
 
 SELECT *
-FROM test_table;
+FROM test_table
+ORDER BY key;
 
 SELECT
     key,
     _part_offset
-FROM test_table;
+FROM test_table
+ORDER BY key;
 
 -- A column added by ALTER gets its default in the parts written before it, also after a merge.
 CREATE TABLE t_added (k UInt32) ENGINE = MergeTree ORDER BY k SETTINGS min_bytes_for_wide_part = 0;

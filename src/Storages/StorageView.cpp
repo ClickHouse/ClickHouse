@@ -288,7 +288,7 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         return nullptr;
     }
 
-    const auto * select_expr_list = select->select().get();
+    const auto select_expr_list = select->select();
     if (!select_expr_list)
     {
         return nullptr;
@@ -315,7 +315,7 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         }
     }
 
-    const auto * tables = select->tables().get();
+    const auto tables = select->tables();
     /// Every JOIN and ARRAY JOIN clause is a separate element of this list.
     if (!tables || tables->children.size() != 1)
     {
@@ -450,7 +450,8 @@ void applySampleToViewQuery(
         ASTTableExpression * table_expression = nullptr;
         if (auto * select = child->as<ASTSelectQuery>(); select && select->tables() && !select->tables()->children.empty())
         {
-            const auto & elements = select->tables()->children;
+            const auto tables = select->tables();
+            const auto & elements = tables->children;
             const auto * first = elements.front()->as<ASTTablesInSelectQueryElement>();
             const bool only_array_joins = std::all_of(elements.begin() + 1, elements.end(), [](const ASTPtr & element)
             {

@@ -35,6 +35,7 @@ namespace DB
 class Field;
 struct FieldInterval;
 using FieldIntervalPtr = std::shared_ptr<FieldInterval>;
+struct ComparisonParams;
 
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
@@ -118,6 +119,10 @@ protected:
       * Returns ColumnLowCardinality if at least one argument is ColumnLowCardinality.
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
+
+    /// True if `executeImpl` also accepts `LowCardinality` columns, including those inside of arrays, tuples and maps.
+    /// Arguments of type `LowCardinality(Nullable)` are converted anyway: the default implementation for `Nullable` does not look into a dictionary.
+    [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityColumns() const { return false; }
 
     /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
       * The default implementation computes the result as a full column and then inserts every row into a new
@@ -369,6 +374,9 @@ public:
       *       function injective or not is overkill).
       */
     virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+
+    /// For a comparison: the settings it was built with, which decide e.g. how it reads a string compared with a date. Null otherwise.
+    virtual const ComparisonParams * getComparisonParams() const { return nullptr; }
 
     /** Function is called "idempotent" if f(f(x, c...), c...) = f(x, c...), and an "involution" if f(f(x, c...), c...) = x,
       * for every value of the first argument `x`, where the other arguments `c...` are the same constants.
@@ -850,6 +858,9 @@ public:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
+    /// See `IExecutableFunction::canBeExecutedOnLowCardinalityColumns`.
+    [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityColumns() const { return false; }
+
     /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
       * The default implementation computes the result as a full column and then inserts every row into a new
       * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
@@ -896,6 +907,7 @@ public:
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
     [[nodiscard]] virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
     [[nodiscard]] virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    [[nodiscard]] virtual const ComparisonParams * getComparisonParams() const { return nullptr; }
     /// The function states only the property itself: the conditions that all functions share are in `FunctionToFunctionBaseAdaptor`.
     [[nodiscard]] virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
     [[nodiscard]] virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }

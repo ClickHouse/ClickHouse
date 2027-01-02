@@ -17,7 +17,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT uniqExact(operation_name) > 1 AND countIf(
         (operation_name, attribute['processor_id']) NOT IN
         (SELECT processor_uniq_id, toString(id) FROM system.processors_profile_log
-         WHERE query_id = '$trace_id')) = 0
+         WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$trace_id')) = 0
     FROM system.opentelemetry_span_log
     WHERE trace_id = toUUID('$trace_id') AND mapContains(attribute, 'thread_number')
     SETTINGS enable_parallel_replicas = 0"

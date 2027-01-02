@@ -4679,13 +4679,19 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
     ObjectInfoPtr object_info;
     if (current_index >= buffer.size())
     {
+        if (no_more_tasks.load(std::memory_order_relaxed))
+            return nullptr;
+
         auto task = callback();
 
         if (auto query_status = getContext()->getProcessListElement())
             query_status->checkTimeLimit();
 
         if (!task || task->isEmpty())
+        {
+            no_more_tasks.store(true, std::memory_order_relaxed);
             return nullptr;
+        }
         object_info = task->getObjectInfo();
     }
     else

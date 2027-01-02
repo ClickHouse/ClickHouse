@@ -870,7 +870,7 @@ def test_wait_view_covers_refresh_requested_on_another_replica(fn3_setup_tables)
     node.query(
         CREATE_RMV.render(
             table_name="test_rmv",
-            refresh_interval="EVERY 1 YEAR",
+            refresh_interval="AFTER 1 YEAR",
             to_clause="tgt1",
             # 5 rows, one second each: every refresh takes ~5s and appends 5 rows.
             select_query="SELECT now() + sleepEachRow(1) a FROM numbers(5) SETTINGS max_block_size = 1, insert_deduplicate = 0",
@@ -915,7 +915,7 @@ def test_refresh_request_is_shared_and_durable(fn3_setup_tables):
     node.query(
         CREATE_RMV.render(
             table_name="test_rmv",
-            refresh_interval="EVERY 1 YEAR",
+            refresh_interval="AFTER 1 YEAR",
             to_clause="tgt1",
             select_query="SELECT now() a FROM numbers(5) SETTINGS insert_deduplicate = 0",
             with_append=True,
@@ -985,7 +985,7 @@ def test_takeover_waits_for_recreated_request(fn3_setup_tables):
     node.query(
         CREATE_RMV.render(
             table_name="test_rmv",
-            refresh_interval="EVERY 1 YEAR",
+            refresh_interval="AFTER 1 YEAR",
             to_clause="tgt1",
             # ~20 s per refresh: longer than the Keeper session timeout (15 s) a takeover waits for.
             select_query="SELECT now() + sleepEachRow(1) a FROM numbers(20) SETTINGS max_block_size = 1, insert_deduplicate = 0",

@@ -35,11 +35,12 @@ ${CLICKHOUSE_CLIENT} --query "
         countIf(name = 'Resize' AND plan_step_name = 'Distinct') = 1
         AND countIf(name LIKE 'ScatterByPartition%') = 0
     FROM system.processors_profile_log
-    WHERE initial_query_id = '$query_id' AND query_id != initial_query_id"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600
+        AND initial_query_id = '$query_id' AND query_id != initial_query_id"
 
 ${CLICKHOUSE_CLIENT} --query "
     SELECT
         countIf(name = 'Resize' AND plan_step_name = 'Distinct') = 1
         AND countIf(name LIKE 'ScatterByPartition%') = 0
     FROM system.processors_profile_log
-    WHERE initial_query_id = '$query_id_local'"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND initial_query_id = '$query_id_local'"

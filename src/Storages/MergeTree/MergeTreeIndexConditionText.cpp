@@ -378,6 +378,22 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
             return this->traverseAtomNode(node, out);
         }).extractRPN());
 
+    /// Exceeding the postings budget of the dictionary scan bypasses all patterns, so a phrase word must not share it.
+    const bool has_other_patterns = std::ranges::any_of(rpn, [](const RPNElement & element)
+    {
+        return !element.is_phrase_word
+            && std::ranges::any_of(element.text_search_queries, [](const auto & query) { return !query->getPatterns().empty(); });
+    });
+
+    if (has_other_patterns)
+    {
+        for (auto & element : rpn)
+            if (element.is_phrase_word)
+                element = RPNElement{};
+    }
+
+    searches_phrase_words = std::ranges::any_of(rpn, [](const RPNElement & element) { return element.is_phrase_word; });
+
     NameSet all_search_tokens_set;
 
     for (const auto & element : rpn)
@@ -405,6 +421,8 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     std::ranges::sort(pattern_hashes);
 
     SipHash pattern_hash_state;
+    /// Phrase words charge the postings budget differently, so they get their own pattern bypass cache entries.
+    pattern_hash_state.update(searches_phrase_words);
     pattern_hash_state.update(pattern_hashes.size());
     for (const auto & pattern_hash : pattern_hashes)
         pattern_hash_state.update(pattern_hash);
@@ -1149,6 +1167,55 @@ String escapeForLikePattern(std::string_view needle)
     return pattern;
 }
 
+struct InfixPhraseWord
+{
+    std::string_view word;
+    bool is_token = false;
+};
+
+/// A word that every value matching the infix phrase '%<w1><sep>...<sep><wN>%' holds under `splitByNonAlpha`, as a token
+/// if `is_token`, else as the start of one. The first word may end a longer token, so it is never chosen.
+std::optional<InfixPhraseWord> chooseInfixPhraseWord(std::string_view pattern, bool case_insensitive, size_t min_length)
+{
+    if (pattern.size() < 3 || pattern.front() != '%' || pattern.back() != '%')
+        return {};
+
+    const std::string_view phrase = pattern.substr(1, pattern.size() - 2);
+    if (std::ranges::any_of(phrase, [](char c) { return !isASCII(c) || c == '%' || c == '_' || c == '\\'; }))
+        return {};
+
+    std::optional<InfixPhraseWord> best;
+
+    for (size_t pos = 0; pos < phrase.size();)
+    {
+        if (!isAlphaNumericASCII(phrase[pos]))
+        {
+            ++pos;
+            continue;
+        }
+
+        const size_t word_begin = pos;
+        while (pos < phrase.size() && isAlphaNumericASCII(phrase[pos]))
+            ++pos;
+
+        const std::string_view word = phrase.substr(word_begin, pos - word_begin);
+        if (word_begin == 0 || word.size() < min_length)
+            continue;
+
+        /// re2 folds U+017F onto `s` and U+212A onto `k`, so a case-insensitive word starting with them has no literal prefix,
+        /// and searching it reads the whole dictionary.
+        const char first = toLowerIfAlphaASCII(word.front());
+        if (case_insensitive && (first == 's' || first == 'k' || std::ranges::any_of(word, UTF8::isASCIIReachableByCaseFolding)))
+            continue;
+
+        const InfixPhraseWord candidate{word, pos < phrase.size()};
+        if (!best || std::tuple(word.size(), candidate.is_token) > std::tuple(best->word.size(), best->is_token))
+            best = candidate;
+    }
+
+    return best;
+}
+
 }
 
 /// Returns one pattern, or nothing when the pattern is not eligible for a dictionary scan.
@@ -1681,6 +1748,35 @@ bool MergeTreeIndexConditionText::trySearchLikePattern(
     return true;
 }
 
+bool MergeTreeIndexConditionText::trySearchPhraseWord(
+    const String & function_name, const Field & pattern, bool case_insensitive, RPNElement & out) const
+{
+    const auto & settings = getContext()->getSettingsRef();
+    const bool tokenizer_supported = tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha;
+    const bool processors_supported = !has_postprocessor && (!has_preprocessor || (case_insensitive && preprocessor->isASCIILowerOrUpper()));
+
+    if (!tokenizer_supported || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan] || !processors_supported)
+        return false;
+
+    const auto phrase_word = chooseInfixPhraseWord(
+        pattern.safeGet<String>(), case_insensitive, settings[Setting::text_index_like_min_pattern_length]);
+    if (!phrase_word)
+        return false;
+
+    const String word_pattern = phrase_word->is_token ? String(phrase_word->word) : String(phrase_word->word) + "%";
+    std::vector<OptimizedRegularExpression> patterns;
+    if (case_insensitive)
+        patterns.emplace_back(Regexps::createRegexp<true, false, true, true>(word_pattern));
+    else
+        patterns.emplace_back(Regexps::createRegexp<true, false, true, false>(word_pattern));
+
+    out.function = RPNElement::FUNCTION_LIKE;
+    out.text_search_queries.emplace_back(
+        TextSearchQuery::fromPatterns(function_name, TextIndexDirectReadMode::None, std::move(patterns), automaton_budget.get()));
+    out.is_phrase_word = true;
+    return true;
+}
+
 bool MergeTreeIndexConditionText::traverseFunctionNode(
     const RPNBuilderFunctionTreeNode & function_node,
     const RPNBuilderTreeNode & argument_node,
@@ -2187,6 +2283,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         VectorWithMemoryTracking<String> exact_tokens = stringLikeToTokens(value_field);
 
+        if (exact_tokens.empty() && trySearchPhraseWord(function_name, value_field, /*case_insensitive=*/ false, out))
+            return true;
+
         out.function = RPNElement::FUNCTION_EQUALS;
         out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(exact_tokens)));
         return true;
@@ -2195,8 +2294,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     if (function_name == "ilike")
     {
         return trySearchLikePattern(
-            function_name, value_field, /*case_insensitive=*/ true, /*ascii_case_folding=*/ false,
-            affix_patterns_allowed, candidate_for_exact_mode, out);
+                function_name, value_field, /*case_insensitive=*/ true, /*ascii_case_folding=*/ false,
+                affix_patterns_allowed, candidate_for_exact_mode, out)
+            || trySearchPhraseWord(function_name, value_field, /*case_insensitive=*/ true, out);
     }
     if ((function_name == "match" || function_name == "fullMatch") && tokenizer->supportsStringLike())
     {

@@ -453,6 +453,9 @@ private:
     ClusterFunctionReadTaskCallback callback;
     ObjectInfos buffer;
     std::atomic_size_t index = 0;
+    /// Set by the first empty task. The initiator can still have a task for this replica later, but a source that
+    /// was told that there are no more files does not come back to read the rest of an archive.
+    std::atomic_bool no_more_tasks = false;
     bool is_archive;
     const bool list_archive_only;
     ObjectStoragePtr object_storage;

@@ -109,7 +109,7 @@ namespace
     /// Whether a block of a lone `count` with `State` may be staged run by run (see `stageBypassedKeyRuns`):
     /// a single number key of 4 or 8 bytes, which the state reads in place from the column as the record's
     /// key, on a little-endian target (see `runEndsInWindow`). The key data of the state of a `Nullable`
-    /// key ignores the null map and that of a `LowCardinality` key is the dictionary, so neither qualifies.
+    /// key ignores the null map, so it cannot identify runs.
     template <typename RecordKey, typename LocalMethod, typename State>
     constexpr bool adaptive_stages_key_runs = std::endian::native == std::endian::little
         && (std::is_same_v<RecordKey, UInt32> || std::is_same_v<RecordKey, UInt64>) && !keeps_null_key_slot<LocalMethod>
@@ -263,7 +263,7 @@ void Aggregator::executeFrozen(
         run(*result.NAME, std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{});
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
     else
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive frozen path.");
@@ -298,7 +298,7 @@ void Aggregator::executeFrozenCountOfGroups(
             rows_in_group);
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
     else
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive frozen path.");
@@ -450,7 +450,7 @@ bool Aggregator::tryStageFrozenBlockDirectly(
             adaptive);
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
     return false;
 }
@@ -485,11 +485,9 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
         State local_find_state(key_columns, key_sizes, aggregation_state_cache);
         if constexpr (MapAggregationMethod<LocalMethod>)
         {
-            if (is_simple_count)
-                stageBypassedCounts<RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
-            else
-                stageBypassedRows<AdaptiveMissCombine::keys(), RecordKey>(
-                    local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
+            /// These keys use a set without aggregates, so only a lone `count` reaches the map here.
+            static_assert(AggregationMethodWithKeyOnlyTwin<LocalMethod>);
+            stageBypassedCounts<RecordKey>(local_method, local_find_state, scratch_pool, adaptive.misses, row_begin, row_end);
         }
         else
             stageBypassedRows<AdaptiveMissCombine::keys(), RecordKey>(
@@ -524,7 +522,7 @@ std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants 
         append_table_counts(*table.NAME);
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
     else
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive frozen path.");
@@ -575,7 +573,6 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
     const bool bypass_local_probe = frozen.bypassLocalProbe();
 
-    auto & misses = adaptive.misses;
     const auto stage_misses = [&]
     {
         accountStagedBatch(
@@ -603,10 +600,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         const auto found = local_method.data.find(key, hash);
         if (!found)
         {
-            misses.setKeysConst();
-            using KeepKeyBytes = std::remove_cv_t<decltype(keep_key_bytes)>;
-            adaptive_producer_detail::stageConstantKeyMisses<RecordKey, AdaptiveMissCombine::keys(), KeepKeyBytes>(
-                adaptive, keep_key_bytes, /*selection=*/nullptr, hash, key, row_begin, row_end);
+            collectConstantKeyMisses<RecordKey>(adaptive, keep_key_bytes, hash, key, row_begin, row_end);
             stage_misses();
         }
         frozen.recordLocalProbeResults(found ? row_end - row_begin : 0, row_end - row_begin);

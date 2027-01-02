@@ -24,10 +24,10 @@
     </fill_query>
     <fill_query>OPTIMIZE TABLE promql_tags_granules_ts FINAL</fill_query>
 
-    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'count({{job="job_0"}})', 29548800, 32140800, 900) SETTINGS max_threads = 4 FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'm_5{{job="job_0"}}', 1036800, 32140800, 3600) SETTINGS max_threads = 4 FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'm_7{{pod=~"pod_1.*"}}', 1036800, 32140800, 3600) SETTINGS max_threads = 4 FORMAT Null</query>
-    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'sum(m_9{{namespace="ns_3"}})', 1036800, 32140800, 3600) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_tags_granules_ts', 'count({{job="job_0"}})', start_time = 29548800, end_time = 32140800, step = 900) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_tags_granules_ts', 'm_5{{job="job_0"}}', start_time = 1036800, end_time = 32140800, step = 3600) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_tags_granules_ts', 'm_7{{pod=~"pod_1.*"}}', start_time = 1036800, end_time = 32140800, step = 3600) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_tags_granules_ts', 'sum(m_9{{namespace="ns_3"}})', start_time = 1036800, end_time = 32140800, step = 3600) SETTINGS max_threads = 4 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_tags_granules_ts</drop_query>
 </test>

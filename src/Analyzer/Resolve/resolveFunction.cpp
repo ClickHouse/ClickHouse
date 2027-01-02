@@ -1508,7 +1508,8 @@ QueryTreeNodes QueryAnalyzer::getArrayElementsForInTupleArguments(
         || !isTuple(removeNullable(tuple_args[0]->getResultType())))
         return tuple_args;
 
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(tuple_args[0]->getResultType()).get());
+    const auto tuple_arg_type = removeNullable(tuple_args[0]->getResultType());
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(tuple_arg_type.get());
     QueryTreeNodes array_elements;
     array_elements.reserve(tuple_type->getElements().size());
 

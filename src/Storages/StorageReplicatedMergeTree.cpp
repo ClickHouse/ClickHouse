@@ -3578,7 +3578,7 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
         /// However, it's quite dangerous, because part may appear in source table.
         /// So we enqueue it for check only if no replicas of source table have part either.
         bool need_check = true;
-        if (auto * replicated_src_table = castStorage<StorageReplicatedMergeTree>(source_table, DeferredTable::Load).get())
+        if (auto replicated_src_table = castStorage<StorageReplicatedMergeTree>(source_table, DeferredTable::Load))
         {
             String src_replica = replicated_src_table->findReplicaHavingPart(part_desc->src_part_name, false);
             if (!src_replica.empty())
@@ -9500,6 +9500,17 @@ void StorageReplicatedMergeTree::forgetPartition(const ASTPtr & partition, Conte
     zkutil::ZooKeeperPtr zookeeper = getZooKeeperAndAssertNotReadonly();
 
     String partition_id = getPartitionIDFromQuery(partition, query_context);
+
+    /// A patch part of the partition on any replica would be applied to new parts, whose block numbers restart from 0.
+    for (const auto & patch_part : getPatchParts(getPartsOfAllReplicas(zookeeper, zookeeper_path, format_version)))
+    {
+        if (isPatchForPartition(MergeTreePartInfo::fromPartName(patch_part, format_version), partition_id))
+            throw Exception(ErrorCodes::CANNOT_FORGET_PARTITION,
+                "Partition {} is not empty: it has patch part {}, which is removed in background "
+                "when the MergeTree setting `remove_unused_patch_parts` is enabled",
+                partition_id, patch_part);
+    }
+
     String block_numbers_path = zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers");
     String partition_path = zkutil::joinZooKeeperPath(block_numbers_path, partition_id);
 

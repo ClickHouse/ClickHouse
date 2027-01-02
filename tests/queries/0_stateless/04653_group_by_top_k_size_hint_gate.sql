@@ -60,7 +60,7 @@ SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
 SELECT 'first_run_has_sort_processors';
 SELECT countDistinct(name) > 0 FROM system.processors_profile_log
-WHERE event_date >= yesterday() AND name LIKE '%Sorting%' AND query_id IN
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND name LIKE '%Sorting%' AND query_id IN
 (
     SELECT query_id FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase()
@@ -69,7 +69,7 @@ WHERE event_date >= yesterday() AND name LIKE '%Sorting%' AND query_id IN
 
 SELECT 'second_run_has_sort_processors';
 SELECT countDistinct(name) > 0 FROM system.processors_profile_log
-WHERE event_date >= yesterday() AND name LIKE '%Sorting%' AND query_id IN
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND name LIKE '%Sorting%' AND query_id IN
 (
     SELECT query_id FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase()

@@ -31,6 +31,15 @@ constexpr size_t max_zero_sized_nested_states = 1048576;
 
 }
 
+std::unique_ptr<UInt8[]>
+mergeIfAndNullFlags(const UInt8 * __restrict null_map, const UInt8 * __restrict if_flags, size_t row_begin, size_t row_end)
+{
+    auto final_flags = std::make_unique_for_overwrite<UInt8[]>(row_end - row_begin);
+    for (size_t i = row_begin; i < row_end; ++i)
+        final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+    return final_flags;
+}
+
 DataTypePtr IAggregateFunction::getStateType() const
 {
     return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters);

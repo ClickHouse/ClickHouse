@@ -214,7 +214,7 @@ public:
     }
 
     /// A bucket at `max_cells` keeps its fill limit when its keys pile up: a lower limit would refuse keys that still fit.
-    bool onCellsShifted(size_t num_cells, size_t num_elems)
+    bool ALWAYS_INLINE onCellsShifted(size_t num_cells, size_t num_elems)
     requires GrowerWithRobinHood<Base>
     {
         if (growth_stop && growth_stop->max_cells && this->bufSize() >= growth_stop->max_cells)

@@ -119,7 +119,7 @@ void TableCacheCommands::prewarmMarkCache()
     getContext()->checkAccess(AccessType::SYSTEM_PREWARM_MARK_CACHE, table_id);
 
     auto table_ptr = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
-    auto * merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load).get();
+    auto merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Command PREWARM MARK CACHE is supported only for MergeTree table, but got: {}", table_ptr->getName());
 
@@ -144,7 +144,7 @@ void TableCacheCommands::prewarmPrimaryIndexCache()
     getContext()->checkAccess(AccessType::SYSTEM_PREWARM_PRIMARY_INDEX_CACHE, table_id);
 
     auto table_ptr = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
-    auto * merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load).get();
+    auto merge_tree = castStorage<MergeTreeData>(table_ptr, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Command PREWARM PRIMARY INDEX CACHE is supported only for MergeTree table, but got: {}", table_ptr->getName());
 

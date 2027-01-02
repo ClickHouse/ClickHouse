@@ -23,12 +23,14 @@ check_batches()
 
     python3 - "$format" "$filename" <<'PY'
 import sys
+import pyarrow as pa
 import pyarrow.ipc as ipc
 
 fmt = sys.argv[1]
 path = sys.argv[2]
 
-with open(path, "rb") as f:
+# A Python file object here can hang the interpreter at exit: https://github.com/apache/arrow/issues/50482
+with pa.OSFile(path, "rb") as f:
     if fmt == "ArrowStream":
         reader = ipc.open_stream(f)
         batch_sizes = [batch.num_rows for batch in reader]

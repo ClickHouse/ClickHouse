@@ -464,7 +464,7 @@ See the settings tab in the Cloud console for a list of all service sizes.
     DECLARE(UInt64, max_threads_min_free_memory_per_thread, 1_GiB, R"(
 Lowers `max_threads` when the server is under memory pressure, to avoid starting highly-parallel queries that are likely to hit the memory limit.
 
-Free memory is computed as the server's `max_server_memory_usage` minus the memory currently tracked by the global memory tracker. If that free memory is less than `max_threads` multiplied by this value, `max_threads` is reduced to the largest N such that `N * value <= free_memory`, with a minimum of `1`. Free memory is taken once per query, when its plan is built, so that all parts of the query are planned with the same number of threads.
+Free memory is computed as the server's `max_server_memory_usage` minus the memory currently tracked by the global memory tracker. Since version 27.1, the columns cache (except for the dictionaries of `LowCardinality` columns) and the userspace page cache above `page_cache_min_size` count as free memory, because the server evicts them on demand. If that free memory is less than `max_threads` multiplied by this value, `max_threads` is reduced to the largest N such that `N * value <= free_memory`, with a minimum of `1`. Free memory is taken once per query, when its plan is built, so that all parts of the query are planned with the same number of threads.
 
 Set to `0` to disable this limit.
 
@@ -3162,6 +3162,7 @@ The plan carries a `ShapeHash`: a hash of its steps and expressions that is equa
 
 See also:
 
+- [Query plan logging](/concepts/features/performance/query-plan-logging)
 - [`system.query_log`](/reference/system-tables/query_log)
 - [`EXPLAIN PLAN`](/reference/statements/explain#explain-plan)
 - [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time)
@@ -4438,6 +4439,7 @@ external memory is used for aggregation.
 For example, if set to `0.6`, `GROUP BY` will allow using 60% of the available memory
 (under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will
 start using external aggregation. The userspace page cache above `page_cache_min_size` counts as available memory.
+Since version 27.1, the columns cache counts as available memory too, except for the dictionaries of `LowCardinality` columns.
 )", 0, \
         {"25.1", 0.0, 0.5, "Enable automatic spilling to disk by default."}, \
         {"24.12", 0., 0., "New setting."}) \
@@ -4496,7 +4498,7 @@ Possible values:
     DECLARE(Double, max_bytes_ratio_before_external_sort, 0.5, R"(
 The ratio of available memory that is allowed for `ORDER BY`. Once reached, external sort is used.
 
-For example, if set to `0.6`, `ORDER BY` will allow using `60%` of available memory (under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will start using external sort. The userspace page cache above `page_cache_min_size` counts as available memory.
+For example, if set to `0.6`, `ORDER BY` will allow using `60%` of available memory (under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will start using external sort. The userspace page cache above `page_cache_min_size` counts as available memory. Since version 27.1, the columns cache counts as available memory too, except for the dictionaries of `LowCardinality` columns.
 
 Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`, unless `min_bytes_before_external_sort` is set.
 )", 0, \
@@ -4539,6 +4541,7 @@ See [DISTINCT in external memory](/reference/statements/select/distinct#distinct
 Fraction of the memory available under the query's `max_memory_usage` and the server or user memory limits,
 used to calculate the external `DISTINCT` threshold at the start of execution. For example, `0.5` uses half
 of the available memory. The userspace page cache above `page_cache_min_size` counts as available memory.
+Since version 27.1, the columns cache counts as available memory too, except for the dictionaries of `LowCardinality` columns.
 
 Values must be at least `0` and less than `1`. `0` disables this threshold. Without an applicable
 query, server or user memory limit, the ratio has no effect.
@@ -4559,6 +4562,7 @@ See [LIMIT BY in external memory](/reference/statements/select/limit-by#limit-by
 Fraction of the memory available under the query's `max_memory_usage` and the server or user memory limits,
 used to calculate the external `LIMIT BY` threshold at the start of execution. For example, `0.5` uses half
 of the available memory. The userspace page cache above `page_cache_min_size` counts as available memory.
+Since version 27.1, the columns cache counts as available memory too, except for the dictionaries of `LowCardinality` columns.
 
 Values must be at least `0` and less than `1`. `0` disables this threshold. Without an applicable
 query, server or user memory limit, the ratio has no effect.
@@ -4581,6 +4585,7 @@ Fraction of the memory available under the query's `max_memory_usage` and the se
 used to calculate the threshold for spilling the set of `IN` with a subquery to disk, at the start of
 execution. For example, `0.5` uses half of the available memory. The userspace page cache above
 `page_cache_min_size` counts as available memory.
+Since version 27.1, the columns cache counts as available memory too, except for the dictionaries of `LowCardinality` columns.
 
 Values must be at least `0` and less than `1`. `0` disables this threshold. Without an applicable
 query, server or user memory limit, the ratio has no effect.
@@ -12291,7 +12296,7 @@ If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `def
     DECLARE(Double, max_bytes_ratio_before_external_join, 0.5, R"(
 The ratio of available memory that is allowed for `JOIN`. A hash join spills the right-side data to disk before it would reach or exceed that much memory, as described for `max_bytes_before_external_join`. A join spills only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (see `max_bytes_before_external_join`).
 
-For example, if set to `0.6`, `JOIN` will allow using `60%` of the available memory (under the query's `max_memory_usage` and the server/user/merges limits) for the right-side hash table at the beginning of the execution; after that, it starts spilling to disk. The userspace page cache above `page_cache_min_size` counts as available memory.
+For example, if set to `0.6`, `JOIN` will allow using `60%` of the available memory (under the query's `max_memory_usage` and the server/user/merges limits) for the right-side hash table at the beginning of the execution; after that, it starts spilling to disk. The userspace page cache above `page_cache_min_size` counts as available memory. Since version 27.1, the columns cache counts as available memory too, except for the dictionaries of `LowCardinality` columns.
 
 If both `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join` are set, the smaller resulting threshold is used. If the ratio is `0`, only the absolute setting applies.
 
@@ -12659,6 +12664,7 @@ Enable evaluation of LIKE/ILIKE queries by scanning the inverted text index dict
 The accelerated patterns are `%value%`, `value%` and `%value`, as well as the `startsWith` and `endsWith` calls that `optimize_rewrite_like_perfect_affix` rewrites into `value%` and `%value`.
 A `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` or `multiSearchAnyCaseInsensitiveUTF8` call with one needle is searched as `%value%`.
 The functions `mapContainsKeyLike` and `mapContainsValueLike` are accelerated for the same patterns if the index is built on `mapKeys` or `mapValues` of the map.
+With the `splitByNonAlpha` tokenizer, a `LIKE` or `ILIKE` phrase of several words such as `%java heap%` can be searched by one of its words, which only skips granules.
 )", 0, \
         {"26.4", true, true, "New setting"}) \
     DECLARE(UInt64, text_index_like_min_pattern_length, 4, R"(
@@ -12673,6 +12679,7 @@ Requires [use_text_index_like_evaluation_by_dictionary_scan](/reference/settings
         {"26.4", 4, 4, "New setting"}) \
     DECLARE(UInt64, text_index_like_max_postings_to_read, 50, R"(
 Maximum number of large postings to read when text index LIKE evaluation by the dictionary scan is enabled.
+A phrase of several words that is searched by one of its words counts every token the word matches.
 
 Requires [use_text_index_like_evaluation_by_dictionary_scan](/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) to be enabled.
 )", 0, \
@@ -13213,7 +13220,7 @@ A `hash` or `parallel_hash` join sizes its filter to stay within the limit of `j
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.
-Only a join key that is a primary key column of the probe side, or is covered by a `minmax`, `set` or `bloom_filter` skip index, or is the global row index `_part_starting_offset + _part_offset`, can be pruned. A self-join on the global row index, which fetches the rows found by a subquery, reads only the granules of those rows. The global row index identifies a row only within one query, so both sides of the join must read the table in the same query.
+Only a join key that is a primary key column of the probe side, or is covered by a `minmax`, `set` or `bloom_filter` skip index, or has column statistics usable for pruning (`basic` or `minmax` on a numeric or temporal column, or `basic` on a `Nullable` column, when `use_statistics_for_part_pruning = 1`), or is the global row index `_part_starting_offset + _part_offset`, can be pruned. A self-join on the global row index, which fetches the rows found by a subquery, reads only the granules of those rows. The global row index identifies a row only within one query, so both sides of the join must read the table in the same query.
 If the runtime filter kept the exact key values, the pruning predicate is an `IN` set of them, otherwise the minimum/maximum key range is used (this has a lower pruning power).
 
 For a read from object storage, the setting also allows skipping the Parquet row groups and pages of the files that are read, and whole data files of an Iceberg table, see [use_join_runtime_filters_for_iceberg_pruning](#use_join_runtime_filters_for_iceberg_pruning); that does not depend on `use_skip_indexes_on_data_read`.
@@ -13222,9 +13229,9 @@ Works with parallel replicas (`enable_parallel_replicas = 1`): each replica prun
 
 With a distributed query plan (`make_distributed_plan = 1`), the granule pruning happens only if the runtime filter reaches the stage that reads the probe side: that stage also executes the JOIN (as with a broadcast join), or `distributed_plan_join_runtime_filters` sends the filter there. Otherwise the setting is a no-op: the query returns the same result and the JOIN runtime filter itself behaves exactly as it does with this setting disabled, only the granule pruning is lost. A probe side read that finishes before its filter is ready is not pruned either.
 
-With `FINAL` on the probe side, granules are pruned only by a join key that is a sorting key column of the table; a skip index is used for that only if `use_skip_indexes_if_final = 1`.
+With `FINAL` on the probe side, granules are pruned only by a join key that is a sorting key column of the table; a skip index is used for that only if `use_skip_indexes_if_final = 1`. Column statistics are not used under `FINAL`.
 
-The granule pruning is also skipped for a table with pending data or `ALTER` mutations or patch parts. This case is a no-op in the same sense.
+The granule pruning is also skipped for a table with pending data or `ALTER` mutations or patch parts. This case is a no-op in the same sense. Pruning by column statistics is also skipped when a row policy applies, or when any part still has a pending metadata mutation (`DROP` or `RENAME COLUMN`).
 )", 0, \
         {"26.10", false, true, "Enable pruning of granules on the probe (left) side of a JOIN by the runtime filter collected from the build (right) side."}, \
         {"26.9", false, false, "The JOIN runtime filters became a Production tier feature."}, \
@@ -13267,7 +13274,7 @@ Sets the evaluation time to be used with promql dialect, as a Unix timestamp in 
         {"25.8", Field{"auto"}, Field{"auto"}, "New experimental setting. At the time the setting was named `evaluation_time`, which is now an alias of it."}) \
     \
     DECLARE(UInt64, promql_max_points_per_series, 11000, R"(
-Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`). As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit. The [prometheusQueryRange](/reference/functions/table-functions/prometheusQueryRange) table function is not limited.
+Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`) and in the [prometheusQuery](/reference/functions/table-functions/prometheusQuery) table function evaluating a query over a range. As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit.
 )", PRIVATE_PREVIEW, \
         {"26.11", 0, 11000, "New setting to limit the resolution of a range query in the Prometheus HTTP API, as in Prometheus."}) \
     DECLARE(Bool, promql_push_down_label_matchers, true, R"(

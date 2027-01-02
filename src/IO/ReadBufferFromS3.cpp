@@ -59,6 +59,8 @@ namespace FailPoints
 {
     extern const char s3_read_buffer_throw_expired_token[];
     extern const char s3_read_inject_etag_mismatch[];
+    extern const char s3_read_buffer_pause_before_cancellation_check[];
+    extern const char s3_read_buffer_pause_after_retry_backoff[];
 }
 
 namespace ErrorCodes
@@ -243,6 +245,9 @@ bool ReadBufferFromS3::nextImpl()
 
             /// Pause before next attempt.
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
+            /// The query may have been cancelled during the back-off: do not send another request then.
+            FailPointInjection::pauseFailPoint(FailPoints::s3_read_buffer_pause_after_retry_backoff);
+            CurrentThread::checkIfNotCancelled();
             sleep_time_with_backoff_milliseconds *= 2;
         }
     }
@@ -363,6 +368,9 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
             result.reset();
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
+            /// The query may have been cancelled during the back-off: do not send another request then.
+            FailPointInjection::pauseFailPoint(FailPoints::s3_read_buffer_pause_after_retry_backoff);
+            CurrentThread::checkIfNotCancelled();
             sleep_time_with_backoff_milliseconds *= 2;
         }
 
@@ -407,6 +415,7 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         bucket, key, version_id.empty() ? "Latest" : version_id, read_offset, attempt, request_settings[S3RequestSetting::max_single_read_retries].value,
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
+    FailPointInjection::pauseFailPoint(FailPoints::s3_read_buffer_pause_before_cancellation_check);
 
     /// Throws the cancellation cause, and is a no-op off-query, so an ordinary network error still retries.
     CurrentThread::checkIfNotCancelled();
@@ -643,10 +652,14 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     req.SetKey(key);
     if (!version_id.empty())
         req.SetVersionId(version_id);
+
+    /// A real version id pins the GET to an immutable generation; the null version does not: an upload
+    /// overwrites it in place in an unversioned or versioning-suspended bucket.
+    const bool pinned_by_version_id = !version_id.empty() && version_id != "null";
+
     /// Pin the GET to the generation seen at read setup via If-Match, so an in-place overwrite is
-    /// rejected with 412 instead of transferring torn cross-generation bytes. Only for non-versioned
-    /// reads with a known expected_etag.
-    else if (!expected_etag.empty())
+    /// rejected with 412 instead of transferring torn cross-generation bytes.
+    if (!pinned_by_version_id && !expected_etag.empty())
         req.SetIfMatch(expected_etag);
 
     S3::setClickHouseAttemptNumber(req, attempt);
@@ -690,9 +703,8 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
         fiu_do_on(FailPoints::s3_read_inject_etag_mismatch, { response_etag = "<injected-etag-mismatch>"; });
 
         /// Defense-in-depth for backends that ignore If-Match and return the new bytes with 200: reject
-        /// on ETag drift. Skip ?versionId= reads (pinned to an immutable version that expected_etag,
-        /// taken from the current version, would falsely mismatch) and empty response ETags.
-        if (version_id.empty() && !expected_etag.empty() && !response_etag.empty() && std::string_view(response_etag) != expected_etag)
+        /// on ETag drift. Skip GETs pinned by their version id and empty response ETags.
+        if (!pinned_by_version_id && !expected_etag.empty() && !response_etag.empty() && std::string_view(response_etag) != expected_etag)
             throw Exception(
                 ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
                 "S3 object {}/{} was replaced during read (etag changed from {} to {}); "
@@ -701,7 +713,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
 
         /// With only the hash there is no If-Match, so nothing else pins this GET: an empty response
         /// ETag fails too.
-        if (version_id.empty() && expected_etag_hash && getCacheTokenHash(String(response_etag)) != expected_etag_hash)
+        if (!pinned_by_version_id && expected_etag_hash && getCacheTokenHash(String(response_etag)) != expected_etag_hash)
             throw Exception(
                 ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
                 "S3 object {}/{} was replaced during read (expected etag hash {}, got etag {}); retry the query",
@@ -735,7 +747,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     /// Map the If-Match 412 to the same non-retryable S3_OBJECT_CHANGED_DURING_READ as the success-path
     /// comparison (a generic S3 error would be retried by processException). Must map here from the raw
     /// error: S3Exception keeps only the Aws S3Errors code, not the HTTP 412 status.
-    if (version_id.empty() && !expected_etag.empty()
+    if (!pinned_by_version_id && !expected_etag.empty()
         && error.GetResponseCode() == Aws::Http::HttpResponseCode::PRECONDITION_FAILED)
         throw Exception(
             ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,

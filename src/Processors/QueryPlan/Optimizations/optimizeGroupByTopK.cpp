@@ -477,7 +477,8 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     if (missing_defaults && hasNonDeterministicOutput(*missing_defaults))
         has_non_deterministic_expression = true;
 
-    const auto & virtuals = read_step->getStorageMetadata()->virtuals;
+    const auto storage_metadata = read_step->getStorageMetadata();
+    const auto & virtuals = storage_metadata->virtuals;
     for (const auto & name : read_columns)
     {
         const auto * virtual_column

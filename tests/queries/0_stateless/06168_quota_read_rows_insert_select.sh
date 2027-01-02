@@ -32,12 +32,12 @@ CREATE USER ${U};
 GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, DROP TABLE ON ${db}.* TO ${U};
 GRANT TABLE ENGINE ON Memory TO ${U};
 CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX queries = 1000000 TO ${U};
-CREATE MATERIALIZED VIEW ${db}.rv REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0 ENGINE = Memory EMPTY
+CREATE MATERIALIZED VIEW ${db}.rv REFRESH AFTER 1 YEAR SETTINGS refresh_retries = 0 ENGINE = Memory EMPTY
     DEFINER = ${U} SQL SECURITY DEFINER AS SELECT countIf(n % 7 = 3) AS s FROM ${db}.src;
 CREATE TABLE ${db}.src_dist AS ${db}.src ENGINE = Distributed(test_shard_localhost, ${db}, src);
 CREATE TABLE ${db}.dst_dist AS ${db}.dst ENGINE = Distributed(test_shard_localhost, ${db}, dst);
 -- Both tables are Distributed over the same cluster: the refresh runs the INSERT on the local shard.
-CREATE MATERIALIZED VIEW ${db}.rv_dist REFRESH EVERY 1 YEAR SETTINGS refresh_retries = 0 APPEND TO ${db}.dst_dist EMPTY
+CREATE MATERIALIZED VIEW ${db}.rv_dist REFRESH AFTER 1 YEAR SETTINGS refresh_retries = 0 APPEND TO ${db}.dst_dist EMPTY
     DEFINER = ${U} SQL SECURITY DEFINER AS SELECT n FROM ${db}.src_dist
     SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 1;
 "

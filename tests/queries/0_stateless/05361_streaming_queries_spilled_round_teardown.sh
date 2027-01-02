@@ -40,9 +40,10 @@ $CLICKHOUSE_CLIENT -q "
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND query_id = '$QUERY_ID';
 
     -- the profiles were logged, and every parent of a logged processor is itself a processor of the query
-    WITH (SELECT groupArray(id) FROM system.processors_profile_log WHERE query_id = '$QUERY_ID') AS ids
+    WITH (SELECT groupArray(id) FROM system.processors_profile_log
+          WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$QUERY_ID') AS ids
     SELECT countIf(notEmpty(parent_ids)) > 0, countIf(NOT hasAll(ids, parent_ids))
-    FROM system.processors_profile_log WHERE query_id = '$QUERY_ID';
+    FROM system.processors_profile_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$QUERY_ID';
 
     DROP TABLE t_stream_spilled_round;
 "

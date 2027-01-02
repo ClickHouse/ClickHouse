@@ -225,11 +225,13 @@ const KeyCondition::AtomMap KeyCondition::atom_map
         {
             /// For a non-NULL constant `c`, `key <=> c` matches the same rows as `key = c`.
             /// The NULL-constant case (`<=>` meaning "is NULL") is rejected earlier, before the atom is built.
+            /// Unlike `key = c`, it is false rather than NULL for a NULL key.
             "isNotDistinctFrom",
             [] (RPNElement & out, const Field & value)
             {
                 out.function = RPNElement::FUNCTION_IN_RANGE;
                 out.range = Range(value);
+                out.null_safe = true;
                 return true;
             }
         },
@@ -2971,7 +2973,8 @@ static bool tryNormalizeTextConstantForZonelessDateTimeInput(
 
     const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
     const auto * input_tuple = typeid_cast<const DataTypeTuple *>(input_type.get());
-    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant.column).get());
+    const auto nested_column = removeNullable(constant.column);
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(nested_column.get());
     if (!constant_tuple || !input_tuple || !column_tuple || constant.column->isNullAt(0)
         || constant_tuple->getElements().size() != input_tuple->getElements().size())
         return true;
@@ -3958,7 +3961,7 @@ static bool applyDeterministicDagToColumn(
 /// comparison is `compareAt`-based and answers a definite value for a nested `NULL`.
 static bool tupleTypeMayHoldNestedNull(const DataTypePtr & type)
 {
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(removeLowCardinalityAndNullable(type).get());
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(&removeNullable(removeLowCardinality(*type)));
     if (!tuple)
         return false;
 
@@ -6205,6 +6208,8 @@ bool anyFieldBelowTuplesSatisfies(const Field & field, bool (*predicate)(const F
 
 bool hasNullOrNaNInside(const Field & field)
 {
+    if (field.getType() != Field::Types::Tuple)
+        return isRealNullOrNaN(field);
     return anyFieldBelowTuplesSatisfies(field, isRealNullOrNaN);
 }
 
@@ -6798,7 +6803,8 @@ static DataTypePtr getFloatComparisonTypeOfConstant(
     if (!key_tuple || !value_tuple)
         return constant_type;
 
-    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant_column).get());
+    const auto nested_column = removeNullable(constant_column);
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(nested_column.get());
     if (!column_tuple)
         return nullptr;
 
@@ -10149,31 +10155,37 @@ BoolMask KeyCondition::checkInHyperrectangle(
             else
             {
                 /// The upper bound is widened when it holds a nested NULL, as in the overload above.
-                Range sparse_key_range = sparse_hyperrectangle[sparse_pos];
-                const bool upper_bound_widened = fieldHasNullInside(sparse_key_range.right);
+                const Range * key_range_ptr = &sparse_hyperrectangle[sparse_pos];
+                std::optional<Range> key_range_storage;
+                const bool upper_bound_widened = fieldHasNullInside(key_range_ptr->right);
                 if (unlikely(upper_bound_widened))
                 {
-                    sparse_key_range.right = POSITIVE_INFINITY;
-                    sparse_key_range.right_included = true;
+                    key_range_storage = *key_range_ptr;
+                    key_range_storage->right = POSITIVE_INFINITY;
+                    key_range_storage->right_included = true;
+                    key_range_ptr = &*key_range_storage;
                 }
 
-                /// The column may be wrapped in a chain of possibly monotonic functions; for an empty chain
-                /// the helper returns the range unchanged.
-                std::optional<Range> new_range = applyMonotonicFunctionsChainToRange(
-                    std::move(sparse_key_range),
-                    element.monotonic_functions_chain,
-                    element.first_function_number,
-                    sparse_data_types[sparse_pos],
-                    single_point);
+                /// The column may be wrapped in a chain of possibly monotonic functions.
+                if (!element.monotonic_functions_chain.empty())
+                {
+                    key_range_storage = applyMonotonicFunctionsChainToRange(
+                        *key_range_ptr,
+                        element.monotonic_functions_chain,
+                        element.first_function_number,
+                        sparse_data_types[sparse_pos],
+                        single_point);
+                    key_range_ptr = key_range_storage ? &*key_range_storage : nullptr;
+                }
 
-                if (!new_range)
+                if (!key_range_ptr)
                 {
                     /// Cannot determine monotonicity on this range – unknown.
                     rpn_stack.emplace_back(true, true);
                 }
                 else
                 {
-                    const Range & key_range = *new_range;
+                    const Range & key_range = *key_range_ptr;
 
                     bool intersects = element.range.intersectsRange(key_range);
                     bool contains = element.range.containsRange(key_range);

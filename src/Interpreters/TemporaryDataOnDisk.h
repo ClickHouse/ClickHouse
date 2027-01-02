@@ -341,6 +341,8 @@ public:
     explicit TemporaryDataReadBuffer(std::unique_ptr<ReadBuffer> in_);
     /// A reader that can be positioned with `seekToBlock`.
     explicit TemporaryDataReadBuffer(std::unique_ptr<SeekableReadBuffer> in_);
+    /// A reader of a whole file. A file whose data is not `expected_size_` uncompressed bytes long throws `CORRUPTED_DATA` at its end.
+    TemporaryDataReadBuffer(std::unique_ptr<SeekableReadBuffer> in_, size_t expected_size_, String file_path_);
 
     /// Positions the reader at `position` returned by `TemporaryDataBuffer::startNewBlock`.
     void seekToBlock(size_t position);
@@ -353,6 +355,10 @@ private:
     /// The file reader inside `compressed_buf`, when it is seekable.
     SeekableReadBuffer * seekable_in = nullptr;
     WrapperGuard<CompressedReadBuffer, ReadBuffer> compressed_buf;
+
+    /// Set for a reader of a whole file.
+    std::optional<size_t> expected_size;
+    String file_path;
 };
 
 struct ReservedTemporaryDataBuffer;

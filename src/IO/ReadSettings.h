@@ -86,7 +86,7 @@ struct LocalFSReadSettings
 
     /// For 'mmap' method.
     size_t mmap_threshold = 0;
-    MMappedFileCache * mmap_cache = nullptr;
+    std::shared_ptr<MMappedFileCache> mmap_cache;
 };
 
 /// Settings controlling HTTP transport retry/backoff and behavior.

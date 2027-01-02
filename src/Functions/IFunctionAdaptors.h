@@ -31,6 +31,7 @@ protected:
     [[nodiscard]] bool useDefaultImplementationForNothing() const final { return function->useDefaultImplementationForNothing(); }
     [[nodiscard]] bool useDefaultImplementationForConstants() const final { return function->useDefaultImplementationForConstants(); }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const final { return function->useDefaultImplementationForLowCardinalityColumns(); }
+    [[nodiscard]] bool canBeExecutedOnLowCardinalityColumns() const final { return function->canBeExecutedOnLowCardinalityColumns(); }
     [[nodiscard]] ColumnPtr executeForLowCardinalityResultImpl(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const final
     {
@@ -135,6 +136,8 @@ public:
     bool isExpensive() const override { return function->isExpensive(); }
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
+
+    const ComparisonParams * getComparisonParams() const override { return function->getComparisonParams(); }
 
     bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override;
     bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override;

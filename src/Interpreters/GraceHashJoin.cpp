@@ -47,6 +47,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CORRUPTED_DATA;
     extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -889,7 +890,7 @@ public:
 
         Chunk chunk = readChunk(**stream.reader);
         if (chunk.empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} of grace hash join bucket {} ended {} blocks before its {} blocks were read",
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Part {} of grace hash join bucket {} ended {} blocks before its {} blocks were read",
                 stream.part, bucket->idx, stream.blocks_left, parts[stream.part].num_blocks);
 
         /// A step that fails while the other streams are in the middle of the same load.

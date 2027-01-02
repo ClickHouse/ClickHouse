@@ -22,96 +22,102 @@ mkdir -p "${CLICKHOUSE_USER_FILES_UNIQUE}"
 trap 'rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"' EXIT
 DATA="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
+# usage: query <statement>; over HTTP, because every `clickhouse-client` is slow to start under sanitizers
+query()
+{
+    ${CLICKHOUSE_CURL} -sS --fail-with-body "${CLICKHOUSE_URL}" -d "$1"
+}
+
 echo "--- the union the ClickHouse Arrow writer emits for Variant(IPv6, String) reads back as itself ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     INSERT INTO FUNCTION file('${DATA}/rt.arrow', Arrow, 'v Variant(IPv6, String)')
         SETTINGS engine_file_truncate_on_insert = 1
         SELECT if(number = 0, CAST(toIPv6('::1'), 'Variant(IPv6, String)'), CAST('text', 'Variant(IPv6, String)'))
         FROM numbers(2)"
-${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/rt.arrow', Arrow)"
-${CLICKHOUSE_CLIENT} --query \
+query "DESC file('${DATA}/rt.arrow', Arrow)"
+query \
     "SELECT v, toTypeName(v) FROM file('${DATA}/rt.arrow', Arrow, 'v Variant(IPv6, String)') ORDER BY toString(v)"
 
 echo "--- for Variant(IntervalDay, String), which it stores as a signed int64 ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     INSERT INTO FUNCTION file('${DATA}/rt_interval.arrow', Arrow, 'v Variant(IntervalDay, String)')
         SETTINGS engine_file_truncate_on_insert = 1
         SELECT if(number = 0,
                   CAST(toIntervalDay(3), 'Variant(IntervalDay, String)'),
                   CAST('text', 'Variant(IntervalDay, String)'))
         FROM numbers(2)"
-${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/rt_interval.arrow', Arrow)"
-${CLICKHOUSE_CLIENT} --query \
+query "DESC file('${DATA}/rt_interval.arrow', Arrow)"
+query \
     "SELECT v, toTypeName(v) FROM file('${DATA}/rt_interval.arrow', Arrow, 'v Variant(IntervalDay, String)') ORDER BY toString(v)"
 
 echo "--- and for Variant(Date, String) under output_format_arrow_date_as_uint16 ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     INSERT INTO FUNCTION file('${DATA}/rt_date.arrow', Arrow, 'v Variant(Date, String)')
         SETTINGS engine_file_truncate_on_insert = 1, output_format_arrow_date_as_uint16 = 1
         SELECT if(number = 0,
                   CAST(toDate('2022-01-08'), 'Variant(Date, String)'),
                   CAST('text', 'Variant(Date, String)'))
         FROM numbers(2)"
-${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/rt_date.arrow', Arrow)"
-${CLICKHOUSE_CLIENT} --query \
+query "DESC file('${DATA}/rt_date.arrow', Arrow)"
+query \
     "SELECT v, toTypeName(v) FROM file('${DATA}/rt_date.arrow', Arrow, 'v Variant(Date, String)') ORDER BY toString(v)"
 
 echo "--- for Variant(Tuple(ip IPv6), String), whose branch it stores as a struct of raw bytes ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     INSERT INTO FUNCTION file('${DATA}/rt_tuple.arrow', Arrow, 'v Variant(Tuple(ip IPv6), String)')
         SETTINGS engine_file_truncate_on_insert = 1
         SELECT if(number = 0,
                   CAST(CAST(tuple(toIPv6('::1')) AS Tuple(ip IPv6)), 'Variant(Tuple(ip IPv6), String)'),
                   CAST('text', 'Variant(Tuple(ip IPv6), String)'))
         FROM numbers(2)"
-${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/rt_tuple.arrow', Arrow)"
-${CLICKHOUSE_CLIENT} --query \
+query "DESC file('${DATA}/rt_tuple.arrow', Arrow)"
+query \
     "SELECT v, toTypeName(v) FROM file('${DATA}/rt_tuple.arrow', Arrow, 'v Variant(Tuple(ip IPv6), String)') ORDER BY toString(v)"
 
 echo "--- for Variant(Array(IPv6), String) ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     INSERT INTO FUNCTION file('${DATA}/rt_array.arrow', Arrow, 'v Variant(Array(IPv6), String)')
         SETTINGS engine_file_truncate_on_insert = 1
         SELECT if(number = 0,
                   CAST([toIPv6('::1')], 'Variant(Array(IPv6), String)'),
                   CAST('text', 'Variant(Array(IPv6), String)'))
         FROM numbers(2)"
-${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/rt_array.arrow', Arrow)"
-${CLICKHOUSE_CLIENT} --query \
+query "DESC file('${DATA}/rt_array.arrow', Arrow)"
+query \
     "SELECT v, toTypeName(v) FROM file('${DATA}/rt_array.arrow', Arrow, 'v Variant(Array(IPv6), String)') ORDER BY toString(v)"
 
 echo "--- and for Variant(Map(String, IPv6), String) ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     INSERT INTO FUNCTION file('${DATA}/rt_map.arrow', Arrow, 'v Variant(Map(String, IPv6), String)')
         SETTINGS engine_file_truncate_on_insert = 1
         SELECT if(number = 0,
                   CAST(map('k', toIPv6('::1')), 'Variant(Map(String, IPv6), String)'),
                   CAST('text', 'Variant(Map(String, IPv6), String)'))
         FROM numbers(2)"
-${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/rt_map.arrow', Arrow)"
-${CLICKHOUSE_CLIENT} --query \
+query "DESC file('${DATA}/rt_map.arrow', Arrow)"
+query \
     "SELECT v, toTypeName(v) FROM file('${DATA}/rt_map.arrow', Arrow, 'v Variant(Map(String, IPv6), String)') ORDER BY toString(v)"
 
 echo "--- a NULL inside a composite branch requested without Nullable reads as the default, as in a plain column ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     INSERT INTO FUNCTION file('${DATA}/rt_null.arrow', Arrow,
             't Variant(Tuple(a Nullable(Int32)), String), a Variant(Array(Nullable(Int32)), String), m Variant(Map(String, Nullable(Int32)), String)')
         SETTINGS engine_file_truncate_on_insert = 1
         SELECT CAST(CAST(tuple(NULL), 'Tuple(a Nullable(Int32))'), 'Variant(Tuple(a Nullable(Int32)), String)'),
                CAST(CAST([1, NULL], 'Array(Nullable(Int32))'), 'Variant(Array(Nullable(Int32)), String)'),
                CAST(CAST(map('k', NULL), 'Map(String, Nullable(Int32))'), 'Variant(Map(String, Nullable(Int32)), String)')"
-${CLICKHOUSE_CLIENT} --query "
+query "
     SELECT * FROM file('${DATA}/rt_null.arrow', Arrow,
         't Variant(Tuple(a Int32), String), a Variant(Array(Int32), String), m Variant(Map(String, Int32), String)')"
 echo "--- and is refused with input_format_null_as_default = 0, as in a plain column ---"
-${CLICKHOUSE_CLIENT} --query "
+query "
     SELECT t FROM file('${DATA}/rt_null.arrow', Arrow, 't Variant(Tuple(a Int32), String)')
     SETTINGS input_format_null_as_default = 0" 2>&1 | grep -oE 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
 
 echo "--- a NULL struct inside a composite branch leaves no bytes for its raw-byte field, which reads as the default, as in a plain column ---"
 for format in Arrow ArrowStream
 do
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_null_struct.${format}', ${format},
                 'p Tuple(s Nullable(Tuple(ip String))), t Variant(Tuple(s Nullable(Tuple(ip String))), String), a Variant(Array(Nullable(Tuple(ip String))), String), m Variant(Map(String, Nullable(Tuple(ip String))), String)')
             SETTINGS engine_file_truncate_on_insert = 1, output_format_arrow_string_as_string = 0, enable_nullable_tuple_type = 1
@@ -121,7 +127,7 @@ do
     for nullable_tuple in 0 1
     do
         echo "${format}, enable_nullable_tuple_type = ${nullable_tuple}"
-        ${CLICKHOUSE_CLIENT} --query "
+        query "
             SELECT * FROM file('${DATA}/rt_null_struct.${format}', ${format},
                 'p Tuple(s Tuple(ip IPv6)), t Variant(Tuple(s Tuple(ip IPv6)), String), a Variant(Array(Tuple(ip IPv6)), String), m Variant(Map(String, Tuple(ip IPv6)), String)')
             SETTINGS enable_nullable_tuple_type = ${nullable_tuple}"
@@ -131,14 +137,14 @@ done
 echo "--- the keys and values of a Map branch are under no struct, so a defined empty one is parsed as in a plain column ---"
 for format in Arrow ArrowStream
 do
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_map_empty.${format}', ${format}, 'v Variant(Map(String, String), Int32), k Variant(Map(String, Int32), String)')
             SETTINGS engine_file_truncate_on_insert = 1, output_format_arrow_string_as_string = 0
             SELECT CAST(map('empty', '', 'valid', unhex('00000000000000000000000000000001')), 'Variant(Map(String, String), Int32)'),
                    CAST(map('', toInt32(1)), 'Variant(Map(String, Int32), String)')"
     for column in 'v Variant(Map(String, IPv6), Int32)' 'k Variant(Map(IPv6, Int32), String)'
     do
-        ${CLICKHOUSE_CLIENT} --query "
+        query "
             SELECT ${column%% *} FROM file('${DATA}/rt_map_empty.${format}', ${format}, '${column}')
             SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_PARSE_IPV6' | head -1
     done
@@ -147,7 +153,7 @@ done
 echo "--- there a NULL struct holds the decoded default, so a field reads only where it converts to the requested default, and the branch is refused otherwise ---"
 for format in Arrow ArrowStream
 do
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_null_default.${format}', ${format},
                 'p Tuple(x Int32, s Nullable(Tuple(a Int32, e Int8))), t Variant(Tuple(x Int32, s Nullable(Tuple(a Int32, e Int8))), String), a Variant(Array(Nullable(Tuple(a Int32, e Int8))), String), m Variant(Map(String, Nullable(Tuple(a Int32, e Int8))), String)')
             SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
@@ -155,7 +161,7 @@ do
             FROM numbers(2)"
     fields="a Int64, e Enum8('z' = 0, 'b' = 1)"
     echo "${format}, ${fields}, and the branch's own field x as Nullable(Int32)"
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         SELECT * FROM file('${DATA}/rt_null_default.${format}', ${format},
             \$\$p Tuple(x Nullable(Int32), s Tuple(${fields})), t Variant(Tuple(x Nullable(Int32), s Tuple(${fields})), String), a Variant(Array(Tuple(${fields})), String), m Variant(Map(String, Tuple(${fields})), String)\$\$)
         SETTINGS enable_nullable_tuple_type = 0"
@@ -164,12 +170,12 @@ do
         echo "${format}, ${fields}"
         for column in "t Variant(Tuple(x Int32, s Tuple(${fields})), String)" "a Variant(Array(Tuple(${fields})), String)" "m Variant(Map(String, Tuple(${fields})), String)"
         do
-            ${CLICKHOUSE_CLIENT} --query "
+            query "
                 SELECT ${column%% *} FROM file('${DATA}/rt_null_default.${format}', ${format}, \$\$${column}\$\$)
                 SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
         done
     done
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_null_valid.${format}', ${format},
                 'p Tuple(s Nullable(Tuple(a Nullable(Int32)))), t Variant(Tuple(s Nullable(Tuple(a Nullable(Int32)))), String), a Variant(Array(Nullable(Tuple(a Nullable(Int32)))), String), m Variant(Map(String, Nullable(Tuple(a Nullable(Int32)))), String)')
             SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
@@ -177,18 +183,18 @@ do
                    p, [p.s], map('k', p.s)
             FROM numbers(2)"
     echo "${format}, a Nullable(Int32) field whose slot under the NULL struct is valid, as Int64"
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         SELECT * FROM file('${DATA}/rt_null_valid.${format}', ${format},
             'p Tuple(s Tuple(a Int64)), t Variant(Tuple(s Tuple(a Int64)), String), a Variant(Array(Tuple(a Int64)), String), m Variant(Map(String, Tuple(a Int64)), String)')
         SETTINGS enable_nullable_tuple_type = 0"
     echo "${format}, the same field as Nullable(Int64)"
     for column in "t Variant(Tuple(s Tuple(a Nullable(Int64))), String)" "a Variant(Array(Tuple(a Nullable(Int64))), String)" "m Variant(Map(String, Tuple(a Nullable(Int64))), String)"
     do
-        ${CLICKHOUSE_CLIENT} --query "
+        query "
             SELECT ${column%% *} FROM file('${DATA}/rt_null_valid.${format}', ${format}, '${column}')
             SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
     done
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_null_interval.${format}', ${format},
                 't Variant(Tuple(s Nullable(Tuple(a Int64))), String), a Variant(Array(Nullable(Tuple(a Int64))), String), m Variant(Map(String, Nullable(Tuple(a Int64))), String)')
             SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
@@ -197,16 +203,16 @@ do
     echo "${format}, an Int64 field as Nullable(IntervalDay), a conversion only the column cast implements"
     for column in "t Variant(Tuple(s Tuple(a Nullable(IntervalDay))), String)" "a Variant(Array(Tuple(a Nullable(IntervalDay))), String)" "m Variant(Map(String, Tuple(a Nullable(IntervalDay))), String)"
     do
-        ${CLICKHOUSE_CLIENT} --query "
+        query "
             SELECT ${column%% *} FROM file('${DATA}/rt_null_interval.${format}', ${format}, '${column}')
             SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
     done
     echo "${format}, a struct the request leaves unchanged beside a widened field is checked as well: it reads as in a plain column"
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         SELECT p, t FROM file('${DATA}/rt_null_default.${format}', ${format},
             'p Tuple(x Int64, s Tuple(a Int32, e Int8)), t Variant(Tuple(x Int64, s Tuple(a Int32, e Int8)), String)')
         SETTINGS enable_nullable_tuple_type = 0"
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_null_unchanged.${format}', ${format},
                 't Variant(Tuple(x Int32, s Nullable(Tuple(a Nullable(Int32)))), String), a Variant(Array(Tuple(x Int32, s Nullable(Tuple(a Nullable(Int32))))), String), m Variant(Map(String, Tuple(x Int32, s Nullable(Tuple(a Nullable(Int32))))), String)')
             SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
@@ -215,22 +221,22 @@ do
     echo "${format}, and refused where a valid Nullable slot under its NULL struct would read as a value"
     for column in "t Variant(Tuple(x Int64, s Tuple(a Nullable(Int32))), String)" "a Variant(Array(Tuple(x Int64, s Tuple(a Nullable(Int32)))), String)" "m Variant(Map(String, Tuple(x Int64, s Tuple(a Nullable(Int32)))), String)"
     do
-        ${CLICKHOUSE_CLIENT} --query "
+        query "
             SELECT ${column%% *} FROM file('${DATA}/rt_null_unchanged.${format}', ${format}, '${column}')
             SETTINGS enable_nullable_tuple_type = 0" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
     done
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_null_struct_table.${format}', ${format},
                 't Variant(Tuple(x Nullable(Tuple(a Int32))), String), a Variant(Array(Nullable(Tuple(a Int32))), String), m Variant(Map(String, Nullable(Tuple(a Int32))), String)')
             SETTINGS engine_file_truncate_on_insert = 1, enable_nullable_tuple_type = 1
             SELECT CAST(tuple(x), 'Tuple(x Nullable(Tuple(a Int32)))'), [x], map('k', x)
             FROM (SELECT if(number = 0, NULL, CAST(tuple(7), 'Tuple(a Int32)')) AS x FROM numbers(2))"
     echo "${format}, a nullable struct in the branch requested as Nullable(Tuple) by a table created with enable_nullable_tuple_type = 1"
-    ${CLICKHOUSE_CLIENT} --enable_nullable_tuple_type=1 --query "
+    CLICKHOUSE_URL="${CLICKHOUSE_URL}&enable_nullable_tuple_type=1" query "
         CREATE TABLE null_struct_${format} (t Variant(Tuple(x Nullable(Tuple(a Int32))), String), a Variant(Array(Nullable(Tuple(a Int32))), String), m Variant(Map(String, Nullable(Tuple(a Int32))), String)) ENGINE = Memory"
     for column in t a m
     do
-        ${CLICKHOUSE_CLIENT} --enable_nullable_tuple_type=0 --query "
+        CLICKHOUSE_URL="${CLICKHOUSE_URL}&enable_nullable_tuple_type=0" query "
             INSERT INTO null_struct_${format} (${column}) SELECT ${column} FROM file('${DATA}/rt_null_struct_table.${format}', ${format})" 2>&1 | grep -oE 'CANNOT_CONVERT_TYPE' | head -1
     done
 done
@@ -240,12 +246,12 @@ round_trip()
 {
     local values
     values=$(for value in "${@:3}"; do printf 'CAST(%s, $$%s$$), ' "$value" "$2"; done)
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         INSERT INTO FUNCTION file('${DATA}/rt_alike.$1', $1, \$\$v $2\$\$)
             SETTINGS engine_file_truncate_on_insert = 1
             SELECT arrayJoin([${values%, }])"
-    ${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/rt_alike.$1', $1)"
-    ${CLICKHOUSE_CLIENT} --query \
+    query "DESC file('${DATA}/rt_alike.$1', $1)"
+    query \
         "SELECT v, variantType(v) FROM file('${DATA}/rt_alike.$1', $1, \$\$v $2\$\$) SETTINGS session_timezone = 'UTC'"
 }
 
@@ -256,7 +262,7 @@ for FORMAT in Arrow ArrowStream; do
     round_trip "$FORMAT" 'Variant(FixedString(16), IPv6)' "toFixedString('abcdefghijklmnop', 16)" "toIPv6('::2')"
     round_trip "$FORMAT" 'Variant(DateTime, IPv4)' 'toDateTime(1641600000)' "toIPv4('1.2.3.4')"
     # `Variant(Date, UInt16)` is suspicious, and the writer stores `Date` as `uint16` only on request.
-    CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --allow_suspicious_variant_types 1 --output_format_arrow_date_as_uint16 1" \
+    CLICKHOUSE_URL="${CLICKHOUSE_URL}&allow_suspicious_variant_types=1&output_format_arrow_date_as_uint16=1" \
         round_trip "$FORMAT" 'Variant(Date, UInt16)' "toDate('2022-01-08')" 'toUInt16(7)'
 done
 
@@ -466,14 +472,14 @@ PY
 # usage: read_column <column> <requested type> [format] [settings]
 read_column()
 {
-    ${CLICKHOUSE_CLIENT} --query \
+    query \
         "SELECT $1, toTypeName($1) FROM file('${DATA}/unions.${3:-Arrow}', '${3:-Arrow}', \$\$$1 $2\$\$)${4:+ SETTINGS $4}"
 }
 
 # usage: rejected <column> <requested type> [settings]; prints the reported conversion, not merely a failure
 rejected()
 {
-    ${CLICKHOUSE_CLIENT} --query \
+    query \
         "SELECT $1 FROM file('${DATA}/unions.Arrow', 'Arrow', \$\$$1 $2\$\$)${3:+ SETTINGS $3}" 2>&1 \
         | grep -oE 'Cannot convert type [^.]+\.' | head -1
 }
@@ -482,7 +488,7 @@ rejected()
 # failure is reported and not merely that the read failed
 named_error()
 {
-    ${CLICKHOUSE_CLIENT} --query \
+    query \
         "SELECT $1 FROM file('${DATA}/unions.Arrow', 'Arrow', \$\$$1 $2\$\$)" 2>&1 \
         | grep -oE '\([A-Z][A-Z0-9_]+\)' | tail -1
 }
@@ -541,7 +547,7 @@ done
 layout()
 {
     local out
-    if out=$(${CLICKHOUSE_CLIENT} --query \
+    if out=$(query \
         "SELECT $2 FROM file('${DATA}/layouts.$1', '$1', \$\$$3\$\$)${4:+ SETTINGS $4}" 2>&1); then
         echo "$out"
     else
@@ -555,7 +561,7 @@ for FORMAT in Arrow ArrowStream; do
     echo "--- and as decoded ---"
     layout "$FORMAT" 'dict_aliased' 'dict_aliased Variant(Int32, String)'
     echo "--- the same union outside a dictionary, filtered ---"
-    ${CLICKHOUSE_CLIENT} --query "
+    query "
         SELECT row, aliased FROM file('${DATA}/layouts.${FORMAT}', '${FORMAT}', 'row Int32, aliased Variant(Int32, String)')
         WHERE row > 1"
     echo "--- ${FORMAT}: a date32 child is never narrowed to Date, so date32 children named Date and Date32 stay rejected ---"
@@ -618,6 +624,6 @@ echo "--- and where every branch is assigned, a value that cannot convert is rep
 named_error unparseable_binary_int32 'Variant(IPv6, UInt32)'
 
 echo "--- schema inference has no requested type, so it is unaffected ---"
-${CLICKHOUSE_CLIENT} --query "DESC file('${DATA}/unions.Arrow', 'Arrow')"
+query "DESC file('${DATA}/unions.Arrow', 'Arrow')"
 echo "--- and a request that merely extends the decoded Variant leaves every branch as decoded ---"
 read_column bool_int8 'Variant(Bool, Int8, String)'

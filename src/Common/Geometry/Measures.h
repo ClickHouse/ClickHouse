@@ -4,8 +4,8 @@
 
 /** Area, perimeter, length and ring correction.
   *
-  * The results are bit-identical to the ones of Boost.Geometry for the default strategies of its Cartesian and
-  * spherical equatorial (degrees) coordinate systems: the same floating-point operations are done in the same order.
+  * Except for `unsignedRingArea`, the results are bit-identical to those of Boost.Geometry for the default
+  * Cartesian and spherical equatorial (degrees) strategies: the same floating-point operations are done in the same order.
   *
   * In the spherical coordinate system the results are for the unit sphere: an area is in steradians,
   * a length is in radians.
@@ -23,6 +23,11 @@ namespace DB::Geo
 /// for some rings of zero area around a pole.
 template <typename CS>
 Float64 ringArea(PointsView ring);
+
+/// The area of a ring independent of its winding. On the sphere, an edge between opposite meridians
+/// follows the shorter arc through the north or south pole.
+template <typename CS>
+Float64 unsignedRingArea(PointsView ring);
 
 /// As `boost::geometry::area` for a polygon or a multi-polygon: the sum over the rings as they are given
 /// (the areas of interior rings are added, and they are negative when the rings are counterclockwise).

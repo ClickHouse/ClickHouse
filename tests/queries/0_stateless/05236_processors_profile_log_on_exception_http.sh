@@ -16,4 +16,4 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS processors_profile_log"
 ${CLICKHOUSE_CLIENT} -q "
     SELECT count() > 0, countIf(output_rows > 0) > 0, countIf(exception_code = 395) = count()
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday() AND query_id = '${QUERY_ID}'"
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '${QUERY_ID}'"

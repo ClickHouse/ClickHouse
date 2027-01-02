@@ -99,7 +99,7 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
         case BigQueryField::Type::DateTime:
         {
             /// The value is the civil time read as if it were in UTC; it becomes the point in time the column's zone shows it.
-            const auto & type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(declared_type));
+            const auto & type = assert_cast<const DataTypeDateTime64 &>(removeNullable(*declared_type));
             const auto & time_zone = type.hasExplicitTimeZone() ? type.getTimeZone() : DateLUT::instance();
             const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(type.getScale());
             const auto & civil = assert_cast<const ColumnDateTime64 &>(*values).getData();
@@ -127,7 +127,7 @@ ColumnPtr convertValues(const ColumnPtr & column, const BigQueryField & field, c
         case BigQueryField::Type::Record:
         {
             const auto & tuple = assert_cast<const ColumnTuple &>(*values);
-            const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*removeNullable(declared_type));
+            const auto & declared_tuple = assert_cast<const DataTypeTuple &>(removeNullable(*declared_type));
 
             Columns elements(field.children.size());
             for (size_t i = 0; i < field.children.size(); ++i)
@@ -390,12 +390,14 @@ bool bigQueryFieldNeedsArrowConversion(const BigQueryField & field, const DataTy
         case BigQueryField::Type::DateTime:
         {
             /// A type without a time zone takes the time zone of the query, which may be another one than UTC.
-            const auto & type = assert_cast<const DataTypeDateTime64 &>(*declaredValueTypeOfField(field, declared_type));
+            const auto value_type = declaredValueTypeOfField(field, declared_type);
+            const auto & type = assert_cast<const DataTypeDateTime64 &>(*value_type);
             return !type.hasExplicitTimeZone() || type.getTimeZone().getTimeZone() != "UTC";
         }
         case BigQueryField::Type::Record:
         {
-            const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*declaredValueTypeOfField(field, declared_type));
+            const auto value_type = declaredValueTypeOfField(field, declared_type);
+            const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*value_type);
             for (size_t i = 0; i < field.children.size(); ++i)
                 if (bigQueryFieldNeedsArrowConversion(field.children[i], declared_tuple.getElement(i)))
                     return true;
@@ -422,7 +424,8 @@ DataTypePtr bigQueryArrowReadType(const BigQueryField & field, const DataTypePtr
     }
     else
     {
-        const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*declaredValueTypeOfField(field, declared_type));
+        const auto value_type = declaredValueTypeOfField(field, declared_type);
+        const auto & declared_tuple = assert_cast<const DataTypeTuple &>(*value_type);
 
         DataTypes elements;
         Names names;

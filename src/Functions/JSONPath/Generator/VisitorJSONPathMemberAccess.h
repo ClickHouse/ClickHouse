@@ -10,8 +10,9 @@ template <typename JSONParser>
 class VisitorJSONPathMemberAccess : public IVisitor<JSONParser>
 {
 public:
-    explicit VisitorJSONPathMemberAccess(ASTPtr member_access_ptr_)
-        : member_access_ptr(member_access_ptr_->as<ASTJSONPathMemberAccess>()) { }
+    explicit VisitorJSONPathMemberAccess(ASTPtr member_access_ast_)
+        : member_access_ast(std::move(member_access_ast_))
+        , member_access_ptr(member_access_ast->as<ASTJSONPathMemberAccess>()) { }
 
     [[nodiscard]] const char * getName() const { return "VisitorJSONPathMemberAccess"; }
 
@@ -44,6 +45,7 @@ public:
     void updateState() { }
 
 private:
+    ASTPtr member_access_ast;
     ASTJSONPathMemberAccess * member_access_ptr;
 };
 

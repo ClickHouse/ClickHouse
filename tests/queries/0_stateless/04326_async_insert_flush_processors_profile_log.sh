@@ -24,7 +24,7 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log, processors_profile_log"
 ${CLICKHOUSE_CLIENT} -q "
     SELECT sum(elapsed_us) > 0
     FROM system.processors_profile_log
-    WHERE event_date >= yesterday()
+    WHERE event_date >= yesterday() AND event_time >= now() - 600
       AND query_id IN (
           SELECT query_id
           FROM system.query_log

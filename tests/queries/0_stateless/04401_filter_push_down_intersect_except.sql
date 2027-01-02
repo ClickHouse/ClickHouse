@@ -176,6 +176,11 @@ SELECT x, c FROM (SELECT number % 3 AS x, count() AS c FROM numbers(10) GROUP BY
 SELECT 'totals value intersect';
 SELECT x, c FROM (SELECT number % 3 AS x, count() AS c FROM numbers(10) GROUP BY x WITH TOTALS INTERSECT ALL SELECT number % 3 AS x, count() AS c FROM numbers(10) GROUP BY x) WHERE x = 1 SETTINGS query_plan_filter_push_down = 1;
 
+-- The log scan below starts at this time: a scan of the whole log of a busy CI server exceeds `max_rows_to_read`.
+DROP TABLE IF EXISTS test_start;
+CREATE TABLE test_start (ts DateTime) ENGINE = Memory;
+INSERT INTO test_start SELECT now();
+
 -- The filter cloned into each branch keeps the `optimize_constant_columns_after_filter` value of the query it
 -- was planned in, so the subquery SETTINGS decide for every branch whether its filter emits a Const column.
 DROP TABLE IF EXISTS t_intex_const_l;
@@ -208,10 +213,13 @@ SELECT q.log_comment, countIf(p.output_bytes < 8 * p.output_rows) AS const_branc
 FROM system.processors_profile_log AS p
 INNER JOIN system.query_log AS q ON p.query_id = q.query_id
 WHERE q.current_database = currentDatabase() AND q.type = 'QueryFinish' AND q.event_date >= yesterday()
+    AND q.event_time >= (SELECT min(ts) FROM test_start)
     AND q.log_comment IN ('04401_const_inner_disabled', '04401_const_inner_enabled')
-    AND p.event_date >= yesterday() AND p.name = 'FilterTransform' AND p.output_rows > 0
+    AND p.event_date >= yesterday() AND p.event_time >= (SELECT min(ts) FROM test_start) AND p.name = 'FilterTransform'
+    AND p.output_rows > 0
 GROUP BY q.log_comment
 ORDER BY q.log_comment;
 
 DROP TABLE t_intex_const_l;
 DROP TABLE t_intex_const_r;
+DROP TABLE test_start;

@@ -109,6 +109,8 @@ namespace DB
     ONCE(s3_read_buffer_throw_expired_token) \
     ONCE(s3_send_request_throw_expired_token) \
     REGULAR(s3_read_inject_etag_mismatch) \
+    PAUSEABLE_ONCE(s3_read_buffer_pause_before_cancellation_check) \
+    PAUSEABLE_ONCE(s3_read_buffer_pause_after_retry_backoff) \
     REGULAR(file_read_inject_version_token_mismatch) \
     REGULAR(file_read_corrupt_data_without_direct_io) \
     REGULAR(file_top_k_query_condition_cache_inject_file_change) \
@@ -452,6 +454,7 @@ namespace DB
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \
+    REGULAR(merge_task_cancel_before_finalize_part) \
     PAUSEABLE(rmt_mutate_task_pause_in_prepare) \
     PAUSEABLE(rmt_mutate_task_pause_before_rename_part) \
     PAUSEABLE(rmt_mutate_task_pause_after_temporary_part_released) \

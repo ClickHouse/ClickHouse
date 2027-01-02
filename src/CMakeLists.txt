@@ -149,8 +149,8 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         PROPERTIES COMPILE_FLAGS -g1)
 endif()
 
-if (OMIT_HEAVY_DEBUG_SYMBOLS AND SANITIZE STREQUAL "memory")
-    # Files that need too much memory to compile under MSan with full debug info
+if (OMIT_HEAVY_DEBUG_SYMBOLS AND (SANITIZE STREQUAL "memory" OR SANITIZE STREQUAL "address,undefined"))
+    # Files that need too much memory to compile under MSan or ASan with full debug info
     set_source_files_properties(
         Interpreters/Aggregator.cpp
         Interpreters/AdaptiveAggregation/Merge.cpp
@@ -398,7 +398,11 @@ endif ()
 # ThreadFuzzer's injection() shows up in perf top of mutex-heavy code paths. Omitting the
 # frame pointer here shaves a couple of instructions off each call (almost a 2x speedup of
 # the ThreadFuzzer test); see commit d5825ec8 / azat 2024-03-04.
-set_source_files_properties(Common/ThreadFuzzer.cpp PROPERTIES COMPILE_FLAGS "-fomit-frame-pointer -momit-leaf-frame-pointer")
+# Not on Darwin: stack traces there follow the frame pointers, and `ld64.lld` drops the unwind info of functions
+# without them when linking with LTO. https://github.com/llvm/llvm-project/issues/237789
+if (NOT OS_DARWIN)
+    set_source_files_properties(Common/ThreadFuzzer.cpp PROPERTIES COMPILE_FLAGS "-fomit-frame-pointer -momit-leaf-frame-pointer")
+endif ()
 
 # RocksDB EmbeddedRocksDB full scan hits a pointer-overflow when a corrupted slice size
 # causes pointer arithmetic to overflow. Pre-existing bug: https://github.com/ClickHouse/ClickHouse/issues/99862

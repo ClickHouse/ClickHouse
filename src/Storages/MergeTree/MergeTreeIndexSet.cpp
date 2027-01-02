@@ -945,17 +945,17 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
 
 MergeTreeIndexGranulePtr MergeTreeIndexSet::createIndexGranule() const
 {
-    return std::make_shared<MergeTreeIndexGranuleSet>(index.name, index.sample_block, max_rows);
+    return std::make_shared<MergeTreeIndexGranuleSet>(index.name, sample_block, max_rows);
 }
 
 MergeTreeIndexBulkGranulesPtr MergeTreeIndexSet::createIndexBulkGranules() const
 {
-    return std::make_shared<MergeTreeIndexBulkGranulesSet>(index.sample_block);
+    return std::make_shared<MergeTreeIndexBulkGranulesSet>(sample_block);
 }
 
 MergeTreeIndexAggregatorPtr MergeTreeIndexSet::createIndexAggregator() const
 {
-    return std::make_shared<MergeTreeIndexAggregatorSet>(index.name, index.sample_block, max_rows);
+    return std::make_shared<MergeTreeIndexAggregatorSet>(index.name, sample_block, max_rows);
 }
 
 MergeTreeIndexConditionPtr MergeTreeIndexSet::createIndexCondition(

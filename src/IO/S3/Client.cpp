@@ -144,7 +144,6 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
     : config(config_)
     , log(getLogger("S3ClientRetryStrategy"))
 {
-    chassert(config.max_delay_ms <= (1.0 + config.jitter_factor) * config.initial_delay_ms * (1ul << 31l));
     chassert(config.jitter_factor >= 0 && config.jitter_factor <= 1);
 }
 
@@ -791,7 +790,8 @@ bool Client::isWriteAlreadyApplied(
     if (body_only_put)
     {
         /// The HTTP client has read the body to its end, which leaves the stream failed.
-        auto & body = *body_only_put->GetBody();
+        const auto body_ptr = body_only_put->GetBody();
+        auto & body = *body_ptr;
         body.clear();
         body.seekg(0);
         /// Not the SDK's MD5: it is unavailable under FIPS.
