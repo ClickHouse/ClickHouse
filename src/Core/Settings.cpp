@@ -8410,6 +8410,12 @@ only when col is of String or FixedString type.
 Rewrite aggregate functions with if expression as argument when logically equivalent.
 For example, `avg(if(cond, col, null))` can be rewritten to `avgOrNullIf(cond, col)`. It may improve performance.
 )", 0) \
+    DECLARE(Bool, optimize_group_by_pushdown_over_union, true, R"(
+Push GROUP BY into the branches of a UNION ALL (or into a single subquery) when every branch reads from a Distributed table.
+The aggregation is then performed on the shards and the initiator merges the aggregate states, instead of transferring all raw rows to the initiator.
+For example, `SELECT x, avg(y) FROM (SELECT x, y FROM dist_1 UNION ALL SELECT x, y FROM dist_2) GROUP BY x` is executed as if the user wrote `avgState` per branch and `avgMerge` outside manually.
+)", 0, \
+        {"27.1", false, true, "New setting to push GROUP BY into UNION ALL branches over Distributed tables."}) \
     DECLARE(Bool, optimize_rewrite_aggregate_function_or_null, true, R"(
 Rewrite the aggregate functions `sumOrNull`, `avgOrNull`, `minOrNull` and `maxOrNull` into the plain function and a check that there was a row to aggregate.
 For example, `sumOrNull(x)` is calculated as `if(count() = 0, NULL, sum(x))`.
