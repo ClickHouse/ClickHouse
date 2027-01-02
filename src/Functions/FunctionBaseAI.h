@@ -56,10 +56,25 @@ struct AIParamSpec
 using AIParamSpecs = std::vector<AIParamSpec>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 using AIParamValues = std::map<String, Field, std::less<>>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
-class FunctionBaseAI : public IFunction
+class IFunctionAI : public IFunction
 {
 public:
-    FunctionBaseAI(ContextPtr context_, AccessType access_type_) : context(context_), access_check(context_), access_type(access_type_) {}
+    [[nodiscard]] bool isStateful() const override { return true; }
+};
+
+class FunctionBaseAI : public IFunctionAI
+{
+protected:
+    /// EXPLAIN AI can use a fixed reply or echo the input.
+    struct ExpectedResponse
+    {
+        String text = {};
+        bool same_as_input = false;
+    };
+
+public:
+    FunctionBaseAI(ContextPtr context_, AccessType access_type_, std::optional<ExpectedResponse> response = {})
+        : context(context_), access_check(context_), access_type(access_type_), expected_response(std::move(response)) {}
 
     /// The privilege first: a user without it gets `ACCESS_DENIED` also where `throwIfNotAllowed` would throw.
     void checkAccessOnBuild() const override
@@ -68,7 +83,6 @@ public:
         throwIfNotAllowed(context, getName());
     }
 
-    [[nodiscard]] bool isStateful() const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
@@ -111,6 +125,9 @@ public:
         HTTPHeaderEntries headers;
         /// The `openai` provider sends the output limit as `max_completion_tokens` instead of `max_tokens`.
         bool use_max_completion_tokens = false;
+        /// Prices affect `EXPLAIN AI` only and are excluded from the cache key.
+        std::optional<Float64> price_per_million_input_tokens;
+        std::optional<Float64> price_per_million_output_tokens;
 
         /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
         /// API key and request headers. The collection name is left out, so collections with the same connection share responses.
@@ -169,14 +186,14 @@ public:
     /// Otherwise records the function as a `DistributedPlanLocalObject`, because a worker task of `make_distributed_plan` has no user.
     static void throwIfNotAllowed(const ContextPtr & context, std::string_view function_name);
 
-    /// Result of `embedTexts`. `embeddings` is aligned 1:1 with the `inputs` argument of `embedTexts`. An
-    /// entry is empty when that input was not embedded (quota exceeded, or a failed request with
-    /// `ai_function_throw_on_error` disabled).
+    /// `EXPLAIN AI` sets `estimated` and leaves `embeddings` empty. Otherwise each input has one entry,
+    /// empty when a quota or a suppressed provider error prevented embedding.
     struct EmbeddingResult
     {
         VectorWithMemoryTracking<VectorWithMemoryTracking<Float32>> embeddings;
         UInt64 texts_embedded = 0;
         UInt64 texts_skipped = 0;
+        bool estimated = false;
     };
 
     /// Embed a flat list of already-filtered (non-null, non-empty) texts, reusing the shared batching
@@ -189,14 +206,14 @@ public:
         const std::shared_ptr<IAIProvider> & provider,
         const String & model,
         UInt64 dimensions,
-        const String & function_name,
+        const IFunctionAI & function,
         const String & query_id,
         const String & initial_query_id,
         const VectorWithMemoryTracking<std::string_view> & inputs,
         size_t max_batch_size,
         size_t max_concurrent_requests,
         const AIRequestPolicy & policy,
-        const AIQuotaTrackerPtr & quota,
+        const ContextPtr & context,
         EmbeddingResult & result,
         const AICallResultCachePtr & result_cache,
         const AINamedCollectionConfig & collection,
@@ -240,12 +257,18 @@ protected:
     /// (e.g. `aiFilter` → `UInt8`). The result column itself is created from `result_type`.
     virtual void insertProcessedResult(IColumn & column, const String & processed) const;
 
+    [[nodiscard]] virtual std::optional<ExpectedResponse> expectedResponse(const ColumnsWithTypeAndName &) const
+    {
+        return expected_response;
+    }
+
 private:
     /// Full parameter spec for this function: `commonParams` followed by `functionParams`.
     [[nodiscard]] AIParamSpecs allParams() const;
 
     FunctionAccessCheck access_check;
     AccessType access_type;
+    std::optional<ExpectedResponse> expected_response;
 };
 
 }

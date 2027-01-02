@@ -1,6 +1,7 @@
 #include <Common/timespanFromSeconds.h>
 #include <Functions/FunctionBaseAI.h>
 #include <Functions/AI/AICallResultCache.h>
+#include <Functions/AI/AIUsageEstimator.h>
 
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
@@ -34,6 +35,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <future>
 #include <limits>
 #include <optional>
@@ -374,6 +376,21 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
                 "AI named collection '{}' must have '{}', or it must be passed in the parameter map", credentials, p.name);
     }
 
+    if (context->getAIUsageEstimator()
+        && (!declares_model || !collection->has("model") || params.getString("model") == collection->get<String>("model")))
+    {
+        auto price = [&](const String & key) -> std::optional<Float64>
+        {
+            if (!collection->has(key))
+                return {};
+            const auto value = collection->get<Float64>(key);
+            if (!std::isfinite(value) || value < 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a finite non-negative price for '{}'", key);
+            return value;
+        };
+        params.collection.price_per_million_input_tokens = price("price_per_million_input_tokens");
+        params.collection.price_per_million_output_tokens = price("price_per_million_output_tokens");
+    }
     return params;
 }
 
@@ -633,20 +650,23 @@ void FunctionBaseAI::embedTexts(
     const std::shared_ptr<IAIProvider> & provider,
     const String & model,
     UInt64 dimensions,
-    const String & function_name,
+    const IFunctionAI & function,
     const String & query_id,
     const String & initial_query_id,
     const VectorWithMemoryTracking<std::string_view> & inputs,
     size_t max_batch_size,
     size_t max_concurrent_requests,
     const AIRequestPolicy & policy,
-    const AIQuotaTrackerPtr & quota,
+    const ContextPtr & context,
     EmbeddingResult & result,
     const AICallResultCachePtr & result_cache,
     const AINamedCollectionConfig & collection,
     const std::optional<UUID> & user_id)
 {
-    if (!result_cache)
+    const auto estimator = context->getAIUsageEstimator();
+    const auto quota = estimator ? nullptr : context->getAIQuotaTracker();
+    const String function_name = function.getName();
+    if (!result_cache && !estimator)
     {
         embedTextsWithoutCache(
             provider, model, dimensions, function_name, query_id, initial_query_id, inputs, max_batch_size, max_concurrent_requests,
@@ -664,6 +684,19 @@ void FunctionBaseAI::embedTexts(
     /// `aiEmbed` and `aiSimilarity` send the same request for a text, so they share its cached embedding.
     SipHash request_prefix = hashRequestPrefix("embedding", collection, model, user_id);
     request_prefix.update(dimensions);
+
+    if (estimator)
+    {
+        AIUsageEstimator::Inputs keys;
+        keys.reserve(inputs.size());
+        for (const auto input : inputs)
+            keys.emplace_back(resultCacheKey(request_prefix, input), input.size());
+        estimator->add(function, collection, request_prefix,
+            {.model = model, .response_bytes = 0, .inputs_per_request = max_batch_size,
+             .dimensions = dimensions, .result_cache = result_cache}, keys);
+        result.estimated = true;
+        return;
+    }
 
     result.embeddings.resize(inputs.size());
 
@@ -782,7 +815,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
         params.collection.api_version,
         params.collection.headers);
 
-    if (input_rows_count == 0)
+    if (!input_rows_count && !getContext()->isExplain())
         return result_type->createColumn();
 
     /// A Nullable prompt can arrive as `ColumnNullable` or as `ColumnConst(ColumnNullable)` (e.g. `NULL::Nullable(String)`).
@@ -795,8 +828,8 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
         prompt_nullable = typeid_cast<const ColumnNullable *>(prompt_column.get());
     }
 
-    /// Shared across every AI function call in the query
-    auto quota_tracker = getContext()->getAIQuotaTracker();
+    const auto estimator = getContext()->getAIUsageEstimator();
+    const auto quota_tracker = estimator ? nullptr : getContext()->getAIQuotaTracker();
 
     const auto policy = makeRequestPolicy(getContext());
 
@@ -810,7 +843,8 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
 
     /// The other arguments are constant, so the requests of this call differ only in the user message.
     SipHash request_prefix;
-    if (result_cache)
+    size_t instruction_bytes = system_prompt.size();
+    if (result_cache || estimator)
     {
         request_prefix = hashRequestPrefix(getName(), params.collection, model, getContext()->getUserID());
         request_prefix.update(temperature.has_value());
@@ -818,14 +852,46 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             request_prefix.update(*temperature);
         request_prefix.update(max_tokens);
         hashString(request_prefix, system_prompt);
-        const bool has_response_format = static_cast<bool>(response_format);
-        request_prefix.update(has_response_format);
-        if (has_response_format)
-            hashString(request_prefix, response_format->stringify());
+        request_prefix.update(static_cast<bool>(response_format));
+        if (response_format)
+        {
+            const auto schema = response_format->stringify();
+            hashString(request_prefix, schema);
+            instruction_bytes += schema.size();
+        }
     }
 
     auto result_col = removeNullable(result_type)->createColumn();
     auto null_map_col = prompt_nullable ? ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0)) : nullptr;
+
+    if (estimator)
+    {
+        const auto response = expectedResponse(arguments);
+        const String placeholder = response ? postProcessResponse(arguments, response->text) : String{};
+        AIUsageEstimator::Inputs inputs;
+        inputs.reserve(input_rows_count);
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            if (prompt_nullable && prompt_nullable->isNullAt(row))
+            {
+                result_col->insertDefault();
+                null_map_col->getData()[row] = 1;
+                continue;
+            }
+            const String message = sanitizeForModel(buildUserMessage(arguments, row));
+            inputs.emplace_back(resultCacheKey(request_prefix, message), message.size(), row);
+            insertProcessedResult(*result_col, response && response->same_as_input ? message : placeholder);
+        }
+        estimator->add(*this, params.collection, request_prefix,
+            {.model = model, .instruction_bytes = instruction_bytes,
+             .response_bytes = response ? std::optional<UInt64>(response->text.size()) : std::nullopt,
+             .grows_with_input = response && response->same_as_input, .max_output_tokens = max_tokens,
+             .wave_size = settings[Setting::ai_function_max_concurrent_requests_per_thread], .result_cache = result_cache},
+            inputs);
+        if (null_map_col)
+            return ColumnNullable::create(std::move(result_col), std::move(null_map_col));
+        return result_col;
+    }
 
     UInt64 rows_processed = 0;
     UInt64 rows_skipped = 0;

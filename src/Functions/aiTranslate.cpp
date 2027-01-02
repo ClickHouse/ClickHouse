@@ -18,7 +18,7 @@ class FunctionAiTranslate final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiTranslate";
 
-    explicit FunctionAiTranslate(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiTranslate) {}
+    explicit FunctionAiTranslate(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiTranslate, ExpectedResponse{.same_as_input = true}) {}
 
     static FunctionPtr create(ContextPtr context_)
     {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/ASTQueryWithOutput.h>
+#include <optional>
 
 namespace Poco::JSON { class Object; }
 
@@ -29,6 +30,7 @@ public:
         Analyze, /// EXPLAIN ANALYZE ...
         WhatIf, /// 'EXPLAIN WHATIF SELECT ...'
         Substrait, /// 'EXPLAIN SUBSTRAIT SELECT ...'
+        AI, /// 'EXPLAIN AI SELECT ...'
     };
 
     static String toString(ExplainKind kind)
@@ -46,6 +48,7 @@ public:
             case Analyze: return "EXPLAIN ANALYZE";
             case WhatIf: return "EXPLAIN WHATIF";
             case Substrait: return "EXPLAIN SUBSTRAIT";
+            case AI: return "EXPLAIN AI";
         }
     }
 
@@ -73,6 +76,8 @@ public:
             return WhatIf;
         if (str == "EXPLAIN SUBSTRAIT")
             return Substrait;
+        if (str == "EXPLAIN AI")
+            return AI;
 
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown explain kind '{}'", str);
     }
@@ -81,6 +86,10 @@ public:
 
     String getID(char delim) const override { return "Explain" + (delim + toString(kind)); }
     ExplainKind getKind() const { return kind; }
+
+    /// `EXPLAIN ANALYZE` and `EXPLAIN AI` execute the explained query. The other kinds only describe it.
+    bool executesExplainedQuery() const { return kind == Analyze || kind == AI; }
+
     ASTPtr clone() const override
     {
         auto res = make_intrusive<ASTExplainQuery>(*this);
@@ -142,6 +151,9 @@ public:
     }
 
     const ASTPtr & getExplainedQuery() const { return query; }
+
+    /// Match the original SELECT in query_log without retaining a second copy of the SQL.
+    std::optional<UInt64> explained_query_hash;
 
     /// Replace the explained query, keeping the `children` entry in sync (the explained query is
     /// stored both in `query` and in `children`, see `setExplainedQuery`).

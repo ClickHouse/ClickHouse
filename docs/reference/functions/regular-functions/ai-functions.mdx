@@ -107,6 +107,8 @@ CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restri
 | `headers.<label>.name` | String | — | Custom HTTP header name. Use a distinct label for each header. |
 | `headers.<label>.value` | String | — | Value of the corresponding custom HTTP header. |
 | `allow_insecure_endpoint` | Bool | `0` | Allows a plaintext `http://` `endpoint` on a remote host. See [Transport security](#transport-security). |
+| `price_per_million_input_tokens` | Float64 | — | Price of one million input tokens of the model. Only [`EXPLAIN AI`](#cost-estimate) uses it. |
+| `price_per_million_output_tokens` | Float64 | — | Price of one million output tokens of the model. Only [`EXPLAIN AI`](#cost-estimate) uses it. |
 
 <Note>
 Any OpenAI-compatible API (e.g. vLLM, Ollama, LiteLLM) can be used by setting `provider = 'openai'` and pointing the `endpoint` to your service.
@@ -260,6 +262,14 @@ FROM reviews;
 ```
 
 `AICallResultCacheHits` and `AICallResultCacheMisses` (see [Observability](#observability)) show how many requests reused a cached response and how many did not. `AICallResultCacheEvictions` shows how many responses were dropped because the cache was full or because they were older than the TTL. The current metrics `AICallResultCacheBytes` and `AICallResultCacheCells` in [`system.metrics`](/reference/system-tables/metrics) show the size of the cache.
+
+### Cost estimate {#cost-estimate}
+
+[`EXPLAIN AI`](/reference/statements/explain) estimates requests and tokens without calling the provider. It shows when the query would exceed a quota. With model prices in the named collection it also estimates cost. If the estimate depends on placeholder responses, sampled cache keys or a quota, see `scenario_cost`.
+
+```sql
+EXPLAIN AI SELECT aiClassify(message, ['spam', 'normal']) FROM messages;
+```
 
 ### Throughput {#throughput}
 

@@ -197,6 +197,12 @@ public:
         return cells.count(key) != 0;
     }
 
+    MappedPtr peek(const Key & key) const
+    {
+        auto it = cells.find(key);
+        return it == cells.end() ? nullptr : it->second.value;
+    }
+
     void set(const Key & key, const MappedPtr & mapped) override
     {
         const size_t old_size_in_bytes = current_size_in_bytes;

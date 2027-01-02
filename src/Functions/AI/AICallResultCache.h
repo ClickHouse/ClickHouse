@@ -73,6 +73,15 @@ public:
     /// Use `getIfFresh`.
     MappedPtr get(const Key & key) = delete;
 
+    /// Read a fresh entry's weight without promoting it or removing expired entries.
+    size_t freshWeight(const Key & key) const
+    {
+        using Policy = SLRUCachePolicy<UInt128, AICallResult, UInt128TrivialHash, AICallResultWeight>;
+        std::lock_guard lock(mutex);
+        const auto result = dynamic_cast<const Policy &>(getPolicyLocked()).peek(key);
+        return result && isFresh(*result, std::chrono::steady_clock::now(), getTTL()) ? AICallResultWeight{}(*result) : 0;
+    }
+
     /// The cached response, or null when there is none or it is older than the TTL. An expired response is removed.
     MappedPtr getIfFresh(const Key & key)
     {
@@ -80,9 +89,7 @@ public:
         if (!result)
             return nullptr;
 
-        const UInt64 ttl = ttl_seconds.load(std::memory_order_relaxed);
-        const auto age = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - result->created);
-        if (ttl == 0 || static_cast<UInt64>(age.count()) < ttl)
+        if (isFresh(*result, std::chrono::steady_clock::now(), getTTL()))
             return result;
 
         /// Another thread can have replaced it with a fresh response, which stays.
@@ -103,6 +110,11 @@ public:
     UInt64 getTTL() const { return ttl_seconds.load(std::memory_order_relaxed); }
 
 private:
+    static bool isFresh(const AICallResult & result, std::chrono::steady_clock::time_point now, UInt64 ttl)
+    {
+        return !ttl || static_cast<UInt64>(std::chrono::duration_cast<std::chrono::seconds>(now - result.created).count()) < ttl;
+    }
+
     /// Called for each response the cache drops to stay within its size, not by `clear` or `remove`.
     void onEntryRemoval(size_t /*weight_loss*/, const MappedPtr & /*mapped_ptr*/) override
     {

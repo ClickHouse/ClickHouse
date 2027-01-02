@@ -49,6 +49,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int NOT_IMPLEMENTED;
     extern const int UNKNOWN_TABLE;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_FUNCTION;
@@ -349,6 +350,14 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     disableQueryConditionCacheIfSaltChanged(
         *new_context, queryConditionCacheSettingsSalt(context->getSettingsRef()), context->getSettingsRef()[Setting::use_query_condition_cache]);
+
+    if (auto estimator = context->getAIUsageEstimator())
+    {
+        if (sql_security_type == SQLSecurityType::NONE || new_context->getUserID() != context->getUserID())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI cannot expose inputs of a view running under different privileges");
+        new_context->setSetting("use_query_condition_cache", false);
+        new_context->setAIUsageEstimator(std::move(estimator));
+    }
 
     return new_context;
 }

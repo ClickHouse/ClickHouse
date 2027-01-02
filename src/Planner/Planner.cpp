@@ -495,7 +495,7 @@ static bool isQueryKindEligibleForSubqueryCache(const ContextPtr & query_context
 /// and the query-level context, so a subquery cannot escape the ban with its own SETTINGS clause.
 static bool isPlanEligibleForSubqueryCache(const SelectQueryOptions & select_query_options, const ContextPtr & query_context)
 {
-    if (select_query_options.build_logical_plan)
+    if (select_query_options.build_logical_plan || query_context->getAIUsageEstimator())
         return false;
 
     const auto uses_plan_based_parallel_replicas = [](const ContextPtr & context)

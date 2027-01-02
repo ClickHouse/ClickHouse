@@ -1,6 +1,7 @@
 #include <Access/AccessControl.h>
 #include <Access/User.h>
 #include <Formats/FormatSettings.h>
+#include <Functions/AI/AIUsageEstimator.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -1110,6 +1111,12 @@ void StorageView::readImpl(
         InterpreterSelectQueryAnalyzer interpreter(
             current_inner_query, view_context, options, query_column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
         interpreter.addStorageLimits(*query_info.storage_limits);
+        if (auto estimator = view_context->getAIUsageEstimator())
+        {
+            /// Plan nested views before tracing their output columns.
+            interpreter.getQueryPlan();
+            estimator->analyze(*interpreter.getQueryTree(), view_context->getSettingsRef(), {}, this);
+        }
         query_plan = std::move(interpreter).extractQueryPlan();
         /// The plan owns the body's query context: its steps hold it only weakly, and the optimizer records projections into it.
         query_plan.addInterpreterContext(view_context);

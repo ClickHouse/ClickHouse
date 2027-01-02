@@ -420,6 +420,7 @@ public:
 
 protected:
     mutable std::mutex mutex;
+    const CachePolicy & getPolicyLocked() const TSA_REQUIRES(mutex) { return *cache_policy; }
 
 private:
     std::unique_ptr<CachePolicy> cache_policy TSA_GUARDED_BY(mutex);

@@ -13,6 +13,8 @@
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Parser.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -179,6 +181,17 @@ private:
         catch (...) {} // NOLINT(bugprone-empty-catch) Ok: best-effort unwrap, see comment above.
 
         return raw_response;
+    }
+
+    /// Use the longest label for the response size estimate.
+    [[nodiscard]] std::optional<ExpectedResponse> expectedResponse(const ColumnsWithTypeAndName & arguments) const override
+    {
+        const auto & col_categories = assert_cast<const ColumnConst &>(*arguments[categories_arg_index].column);
+        const auto categories = (*col_categories.getDataColumnPtr())[0].safeGet<Array>();
+        const auto longest = std::ranges::max_element(categories, {}, [](const Field & category) { return category.safeGet<String>().size(); });
+        Poco::JSON::Object response;
+        response.set("category", longest->safeGet<String>());
+        return ExpectedResponse{.text = response.stringify()};
     }
 };
 

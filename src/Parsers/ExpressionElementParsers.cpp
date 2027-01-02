@@ -322,6 +322,8 @@ bool ParserSubquery::parseSubquery(Pos & pos, ASTPtr & node, Expected & expected
                 make_intrusive<ASTLiteral>(kind_str),
                 make_intrusive<ASTLiteral>(settings_str),
                 make_intrusive<ASTSubquery>(explained_ast));
+            if (explain_query.explained_query_hash)
+                view_explain->arguments->children.push_back(make_intrusive<ASTLiteral>(*explain_query.explained_query_hash));
             result_node = buildSelectFromTableFunction(view_explain);
         }
         else
