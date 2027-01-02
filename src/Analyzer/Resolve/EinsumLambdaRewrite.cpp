@@ -1064,6 +1064,7 @@ public:
             collectScopeAliases(body, scope);
             findLambdasWithScalarParameters(*body, scope);
             replaceTensorElements(body, scope);
+            checkAliasedCallbacks();
         }
 
         for (size_t index = 0; index < indices.size(); ++index)
@@ -1175,6 +1176,18 @@ private:
     /// transitively) around the current node, when it is inside a lambda function passed to them: they call it with these
     /// names visible, so the names in the elements of tensors inside it must not be among them.
     std::unordered_multiset<String> callee_bound_names;
+    /// The names used by the elements of tensors, by the number of the value that replaced them, see `collectNamesUsedByElement`.
+    std::unordered_map<size_t, std::unordered_set<String>> names_used_by_values;
+
+    /// A lambda function that is passed to a function that is not builtin by the name of its alias, like `f` in `invoke(f, [100, 200])`
+    /// with `(x -> a[i]) AS f` elsewhere. The elements of tensors in it are replaced where the alias is defined, so they are checked
+    /// when the whole expression is replaced, see `checkAliasedCallbacks`.
+    struct AliasedCallback
+    {
+        QueryTreeNodePtr callback;
+        std::unordered_set<String> callee_bound_names;
+    };
+    std::vector<AliasedCallback> aliased_callbacks;
 
     /// The scope of the expression of a nested lambda function inside `parent`.
     [[nodiscard]] AliasScope makeScope(const LambdaNode & nested_lambda, const AliasScope & parent) const
@@ -1337,36 +1350,21 @@ private:
                 /// Inside a lambda function passed to a function that is not builtin, the names in the element are resolved
                 /// where that function calls its argument: `a` in `invoke(x -> a[i], [100, 200])` with `(fn, a) -> fn(0) AS invoke`
                 /// is the parameter of `invoke`. Moved to the arguments of einsum, the element would use another binding.
-                if (!callee_bound_names.empty())
+                /// The names in the functions called by the element, like `a` in `get_a(1)[i]` with `x -> a[x] AS get_a`,
+                /// and the names of the called functions themselves are resolved there as well.
+                std::unordered_set<String> element_names = collectNamesUsedByElement(*node);
+                checkNotShadowedByCallee(element_names, callee_bound_names, [&]
                 {
-                    /// The names in the functions called by the element, like `a` in `get_a(1)[i]` with `x -> a[x] AS get_a`,
-                    /// and the names of the called functions themselves are resolved there as well.
-                    std::unordered_set<String> element_names;
-                    std::unordered_set<String> visited_functions;
-                    collectNamesUsedByExpression(*array, get_called_lambda, element_names, visited_functions);
-                    for (const auto & subscript : subscripts)
-                        collectNamesUsedByExpression(*subscript, get_called_lambda, element_names, visited_functions);
-                    std::vector<String> shadowed_names;
-                    for (const auto & name : element_names)
-                        if (callee_bound_names.contains(name))
-                            shadowed_names.push_back(name);
-                    if (!shadowed_names.empty())
-                    {
-                        /// The names are sorted to have the same error message every time.
-                        std::sort(shadowed_names.begin(), shadowed_names.end());
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "The element {} of a tensor in einsum is inside a lambda function passed to a function that binds the name '{}', "
-                            "so the name would refer to that binding where the lambda function is called. "
-                            "Rename the parameter or the alias of the called function",
-                            node->formatASTForErrorMessage(), shadowed_names.front());
-                    }
-                }
+                    return fmt::format("The element {} of a tensor in einsum is inside a lambda function passed", node->formatASTForErrorMessage());
+                });
 
                 /// The alias of the element, like in `(a[i] AS v) + v`, is the alias of its value now.
                 String alias = node->getAlias();
                 node = replaceTensorElement(array, subscripts);
                 if (!alias.empty())
                     node->setAlias(alias);
+                if (auto value = getValueNumber(*node))
+                    names_used_by_values[*value].merge(element_names);
                 return;
             }
         }
@@ -1417,10 +1415,7 @@ private:
             if (!binding.outer_name.empty())
                 called_lambda = get_called_lambda(binding.outer_name);
             const IQueryTreeNode * callee = binding.lambda ? binding.lambda : called_lambda.get();
-            bool has_lambda_arguments = std::any_of(
-                function->getArguments().getNodes().begin(), function->getArguments().getNodes().end(),
-                [](const QueryTreeNodePtr & argument) { return containsLambda(*argument); });
-            if (callee && has_lambda_arguments)
+            if (callee)
             {
                 std::unordered_set<String> names;
                 std::unordered_set<String> visited_functions;
@@ -1430,6 +1425,13 @@ private:
                 for (auto & child : node->getChildren())
                     if (child && child != arguments_node)
                         replaceTensorElements(child, scope);
+
+                /// A lambda function can also be passed by the name of its alias, like `f` in `invoke(f, [100, 200])`.
+                {
+                    std::unordered_set<const IQueryTreeNode *> visited_aliases;
+                    for (const auto & argument : arguments_node->as<ListNode &>().getNodes())
+                        collectAliasedCallbacks(*argument, scope, names, visited_aliases);
+                }
 
                 /// The other arguments are calculated where the function is called. An argument with a lambda function
                 /// inside, like a function composition `(x -> a[i]) | (y -> y)`, can be a function as well.
@@ -1462,6 +1464,113 @@ private:
         for (auto & child : node->getChildren())
             if (child)
                 replaceTensorElements(child, scope);
+    }
+
+    /// Every name that the element of a tensor uses, see `collectNamesUsedByExpression`.
+    [[nodiscard]] std::unordered_set<String> collectNamesUsedByElement(const IQueryTreeNode & element) const
+    {
+        std::unordered_set<String> names;
+        std::unordered_set<String> visited_functions;
+        collectNamesUsedByExpression(element, get_called_lambda, names, visited_functions);
+        return names;
+    }
+
+    /// Inside a lambda function passed to a function that is not builtin, the names in the element are resolved where that function
+    /// calls its argument, so none of them must be bound by that function.
+    /// `describe` returns the beginning of the message: what is passed to the function.
+    static void checkNotShadowedByCallee(
+        const std::unordered_set<String> & element_names,
+        const std::unordered_multiset<String> & bound_names,
+        const std::function<String()> & describe)
+    {
+        if (bound_names.empty())
+            return;
+
+        std::vector<String> shadowed_names;
+        for (const auto & name : element_names)
+            if (bound_names.contains(name))
+                shadowed_names.push_back(name);
+        if (shadowed_names.empty())
+            return;
+
+        /// The names are sorted to have the same error message every time.
+        std::sort(shadowed_names.begin(), shadowed_names.end());
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "{} to a function that binds the name '{}', so the name would refer to that binding where the lambda function is called. "
+            "Rename the parameter or the alias of the called function",
+            describe(), shadowed_names.front());
+    }
+
+    /// Collects the lambda functions that the expression refers to by the names of their local aliases, also through other aliases,
+    /// like `f` in `invoke(f, [100, 200])` with `(x -> a[i]) AS f`. A nested lambda function can have a parameter with the name of
+    /// an alias, so this can collect more than needed, which only makes the check stricter.
+    void collectAliasedCallbacks(
+        const IQueryTreeNode & node,
+        const AliasScope & scope,
+        const std::unordered_set<String> & bound_names,
+        std::unordered_set<const IQueryTreeNode *> & visited_aliases)
+    {
+        checkStackSize();
+        budget.visitNode();
+
+        if (const auto * identifier = node.as<IdentifierNode>(); identifier && identifier->getIdentifier().isShort())
+        {
+            auto [aliased, alias_scope] = findAlias(identifier->getIdentifier().getFullName(), scope);
+            if (aliased && visited_aliases.insert(aliased).second)
+            {
+                if (containsLambda(*aliased))
+                {
+                    /// The expression of the alias is in the tree, so it is alive until the check.
+                    auto it = alias_scope->aliases.find(identifier->getIdentifier().getFullName());
+                    aliased_callbacks.push_back({it->second, {bound_names.begin(), bound_names.end()}});
+                }
+                collectAliasedCallbacks(*aliased, *alias_scope, bound_names, visited_aliases);
+            }
+        }
+
+        for (const auto & child : node.getChildren())
+            if (child)
+                collectAliasedCallbacks(*child, scope, bound_names, visited_aliases);
+    }
+
+    /// The names used by the elements of tensors in the expression: the values that replaced them, and the elements themselves
+    /// if they are not replaced in this copy of the expression.
+    void collectNamesUsedByElements(const IQueryTreeNode & node, std::unordered_set<String> & names) const
+    {
+        checkStackSize();
+
+        if (auto value = getValueNumber(node))
+        {
+            if (auto it = names_used_by_values.find(*value); it != names_used_by_values.end())
+                names.insert(it->second.begin(), it->second.end());
+            return;
+        }
+
+        if (asArrayElement(node) && dependsOnIndices(node))
+        {
+            names.merge(collectNamesUsedByElement(node));
+            return;
+        }
+
+        for (const auto & child : node.getChildren())
+            if (child)
+                collectNamesUsedByElements(*child, names);
+    }
+
+    void checkAliasedCallbacks() const
+    {
+        for (const auto & aliased_callback : aliased_callbacks)
+        {
+            std::unordered_set<String> names;
+            collectNamesUsedByElements(*aliased_callback.callback, names);
+            const std::unordered_multiset<String> bound_names(
+                aliased_callback.callee_bound_names.begin(), aliased_callback.callee_bound_names.end());
+            checkNotShadowedByCallee(names, bound_names, [&]
+            {
+                return fmt::format("The lambda function {} with elements of tensors in einsum is passed by the name of its alias '{}'",
+                    aliased_callback.callback->formatASTForErrorMessage(), aliased_callback.callback->getAlias());
+            });
+        }
     }
 
     [[noreturn]] void throwLocalNameInsideTensorElement(const String & name, const IQueryTreeNode & element) const
