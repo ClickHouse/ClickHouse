@@ -13,4 +13,8 @@ SELECT length(formatQuerySingleLine('SELECT ' || repeat('body((SELECT ', 40) || 
 SELECT formatQuerySingleLine('SELECT body((SELECT 1) + 1, 2), body((SELECT 1) AS x), body(((SELECT 1), 2)), body((1 + 2) * 3)');
 
 -- The backtracks of an unsuccessful attempt to parse a query are counted.
-SELECT formatQuerySingleLine('SELECT ' || repeat('body((SELECT ', 40) || '1' || repeat(' ]', 40)) SETTINGS max_parser_backtracks = 10000; -- { serverError TOO_SLOW_PARSING }
+SELECT formatQuerySingleLine('SELECT ' || repeat('body((SELECT ', 40) || '1' || repeat(' ]', 40)) SETTINGS max_parser_backtracks = 1000; -- { serverError TOO_SLOW_PARSING }
+
+-- An unsuccessful attempt to parse a query is not repeated at every level of nesting.
+SELECT formatQuerySingleLine('SELECT ' || repeat('body((SELECT ', 40) || '1' || repeat(' ]', 40)) SETTINGS max_parser_backtracks = 100000; -- { serverError SYNTAX_ERROR }
+SELECT length(formatQuerySingleLine('SELECT ' || repeat('body(((SELECT ', 20) || '1' || repeat(') + 1))', 20))) SETTINGS max_parser_backtracks = 100000;
