@@ -94,7 +94,7 @@ ${CLICKHOUSE_CLIENT} --query "
 ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO FUNCTION file('${PARQUET_FILE}', Parquet, 'v Dynamic') SELECT toIPv4('1.2.3.4')
     SETTINGS engine_file_truncate_on_insert = 1
-" 2>&1 | grep -o -m1 "Cannot write a value of type IPv4 into the Parquet variant column 'v'"
+" 2>&1 | grep -o -m1 "Cannot write a value of type IPv4 into a .Parquet. .VARIANT."
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_variant_write"
 rm -rf "${PARQUET_FILE}" "${TABLE_PATH}"

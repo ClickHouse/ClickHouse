@@ -1,0 +1,9 @@
+enum
+[1,2]	Array(UInt8)
+a	Enum8(\'a\' = 1)
+a	Enum16(\'a\' = 1, \'b\' = 300)
+b	Enum16(\'a\' = 1, \'b\' = 300)
+default
+42
+42
+1

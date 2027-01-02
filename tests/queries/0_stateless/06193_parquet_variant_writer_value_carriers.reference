@@ -1,0 +1,18 @@
+non-finite
+-inf	Float64
+a	String
+b	String
+inf	Float32
+nan	Float64
+map keys
+{"a":1}
+{"k":2}
+member named null
+{"null":1}
+{"null":1,"x":2}
+{"null":1,"x":2}
+['j.metadata','j.value','j.typed_value.x.value','j.typed_value.x.typed_value']
+declared path not valid UTF-8
+FF
+1	0
+ok

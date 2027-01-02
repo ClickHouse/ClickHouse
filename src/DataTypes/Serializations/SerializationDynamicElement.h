@@ -1,6 +1,7 @@
 #pragma once
 
 #include <DataTypes/Serializations/SerializationWrapper.h>
+#include <DataTypes/Serializations/SerializationInfoSettings.h>
 
 namespace DB
 {
@@ -20,6 +21,7 @@ private:
     String nested_subcolumn;
     /// The array level the nested subcolumn name was resolved at, which `sizeN` in it counts from.
     size_t nested_subcolumn_array_level;
+    SerializationInfoSettings serialization_info_settings;
     bool is_null_map_subcolumn;
     /// True when the extraction wrapped the requested subcolumn into Nullable or
     /// LowCardinality(Nullable). Only forwarded to the variant element serialization of the requested
@@ -33,14 +35,52 @@ private:
     /// key: the key of the nested serialization already determines the default of its type.
     DataTypePtr element_type;
 
-    SerializationDynamicElement(const SerializationPtr & nested_, const SerializationPtr & shared_variant_serialization_, const String & dynamic_element_name_, const String & nested_subcolumn_, size_t nested_subcolumn_array_level_, bool is_null_map_subcolumn_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_, const DataTypePtr & element_type_)
-        : SerializationWrapper(nested_), shared_variant_serialization(shared_variant_serialization_), dynamic_element_name(dynamic_element_name_), nested_subcolumn(nested_subcolumn_), nested_subcolumn_array_level(nested_subcolumn_array_level_), is_null_map_subcolumn(is_null_map_subcolumn_), nullable_added_by_extraction(nullable_added_by_extraction_), selected_subcolumn_is_null_map(selected_subcolumn_is_null_map_), element_type(element_type_)
+    SerializationDynamicElement(
+        const SerializationPtr & nested_,
+        const SerializationPtr & shared_variant_serialization_,
+        const String & dynamic_element_name_,
+        const String & nested_subcolumn_,
+        size_t nested_subcolumn_array_level_,
+        const SerializationInfoSettings & serialization_info_settings_,
+        bool is_null_map_subcolumn_,
+        bool nullable_added_by_extraction_,
+        bool selected_subcolumn_is_null_map_,
+        const DataTypePtr & element_type_)
+        : SerializationWrapper(nested_)
+        , shared_variant_serialization(shared_variant_serialization_)
+        , dynamic_element_name(dynamic_element_name_)
+        , nested_subcolumn(nested_subcolumn_)
+        , nested_subcolumn_array_level(nested_subcolumn_array_level_)
+        , serialization_info_settings(serialization_info_settings_)
+        , is_null_map_subcolumn(is_null_map_subcolumn_)
+        , nullable_added_by_extraction(nullable_added_by_extraction_)
+        , selected_subcolumn_is_null_map(selected_subcolumn_is_null_map_)
+        , element_type(element_type_)
     {
     }
 
 public:
-    static UInt128 getHash(const SerializationPtr & nested_, const SerializationPtr & shared_variant_serialization_, const String & dynamic_element_name_, const String & nested_subcolumn_, size_t nested_subcolumn_array_level_, bool is_null_map_subcolumn_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_);
-    static SerializationPtr create(const SerializationPtr & nested_, const SerializationPtr & shared_variant_serialization_, const String & dynamic_element_name_, const String & nested_subcolumn_, size_t nested_subcolumn_array_level_, bool is_null_map_subcolumn_, bool nullable_added_by_extraction_, bool selected_subcolumn_is_null_map_ = false, const DataTypePtr & element_type_ = nullptr);
+    static UInt128 getHash(
+        const SerializationPtr & nested_,
+        const SerializationPtr & shared_variant_serialization_,
+        const String & dynamic_element_name_,
+        const String & nested_subcolumn_,
+        size_t nested_subcolumn_array_level_,
+        const SerializationInfoSettings & serialization_info_settings_,
+        bool is_null_map_subcolumn_,
+        bool nullable_added_by_extraction_,
+        bool selected_subcolumn_is_null_map_);
+    static SerializationPtr create(
+        const SerializationPtr & nested_,
+        const SerializationPtr & shared_variant_serialization_,
+        const String & dynamic_element_name_,
+        const String & nested_subcolumn_,
+        size_t nested_subcolumn_array_level_,
+        const SerializationInfoSettings & serialization_info_settings_,
+        bool is_null_map_subcolumn_,
+        bool nullable_added_by_extraction_,
+        bool selected_subcolumn_is_null_map_ = false,
+        const DataTypePtr & element_type_ = nullptr);
     size_t allocatedBytes() const override;
     bool supportsPooling() const override { return SerializationWrapper::supportsPooling() && shared_variant_serialization->supportsPooling(); }
     MutableColumnPtr createColumnForDeserialization(const IDataType & type) const override;

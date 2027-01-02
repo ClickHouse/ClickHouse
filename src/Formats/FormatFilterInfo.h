@@ -279,7 +279,8 @@ struct FormatFilterInfo
         const ContextPtr & context_,
         ColumnMapperPtr column_mapper_,
         FilterDAGInfoPtr row_level_filter_,
-        PrewhereInfoPtr prewhere_info_);
+        PrewhereInfoPtr prewhere_info_,
+        Block additional_columns_ = {});
 
     FormatFilterInfo();
 
@@ -290,9 +291,17 @@ struct FormatFilterInfo
 
     /// Optionally created from filter_actions_dag, if the format needs it.
     std::shared_ptr<const KeyCondition> key_condition;
-    /// Columns that are only needed for PREWHERE. In key_condition's "key" tuple, they come after
-    /// all columns of the sample block.
+    /// Columns that are only needed for filtering (PREWHERE / row-level filter), known at plan
+    /// time. Set at construction and never mutated afterwards: this struct is shared across
+    /// source threads that read it without synchronization, so any lazily derived columns go to
+    /// `key_condition_derived_columns` instead.
     Block additional_columns;
+    /// Filter input columns derived lazily by `initKeyConditionOnce` (on top of
+    /// `additional_columns`), e.g. required columns of `filter_actions_dag` that drive
+    /// row-group / spatial pruning. In key_condition's "key" tuple, they come after all columns
+    /// of the sample block and `additional_columns`. Only read after `initKeyConditionOnce`,
+    /// which provides the necessary synchronization via std::call_once.
+    Block key_condition_derived_columns;
 
     ColumnMapperPtr column_mapper;
 
@@ -378,7 +387,7 @@ public:
     /// True if the format may skip rows of the file.
     [[nodiscard]] bool hasFilter() const;
 
-    /// Creates `key_condition` and `additional_columns` with std::call_once semantics.
+    /// Creates `key_condition` and `key_condition_derived_columns` with std::call_once semantics.
     /// If a previous init attempt threw an exception, rethrows it instead of retrying.
     void initKeyConditionOnce(const Block & keys);
 
@@ -387,7 +396,8 @@ public:
     /// nullptr if none gives an `IN` set or a range. Call after `initKeyConditionOnce`.
     std::optional<std::shared_ptr<const KeyCondition>> tryGetJoinRuntimeFilterKeyCondition(const Block & keys);
 
-    /// The condition of PREWHERE, on `keys` followed by `additional_columns` (the columns of `key_condition`).
+    /// The condition of PREWHERE, on `keys` followed by `additional_columns` and `key_condition_derived_columns`
+    /// (the columns of `key_condition`).
     /// It is built one time for all the formats that share this struct. A format does not have to run PREWHERE
     /// on the rows where the statistics show that this condition cannot be false. nullptr if PREWHERE does not
     /// filter rows, or if the condition cannot show that every row passes (see `KeyCondition::isRelaxed`).

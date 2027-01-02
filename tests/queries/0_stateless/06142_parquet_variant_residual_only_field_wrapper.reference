@@ -1,0 +1,6 @@
+dynamic	None	
+dynamic	JSON	{"x":1}
+path inside	1
+path inside	\N
+path inside of whole value	1
+path inside of whole value	\N

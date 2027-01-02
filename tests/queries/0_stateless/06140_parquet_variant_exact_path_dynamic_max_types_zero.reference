@@ -1,0 +1,8 @@
+0	Int64	true
+1	Int64	true
+2	Int64	true
+0	Int64	false
+1	Int64	false
+2	Int64	false
+0	Int8	true
+x	String	true

@@ -11,6 +11,7 @@
 #include <Formats/FormatSettings.h>
 #include <Formats/FormatEncodingWorkers.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <base/sanitizer_defs.h>
 
 #include <atomic>
@@ -120,6 +121,7 @@ private:
     void writeRowGroup(Chunks chunks);
     void writeRowGroupInOneThread(Chunk chunk);
     void writeRowGroupInParallel(Chunks chunks);
+    void initializeSchemaForCustomEncoder(const Columns & columns);
 
     void stopThreads();
     void threadFunction() noexcept;
@@ -141,10 +143,18 @@ private:
     /// Filled in by the ctor and read-only afterwards, so the encoder threads can share it.
     Parquet::IcebergOptionality iceberg_optionality;
     Parquet::SchemaElements schema;
+    Parquet::VariantWriteTypeHints variant_type_hints;
+    Parquet::VariantWriteAnalysisMap variant_write_analysis;
+    Parquet::VariantWrapperPaths variant_wrapper_paths;
+    VectorWithMemoryTracking<Parquet::ColumnChunkWriteStates> prepared_first_row_group_columns;
+    std::optional<ColumnNameToFieldId> column_field_ids;
     Parquet::FileWriteState file_state;
     UnorderedMapWithMemoryTracking<String, size_t> column_sizes_on_disk;
     VectorWithMemoryTracking<UInt64> row_group_offsets;
     size_t base_offset = 0; // initial out.count(), just for assert
+    bool needs_file_level_variant_analysis = false;
+    bool replaying_buffered_input = false;
+    std::optional<TemporaryBlockStreamHolder> buffered_input;
 
     std::mutex mutex;
     std::condition_variable condvar; // wakes up consume() and finalizeImpl()

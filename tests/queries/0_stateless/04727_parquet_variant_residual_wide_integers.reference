@@ -1,0 +1,10 @@
+-- UInt64 above Int64 range mixed with a string (ambiguous, residual encoding)
+-- UInt64 within Int64 range keeps the INT64 primitive
+42	Int64
+x	String
+-- Residual Int128 / UInt128 / Int256 / UInt256 out of the Int64 range are rejected
+-- Residual wide integers that fit Int64 keep the INT64 primitive
+-100	Int64
+100	Int64
+a	String
+b	String

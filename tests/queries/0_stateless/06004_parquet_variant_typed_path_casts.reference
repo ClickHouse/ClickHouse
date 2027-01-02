@@ -73,9 +73,9 @@
 8	8	10	Nullable(Int64)	LowCardinality(String)
 9	9	x	Nullable(Int64)	LowCardinality(String)
 --- an array and a string into an array typed path
-0	[0,1]	Array(Dynamic)
+0	[0,1]	Array(Int8)
 1	[1, 2]	String
-2	[2,1]	Array(Dynamic)
+2	[2,1]	Array(Int8)
 3	[3, 2]	String
 0	[0,1]
 1	[1,2]
