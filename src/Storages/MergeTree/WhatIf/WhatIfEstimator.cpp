@@ -498,10 +498,8 @@ WhatIfCandidateResult evaluateIndex(
 
 
 WhatIfResult estimateHypotheticalObjects(
-    const ASTPtr & select_query, ContextPtr context, const ASTPtr & explain_settings)
+    const ASTPtr & select_query, ContextPtr context, const WhatIfSettings & settings)
 {
-    auto settings = WhatIfSettings::fromAST(explain_settings);
-
     /// a statement in a subquery shares the progress of the outer query
     const auto process_list_elem = context->getProcessListElement();
     const ProgressValues read_at_start = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};

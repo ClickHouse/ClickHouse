@@ -1,0 +1,14 @@
+Invalid value 2 for setting "header". Expected boolean type
+INVALID_SETTING_VALUE
+Invalid value 2 for setting "empirical". Expected boolean type
+INVALID_SETTING_VALUE
+Invalid type Int64 for setting "index_scan_budget_rows" only integer settings are supported
+INVALID_SETTING_VALUE
+index_scan_budget_rows = 0: ok
+index_scan_budget_rows = 18446744073709551615: ok
+Invalid type Int64 for setting "projection_scan_budget_rows" only integer settings are supported
+INVALID_SETTING_VALUE
+projection_scan_budget_rows = 0: ok
+projection_scan_budget_rows = 18446744073709551615: ok
+Unknown setting "empircal" for EXPLAIN WHATIF query. Supported settings: 
+UNKNOWN_SETTING

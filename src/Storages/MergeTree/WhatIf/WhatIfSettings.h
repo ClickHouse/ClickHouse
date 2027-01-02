@@ -1,7 +1,10 @@
 #pragma once
 
-#include <Parsers/IAST_fwd.h>
 #include <base/types.h>
+
+#include <functional>
+#include <string>
+#include <unordered_map>
 
 namespace DB
 {
@@ -11,11 +14,22 @@ struct WhatIfSettings
 {
     bool empirical = true;
     /// row budget for projection estimates, 0 means no limit
-    UInt64 projection_scan_budget_rows = 10'000'000;
+    Int64 projection_scan_budget_rows = 10'000'000;
     /// row budget for index estimates, 0 means no limit
-    UInt64 index_scan_budget_rows = 10'000'000;
+    Int64 index_scan_budget_rows = 10'000'000;
 
-    static WhatIfSettings fromAST(const ASTPtr & settings_ast);
+    constexpr static char name[] = "WHATIF";
+
+    std::unordered_map<std::string, std::reference_wrapper<bool>> boolean_settings =
+    {
+        {"empirical", empirical}
+    };
+
+    std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings =
+    {
+        {"projection_scan_budget_rows", projection_scan_budget_rows},
+        {"index_scan_budget_rows", index_scan_budget_rows}
+    };
 };
 
 }

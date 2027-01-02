@@ -7,7 +7,9 @@
 namespace DB
 {
 
+struct WhatIfSettings;
+
 /// estimates the hypothetical indexes and projections of the session against the baseline read, for `EXPLAIN WHATIF`
-WhatIfResult estimateHypotheticalObjects(const ASTPtr & select_query, ContextPtr context, const ASTPtr & explain_settings);
+WhatIfResult estimateHypotheticalObjects(const ASTPtr & select_query, ContextPtr context, const WhatIfSettings & settings);
 
 }
