@@ -1,0 +1,36 @@
+-- lazy reads in the plan
+column	1	2
+expression	2
+other type	2
+constant key	2
+nested	2
+rows of all tables	4
+disabled	0
+-- not pushed
+narrow	0
+large limit	0
+many rows of all tables	0
+filter	0
+read in order	0
+with ties	0
+exact rows	0
+sort limits	0
+stateful	0
+-- results
+86021	2	a86021xx
+64616	5	b64616xx
+37719	6	b37719xx
+22582	999991	a22582xx
+21363	999989	b21363xx
+t_b	64616	5	b64616xx
+t_b	37719	6	b37719xx
+t_b	1736	23	b1736xxx
+127	-1	c127xxxx
+383	-1	c383xxxx
+639	-1	c639xxxx
+29193	9000	b29193xx
+81116	11000	b81116xx
+32422	20000	b32422xx
+29193	9000	29193	b29193xx
+81116	11000	81116	b81116xx
+32422	20000	32422	b32422xx

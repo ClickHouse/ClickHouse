@@ -435,6 +435,9 @@ bool optimizePrewhere(
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
 bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
+/// Keep the global sort and limit, and apply them to union branches that benefit from lazy materialization.
+void pushTopKThroughUnion(
+    QueryPlan::Node & node, QueryPlan & plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, bool before_projections);
 /// Splits the read of a single `uniqExact` in order (see `optimizeAggregationInOrder`) into layers by its key, or gives up
 /// the order if the read has several streams that would have to be merged into one.

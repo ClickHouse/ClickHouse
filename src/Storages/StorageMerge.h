@@ -275,19 +275,19 @@ public:
     /// all before anything is rewritten. The answer is computed once and lives as long as this step.
     const std::vector<StorageID> & getExpandableReads(const std::function<bool(const ReadFromMergeTree &)> & can_ship_read);
 
-    /// Replace this opaque `Merge` read with a plan-level `UnionStep` over the per-table child plans, so
-    /// that the parallel-replicas plan transformation can coordinate the underlying `MergeTree` reads and
-    /// distribute the steps above them. Only call it when `getExpandableReads` returned a value; the child
-    /// plans are moved out of this step, which the caller then replaces.
-    QueryPlan expandForParallelReplicas();
+    /// Move the child plans and table locks into a union. The caller must replace this step immediately.
+    QueryPlan expandToUnion();
 
-    /// Whether the plan-based parallel replicas may expand this read (see `expandForParallelReplicas`): the
+    /// Whether the plan-based parallel replicas may expand this read (see `expandToUnion`): the
     /// settings allow it and `getExpandableReads` would say yes, without caching its answer. `false` means this
     /// step is still in the plan when the second optimization pass runs; `true` only means it might not be,
     /// because whether anything is distributed also depends on the rest of the plan. Creates the child plans.
     bool mayBeExpandedForParallelReplicas(const std::function<bool(const ReadFromMergeTree &)> & can_ship_read);
 
     void addFilter(FilterDAGInfo filter);
+
+    /// Only plain local reads can be united without the extra processing in `initializePipeline`.
+    bool canExpandToUnion();
 
 private:
     const size_t required_max_block_size;

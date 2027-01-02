@@ -8981,6 +8981,17 @@ Possible values:
 - 1 - Enable
 )", 0, \
         {"26.11", false, true, "New setting to move bounded sorting below `ARRAY JOIN` when its keys do not depend on expanded columns."}) \
+    DECLARE(Bool, query_plan_top_k_through_union, true, R"(
+Pushes `ORDER BY ... LIMIT n` into branches of `UNION ALL` and underlying tables of a [Merge](/reference/engines/table-engines/special/merge) table. This lets each eligible `MergeTree` read columns outside the sort key only for its top rows (see [query_plan_optimize_lazy_materialization](#query_plan_optimize_lazy_materialization)).
+The optimization applies to unfiltered local reads when the estimated savings justify the extra sort. The limit including the offset, multiplied by the number of branches, must fit within [query_plan_max_limit_for_lazy_materialization](#query_plan_max_limit_for_lazy_materialization) unless that setting is zero. `rows_before_limit_at_least` counts the rows returned by the branches.
+Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
+
+Possible values:
+
+- 0 - Disable
+- 1 - Enable
+)", 0, \
+        {"27.1", false, true, "New setting to add `ORDER BY ... LIMIT n` using lazy materialization in branches of `UNION ALL` and tables of a `Merge` table."}) \
     DECLARE(Bool, query_plan_aggregation_bucket_top_k, true, R"(
 Enables top-K selection when a final aggregation feeds `ORDER BY` on an aggregate followed by `LIMIT n`. Each bucket can keep its best n groups during the final merge or conversion. With an `OFFSET`, the selection adds the offset to n.
 

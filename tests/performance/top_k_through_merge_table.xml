@@ -1,0 +1,18 @@
+<test>
+    <!-- The top rows of each table under the `Merge` table are found by `k` alone, and `s` is read only for them. -->
+    <create_query>CREATE TABLE top_k_merge_1 (k UInt64, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE top_k_merge_2 (k UInt64, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE top_k_merge (k UInt64, s String) ENGINE = Merge(currentDatabase(), '^top_k_merge_[12]$')</create_query>
+
+    <fill_query>INSERT INTO top_k_merge_1 SELECT cityHash64(number), randomString(500) FROM numbers_mt(1000000)</fill_query>
+    <fill_query>INSERT INTO top_k_merge_2 SELECT cityHash64(number, 1), randomString(500) FROM numbers_mt(1000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE top_k_merge_1 FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE top_k_merge_2 FINAL</fill_query>
+
+    <query>SELECT k, s FROM top_k_merge ORDER BY k LIMIT 10 FORMAT Null</query>
+    <query>SELECT k, s FROM (SELECT * FROM top_k_merge_1 UNION ALL SELECT * FROM top_k_merge_2) ORDER BY k LIMIT 10 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS top_k_merge</drop_query>
+    <drop_query>DROP TABLE IF EXISTS top_k_merge_1</drop_query>
+    <drop_query>DROP TABLE IF EXISTS top_k_merge_2</drop_query>
+</test>

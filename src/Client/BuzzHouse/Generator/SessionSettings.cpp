@@ -800,6 +800,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_split_filter", trueOrFalseSetting},
        {"query_plan_top_k_through_array_join", trueOrFalseSetting},
        {"query_plan_top_k_through_join", trueOrFalseSetting},
+       {"query_plan_top_k_through_union", trueOrFalseSetting},
        {"query_plan_use_shuffle_for_order_by_rand", trueOrFalseSetting},
        {"read_in_order_use_buffering", trueOrFalseSetting},
        {"read_in_order_use_virtual_row", trueOrFalseSetting},

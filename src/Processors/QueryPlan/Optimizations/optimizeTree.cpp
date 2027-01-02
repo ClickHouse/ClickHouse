@@ -800,11 +800,15 @@ void optimizeTreeSecondPass(
                 pushLimitByIntoSort(stack, optimization_settings.push_down_limit_below_limit_by);
         });
 
-    /// After PREWHERE promotion, projection replacement and the read-in-order decision: each changes the
-    /// PREWHERE the TopK filter joins, or whether it is added.
+    /// After projection selection and reading in order, before installing dynamic filters and lazy reads
+    /// so that these also apply to the new sorts in the branches of a union.
+    const bool push_top_k = optimization_settings.top_k_through_union && optimization_settings.optimize_lazy_materialization
+        && !optimization_settings.make_distributed_plan;
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
+            if (push_top_k)
+                pushTopKThroughUnion(frame_node, query_plan, nodes, optimization_settings, extra_settings);
             installTopKDynamicFilter(frame_node, nodes);
         });
 
