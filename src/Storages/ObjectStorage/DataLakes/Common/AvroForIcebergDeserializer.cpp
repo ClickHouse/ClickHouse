@@ -379,73 +379,56 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
     const auto record_count = getValueFromRowByName(row_index, c_data_file_record_count, TypeIndex::Int64).safeGet<Int64>();
     const auto file_size_in_bytes = getValueFromRowByName(row_index, c_data_file_file_size_in_bytes, TypeIndex::Int64).safeGet<Int64>();
 
+    /// The fields below are defined for some kinds of files only.
+    std::optional<Iceberg::IcebergPathFromMetadata> lower_reference_data_file_path;
+    std::optional<Iceberg::IcebergPathFromMetadata> upper_reference_data_file_path;
     std::optional<Iceberg::IcebergPathFromMetadata> referenced_data_file_path;
-    if (hasPath(c_data_file_referenced_data_file))
-    {
-        Field referenced_data_file_field = getValueFromRowByName(row_index, c_data_file_referenced_data_file);
-        if (!referenced_data_file_field.isNull())
-            referenced_data_file_path.emplace(Iceberg::IcebergPathFromMetadata::deserialize(referenced_data_file_field.safeGet<String>()));
-    }
-
     std::optional<Int64> content_offset;
-    if (hasPath(c_data_file_content_offset))
-    {
-        Field content_offset_field = getValueFromRowByName(row_index, c_data_file_content_offset);
-        if (!content_offset_field.isNull())
-            content_offset = content_offset_field.safeGet<Int64>();
-    }
-
     std::optional<Int64> content_size_in_bytes;
-    if (hasPath(c_data_file_content_size_in_bytes))
-    {
-        Field content_size_field = getValueFromRowByName(row_index, c_data_file_content_size_in_bytes);
-        if (!content_size_field.isNull())
-            content_size_in_bytes = content_size_field.safeGet<Int64>();
-    }
-
+    std::optional<std::vector<Int32>> equality_ids;
     std::optional<std::vector<Int64>> split_offsets;
-    if (hasPath(c_data_file_split_offsets))
-    {
-        Field split_offsets_field = getValueFromRowByName(row_index, c_data_file_split_offsets);
-        if (!split_offsets_field.isNull())
-        {
-            split_offsets.emplace();
-            for (const Field & offset : split_offsets_field.safeGet<Array>())
-                split_offsets->push_back(offset.safeGet<Int64>());
-        }
-    }
-
     switch (content_type)
     {
         case FileContentType::DATA: {
-            return std::make_shared<const ParsedManifestFileEntry>(
-                FileContentType::DATA,
-                std::move(file_path_key),
-                row_index,
-                status,
-                sequence_number,
-                file_sequence_number,
-                snapshot_id,
-                first_row_id,
-                std::move(partition_key_value),
-                std::move(columns_infos),
-                std::move(value_for_bounds),
-                std::move(file_format),
-                /*lower_reference_data_file_path_ = */ std::nullopt,
-                /*upper_reference_data_file_path_ = */ std::nullopt,
-                /*referenced_data_file_path_ = */ std::nullopt,
-                /*content_offset_ = */ std::nullopt,
-                /*content_size_in_bytes_ = */ std::nullopt,
-                /*equality_ids*/ std::nullopt,
-                sort_order_id,
-                record_count,
-                file_size_in_bytes,
-                std::move(split_offsets));
+            if (hasPath(c_data_file_split_offsets))
+            {
+                Field split_offsets_field = getValueFromRowByName(row_index, c_data_file_split_offsets);
+                if (!split_offsets_field.isNull())
+                {
+                    split_offsets.emplace();
+                    for (const Field & offset : split_offsets_field.safeGet<Array>())
+                        split_offsets->push_back(offset.safeGet<Int64>());
+                }
+            }
+            break;
         }
         case FileContentType::POSITION_DELETE: {
+            /// "Readers must ignore sort order id for position delete files": https://iceberg.apache.org/spec/#manifests
+            sort_order_id.reset();
+
+            if (hasPath(c_data_file_referenced_data_file))
+            {
+                Field referenced_data_file_field = getValueFromRowByName(row_index, c_data_file_referenced_data_file);
+                if (!referenced_data_file_field.isNull())
+                    referenced_data_file_path.emplace(
+                        Iceberg::IcebergPathFromMetadata::deserialize(referenced_data_file_field.safeGet<String>()));
+            }
+
+            if (hasPath(c_data_file_content_offset))
+            {
+                Field content_offset_field = getValueFromRowByName(row_index, c_data_file_content_offset);
+                if (!content_offset_field.isNull())
+                    content_offset = content_offset_field.safeGet<Int64>();
+            }
+
+            if (hasPath(c_data_file_content_size_in_bytes))
+            {
+                Field content_size_field = getValueFromRowByName(row_index, c_data_file_content_size_in_bytes);
+                if (!content_size_field.isNull())
+                    content_size_in_bytes = content_size_field.safeGet<Int64>();
+            }
+
             /// reference_file_path can be absent in schema for some reason, though it is present in specification: https://iceberg.apache.org/spec/#manifests
-            std::optional<Iceberg::IcebergPathFromMetadata> lower_reference_data_file_path;
-            std::optional<Iceberg::IcebergPathFromMetadata> upper_reference_data_file_path;
             bool bounds_set_by_referenced_data_file = false;
             if (referenced_data_file_path.has_value())
             {
@@ -483,74 +466,53 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
                     }
                 }
             }
-            return std::make_shared<const ParsedManifestFileEntry>(
-                FileContentType::POSITION_DELETE,
-                std::move(file_path_key),
-                row_index,
-                status,
-                sequence_number,
-                file_sequence_number,
-                snapshot_id,
-                first_row_id,
-                std::move(partition_key_value),
-                std::move(columns_infos),
-                std::move(value_for_bounds),
-                std::move(file_format),
-                std::move(lower_reference_data_file_path),
-                std::move(upper_reference_data_file_path),
-                std::move(referenced_data_file_path),
-                content_offset,
-                content_size_in_bytes,
-                /*equality_ids*/ std::nullopt,
-                /*sort_order_id = */ std::nullopt,
-                record_count,
-                file_size_in_bytes);
+            break;
         }
         case FileContentType::EQUALITY_DELETE: {
-            std::vector<Int32> equality_ids;
+            equality_ids.emplace();
             if (hasPath(c_data_file_equality_ids))
             {
                 Field equality_ids_field = getValueFromRowByName(row_index, c_data_file_equality_ids);
                 for (const Field & id : equality_ids_field.safeGet<Array>())
-                    equality_ids.push_back(static_cast<Int32>(id.safeGet<Int32>()));
+                    equality_ids->push_back(static_cast<Int32>(id.safeGet<Int32>()));
             }
             else
                 throw Exception(
                     DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                     "Couldn't find field {} in equality delete file entry",
                     c_data_file_equality_ids);
-            if (equality_ids.empty())
+            if (equality_ids->empty())
                 throw Exception(
                     DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                     "Field {} is empty in equality delete file entry, but at least one equality field id is required",
                     c_data_file_equality_ids);
-            return std::make_shared<const ParsedManifestFileEntry>(
-                FileContentType::EQUALITY_DELETE,
-                std::move(file_path_key),
-                row_index,
-                status,
-                sequence_number,
-                file_sequence_number,
-                snapshot_id,
-                first_row_id,
-                std::move(partition_key_value),
-                std::move(columns_infos),
-                std::move(value_for_bounds),
-                std::move(file_format),
-                /*lower_reference_data_file_path_ = */ std::nullopt,
-                /*upper_reference_data_file_path_ = */ std::nullopt,
-                /*referenced_data_file_path_ = */ std::nullopt,
-                /*content_offset_ = */ std::nullopt,
-                /*content_size_in_bytes_ = */ std::nullopt,
-                std::move(equality_ids),
-                /*sort_order_id = */ std::nullopt,
-                record_count,
-                file_size_in_bytes);
+            break;
         }
     }
 
-    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-        "Cannot read Iceberg table: unexpected content type {} of a manifest file entry", UInt64(content_type));
+    return std::make_shared<const ParsedManifestFileEntry>(
+        content_type,
+        std::move(file_path_key),
+        row_index,
+        status,
+        sequence_number,
+        file_sequence_number,
+        snapshot_id,
+        first_row_id,
+        std::move(partition_key_value),
+        std::move(columns_infos),
+        std::move(value_for_bounds),
+        std::move(file_format),
+        std::move(lower_reference_data_file_path),
+        std::move(upper_reference_data_file_path),
+        std::move(referenced_data_file_path),
+        content_offset,
+        content_size_in_bytes,
+        std::move(equality_ids),
+        sort_order_id,
+        record_count,
+        file_size_in_bytes,
+        std::move(split_offsets));
 }
 
 
