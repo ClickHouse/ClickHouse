@@ -162,6 +162,7 @@ struct JoinSettings
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join = false;
     UInt64 min_rows_for_packed_string_keys_in_hash_join = 0;
+    bool enable_packed_integer_keys_in_hash_join = false;
 
     /// Which statistics the join must collect for EXPLAIN ANALYZE
     JoinAnalyzeMode join_analyze_mode = JoinAnalyzeMode::None;

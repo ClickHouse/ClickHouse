@@ -1,0 +1,145 @@
+-- A hash join stores several integer keys as one 64-bit number if the values of the right keys need at most 63 bits.
+-- Every query runs without and with the packing and must return the same.
+
+SET join_use_nulls = 0, enable_parallel_replicas = 0, allow_suspicious_low_cardinality_types = 1;
+SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
+SET max_threads = 4, max_threads_min_free_memory_per_thread = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+-- A runtime filter would drop the left rows with a key outside of the right ranges.
+SET enable_join_runtime_filters = 0;
+
+DROP TABLE IF EXISTS l;
+DROP TABLE IF EXISTS r;
+DROP TABLE IF EXISTS l_width;
+DROP TABLE IF EXISTS r_width;
+DROP TABLE IF EXISTS r_join;
+DROP TABLE IF EXISTS l_bloom;
+DROP TABLE IF EXISTS r_bloom;
+
+CREATE TABLE r
+(
+    a Int64, b Int32, c UInt64, n Nullable(Int64), all_null Nullable(Int64), lc LowCardinality(UInt64),
+    e Enum8('x' = -5, 'y' = 0, 'z' = 7), d Date, dec Decimal64(2), v UInt64
+) ENGINE = MergeTree ORDER BY v;
+
+-- `a` from -3 to 4, `b` from -2 to 5, `c` on both sides of 2^63.
+INSERT INTO r
+SELECT number % 8 - 3 AS a_, intDiv(number, 8) % 8 - 2, 9223372036854775806 + number % 4, if(number % 5 = 0, NULL, a_), NULL, 100 + number % 8,
+    CAST(['x', 'y', 'z'][number % 3 + 1], 'Enum8(\'x\' = -5, \'y\' = 0, \'z\' = 7)'), toDate('2020-01-01') + number % 8, a_, number
+FROM numbers(100);
+
+CREATE TABLE l AS r;
+
+-- For each key, the values at and next to both ends of the right range, and the ends of the type.
+INSERT INTO l
+SELECT a_, b_, c_, if(a_ = 0, NULL, a_), NULL, 95 + v_ % 16,
+    CAST(['x', 'y', 'z'][v_ % 3 + 1], 'Enum8(\'x\' = -5, \'y\' = 0, \'z\' = 7)'), toDate('2019-12-31') + v_ % 10, if(abs(a_) < 10, a_, 0), v_
+FROM
+(
+    SELECT
+        arrayJoin([-9223372036854775808, -4, -3, 0, 4, 5, 9223372036854775807]::Array(Int64)) AS a_,
+        arrayJoin([-2147483648, -3, -2, 1, 5, 6, 2147483647]::Array(Int32)) AS b_,
+        arrayJoin([0, 9223372036854775805, 9223372036854775806, 9223372036854775809, 9223372036854775810, 18446744073709551615]::Array(UInt64)) AS c_,
+        rowNumberInAllBlocks() AS v_
+);
+
+{% for packed in [0, 1] %}
+SELECT '-- packing {{ packed }}: kinds';
+{% for algorithm, layout, spill_threshold in [('hash', 'serial', 0), ('parallel_hash', 'parallel', 0), ('grace_hash', 'auto', 1000000000)] -%}
+{% for kind in ['INNER', 'LEFT', 'RIGHT', 'FULL', 'ANY LEFT', 'ANY INNER', 'ANY RIGHT', 'LEFT SEMI', 'RIGHT SEMI', 'LEFT ANTI', 'RIGHT ANTI'][:11 if algorithm != 'grace_hash' else 4] -%}
+SELECT '{{ algorithm }} {{ kind }}', count(), sum(cityHash64(l.a, l.b, r.a, r.b)) FROM l {{ kind }} JOIN r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = '{{ algorithm }}', hash_join_layout = '{{ layout }}', max_bytes_before_external_join = {{ spill_threshold }}, enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'kinds {{ packed }}';
+{% endfor -%}
+{% endfor -%}
+
+SELECT '-- packing {{ packed }}: keys';
+{% for case, condition in [
+    ('three keys', 'l.a = r.a AND l.b = r.b AND l.c = r.c'),
+    ('Nullable', 'l.n = r.n AND l.b = r.b'),
+    ('Nullable on one side', 'l.a = r.n AND l.b = r.b'),
+    ('LowCardinality on the left side', 'l.lc = r.v AND l.b = r.b'),
+    ('LowCardinality on both sides is not packed', 'l.lc = r.lc AND l.b = r.b'),
+    ('Enum8 and Date', 'l.e = r.e AND l.d = r.d AND l.a = r.a'),
+    ('ON condition', 'l.a = r.a AND l.b = r.b AND l.v % 2 = 0 AND r.v % 3 = 0'),
+    ('Decimal64 is not packed', 'l.dec = r.dec AND l.a = r.a'),
+    ('all NULL is not packed', 'l.all_null = r.all_null AND l.b = r.b'),
+    ('OR is not packed', '(l.a = r.a AND l.b = r.b) OR (l.a = r.b AND l.b = r.a)'),
+] -%}
+{% for kind in ['INNER', 'FULL'] -%}
+SELECT '{{ case }}, {{ kind }}', count(), sum(cityHash64(l.v, r.v)) FROM l {{ kind }} JOIN r ON {{ condition }}
+SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = '{{ case }} {{ packed }}';
+{% endfor -%}
+{% endfor -%}
+
+SELECT 'ASOF is not packed', count(), sum(cityHash64(l.v, r.v)) FROM l ASOF JOIN r ON l.a = r.a AND l.b = r.b AND l.v >= r.v
+SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'ASOF is not packed {{ packed }}';
+SELECT 'no right row is not packed', count(), sum(cityHash64(l.v, r.v)) FROM l LEFT JOIN (SELECT * FROM r WHERE v > 1000) AS r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'no right row is not packed {{ packed }}';
+{% endfor %}
+
+SELECT '-- Join engine';
+CREATE TABLE r_join (a Int64, b Int32, v UInt64) ENGINE = Join(ALL, INNER, a, b);
+INSERT INTO r_join SELECT a, b, v FROM r;
+SELECT count(), sum(cityHash64(l.v, r_join.v)) FROM l INNER JOIN r_join ON l.a = r_join.a AND l.b = r_join.b
+SETTINGS enable_packed_integer_keys_in_hash_join = 1, log_comment = 'Join engine is not packed 1';
+
+SELECT '-- width of the ranges';
+CREATE TABLE r_width (name String, a Int64, c UInt64) ENGINE = MergeTree ORDER BY name;
+INSERT INTO r_width VALUES
+    ('63 bits', -1, 5), ('63 bits', 2147483646, 4294967300), ('63 bits', -1, 4294967300),
+    ('64 bits are not packed', 0, 5), ('64 bits are not packed', 4294967295, 4294967300), ('64 bits are not packed', 0, 4294967300),
+    ('63 and 0 bits', -4611686018427387904, 5), ('63 and 0 bits', 4611686018427387903, 5),
+    ('all values of Int64 are not packed', -9223372036854775808, 5), ('all values of Int64 are not packed', 9223372036854775807, 5);
+CREATE TABLE l_width (a Int64, c UInt64) ENGINE = MergeTree ORDER BY a;
+INSERT INTO l_width
+SELECT
+    arrayJoin([-9223372036854775808, -4611686018427387905, -4611686018427387904, -2, -1, 0, 2147483646, 2147483647, 4294967295, 4294967296, 4611686018427387903, 4611686018427387904, 9223372036854775807]::Array(Int64)),
+    arrayJoin([0, 4, 5, 6, 4294967299, 4294967300, 4294967301, 18446744073709551615]::Array(UInt64));
+
+{% for case in ['63 bits', '64 bits are not packed', '63 and 0 bits', 'all values of Int64 are not packed'] -%}
+{% for packed in [0, 1] -%}
+SELECT '{{ case }}', groupArraySorted(100)((l.a, l.c, r.a, r.c)) FROM l_width AS l INNER JOIN (SELECT a, c FROM r_width WHERE name = '{{ case }}') AS r ON l.a = r.a AND l.c = r.c
+SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = '{{ case }} {{ packed }}';
+{% endfor -%}
+{% endfor %}
+
+SELECT '-- the last round is planned for the packed table';
+-- The stored right rows and a table of original keys do not fit in the limit, with packed keys they do.
+{% for packed in [0, 1] -%}
+SELECT count(), sum(cityHash64(l.a, l.b, l.c)) FROM (SELECT toInt64(number * 13) AS a, a AS b, toUInt64(a) AS c FROM numbers(5000)) AS l
+INNER JOIN (SELECT toInt64(number) AS a, a AS b, number AS c FROM numbers(64000)) AS r ON l.a = r.a AND l.b = r.b AND l.c = r.c
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 65536, max_bytes_before_external_join = 5000000, enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'last round {{ packed }}';
+{% endfor %}
+
+SELECT '-- Bloom filter that the join builds from its table';
+SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, join_runtime_filter_exact_values_limit = 10000;
+SET join_runtime_bloom_filter_bytes = 4096, join_runtime_filter_size_from_hash_table_stats = 0, max_block_size = 8192;
+-- `b` has so few values that its filter is an exact set, which rejects no row. So the join builds the Bloom filter of the other key.
+CREATE TABLE l_bloom (a Int64, b Int64, c Int32) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+INSERT INTO l_bloom SELECT ((number * 7919) % 2000000) * 1013 - 1000000000 AS a_, positiveModulo(a_, 100), intDiv(a_, 7) FROM numbers(2000000);
+CREATE TABLE r_bloom (a Int64, b Int64, c Int32, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO r_bloom SELECT (number - 10000) * 1013 - 1000000000 AS a_, positiveModulo(a_, 100), intDiv(a_, 7), number FROM numbers(20000);
+
+{% for packed in [0, 1] -%}
+SELECT count(), sum(cityHash64(l.a, r.v)) FROM l_bloom AS l INNER JOIN r_bloom AS r ON l.a = r.a AND l.b = r.b
+SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'Bloom filter {{ packed }}';
+SELECT count(), sum(cityHash64(l.a, r.v)) FROM l_bloom AS l INNER JOIN r_bloom AS r ON l.b = r.b AND l.c = r.c
+SETTINGS join_algorithm = 'hash', enable_packed_integer_keys_in_hash_join = {{ packed }}, log_comment = 'Bloom filter, second key {{ packed }}';
+{% endfor %}
+
+SELECT '-- queries, and how many of them packed the keys, built a Bloom filter, rejected left rows by it, and switched to grace_hash';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, count(), countIf(ProfileEvents['JoinPackedIntegerKeyTables'] > 0), countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] > 0),
+    countIf(ProfileEvents['RuntimeFilterRowsPassed'] < ProfileEvents['RuntimeFilterRowsChecked']), countIf(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0)
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE '% _'
+GROUP BY log_comment
+ORDER BY log_comment;
+
+DROP TABLE l;
+DROP TABLE r;
+DROP TABLE l_width;
+DROP TABLE r_width;
+DROP TABLE r_join;
+DROP TABLE l_bloom;
+DROP TABLE r_bloom;

@@ -114,6 +114,24 @@ HashJoinTable::HashJoinTable(
     std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, &table_budget); }, maps);
 }
 
+void HashJoinTable::usePackedIntegerKeys(PackedIntegerJoinKeys packing)
+{
+    if (keys())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot pack the integer keys of a join table that holds {} keys", keys());
+
+    const Type packed_type = roundBuckets() > 1 ? Type::two_level_key64 : Type::key64;
+    std::visit(
+        [&](auto & maps_)
+        {
+            maps_.create(packed_type, robin_hood_buckets, &table_budget);
+            maps_.visit(key_type, [](auto & map) { map.reset(); });
+        },
+        maps);
+    key_type = packed_type;
+    key_sizes = {sizeof(UInt64)};
+    packed_integer_keys = std::move(packing);
+}
+
 void HashJoinTable::throwKeysNotRecoverable(Type type)
 {
     throw Exception(
@@ -360,6 +378,8 @@ size_t HashJoinTable::insertScratchBytes(const JoinOnKeyColumns & keys) const
         }
         else if constexpr (requires { Getter::estimatePreparedKeysMemory(rows, key_sizes); })
             bytes += Getter::estimatePreparedKeysMemory(rows, key_sizes);
+        if (packed_integer_keys)
+            bytes += rows * sizeof(UInt64) + PaddedPODArray<UInt64>::pad_left + PaddedPODArray<UInt64>::pad_right;
         return bytes;
     });
 }
@@ -930,6 +950,14 @@ HashJoinTable::KeyHashesWritten HashJoinTable::writeRuntimeBloomFilterHashesType
         }
         else
         {
+            if constexpr (TYPE == Type::key64 || TYPE == Type::two_level_key64)
+                if (packed_integer_keys)
+                    return walk([&](UInt64 key) ALWAYS_INLINE
+                    {
+                        const UInt64 value = packed_integer_keys->unpack(key, key_position);
+                        return RuntimeBloomFilterHash::ofInteger<UInt64>(reinterpret_cast<const char *>(&value));
+                    });
+
             chassert(key_sizes.size() == 1 && key_position == 0);
 
             return walk([](const auto & key) ALWAYS_INLINE

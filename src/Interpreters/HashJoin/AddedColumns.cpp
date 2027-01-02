@@ -1,4 +1,5 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <Interpreters/HashJoin/PackedIntegerJoinKeys.h>
 #include <DataTypes/NullableUtils.h>
 
 #include <algorithm>
@@ -32,6 +33,13 @@ JoinOnKeyColumns::JoinOnKeyColumns(
         materialized_keys_holder.push_back(std::move(key));
     }
     null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
+}
+
+void JoinOnKeyColumns::packIntegerKeys(const PackedIntegerJoinKeys & packing)
+{
+    auto packed_keys = packing.pack(key_columns);
+    key_columns = {packed_keys.get()};
+    materialized_keys_holder = {std::move(packed_keys)};
 }
 
 const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const

@@ -24,6 +24,8 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class MatchedRowsStats;
 
+class PackedIntegerJoinKeys;
+
 struct JoinOnKeyColumns
 {
     Columns materialized_keys_holder;
@@ -43,6 +45,8 @@ struct JoinOnKeyColumns
         std::optional<size_t> condition_position,
         bool keep_lowcardinality = false,
         std::span<ColumnPtr> prepared = {});
+
+    void packIntegerKeys(const PackedIntegerJoinKeys & packing);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per

@@ -12326,6 +12326,24 @@ Because the hash table is smaller, a join reaches `max_bytes_in_join` and `max_b
 The setting does not apply to `FixedString` or `LowCardinality(Nullable(String))` keys, to tables with the `Join` engine, or to `joinGet`. A join on a `LowCardinality(String)` key may use the key's dictionary instead. A join keeps exact keys when its hash table fits in the L2 cache of the CPU, and also when it would hash every left key and the right side has fewer rows than `min_rows_for_packed_string_keys_in_hash_join`. With that setting at 0, every join is packed, also one whose hash table fits in the L2 cache.
 )", 0, \
         {"26.11", false, true, "New setting to make hash joins on a single `String` key faster and use less memory."}) \
+    DECLARE(Bool, enable_packed_integer_keys_in_hash_join, true, R"(
+Makes `hash`, `parallel_hash` and `grace_hash` joins on several integer keys faster and lowers their memory use. The join stores each combination of keys as one 64-bit number.
+
+It applies when the keys take more than 64 bits by their types, and the values that occur in the right table need at most 63 bits. A key needs the bits of the difference between its largest and its smallest value. For example, two `Int64` keys with values from 1 to 1,000,000 need 20 bits each.
+
+While the join reads the right table, it estimates the size of the hash table with the original keys. So the join can still reach `max_bytes_in_join` or `max_bytes_before_external_join` when the table with packed keys would fit.
+
+The keys are not packed when the join starts to fill the hash table before it has read the whole right table. This happens in these cases:
+
+- The join gets close to `max_rows_in_join` or `max_bytes_in_join`.
+- The query is short of memory.
+- An `ANY`, `SEMI` or `ANTI` join gets close to `max_bytes_before_external_join`, or its keys repeat many times.
+
+The setting does not apply to `ASOF` joins, to joins with `OR`, to `LowCardinality` keys of the right table, to tables with the `Join` engine, or to `joinGet`.
+
+Available since version 27.1.
+)", 0, \
+        {"27.1", false, true, "New setting to make hash joins on several integer keys faster and use less memory."}) \
     DECLARE(UInt64, min_rows_for_packed_string_keys_in_hash_join, 100'000, R"(
 A hash join whose right side has a row estimate packs its `String` keys (see `enable_packed_string_keys_in_hash_join`) only when the hash table with exact keys would be larger than about the L2 cache of the CPU, or when this setting is 0. The size of the table is the number of right-side rows times the bytes of one row: a cell of 32 bytes plus the average length of the key, which adds 0 when unknown. Smaller joins gain little from packed keys, and can be slower.
 

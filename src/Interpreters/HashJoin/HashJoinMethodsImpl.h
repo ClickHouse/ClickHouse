@@ -30,9 +30,16 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
     if (disjuncts.empty())
     {
         disjuncts.reserve(join.clauses.size());
-        for (const auto & clause : join.clauses)
-            disjuncts.emplace_back(
-                JoinOnKeyColumns(block.getSourceChunk(), clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())));
+        for (size_t i = 0; i < join.clauses.size(); ++i)
+        {
+            const auto & clause = join.clauses[i];
+            auto & columns = disjuncts
+                                 .emplace_back(JoinOnKeyColumns(
+                                     block.getSourceChunk(), clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())))
+                                 .columns;
+            if (const auto & packing = join.data->tables[i]->packedIntegerKeys())
+                columns.packIntegerKeys(*packing);
+        }
         left_block_state.key_type = join.keyType();
     }
     else if (left_block_state.key_type != join.keyType())

@@ -1126,6 +1126,8 @@ private:
     /// Call under the exclusive lock. Plans and charges a round of the waiting blocks. Returns false if no block waits or there is
     /// no room, see `roundRefused`.
     bool openRound(bool last, SpillCheck spill_check, size_t workers);
+    /// Only for the last round: a later block could hold a key outside of the ranges.
+    void tryPackIntegerKeys();
     void insertRoundBlocks();
     void shrinkKeptBlocks();
     /// Only the owner closes a round. The exclusive lock ensures all workers have stopped using the queue.

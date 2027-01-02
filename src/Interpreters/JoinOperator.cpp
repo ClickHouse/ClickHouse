@@ -90,6 +90,7 @@ namespace Setting
     extern const SettingsBool join_runtime_filter_from_fixed_hash_table;
     extern const SettingsJoinRuntimeBloomFilterBuiltByJoin join_runtime_bloom_filter_built_by_join;
     extern const SettingsBool enable_packed_string_keys_in_hash_join;
+    extern const SettingsBool enable_packed_integer_keys_in_hash_join;
     extern const SettingsUInt64 min_rows_for_packed_string_keys_in_hash_join;
     extern const SettingsBool enable_hash_join_row_store;
     extern const SettingsDouble min_rows_ratio_for_hash_join_row_store;
@@ -153,6 +154,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool enable_robin_hood_hash_under_memory_pressure;
     extern const QueryPlanSerializationSettingsBool join_runtime_filter_from_fixed_hash_table;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_hash_join;
+    extern const QueryPlanSerializationSettingsBool enable_packed_integer_keys_in_hash_join;
     extern const QueryPlanSerializationSettingsUInt64 min_rows_for_packed_string_keys_in_hash_join;
     extern const QueryPlanSerializationSettingsBool enable_hash_join_row_store;
     extern const QueryPlanSerializationSettingsDouble min_rows_ratio_for_hash_join_row_store;
@@ -230,6 +232,7 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     join_runtime_filter_from_fixed_hash_table = query_settings[Setting::join_runtime_filter_from_fixed_hash_table];
     join_runtime_bloom_filter_built_by_join = query_settings[Setting::join_runtime_bloom_filter_built_by_join];
     enable_packed_string_keys_in_hash_join = query_settings[Setting::enable_packed_string_keys_in_hash_join];
+    enable_packed_integer_keys_in_hash_join = query_settings[Setting::enable_packed_integer_keys_in_hash_join];
     min_rows_for_packed_string_keys_in_hash_join = query_settings[Setting::min_rows_for_packed_string_keys_in_hash_join];
     enable_hash_join_row_store = query_settings[Setting::enable_hash_join_row_store];
     min_rows_ratio_for_hash_join_row_store = query_settings[Setting::min_rows_ratio_for_hash_join_row_store];
@@ -300,6 +303,7 @@ JoinSettings::JoinSettings(const QueryPlanSerializationSettings & settings, UInt
     enable_robin_hood_hash_under_memory_pressure = settings[QueryPlanSerializationSetting::enable_robin_hood_hash_under_memory_pressure];
     join_runtime_filter_from_fixed_hash_table = settings[QueryPlanSerializationSetting::join_runtime_filter_from_fixed_hash_table];
     enable_packed_string_keys_in_hash_join = settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_hash_join];
+    enable_packed_integer_keys_in_hash_join = settings[QueryPlanSerializationSetting::enable_packed_integer_keys_in_hash_join];
     min_rows_for_packed_string_keys_in_hash_join = settings[QueryPlanSerializationSetting::min_rows_for_packed_string_keys_in_hash_join];
     enable_hash_join_row_store = settings[QueryPlanSerializationSetting::enable_hash_join_row_store];
     min_rows_ratio_for_hash_join_row_store = settings[QueryPlanSerializationSetting::min_rows_ratio_for_hash_join_row_store];
@@ -371,6 +375,7 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
     settings[QueryPlanSerializationSetting::enable_robin_hood_hash_under_memory_pressure] = enable_robin_hood_hash_under_memory_pressure;
     settings[QueryPlanSerializationSetting::join_runtime_filter_from_fixed_hash_table] = join_runtime_filter_from_fixed_hash_table;
     settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_hash_join] = enable_packed_string_keys_in_hash_join;
+    settings[QueryPlanSerializationSetting::enable_packed_integer_keys_in_hash_join] = enable_packed_integer_keys_in_hash_join;
     settings[QueryPlanSerializationSetting::min_rows_for_packed_string_keys_in_hash_join] = min_rows_for_packed_string_keys_in_hash_join;
     settings[QueryPlanSerializationSetting::enable_hash_join_row_store] = enable_hash_join_row_store;
     settings[QueryPlanSerializationSetting::min_rows_ratio_for_hash_join_row_store] = min_rows_ratio_for_hash_join_row_store;
