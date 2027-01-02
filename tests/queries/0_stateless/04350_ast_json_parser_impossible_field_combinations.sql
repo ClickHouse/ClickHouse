@@ -201,6 +201,7 @@ SELECT formatQueryFromJSON('{"type":"WithElement","name":"x","subquery":{"type":
 -- `types` is parser-impossible.
 -- ---------------------------------------------------------------------------
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t MODIFY STATISTICS a TYPE tdigest'), '"types":{"type":"ExpressionList"', '"renamed":{"type":"ExpressionList"')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replaceRegexpOne(parseQueryToJSON('ALTER TABLE t ADD STATISTICS a TYPE tdigest'), '"types":\\{"type":"ExpressionList","children":\\[[^\\]]*\\]', '"types":{"type":"ExpressionList","children":[]')); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t DROP STATISTICS a'), '"statistics_decl":{"type":"StatisticsDeclaration","columns":', '"statistics_decl":{"type":"StatisticsDeclaration","types":{"type":"ExpressionList","children":[{"type":"Function","name":"tdigest","no_empty_args":true}]},"columns":')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------

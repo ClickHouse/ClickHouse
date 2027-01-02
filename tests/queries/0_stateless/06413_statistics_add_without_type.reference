@@ -33,3 +33,6 @@ f	String	basic
 id	UInt64	basic
 new_col	UInt64	TDigest,basic(auto)
 s	String	basic
+--- The types are chosen for the new data type of the column, and after a reset the default types are used ---
+x	String	basic
+1

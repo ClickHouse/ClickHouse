@@ -833,11 +833,10 @@ static std::vector<std::pair<String, ColumnStatisticsDescription>> getStatistics
             "Cannot add statistics without `TYPE`, because the setting `auto_statistics_types` of the table is empty. Specify `TYPE`");
 
     ColumnStatisticsDescription all_statistics;
-    all_statistics.types_to_desc = parseColumnStatisticsFromString(types);
-    for (auto & [_, description] : all_statistics.types_to_desc)
-        description.is_implicit = false;
+    all_statistics.types_to_desc = parseColumnStatisticsFromString(types, /*is_implicit=*/ false);
 
     std::vector<std::pair<String, ColumnStatisticsDescription>> result;
+    result.reserve(column_names.size());
     for (const auto & column_name : column_names)
     {
         const auto data_type = metadata.columns.getPhysical(column_name).type;
@@ -1215,9 +1214,9 @@ void AlterCommand::apply(
             }
         }
 
-        auto stats_vec = statistics_types.empty()
-            ? getStatisticsFromTableSettings(statistics_columns, metadata, settings_defaults)
-            : ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns);
+        auto stats_vec = statistics_decl->as<const ASTStatisticsDeclaration &>().types
+            ? ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns)
+            : getStatisticsFromTableSettings(statistics_columns, metadata, settings_defaults);
         for (const auto & [stats_column_name, stats] : stats_vec)
         {
             metadata.columns.modify(stats_column_name,

@@ -46,6 +46,15 @@ ALTER TABLE t_alias (DROP INDEX idx), (DROP STATISTICS s);
 ALTER TABLE t_alias (ADD STATISTICS s), (ADD INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)));
 SELECT name, type, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_custom' ORDER BY name;
 
+SELECT '--- The types are chosen for the new data type of the column, and after a reset the default types are used ---';
+CREATE TABLE t_changes (x UInt64, n UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, tdigest';
+ALTER TABLE t_changes (MODIFY COLUMN x String), (ADD STATISTICS x);
+SELECT name, type, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_changes' AND name = 'x';
+-- This fails if the old value of the setting is used. The default is randomized by the test runner, so its types are not printed.
+ALTER TABLE t_changes MODIFY SETTING auto_statistics_types = '';
+ALTER TABLE t_changes (RESET SETTING auto_statistics_types), (ADD STATISTICS n);
+SELECT statistics != '' AND statistics NOT LIKE '%(auto)%' FROM system.columns WHERE database = currentDatabase() AND table = 't_changes' AND name = 'n';
+
 -- `TYPE` is optional only for `ADD STATISTICS`, and its list cannot be empty.
 ALTER TABLE t_custom MODIFY STATISTICS id; -- { clientError SYNTAX_ERROR }
 ALTER TABLE t_custom ADD STATISTICS id TYPE; -- { clientError SYNTAX_ERROR }
