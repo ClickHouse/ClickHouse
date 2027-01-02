@@ -1,0 +1,23 @@
+<test>
+    <create_query>
+        CREATE TABLE test_sparse_eq (id UInt64, u64 UInt64)
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS ratio_of_defaults_for_sparse_serialization = 0.8
+    </create_query>
+
+    <create_query>SYSTEM STOP MERGES test_sparse_eq</create_query>
+
+    <fill_query>
+        INSERT INTO test_sparse_eq SELECT
+            number,
+            number % 50 = 0 ? (intDiv(number, 50) % 10 + 1) : 0
+        FROM numbers(50000000)
+    </fill_query>
+
+    <query>SELECT count() FROM test_sparse_eq WHERE u64 = 3 SETTINGS max_threads = 1, optimize_move_to_prewhere = 0</query>
+    <query>SELECT count() FROM test_sparse_eq WHERE u64 = 999 SETTINGS max_threads = 1, optimize_move_to_prewhere = 0</query>
+    <query>SELECT count() FROM test_sparse_eq WHERE u64 != 0 SETTINGS max_threads = 1, optimize_move_to_prewhere = 0</query>
+    <query>SELECT count() FROM test_sparse_eq WHERE u64 != 3 SETTINGS max_threads = 1, optimize_move_to_prewhere = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS test_sparse_eq</drop_query>
+</test>

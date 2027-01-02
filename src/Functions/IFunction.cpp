@@ -913,6 +913,68 @@ ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
             if (isColumnConst(*res))
                 return res->cloneResized(input_rows_count);
 
+            /// For UInt8 results whose default stays 0, keep only non-zero entries in ColumnSparse;
+            /// when the default becomes non-zero, fill a dense ColumnUInt8 directly.
+            if (result_type->canBeInsideSparseColumns())
+            {
+                if (const auto * res_u8 = typeid_cast<const ColumnUInt8 *>(res.get());
+                    res_u8 && res_u8->size() == values_size && values_size > 0)
+                {
+                    const UInt8 * res_data = res_u8->getData().data();
+                    const auto & offsets_data = assert_cast<const ColumnVector<UInt64> &>(*sparse_offsets).getData();
+                    const size_t num_non_default = values_size - 1;
+                    if (offsets_data.size() == num_non_default)
+                    {
+                        const UInt8 default_res = res_data[0];
+
+                        if (default_res == 0)
+                        {
+                            size_t non_zero_count = 0;
+                            for (size_t i = 1; i < values_size; ++i)
+                                non_zero_count += (res_data[i] != 0);
+
+                            if (non_zero_count == num_non_default)
+                                return ColumnSparse::create(res, sparse_offsets, input_rows_count);
+
+                            if (non_zero_count == 0)
+                                return ColumnSparse::create(
+                                    MutableColumnPtr(ColumnUInt8::create(1, static_cast<UInt8>(0))),
+                                    MutableColumnPtr(ColumnUInt64::create()),
+                                    input_rows_count);
+
+                            auto new_values = ColumnUInt8::create();
+                            auto & new_values_data = new_values->getData();
+                            new_values_data.reserve(non_zero_count + 1);
+                            new_values_data.push_back(0);
+
+                            auto new_offsets = ColumnUInt64::create();
+                            auto & new_offsets_data = new_offsets->getData();
+                            new_offsets_data.reserve(non_zero_count);
+
+                            for (size_t i = 0; i < num_non_default; ++i)
+                            {
+                                if (res_data[i + 1] != 0)
+                                {
+                                    new_values_data.push_back(res_data[i + 1]);
+                                    new_offsets_data.push_back(offsets_data[i]);
+                                }
+                            }
+
+                            return ColumnSparse::create(
+                                MutableColumnPtr(std::move(new_values)),
+                                MutableColumnPtr(std::move(new_offsets)),
+                                input_rows_count);
+                        }
+
+                        auto full_res = ColumnUInt8::create(input_rows_count, default_res);
+                        UInt8 * full_data = full_res->getData().data();
+                        for (size_t i = 0; i < num_non_default; ++i)
+                            full_data[offsets_data[i]] = res_data[i + 1];
+                        return full_res;
+                    }
+                }
+            }
+
             /// If default of sparse column is changed after execution of function, convert to full column.
             /// If there are any default in non-zero position after execution of function, convert to full column.
             /// Currently there is no easy way to rebuild sparse column with new offsets.
