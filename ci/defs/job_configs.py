@@ -237,6 +237,13 @@ darwin_fast_test_digest_config = Job.CacheDigestConfig(
     ],
 )
 
+# The clang-tidy builds also depend on the clang-tidy configuration, which is not an input of the other builds.
+tidy_build_digest_config = Job.CacheDigestConfig(
+    include_paths=build_digest_config.include_paths + ["./.clang-tidy"],
+    exclude_paths=build_digest_config.exclude_paths,
+    with_git_submodules=True,
+)
+
 # The limited clang-tidy check is configured exactly like the full tidy build, so
 # it shares the build digest, and adds the files that decide what it reports or
 # whether it runs: its own selection logic, the config-time skip in
@@ -564,7 +571,7 @@ class JobConfigs:
     )
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
-    tidy_build_arm_jobs = common_build_job_config.parametrize(
+    tidy_build_arm_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{BuildTypes.ARM_TIDY}, {i}/{TIDY_SHARDS}",
@@ -575,7 +582,7 @@ class JobConfigs:
             for i in range(1, TIDY_SHARDS + 1)
         ]
     )
-    tidy_build_amd_jobs = common_build_job_config.parametrize(
+    tidy_build_amd_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.AMD_TIDY,
             provides=[],
@@ -1531,12 +1538,12 @@ class JobConfigs:
     unittest_jobs = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="arm_debug",
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.UNITTEST_ARM_DEBUG],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan",
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.UNITTEST_ARM_ASAN_UBSAN],
         ),
         Job.ParamSet(
@@ -1547,7 +1554,7 @@ class JobConfigs:
         # aarch64 MSan reports uninitialized values in fiber code that x86-64 MSan finds clean.
         Job.ParamSet(
             parameter="amd_msan",
-            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
         ),
         Job.ParamSet(
@@ -1570,25 +1577,25 @@ class JobConfigs:
         ),
         Job.ParamSet(
             parameter="arm_debug, wyrd",
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+            runs_on=RunnerLabels.ARM_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_DEBUG],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan, wyrd",
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+            runs_on=RunnerLabels.ARM_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_ASAN_UBSAN],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="arm_tsan, wyrd",
-            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+            runs_on=RunnerLabels.ARM_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_ARM_TSAN],
             command=_wyrd_command,
         ),
         Job.ParamSet(
             parameter="amd_msan, wyrd",
-            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
+            runs_on=RunnerLabels.AMD_SMALL,
             requires=[ArtifactNames.WYRD_UNITTEST_AMD_MSAN],
             command=_wyrd_command,
         ),
@@ -1765,7 +1772,7 @@ class JobConfigs:
     unittest_llvm_coverage_job = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_llvm_coverage",
-            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.UNITTEST_LLVM_COVERAGE],
             provides=[ArtifactNames.LLVM_COVERAGE_FILE],
         ),
@@ -2469,7 +2476,7 @@ class JobConfigs:
     )
     docs_job_mintlify = Job.Config(
         name=JobNames.DOCS_MINTLIFY,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/docs_job_mintlify.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2618,7 +2625,7 @@ class JobConfigs:
     )
     sqltest_master_job = Job.Config(
         name=JobNames.SQL_TEST,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/sqltest_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2647,7 +2654,7 @@ class JobConfigs:
     )
     docs_examples_job = Job.Config(
         name=JobNames.DOCS_EXAMPLES,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/docs_examples_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2687,11 +2694,11 @@ class JobConfigs:
     # inside the runtime of the fast test it runs alongside.
     docs_examples_mq_job = docs_examples_job.set_requires(
         ArtifactNames.CH_AMD_RELEASE, reset=True
-    ).set_runs_on(RunnerLabels.AMD_MEDIUM)
+    ).set_runs_on(RunnerLabels.AMD_SMALL)
     sqlstorm_test_job = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.SQL_STORM_TEST,
-        runs_on=RunnerLabels.ARM_MEDIUM,
+        runs_on=RunnerLabels.ARM_SMALL,
         command="python3 ./ci/jobs/sqlstorm_test.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2812,7 +2819,7 @@ class JobConfigs:
     )
     parser_memory_check_job = Job.Config(
         name=JobNames.PARSER_MEMORY_CHECK,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/test-base",
         command="python3 ./ci/jobs/parser_memory_check.py",
         requires=[ArtifactNames.CLICKHOUSE_EXAMPLES],
@@ -2826,7 +2833,7 @@ class JobConfigs:
     )
     storage_memory_check_job = Job.Config(
         name=JobNames.STORAGE_MEMORY_CHECK,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/test-base",
         command="python3 ./ci/jobs/storage_memory_check.py",
         requires=[ArtifactNames.CLICKHOUSE_EXAMPLES],
@@ -2882,7 +2889,7 @@ class JobConfigs:
     # comment when the change is significant.
     build_profile_diff_job = Job.Config(
         name=JobNames.BUILD_PROFILE_DIFF,
-        runs_on=RunnerLabels.ARM_SMALL,
+        runs_on=RunnerLabels.ARM_TINY,
         run_in_docker="clickhouse/stateless-test",
         requires=["Build (arm_release)"],
         command="python3 ./ci/jobs/build_profile_diff_job.py",

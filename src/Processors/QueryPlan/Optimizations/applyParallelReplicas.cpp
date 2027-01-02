@@ -70,8 +70,8 @@ constexpr std::string_view fragment_dummy_result_name = "__parallel_replicas_fra
 
 /// Plan-wide collector of the MergeTree reads to distribute (defined below; used by buildPlanFragment).
 /// A `MergeTree` read the pass would distribute, and the table it reads. A `Merge` read contributes one
-/// entry per underlying table while `consider_merges` is set - all sharing that one node - which is what the
-/// duplicate check of a union needs in order to judge a plan before any `Merge` is expanded.
+/// entry per underlying table while `consider_merges` is set - all sharing that one node - so a plan is
+/// judged before any `Merge` is expanded.
 struct ReadToDistribute
 {
     QueryPlan::Node * node;
@@ -929,10 +929,20 @@ private:
         ContextPtr context;
         /// Mark only the coordinated reads (collectReadsToDistribute follows a join's coordinated side) so they
         /// are deserialized in parallel-reading mode; the other side stays unmarked and is broadcast.
-        for (const auto & read : collectReadsToDistribute(plan_fragment.getRootNode()))
+        const auto reads = collectReadsToDistribute(plan_fragment.getRootNode());
+        UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> tables;
+        bool reads_a_table_more_than_once = false;
+        for (const auto & read : reads)
+            reads_a_table_more_than_once |= !tables.insert(read.storage_id).second;
+
+        /// The coordinator keeps a stream per table, so if the fragment reads a table more than once, e.g. in two branches
+        /// of a `UNION ALL`, every read of the fragment gets a stream of its own: the table name with a distinct number.
+        for (size_t read_number = 0; read_number < reads.size(); ++read_number)
         {
-            auto * read_step = typeid_cast<ReadFromMergeTree *>(read.node->step.get());
+            auto * read_step = typeid_cast<ReadFromMergeTree *>(reads[read_number].node->step.get());
             read_step->enableParallelReadingFromReplicasForSerialization();
+            if (reads_a_table_more_than_once)
+                read_step->setParallelReplicasReadSuffix(read_number);
             context = read_step->getContext();
         }
 
@@ -944,10 +954,7 @@ private:
 /// Plan-wide collector of the MergeTree reads to distribute. Unlike findReadingSteps (the
 /// view-expansion helper), this descends into every UnionStep -- including one at the plan root (a
 /// top-level UNION ALL) -- so all of its branches ship as a single fragment. For a JOIN it follows the
-/// single parallelized side. A union whose branches read the same table more than once is rejected (its
-/// reads are left local): the parallel-replicas coordinator drives every read of a shipped fragment and
-/// cannot distinguish duplicate announcements for one table, so such a union must not become a single
-/// distributed fragment (mirrors StorageView::getUnderlyingMergeTreeStorageForParallelReplicas).
+/// single parallelized side.
 static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges)
 {
     if (!node)
@@ -961,9 +968,8 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
     }
 
     /// A `Merge` read is still opaque at this point, so answer for the union it would be expanded into: the
-    /// reads of its underlying tables, all attributed to this node. That makes the verdict below - including
-    /// the duplicate check of an enclosing union - the same one the expanded plan would get, so the plan is
-    /// rewritten only when the rewrite is of use.
+    /// reads of its underlying tables, all attributed to this node. That makes the verdict below the same one
+    /// the expanded plan would get, so the plan is rewritten only when the rewrite is of use.
     if (consider_merges)
     {
         if (auto * merge = typeid_cast<ReadFromMerge *>(node->step.get()))
@@ -993,12 +999,6 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
             auto child_reads = collectReadsToDistribute(child, consider_merges);
             reads.insert(reads.end(), child_reads.begin(), child_reads.end());
         }
-
-        UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> seen;
-        for (const auto & read : reads)
-            if (!seen.insert(read.storage_id).second)
-                return {};
-
         return reads;
     }
 
@@ -1090,10 +1090,8 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
 
     /// Ask first whether anything would be distributed once the `Merge` reads are expanded into unions of
     /// the reads of their underlying tables. The answer is not a property of one read: a `FULL`/`CROSS` join
-    /// yields nothing, and a union is rejected outright when two of its branches read the same table - which
-    /// the expansion itself can cause, by turning a `Merge` into a union of the very tables a sibling branch
-    /// reads. Deciding up front is what keeps a query which is not distributed on the plan it would have
-    /// without the feature, instead of on a union nothing distributes.
+    /// yields nothing. Deciding up front is what keeps a query which is not distributed on the plan it would
+    /// have without the feature, instead of on a union nothing distributes.
     if (collectReadsToDistribute(root, /*consider_merges=*/ true).empty())
         return;
 

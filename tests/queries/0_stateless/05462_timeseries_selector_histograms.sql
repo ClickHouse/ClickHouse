@@ -101,12 +101,12 @@ SELECT position(plan, 'histograms') = 0
 FROM
 (
     SELECT arrayStringConcat(groupArray(explain), '\n') AS plan
-    FROM (EXPLAIN actions = 1 SELECT value FROM prometheusQuery(ts, 'sum_over_time(m_mixed[10s])', 105))
+    FROM (EXPLAIN actions = 1 SELECT value FROM prometheusQuery(ts, 'sum_over_time(m_mixed[10s])', time = 105))
 );
-SELECT value FROM prometheusQuery(ts, 'm_mixed', 115);
-SELECT value FROM prometheusQuery(ts, 'sum_over_time(m_mixed[10s])', 115);
-SELECT value FROM prometheusQuery(ts, 'm_hist', 115);
-SELECT value FROM prometheusQuery(ts, 'count({__name__=~"m_mixed|m_hist|m_float"})', 115);
+SELECT value FROM prometheusQuery(ts, 'm_mixed', time = 115);
+SELECT value FROM prometheusQuery(ts, 'sum_over_time(m_mixed[10s])', time = 115);
+SELECT value FROM prometheusQuery(ts, 'm_hist', time = 115);
+SELECT value FROM prometheusQuery(ts, 'count({__name__=~"m_mixed|m_hist|m_float"})', time = 115);
 
 DROP TABLE ts_v11;
 DROP TABLE ts;

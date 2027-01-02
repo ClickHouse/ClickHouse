@@ -213,7 +213,7 @@ QueryPlanStepPtr UnionStep::deserialize(Deserialization & ctx)
     readIntBinary(flags, ctx.in);
 
     /// The constructor checks the same, but with `LOGICAL_ERROR`.
-    checkHeaders(ctx.input_headers, ctx.header_mismatch_error_code);
+    checkHeaders(ctx.input_headers, ErrorCodes::INCORRECT_DATA);
 
     return std::make_unique<UnionStep>(ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1);
 }

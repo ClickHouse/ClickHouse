@@ -94,6 +94,7 @@
 
 #include <Common/Exception.h>
 #include <Common/FieldVisitors.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
@@ -277,6 +278,7 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
         dummy_storage_to_table.emplace(dummy_storage, from_table_expression);
     }
 
+    /// At the caller's depth, so the analysis of a subquery does not apply `additional_result_filter` either.
     SelectQueryOptions dummy_query_options;
     dummy_query_options.is_subquery = select_query_options.is_subquery;
     dummy_query_options.subquery_depth = select_query_options.subquery_depth;
@@ -439,7 +441,7 @@ AggregationSettings getAggregationSettings(
 
     /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET` keys.
     /// With aggregate functions, enable the shared kept-keys cutoff, which keeps the values of the kept keys
-    /// exact under parallel aggregation (see `Aggregator::Params::shared_kept_keys_for_overflow_any`).
+    /// exact under parallel aggregation (see `AggregationSettings::shared_kept_keys_for_overflow_any`).
     /// External aggregation stays configured as usual: before the kept keys are frozen a spill
     /// abandons the cutoff, and after the freeze a table already rebuilt to the kept keys still
     /// spills and is re-seeded with them (see `Aggregator::Params::SharedKeptKeysControl`), so a
@@ -2229,7 +2231,10 @@ void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
     UsefulSets & useful_sets
 )
 {
-    if (select_query_options.subquery_depth != 0)
+    /// A plan united into a parent plan (a local shard, a `Merge` or `Buffer` child) leaves the filter to the parent,
+    /// and a header-only plan (`only_analyze`) has no rows to filter.
+    if (select_query_options.subquery_depth != 0 || select_query_options.is_local_plan_for_distributed_query
+        || select_query_options.only_analyze)
         return;
 
     const auto & query_context = planner_context->getQueryContext();
@@ -2241,8 +2246,17 @@ void addAdditionalFilterStepIfNeeded(QueryPlan & query_plan,
 
     ColumnsDescription fake_column_descriptions;
     NameSet fake_name_set;
-    for (const auto & column : query_node.getProjectionColumns())
+    const auto & projection_nodes = query_node.getProjection().getNodes();
+    const auto & projection_columns = query_node.getProjectionColumns();
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> first_position_of_name;
+    for (size_t i = 0; i < projection_columns.size(); ++i)
     {
+        const auto & column = projection_columns[i];
+        /// A repeated column (`SELECT x, x`) is one input of the filter; a name shared by different expressions stays ambiguous.
+        auto [it, inserted] = first_position_of_name.emplace(column.name, i);
+        if (!inserted && projection_nodes[it->second]->isEqual(*projection_nodes[i]))
+            continue;
+
         fake_column_descriptions.add(ColumnDescription(column.name, column.type));
         fake_name_set.emplace(column.name);
     }
