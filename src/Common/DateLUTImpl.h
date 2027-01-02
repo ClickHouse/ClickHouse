@@ -360,6 +360,36 @@ private:
     [[nodiscard]] Values outOfRangeValues(Time t) const { return valuesForOutOfRangeDayIndex(findDayIndexOutOfRange(t)); }
     [[nodiscard]] Values outOfRangeValues(ExtendedDayNum d) const { return valuesForOutOfRangeDayIndex(outOfRangeDayIndex(d)); }
 
+    /// Day zero (1900-01-01) was a Monday. Adding whole weeks keeps the index nonnegative.
+    static constexpr UInt32 day_of_week_reciprocal = 613566757; /// `ceil(2^32 / 7)`
+    static constexpr UInt32 day_of_week_addend = 1u << 29;
+    static constexpr Int64 day_of_week_bias = 693966;
+    static constexpr UInt32 day_of_week_biased_max = 178956966; /// Last full week before rounding can change the weekday.
+    static_assert(7 * static_cast<UInt64>(day_of_week_reciprocal) == (1ULL << 32) + 3);
+    static_assert(day_of_week_bias % 7 == 0, "the bias must not disturb the residue");
+    static_assert(min_representable_day_index + day_of_week_bias >= 0, "the bias must make every day non-negative");
+    static_assert(max_representable_day_index + day_of_week_bias <= day_of_week_biased_max);
+
+    /// Bits 29 to 31 of the product give `biased % 7`. The addend makes Monday 1.
+    /// https://www.benjoffe.com/fast-day-of-week
+    static UInt8 dayOfWeekFromDayIndex(Int64 day_index)
+    {
+        const UInt32 biased = static_cast<UInt32>(day_index + day_of_week_bias);
+        chassert(biased <= day_of_week_biased_max);
+        const UInt32 fraction = static_cast<UInt32>(UInt64{biased} * day_of_week_reciprocal + day_of_week_addend);
+        return static_cast<UInt8>(fraction >> 29);
+    }
+
+    /// Finding a timestamp's local day already reads the same table entry.
+    template <typename DateOrTime>
+    [[nodiscard]] UInt8 dayOfWeekInRange(LUTIndex i) const
+    {
+        if constexpr (std::is_integral_v<DateOrTime>)
+            return lut[i].day_of_week;
+        else
+            return dayOfWeekFromDayIndex(i.toUnderType());
+    }
+
     /// Day number (ExtendedDayNum, counted from the Unix epoch) corresponding to a day index (counted from DATE_LUT_MIN_YEAR).
     static ExtendedDayNum dayNumOfDayIndex(Int64 day_index)
     {
@@ -706,13 +736,24 @@ public:
     {
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
-                return dateOfDayIndex(outOfRangeDayIndex(v) - (outOfRangeValues(v).day_of_week - 1));
+            {
+                const Int64 day_index = outOfRangeDayIndex(v);
+                return dateOfDayIndex(day_index - (dayOfWeekFromDayIndex(day_index) - 1));
+            }
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return saturated(lut[i - (lut[i].day_of_week - 1)].date);
+            return saturated(lut[i - (dayOfWeekInRange<DateOrTime>(i) - 1)].date);
         else
-            return lut[i - (lut[i].day_of_week - 1)].date;
+            return lut[i - (dayOfWeekInRange<DateOrTime>(i) - 1)].date;
+    }
+
+    /// For `Date32`, subtract the days since Monday directly, even outside the lookup table.
+    [[nodiscard]] ExtendedDayNum toFirstDayNumOfWeek(ExtendedDayNum d) const
+    {
+        const Int64 day_index = outOfRangeDayIndex(d);
+        const UInt32 biased = static_cast<UInt32>(day_index + day_of_week_bias);
+        return dayNumOfDayIndex(day_index - biased % 7);
     }
 
     template <typename DateOrTime>
@@ -720,13 +761,16 @@ public:
     {
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
-                return dayNumOfDayIndex(outOfRangeDayIndex(v) - (outOfRangeValues(v).day_of_week - 1));
+            {
+                const Int64 day_index = outOfRangeDayIndex(v);
+                return dayNumOfDayIndex(day_index - (dayOfWeekFromDayIndex(day_index) - 1));
+            }
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return toDayNum(LUTIndexWithSaturation(i - (lut[i].day_of_week - 1)));
+            return toDayNum(LUTIndexWithSaturation(i - (dayOfWeekInRange<DateOrTime>(i) - 1)));
         else
-            return toDayNum(LUTIndex(i - (lut[i].day_of_week - 1)));
+            return toDayNum(LUTIndex(i - (dayOfWeekInRange<DateOrTime>(i) - 1)));
     }
 
     /// Round up to the last day of week.
@@ -735,13 +779,21 @@ public:
     {
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
-                return dateOfDayIndex(outOfRangeDayIndex(v) + (7 - outOfRangeValues(v).day_of_week));
+            {
+                const Int64 day_index = outOfRangeDayIndex(v);
+                return dateOfDayIndex(day_index + (7 - dayOfWeekFromDayIndex(day_index)));
+            }
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return saturated(lut[i + (7 - lut[i].day_of_week)].date);
+            return saturated(lut[i + (7 - dayOfWeekInRange<DateOrTime>(i))].date);
         else
-            return lut[i + (7 - lut[i].day_of_week)].date;
+            return lut[i + (7 - dayOfWeekInRange<DateOrTime>(i))].date;
+    }
+
+    [[nodiscard]] ExtendedDayNum toLastDayNumOfWeek(ExtendedDayNum d) const
+    {
+        return ExtendedDayNum(toFirstDayNumOfWeek(d).toUnderType() + 6);
     }
 
     template <typename DateOrTime>
@@ -749,13 +801,16 @@ public:
     {
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
-                return dayNumOfDayIndex(outOfRangeDayIndex(v) + (7 - outOfRangeValues(v).day_of_week));
+            {
+                const Int64 day_index = outOfRangeDayIndex(v);
+                return dayNumOfDayIndex(day_index + (7 - dayOfWeekFromDayIndex(day_index)));
+            }
 
         const LUTIndex i = toLUTIndex(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
-            return toDayNum(LUTIndexWithSaturation(i + (7 - lut[i].day_of_week)));
+            return toDayNum(LUTIndexWithSaturation(i + (7 - dayOfWeekInRange<DateOrTime>(i))));
         else
-            return toDayNum(LUTIndex(i + (7 - lut[i].day_of_week)));
+            return toDayNum(LUTIndex(i + (7 - dayOfWeekInRange<DateOrTime>(i))));
     }
 
     /// Round down to start of month.
@@ -1044,23 +1099,25 @@ public:
 
     [[nodiscard]] unsigned toSecond(Time t) const
     {
-        /// Checked before the fast path: the "whole number of minutes" property holds during the epoch,
-        /// but historical (pre-1900) offsets can have a sub-minute component (e.g. Moscow's +2:30:17 LMT).
+        /// The offset flags only cover dates in the lookup table.
         if (unlikely(isOutOfLUTRange(t)))
             return static_cast<unsigned>(toDateTimeComponentsOutOfRange(t).time.second);
 
-        /// Only from the epoch onward: before it the offset may have a sub-minute component (see the
-        /// flag), and `t % 60` would then answer the second of the UTC minute, not of the local one.
-        if (t >= 0 && offset_is_whole_number_of_minutes_during_epoch) [[likely]]
-            return static_cast<unsigned>(t % 60);
+        /// Some zones had sub-minute offsets before 1970.
+        if (t >= 0) [[likely]]
+        {
+            if (offset_is_whole_number_of_minutes_during_epoch) [[likely]]
+                return static_cast<unsigned>(t % 60);
+        }
+        else if (offset_is_whole_number_of_minutes_in_lut_range)
+        {
+            const Time res = t % 60;
+            return static_cast<unsigned>(res >= 0 ? res : res + 60);
+        }
 
-        LUTIndex index = findIndexInRange(t);
-        Time time = t - lut[index].date;
-
-        if (time >= lut[index].time_at_offset_change())
-            time = common::addIgnoreOverflow(time, lut[index].amount_of_offset_change());
-
-        return time % 60;
+        /// Offset changes within a day are whole minutes.
+        static_assert(Values::OffsetChangeFactor % 60 == 0);
+        return static_cast<unsigned>((t - lut[findIndexInRange(t)].date) % 60);
     }
 
     [[nodiscard]] unsigned toMillisecond(const DB::DateTime64 & datetime, Int64 scale_multiplier) const;
@@ -1195,7 +1252,23 @@ public:
 
     /// 1-based, starts on Monday
     template <typename DateOrTime>
-    [[nodiscard]] UInt8 toDayOfWeek(DateOrTime v) const { return getValues(v).day_of_week; }
+    [[nodiscard]] UInt8 toDayOfWeek(DateOrTime v) const
+    {
+        if constexpr (may_be_out_of_lut_range<DateOrTime>)
+        {
+            if (unlikely(isOutOfLUTRange(v)))
+                return dayOfWeekFromDayIndex(outOfRangeDayIndex(v));
+            if constexpr (std::is_same_v<DateOrTime, Time>)
+                return lut[findIndexInRange(v)].day_of_week;
+        }
+        return dayOfWeekInRange<DateOrTime>(toLUTIndex(v));
+    }
+
+    /// `Date32` already gives us a day number, so we can skip the lookup table.
+    [[nodiscard]] UInt8 toDayOfWeek(ExtendedDayNum d) const
+    {
+        return dayOfWeekFromDayIndex(outOfRangeDayIndex(d));
+    }
 
     template <typename DateOrTime>
     [[nodiscard]] UInt8 toDayOfWeek(DateOrTime v, UInt8 week_day_mode) const
@@ -1249,7 +1322,7 @@ public:
                 /// Mirror the in-range formula in day-number space (toDayNum(i + (8 - dow)) / 7), using floor
                 /// division so a pre-epoch week number rounds towards -inf; otherwise dateDiff('week', ...) undercounts.
                 const Int64 day_index = outOfRangeDayIndex(v);
-                const UInt8 day_of_week = outOfRangeValues(v).day_of_week;
+                const UInt8 day_of_week = dayOfWeekFromDayIndex(day_index);
                 const Int64 shifted = day_index + (8 - day_of_week) - daynum_offset_epoch;
                 return static_cast<Int32>(shifted >= 0 ? shifted / 7 : -((-shifted + 6) / 7));
             }
@@ -1280,7 +1353,7 @@ public:
 
         const LUTIndex i = toLUTIndex(v);
         /// That's effectively the year of thursday of current week.
-        return toYear(toLUTIndex(i + (4 - toDayOfWeek(i))));
+        return toYear(toLUTIndex(i + (4 - lut[i].day_of_week)));
     }
 
     /// ISO year begins with a monday of the week that is contained more than by half in the corresponding calendar year.
@@ -1289,15 +1362,9 @@ public:
     template <typename DateOrTime>
     [[nodiscard]] LUTIndex toFirstDayNumOfISOYearIndex(DateOrTime v) const
     {
-        const LUTIndex i = toLUTIndex(v);
-        auto iso_year = toISOYear(i);
-
-        const auto first_day_of_year = years_lut[iso_year - DATE_LUT_MIN_YEAR];
-        auto first_day_of_week_of_year = lut[first_day_of_year].day_of_week;
-
-        return LUTIndex{first_day_of_week_of_year <= 4
-            ? first_day_of_year + (1 - first_day_of_week_of_year)
-            : first_day_of_year + (8 - first_day_of_week_of_year)};
+        /// ISO week one contains the fourth day of the year. The table starts on a Monday.
+        const UInt32 january_fourth = years_lut[toISOYear(toLUTIndex(v)) - DATE_LUT_MIN_YEAR].toUnderType() + 3;
+        return LUTIndex{january_fourth / 7 * 7};
     }
 
     template <typename DateOrTime>
@@ -1343,7 +1410,9 @@ public:
                 return toISOWeek(shiftIntoLUTRange(toDayNum(v), cycles));
             }
 
-        return static_cast<UInt8>(1 + (toFirstDayNumOfWeek(v) - toDayNum(toFirstDayNumOfISOYearIndex(v))) / 7);
+        /// The ISO year starts on Monday, so integer division counts complete weeks.
+        const LUTIndex i = toLUTIndex(v);
+        return static_cast<UInt8>(1 + (i.toUnderType() - toFirstDayNumOfISOYearIndex(i).toUnderType()) / 7);
     }
 
     /// The week number together with its week-year, which is returned as a signed number, because it can
@@ -1542,11 +1611,13 @@ public:
             return toFirstDayNumOfWeek(v);
         }
 
-        /// Out of LUT range the day number must be clamped before any arithmetic, otherwise the subtraction below
-        /// overflows a signed day number. day_of_week % 7 maps Sunday (7) to 0, since the week starts on Sunday here.
+        /// Clamp before subtracting to avoid overflow. Here `% 7` counts days since Sunday.
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
-                return dayNumOfDayIndex(outOfRangeDayIndex(v) - (outOfRangeValues(v).day_of_week % 7));
+            {
+                const Int64 day_index = outOfRangeDayIndex(v);
+                return dayNumOfDayIndex(day_index - (dayOfWeekFromDayIndex(day_index) % 7));
+            }
 
         const auto day_of_week = toDayOfWeek(v);
         if constexpr (std::is_unsigned_v<DateOrTime> || std::is_same_v<DateOrTime, DayNum>)
@@ -1565,11 +1636,13 @@ public:
             return toLastDayNumOfWeek(v);
         }
 
-        /// Out of LUT range the day number must be clamped before any arithmetic, otherwise `v += 6` below
-        /// overflows a signed day number. day_of_week % 7 maps Sunday (7) to 0, since the week starts on Sunday here.
+        /// Clamp before adding six days to avoid overflow.
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
-                return dayNumOfDayIndex(outOfRangeDayIndex(v) + 6 - (outOfRangeValues(v).day_of_week % 7));
+            {
+                const Int64 day_index = outOfRangeDayIndex(v);
+                return dayNumOfDayIndex(day_index + 6 - (dayOfWeekFromDayIndex(day_index) % 7));
+            }
 
         const auto day_of_week = toDayOfWeek(v);
         v += 6;
