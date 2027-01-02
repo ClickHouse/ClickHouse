@@ -3904,7 +3904,7 @@ struct ConvertImpl
         BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions(),
         const UInt8 * source_null_map = nullptr)
     {
-        /// A `Decimal128` scale with a multiplier wider than 64 bits (see `DecimalUtils::getWholePart`) has a conversion to
+        /// A `Decimal128` scale with a multiplier wider than 64 bits (see `DecimalUtils::hasWideMultiplier128`) has a conversion to
         /// integers of its own, chosen once for the column, so that the conversion of the other scales keeps its code.
         if constexpr (std::is_same_v<FromDataType, DataTypeDecimal<Decimal128>> && std::is_same_v<Additions, void *>
             && IsDataTypeNumber<ToDataType> && !is_floating_point<typename ToDataType::FieldType>)

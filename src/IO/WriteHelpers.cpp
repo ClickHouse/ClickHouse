@@ -474,7 +474,7 @@ char * writeWideDecimalTextImpl(const T & value, UInt32 scale, bool negative, ch
             const U multiplier = static_cast<U>(DecimalUtils::scaleMultiplier<T>(scale));
             /// The multiplier of a scale above 19 takes more than 64 bits, and the division by it is a loop over the bits
             /// of the quotient. Two divisions by multipliers of 64 bits give the same quotient (see
-            /// `DecimalUtils::getWholePart`).
+            /// `DecimalUtils::hasWideMultiplier128`).
             const U whole = DecimalUtils::hasWideMultiplier128(scale)
                 ? magnitude / static_cast<U>(DecimalUtils::scaleMultiplier<T>(DecimalUtils::max_scale_of_64_bit_multiplier))
                     / static_cast<U>(DecimalUtils::scaleMultiplier<T>(scale - DecimalUtils::max_scale_of_64_bit_multiplier))
