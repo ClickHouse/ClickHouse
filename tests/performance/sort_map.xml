@@ -1,0 +1,26 @@
+<test>
+    <!-- The maps have equal keys, and many of them have several equal values before the first different one, as the labels of time series.
+         `Map(String, String)` has its own comparator, `numbers` uses the one for all maps. -->
+    <create_query>
+        CREATE TABLE sort_map (labels Map(String, String), numbers Map(String, UInt64)) ENGINE = MergeTree ORDER BY tuple()
+    </create_query>
+    <fill_query>
+        INSERT INTO sort_map
+        SELECT
+            map(
+                'cluster', 'cluster-' || toString(number % 2),
+                'container', 'main',
+                'job', 'job-' || toString(sipHash64(number) % 10),
+                'namespace', 'namespace-' || toString(sipHash64(number, 1) % 50),
+                'pod', 'pod-' || hex(sipHash64(number, 2))),
+            map('cluster', number % 2, 'job', sipHash64(number) % 10, 'pod', sipHash64(number, 2))
+        FROM numbers(1000000)
+        SETTINGS max_insert_threads = 1
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE sort_map FINAL</fill_query>
+
+    <query>SELECT labels FROM sort_map ORDER BY labels FORMAT Null</query>
+    <query>SELECT numbers FROM sort_map ORDER BY numbers FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS sort_map</drop_query>
+</test>
