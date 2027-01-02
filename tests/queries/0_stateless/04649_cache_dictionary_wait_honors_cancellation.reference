@@ -1,0 +1,15 @@
+--- max_execution_time ---
+Timeout exceeded
+stopped early
+--- KILL QUERY ---
+QUERY_WAS_CANCELLED
+stopped early
+--- update queue full: max_execution_time ---
+Timeout exceeded
+stopped early
+--- update queue full: KILL QUERY ---
+stopped early
+third lookup missed the cache
+--- not cancelled: timeout still fires at the configured budget ---
+source seems unavailable
+waited the configured budget

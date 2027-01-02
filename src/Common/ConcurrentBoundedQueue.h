@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <deque>
 #include <condition_variable>
 #include <mutex>
@@ -189,6 +190,22 @@ public:
         }
         push_condition.notify_all();
         return swap_container;
+    }
+
+    /// Removes the first element equal to `x`, if there is one.
+    void remove(const T & x)
+    {
+        {
+            std::lock_guard queue_lock(queue_mutex);
+
+            auto it = std::find(queue.begin(), queue.end(), x);
+            if (it == queue.end())
+                return;
+
+            queue.erase(it);
+        }
+
+        push_condition.notify_one();
     }
 
     /// Returns size of queue

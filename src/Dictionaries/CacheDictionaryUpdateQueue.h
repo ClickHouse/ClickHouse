@@ -152,6 +152,9 @@ public:
 
         If no worker runs for this queue and the thread pool gives no thread in update_queue_push_timeout_milliseconds,
         all pending update units are refused and an exception will be thrown.
+
+        If the query is cancelled while it waits for room in the queue or for a thread, an exception will be thrown.
+        The update unit is not left in the queue then, unless a worker has taken it already.
     */
     void tryPushToUpdateQueueOrThrow(CacheDictionaryUpdateUnitPtr<dictionary_key_type> & update_unit_ptr);
 
@@ -185,9 +188,16 @@ private:
     ThreadPool & update_pool;
 
     /// The jobs of this queue on `update_pool` that have not exited. A job exits when the queue is empty.
+    /// A job that a lookup is waiting for a thread for is counted as well.
     std::mutex workers_mutex;
     size_t running_workers = 0;
     std::condition_variable workers_finished;
+
+    /// A lookup is waiting for a thread of `update_pool` to start the first worker of this queue.
+    /// Only one lookup at a time does it, and it does not hold `workers_mutex` meanwhile.
+    /// The other lookups wait for `thread_wait_finished`.
+    bool is_waiting_for_thread = false;
+    std::condition_variable thread_wait_finished;
 };
 
 extern template class CacheDictionaryUpdateQueue<DictionaryKeyType::Simple>;
