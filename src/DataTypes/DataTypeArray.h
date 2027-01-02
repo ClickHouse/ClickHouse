@@ -35,9 +35,11 @@ public:
         return "Array";
     }
 
+    /// An experiment, not for merge: allow `Nullable(Array(T))` everywhere, to see what it changes for existing queries
+    /// and tables. See https://github.com/ClickHouse/ClickHouse/issues/115394.
     bool canBeInsideNullable() const override
     {
-        return false;
+        return true;
     }
 
     MutableColumnPtr createColumn() const override;
