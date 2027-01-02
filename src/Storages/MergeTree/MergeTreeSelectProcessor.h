@@ -188,6 +188,9 @@ public:
 
     Block getHeader() const { return result_header; }
 
+    /// Whether this is the second pass of lazy materialization over rows that the main read has already counted.
+    bool readsCountedRows() const;
+
     /// Reads a single MergeTreeReadTask in a stateless manner.
     /// Can be called concurrently and is used, for example, by SingleProjectionIndexReader.
     ChunkAndProgress readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const;

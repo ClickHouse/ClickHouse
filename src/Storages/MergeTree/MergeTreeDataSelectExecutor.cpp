@@ -150,6 +150,7 @@ namespace Setting
     extern const SettingsBool vector_search_with_rescoring;
     extern const SettingsBool use_skip_indexes_for_top_k;
     extern const SettingsBool use_statistics_for_part_pruning;
+    extern const SettingsUInt64 min_marks_per_part_to_load_statistics;
     extern const SettingsBool use_partition_minmax_for_primary_key_pruning;
     extern const SettingsUInt64 max_rows_to_read_leaf;
     extern const SettingsOverflowMode read_overflow_mode_leaf;
@@ -160,6 +161,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char slowdown_index_analysis_per_part[];
+    extern const char pause_before_primary_key_exclusion_search[];
 }
 
 namespace ErrorCodes
@@ -433,7 +435,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     const StorageMetadataPtr & metadata_snapshot,
     const KeyCondition & key_condition,
     const Settings & settings,
-    LoggerPtr log)
+    LoggerPtr log,
+    QueryStatus * query_status)
 {
     size_t rows_count = 0;
 
@@ -448,7 +451,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     for (const auto & part : parts)
     {
         MarkRanges part_ranges = markRangesFromPKRange(
-            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log);
+            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log,
+            /*stop_at_first_match=*/false, query_status);
         for (const auto & range : part_ranges)
             rows_count += part.data_part->index_granularity->getRowsCountInRange(range);
     }
@@ -672,7 +676,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
         /// read) into the relative `SAMPLE 0.1` (how much data to read).
         size_t approx_total_rows = 0;
         if (relative_sample_size > 1 || relative_sample_offset > 1)
-            approx_total_rows = getApproximateTotalRowsToRead(parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log);
+            approx_total_rows = getApproximateTotalRowsToRead(
+                parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log, context->getProcessListElementSafe().get());
 
         if (relative_sample_size > 1)
         {
@@ -1257,6 +1262,104 @@ std::expected<void, PreformattedMessage> MergeTreeDataSelectExecutor::canUseInde
 }
 
 
+namespace
+{
+
+VectorWithMemoryTracking<std::pair<String, DataTypePtr>> getRequiredColumnTypesForStatistics(
+    const StorageMetadataPtr & metadata_snapshot,
+    const NameSet & required_columns)
+{
+    VectorWithMemoryTracking<std::pair<String, DataTypePtr>> result;
+    result.reserve(required_columns.size());
+    const auto & metadata_columns = metadata_snapshot->getColumns();
+    for (const auto & column_name : required_columns)
+    {
+        auto metadata_column = metadata_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+        result.emplace_back(column_name, metadata_column ? metadata_column->type : nullptr);
+    }
+    return result;
+}
+
+bool partCanMatchStatistics(
+    const IMergeTreeDataPart & part,
+    StatisticsPartPruner & statistics_pruner,
+    const ColumnsDescription & metadata_columns,
+    const VectorWithMemoryTracking<std::pair<String, DataTypePtr>> & required_column_types,
+    Estimates estimates,
+    LoggerPtr log)
+{
+    /// The statistics describe the values as they are stored in the part. When the part stores a
+    /// column with a type different from the current metadata, a read converts the values to the
+    /// current type (`IMergeTreeReader::performRequiredConversions`), so the statistics do not
+    /// describe what the query sees, unless the conversion keeps the representation (e.g. an
+    /// extended `Enum`). This happens independently of the mutations snapshot: e.g. with
+    /// `apply_mutations_on_fly = 0` the pending `MODIFY COLUMN` is not in the snapshot, and after
+    /// `KILL MUTATION` it is gone, while the conversion on read still happens.
+    /// Only the required columns are checked: the estimates may hold every column of the part.
+    for (const auto & [column_name, metadata_type] : required_column_types)
+    {
+        auto it = estimates.find(column_name);
+        if (it == estimates.end())
+            continue;
+
+        /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+        auto part_column = part.tryGetColumnForTable(column_name, metadata_columns);
+        if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
+            estimates.erase(it);
+    }
+
+    if (!statistics_pruner.checkPartCanMatch(estimates).can_be_true)
+    {
+        LOG_TRACE(log, "Part {} pruned by statistics", part.name);
+        return false;
+    }
+    return true;
+}
+
+}
+
+bool MergeTreeDataSelectExecutor::canUseStatisticsForPartPruning(
+    const MergeTreeData & data,
+    const SelectQueryInfo & query_info,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::use_statistics_for_part_pruning]
+        && !query_info.isFinal()
+        && !(mutations_snapshot && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
+        && !data.hasEnabledMaskingPolicies(context)
+        && !query_info.row_level_filter
+        && !getEffectiveRowPolicyFilter(data, context);
+}
+
+bool MergeTreeDataSelectExecutor::canPartMatchFilterByStatistics(
+    const MergeTreeData::DataPartPtr & part,
+    size_t num_marks,
+    const StorageMetadataPtr & metadata_snapshot,
+    const ActionsDAG::Node & filter_node,
+    const ContextPtr & context,
+    LoggerPtr log)
+{
+    if (!part || part->isProjectionPart())
+        return true;
+
+    StatisticsPartPruner statistics_pruner(metadata_snapshot, filter_node, context);
+    if (statistics_pruner.isUseless())
+        return true;
+
+    const NameSet required_columns = statistics_pruner.getRequiredColumns();
+    std::optional<Estimates> estimates = part->tryGetEstimatesFromMemory(required_columns);
+    if (!estimates && num_marks >= context->getSettingsRef()[Setting::min_marks_per_part_to_load_statistics])
+        estimates = part->getEstimates(required_columns);
+
+    if (!estimates)
+        return true;
+
+    return partCanMatchStatistics(
+        *part, statistics_pruner, metadata_snapshot->getColumns(),
+        getRequiredColumnTypesForStatistics(metadata_snapshot, required_columns), std::move(*estimates), log);
+}
+
 RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     const RangesInDataParts & parts,
     const StorageMetadataPtr & metadata_snapshot,
@@ -1295,15 +1398,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     ///    which is reported to the client, reveals the values of the hidden rows. The policy is
     ///    either pushed into this read (possibly from a wrapper such as `Alias`) or belongs to
     ///    this table and is applied above the read (e.g. for a child of `Merge`).
-    if (!settings[Setting::use_statistics_for_part_pruning]
-        || query_info.isFinal()
-        || (mutations_snapshot && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
-        || (!parts.empty() && parts.front().data_part->storage.hasEnabledMaskingPolicies(context))
-        || query_info.row_level_filter
-        || (!parts.empty() && getEffectiveRowPolicyFilter(parts.front().data_part->storage, context)))
-    {
+    if (parts.empty() || !canUseStatisticsForPartPruning(parts.front().data_part->storage, query_info, mutations_snapshot, context))
         return parts;
-    }
 
     if (!query_info.filter_actions_dag)
         return parts;
@@ -1315,47 +1411,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         return parts;
 
     const NameSet required_columns = statistics_pruner.getRequiredColumns();
-
-    /// The current types of the required columns, resolved once for all parts (`nullptr` if absent).
-    std::vector<std::pair<String, DataTypePtr>> required_column_types;
-    required_column_types.reserve(required_columns.size());
-    const auto & metadata_columns = metadata_snapshot->getColumns();
-    for (const auto & column_name : required_columns)
-    {
-        auto metadata_column = metadata_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-        required_column_types.emplace_back(column_name, metadata_column ? metadata_column->type : nullptr);
-    }
-
-    /// Whether the part can match the filter by its estimates.
-    auto part_can_match = [&](const RangesInDataPart & part, Estimates estimates)
-    {
-        /// The statistics describe the values as they are stored in the part. When the part stores a
-        /// column with a type different from the current metadata, a read converts the values to the
-        /// current type (`IMergeTreeReader::performRequiredConversions`), so the statistics do not
-        /// describe what the query sees, unless the conversion keeps the representation (e.g. an
-        /// extended `Enum`). This happens independently of the mutations snapshot: e.g. with
-        /// `apply_mutations_on_fly = 0` the pending `MODIFY COLUMN` is not in the snapshot, and after
-        /// `KILL MUTATION` it is gone, while the conversion on read still happens.
-        /// Only the required columns are checked: the estimates may hold every column of the part.
-        for (const auto & [column_name, metadata_type] : required_column_types)
-        {
-            auto it = estimates.find(column_name);
-            if (it == estimates.end())
-                continue;
-
-            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
-            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
-            if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
-                estimates.erase(it);
-        }
-
-        if (!statistics_pruner.checkPartCanMatch(estimates).can_be_true)
-        {
-            LOG_TRACE(log, "Part {} pruned by statistics", part.data_part->name);
-            return false;
-        }
-        return true;
-    };
+    const auto required_column_types = getRequiredColumnTypesForStatistics(metadata_snapshot, required_columns);
 
     /// Statistics that are already in memory cost nothing, so the parts with them are always pruned.
     /// Only the parts whose statistics would be loaded count for the size of the read.
@@ -1377,7 +1433,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         else if (auto estimates = parts[i].data_part->tryGetEstimatesFromMemory(required_columns))
         {
             decided_without_loading[i] = true;
-            can_match_without_loading[i] = part_can_match(parts[i], std::move(*estimates));
+            can_match_without_loading[i] = partCanMatchStatistics(
+                *parts[i].data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, std::move(*estimates), log);
         }
         else
             parts_to_load_statistics.push_back(parts[i]);
@@ -1424,7 +1481,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             }
             else if (load_statistics)
             {
-                can_match = part_can_match(part, std::move(parts_estimates[part_index]));
+                can_match = partCanMatchStatistics(
+                    *part.data_part, statistics_pruner, metadata_snapshot->getColumns(), required_column_types, std::move(parts_estimates[part_index]), log);
             }
 
             if (can_match)
@@ -1664,7 +1722,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             params.pk_to_minmax_slot,
             params.settings,
             log,
-            params.stop_at_first_match);
+            params.stop_at_first_match,
+            params.query_status.get());
 
         stats.primary_key.search_algorithm.store(ranges.ranges.search_algorithm, std::memory_order_relaxed);
         stats.primary_key.granules_dropped.fetch_add(total_marks_count - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -2922,7 +2981,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         part_with_ranges.data_part,
@@ -2936,7 +2996,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -2951,7 +3012,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         LoadedMergeTreeDataPartInfoForReader(part, /*alter_conversions_=*/ nullptr),
@@ -2965,7 +3027,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -2980,7 +3043,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     MarkRanges res;
 
@@ -3464,12 +3528,39 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             part.getIndexGranularityInfo().fixed_index_granularity,
             part.getIndexGranularityInfo().index_granularity_bytes);
 
+        /// Set when the query reaches its execution deadline with `timeout_overflow_mode = 'break'`: `checkTimeLimit`
+        /// returns false instead of throwing, and the search accepts the remaining ranges whole.
+        bool deadline_reached = false;
+
         GenericExclusionSearchSettings search_settings
         {
             .coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity],
             .max_steps = settings[Setting::merge_tree_generic_exclusion_search_max_steps],
             .min_marks_for_seek = min_marks_for_seek,
             .stop_at_first_match = stop_at_first_match,
+            .stop_requested = &deadline_reached,
+        };
+
+        FailPointInjection::pauseFailPoint(FailPoints::pause_before_primary_key_exclusion_search);
+
+        /// A single part can take a long time to analyze. Check the cancellation flag at each probe,
+        /// but amortize the clock and mutex in `checkTimeLimit` when the query is still running.
+        static constexpr size_t probes_per_time_limit_check = 256;
+        size_t probes = 0;
+        auto check_range_with_cancellation = [&](const MarkRange & mark_range)
+        {
+            if (query_status)
+            {
+                const bool need_time_limit_check = query_status->isKilled() || probes % probes_per_time_limit_check == 0;
+                ++probes;
+                if (need_time_limit_check && !query_status->checkTimeLimit())
+                {
+                    /// The range is not evaluated: the search accepts it whole and not as an exact range.
+                    deadline_reached = true;
+                    return BoolMask(true, true);
+                }
+            }
+            return check_in_range(mark_range, BoolMask());
         };
 
         GenericExclusionSearchResult search_result;
@@ -3479,7 +3570,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         {
             search_result = genericExclusionSearch(
                 part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
+                check_range_with_cancellation,
                 search_settings,
                 /*collect_exact_ranges=*/ true);
 
@@ -3509,7 +3600,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
             search_result = genericExclusionSearch(
                 part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
+                check_range_with_cancellation,
                 search_settings,
                 /*collect_exact_ranges=*/ false);
         }
@@ -3521,11 +3612,15 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             ProfileEvents::increment(ProfileEvents::IndexGenericExclusionSearchStepLimitReached);
         LOG_TRACE(
             log,
-            "Used generic exclusion search {}over index for part {} with {} steps{}",
+            "Used generic exclusion search {}over index for part {} with {} steps{}{}",
             exact_ranges ? "with exact ranges " : "",
             part_name,
             search_result.num_steps,
-            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
+            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "",
+            search_result.stopped ? " (execution deadline reached, remaining ranges were accepted without checks)" : "");
+
+        if (query_status)
+            query_status->checkTimeLimit();
     }
     else
     {
@@ -4022,6 +4117,16 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     /// We need to sort the result ranges ascendingly
                     auto rows = vector_search_results.rows;
                     std::sort(rows.begin(), rows.end());
+
+                    /// The row numbers are read from the index file, so they can be anything if the file is damaged.
+                    const size_t first_mark = index_mark * skip_index_granularity;
+                    const size_t rows_in_index_granule = index_granularity.getRowsCountInRange(
+                        first_mark, std::min<size_t>(marks_count, first_mark + skip_index_granularity));
+                    if (!rows.empty() && rows.back() >= rows_in_index_granule)
+                        throw Exception(
+                            ErrorCodes::INCORRECT_DATA,
+                            "Vector similarity index {} returned row {}, but its granule has {} rows. Please drop the index and create it again.",
+                            backQuote(index_helper->index.name), rows.back(), rows_in_index_granule);
 #ifndef NDEBUG
                     /// Duplicates should in theory not be possible but better be safe than sorry ...
                     const bool has_duplicates = std::adjacent_find(rows.begin(), rows.end()) != rows.end();
