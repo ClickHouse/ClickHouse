@@ -54,6 +54,8 @@
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Utils.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -702,6 +704,19 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
         execution_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(expr_list, execution_context);
+
+    /// Only the "default default" of a column is a bare literal in the list. The literal alone loses the column's type,
+    /// e.g. `Enum8`, which the expressions that read the column need.
+    for (auto & node : expression->as<ListNode &>().getNodes())
+    {
+        if (node->getNodeType() != QueryTreeNodeType::CONSTANT)
+            continue;
+
+        const auto & type = columns.get(node->getAlias()).type;
+        auto typed_default = std::make_shared<ConstantNode>(type->createColumnConstWithDefaultValue(1), type);
+        typed_default->setAlias(node->getAlias());
+        node = std::move(typed_default);
+    }
 
     ColumnsDescription fake_column_descriptions{};
     /// The analyzer builds a `Nested` prefix (`n` for `n.a`, `n.b`) from these columns in their order, which must be the table's.

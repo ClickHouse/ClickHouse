@@ -32,6 +32,7 @@
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -547,11 +548,16 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & i
         addDummyColumnWithRowCount(header, 0);
 
     auto context_copy = createContextForDefaultExpressions();
-    auto dag = DB::evaluateMissingDefaults(header, requested_columns, buildCombinedColumnsForDefaultExpressions(), context_copy);
+    auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+    auto dag = DB::evaluateMissingDefaults(header, requested_columns, combined_columns, context_copy);
 
     ExpressionActionsPtr actions;
     if (dag)
     {
+        /// An expression may read a subcolumn of a column that is in the block only as a whole.
+        auto extracting_subcolumns_dag
+            = createSubcolumnsExtractionActions(header, dag->getRequiredColumnsNames(), context_copy, &combined_columns);
+        dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag));
         dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
         actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
     }
