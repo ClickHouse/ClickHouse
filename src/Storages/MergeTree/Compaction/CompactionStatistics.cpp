@@ -423,17 +423,30 @@ std::optional<UInt64> boundFixedGranuleSkipIndexData(
 /// written index (a rebuilt projection). `output_uncompressed_bytes` is the uncompressed volume the merge writes,
 /// which exceeds the source parts' columns when the merge synthesizes values (columns added by `ALTER ADD COLUMN`
 /// that some source part lacks): the writer computes the adaptive granularity from the output block.
-UInt64 estimatePackedSkipIndexAccumulators(
+/// `estimated_output_granules` is the granule count of the written part when no source part gives it.
+///
+/// The same pass also estimates the serialized (encoded) data and marks of all the indexes, which a packed output
+/// part keeps in its archive (`DataPartStorageOnDiskPacked::writeFile`), whatever `packed_skip_index_max_bytes` is:
+/// the bound by the source files above when there is one, otherwise the bound of the current definition
+/// (`boundFixedGranuleSkipIndexData`, or `boundRegroupedSkipIndexData` when source parts are known), otherwise twice
+/// the uncompressed volume the merge writes (a `minmax` granule holds two of its rows) plus the marks - an estimate
+/// rather than a bound, for the index types whose data no definition bounds.
+struct SkipIndexWriteEstimate
+{
+    UInt64 packed_accumulators = 0;
+    UInt64 serialized_bytes = 0;
+};
+
+SkipIndexWriteEstimate estimateSkipIndexWrites(
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettings & settings,
     const ContextPtr & context,
     const MergeTreeDataPartsVector & source_parts,
     UInt64 output_uncompressed_bytes,
+    UInt64 estimated_output_granules,
     UInt64 compress_block_size)
 {
     const UInt64 spill_threshold = settings[MergeTreeSetting::packed_skip_index_max_bytes];
-    if (spill_threshold == 0)
-        return 0;
 
     const UInt64 per_substream_worst_case = saturatingAdd(
         saturatingStreamsTimesBuffer(2, saturatingAdd(spill_threshold, compress_block_size)),
@@ -447,7 +460,7 @@ UInt64 estimatePackedSkipIndexAccumulators(
     /// Then the merged index has more granules (and marks) than the source parts together, and its data grows with
     /// them, so the source files are scaled by the ratio of the granule counts.
     UInt64 source_granules = 0;
-    UInt64 output_granules = 0;
+    UInt64 output_granules = estimated_output_granules;
     if (source_sizes_known)
     {
         UInt64 rows = 0;
@@ -473,11 +486,22 @@ UInt64 estimatePackedSkipIndexAccumulators(
             static_cast<UInt64>((static_cast<unsigned __int128>(remainder) * output_granules + source_granules - 1) / source_granules));
     };
 
-    UInt64 result = 0;
+    /// The bound is of the uncompressed data; a codec can expand incompressible data a little (by less than 1/128
+    /// for `LZ4` and `ZSTD`), and every compressed block adds its checksum and header.
+    const auto encoded_index_data_bound = [&](UInt64 data_bound) -> UInt64
+    {
+        const UInt64 compressed_blocks = data_bound / std::max<UInt64>(compress_block_size, 1) + 1;
+        return saturatingAdd(saturatingAdd(data_bound, data_bound / 128), saturatingStreamsTimesBuffer(compressed_blocks, 64));
+    };
+
+    SkipIndexWriteEstimate result;
     forEachMaterializedSkipIndex(metadata_snapshot, settings, context, [&](const IndexDescription & index_description, const IMergeTreeIndex & index)
     {
         const UInt64 worst_case = saturatingStreamsTimesBuffer(index.getSubstreams().size(), per_substream_worst_case);
         UInt64 estimate = worst_case;
+        const UInt64 index_output_marks_bytes = saturatingStreamsTimesBuffer(
+            index.getSubstreams().size(), saturatingStreamsTimesBuffer(output_granules, MARK_BYTES_ON_DISK));
+        std::optional<UInt64> serialized_bytes;
         if (source_sizes_known)
         {
             UInt64 source_data_bytes = 0;
@@ -523,22 +547,30 @@ UInt64 estimatePackedSkipIndexAccumulators(
                 /// of it, so they do not bound the data. Use the bound of the current definition instead, and the
                 /// worst case for an index type that has none.
                 if (auto data_bound = boundFixedGranuleSkipIndexData(index_description, index, output_granules))
-                {
-                    /// The bound is of the uncompressed data; a codec can expand incompressible data a little (by
-                    /// less than 1/128 for `LZ4` and `ZSTD`), and every compressed block adds its checksum and header.
-                    const UInt64 compressed_blocks = *data_bound / std::max<UInt64>(compress_block_size, 1) + 1;
-                    const UInt64 encoded_data_bound = saturatingAdd(
-                        saturatingAdd(*data_bound, *data_bound / 128),
-                        saturatingStreamsTimesBuffer(compressed_blocks, 64));
-                    source_index_bytes = saturatingAdd(encoded_data_bound, std::max(source_marks_bytes, output_marks_bytes));
-                }
+                    source_index_bytes = saturatingAdd(encoded_index_data_bound(*data_bound), std::max(source_marks_bytes, output_marks_bytes));
                 else
                     stored_in_every_part = false;
             }
             if (stored_in_every_part)
+            {
                 estimate = std::min(worst_case, saturatingStreamsTimesBuffer(2, source_index_bytes));
+                serialized_bytes = source_index_bytes;
+            }
         }
-        result = saturatingAdd(result, estimate);
+        if (spill_threshold != 0)
+            result.packed_accumulators = saturatingAdd(result.packed_accumulators, estimate);
+
+        if (!serialized_bytes)
+        {
+            std::optional<UInt64> data_bound = boundFixedGranuleSkipIndexData(index_description, index, output_granules);
+            if (!data_bound && source_sizes_known && isRegroupedSkipIndexDataUnbounded(index_description))
+                data_bound = boundRegroupedSkipIndexData(index_description, index, source_parts, output_granules);
+            if (data_bound)
+                serialized_bytes = saturatingAdd(encoded_index_data_bound(*data_bound), index_output_marks_bytes);
+            else
+                serialized_bytes = saturatingAdd(saturatingStreamsTimesBuffer(2, output_uncompressed_bytes), index_output_marks_bytes);
+        }
+        result.serialized_bytes = saturatingAdd(result.serialized_bytes, *serialized_bytes);
     });
     return result;
 }
@@ -3578,10 +3610,9 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// With packing enabled, the in-memory accumulators of those substreams come on top of their buffers.
     /// Patch parts rewrite the indexed values but store no skip indexes of their own, so including them
     /// disables the cap by the source parts' index bytes for a merge that applies patches.
-    output_memory = saturatingAdd(
-        output_memory,
-        estimatePackedSkipIndexAccumulators(
-            metadata_snapshot, settings, context, source_and_patch_parts, output_uncompressed_bytes, skip_index_block_size));
+    const SkipIndexWriteEstimate skip_index_writes = estimateSkipIndexWrites(
+        metadata_snapshot, settings, context, source_and_patch_parts, output_uncompressed_bytes, output_granules, skip_index_block_size);
+    output_memory = saturatingAdd(output_memory, skip_index_writes.packed_accumulators);
 
     /// The primary index is one more writer chain held for the whole merge: `MergedBlockOutputStream`
     /// rewrites the primary key, and `MergeTreeDataPartWriterOnDisk::initPrimaryIndex` opens the `primary`
@@ -3605,22 +3636,45 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// Spilling also starts only past the budget, after one more chunk is allocated. So an archive with a budget
     /// holds at most the budget plus one maximal chunk per file open at once (a data and a marks file per stream,
     /// the same for each skip index stream, and the primary index), plus one more chunk.
-    const auto packed_archive_cap = [](UInt64 max_bytes_to_buffer, size_t writer_streams, size_t skip_index_writer_streams) -> UInt64
+    const auto packed_archive_files = [](size_t writer_streams, size_t skip_index_writer_streams) -> UInt64
     {
-        const UInt64 open_files = saturatingAdd(
+        return saturatingAdd(
             saturatingAdd(saturatingStreamsTimesBuffer(writer_streams, 2), saturatingStreamsTimesBuffer(skip_index_writer_streams, 2)), 2);
+    };
+    const auto packed_archive_cap = [&](UInt64 max_bytes_to_buffer, size_t writer_streams, size_t skip_index_writer_streams) -> UInt64
+    {
+        const UInt64 open_files = packed_archive_files(writer_streams, skip_index_writer_streams);
         return saturatingAdd(max_bytes_to_buffer, saturatingStreamsTimesBuffer(saturatingAdd(open_files, 1), PackedFilesWriter::MAX_CHUNK_SIZE));
+    };
+    /// `PackedFilesWriter::Data` keeps a file in chunks that double from `PackedFilesWriter::INITIAL_CHUNK_SIZE` up to
+    /// `PackedFilesWriter::MAX_CHUNK_SIZE`, and the unused tail of the last chunk stays allocated until the archive is
+    /// destroyed: a file just above 65280 bytes holds 130816. A file of N bytes holds less than
+    /// 2 * N + INITIAL_CHUNK_SIZE: while the chunks double, the last one is at most the sum of the previous ones plus
+    /// INITIAL_CHUNK_SIZE, and afterwards its unused tail is below MAX_CHUNK_SIZE, which the file already exceeds. The
+    /// small metadata files of the part (`checksums.txt`, `columns.txt`, ...) take a first chunk each as well.
+    constexpr UInt64 packed_archive_metadata_files = 16;
+    const auto packed_archive_capacity = [&](UInt64 file_bytes, size_t writer_streams, size_t skip_index_writer_streams) -> UInt64
+    {
+        const UInt64 files = saturatingAdd(packed_archive_files(writer_streams, skip_index_writer_streams), packed_archive_metadata_files);
+        return saturatingAdd(
+            saturatingStreamsTimesBuffer(file_bytes, 2), saturatingStreamsTimesBuffer(files, PackedFilesWriter::INITIAL_CHUNK_SIZE));
     };
 
     /// A packed output part does not stream its files out: `DataPartStorageOnDiskPacked::writeFile` routes them
     /// into `PackedFilesWriter`, which keeps the encoded contents of every file until the part is finalized,
     /// moving the largest ones to temporary files only past `max_bytes_to_buffer_for_packed_part` (0 means no
     /// limit). That archive grows with the part, so the per-stream bounds above do not cover it: price the
-    /// encoded data and marks the merge writes, capped by what the spill budget really bounds (packed_archive_cap).
+    /// encoded data and marks the merge writes, and the serialized skip indexes, which the archive holds as well,
+    /// at the capacity of their chunks (packed_archive_capacity), capped by what the spill budget really bounds
+    /// (packed_archive_cap).
     if (future_part.part_format.storage_type == MergeTreeDataPartStorageType::Packed)
     {
-        UInt64 packed_archive_bytes = saturatingAdd(
-            multipart_written_bytes, saturatingStreamsTimesBuffer(output_encoded_marks_bytes_per_stream, output_streams));
+        UInt64 packed_archive_bytes = packed_archive_capacity(
+            saturatingAdd(
+                saturatingAdd(multipart_written_bytes, saturatingStreamsTimesBuffer(output_encoded_marks_bytes_per_stream, output_streams)),
+                skip_index_writes.serialized_bytes),
+            output_streams,
+            skip_index_streams);
         if (const UInt64 max_bytes_to_buffer = settings[MergeTreeSetting::max_bytes_to_buffer_for_packed_part]; max_bytes_to_buffer != 0)
             packed_archive_bytes = std::min(packed_archive_bytes, packed_archive_cap(max_bytes_to_buffer, output_streams, skip_index_streams));
         output_memory = saturatingAdd(output_memory, packed_archive_bytes);
@@ -4166,18 +4220,20 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 /// `packed_skip_index_max_bytes` cannot be overridden in a projection's WITH SETTINGS, so the
                 /// packing accumulators of those writers follow the table setting. The temporary projection
                 /// parts do not exist yet, so no source part bounds their volume.
+                const SkipIndexWriteEstimate projection_skip_index_writes = estimateSkipIndexWrites(
+                    projection.metadata, settings, context, /*source_parts=*/ {}, projection_uncompressed_bytes, projection_granules,
+                    projection_skip_index_block_size);
                 const UInt64 projection_skip_index_eager_buffers = saturatingAdd(
                     saturatingStreamsTimesBuffer(
                         projection_skip_index_streams, eager_stream_buffers_with_marks(projection_skip_index_block_size)),
-                    estimatePackedSkipIndexAccumulators(
-                        projection.metadata, settings, context, /*source_parts=*/ {}, projection_uncompressed_bytes,
-                        projection_skip_index_block_size));
+                    projection_skip_index_writes.packed_accumulators);
                 /// A packed parent part gives every projection its own packed storage
                 /// (DataPartStorageOnDiskPacked::getProjection), with its own PackedFilesWriter: the temporary
                 /// projection parts and the read-back result are buffered in an archive of their own while
-                /// the parent's archive (priced above from the base columns only) stays live. Price it like
+                /// the parent's archive (priced above without the projections) stays live. Price it like
                 /// the parent's: the encoded data and marks of the rebuilt projection, at the wider of the
-                /// two formats it is written in, capped by the projection's own spill budget.
+                /// two formats it is written in, and its serialized skip indexes, at the capacity of their
+                /// chunks, capped by the projection's own spill budget.
                 UInt64 projection_packed_archive_bytes = 0;
                 if (future_part.part_format.storage_type == MergeTreeDataPartStorageType::Packed)
                 {
@@ -4193,7 +4249,12 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                             projection_encoded_marks_bytes_per_stream(temp_projection_is_compact), projection_streams),
                         saturatingStreamsTimesBuffer(
                             projection_encoded_marks_bytes_per_stream(read_back_projection_is_compact), read_back_streams));
-                    projection_packed_archive_bytes = saturatingAdd(projection_encoded_bytes, projection_archive_marks_bytes);
+                    projection_packed_archive_bytes = packed_archive_capacity(
+                        saturatingAdd(
+                            saturatingAdd(projection_encoded_bytes, projection_archive_marks_bytes),
+                            projection_skip_index_writes.serialized_bytes),
+                        projection_writer_streams,
+                        projection_skip_index_streams);
                     if (const UInt64 max_bytes_to_buffer = projection_settings[MergeTreeSetting::max_bytes_to_buffer_for_packed_part];
                         max_bytes_to_buffer != 0)
                         projection_packed_archive_bytes = std::min(
