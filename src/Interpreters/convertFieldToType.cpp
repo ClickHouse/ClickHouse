@@ -2738,10 +2738,13 @@ Field getColumnFieldInUUIDLayout(const IColumn & column, size_t row, const IData
             Field res = column[row];
             return convertFieldToType(res, type);
         }
+        /// The active alternative has a `UUID2` value. `convertFieldToType` keeps a `Field` that the `Variant` accepts
+        /// as is, so only normalize the `UUID2` leaves and keep the other leaves as they are in the column (e.g. a `Bool`
+        /// element of a `Tuple(Bool, UUID2)` alternative stays `UInt64`).
         return getColumnFieldInUUIDLayout(
             column_variant.getVariantByGlobalDiscriminator(discriminator),
             column_variant.offsetAt(row),
-            alternative_type, convert_leaves_to_type);
+            alternative_type, /* convert_leaves_to_type = */ false);
     }
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
