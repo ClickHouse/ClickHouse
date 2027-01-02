@@ -357,12 +357,14 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
     auto proj_index = buildDAGIndex(*info.before_aggregation);
 
     /// A constant column of `UNION ALL`, and every column of a view in some versions, is wrapped in `materialize`.
+    /// A block-dependent function such as `isConstant` can have another value for the argument without the wrapper.
+    const bool skip_trivial_wrappers = !query.dag->hasBlockDependentFunctions();
     MatchedTrees::Matches matches = matchTrees(
         info.before_aggregation->getOutputs(),
         *query.dag,
         false /* check_monotonicity */,
         max_set_size_for_match,
-        true /* skip_trivial_wrappers */);
+        skip_trivial_wrappers);
     auto matched_aggregates = matchAggregateFunctions(info, aggregates, matches, query_index, proj_index);
     if (!matched_aggregates)
         return {};

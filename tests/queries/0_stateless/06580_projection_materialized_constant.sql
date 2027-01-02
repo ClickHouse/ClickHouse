@@ -25,6 +25,14 @@ CREATE TABLE t_match
 ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_match SELECT number % 10, toString(number % 2) FROM numbers(1000);
 
+CREATE TABLE t_is_constant
+(
+    v UInt32,
+    PROJECTION p (SELECT v + 100 * isConstant(arrayAll(x -> 1, [v])) AS k, count() GROUP BY k)
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_is_constant SELECT number % 10 FROM numbers(1000);
+
 SELECT 'aggregate projection, exception';
 SELECT count(), sum(c) FROM (SELECT if(v < 100, v, intDiv(v, materialize(0))) AS k, count() AS c FROM t_aggregate GROUP BY k);
 
@@ -83,7 +91,14 @@ SELECT count(), sum(c)
 FROM (SELECT materialize(v) + materialize(1) AS k, count() AS c FROM t_match GROUP BY k)
 SETTINGS force_optimize_projection_name = 'p_expression';
 
+-- The projection has the value of `isConstant` for the constant that `arrayAll` returns.
+SELECT 'isConstant distinguishes materialize from its argument';
+SET force_optimize_projection = 0;
+SELECT max(k) FROM (SELECT v + 100 * isConstant(materialize(arrayAll(x -> 1, [v]))) AS k, count() FROM t_is_constant GROUP BY k);
+SELECT max(k) FROM (SELECT DISTINCT v + 100 * isConstant(materialize(arrayAll(x -> 1, [v]))) AS k FROM t_is_constant);
+
 DROP TABLE t_aggregate;
 DROP TABLE t_partition;
 DROP TABLE t_normal;
 DROP TABLE t_match;
+DROP TABLE t_is_constant;

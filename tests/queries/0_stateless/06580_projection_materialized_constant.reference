@@ -19,3 +19,6 @@ normal projection, constants of UNION ALL
 materialize does not prevent a match
 1	100
 10	1000
+isConstant distinguishes materialize from its argument
+9
+9
