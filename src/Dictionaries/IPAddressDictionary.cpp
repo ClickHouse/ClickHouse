@@ -344,6 +344,11 @@ ColumnUInt8::Ptr IPAddressDictionary::hasKeys(const Columns & key_columns, const
     auto result = ColumnUInt8::create(rows);
     auto & out = result->getData();
 
+    /// A two-element key (address, prefix length) names one subnet exactly, as in `getItemsByTwoKeyColumnsImpl`.
+    const ColumnVector<UInt8> * prefix_column = nullptr;
+    if (key_columns.size() == 2)
+        prefix_column = &assert_cast<const ColumnVector<UInt8> &>(*key_columns.back());
+
     size_t keys_found = 0;
 
     TypeIndex type_id = first_column->getDataType();
@@ -354,7 +359,8 @@ ColumnUInt8::Ptr IPAddressDictionary::hasKeys(const Columns & key_columns, const
         for (const auto i : collections::range(0, rows))
         {
             auto addrv4 = *reinterpret_cast<const UInt32 *>(first_column->getDataAt(i).data());
-            auto found = tryLookupIPv4(addrv4, addrv6_buf);
+            auto found = prefix_column ? tryLookupSubnetIPv4(addrv4, prefix_column->getElement(i), addrv6_buf)
+                                       : tryLookupIPv4(addrv4, addrv6_buf);
             out[i] = (found != ipNotFound());
             keys_found += out[i];
         }
@@ -366,7 +372,8 @@ ColumnUInt8::Ptr IPAddressDictionary::hasKeys(const Columns & key_columns, const
             auto addr = first_column->getDataAt(i);
             if (addr.size() != IPV6_BINARY_LENGTH)
                 throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected key FixedString(16)");
-            auto found = tryLookupIPv6(reinterpret_cast<const uint8_t *>(addr.data()));
+            const auto * addrv6 = reinterpret_cast<const uint8_t *>(addr.data());
+            auto found = prefix_column ? tryLookupSubnetIPv6(addrv6, prefix_column->getElement(i)) : tryLookupIPv6(addrv6);
             out[i] = (found != ipNotFound());
             keys_found += out[i];
         }
@@ -1148,6 +1155,60 @@ IPAddressDictionary::RowIdxConstIter IPAddressDictionary::tryLookupIPv6(const ui
         return lookupIP<IPv4Container>(addrv4);
     }
     return lookupIP<IPv6Container>(addr);
+}
+
+IPAddressDictionary::RowIdxConstIter IPAddressDictionary::tryLookupSubnetIPv4(UInt32 addr, UInt16 prefix, uint8_t * buf) const
+{
+    if (std::get_if<IPv6Container>(&ip_column))
+    {
+        /// An IPv6 dictionary stores an IPv4 subnet as its IPv4-mapped address with the prefix length plus 96.
+        mapIPv4ToIPv6(addr, buf);
+        return lookupSubnet<IPv6Container>(buf, static_cast<UInt16>(prefix + 96));
+    }
+    return lookupSubnet<IPv4Container>(addr, prefix);
+}
+
+IPAddressDictionary::RowIdxConstIter IPAddressDictionary::tryLookupSubnetIPv6(const uint8_t * addr, UInt16 prefix) const
+{
+    if (std::get_if<IPv4Container>(&ip_column))
+    {
+        bool is_mapped = false;
+        UInt32 addrv4 = mappedIPv4ToBinary(addr, is_mapped);
+        if (!is_mapped || prefix < 96)
+            return ipNotFound();
+        return lookupSubnet<IPv4Container>(addrv4, static_cast<UInt16>(prefix - 96));
+    }
+    return lookupSubnet<IPv6Container>(addr, prefix);
+}
+
+template <typename IPContainerType, typename IPValueType>
+IPAddressDictionary::RowIdxConstIter IPAddressDictionary::lookupSubnet(IPValueType target, UInt16 prefix) const
+{
+    const auto * ipv4or6_col = std::get_if<IPContainerType>(&ip_column);
+    if (ipv4or6_col == nullptr)
+        return ipNotFound();
+
+    auto compare_address = [&](size_t idx)
+    {
+        if constexpr (std::is_same_v<IPContainerType, IPv4Container>)
+            return compareTo((*ipv4or6_col)[idx], target);
+        else
+            return memcmp16(getIPv6FromOffset(*ipv4or6_col, idx), target);
+    };
+
+    /// The subnets are sorted by address, then by prefix length.
+    auto range = collections::range(0, row_idx.size());
+    auto found_it = std::lower_bound(range.begin(), range.end(), prefix, [&](size_t idx, UInt16 value)
+    {
+        int cmpres = compare_address(idx);
+        if (cmpres == 0)
+            return mask_column[idx] < value;
+        return cmpres < 0;
+    });
+
+    if (found_it == range.end() || compare_address(*found_it) != 0 || mask_column[*found_it] != prefix)
+        return ipNotFound();
+    return row_idx.begin() + *found_it;
 }
 
 template <typename IPContainerType, typename IPValueType>

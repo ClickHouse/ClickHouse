@@ -219,6 +219,14 @@ private:
     template <typename IPContainerType, typename IPValueType>
     RowIdxConstIter lookupIP(IPValueType target) const;
 
+    /// Find the subnet with exactly this address and prefix length, unlike `tryLookupIPv4`, `tryLookupIPv6` and `lookupIP`,
+    /// which find the most specific subnet that contains the address.
+    RowIdxConstIter tryLookupSubnetIPv4(UInt32 addr, UInt16 prefix, uint8_t * buf) const;
+    RowIdxConstIter tryLookupSubnetIPv6(const uint8_t * addr, UInt16 prefix) const;
+
+    template <typename IPContainerType, typename IPValueType>
+    RowIdxConstIter lookupSubnet(IPValueType target, UInt16 prefix) const;
+
     static const uint8_t * getIPv6FromOffset(const IPv6Container & ipv6_col, size_t i);
 
     DictionaryStructure dict_struct;
