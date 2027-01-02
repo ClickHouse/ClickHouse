@@ -107,19 +107,24 @@ std::optional<char> RowInputFormatWithNamesAndTypes<FormatReaderImpl>::findDelim
 {
     /// A name which contains the delimiter of fields of the format itself was quoted or escaped in the data,
     /// so it is a legitimate name, not a symptom of a wrong delimiter.
-    std::optional<char> own_delimiter;
+    std::string_view own_delimiter;
     if constexpr (std::is_same_v<FormatReaderImpl, CSVFormatReader>)
     {
-        own_delimiter = format_settings.csv.delimiter;
+        own_delimiter = std::string_view(&format_settings.csv.delimiter, 1);
     }
     else if constexpr (std::is_same_v<FormatReaderImpl, TabSeparatedFormatReader>)
     {
-        own_delimiter = '\t';
+        own_delimiter = "\t";
     }
     else if constexpr (std::is_same_v<FormatReaderImpl, CustomSeparatedFormatReader>)
     {
-        if (format_settings.custom.field_delimiter.size() == 1)
-            own_delimiter = format_settings.custom.field_delimiter.front();
+        /// With the `JSON` and `Quoted` escaping rules, the names are self-delimited string literals,
+        /// so a wrong delimiter cannot merge them into one name.
+        if (format_settings.custom.escaping_rule == FormatSettings::EscapingRule::JSON
+            || format_settings.custom.escaping_rule == FormatSettings::EscapingRule::Quoted)
+            return std::nullopt;
+        /// Every character of a multi-character delimiter may appear in a legitimate quoted name.
+        own_delimiter = format_settings.custom.field_delimiter;
     }
     else
     {
@@ -129,7 +134,7 @@ std::optional<char> RowInputFormatWithNamesAndTypes<FormatReaderImpl>::findDelim
 
     for (const char delimiter : {',', ';', '\t', '|'})
     {
-        if (delimiter == own_delimiter || !name.contains(delimiter))
+        if (own_delimiter.contains(delimiter) || !name.contains(delimiter))
             continue;
 
         std::string_view rest = name;

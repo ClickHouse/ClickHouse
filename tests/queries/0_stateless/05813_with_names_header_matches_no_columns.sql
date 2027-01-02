@@ -50,3 +50,11 @@ SELECT city FROM format(CSVWithNames, 'city UInt8', 'name;city,id\n1,2\n');
 
 -- The names of JSON formats are quoted.
 SELECT city FROM format(JSONCompactEachRowWithNames, 'city UInt8', '["name;city"]\n[1]\n');
+
+-- `CustomSeparated` with self-delimited names (the `JSON` escaping rule) and a multi-character field delimiter.
+INSERT INTO FUNCTION file(currentDatabase() || '_05813_custom_json.tsv', 'CustomSeparatedWithNames', '`name;city` UInt64') SELECT toUInt64(1) SETTINGS engine_file_truncate_on_insert = 1, format_custom_escaping_rule = 'JSON';
+SELECT * FROM file(currentDatabase() || '_05813_custom_json.tsv', 'CustomSeparatedWithNames', '`name;city` UInt64, city UInt8') SETTINGS format_custom_escaping_rule = 'JSON';
+SELECT city FROM file(currentDatabase() || '_05813_custom_json.tsv', 'CustomSeparatedWithNames', '`name;city` UInt64, city UInt8') SETTINGS format_custom_escaping_rule = 'JSON';
+INSERT INTO FUNCTION file(currentDatabase() || '_05813_custom_csv.txt', 'CustomSeparatedWithNames', '`name||city` UInt64') SELECT toUInt64(1) SETTINGS engine_file_truncate_on_insert = 1, format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = '||';
+SELECT * FROM file(currentDatabase() || '_05813_custom_csv.txt', 'CustomSeparatedWithNames', '`name||city` UInt64, city UInt8') SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = '||';
+SELECT city FROM file(currentDatabase() || '_05813_custom_csv.txt', 'CustomSeparatedWithNames', '`name||city` UInt64, city UInt8') SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = '||';
