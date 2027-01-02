@@ -67,16 +67,21 @@ void checkCount(UInt32 count, UInt32 limit, const char * what)
 
 }
 
-inline Geo::Point readPointWKB(ReadBuffer & in_buffer, std::endian endian_to_read)
+inline Geo::Point readPointWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 dimensions)
 {
     Float64 x = 0;
     Float64 y = 0;
     readBinaryEndian(x, in_buffer, endian_to_read);
     readBinaryEndian(y, in_buffer, endian_to_read);
+    for (UInt32 i = 2; i < dimensions; ++i)
+    {
+        Float64 ignored = 0;
+        readBinaryEndian(ignored, in_buffer, endian_to_read);
+    }
     return Geo::Point(x, y);
 }
 
-inline Geo::LineString readLineWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+inline Geo::LineString readLineWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit, UInt32 dimensions)
 {
     UInt32 num_points = 0;
     readBinaryEndian(num_points, in_buffer, endian_to_read);
@@ -86,11 +91,11 @@ inline Geo::LineString readLineWKB(ReadBuffer & in_buffer, std::endian endian_to
     line.reserve(num_points);
 
     for (UInt32 i = 0; i < num_points; ++i)
-        line.push_back(readPointWKB(in_buffer, endian_to_read));
+        line.push_back(readPointWKB(in_buffer, endian_to_read, dimensions));
     return line;
 }
 
-inline Geo::Ring readRingWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+inline Geo::Ring readRingWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit, UInt32 dimensions)
 {
     UInt32 num_points = 0;
     readBinaryEndian(num_points, in_buffer, endian_to_read);
@@ -100,11 +105,11 @@ inline Geo::Ring readRingWKB(ReadBuffer & in_buffer, std::endian endian_to_read,
     ring.reserve(num_points);
 
     for (UInt32 i = 0; i < num_points; ++i)
-        ring.push_back(readPointWKB(in_buffer, endian_to_read));
+        ring.push_back(readPointWKB(in_buffer, endian_to_read, dimensions));
     return ring;
 }
 
-inline Geo::Polygon readPolygonWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+inline Geo::Polygon readPolygonWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit, UInt32 dimensions)
 {
     UInt32 num_rings = 0;
     readBinaryEndian(num_rings, in_buffer, endian_to_read);
@@ -116,9 +121,9 @@ inline Geo::Polygon readPolygonWKB(ReadBuffer & in_buffer, std::endian endian_to
     for (UInt32 i = 0; i < num_rings; ++i)
     {
         if (i == 0)
-            polygon.outer = readRingWKB(in_buffer, endian_to_read, limit);
+            polygon.outer = readRingWKB(in_buffer, endian_to_read, limit, dimensions);
         else
-            polygon.inners.push_back(readRingWKB(in_buffer, endian_to_read, limit));
+            polygon.inners.push_back(readRingWKB(in_buffer, endian_to_read, limit, dimensions));
     }
     return polygon;
 }
@@ -129,7 +134,12 @@ namespace
 struct WKBHeader
 {
     std::endian endian = std::endian::little;
+    /// The type code as written in the input, with the dimension flags or the ISO dimension offset.
+    UInt32 raw_geometry_type = 0;
+    /// The two-dimensional type code.
     UInt32 geometry_type = 0;
+    /// The number of coordinates of a point: 2 (XY), 3 (XYZ or XYM) or 4 (XYZM).
+    UInt32 dimensions = 2;
 };
 
 WKBHeader readHeaderWKB(ReadBuffer & in_buffer)
@@ -140,7 +150,34 @@ WKBHeader readHeaderWKB(ReadBuffer & in_buffer)
 
     WKBHeader header;
     header.endian = little_endian ? std::endian::little : std::endian::big;
-    readBinaryEndian(header.geometry_type, in_buffer, header.endian);
+    readBinaryEndian(header.raw_geometry_type, in_buffer, header.endian);
+
+    const UInt32 geom_type = header.raw_geometry_type;
+    constexpr UInt32 z_flag = 0x80000000;
+    constexpr UInt32 m_flag = 0x40000000;
+    constexpr UInt32 srid_flag = 0x20000000;
+    UInt32 base_type = geom_type & ~(z_flag | m_flag | srid_flag);
+    UInt32 dimensions = 2;
+    if (geom_type & (z_flag | m_flag | srid_flag))
+    {
+        dimensions += bool(geom_type & z_flag) + bool(geom_type & m_flag);
+        if (geom_type & srid_flag)
+        {
+            UInt32 srid = 0;
+            readBinaryEndian(srid, in_buffer, header.endian);
+        }
+    }
+    else
+    {
+        const UInt32 dimensional_type = base_type / 1000;
+        if (dimensional_type > 3)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect geometry type {}", geom_type);
+        dimensions += (dimensional_type == 3 ? 2 : dimensional_type != 0);
+        base_type %= 1000;
+    }
+
+    header.geometry_type = base_type;
+    header.dimensions = dimensions;
     return header;
 }
 
@@ -267,14 +304,16 @@ GeometricObject readGeometryWKB(ReadBuffer & in_buffer, const WKBHeader & header
 {
     std::endian endian_to_read = header.endian;
 
+    const UInt32 dimensions = header.dimensions;
+
     switch (static_cast<WKBGeometry>(header.geometry_type))
     {
         case WKBGeometry::Point:
-            return readPointWKB(in_buffer, endian_to_read);
+            return readPointWKB(in_buffer, endian_to_read, dimensions);
         case WKBGeometry::LineString:
-            return readLineWKB(in_buffer, endian_to_read, limit);
+            return readLineWKB(in_buffer, endian_to_read, limit, dimensions);
         case WKBGeometry::Polygon:
-            return readPolygonWKB(in_buffer, endian_to_read, limit);
+            return readPolygonWKB(in_buffer, endian_to_read, limit, dimensions);
         case WKBGeometry::MultiPoint:
             return readMultiPointWKB(in_buffer, endian_to_read, limit);
         case WKBGeometry::MultiLineString:
@@ -288,8 +327,7 @@ GeometricObject readGeometryWKB(ReadBuffer & in_buffer, const WKBHeader & header
             return collection;
         }
     }
-    /// The codes of the geometries with Z and M coordinates (ISO: 1000 + code and so on, EWKB: flags in the high bits) are not supported.
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect geometry type {}", header.geometry_type);
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect geometry type {}", header.raw_geometry_type);
 }
 
 }

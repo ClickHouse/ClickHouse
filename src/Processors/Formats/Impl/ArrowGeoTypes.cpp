@@ -3,9 +3,11 @@
 #include <bit>
 #include <cstring>
 #include <IO/ReadBuffer.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <base/types.h>
 #include <Common/Exception.h>
+#include <Common/WKT.h>
 #include <Functions/geometryConverters.h>
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -159,14 +161,6 @@ UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> parseGeoMetadataEncodi
     }
 
     return geo_columns;
-}
-
-/// The whitespace class the WKT grammar (of `readWKT`) treats as
-/// token separators: space, tab, newline, carriage return. Not isWhitespaceASCII, which also
-/// includes \f and \v that `readWKT` rejects.
-inline bool isWKTSeparator(char ch)
-{
-    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
 }
 
 inline void skipWKTSeparators(ReadBuffer & in_buffer)
@@ -447,7 +441,25 @@ static void parseWKTGeometryCollectionMembers(
 
 GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsing)
 {
-    GeometricObject result = parseWKTGeometry(in_buffer, readWKTTypeKeyword(in_buffer), precise_float_parsing);
+    std::string type = readWKTTypeKeyword(in_buffer);
+
+    skipWKTSeparators(in_buffer);
+    char next_symbol = 0;
+    /// A dimensioned collection is not supported: it is rejected by `parseWKTGeometry` on the missing '('.
+    if (!boost::iequals(type, "GEOMETRYCOLLECTION") && in_buffer.peek(next_symbol)
+        && (next_symbol == 'Z' || next_symbol == 'z' || next_symbol == 'M' || next_symbol == 'm'))
+    {
+        String dimensioned;
+        readStringUntilEOF(dimensioned, in_buffer);
+        dimensioned.insert(0, type + " ");
+        auto normalized = normalizeWKTDimensions(dimensioned, /* allow_two_ordinate_measure = */ false);
+        if (!normalized)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: invalid dimension tag");
+        ReadBufferFromString normalized_buffer(*normalized);
+        return parseWKTFormat(normalized_buffer, precise_float_parsing);
+    }
+
+    GeometricObject result = parseWKTGeometry(in_buffer, type, precise_float_parsing);
 
     /// Only separators may follow the geometry (each caller passes a buffer holding a single WKT
     /// value). readWKT rejects trailing tokens, e.g. "POINT(1 2) trailing" or "POINT(1 2))".
