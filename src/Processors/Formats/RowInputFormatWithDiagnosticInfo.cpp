@@ -79,16 +79,19 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     const auto & header = getPort().getHeader();
     MutableColumns columns = header.cloneEmptyColumns(serializations);
 
+    auto make_row_not_in_buffer_result = [&]() -> std::pair<String, String>
+    {
+        out_diag << "Could not print diagnostic info because the row with error is no longer in the read buffer (rare case)\n";
+        out_data << "Could not collect raw data because the row with error is no longer in the read buffer (rare case)\n";
+        return std::make_pair(out_diag.str(), out_data.str());
+    };
+
     /// It is possible to display detailed diagnostics only if the row with error is still in the read buffer.
     /// The previous row may already have fallen out of the buffer (e.g. if the row with error is the first
     /// row after a buffer refill, or the first row of the input), it is printed only if it is still in the buffer.
     size_t bytes_read_at_start_of_buffer = bytes_read_before_buffer + in->count() - in->offset();
     if (bytes_read_at_start_of_buffer != bytes_read_at_start_of_buffer_on_current_row)
-    {
-        out_diag << "Could not print diagnostic info because the row with error is no longer in the read buffer (rare case)\n";
-        out_data << "Could not collect raw data because the row with error is no longer in the read buffer (rare case)\n";
-        return std::make_pair(out_diag.str(), out_data.str());
-    }
+        return make_row_not_in_buffer_result();
 
     max_length_of_column_name = 0;
     for (size_t i = 0; i < header.columns(); ++i)
@@ -109,7 +112,18 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
         const size_t row_number = getRowNum() - 1;
         out_diag << "\nRow " << row_number << ":\n";
         if (!parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number, prev_row_between_delimiter_already_skipped))
-            return std::make_pair(out_diag.str(), out_data.str());
+        {
+            /// The previous row can be a tolerated malformed row; still print the current row
+            /// if it is still in the read buffer. `count() - offset()` is `BufferBase::bytes`,
+            /// and `bytes_read_before_buffer` is 0 here (`!is_errors_record`).
+            const bool current_row_in_buffer = offset_of_current_row <= in->buffer().size()
+                && bytes_read_at_start_of_buffer_on_current_row == in->count() - in->offset();
+            if (!current_row_in_buffer)
+                return make_row_not_in_buffer_result();
+
+            columns = header.cloneEmptyColumns(serializations);
+            in->position() = in->buffer().begin() + offset_of_current_row;
+        }
     }
     else
     {

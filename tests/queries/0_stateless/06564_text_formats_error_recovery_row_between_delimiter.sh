@@ -76,3 +76,23 @@ printf 'x,2\n; 1,1\n; 3,3\n' | ${CLICKHOUSE_LOCAL} --input-format CustomSeparate
     --format_custom_escaping_rule CSV --format_custom_field_delimiter ',' \
     --format_custom_row_after_delimiter $'\n' --format_custom_row_between_delimiter ';' \
     --structure 'a UInt64, b UInt64' -q 'SELECT * FROM table'
+
+# 7. `CustomSeparated`: diagnostics of a bad row after another tolerated bad row must reach the
+# bad row's column.
+printf 'x,1\n;y,2\n;3,3\n' | ${CLICKHOUSE_LOCAL} --input-format CustomSeparated \
+    --input_format_parallel_parsing 0 --input_format_custom_detect_header 0 \
+    --input_format_allow_errors_num 1 \
+    --format_custom_escaping_rule CSV --format_custom_field_delimiter ',' \
+    --format_custom_row_after_delimiter $'\n' --format_custom_row_between_delimiter ';' \
+    --structure 'a UInt64, b UInt64' -q 'SELECT * FROM table' 2>&1 | grep_diagnostic_lines
+
+# 8. `Template`: the same with two consecutive malformed rows.
+printf 'x,1\ny,2\n3,3\n' | ${CLICKHOUSE_LOCAL} --input-format Template \
+    --input_format_parallel_parsing 0 --input_format_allow_errors_num 1 \
+    --structure 'a UInt64, b UInt64' --format_template_row "$ROW" \
+    -q 'SELECT * FROM table' 2>&1 | grep_diagnostic_lines
+
+# 9. `CSV`: the same for a format without a row-between delimiter (shared diagnostic path).
+printf 'x,1\ny,2\n3,3\n' | ${CLICKHOUSE_LOCAL} --input-format CSV \
+    --input_format_parallel_parsing 0 --input_format_allow_errors_num 1 \
+    --structure 'a UInt64, b UInt64' -q 'SELECT * FROM table' 2>&1 | grep_diagnostic_lines
