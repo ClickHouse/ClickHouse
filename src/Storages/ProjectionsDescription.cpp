@@ -364,10 +364,10 @@ std::optional<size_t> getColumnIndexOfPosition(const Field & position, size_t si
 }
 
 /// `GROUP BY` of the definition with each position replaced by the column it points to in the resolved query,
-/// or nullptr if the definition without positions does not resolve to the same query
+/// or nullptr if the definition without positions does not resolve to the same query; `query_ast` is changed the same way
 ASTPtr normalizePositionalArguments(
     const ASTProjectionSelectQuery & query,
-    const ASTPtr & query_ast,
+    ASTPtr & query_ast,
     const QueryTreeNodePtr & query_tree,
     const StoragePtr & source,
     const ContextPtr & context)
@@ -458,6 +458,7 @@ ASTPtr normalizePositionalArguments(
         if (getStoredName(key_nodes[i], query_node.getContext()) != getStoredName(candidate_key_nodes[i], candidate_node.getContext()))
             return nullptr;
 
+    query_ast = std::move(candidate_ast);
     return group_by;
 }
 
