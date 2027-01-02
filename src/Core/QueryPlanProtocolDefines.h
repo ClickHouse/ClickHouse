@@ -160,6 +160,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_
 /// First query-plan serialization version that writes version 3 of `Join`, which carries the source relations assigned
 /// to expressions that read no input. Below it, a join with such an assignment is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 2 of `BuildRuntimeFilter`, carrying local build keys.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LOCAL_RUNTIME_FILTER_KEY = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `min_bytes_before_external_sort` plan setting.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 2 of `ReadFromMergeTree`, which carries the suffix of the

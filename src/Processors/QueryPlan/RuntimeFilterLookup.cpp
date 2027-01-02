@@ -74,6 +74,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
 }
@@ -1663,6 +1664,13 @@ RowsMask findRows(const ColumnWithTypeAndName & values, Probe && probe)
 
 ColumnPtr RuntimeFilter::find(const ColumnWithTypeAndName & values) const
 {
+    if (!recursiveRemoveLowCardinality(values.type)->equals(*recursiveRemoveLowCardinality(filter_column_target_type)))
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Runtime filter on type {} cannot look up values of type {}",
+            filter_column_target_type->getName(),
+            values.type->getName());
+
     SharedLockGuard lock(mutex);
     data.build_state.assertCanFind();
 
@@ -2026,7 +2034,12 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
         key = key->children.front();
     const auto & key_casted = addKeyExpression(dag, *key);
     const String & key_name = key_casted.result_name;
-    chassert(key_casted.result_type->equals(*target_type));
+    if (!key_casted.result_type->equals(*target_type))
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Runtime filter on type {} cannot prune by a key of type {}",
+            target_type->getName(),
+            key_casted.result_type->getName());
 
     if (exact_values)
     {
