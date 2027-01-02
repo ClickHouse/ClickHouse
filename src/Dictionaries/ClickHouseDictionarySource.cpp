@@ -5,6 +5,7 @@
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/SettingsChanges.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Interpreters/ActionsDAG.h>
@@ -25,6 +26,7 @@
 #include <Dictionaries/readInvalidateQuery.h>
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
+#include <Access/AccessControl.h>
 
 namespace DB
 {
@@ -32,6 +34,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int SETTING_CONSTRAINT_VIOLATION;
 }
 
 namespace
@@ -316,7 +319,31 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 context->getRemoteHostFilter().checkHostAndPort(configuration->host, toString(configuration->port));
         }
 
-        context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
+        auto settings_changes = readSettingsFromDictionaryConfig(config, config_prefix);
+        if (configuration->is_local)
+        {
+            /// Keep ignoring unknown names: the clamp throws on them.
+            const auto & access_control = context->getAccessControl();
+            std::erase_if(settings_changes, [&](const SettingChange & change)
+            {
+                return change.name != "profile" && !access_control.isSettingNameAllowed(change.name);
+            });
+
+            std::optional<Field> filters;
+            if (const auto * value = settings_changes.tryGet("additional_table_filters"))
+                filters = *value;
+
+            context->clampToSettingsConstraintsRejectingInvalidChanges(settings_changes, SettingSource::QUERY);
+
+            const auto * clamped_filters = settings_changes.tryGet("additional_table_filters");
+            if (filters && (!clamped_filters || *clamped_filters != *filters))
+            {
+                context->checkSettingsConstraints(SettingChange{"additional_table_filters", *filters}, SettingSource::QUERY);
+                throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION,
+                    "The settings before additional_table_filters in the settings of the dictionary do not allow its source user to change them");
+            }
+        }
+        context->applySettingsChanges(settings_changes);
 
         String dictionary_name = config.getString(".dictionary.name", "");
         String dictionary_database = config.getString(".dictionary.database", "");
