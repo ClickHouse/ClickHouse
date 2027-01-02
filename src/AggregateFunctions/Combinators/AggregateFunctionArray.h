@@ -28,6 +28,9 @@ private:
     AggregateFunctionPtr nested_func;
     size_t num_arguments;
 
+    /// The nested function reads all arguments at one index, so it gets copies of the row's arrays.
+    NO_INLINE void addRowFromCopies(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const;
+
 public:
     AggregateFunctionArray(AggregateFunctionPtr nested_, const DataTypes & arguments, const Array & params_)
         : IAggregateFunctionHelper<AggregateFunctionArray>(arguments, params_, createResultType(nested_))
@@ -169,14 +172,23 @@ public:
         size_t begin = offsets[static_cast<ssize_t>(row_num) - 1];
         size_t end = offsets[row_num];
 
-        /// Sanity check. NOTE We can implement specialization for a case with single argument, if the check will hurt performance.
+        /// The arrays of a row have equal sizes, but may start at different positions after a skipped row with different sizes.
+        bool same_begin = true;
         for (size_t i = 1; i < num_arguments; ++i)
         {
             const ColumnArray & ith_column = assert_cast<const ColumnArray &>(*columns[i]);
             IColumn::OffsetsView ith_offsets = ith_column.getOffsets();
 
-            if (ith_offsets[row_num] != end || (row_num != 0 && ith_offsets[static_cast<ssize_t>(row_num) - 1] != begin))
+            size_t ith_begin = ith_offsets[static_cast<ssize_t>(row_num) - 1];
+            if (ith_offsets[row_num] - ith_begin != end - begin)
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to {} aggregate function have different sizes", getName());
+            same_begin &= ith_begin == begin;
+        }
+
+        if (!same_begin) [[unlikely]]
+        {
+            addRowFromCopies(place, columns, row_num, arena);
+            return;
         }
 
         for (size_t i = begin; i < end; ++i)
