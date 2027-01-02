@@ -810,6 +810,14 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
+    /// The block may become empty, the number of rows is passed separately.
+    for (const auto & previous_reader : range_readers)
+    {
+        if (&previous_reader == &range_reader)
+            break;
+        previous_reader.getReader()->eraseSubcolumnsNamedAsNotStored(additional_columns);
+    }
+
     range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
 }
 

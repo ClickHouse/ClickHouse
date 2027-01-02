@@ -65,6 +65,11 @@ struct StorageSnapshot
     /// See `ColumnsDescription::getColumnNamesForSelectAccessCheck`.
     [[nodiscard]] Names getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const;
 
+    /// The same for a read of this table by the column names of another table, such as a `Buffer`, a view or an `Alias` over it.
+    /// A stored subcolumn is read before an `ALIAS` column, or a subcolumn of one, of the same name, so its column is checked too. The name
+    /// itself is still checked, because an old part can store a column of that name, and a `Merge` table returns the `ALIAS` column.
+    [[nodiscard]] Names getColumnNamesForSelectAccessCheckOfForwardedRead(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const;
+
     /// A column of the table, including a subcolumn, or a virtual column, as `getSampleBlockForColumns` looks it up.
     [[nodiscard]] std::optional<NameAndTypePair> tryGetSampleColumn(const String & column_name) const;
 

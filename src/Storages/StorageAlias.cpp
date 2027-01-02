@@ -423,7 +423,7 @@ void StorageAlias::read(
             AccessType::SELECT,
             target_database,
             target_table,
-            target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+            StorageSnapshot(*target_storage, target_metadata).getColumnNamesForSelectAccessCheckOfForwardedRead(
                 column_names, local_context, StorageID(target_database, target_table)));
 
     auto lock = target_storage->lockForShare(

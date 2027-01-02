@@ -374,7 +374,7 @@ protected:
 
             if (metadata->isVirtualColumn(name))
                 columns.push_back(fillVirtualColumn(name, type, buffer.data.rows()));
-            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name)))
+            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)))
                 columns.push_back(std::move(physical_column));
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column or subcolumn '{}' not found in Buffer table", name);
@@ -478,36 +478,15 @@ void StorageBuffer::read(
         local_context->checkAccess(
             AccessType::SELECT,
             destination->getStorageID(),
-            destination_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
+            StorageSnapshot(*destination, destination_metadata_snapshot).getColumnNamesForSelectAccessCheckOfForwardedRead(
                 column_names, local_context, destination->getStorageID()));
         auto destination_lock
             = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
         auto destination_snapshot = destination->getStorageSnapshot(destination_metadata_snapshot, local_context);
-        const auto get_columns_options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
-        auto destination_columns = destination_snapshot->getColumns(get_columns_options);
-        auto our_columns = storage_snapshot->getColumns(get_columns_options);
-
-        /** A requested column can be a dynamic subcolumn - a path inside a `JSON` or a `Dynamic` column.
-          * Such subcolumns cannot be enumerated, so they are missing in the lists of columns above,
-          * and have to be resolved by name in the corresponding storage snapshot.
-          */
-        auto get_column = [&](const StorageSnapshotPtr & snapshot, const NamesAndTypesList & columns, const String & column_name)
-        {
-            if (auto column = columns.tryGetByName(column_name))
-                return column;
-            return snapshot->tryGetColumn(get_columns_options, column_name);
-        };
-
-        auto get_our_column = [&](const String & column_name)
-        {
-            return get_column(storage_snapshot, our_columns, column_name);
-        };
-
-        auto get_destination_column = [&](const String & column_name)
-        {
-            return get_column(destination_snapshot, destination_columns, column_name);
-        };
+        /// The same lookup as in the read of each table, so the types are those of the columns that are read.
+        auto get_our_column = [&](const String & column_name) { return storage_snapshot->tryGetSampleColumn(column_name); };
+        auto get_destination_column = [&](const String & column_name) { return destination_snapshot->tryGetSampleColumn(column_name); };
 
         const bool dst_has_same_structure = std::all_of(column_names.begin(), column_names.end(), [&](const String & column_name)
         {

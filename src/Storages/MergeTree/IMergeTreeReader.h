@@ -89,6 +89,10 @@ public:
     /// Evaluate defaulted columns if necessary.
     void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
 
+    /// Removes the subcolumns read by this reader that are named as an `EPHEMERAL` or `ALIAS` column (`a.size0` of an array `a`
+    /// next to `a.size0 ALIAS`). In the default expressions the name means that column, as on insert, not the subcolumn.
+    void eraseSubcolumnsNamedAsNotStored(Block & block) const;
+
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
 
@@ -174,6 +178,9 @@ protected:
     /// columns that carry a default expression. Required by evaluateMissingDefaults so that it can
     /// resolve default expressions for virtual columns.
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
+
+    /// Whether the column is a subcolumn that has the name of an `EPHEMERAL` or `ALIAS` column of the table.
+    [[nodiscard]] bool isSubcolumnNamedAsNotStored(const NameAndTypePair & column) const;
 
     /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
     /// They are analyzed once for all blocks of the same structure.

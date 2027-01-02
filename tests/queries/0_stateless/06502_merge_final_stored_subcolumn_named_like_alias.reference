@@ -1,0 +1,109 @@
+version_uint64_compact: FINAL	1	new
+version_uint64_compact: FINAL	2	new
+version_uint64_compact: FINAL with the ALIAS	1	new	22	(1000)
+version_uint64_compact: FINAL with the ALIAS	2	new	22	(1000)
+version_uint64_compact: FINAL with defaults	1	new	22	23	22
+version_uint64_compact: FINAL with defaults	2	new	22	23	22
+version_uint64_compact: FINAL PREWHERE	1	new	23	22
+version_uint64_compact: FINAL PREWHERE	2	new	23	22
+version_uint64_compact: merged	1	new	22	23	22	1000
+version_uint64_compact: merged	2	new	22	23	22	1000
+version_string_compact: FINAL	1	new
+version_string_compact: FINAL	2	new
+version_string_compact: FINAL with the ALIAS	1	new	22	(1000)
+version_string_compact: FINAL with the ALIAS	2	new	22	(1000)
+version_string_compact: FINAL with defaults	1	new	22	2	22
+version_string_compact: FINAL with defaults	2	new	22	2	22
+version_string_compact: FINAL PREWHERE	1	new	2	22
+version_string_compact: FINAL PREWHERE	2	new	2	22
+version_string_compact: merged	1	new	22	2	22	1000
+version_string_compact: merged	2	new	22	2	22	1000
+sign_compact: FINAL	2	1	kept
+sign_compact: merged	2	1	kept
+is_deleted_compact: FINAL	2	1	new
+is_deleted_compact: merged	2	1	new
+path_default_compact	1	1000
+path_default_compact	2	1000
+path_default_compact: with the stored column	1	1000	{"b":1000}
+path_default_compact: with the stored column	2	1000	{"b":1000}
+path_default_compact: FINAL	1	1000
+path_default_compact: FINAL	2	1000
+path_default_compact: FINAL PREWHERE	1	1000
+path_default_compact: FINAL PREWHERE	2	1000
+path_default_compact: merged	1	1000
+path_default_compact: merged	2	1000
+version_uint64_wide: FINAL	1	new
+version_uint64_wide: FINAL	2	new
+version_uint64_wide: FINAL with the ALIAS	1	new	22	(1000)
+version_uint64_wide: FINAL with the ALIAS	2	new	22	(1000)
+version_uint64_wide: FINAL with defaults	1	new	22	23	22
+version_uint64_wide: FINAL with defaults	2	new	22	23	22
+version_uint64_wide: FINAL PREWHERE	1	new	23	22
+version_uint64_wide: FINAL PREWHERE	2	new	23	22
+version_uint64_wide: merged	1	new	22	23	22	1000
+version_uint64_wide: merged	2	new	22	23	22	1000
+version_string_wide: FINAL	1	new
+version_string_wide: FINAL	2	new
+version_string_wide: FINAL with the ALIAS	1	new	22	(1000)
+version_string_wide: FINAL with the ALIAS	2	new	22	(1000)
+version_string_wide: FINAL with defaults	1	new	22	2	22
+version_string_wide: FINAL with defaults	2	new	22	2	22
+version_string_wide: FINAL PREWHERE	1	new	2	22
+version_string_wide: FINAL PREWHERE	2	new	2	22
+version_string_wide: merged	1	new	22	2	22	1000
+version_string_wide: merged	2	new	22	2	22	1000
+sign_wide: FINAL	2	1	kept
+sign_wide: merged	2	1	kept
+is_deleted_wide: FINAL	2	1	new
+is_deleted_wide: merged	2	1	new
+path_default_wide	1	1000
+path_default_wide	2	1000
+path_default_wide: with the stored column	1	1000	{"b":1000}
+path_default_wide: with the stored column	2	1000	{"b":1000}
+path_default_wide: FINAL	1	1000
+path_default_wide: FINAL	2	1000
+path_default_wide: FINAL PREWHERE	1	1000
+path_default_wide: FINAL PREWHERE	2	1000
+path_default_wide: merged	1	1000
+path_default_wide: merged	2	1000
+sorting_key	256	2
+sampling_key	128	127
+sampling_key: PREWHERE	128	127
+added_key: FINAL	1	fifty	8
+added_key: FINAL	1	zero	7
+added_key: merged	1	fifty	(50)
+added_key: merged	1	zero	(0)
+path_key: FINAL	one
+path_key: FINAL	two
+path_key: merged	one
+path_key: merged	two
+only_alias	8	7
+only_alias	8	7
+only_alias	8	7
+only_alias: default	33
+only_alias: default with PREWHERE	33
+size_alias	18	32
+size_alias: PREWHERE	18	32
+size_alias: PREWHERE with a default	18	32
+size_alias_ttl: stored	['a.size0']
+size_alias_ttl	18	32
+size_alias_ttl: PREWHERE	18	32
+size_alias_ttl: PREWHERE with a default	18	32
+version_default: stored	['id','public','s','v']
+version_default: FINAL	new	1
+version_default: merged	new	1
+buffer_Memory	1000	(1000)
+buffer_Memory	2000	(2000)
+buffer_Memory: WHERE	5	1000
+buffer_Log	1000	(1000)
+buffer_Log	2000	(2000)
+buffer_Log: WHERE	5	1000
+buffer_TinyLog	1000	(1000)
+buffer_TinyLog	2000	(2000)
+buffer_TinyLog: WHERE	5	1000
+buffer_MergeTree	1000	(1000)
+buffer_MergeTree	2000	(2000)
+buffer_MergeTree: WHERE	5	1000
+buffer_Buffer	1000	(1000)
+buffer_Buffer	2000	(2000)
+buffer_Buffer: WHERE	5	1000

@@ -1,0 +1,153 @@
+-- `ReplacingMergeTree(tup.f)` means the stored subcolumn `f` of `tup`, also when the table has an ALIAS column named `tup.f`.
+-- The ALIAS has the opposite order of values, so a merge or FINAL that reads it keeps the wrong row.
+
+{% for layout, layout_settings in [
+    ('compact', "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000"),
+    ('wide', "min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0")] -%}
+
+{% for type, alias, default in [
+    ('uint64', '`tup.f` UInt64 ALIAS public', '`tup.f` + 1'),
+    ('string', '`tup.f` String ALIAS toString(public)', 'length(`tup.f`)')] -%}
+
+{% set table = 'version_' ~ type ~ '_' ~ layout -%}
+-- A vertical merge does not read `public` for `d` (#147580).
+CREATE TABLE {{ table }} (id UInt64, public UInt64, s String, tup Tuple(f UInt64), {{ alias }})
+ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS {{ layout_settings }}, enable_vertical_merge_algorithm = 0;
+-- The newest row is in the first part for the first key and in the second part for the second key.
+INSERT INTO {{ table }} VALUES (1, 22, 'new', tuple(1000)), (2, 333, 'old', tuple(767));
+INSERT INTO {{ table }} VALUES (1, 333, 'old', tuple(767)), (2, 22, 'new', tuple(1000));
+SELECT '{{ table }}: FINAL', id, s FROM {{ table }} FINAL ORDER BY id;
+SELECT '{{ table }}: FINAL with the ALIAS', id, s, tup.f, tup FROM {{ table }} FINAL WHERE tup.f = '22' ORDER BY id;
+-- In a DEFAULT, `tup.f` still means the ALIAS, also when the read of an old part has the stored subcolumn under the same name.
+ALTER TABLE {{ table }} ADD COLUMN d UInt64 DEFAULT {{ default }}, ADD COLUMN e String DEFAULT toString(`tup.f`);
+INSERT INTO {{ table }} (id, public, s, tup) VALUES (1, 9, 'oldest', tuple(1));
+SELECT '{{ table }}: FINAL with defaults', id, s, public, d, e FROM {{ table }} FINAL ORDER BY id;
+SELECT '{{ table }}: FINAL PREWHERE', id, s, d, e FROM {{ table }} FINAL PREWHERE public > 0 AND d > 0 ORDER BY id;
+OPTIMIZE TABLE {{ table }} FINAL;
+SELECT '{{ table }}: merged', id, s, public, d, e, tupleElement(tup, 'f') FROM {{ table }} ORDER BY id;
+
+{% endfor -%}
+
+CREATE TABLE sign_{{ layout }} (id UInt64, public Int8, s String, tup Tuple(f Int8), `tup.f` Int8 ALIAS public)
+ENGINE = CollapsingMergeTree(tup.f) ORDER BY id SETTINGS {{ layout_settings }};
+INSERT INTO sign_{{ layout }} VALUES (1, 1, 'cancelled', tuple(1)), (2, 1, 'kept', tuple(1));
+INSERT INTO sign_{{ layout }} VALUES (1, 1, 'cancelled', tuple(-1));
+SELECT 'sign_{{ layout }}: FINAL', id, public, s FROM sign_{{ layout }} FINAL ORDER BY id;
+OPTIMIZE TABLE sign_{{ layout }} FINAL;
+SELECT 'sign_{{ layout }}: merged', id, public, s FROM sign_{{ layout }} ORDER BY id;
+
+CREATE TABLE is_deleted_{{ layout }} (id UInt64, public UInt8, s String, v UInt64, tup Tuple(f UInt8), `tup.f` UInt8 ALIAS public)
+ENGINE = ReplacingMergeTree(v, tup.f) ORDER BY id SETTINGS {{ layout_settings }}, allow_experimental_replacing_merge_with_cleanup = 1;
+INSERT INTO is_deleted_{{ layout }} VALUES (1, 0, 'deleted', 1, tuple(0)), (2, 1, 'old', 1, tuple(0));
+INSERT INTO is_deleted_{{ layout }} VALUES (1, 0, 'deleted', 2, tuple(1)), (2, 1, 'new', 2, tuple(0));
+SELECT 'is_deleted_{{ layout }}: FINAL', id, public, s FROM is_deleted_{{ layout }} FINAL ORDER BY id;
+OPTIMIZE TABLE is_deleted_{{ layout }} FINAL CLEANUP;
+SELECT 'is_deleted_{{ layout }}: merged', id, public, s FROM is_deleted_{{ layout }} ORDER BY id;
+
+-- In a DEFAULT, a path of the ALIAS column `j` and of the stored column `j.a` means the stored one. An old part gives the value that INSERT stores.
+CREATE TABLE path_default_{{ layout }} (id UInt64, j JSON ALIAS '{"a": {"b": 5}}'::JSON, `j.a` JSON)
+ENGINE = ReplacingMergeTree ORDER BY (id, j.a.b.:Int64) SETTINGS {{ layout_settings }}, allow_nullable_key = 1;
+INSERT INTO path_default_{{ layout }} (id, `j.a`) VALUES (1, '{"b": 1000}');
+ALTER TABLE path_default_{{ layout }} ADD COLUMN d Int64 DEFAULT ifNull(j.a.b.:Int64, 7);
+INSERT INTO path_default_{{ layout }} (id, `j.a`) VALUES (2, '{"b": 1000}');
+SELECT 'path_default_{{ layout }}', id, d FROM path_default_{{ layout }} ORDER BY id;
+SELECT 'path_default_{{ layout }}: with the stored column', id, d, `j.a` FROM path_default_{{ layout }} ORDER BY id;
+SELECT 'path_default_{{ layout }}: FINAL', id, d FROM path_default_{{ layout }} FINAL ORDER BY id;
+SELECT 'path_default_{{ layout }}: FINAL PREWHERE', id, d FROM path_default_{{ layout }} FINAL PREWHERE d = 1000 ORDER BY id;
+OPTIMIZE TABLE path_default_{{ layout }} FINAL;
+SELECT 'path_default_{{ layout }}: merged', id, d FROM path_default_{{ layout }} ORDER BY id;
+
+{% endfor -%}
+
+{% set compact = "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000" -%}
+
+CREATE TABLE sorting_and_sampling_key (public UInt8, v UInt64, tup Tuple(f UInt8), `tup.f` UInt8 ALIAS public)
+ENGINE = ReplacingMergeTree(v) ORDER BY tup.f SAMPLE BY tup.f SETTINGS {{ compact }};
+INSERT INTO sorting_and_sampling_key SELECT 0, 1, tuple(number) FROM numbers(256);
+INSERT INTO sorting_and_sampling_key SELECT 0, 2, tuple(number) FROM numbers(256);
+SELECT 'sorting_key', count(), min(v) FROM sorting_and_sampling_key FINAL;
+SELECT 'sampling_key', count(), max(tupleElement(tup, 'f')) FROM sorting_and_sampling_key SAMPLE 1 / 2 WHERE v = 2;
+ALTER TABLE sorting_and_sampling_key ADD COLUMN d String DEFAULT toString(`tup.f`);
+SELECT 'sampling_key: PREWHERE', count(), max(tupleElement(tup, 'f')) FROM sorting_and_sampling_key SAMPLE 1 / 2 PREWHERE d != 'x' WHERE v = 2;
+
+-- The part does not store the parent of the key subcolumn. `MODIFY ORDER BY` cannot change the direction of `id`.
+CREATE TABLE added_key (id UInt64, public UInt64, s String) ENGINE = ReplacingMergeTree ORDER BY id
+SETTINGS {{ compact }}, force_primary_key_reverse_order = 0;
+INSERT INTO added_key SELECT 1, 100 - number, 'replaced' FROM numbers(3) SETTINGS optimize_on_insert = 0;
+ALTER TABLE added_key ADD COLUMN tup Tuple(f UInt64), MODIFY ORDER BY (id, tup.f);
+ALTER TABLE added_key ADD COLUMN `tup.f` UInt64 ALIAS public, ADD COLUMN d String DEFAULT toString(`tup.f`);
+INSERT INTO added_key (id, public, s, tup) VALUES (1, 7, 'zero', tuple(0)), (1, 8, 'fifty', tuple(50));
+SELECT 'added_key: FINAL', id, s, d FROM added_key FINAL ORDER BY s;
+OPTIMIZE TABLE added_key FINAL;
+SELECT 'added_key: merged', id, s, tup FROM added_key ORDER BY s;
+
+-- The key is a path of the ALIAS column `j` and of the stored column `j.a`, and it means the stored column.
+CREATE TABLE path_key (s String, j JSON ALIAS '{}'::JSON, `j.a` JSON) ENGINE = ReplacingMergeTree ORDER BY j.a.b.:Int64
+SETTINGS {{ compact }}, allow_nullable_key = 1;
+INSERT INTO path_key (s, `j.a`) VALUES ('one', '{"b": 1}');
+INSERT INTO path_key (s, `j.a`) VALUES ('two', '{"b": 2}');
+SELECT 'path_key: FINAL', s FROM path_key FINAL ORDER BY s;
+OPTIMIZE TABLE path_key FINAL;
+SELECT 'path_key: merged', s FROM path_key ORDER BY s;
+
+-- A part whose only column became an ALIAS still gives the number of rows.
+CREATE TABLE only_alias (a UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS {{ compact }};
+INSERT INTO only_alias SELECT number FROM numbers(3);
+ALTER TABLE only_alias ADD COLUMN b UInt64 DEFAULT 7, ADD COLUMN c UInt64 DEFAULT a + 10;
+ALTER TABLE only_alias MODIFY COLUMN a UInt64 ALIAS b + 1;
+SELECT 'only_alias', a, b FROM only_alias;
+-- `PREWHERE` reads `a` for the number of rows of `b`. It does not change the values of `c`.
+SELECT 'only_alias: default', sum(c) FROM only_alias;
+SELECT 'only_alias: default with PREWHERE', sum(c) FROM only_alias PREWHERE b = 7;
+
+-- The part stores a column that is an ALIAS by now and has the name of a subcolumn. `PREWHERE` reads it for the number of rows or for `b`.
+-- It is not the subcolumn, so `PREWHERE` does not change the values of `b` and `c`.
+{% for table in ['size_alias', 'size_alias_ttl'] -%}
+
+CREATE TABLE {{ table }} (a Array(UInt64), `a.size0` UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO {{ table }} VALUES ([4], 7), ([4], 9);
+{% if table == 'size_alias_ttl' -%}
+ALTER TABLE size_alias_ttl MODIFY COLUMN a Array(UInt64) TTL toDateTime(length(a)) SETTINGS mutations_sync = 2;
+SELECT 'size_alias_ttl: stored', groupArraySorted(10)(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 'size_alias_ttl' AND active AND NOT startsWith(column, '_');
+{% endif -%}
+ALTER TABLE {{ table }} ADD COLUMN f UInt8 DEFAULT 1, ADD COLUMN b UInt64 DEFAULT `a.size0` + 1, ADD COLUMN c UInt64 DEFAULT `a.size0` * 2;
+ALTER TABLE {{ table }} MODIFY COLUMN `a.size0` UInt64 ALIAS 100;
+SELECT '{{ table }}', sum(b), sum(c) FROM {{ table }};
+SELECT '{{ table }}: PREWHERE', sum(b), sum(c) FROM {{ table }} PREWHERE f = 1;
+SELECT '{{ table }}: PREWHERE with a default', sum(b), sum(c) FROM {{ table }} PREWHERE f = 1 AND b > 0;
+
+{% endfor -%}
+
+-- The part does not store the parent of the version (a TTL removed it), so the version comes from its DEFAULT. `d` still means the ALIAS.
+CREATE TABLE version_default (id UInt64, v UInt64, public UInt64, s String, tup Tuple(f UInt64) DEFAULT tuple(v))
+ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 1,
+    vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1, vertical_merge_algorithm_min_bytes_to_activate = 0;
+INSERT INTO version_default (id, v, public, s) VALUES (1, 100, 1, 'new');
+ALTER TABLE version_default MODIFY COLUMN tup Tuple(f UInt64) DEFAULT tuple(v) TTL toDateTime(v) SETTINGS mutations_sync = 2;
+SELECT 'version_default: stored', groupArraySorted(10)(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 'version_default' AND active AND NOT startsWith(column, '_');
+ALTER TABLE version_default ADD COLUMN `tup.f` UInt64 ALIAS public, ADD COLUMN d UInt64 DEFAULT `tup.f`;
+INSERT INTO version_default (id, v, public, s) VALUES (1, 2, 2, 'old');
+SELECT 'version_default: FINAL', s, d FROM version_default FINAL;
+OPTIMIZE TABLE version_default FINAL;
+SELECT 'version_default: merged', s, d FROM version_default;
+
+-- The other engines that can have an ALIAS column and read subcolumns. A `Buffer` table asks them for its own `tup.f`.
+{% for engine in ['Memory', 'Log', 'TinyLog', 'MergeTree', 'Buffer'] -%}
+
+{% set arguments = {'MergeTree': 'ORDER BY tuple()', 'Buffer': "('', '', 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000)"}.get(engine, '') -%}
+CREATE TABLE destination_{{ engine }} (public UInt64, tup Tuple(f UInt64), `tup.f` UInt8 ALIAS public) ENGINE = {{ engine }} {{ arguments }};
+INSERT INTO destination_{{ engine }} VALUES (5, tuple(1000)), (6, tuple(2000));
+CREATE TABLE buffer_{{ engine }} (public UInt64, tup Tuple(f UInt64))
+ENGINE = Buffer(currentDatabase(), destination_{{ engine }}, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT 'buffer_{{ engine }}', tup.f, tup FROM buffer_{{ engine }} ORDER BY public;
+SELECT 'buffer_{{ engine }}: WHERE', public, tup.f FROM buffer_{{ engine }} WHERE tup.f = 1000;
+DROP TABLE buffer_{{ engine }};
+DROP TABLE destination_{{ engine }};
+
+{% endfor -%}
+
+DROP TABLE version_uint64_compact, version_uint64_wide, version_string_compact, version_string_wide, sign_compact, sign_wide,
+    is_deleted_compact, is_deleted_wide, path_default_compact, path_default_wide, sorting_and_sampling_key, added_key, path_key, only_alias, size_alias, size_alias_ttl, version_default;

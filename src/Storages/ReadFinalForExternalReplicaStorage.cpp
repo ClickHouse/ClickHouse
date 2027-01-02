@@ -41,7 +41,7 @@ const auto physical_with_subcolumns = GetColumnsOptions(GetColumnsOptions::AllPh
 void checkNestedStorageColumn(const StorageMetadataPtr & metadata, const StoragePtr & storage, const NameAndTypePair & expected)
 {
     const auto & columns = metadata->getColumns();
-    /// The same lookup as the nested read's `StorageSnapshot::tryGetSampleColumn`.
+    /// A subcolumn hidden by an `ALIAS` column is refused: an old part can still store a full column of that name, which would be read.
     const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, expected.name);
     if (!column || !columns.hasPhysical(column->getNameInStorage()))
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,

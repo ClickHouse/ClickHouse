@@ -181,12 +181,16 @@ bool injectRequiredColumnsRecursively(
 
     /// Column doesn't have default value and don't exist in part
     /// don't need to add to required set.
-    auto column_default = storage_snapshot->getDefault(column_name);
+    std::optional<ColumnDefault> column_default;
+    const bool is_subcolumn = column_in_storage && column_in_storage->isSubcolumn();
+    /// The name of a stored subcolumn means the `ALIAS` column of that name only in a default expression.
+    if (!is_subcolumn || is_default_dependency)
+        column_default = storage_snapshot->getDefault(column_name);
 
     /// A subcolumn does not have its own default expression: it is extracted from the evaluated
     /// default of the column in storage (see IMergeTreeReader::evaluateMissingDefaults),
     /// so the columns required by that expression must be read as well.
-    if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
+    if (!column_default && is_subcolumn)
         column_default = storage_snapshot->getDefault(column_in_storage->getNameInStorage());
 
     /// The analyzer builds `n` from the members `n.*` of a flattened `Nested`. Expanded once: a member's default may name `n`.
@@ -293,9 +297,7 @@ NameSet injectRequiredColumns(
     if (!data_part_info_for_reader.isProjectionPart())
         alter_conversions = data_part_info_for_reader.getAlterConversions();
 
-    auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical)
-        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
-        .withSubcolumns(with_subcolumns);
+    const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
     for (size_t i = 0; i < columns.size(); ++i)
     {
@@ -656,7 +658,7 @@ void addPatchPartsColumns(
 
 GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns)
 {
-    return GetColumnsOptions(GetColumnsOptions::All)
+    return GetColumnsOptions(GetColumnsOptions::AllPhysical)
         .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
         .withSubcolumns(with_subcolumns);
 }
@@ -678,9 +680,28 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     Names column_to_read_after_prewhere = required_columns;
 
     /// Inject columns required for defaults evaluation
-    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, column_to_read_after_prewhere);
+    const auto injected_after_prewhere = injectRequiredColumns(
+        data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, column_to_read_after_prewhere);
 
-    const auto options = getReadTaskColumnsOptions(with_subcolumns);
+    const auto requested_options = getReadTaskColumnsOptions(with_subcolumns);
+    /// The column that gives the number of rows can be stored in the part and be an `ALIAS` column of the table.
+    auto injected_options = requested_options;
+    injected_options.kind = GetColumnsOptions::AllPhysicalAndAliases;
+
+    const NameSet requested_names(required_columns.begin(), required_columns.end());
+    auto get_columns = [&](const Names & names, const NameSet & injected_names)
+    {
+        NamesAndTypesList columns;
+        for (const auto & name : names)
+        {
+            /// In a default, `j.a.b` means the path `b` of a stored column `j.a`, as on insert, not a path of an `ALIAS` column `j`.
+            const bool is_only_injected = injected_names.contains(name) && !requested_names.contains(name);
+            const bool is_alias = is_only_injected
+                && (storage_snapshot->metadata->getColumns().hasAlias(name) || !storage_snapshot->tryGetColumn(requested_options, name));
+            columns.push_back(storage_snapshot->getColumn(is_alias ? injected_options : requested_options, name));
+        }
+        return columns;
+    };
 
     auto add_step = [&](const PrewhereExprStep & step)
     {
@@ -706,12 +727,13 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         }
 
         const bool has_adaptive_granularity = data_part_info_for_reader.getIndexGranularityInfo().mark_type.adaptive;
+        NameSet injected_in_step;
 
         /// If part has non-adaptive granularity we always have to read at least one column
         /// because we cannot determine the correct size of the last granule without reading data.
         if (!step_column_names.empty() || !has_adaptive_granularity)
         {
-            injectRequiredColumns(
+            injected_in_step = injectRequiredColumns(
                 data_part_info_for_reader, storage_snapshot,
                 index_read_tasks, with_subcolumns, step_column_names);
         }
@@ -731,7 +753,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
                 columns_from_previous_steps.insert(name);
         }
 
-        result.pre_columns.push_back(storage_snapshot->getColumnsByNames(options, columns_to_read_in_step));
+        result.pre_columns.push_back(get_columns(columns_to_read_in_step, injected_in_step));
     };
 
     for (const auto & step : mutation_steps)
@@ -760,7 +782,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
             post_column_names.push_back(name);
     }
 
-    result.columns = storage_snapshot->getColumnsByNames(options, post_column_names);
+    result.columns = get_columns(post_column_names, injected_after_prewhere);
     return result;
 }
 
