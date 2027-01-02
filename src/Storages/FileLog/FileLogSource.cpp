@@ -42,6 +42,10 @@ FileLogSource::FileLogSource(
     , non_virtual_header(storage_snapshot->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
 {
+    /// Formats do not return rows without columns, so without ordinary columns the `EPHEMERAL` ones are parsed.
+    if (!non_virtual_header.columns())
+        non_virtual_header = storage_snapshot->metadata->getSampleBlockInsertable();
+
     consumer = std::make_unique<FileLogConsumer>(storage, max_block_size, poll_time_out, context, stream_number_, max_streams_number_);
 
     const auto & file_infos = storage.getFileInfos();
