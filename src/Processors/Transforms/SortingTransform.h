@@ -1,5 +1,11 @@
 #pragma once
 
+#include <base/defines.h>
+#include <base/types.h>
+
+#include <limits>
+#include <memory>
+
 #include <Processors/IProcessor.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
@@ -31,10 +37,12 @@ public:
     /// A nonzero `preferred_block_bytes` reduces the row limit using the average allocated row size.
     /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
     /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
+    /// `max_reserved_rows` caps the rows the merged columns reserve; 0 leaves them to grow as they are filled.
+    /// The sparse columns of the keys are materialized; of a payload, with a `limit`, only as its rows are copied.
     MergeSorter(
         SharedHeader header, Chunks chunks_, const PositionalSortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
-        size_t group_limit_ = 1);
+        size_t group_limit_ = 1, size_t max_reserved_rows_ = std::numeric_limits<size_t>::max());
 
     /// Consumes at most `max_merged_block_size` rows. Duplicate-only progress returns columns with zero
     /// rows; an empty chunk marks completion. A nonzero `limit` counts emitted rows.
@@ -51,6 +59,22 @@ public:
     [[nodiscard]] size_t getInputRows() const { return input_rows; }
     [[nodiscard]] size_t getInputBytes() const { return input_bytes; }
 
+    /// Whether the bytes of the rows of every column can be counted without `IColumn::byteSizeAt` of an `Array`.
+    static bool canCountRowBytes(const Block & header);
+
+    /// The bytes the first `rows` rows of the merge would occupy, found without copying them and stopping once past
+    /// `max_bytes`; `size_t(-1)` for a column that cannot be counted, or a sort key a merge materializes.
+    static size_t byteSizeOfMergedRows(
+        const Block & header,
+        const Chunks & chunks,
+        const PositionalSortDescription & description,
+        size_t rows,
+        size_t max_bytes);
+
+    /// The bytes of the rows of the chunks as a merge copies them out, into full columns: of a sparse payload, as
+    /// full, whether plain, in a `Tuple`, or under `Replicated`, whose nested column is read as full.
+    static size_t materializedBytesOf(const Chunks & chunks);
+
 private:
     Chunks chunks;
     size_t max_merged_block_size;
@@ -59,6 +83,7 @@ private:
     UInt64 limit;
     const Mode mode;
     const size_t group_limit;
+    const size_t max_reserved_rows;
     SortQueueVariants queue_variants;
     size_t total_merged_rows = 0;
     size_t total_input_rows = 0;
@@ -84,10 +109,70 @@ private:
     };
 
     VectorWithMemoryTracking<FixedSizeColumn> fixed_size_columns;
-    /// Positions of the remaining columns.
+    /// Positions of the remaining columns, and for each the index of its sources, `NO_SOURCES` when no chunk holds a
+    /// sparse column there: such a column is copied without a source.
     VectorWithMemoryTracking<size_t> other_columns;
+    VectorWithMemoryTracking<size_t> source_column_index;
+    static constexpr size_t NO_SOURCES = std::numeric_limits<size_t>::max();
+    /// The number of the columns that have sources.
+    size_t source_columns = 0;
     /// Output data of `fixed_size_columns` in the current call of `mergeBatchImpl`.
     VectorWithMemoryTracking<char *> fixed_size_output;
+
+    /// Where the copying from a sparse column stands: its offsets, its values and the first offset that no run has passed
+    /// yet. The rows of a source only advance, so a run goes on from there instead of searching for its start.
+    struct SparseCursor
+    {
+        const UInt64 * offsets = nullptr;
+        const IColumn * values = nullptr;
+        size_t num_offsets = 0;
+        size_t next = 0;
+    };
+
+    /// What a source needs beyond the cursor of a sparse column.
+    struct SparseState
+    {
+        /// One for every sparse column of the `Tuple` that the source holds, in the order they are met.
+        VectorWithMemoryTracking<SparseCursor> tuple_cursors;
+        /// The column converted once, its indexes kept, when it holds a sparse one under `Replicated`.
+        ColumnPtr converted;
+    };
+
+    /// A column of a cursor as the merge inserts from it, found once. Only a column that has sources has them.
+    struct Source
+    {
+        const IColumn * column = nullptr;
+        bool holds_sparse = false;
+        /// `column` is a sparse column itself, not a `Tuple` holding sparse ones.
+        bool plain_sparse = false;
+        /// Where the previous run stopped in the sparse column.
+        SparseCursor cursor;
+        /// For a `Tuple` holding sparse ones, or for a column holding one under `Replicated`.
+        std::unique_ptr<SparseState> state;
+    };
+
+    /// For every cursor and column that has sources, made by the first `sourceOf`.
+    VectorWithMemoryTracking<Source> sources;
+    /// Whether every chunk holds the column as a `Replicated` one with a sparse nested one of the same structure:
+    /// the merged column keeps the structure, and its rows are inserted as they are, without a source.
+    VectorWithMemoryTracking<bool> nested_stays_sparse;
+
+    Source & sourceOf(size_t cursor, size_t position);
+
+    /// Appends the rows [start, start + length) of a source to `merged`, a full column: the default rows of a sparse
+    /// column are counted up in `defaults`, the other rows are copied as they come.
+    static void insertRowsFromSource(IColumn & merged, Source & source, size_t start, size_t length, size_t & defaults);
+    static void insertRowsMaterializing(IColumn & merged, Source & source, size_t start, size_t length);
+    static void insertRowsFromSparseColumn(
+        IColumn & merged,
+        const IColumn & column,
+        size_t start,
+        size_t length,
+        size_t & defaults,
+        VectorWithMemoryTracking<SparseCursor> & cursors,
+        size_t & next_cursor);
+    static ALWAYS_INLINE void insertRowsFromPlainSparse(
+        IColumn & merged, SparseCursor & cursor, size_t start, size_t length, size_t & defaults);
 
     void initFixedSizeColumns();
 
