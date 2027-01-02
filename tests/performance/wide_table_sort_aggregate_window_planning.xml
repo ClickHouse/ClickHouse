@@ -1,0 +1,11 @@
+<test>
+    <!-- Planning only: the table is empty, each query measures EXPLAIN over 1000 columns. -->
+    <create_query>CREATE TABLE wide_table_planning ENGINE = Memory AS SELECT * FROM generateRandom(arrayStringConcat(arrayMap(i -> concat('c', toString(i), ' Int64'), range(1000)), ', ')) LIMIT 0</create_query>
+    <drop_query>DROP TABLE IF EXISTS wide_table_planning</drop_query>
+
+    <query>EXPLAIN SELECT * FROM wide_table_planning ORDER BY ALL FORMAT Null</query>
+    <query>EXPLAIN SELECT * FROM wide_table_planning GROUP BY ALL FORMAT Null</query>
+    <query>EXPLAIN SELECT * APPLY sum FROM wide_table_planning FORMAT Null</query>
+    <query>EXPLAIN SELECT * APPLY (x -> sum(x) OVER ()) FROM wide_table_planning FORMAT Null</query>
+    <query>EXPLAIN SELECT count() FROM wide_table_planning GROUP BY GROUPING SETS ((tuple(*)), ()) FORMAT Null</query>
+</test>
