@@ -523,7 +523,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     }
     else
     {
-        addQueryTreeOptimizationPasses(query_tree_pass_manager, query_tree);
+        addQueryTreeOptimizationPasses(query_tree_pass_manager, query_tree, select_query_options.only_analyze);
         query_tree_pass_manager.runFrom(query_tree, QueryTreePassManager::resolve_passes_count);
     }
 
