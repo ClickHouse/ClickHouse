@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnArray.h>
@@ -238,12 +239,8 @@ public:
             if (limit && !filter_actions_dag)
                 transform_query_limit = limit;
 
-            /// Connection is already made to the needed database, so it should not be present in the query;
-            /// remote_table_schema is empty if it is not specified, will access only table_name.
-            ///
-            /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote
-            /// table (its value is written there on `INSERT` and read back from there), so a predicate over it
-            /// is pushed down like one over an ordinary column.
+            /// The connection already selects the database. An empty schema uses PostgreSQL's search path.
+            /// Physical columns include MATERIALIZED columns stored on the remote table.
             auto build_query = [query_info_copy = query_info,
                                 columns = required_source_columns,
                                 snapshot = storage_snapshot,
@@ -266,13 +263,23 @@ public:
                     {},
                     local_only);
             };
-            query = build_query(local_only_columns);
+
+            auto non_pushdown_columns = local_only_columns;
+            for (const auto & column : storage_snapshot->metadata->getColumns().getAllPhysical())
+            {
+                /// PostgreSQL interprets offset-free literals using its session time zone for `timestamptz`.
+                /// A comparison can also change when ClickHouse converts the remote value to the declared precision.
+                if (anyInTypeTree(*column.type, [](const IDataType & type) { return WhichDataType(type).isDateTimeOrDateTime64(); }))
+                    non_pushdown_columns.insert(column.name);
+            }
+
+            query = build_query(non_pushdown_columns);
 
             /// The bytes of a constant are not a valid `bytea` literal, so conditions over `bytea` columns are not pushed
             /// down. The types of the remote columns are only known once the source is connected. The query to describe
             /// has no conditions, because such a constant can make the whole query invalid.
             bytea_options.describe_query = describeQuery(required_source_columns, remote_table_schema, remote_table_or_query.getTableName());
-            bytea_options.rewrite_query = [build_query, local_only = local_only_columns](const NameSet & bytea_columns)
+            bytea_options.rewrite_query = [build_query, local_only = std::move(non_pushdown_columns)](const NameSet & bytea_columns)
             {
                 NameSet columns = local_only;
                 columns.insert(bytea_columns.begin(), bytea_columns.end());
@@ -1187,7 +1194,9 @@ SETTINGS postgresql_connection_pool_size = 32, postgresql_connection_pool_auto_c
 
 `SELECT` queries on PostgreSQL side run as `COPY (SELECT ...) TO STDOUT` inside read-only PostgreSQL transaction with commit after each `SELECT` query.
 
-Simple `WHERE` clauses such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` are executed on the PostgreSQL server.
+ClickHouse can push simple `WHERE` predicates such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` to PostgreSQL.
+ClickHouse evaluates predicates on columns of type `DateTime` or `DateTime64`, including nested occurrences of these types, after reading and converting the values.
+When a predicate is otherwise eligible for pushdown, `external_table_strict_query = 1` returns an error if it requires this local filtering.
 
 All joins, aggregations, sorting, and `IN [ array ]` conditions are executed in ClickHouse after the query to PostgreSQL finishes. The `LIMIT` sampling constraint is pushed to PostgreSQL only when it is safe and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled; otherwise, it is executed in ClickHouse.
 
