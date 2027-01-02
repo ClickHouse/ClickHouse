@@ -92,6 +92,7 @@ namespace Setting
     extern const SettingsUInt64 keeper_max_retries;
     extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 keeper_retry_max_backoff_ms;
+    extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
 }
 
@@ -1345,7 +1346,11 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
             BackupKeeperSettings(backup_entries_collector.getContext()),
             process_list_element);
 
-        /// Keeper has no snapshots, so the rows are read now, while the backup still holds the lock on the table.
+        /// Keeper has no snapshots, so the rows are read now, under the lock on the table. The backup does not hold this lock for the
+        /// inner table of a materialized view. If it does hold it, this returns at once, because the query id is the same.
+        auto table_lock = self->lockForShare(
+            backup_entries_collector.getContext()->getInitialQueryId(),
+            backup_entries_collector.getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
         backup_entries_collector.addBackupEntry(
             joinBackupPath(path_with_data, backup_data_filename),
             readKeeperMapData(self->zk_data_path, tmp_data, with_retries, process_list_element));
