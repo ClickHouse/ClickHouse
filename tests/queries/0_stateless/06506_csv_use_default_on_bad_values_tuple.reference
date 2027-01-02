@@ -1,0 +1,23 @@
+valid values
+(5,'x')	7
+(5,'x')
+1	(2,(3,'x,"y'))	7
+bad first and bad last element
+(0,0)	7
+(0,0)	8
+(5,6)	9
+bad element of a nested tuple
+1	(0,(0,''))	7
+NULL for a whole nested tuple
+(1,(0,0),3)	7
+((0,0))	7
+row that ends inside the tuple
+(0,'')
+(5,'x')
+empty last element
+(5,0)	7
+(5,NULL)	7
+variable number of columns
+(5,6)	7
+tuple in one field
+(5,6)	7
