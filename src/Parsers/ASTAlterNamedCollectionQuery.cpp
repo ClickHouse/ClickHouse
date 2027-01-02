@@ -33,7 +33,7 @@ void ASTAlterNamedCollectionQuery::updateTreeHashImpl(SipHash & hash_state, bool
         /// Fold exactly what the formatter emits for the value with secrets shown (the debug-build
         /// consistency check formats with `show_secrets = true`), so different values do not
         /// collide and the hash stays stable across the format -> parse round-trip.
-        updateTreeHashField(hash_state, applyVisitor(FieldVisitorToString(), change.value));
+        updateTreeHashField(hash_state, formatSettingValue(change.value));
         /// `overridability` is emitted per change (`[NOT ]OVERRIDABLE`), keyed by name.
         auto it = overridability.find(change.name);
         hash_state.update(it != overridability.end());
