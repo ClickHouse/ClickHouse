@@ -46,7 +46,8 @@ ai::Tool makeTool(const String & description, ai::JsonValue properties, std::vec
 
 }
 
-ai::ToolSet buildAIAgentToolSet(const AIAgentHooks & hooks_, bool enable_schema_access, bool enable_query_log_access)
+ai::ToolSet buildAIAgentToolSet(
+    const AIAgentHooks & hooks_, bool enable_schema_access, bool enable_query_log_access, const AISkills & skills_)
 {
     ai::ToolSet tools;
 
@@ -329,6 +330,43 @@ ai::ToolSet buildAIAgentToolSet(const AIAgentHooks & hooks_, bool enable_schema_
                     return successResult(hooks->run_visible(query, /*readonly=*/ false, enable_schema_access));
                 });
         });
+
+    if (!skills_.empty())
+    {
+        /// The names and the descriptions of the skills are a part of the description of the tool,
+        /// which the model gets with every request, whatever the system prompt is: the description
+        /// is what a skill is chosen by. The instructions are read only when the tool is called.
+        auto skills = std::make_shared<const AISkills>(skills_);
+
+        ai::JsonValue names = ai::JsonValue::array();
+        for (const auto & skill : skills->all())
+            names.push_back(skill.name);
+
+        tools["use_skill"] = makeTool(
+            "Get the instructions of a skill: a guide to one kind of task, written for this client, that says what "
+            "works here and in which order to do it. Call it before you start on a task that one of the skills "
+            "below is for, and follow the instructions it returns. They stay in the conversation, so one call per "
+            "task is enough. Runs internally, nothing is displayed to the user. The skills:\n" + skills->describe(),
+            ai::JsonValue{{"name", ai::JsonValue{{"type", "string"}, {"enum", names}, {"description", "The name of the skill"}}}},
+            {"name"},
+            [skills](const ai::JsonValue & args, const ai::ToolExecutionContext &)
+            {
+                return guarded(
+                    [&]
+                    {
+                        const auto name = args.at("name").get<std::string>();
+                        const AISkill * skill = skills->find(name);
+                        if (!skill)
+                        {
+                            String known;
+                            for (const auto & candidate : skills->all())
+                                known += (known.empty() ? "" : ", ") + candidate.name;
+                            return errorResult("There is no skill named '" + name + "'. The skills are: " + known);
+                        }
+                        return successResult(skill->instructions);
+                    });
+            });
+    }
 
     return tools;
 }

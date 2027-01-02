@@ -4,6 +4,7 @@
 #include <optional>
 #include <Client/AI/AIAgentQueryMarkers.h>
 #include <Client/AI/AIAgentTransport.h>
+#include <Client/AI/AISkills.h>
 #include <ai/tools.h>
 
 namespace DB
@@ -62,6 +63,12 @@ struct AIAgentHooks
     /// before every model call: a confirmed `SET readonly = 1` changes it mid-conversation.
     std::function<String()> session_restrictions;
 
+    /// Which program the agent runs in and what it is connected to, appended to the system prompt
+    /// (an empty string when there is nothing to say). The model cannot find this out by a query,
+    /// and a skill can depend on it: `clickhouse-local` serves nothing over the network until a
+    /// listener is started.
+    std::function<String()> application;
+
     /// Whether internal agent queries can be reliably marked in `system.user_query_log` at this
     /// instant. A confirmed `SET readonly = 1` can change it after agent construction.
     std::function<bool()> can_read_query_log;
@@ -79,11 +86,13 @@ struct AIAgentHooks
 /// - the history of the user's queries from `system.user_query_log`;
 /// - the embedded documentation from `system.documentation` (like the `help` command);
 /// - read-only query execution without confirmation, under restrictive limits;
-/// - arbitrary query execution with the user's confirmation.
+/// - arbitrary query execution with the user's confirmation;
+/// - the instructions of a skill (see `AISkills`), when there are skills.
 /// When `enable_schema_access` is false, the internal schema exploration tools are omitted and
 /// unconfirmed queries cannot inspect schema metadata.
 /// When `enable_query_log_access` is false, `read_query_log` is omitted. When the hook reports
 /// that access is unsafe, the tool fails closed without querying the log.
-ai::ToolSet buildAIAgentToolSet(const AIAgentHooks & hooks, bool enable_schema_access, bool enable_query_log_access);
+ai::ToolSet buildAIAgentToolSet(
+    const AIAgentHooks & hooks, bool enable_schema_access, bool enable_query_log_access, const AISkills & skills = {});
 
 }

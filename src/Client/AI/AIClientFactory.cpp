@@ -707,6 +707,9 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
     if (config.has("ai.enable_schema_access"))
         ai_config.enable_schema_access = config.getBool("ai.enable_schema_access");
 
+    if (config.has("ai.skills_path"))
+        ai_config.skills_path = config.getString("ai.skills_path");
+
     if (config.has("ai.aws_region"))
         ai_config.aws_region = config.getString("ai.aws_region");
 

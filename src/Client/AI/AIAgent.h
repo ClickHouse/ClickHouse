@@ -24,7 +24,8 @@ public:
         std::shared_ptr<QueryContextBuffer> query_context_,
         WriteBuffer & output_stream,
         bool use_colors,
-        int terminal_fd);
+        int terminal_fd,
+        AISkills skills_ = {});
 
     /// Run one turn of the conversation. `about_query_seqno` is the sequence number of the entry
     /// of the recent queries (see `QueryContextBuffer`) that the question is about, when it is
@@ -57,10 +58,14 @@ public:
 
     [[nodiscard]] bool schemaAccessEnabled() const { return config.enable_schema_access; }
 
+    /// The skills that the model can use (see `AISkills`).
+    [[nodiscard]] const AISkills & getSkills() const { return skills; }
+
 private:
     AIConfiguration config;
     std::unique_ptr<IAIAgentTransport> transport;
     AIAgentHooks hooks;
+    AISkills skills;
     ai::ToolSet tools;
     std::shared_ptr<QueryContextBuffer> query_context;
     AIAgentDisplay display;
@@ -74,6 +79,15 @@ private:
     /// Whether `read_query_log` is currently offered to the model. The tool set is rebuilt when
     /// the session state stops or starts allowing it.
     bool query_log_access_enabled = true;
+
+    /// Whether a reply of the model was cut off at the limit of its output in the running turn.
+    /// The model is told so with every later call of the turn (see `systemPrompt`).
+    bool reply_was_cut_off = false;
+
+    /// How many replies of one turn may be cut off at the limit of the output before the turn
+    /// stops. Every such reply is paid for in full and thrown away, and a model that does not
+    /// make its replies shorter when it is told to is not going to after another one.
+    static constexpr size_t max_cut_off_replies_per_turn = 3;
 
     /// The system prompt and the tools of the last model call (see `conversationFrame`), kept for
     /// a provider that ties the reasoning of a turn to them.
