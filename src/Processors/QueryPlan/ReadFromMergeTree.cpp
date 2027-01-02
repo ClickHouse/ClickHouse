@@ -2336,7 +2336,7 @@ static std::optional<size_t> estimateReadBytes(
 
             if (col_bytes == 0)
             {
-                /// Compact parts do not track per-column sizes, so `getColumnSize` yields 0 there.
+                /// A Compact part may not know the sizes of its columns, so `getColumnSize` yields 0 there.
                 /// Fall back to the whole part rather than silently under-counting this column.
                 part_bytes_known = false;
                 break;
@@ -2351,7 +2351,7 @@ static std::optional<size_t> estimateReadBytes(
 
         if (!part_bytes_known)
         {
-            /// Compact parts only expose the size of the shared data file. Scaling that size by rows
+            /// Such a Compact part only exposes the size of the shared data file. Scaling that size by rows
             /// is not conservative when variable-size data is distributed unevenly between granules.
             if (selected_rows < data_part.rows_count)
                 return std::nullopt;
@@ -8240,7 +8240,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         }
     }
 
-    /// `Compact` parts do not publish per-column sizes, so a selection made only of them measures nothing,
+    /// Some `Compact` parts do not publish per-column sizes, so a selection made only of them measures nothing,
     /// while the wide parts that were pruned away would still describe the relative column sizes.
     /// Keep the table-wide estimate in that case, exactly as when no parts are pruned.
     const bool nothing_measured = std::ranges::all_of(result, [](const auto & entry) { return entry.second.data_compressed == 0; });

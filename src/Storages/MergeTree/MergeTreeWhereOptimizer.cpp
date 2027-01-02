@@ -967,6 +967,12 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
             });
         });
 
+        /// Compact parts have only compressed sizes, and by those a wide key column would run first.
+        const bool uncompressed_sizes_are_unknown = use_uncompressed_size_of_wide_columns && std::ranges::any_of(res, [&](const Condition & cond)
+        {
+            return std::ranges::any_of(cond.table_columns, [&](const String & column) { return hasOnlyCompressedSize(column) && canHaveWideValues(column); });
+        });
+
         for (auto & cond : res)
         {
             const Int64 pk_pos = cond.min_position_in_primary_key;
@@ -976,7 +982,9 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
 
             if (!has_key_columns_behind_range)
                 continue;
-            if (use_uncompressed_size_of_wide_columns)
+            if (uncompressed_sizes_are_unknown)
+                cond.bytes_per_rejected_row = static_cast<double>(cond.estimated_row_count);
+            else if (use_uncompressed_size_of_wide_columns)
                 cond.bytes_per_rejected_row = estimateBytesPerRejectedRow(cond, /* use_uncompressed_size_of_wide_columns = */ true);
 
             /// The sizes can be equal or unknown (compact parts). Then `=` and `IN` on the other columns run first,
@@ -1117,6 +1125,15 @@ bool MergeTreeWhereOptimizer::canHaveWideValues(const String & column) const
         return false;
     const auto & type = *name_and_type->type;
     return !type.haveMaximumSizeOfValue() || type.getMaximumSizeOfValueInMemory() > max_narrow_value_size;
+}
+
+bool MergeTreeWhereOptimizer::hasOnlyCompressedSize(const String & column) const
+{
+    const auto compressed = column_sizes.find(column);
+    if (compressed == column_sizes.end() || compressed->second == 0)
+        return false;
+    const auto uncompressed = column_uncompressed_sizes.find(column);
+    return uncompressed == column_uncompressed_sizes.end() || uncompressed->second == 0;
 }
 
 double MergeTreeWhereOptimizer::estimateBytesPerRejectedRow(const Condition & condition, bool use_uncompressed_size_of_wide_columns) const

@@ -7,10 +7,10 @@ SET use_query_cache = 0, use_query_condition_cache = 0;
 
 DROP TABLE IF EXISTS prewhere_compact_pruned;
 
--- Partition 0 is a wide part, partition 1 is a compact part: compact parts do not publish per-column sizes.
+-- Partition 0 is a wide part, partition 1 is a compact part whose columns share compressed blocks: it does not publish per-column sizes.
 CREATE TABLE prewhere_compact_pruned (p UInt8, x1 Int, x4 String CODEC(NONE))
 ENGINE = MergeTree PARTITION BY p ORDER BY tuple()
-SETTINGS min_rows_for_wide_part = 5000, min_bytes_for_wide_part = 0;
+SETTINGS min_rows_for_wide_part = 5000, min_bytes_for_wide_part = 0, compress_per_column_in_compact_parts = 0;
 
 INSERT INTO prewhere_compact_pruned SELECT 0, number, repeat('a', 1024) FROM numbers(10000);
 INSERT INTO prewhere_compact_pruned SELECT 1, number, repeat('a', 1024) FROM numbers(100);
@@ -34,9 +34,11 @@ DROP TABLE prewhere_compact_pruned;
 -- The same with subcolumns, which only the wide part can size: `j.a` is cheap and `j.b` is heavy.
 DROP TABLE IF EXISTS prewhere_compact_pruned_subcolumns;
 
-CREATE TABLE prewhere_compact_pruned_subcolumns (p UInt8, j JSON(a Int, b String) CODEC(NONE))
+-- One codec for all columns: a column with its own codec has its own compressed blocks, and so a size.
+CREATE TABLE prewhere_compact_pruned_subcolumns (p UInt8, j JSON(a Int, b String))
 ENGINE = MergeTree PARTITION BY p ORDER BY tuple()
-SETTINGS min_rows_for_wide_part = 5000, min_bytes_for_wide_part = 0;
+SETTINGS min_rows_for_wide_part = 5000, min_bytes_for_wide_part = 0, default_compression_codec = 'NONE',
+    compress_per_column_in_compact_parts = 0, enable_adaptive_codec_selection = 0;
 
 INSERT INTO prewhere_compact_pruned_subcolumns SELECT 0, concat('{"a":', toString(number), ',"b":"', repeat('a', 1024), '"}') FROM numbers(10000);
 INSERT INTO prewhere_compact_pruned_subcolumns SELECT 1, concat('{"a":', toString(number), ',"b":"', repeat('a', 1024), '"}') FROM numbers(100);

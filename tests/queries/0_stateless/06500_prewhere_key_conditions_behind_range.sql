@@ -69,10 +69,10 @@ WHERE c1 >= '2020-01-01 00:00:00' AND c2 LIKE '%ax%' AND c3 = concat('a', repeat
 SELECT count() FROM t_behind_range_wide
 WHERE v = 'k77' AND c2 IN (concat('a', repeat('x', 200)), concat('b', repeat('x', 200))) AND c1 >= '2020-01-01 00:00:00';
 
--- A compact part has no column sizes, and the table has no statistics.
+-- A compact part whose columns share compressed blocks has no column sizes, and the table has no statistics.
 CREATE TABLE t_behind_range_compact (c1 DateTime('UTC'), c2 LowCardinality(String), c3 UUID, c4 UUID, v String, u String)
 ENGINE = MergeTree ORDER BY (c1, c2, c3, c4)
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', compress_per_column_in_compact_parts = 0, enable_adaptive_codec_selection = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_compact SELECT
     toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100),
@@ -210,7 +210,7 @@ DROP TABLE t_behind_range_gap;
 -- The conditions on the columns that are not in the key do not count as conditions on key columns behind the range: the written order stays.
 CREATE TABLE t_behind_range_gap (c1 DateTime('UTC'), v UInt64, w String)
 ENGINE = MergeTree ORDER BY c1
-SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, min_bytes_for_wide_part = '100G', compress_per_column_in_compact_parts = 0, enable_adaptive_codec_selection = 0, auto_statistics_types = '', ratio_of_defaults_for_sparse_serialization = 1, default_compression_codec = 'LZ4';
 
 INSERT INTO t_behind_range_gap SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100), intDiv(number, 100), repeat('z', 200) FROM numbers(50000);
 

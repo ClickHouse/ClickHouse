@@ -645,7 +645,7 @@ public:
         const std::function<void(size_t)> & consume_part);
 
     /// Adds the getColumnAndSubcolumnSizes of every part to `result`; the parts that read files are sized on up to `max_threads` threads.
-    /// The names are resolved in every part as names of `table_columns`, see `IMergeTreeDataPart::tryGetColumnForTable`.
+    /// The names are names of `table_columns`. A wide part resolves them itself, see `IMergeTreeDataPart::tryGetColumnForTable`.
     static void addColumnSizesOfParts(
         const DataPartsVector & parts,
         const Names & column_names,

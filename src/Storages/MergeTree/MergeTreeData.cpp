@@ -1595,6 +1595,18 @@ void MergeTreeData::addColumnSizesOfParts(
     size_t max_threads,
     ColumnSizeByName & result)
 {
+    /// In a compact part a subcolumn costs its whole column, which is looked up once: resolving a `JSON` path in every part is slow.
+    for (const auto & column_name : column_names)
+    {
+        const auto column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+        if (!column || (!column->isSubcolumn() && !with_columns))
+            continue;
+
+        for (const auto & part : parts)
+            if (isCompactPart(part))
+                result[column_name].add(part->getColumnSize(column->getNameInStorage()));
+    }
+
     std::vector<std::vector<std::pair<String, ColumnSize>>> sizes_of_parts(parts.size());
     loadStatisticsOfPartsInParallel(
         parts.size(),

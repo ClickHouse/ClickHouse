@@ -1000,6 +1000,9 @@ protected:
     /// disk using columns and checksums.
     virtual void calculateEachColumnSizes(ColumnSizeByName & each_columns_size, ColumnSize & total_size) const = 0;
 
+    /// The size of a column that `calculateEachColumnSizes` does not list. Called by `getColumnSize` under its lock.
+    virtual ColumnSize getUnlistedColumnSize(const String & /*column_name*/) const { return {}; }
+
     /// List the streams required to read the specified subcolumns with their sizes, one entry per subcolumn.
     virtual std::vector<SubcolumnStreamsPtr> calculateSubcolumnStreams(const NamesAndTypesList & subcolumns) const;
     virtual bool canCalculateSubcolumnSizeFromMemory(const NameAndTypePair & /*subcolumn*/) const { return true; }

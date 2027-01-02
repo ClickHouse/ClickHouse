@@ -2785,7 +2785,7 @@ CompressionCodecPtr IMergeTreeDataPart::detectDefaultCompressionCodec(const std:
             /// It was compressed with default codec and it's not empty.
             auto column_size = getColumnSize(part_column.name);
             /// Compact parts account all column data in the shared `data.bin`, so their per-column
-            /// compressed sizes are always zero. After verifying above that every stored column is
+            /// compressed sizes may be zero. After verifying above that every stored column is
             /// default-coded, its nonempty shared file proves the codec independently of those sizes.
             if ((column_size.data_compressed != 0 || getType() == MergeTreeDataPartType::Compact) && is_default_coded(part_column.name))
             {
@@ -4236,7 +4236,7 @@ ColumnSize IMergeTreeDataPart::getColumnSize(const String & column_name) const
     if (it != columns_sizes->end())
         return it->second;
 
-    return ColumnSize{};
+    return getUnlistedColumnSize(column_name);
 }
 
 IMergeTreeDataPart::ColumnSizeByNameConstPtr IMergeTreeDataPart::getColumnSizes() const
@@ -4290,7 +4290,7 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
     const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const
 {
     std::vector<std::pair<String, ColumnSize>> sizes;
-    /// A compact part publishes no sizes of its columns, so every size here would be zero.
+    /// A compact part has no sizes of its subcolumns, see `MergeTreeData::addColumnSizesOfParts`.
     if (part_type == MergeTreeDataPartType::Compact)
         return sizes;
     sizes.reserve(column_names.size());
