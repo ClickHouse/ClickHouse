@@ -17,9 +17,15 @@ SELECT JSONRemove('{"a":1}', '$.missing') FORMAT TSV;
 SELECT JSONRemove('{"a":1}', '$.a.b') FORMAT TSV;
 SELECT JSONRemove('{"a.b":1,"c":2}', '$["a.b"]') FORMAT TSV;
 SELECT JSONRemove('[0,1,2]', '$[1 to 2]') FORMAT TSV;
--- The largest encodable single-position range is a missing path, not index zero.
+-- An index past the end of the array is a missing path, however large.
 SELECT JSONRemove('[10,20]', '$[4294967294]') FORMAT TSV;
 SELECT JSONRemove('[10,20]', '$[4294967294 to 4294967295]') FORMAT TSV;
+SELECT JSONRemove('[10,20]', '$[4294967295]') FORMAT TSV;
+SELECT JSONRemove('[10,20]', '$[4294967296]') FORMAT TSV;
+SELECT JSONRemove('[10,20]', '$[4294967297]') FORMAT TSV;
+SELECT JSONRemove('{"a":[{"x":1}]}', '$.a[4294967296].x') FORMAT TSV;
+SELECT JSONRemove('[10,20]', '$[4294967296 to 4294967297]') FORMAT TSV;
+SELECT JSONRemove('[10,20]', '$[18446744073709551615]') FORMAT TSV;
 SELECT JSON_REMOVE('[0,1,2]', '$[1]') FORMAT TSV;
 SELECT JSONRemove('42', '$.a') FORMAT TSV;
 SELECT JSONRemove(' { "a" : 1 } ', '$.missing') FORMAT TSV;
@@ -70,13 +76,8 @@ SELECT JSONRemove('[0,1,2]', '$') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
 SELECT JSONRemove('[0,1,2]', '$[*]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
 SELECT JSONRemove('[0,1,2]', '$[0,2]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
 SELECT JSONRemove('[0,1,2]', '$[0 to 2]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
--- Array indices must not wrap when converted to UInt32.
-SELECT JSONRemove('[10,20]', '$[4294967295]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
-SELECT JSONRemove('[10,20]', '$[4294967296]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
-SELECT JSONRemove('[10,20]', '$[4294967297]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
-SELECT JSONRemove('{"a":[{"x":1}]}', '$.a[4294967296].x') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
 SELECT JSONRemove('[10,20]', '$[0 to 4294967296]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
-SELECT JSONRemove('[10,20]', '$[4294967296 to 4294967297]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
+SELECT JSONRemove('[10,20]', '$[0 to -1]') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
 SELECT JSONRemove('[0,1,2]', '$[') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
 SELECT JSONRemove('{', '$.a') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
 SELECT JSONRemove('{"a":1} {"b":2}', '$.x') FORMAT TSV; -- { serverError BAD_ARGUMENTS }
