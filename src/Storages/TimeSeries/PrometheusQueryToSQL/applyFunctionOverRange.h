@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Parsers/IAST_fwd.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
 
 #include <optional>
@@ -25,5 +27,20 @@ SQLQueryPiece applyFunctionOverRange(
     std::vector<SQLQueryPiece> && arguments,
     ConverterContext & context,
     std::optional<bool> drop_metric_name = std::nullopt);
+
+/// Returns `<function_name>(<start_time>, <end_time>, <step>, <window>)(<arguments>)`: a `timeSeries*ToGrid` aggregate
+/// function on the grid of `aggregation_range` (see `getRangeAggregationRange`).
+ASTPtr makeGridAggregateFunction(
+    std::string_view function_name, ASTs && arguments, const NodeEvaluationRange & aggregation_range, const ConverterContext & context);
+
+/// Returns the instant vector grid `SELECT group, <values> AS values FROM <range_argument> GROUP BY group` evaluated on `node_range`,
+/// where `values` aggregates the samples of `range_argument`. A range vector made from a scalar gives one series without tags.
+SQLQueryPiece makeInstantVectorGridFromRange(
+    const Node * node,
+    SQLQueryPiece && range_argument,
+    ASTPtr && values,
+    const NodeEvaluationRange & node_range,
+    bool drop_metric_name,
+    ConverterContext & context);
 
 }
