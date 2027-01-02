@@ -1,48 +1,39 @@
-#include <Formats/FormatFactory.h>
 #include <Processors/Formats/Impl/MsgPackRowInputFormat.h>
-#include <Core/UUID.h>
 
-#if USE_MSGPACK
-
-/// FIXME: there is some issue with clang-15, that incorrectly detect a
-/// "Attempt to free released memory" in msgpack::unpack(), because of delete
-/// operator for zone (from msgpack/v1/detail/cpp11_zone.hpp), hence NOLINT
-///
-/// NOTE: that I was not able to suppress it locally, only with
-/// NOLINTBEGIN/NOLINTEND
-//
-// NOLINTBEGIN(clang-analyzer-cplusplus.NewDelete)
-
-#include <cstdlib>
 #include <Common/assert_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Core/Defines.h>
-#include <IO/ReadHelpers.h>
+#include <Core/UUID.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
 
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnMap.h>
-#include <Columns/ColumnLowCardinality.h>
 
-#include <Formats/MsgPackExtensionTypes.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <Formats/FormatFactory.h>
+#include <Formats/MsgPackExtensionTypes.h>
 #include <Formats/checkEnumValue.h>
 
 #include <optional>
+
 
 namespace DB
 {
@@ -52,20 +43,245 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int INCORRECT_DATA;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_PARSE_UUID;
+    extern const int LOGICAL_ERROR;
     extern const int UNEXPECTED_END_OF_FILE;
     extern const int TOO_DEEP_RECURSION;
+    extern const int TOO_LARGE_STRING_SIZE;
+}
+
+namespace
+{
+
+/// Makes the next value contiguous in memory, calls `callback(begin, end)` with it and moves past it.
+/// Returns false at the end of the data. A value that the data ends in gives an exception.
+/// The checkpoint is set only when a value crosses the end of the buffer. Used to count rows and in schema inference;
+/// rows are read from the stream without buffering a whole value.
+template <bool schema_inference, typename Callback>
+bool readValueToMemory(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, Callback && callback)
+{
+    if (buf.eof())
+        return false;
+
+    /// A value without nested values that is complete in the buffer. In schema inference, extensions go through the
+    /// scanner, which checks them.
+    MsgPack::ValueHeader header;
+    if (MsgPack::parseHeader(buf.position(), buf.buffer().end(), header)
+        && header.kind != MsgPack::ValueKind::Array && header.kind != MsgPack::ValueKind::Map
+        && (!schema_inference || header.kind != MsgPack::ValueKind::Extension)
+        && (!MsgPack::hasPayload(header.kind) || header.length <= buf.available() - header.size))
+    {
+        const size_t size = header.size + (MsgPack::hasPayload(header.kind) ? header.length : 0);
+        callback(buf.position(), buf.position() + size);
+        buf.position() += size;
+        return true;
+    }
+
+    scanner.reset();
+    size_t size = 0;
+    std::optional<PeekableReadBufferCheckpoint> checkpoint;
+    while (!scanner.scan(buf.position(), buf.available(), size))
+    {
+        if (!checkpoint)
+            checkpoint.emplace(buf);
+        buf.position() = buf.buffer().end();
+        if (buf.eof())
+        {
+            if constexpr (schema_inference)
+                throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected end of file while parsing msgpack object");
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
+        }
+        buf.position() = buf.buffer().end();
+        buf.makeContinuousMemoryFromCheckpointToPos();
+        buf.rollbackToCheckpoint();
+    }
+
+    callback(buf.position(), buf.position() + size);
+    buf.position() += size;
+    return true;
+}
+
+[[noreturn]] void throwUnexpectedEndOfRow()
+{
+    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
+}
+
+/// Reads the header of the next value from the stream. The header can be split between buffers.
+void readHeader(ReadBuffer & in, MsgPack::ValueHeader & header)
+{
+    if (MsgPack::parseHeader(in.position(), in.buffer().end(), header))
+    {
+        in.position() += header.size;
+        return;
+    }
+
+    /// The longest header has 9 bytes.
+    char bytes[9];
+    size_t size = 0;
+    while (!MsgPack::parseHeader(bytes, bytes + size, header))
+    {
+        if (size == sizeof(bytes))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "MsgPack header longer than 9 bytes");
+        if (in.eof())
+            throwUnexpectedEndOfRow();
+        bytes[size] = *in.position();
+        ++size;
+        ++in.position();
+    }
+}
+
+/// Reads the payload of a string, binary or extension from the stream. If it is not in the buffer, it is copied into
+/// `storage`, which grows only with the data that is actually read.
+std::string_view readPayload(ReadBuffer & in, size_t length, StringWithMemoryTracking & storage)
+{
+    if (in.available() >= length)
+    {
+        std::string_view payload(in.position(), length);
+        in.position() += length;
+        return payload;
+    }
+
+    storage.clear();
+    while (storage.size() < length)
+    {
+        if (in.eof())
+            throwUnexpectedEndOfRow();
+        const size_t part = std::min(in.available(), length - storage.size());
+        storage.append(in.position(), part);
+        in.position() += part;
+    }
+    return storage;
+}
+
+/// Throws if an array or a map cannot be inserted into a column of the type.
+void checkContainerType(const MsgPack::ValueHeader & header, const DataTypePtr & type)
+{
+    if (header.kind == MsgPack::ValueKind::Array)
+    {
+        if (isArray(type))
+            return;
+        const auto & non_nullable_type = removeNullable(type);
+        if (!isTuple(non_nullable_type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array into column with type {}", type->getName());
+        const size_t tuple_size = assert_cast<const DataTypeTuple &>(*non_nullable_type).getElements().size();
+        if (header.length != tuple_size)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array with size {} into Tuple column with {} elements", header.length, tuple_size);
+    }
+    else if (header.kind == MsgPack::ValueKind::Map)
+    {
+        if (!isMap(type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack map into column with type {}.", type->getName());
+    }
+}
+
+/// Throws if a string, binary or extension cannot be inserted into a column of the type, with the same errors as
+/// on insertion. It is checked by the header, before the payload is read: a payload that is refused is neither buffered
+/// nor read, also when the data ends inside it.
+void checkPayloadType(const MsgPack::ValueHeader & header, const DataTypePtr & type)
+{
+    /// The type that the value is inserted as: without `Nullable` and `LowCardinality`. Raw pointers, so that no
+    /// reference counter is touched for every value.
+    const IDataType * nested_type = type.get();
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(nested_type))
+        nested_type = nullable_type->getNestedType().get();
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(nested_type))
+        nested_type = low_cardinality_type->getDictionaryType().get();
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(nested_type))
+        nested_type = nullable_type->getNestedType().get();
+
+    if (header.kind == MsgPack::ValueKind::Extension)
+    {
+        MsgPack::checkExtensionType(header.extension_type);
+        if (!isUUID(*nested_type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack UUID into column with type {}.", nested_type->getName());
+        MsgPack::checkUUIDExtensionSize(header.length);
+        return;
+    }
+
+    if (isString(*nested_type))
+        return;
+
+    /// The lengths that cannot fit are refused here, before the payload is read: with the same errors as on insertion.
+    if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(nested_type))
+    {
+        if (header.length > fixed_string_type->getN())
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string for FixedString column");
+        return;
+    }
+
+    if (isUUID(*nested_type))
+    {
+        if (header.kind == MsgPack::ValueKind::Binary && header.length != sizeof(UUID))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", nested_type->getName(), header.length);
+        /// The longest text of a UUID has 36 characters.
+        if (header.kind == MsgPack::ValueKind::String && header.length > 36)
+            throw Exception(ErrorCodes::CANNOT_PARSE_UUID, "Cannot parse UUID from a MessagePack string of {} bytes", header.length);
+        return;
+    }
+
+    if (header.kind == MsgPack::ValueKind::Binary)
+    {
+        switch (nested_type->getTypeId())
+        {
+            case TypeIndex::IPv6: [[fallthrough]];
+            case TypeIndex::Int128: [[fallthrough]];
+            case TypeIndex::UInt128: [[fallthrough]];
+            case TypeIndex::Int256: [[fallthrough]];
+            case TypeIndex::Int512: [[fallthrough]];
+            case TypeIndex::UInt256: [[fallthrough]];
+            case TypeIndex::UInt512: [[fallthrough]];
+            case TypeIndex::Decimal128: [[fallthrough]];
+            case TypeIndex::Decimal256: [[fallthrough]];
+            case TypeIndex::Decimal512:
+                if (header.length != nested_type->getSizeOfValueInMemory())
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", nested_type->getName(), header.length);
+                return;
+            default:
+                break;
+        }
+    }
+
+    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack string into column with type {}.", nested_type->getName());
+}
+
+/// Reads the header of a value that `MsgPack::ValueScanner` found complete, and moves `pos` past the header.
+/// Returns the payload of a string, binary or extension.
+std::string_view readCheckedHeader(const char *& pos, const char * end, MsgPack::ValueHeader & header)
+{
+    if (!MsgPack::parseHeader(pos, end, header))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Incomplete MsgPack value after it was checked");
+    pos += header.size;
+    if (!MsgPack::hasPayload(header.kind))
+        return {};
+    if (header.length > static_cast<size_t>(end - pos))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Incomplete MsgPack value after it was checked");
+    std::string_view payload(pos, header.length);
+    pos += header.length;
+    return payload;
+}
+
+/// Moves `pos` past one value that is complete in memory.
+void skipCheckedValue(const char *& pos, const char * end, MsgPack::ValueScanner & skipper)
+{
+    skipper.reset();
+    size_t size = 0;
+    if (!skipper.scan(pos, end - pos, size))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Incomplete MsgPack value after it was checked");
+    pos += size;
+}
+
 }
 
 MsgPackRowInputFormat::MsgPackRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & settings)
     : MsgPackRowInputFormat(std::move(header_), std::make_unique<PeekableReadBuffer>(in_), std::move(params_), settings) {}
 
 MsgPackRowInputFormat::MsgPackRowInputFormat(SharedHeader header_, std::unique_ptr<PeekableReadBuffer> buf_, Params params_, const FormatSettings & settings)
-    : IRowInputFormat(header_, *buf_, std::move(params_)), buf(std::move(buf_)), visitor(settings.null_as_default, settings.check_conversion_from_numbers_to_enum), parser(visitor), data_types(header_->getDataTypes())  {}
-
-void MsgPackRowInputFormat::resetParser()
+    : IRowInputFormat(header_, *buf_, std::move(params_))
+    , buf(std::move(buf_))
+    , data_types(header_->getDataTypes())
+    , null_as_default(settings.null_as_default)
+    , check_conversion_from_numbers_to_enum(settings.check_conversion_from_numbers_to_enum)
 {
-    IRowInputFormat::resetParser();
-    parser.init();
 }
 
 void MsgPackRowInputFormat::setReadBuffer(ReadBuffer & in_)
@@ -80,22 +296,8 @@ void MsgPackRowInputFormat::resetReadBuffer()
     IRowInputFormat::resetReadBuffer();
 }
 
-void MsgPackVisitor::set_info(IColumn & column, DataTypePtr type, UInt8 & read) // NOLINT
-{
-    while (!info_stack.empty())
-    {
-        info_stack.pop();
-    }
-    info_stack.push(Info{column, type, false, std::nullopt, &read});
-}
-
-void MsgPackVisitor::init()
-{
-    info_stack = {};
-}
-
 template <typename InsertFunc>
-static bool checkAndInsertNullable(IColumn & column, DataTypePtr type, InsertFunc insert_func)
+static bool checkAndInsertNullable(IColumn & column, const DataTypePtr & type, InsertFunc insert_func)
 {
     if (type->isNullable())
     {
@@ -111,7 +313,7 @@ static bool checkAndInsertNullable(IColumn & column, DataTypePtr type, InsertFun
 }
 
 template <typename InsertFunc>
-static bool checkAndInsertLowCardinality(IColumn & column, DataTypePtr type, InsertFunc insert_func)
+static bool checkAndInsertLowCardinality(IColumn & column, const DataTypePtr & type, InsertFunc insert_func)
 {
     if (type->lowCardinality())
     {
@@ -126,9 +328,9 @@ static bool checkAndInsertLowCardinality(IColumn & column, DataTypePtr type, Ins
 }
 
 template <typename T>
-static void insertInteger(IColumn & column, DataTypePtr type, T value, bool check_conversion_from_numbers_to_enum)
+static void insertInteger(IColumn & column, const DataTypePtr & type, T value, bool check_conversion_from_numbers_to_enum)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertInteger(column_, type_, value, check_conversion_from_numbers_to_enum);
     };
@@ -221,7 +423,7 @@ static void insertInteger(IColumn & column, DataTypePtr type, T value, bool chec
 }
 
 template <typename ColumnType>
-static void insertFromBinaryRepresentation(IColumn & column, DataTypePtr type, const char * value, size_t size)
+static void insertFromBinaryRepresentation(IColumn & column, const DataTypePtr & type, const char * value, size_t size)
 {
     if (size != sizeof(typename ColumnType::ValueType))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", type->getName(), size);
@@ -229,9 +431,9 @@ static void insertFromBinaryRepresentation(IColumn & column, DataTypePtr type, c
     assert_cast<ColumnType &>(column).insertData(value, size);
 }
 
-static void insertString(IColumn & column, DataTypePtr type, const char * value, size_t size, bool bin)
+static void insertString(IColumn & column, const DataTypePtr & type, const char * value, size_t size, bool bin)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertString(column_, type_, value, size, bin);
     };
@@ -241,12 +443,17 @@ static void insertString(IColumn & column, DataTypePtr type, const char * value,
 
     if (isUUID(type))
     {
+        if (bin)
+        {
+            insertFromBinaryRepresentation<ColumnUUID>(column, type, value, size);
+            return;
+        }
+
         ReadBufferFromMemory buf(value, size);
         UUID uuid;
-        if (bin)
-            readBinary(uuid, buf);
-        else
-            readUUIDText(uuid, buf);
+        readUUIDText(uuid, buf);
+        if (!buf.eof())
+            throw Exception(ErrorCodes::CANNOT_PARSE_UUID, "Cannot parse UUID from a MessagePack string of {} bytes", size);
 
         assert_cast<ColumnUUID &>(column).insertValue(uuid);
         return;
@@ -297,9 +504,9 @@ static void insertString(IColumn & column, DataTypePtr type, const char * value,
     column.insertData(value, size);
 }
 
-static void insertFloat32(IColumn & column, DataTypePtr type, Float32 value) // NOLINT
+static void insertFloat32(IColumn & column, const DataTypePtr & type, Float32 value) // NOLINT
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertFloat32(column_, type_, value);
     };
@@ -313,9 +520,9 @@ static void insertFloat32(IColumn & column, DataTypePtr type, Float32 value) // 
     assert_cast<ColumnFloat32 &>(column).insertValue(value);
 }
 
-static void insertFloat64(IColumn & column, DataTypePtr type, Float64 value) // NOLINT
+static void insertFloat64(IColumn & column, const DataTypePtr & type, Float64 value) // NOLINT
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertFloat64(column_, type_, value);
     };
@@ -329,9 +536,9 @@ static void insertFloat64(IColumn & column, DataTypePtr type, Float64 value) // 
     assert_cast<ColumnFloat64 &>(column).insertValue(value);
 }
 
-static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool null_as_default)
+static void insertNull(IColumn & column, const DataTypePtr & type, UInt8 * read, bool null_as_default)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertNull(column_, type_, read, null_as_default);
     };
@@ -358,9 +565,9 @@ static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool nu
     column.insertDefault();
 }
 
-static void insertUUID(IColumn & column, DataTypePtr type, const char * value, size_t size)
+static void insertUUID(IColumn & column, const DataTypePtr & type, const char * value, size_t size)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertUUID(column_, type_, value, size);
     };
@@ -370,6 +577,7 @@ static void insertUUID(IColumn & column, DataTypePtr type, const char * value, s
 
     if (!isUUID(type))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack UUID into column with type {}.", type->getName());
+    MsgPack::checkUUIDExtensionSize(size);
     ReadBufferFromMemory buf(value, size);
     UUID uuid;
     readBinaryBigEndian(UUIDHelpers::getHighBytes(uuid), buf);
@@ -377,214 +585,166 @@ static void insertUUID(IColumn & column, DataTypePtr type, const char * value, s
     assert_cast<ColumnUUID &>(column).insertValue(uuid);
 }
 
-bool MsgPackVisitor::visit_positive_integer(UInt64 value) // NOLINT
+void MsgPackRowInputFormat::readValue(IColumn & top_column, const DataTypePtr & top_type, UInt8 * read)
 {
-    insertInteger(info_stack.top().column, info_stack.top().type, value, check_conversion_from_numbers_to_enum);
-    return true;
-}
+    /// The value is read from the stream and inserted as it is read, so that an error is found at the first value that
+    /// does not fit, without buffering the rest. It needs no recursion: the open arrays, tuples and maps are in
+    /// `open_containers`. They are only opened when the type of the column has them, so there are at most as many as
+    /// the nesting of the type.
+    open_containers.clear();
+    IColumn * column = &top_column;
+    const DataTypePtr * type = &top_type;
+    UInt8 * read_flag = read;
 
-bool MsgPackVisitor::visit_negative_integer(Int64 value) // NOLINT
-{
-    insertInteger(info_stack.top().column, info_stack.top().type, value, check_conversion_from_numbers_to_enum);
-    return true;
-}
-
-bool MsgPackVisitor::visit_str(const char * value, size_t size) // NOLINT
-{
-    insertString(info_stack.top().column, info_stack.top().type, value, size, false);
-    return true;
-}
-
-bool MsgPackVisitor::visit_bin(const char * value, size_t size) // NOLINT
-{
-    insertString(info_stack.top().column, info_stack.top().type, value, size, true);
-    return true;
-}
-
-bool MsgPackVisitor::visit_float32(Float32 value) // NOLINT
-{
-    insertFloat32(info_stack.top().column, info_stack.top().type, value);
-    return true;
-}
-
-bool MsgPackVisitor::visit_float64(Float64 value) // NOLINT
-{
-    insertFloat64(info_stack.top().column, info_stack.top().type, value);
-    return true;
-}
-
-bool MsgPackVisitor::visit_boolean(bool value)
-{
-    insertInteger(info_stack.top().column, info_stack.top().type, UInt64(value), check_conversion_from_numbers_to_enum);
-    return true;
-}
-
-bool MsgPackVisitor::start_array(size_t size) // NOLINT
-{
-    if (isArray(info_stack.top().type))
-    {
-        auto nested_type = assert_cast<const DataTypeArray &>(*info_stack.top().type).getNestedType();
-        ColumnArray & column_array = assert_cast<ColumnArray &>(info_stack.top().column);
-        ColumnArray::Offsets & offsets = column_array.getOffsets();
-        IColumn & nested_column = column_array.getData();
-        offsets.push_back(offsets.back() + size);
-        if (size > 0)
-            info_stack.push(Info{nested_column, nested_type, false, size, nullptr});
-    }
-    else if (isTuple(removeNullable(info_stack.top().type)))
-    {
-        const auto & tuple_type = assert_cast<const DataTypeTuple &>(*removeNullable(info_stack.top().type));
-        const auto & nested_types = tuple_type.getElements();
-        if (size != nested_types.size())
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array with size {} into Tuple column with {} elements", size, nested_types.size());
-
-        /// If the type is Nullable, reaching start_array means the value
-        /// is non-null (for nulls, the parser calls visit_nil instead).
-        /// So we can safely unwrap the Nullable to work with the inner
-        /// ColumnTuple directly.
-        IColumn * column_ptr = &info_stack.top().column;
-        if (info_stack.top().type->isNullable())
-        {
-            auto & nullable_column = assert_cast<ColumnNullable &>(*column_ptr);
-            nullable_column.getNullMapColumn().insertValue(0);
-            column_ptr = &nullable_column.getNestedColumn();
-        }
-
-        ColumnTuple & column_tuple = assert_cast<ColumnTuple &>(*column_ptr);
-        /// Push nested columns into stack in reverse order.
-        for (ssize_t i = static_cast<ssize_t>(nested_types.size()) - 1; i >= 0; --i)
-            info_stack.push(Info{column_tuple.getColumn(i), nested_types[i], true, std::nullopt, nullptr});
-
-        /// There are no nested columns to grow, so we must explicitly increment the column size.
-        /// Otherwise, `column.size()` will return 0 for empty tuples columns.
-        if (nested_types.empty())
-            column_tuple.addSize(1);
-    }
-    else
-    {
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array into column with type {}", info_stack.top().type->getName());
-    }
-
-    return true;
-}
-
-
-bool MsgPackVisitor::end_array_item() // NOLINT
-{
-    if (info_stack.top().is_tuple_element)
-        info_stack.pop();
-    else
-    {
-        chassert(info_stack.top().array_size.has_value());
-        auto & current_array_size = *info_stack.top().array_size;
-        --current_array_size;
-        if (current_array_size == 0)
-            info_stack.pop();
-    }
-    return true;
-}
-
-bool MsgPackVisitor::start_map(uint32_t size) // NOLINT
-{
-    if (!isMap(info_stack.top().type))
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack map into column with type {}.", info_stack.top().type->getName());
-    ColumnArray & column_array = assert_cast<ColumnMap &>(info_stack.top().column).getNestedColumn();
-    ColumnArray::Offsets & offsets = column_array.getOffsets();
-    offsets.push_back(offsets.back() + size);
-    return true;
-}
-
-bool MsgPackVisitor::start_map_key() // NOLINT
-{
-    /// Use `getColumn(0)` to obtain a direct `IColumn &` rather than `getColumns()[0]`,
-    /// which returns a `ColumnPtr` by value and bumps `use_count` to 2; the subsequent
-    /// `WrappedPtr::operator*` would then trip `assumeMutableRef`'s `use_count() == 1` check.
-    IColumn & key_column = assert_cast<ColumnMap &>(info_stack.top().column).getNestedData().getColumn(0);
-    auto key_type = assert_cast<const DataTypeMap &>(*info_stack.top().type).getKeyType();
-    info_stack.push(Info{key_column, key_type, false, std::nullopt, nullptr});
-    return true;
-}
-
-bool MsgPackVisitor::end_map_key() // NOLINT
-{
-    info_stack.pop();
-    return true;
-}
-
-bool MsgPackVisitor::start_map_value() // NOLINT
-{
-    /// Same `getColumn` vs `getColumns()[i]` distinction as in `start_map_key`.
-    IColumn & value_column = assert_cast<ColumnMap &>(info_stack.top().column).getNestedData().getColumn(1);
-    auto value_type = assert_cast<const DataTypeMap &>(*info_stack.top().type).getValueType();
-    info_stack.push(Info{value_column, value_type, false, std::nullopt, nullptr});
-    return true;
-}
-
-bool MsgPackVisitor::end_map_value() // NOLINT
-{
-    info_stack.pop();
-    return true;
-}
-
-bool MsgPackVisitor::visit_nil()
-{
-    insertNull(info_stack.top().column, info_stack.top().type, info_stack.top().read, null_as_default);
-    return true;
-}
-
-bool MsgPackVisitor::visit_ext(const char * value, uint32_t size)
-{
-    int8_t type = *value;
-    if (*value == int8_t(MsgPackExtensionTypes::UUIDType))
-    {
-        insertUUID(info_stack.top().column, info_stack.top().type, value + 1, size - 1);
-        return true;
-    }
-
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported MsgPack extension type: {:x}", type);
-}
-
-void MsgPackVisitor::parse_error(size_t, size_t) // NOLINT
-{
-    throw Exception(ErrorCodes::INCORRECT_DATA, "Error occurred while parsing msgpack data.");
-}
-
-template <typename Parser>
-bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
-{
-    if (buf->eof())
-        return false;
-
-    std::optional<PeekableReadBufferCheckpoint> checkpoint;
-    size_t offset = 0;
-    /// execute() returns parse_return, not bool: both error statuses are negative and so are
-    /// indistinguishable from success under a boolean test.
     while (true)
     {
-        const msgpack::parse_return status = msgpack_parser.execute(buf->position(), buf->available(), offset);
-        if (status == msgpack::PARSE_SUCCESS || status == msgpack::PARSE_EXTRA_BYTES)
-            break;
-        if (status != msgpack::PARSE_CONTINUE)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Error occurred while parsing msgpack data.");
-        if (!checkpoint)
-            checkpoint.emplace(*buf);
-        buf->position() = buf->buffer().end();
-        if (buf->eof())
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
-        buf->position() = buf->buffer().end();
-        buf->makeContinuousMemoryFromCheckpointToPos();
-        buf->rollbackToCheckpoint();
+        MsgPack::ValueHeader header;
+        readHeader(*buf, header);
+
+        bool opened = false;
+        switch (header.kind)
+        {
+            case MsgPack::ValueKind::Nil:
+                insertNull(*column, *type, read_flag, null_as_default);
+                break;
+            case MsgPack::ValueKind::Boolean:
+                insertInteger(*column, *type, UInt64(header.boolean_value), check_conversion_from_numbers_to_enum);
+                break;
+            case MsgPack::ValueKind::UnsignedInteger:
+                insertInteger(*column, *type, header.unsigned_value, check_conversion_from_numbers_to_enum);
+                break;
+            case MsgPack::ValueKind::SignedInteger:
+                insertInteger(*column, *type, header.signed_value, check_conversion_from_numbers_to_enum);
+                break;
+            case MsgPack::ValueKind::Float32:
+                insertFloat32(*column, *type, header.float32_value);
+                break;
+            case MsgPack::ValueKind::Float64:
+                insertFloat64(*column, *type, header.float64_value);
+                break;
+            case MsgPack::ValueKind::String:
+            {
+                checkPayloadType(header, *type);
+                const std::string_view payload = readPayload(*buf, header.length, payload_storage);
+                insertString(*column, *type, payload.data(), payload.size(), false);
+                break;
+            }
+            case MsgPack::ValueKind::Binary:
+            {
+                checkPayloadType(header, *type);
+                const std::string_view payload = readPayload(*buf, header.length, payload_storage);
+                insertString(*column, *type, payload.data(), payload.size(), true);
+                break;
+            }
+            case MsgPack::ValueKind::Extension:
+            {
+                checkPayloadType(header, *type);
+                const std::string_view payload = readPayload(*buf, header.length, payload_storage);
+                insertUUID(*column, *type, payload.data(), payload.size());
+                break;
+            }
+            case MsgPack::ValueKind::Array:
+            {
+                checkContainerType(header, *type);
+                if (isArray(*type))
+                {
+                    const auto & array_type = assert_cast<const DataTypeArray &>(**type);
+                    ColumnArray & column_array = assert_cast<ColumnArray &>(*column);
+                    ColumnArray::Offsets & offsets = column_array.getOffsets();
+                    offsets.push_back(offsets.back() + header.length);
+                    if (header.length)
+                    {
+                        open_containers.push_back({OpenContainer::Kind::Array, &array_type, &column_array.getData(), header.length, 0});
+                        opened = true;
+                    }
+                    break;
+                }
+
+                /// `checkContainerType` checked that it is a `Tuple` or a `Nullable(Tuple)` of the size of the array.
+                /// An array is not null, so a `Nullable(Tuple)` gets a non-null row.
+                const IDataType * tuple_type = type->get();
+                IColumn * tuple_column = column;
+                if ((*type)->isNullable())
+                {
+                    auto & nullable_column = assert_cast<ColumnNullable &>(*column);
+                    nullable_column.getNullMapColumn().insertValue(0);
+                    tuple_column = &nullable_column.getNestedColumn();
+                    tuple_type = assert_cast<const DataTypeNullable &>(**type).getNestedType().get();
+                }
+
+                /// There are no nested columns to grow, so we must explicitly increment the column size.
+                /// Otherwise, `column.size()` will return 0 for empty tuples columns.
+                if (header.length == 0)
+                    assert_cast<ColumnTuple &>(*tuple_column).addSize(1);
+                else
+                {
+                    open_containers.push_back({OpenContainer::Kind::Tuple, tuple_type, tuple_column, header.length, 0});
+                    opened = true;
+                }
+                break;
+            }
+            case MsgPack::ValueKind::Map:
+            {
+                checkContainerType(header, *type);
+                ColumnMap & column_map = assert_cast<ColumnMap &>(*column);
+                ColumnArray::Offsets & offsets = column_map.getNestedColumn().getOffsets();
+                offsets.push_back(offsets.back() + header.length);
+                if (header.length)
+                {
+                    /// A key and a value for every pair, at most 2 * (2^32 - 1).
+                    open_containers.push_back({OpenContainer::Kind::Map, type->get(), &column_map.getNestedData(), header.length * 2, 0});
+                    opened = true;
+                }
+                break;
+            }
+        }
+
+        /// A value is complete: it is an item of the innermost open container, which can be complete in turn.
+        if (!opened)
+        {
+            while (true)
+            {
+                if (open_containers.empty())
+                    return;
+                OpenContainer & innermost = open_containers.back();
+                ++innermost.index;
+                if (innermost.index < innermost.size)
+                    break;
+                open_containers.pop_back();
+            }
+        }
+
+        /// The column and the type of the next item.
+        const OpenContainer & innermost = open_containers.back();
+        read_flag = nullptr;
+        switch (innermost.kind)
+        {
+            case OpenContainer::Kind::Array:
+                column = innermost.column;
+                type = &assert_cast<const DataTypeArray &>(*innermost.type).getNestedType();
+                break;
+            case OpenContainer::Kind::Tuple:
+                /// Use `getColumn` to obtain a direct `IColumn &` rather than `getColumns()[i]`, which returns a
+                /// `ColumnPtr` by value and bumps `use_count` to 2; `WrappedPtr::operator*` would then trip the
+                /// `use_count() == 1` check of `assumeMutableRef`.
+                column = &assert_cast<ColumnTuple &>(*innermost.column).getColumn(innermost.index);
+                type = &assert_cast<const DataTypeTuple &>(*innermost.type).getElements()[innermost.index];
+                break;
+            case OpenContainer::Kind::Map:
+            {
+                const auto & map_type = assert_cast<const DataTypeMap &>(*innermost.type);
+                const bool is_value = innermost.index % 2;
+                column = &assert_cast<ColumnTuple &>(*innermost.column).getColumn(is_value);
+                type = is_value ? &map_type.getValueType() : &map_type.getKeyType();
+                break;
+            }
+        }
     }
-    buf->position() += offset;
-    return true;
 }
 
 size_t MsgPackRowInputFormat::countRows(size_t max_block_size)
 {
     size_t num_rows = 0;
-    msgpack::null_visitor null_visitor;
-    msgpack::detail::parse_helper<msgpack::null_visitor> null_parser(null_visitor);
-
     size_t columns = getPort().getHeader().columns();
 
     while (!buf->eof() && num_rows < max_block_size)
@@ -592,7 +752,7 @@ size_t MsgPackRowInputFormat::countRows(size_t max_block_size)
         for (size_t i = 0; i < columns; ++i)
         {
             /// A row that ends between columns is incomplete.
-            if (!readObject(null_parser))
+            if (!readValueToMemory</*schema_inference=*/ false>(*buf, scanner, [](const char *, const char *) {}))
             {
                 if (i != 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough values to complete the row.");
@@ -607,27 +767,28 @@ size_t MsgPackRowInputFormat::countRows(size_t max_block_size)
 
 bool MsgPackRowInputFormat::readRow(MutableColumns & columns, RowReadExtension & ext)
 {
-    size_t column_index = 0;
-    bool has_more_data = true;
     ext.read_columns.resize(columns.size(), true);
-    for (; column_index != columns.size(); ++column_index)
+    for (size_t column_index = 0; column_index != columns.size(); ++column_index)
     {
-        visitor.set_info(*columns[column_index], data_types[column_index], ext.read_columns[column_index]);
-        has_more_data = readObject(parser);
-        if (!has_more_data)
-            break;
-    }
-    if (!has_more_data)
-    {
-        if (column_index != 0)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough values to complete the row.");
-        return false;
+        if (buf->eof())
+        {
+            if (column_index != 0)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough values to complete the row.");
+            return false;
+        }
+        readValue(*columns[column_index], data_types[column_index], &ext.read_columns[column_index]);
     }
     return true;
 }
 
 MsgPackSchemaReader::MsgPackSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
-    : IRowSchemaReader(buf, format_settings_), buf(in_), number_of_columns(format_settings_.msgpack.number_of_columns)
+    : IRowSchemaReader(buf, format_settings_)
+    , buf(in_)
+    , number_of_columns(format_settings_.msgpack.number_of_columns)
+    /// Arrays and maps nested deeper than `max_parser_depth` are refused anywhere in the value, also where the type
+    /// is decided before (after a nil in an array, in the pairs of a map after the first). The extensions are checked
+    /// everywhere in the value too, as reading checks them.
+    , scanner(format_settings_.max_parser_depth, /*check_extensions_=*/ true)
 {
     if (!number_of_columns)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -642,103 +803,25 @@ MsgPackSchemaReader::MsgPackSchemaReader(ReadBuffer & in_, const FormatSettings 
                         "input_format_msgpack_number_of_columns = {} is too large "
                         "(maximum: {})",
                         number_of_columns, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
-}
 
-
-/// Reference (don't copy) zero-length STR/BIN payloads: msgpack copies them via
-/// memcpy(dst, null, 0), which is UB under the nonnull attribute. The empty payload
-/// is never dereferenced during schema inference.
-static bool msgpackReferenceEmptyData(msgpack::type::object_type, size_t size, void *)
-{
-    return size == 0;
-}
-
-msgpack::object_handle MsgPackSchemaReader::readObject()
-{
-    if (buf.eof())
-        throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected eof while parsing msgpack object");
-
-    PeekableReadBufferCheckpoint checkpoint{buf};
-    size_t offset = 0;
-    bool need_more_data = true;
-    msgpack::object_handle object_handle;
-
-    /// Pull the next chunk into the peekable window and retry, or reject at end of input.
-    auto grow_or_reject = [&]
+    /// The same checks of the column names as after the first row, before the row is read.
+    const Strings column_names = splitColumnNames(format_settings_.column_names_for_schema_inference);
+    if (!column_names.empty() && column_names.size() != number_of_columns)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The number of column names {} differs with the number of types {}",
+                        column_names.size(), number_of_columns);
+    UnorderedSetWithMemoryTracking<std::string_view> names_set;
+    for (const auto & name : column_names)
     {
-        buf.position() = buf.buffer().end();
-        if (buf.eof())
-            throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected end of file while parsing msgpack object");
-        buf.position() = buf.buffer().end();
-        buf.makeContinuousMemoryFromCheckpointToPos();
-        buf.rollbackToCheckpoint();
-    };
-
-    while (need_more_data)
-    {
-        offset = 0;
-        /// msgpack::unpack builds the whole object tree up front: for every array/map/str/bin/ext it
-        /// eagerly allocates storage sized by the count/length declared in the header, before reading the
-        /// payload. A corrupted or fuzzed header can declare up to 0xffffffff elements, driving a single
-        /// multi-gigabyte allocation that bypasses the query memory tracker and aborts under a sanitizer
-        /// (allocation-size-too-big) or throws std::bad_alloc in release. Bound every container by the
-        /// bytes currently buffered: a valid element occupies at least one encoded byte, so a fully
-        /// buffered object never trips the bound, while an over-declaration throws msgpack::size_overflow,
-        /// handled below exactly like insufficient_bytes (grow and retry, reject once the whole input is
-        /// buffered and it still does not fit).
-        const size_t available = buf.buffer().end() - buf.position();
-        /// A map is the exception: msgpack allocates sizeof(object_kv) (a key plus a value) per declared
-        /// pair, but a valid pair is two encoded objects and so occupies at least two bytes. Bounding the
-        /// pair count by the byte count (like arrays/str/bin) would let a malformed map32 over-declare by
-        /// almost 2x and still drive a large allocation before the payload is found short. Cap map pairs by
-        /// available / 2 instead: a fully buffered valid map has payload >= 2 * pairs, so it never trips the
-        /// bound, while an over-declaration is rejected before the allocation.
-        const size_t map_available = available / 2;
-        /// Also bound the nesting depth. msgpack::unpack builds the DOM tree eagerly, so a deeply nested
-        /// header (arrays/maps nested many levels deep) would allocate the whole deep tree before
-        /// getDataType gets to enforce max_parser_depth. Thread the setting through so unpack rejects it
-        /// while building. max_parser_depth == 0 means unlimited (matching getDataType and the SQL parser);
-        /// msgpack spells unlimited as 0xffffffff.
-        const size_t depth_limit = format_settings.max_parser_depth ? format_settings.max_parser_depth : 0xffffffff;
-        const msgpack::unpack_limit limit(available, map_available, available, available, available, depth_limit);
-        try
-        {
-            object_handle = msgpack::unpack(
-                buf.position(), available, offset,
-                msgpackReferenceEmptyData, nullptr, limit);
-            need_more_data = false;
-        }
-        catch (msgpack::depth_size_overflow &)
-        {
-            /// depth_size_overflow derives from size_overflow, so this catch must precede it. Deep nesting
-            /// is not a "need more data" condition: reject with the same message getDataType uses.
-            throw Exception(
-                ErrorCodes::TOO_DEEP_RECURSION,
-                "Too deep recursion while inferring the MsgPack schema: the nesting depth exceeds the limit ({}). "
-                "It can be raised with the setting 'max_parser_depth', but a very deep schema is rarely intentional",
-                format_settings.max_parser_depth);
-        }
-        catch (msgpack::insufficient_bytes &)
-        {
-            grow_or_reject();
-        }
-        catch (msgpack::size_overflow &)
-        {
-            grow_or_reject();
-        }
+        if (!names_set.insert(name).second)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate column name found while schema inference: \"{}\"", name);
     }
-    buf.position() += offset;
-    return object_handle;
 }
 
-DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, size_t depth)
+DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end, size_t depth)
 {
-    /// MsgPack arrays and maps can be nested arbitrarily deep, and msgpack::unpack builds the
-    /// whole object tree iteratively (heap), so a deeply nested object would overflow the native
-    /// stack during this recursive descent. Reject deep nesting early (before building the type)
-    /// with an explicit limit: this keeps inference cheap and interruptible instead of walking and
-    /// allocating a pathologically deep type that later code (e.g. makeNullableRecursively) would
-    /// also recurse over. checkStackSize is a last-resort backstop if max_parser_depth is raised.
+    /// An explicit limit for the recursion: every value (also a scalar) deeper than `max_parser_depth` is refused.
+    /// checkStackSize is a last-resort backstop if max_parser_depth is raised.
     /// max_parser_depth == 0 means unlimited (matching the SQL parser), leaving only checkStackSize.
     if (format_settings.max_parser_depth != 0 && depth > format_settings.max_parser_depth)
         throw Exception(
@@ -748,70 +831,143 @@ DataTypePtr MsgPackSchemaReader::getDataType(const msgpack::object & object, siz
             format_settings.max_parser_depth);
     checkStackSize();
 
-    switch (object.type)
+    MsgPack::ValueHeader header;
+    readCheckedHeader(pos, end, header);
+
+    /// Every value gets its own type object, not one shared by all values: the references to one object are then bounded
+    /// by the copies of one array type into a `Tuple`, which `chargeTupleElements` limits. A shared object would collect
+    /// a reference from every value of every row and wrap the 32-bit reference counter of `IDataType`.
+    switch (header.kind)
     {
-        case msgpack::type::object_type::POSITIVE_INTEGER: [[fallthrough]];
-        case msgpack::type::object_type::NEGATIVE_INTEGER:
+        case MsgPack::ValueKind::UnsignedInteger: [[fallthrough]];
+        case MsgPack::ValueKind::SignedInteger:
             return make_intrusive<DataTypeInt64>();
-        case msgpack::type::object_type::FLOAT32:
+        case MsgPack::ValueKind::Float32:
             return make_intrusive<DataTypeFloat32>();
-        case msgpack::type::object_type::FLOAT64:
+        case MsgPack::ValueKind::Float64:
             return make_intrusive<DataTypeFloat64>();
-        case msgpack::type::object_type::BOOLEAN:
+        case MsgPack::ValueKind::Boolean:
             return make_intrusive<DataTypeUInt8>();
-        case msgpack::type::object_type::BIN: [[fallthrough]];
-        case msgpack::type::object_type::STR:
+        case MsgPack::ValueKind::Binary: [[fallthrough]];
+        case MsgPack::ValueKind::String:
             return make_intrusive<DataTypeString>();
-        case msgpack::type::object_type::ARRAY:
+        case MsgPack::ValueKind::Nil:
+            return nullptr;
+        case MsgPack::ValueKind::Extension:
+            /// The scanner already checked it, as reading does.
+            MsgPack::checkExtension(header);
+            return make_intrusive<DataTypeUUID>();
+        case MsgPack::ValueKind::Array:
         {
-            msgpack::object_array object_array = object.via.array;
-            if (!object_array.size)
+            if (!header.length)
                 return nullptr;
 
-            DataTypes nested_types;
-            nested_types.reserve(object_array.size);
-            bool nested_types_are_equal = true;
-            for (size_t i = 0; i != object_array.size; ++i)
+            /// The type is folded element by element: while all elements have the type of the first one, only the
+            /// first is kept, so the memory does not grow with the number of elements. Only when the types differ, the
+            /// array becomes a `Tuple` with the type of every element.
+            /// The `Tuple` elements charged to the row count only the types that are kept: what an element charged is
+            /// given back when its type is dropped, and what the array charged when it has no type.
+            const UInt64 charged_before_array = tuple_elements_in_row;
+            DataTypePtr first_type;
+            /// The `Tuple` elements inside the type of the first element, which every copy of that type also has.
+            UInt64 first_type_charge = 0;
+            DataTypes tuple_types;
+            bool has_unknown_type = false;
+            for (size_t i = 0; i != header.length; ++i)
             {
-                auto nested_type = getDataType(object_array.ptr[i], depth + 1);
+                /// After an element of unknown type the array has no type: the rest is only skipped.
+                if (has_unknown_type)
+                {
+                    skipCheckedValue(pos, end, skipper);
+                    continue;
+                }
+
+                const UInt64 charged_before_element = tuple_elements_in_row;
+                auto nested_type = getDataType(pos, end, depth + 1);
                 if (!nested_type)
-                    return nullptr;
+                {
+                    has_unknown_type = true;
+                    continue;
+                }
+
+                if (!first_type)
+                {
+                    first_type = std::move(nested_type);
+                    first_type_charge = tuple_elements_in_row - charged_before_element;
+                    continue;
+                }
 
                 /// Compare only against the first element. Comparing the first element to itself is
                 /// pointless and would recurse through the whole (possibly deeply nested) type via
                 /// DataTypeArray::equals, which is itself unguarded recursion.
-                if (!nested_types.empty())
-                    nested_types_are_equal &= nested_type->equals(*nested_types[0]);
-                nested_types.push_back(nested_type);
+                if (tuple_types.empty())
+                {
+                    if (nested_type == first_type || nested_type->equals(*first_type))
+                    {
+                        tuple_elements_in_row = charged_before_element;
+                        continue;
+                    }
+                    /// The array becomes a `Tuple` with a type for every element: its size is charged to the row before
+                    /// any element type is copied. The elements before are all equal to the first one, and the `i - 1`
+                    /// copies of its type are charged with the `Tuple` elements inside it, as every copy is a separate
+                    /// part of the result: the generic code after inference (`makeNullableRecursively`) builds a new
+                    /// type for each, which references the same nested objects. So the charge of a row is the number of
+                    /// `Tuple` elements in its types written out in full. No overflow: `i < header.length <= 2^32 - 1` and
+                    /// `first_type_charge <= MAX_TUPLE_ELEMENTS_IN_ROW`.
+                    chargeTupleElements(header.length + (i - 1) * first_type_charge);
+                    tuple_types.reserve(header.length);
+                    tuple_types.assign(i, first_type);
+                }
+                tuple_types.push_back(std::move(nested_type));
             }
 
-            if (nested_types_are_equal)
-                return make_intrusive<DataTypeArray>(nested_types[0]);
-
-            return make_intrusive<DataTypeTuple>(std::move(nested_types));
-        }
-        case msgpack::type::object_type::MAP:
-        {
-            msgpack::object_map object_map = object.via.map;
-            if (object_map.size)
+            if (has_unknown_type)
             {
-                auto key_type = getDataType(object_map.ptr[0].key, depth + 1);
-                auto value_type = getDataType(object_map.ptr[0].val, depth + 1);
-                if (key_type && value_type)
-                    return make_intrusive<DataTypeMap>(removeNullable(key_type), value_type);
+                tuple_elements_in_row = charged_before_array;
+                return nullptr;
             }
-            return nullptr;
+
+            if (tuple_types.empty())
+                return make_intrusive<DataTypeArray>(first_type);
+
+            return make_intrusive<DataTypeTuple>(std::move(tuple_types));
         }
-        case msgpack::type::object_type::NIL:
-            return nullptr;
-        case msgpack::type::object_type::EXT:
+        case MsgPack::ValueKind::Map:
         {
-            msgpack::object_ext object_ext = object.via.ext;
-            if (object_ext.type() == int8_t(MsgPackExtensionTypes::UUIDType))
-                return make_intrusive<DataTypeUUID>();
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Msgpack extension type {:x} is not supported", object_ext.type());
+            if (!header.length)
+                return nullptr;
+
+            /// The type comes from the first pair. Without a key type the map has no type, so the value is only skipped.
+            const UInt64 charged_before_map = tuple_elements_in_row;
+            auto key_type = getDataType(pos, end, depth + 1);
+            DataTypePtr value_type;
+            if (key_type)
+                value_type = getDataType(pos, end, depth + 1);
+            else
+                skipCheckedValue(pos, end, skipper);
+            for (size_t i = 1; i != header.length; ++i)
+            {
+                skipCheckedValue(pos, end, skipper);
+                skipCheckedValue(pos, end, skipper);
+            }
+
+            if (key_type && value_type)
+                return make_intrusive<DataTypeMap>(removeNullable(key_type), value_type);
+            tuple_elements_in_row = charged_before_map;
+            return nullptr;
         }
     }
+}
+
+void MsgPackSchemaReader::chargeTupleElements(UInt64 elements)
+{
+    if (elements > MAX_TUPLE_ELEMENTS_IN_ROW - tuple_elements_in_row)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Too many elements in the Tuple types inferred from a MsgPack row: an array of {} elements of different types "
+            "after {} other elements, the maximum is {}. Specify the structure manually",
+            elements, tuple_elements_in_row, MAX_TUPLE_ELEMENTS_IN_ROW);
+    tuple_elements_in_row += elements;
 }
 
 std::optional<DataTypes> MsgPackSchemaReader::readRowAndGetDataTypes()
@@ -819,12 +975,21 @@ std::optional<DataTypes> MsgPackSchemaReader::readRowAndGetDataTypes()
     if (buf.eof())
         return {};
 
+    tuple_elements_in_row = 0;
+
     DataTypes data_types;
     data_types.reserve(number_of_columns);
     for (size_t i = 0; i != number_of_columns; ++i)
     {
-        auto object_handle = readObject();
-        data_types.push_back(getDataType(object_handle.get(), 1));
+        DataTypePtr type;
+        auto infer = [&](const char * begin, const char * end)
+        {
+            type = getDataType(begin, end, 1);
+        };
+
+        if (!readValueToMemory</*schema_inference=*/ true>(buf, scanner, infer))
+            throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected eof while parsing msgpack object");
+        data_types.push_back(std::move(type));
     }
 
     return data_types;
@@ -914,23 +1079,3 @@ void registerMsgPackSchemaReader(FormatFactory & factory)
 }
 
 }
-
-// NOLINTEND(clang-analyzer-cplusplus.NewDelete)
-
-#else
-
-namespace DB
-{
-class FormatFactory;
-void registerInputFormatMsgPack(FormatFactory &);
-void registerMsgPackSchemaReader(FormatFactory &);
-void registerInputFormatMsgPack(FormatFactory &)
-{
-}
-
-void registerMsgPackSchemaReader(FormatFactory &)
-{
-}
-}
-
-#endif

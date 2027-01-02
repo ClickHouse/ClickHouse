@@ -1,7 +1,4 @@
--- Tags: no-fasttest
--- no-fasttest: MsgPack format is not available in the fasttest environment
-
--- Regression test for an UndefinedBehaviorSanitizer report in the bundled msgpack-c.
+-- Regression test for an UndefinedBehaviorSanitizer report in the msgpack-c library that was used before.
 -- An empty string is encoded as an empty FixStr (the single byte "\xa0"). While unpacking
 -- it during schema inference, `create_object_visitor::visit_str` called
 -- `std::memcpy(dst, nullptr, 0)`, which is undefined behavior because `std::memcpy` declares

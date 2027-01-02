@@ -1,68 +1,17 @@
 #pragma once
 
-#include "config.h"
-#include <Common/StackWithMemoryTracking.h>
-
-#if USE_MSGPACK
-
+#include <Common/StringWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Formats/MsgPack.h>
+#include <IO/PeekableReadBuffer.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <IO/PeekableReadBuffer.h>
-#include <msgpack.hpp>
-#include <stack>
+
 
 namespace DB
 {
 
 class ReadBuffer;
-
-class MsgPackVisitor : public msgpack::null_visitor
-{
-public:
-    explicit MsgPackVisitor(bool null_as_default_, bool check_conversion_from_numbers_to_enum_)
-        : null_as_default(null_as_default_), check_conversion_from_numbers_to_enum(check_conversion_from_numbers_to_enum_) {}
-
-    struct Info
-    {
-        IColumn & column;
-        DataTypePtr type;
-        bool is_tuple_element;
-        std::optional<size_t> array_size;
-        UInt8 * read;
-    };
-
-    /// These functions are called when parser meets corresponding object in parsed data
-    bool visit_positive_integer(UInt64 value);
-    bool visit_negative_integer(Int64 value);
-    bool visit_float32(Float32 value);
-    bool visit_float64(Float64 value);
-    bool visit_str(const char * value, size_t size);
-    bool visit_bin(const char * value, size_t size);
-    bool visit_boolean(bool value);
-    bool start_array(size_t size);
-    bool end_array_item();
-    bool visit_nil();
-    bool start_map(uint32_t size);
-    bool start_map_key();
-    bool end_map_key();
-    bool start_map_value();
-    bool end_map_value();
-    bool visit_ext(const char * value, uint32_t size);
-
-    /// This function will be called if error occurs in parsing
-    [[noreturn]] void parse_error(size_t parsed_offset, size_t error_offset);
-
-    /// Update info_stack
-    void set_info(IColumn & column, DataTypePtr type, UInt8 & read);
-    /// Called by msgpack's parse_helper::init.
-    void init();
-
-private:
-    /// Stack is needed to process arrays and maps
-    StackWithMemoryTracking<Info> info_stack;
-    bool null_as_default;
-    bool check_conversion_from_numbers_to_enum;
-};
 
 class MsgPackRowInputFormat final : public IRowInputFormat
 {
@@ -70,7 +19,6 @@ public:
     MsgPackRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & settings);
 
     String getName() const override { return "MsgPackRowInputFormat"; }
-    void resetParser() override;
     void setReadBuffer(ReadBuffer & in_) override;
     void resetReadBuffer() override;
 
@@ -79,16 +27,41 @@ private:
 
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
 
-    template <typename Parser>
-    bool readObject(Parser & msgpack_parser);
-
     size_t countRows(size_t max_block_size) override;
     bool supportsCountRows() const override { return true; }
 
+    /// Reads one value from the stream into the column.
+    void readValue(IColumn & top_column, const DataTypePtr & top_type, UInt8 * read);
+
+    /// An array, tuple or map that is being read.
+    struct OpenContainer
+    {
+        enum class Kind : uint8_t
+        {
+            Array,
+            Tuple,
+            Map,
+        };
+
+        Kind kind;
+        /// The type of the array, tuple or map, without `Nullable`.
+        const IDataType * type;
+        /// The nested column of an array, the tuple column, the column of the key and value tuples of a map.
+        IColumn * column;
+        /// The number of items: elements, or keys and values.
+        UInt64 size;
+        /// The item that is read now.
+        UInt64 index;
+    };
+
     std::unique_ptr<PeekableReadBuffer> buf;
-    MsgPackVisitor visitor;
-    msgpack::detail::parse_helper<MsgPackVisitor> parser;
+    MsgPack::ValueScanner scanner;
+    VectorWithMemoryTracking<OpenContainer> open_containers;
+    /// The payload of a string, binary or extension that crosses the end of the buffer.
+    StringWithMemoryTracking payload_storage;
     const DataTypes data_types;
+    const bool null_as_default;
+    const bool check_conversion_from_numbers_to_enum;
 };
 
 class MsgPackSchemaReader final : public IRowSchemaReader
@@ -97,14 +70,27 @@ public:
     MsgPackSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_);
 
 private:
-    msgpack::object_handle readObject();
-    DataTypePtr getDataType(const msgpack::object & object, size_t depth);
+    /// The type of one complete value in memory, nullptr if it cannot be inferred. Advances `pos` past the value.
+    DataTypePtr getDataType(const char *& pos, const char * end, size_t depth);
     std::optional<DataTypes> readRowAndGetDataTypes() override;
+    /// Counts the elements of an inferred `Tuple` against the limit of the row, before their types are copied.
+    void chargeTupleElements(UInt64 elements);
+
+    /// The most elements of the `Tuple` types held while inferring one row (an array of elements of different types
+    /// becomes a `Tuple` with one element per array element), counted as if the types were written out in full: a type
+    /// copied into a `Tuple` counts with its own `Tuple` elements for every copy. Inferred elements are `Nullable` by
+    /// default: the name of a `Tuple` of 8192 elements of `Nullable(Int64)` (17 bytes with the separator) has about
+    /// 140 KB, below the default `max_query_size` of 256 KiB, so such an inferred structure of scalars can still be
+    /// written in a query. It also
+    /// bounds the references to one type object, because the first type of an array is copied once per element before,
+    /// and the generic code after inference builds a new type for every copy that references the same nested objects.
+    static constexpr UInt64 MAX_TUPLE_ELEMENTS_IN_ROW = 8192;
 
     PeekableReadBuffer buf;
     UInt64 number_of_columns;
+    MsgPack::ValueScanner scanner;
+    MsgPack::ValueScanner skipper;
+    UInt64 tuple_elements_in_row = 0;
 };
 
 }
-
-#endif

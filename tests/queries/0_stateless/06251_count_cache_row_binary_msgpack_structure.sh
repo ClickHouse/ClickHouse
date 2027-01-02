@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: MsgPack is not in the fast test build
 
 # The cached row count of a file must not be reused by a read whose structure splits the same bytes into other rows.
 
