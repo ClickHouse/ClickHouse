@@ -78,7 +78,6 @@ namespace Setting
 {
     extern const SettingsString additional_result_filter;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
-    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
@@ -480,29 +479,31 @@ NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const 
 
 struct InjectedAliases
 {
-    /// Arguments with an alias from `ConvertToASTOptions::argument_name_aliases`, and their functions.
-    UnorderedMapWithMemoryTracking<const IAST *, const ASTFunction *> functions;
-    /// The receiver resolves names ignoring case.
+    /// By argument, see `ConvertToASTOptions::argument_name_aliases`.
+    UnorderedMapWithMemoryTracking<const IAST *, const ArgumentNameAlias *> aliases;
+    /// The receiver resolves names ignoring case in a `SELECT` with one of these aliases.
     bool ignore_case = false;
 
-    bool contains(const IAST * argument) const { return functions.contains(argument); }
+    bool contains(const IAST * argument) const { return aliases.contains(argument); }
 
     /// Names with the same key can be one name for the receiver.
     [[nodiscard]] String getNameKey(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
 };
 
 /// A named `Tuple` is cast by element names if at least one of them matches, and the other elements get default values, so a
-/// `tuple` keeps all its aliases or none of them. A column with an alias equal to its own name does not need it.
+/// `tuple` keeps all its aliases or none of them. A column whose name becomes the alias in the receiver does not need it.
 void removeInjectedAlias(ASTWithAlias & argument, const InjectedAliases & injected)
 {
-    const auto * function = injected.functions.at(&argument);
-    const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument);
-    const bool is_named_after_column = identifier
-        && injected.getNameKey(identifier->name_parts.back()) == injected.getNameKey(argument.alias);
+    const auto * injected_alias = injected.aliases.at(&argument);
+    const auto & function = injected_alias->function->as<ASTFunction &>();
+    String column_name;
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument))
+        column_name = injected_alias->ignore_case ? toLowerCopyASCII(identifier->name_parts.back()) : identifier->name_parts.back();
+    const bool is_named_after_column = column_name == argument.alias;
     argument.setAlias(String());
 
-    if (function->name == "tuple" && !is_named_after_column)
-        for (const auto & element : function->arguments->children)
+    if (function.name == "tuple" && !is_named_after_column)
+        for (const auto & element : function.arguments->children)
             if (injected.contains(element.get()))
                 element->setAlias(String());
 }
@@ -645,10 +646,9 @@ ASTPtr queryNodeToDistributedSelectQuery(
     if (!argument_name_aliases.empty())
     {
         InjectedAliases injected;
-        injected.ignore_case
-            = query_node->as<QueryNode &>().getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
-        for (const auto & [argument, function] : argument_name_aliases)
-            injected.functions.emplace(argument.get(), function->as<ASTFunction>());
+        injected.ignore_case = std::ranges::any_of(argument_name_aliases, &ArgumentNameAlias::ignore_case);
+        for (const auto & alias : argument_name_aliases)
+            injected.aliases.emplace(alias.argument.get(), &alias);
 
         UnorderedSetWithMemoryTracking<String> identifier_names;
         UnorderedSetWithMemoryTracking<String> top_level_names;

@@ -134,6 +134,13 @@ SELECT formatRowNoNewline('TSKV', Id AS id, N AS n), toJSONString(tuple(Id AS id
 SET enable_case_insensitive_syntax = 1;
 SELECT tuple(id AS a, n) AS x, toJSONString(x) FROM dm_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT tuple(id AS a, n) AS x, toJSONString(x) FROM m_06037;
+-- The remote server lower-cases every name, so it cannot return the name `N` and gets no names for this tuple.
+SELECT tuple(id AS a, COLUMNS('^N$')) FROM dm_06037 SETTINGS prefer_localhost_replica = 0;
+SELECT tuple(id AS a, COLUMNS('^N$')) FROM m_06037;
+SELECT t FROM dm_06037 AS r JOIN m_06037 AS l USING (n)
+    JOIN (SELECT Id AS i, tuple(Id AS a, N AS n) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 0) AS s ON r.id = s.i SETTINGS prefer_localhost_replica = 0;
+SELECT t FROM m_06037 AS r JOIN m_06037 AS l USING (n)
+    JOIN (SELECT Id AS i, tuple(Id AS a, N AS n) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 0) AS s ON r.id = s.i;
 SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(id) AS n)) AS f
     FROM remote('127.0.0.{1,2}', currentDatabase(), m_06037) AS d GROUP BY x) WHERE x = 8 SETTINGS serialize_query_plan = 0;
 SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(id) AS n)) AS f
@@ -141,6 +148,8 @@ SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV'
 SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^N$'))) > 0) + n + y, [1]), [10]) FROM dm_06037 SETTINGS prefer_localhost_replica = 0;
 SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^N$'))) > 0) + n + y, [1]), [10]) FROM m_06037;
 SET enable_case_insensitive_syntax = 0;
+SELECT t FROM dm_06037 AS r JOIN (SELECT id AS i, tuple(id AS a, COLUMNS('^N$')) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 1) AS s ON r.Id = s.i SETTINGS prefer_localhost_replica = 0;
+SELECT t FROM m_06037 AS r JOIN (SELECT id AS i, tuple(id AS a, COLUMNS('^N$')) AS t FROM m_06037 SETTINGS enable_case_insensitive_syntax = 1) AS s ON r.Id = s.i;
 
 DROP TABLE dm_06037;
 DROP TABLE m_06037;

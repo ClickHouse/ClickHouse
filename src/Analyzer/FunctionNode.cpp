@@ -4,6 +4,7 @@
 
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/StringUtils.h>
 #include <Common/typeid_cast.h>
 
 #include <IO/WriteBufferFromString.h>
@@ -255,7 +256,8 @@ namespace
 {
 
 /// The names that the function writes for its arguments, index-aligned with them. An empty name is not written.
-std::optional<Names> getWrittenArgumentNames(const FunctionNode & function_node)
+/// A `tuple` needs all of them or none, so none is returned if the reader would lower-case one of them (`ignore_case`).
+std::optional<Names> getWrittenArgumentNames(const FunctionNode & function_node, bool ignore_case)
 {
     auto function = function_node.getFunction();
     if (!function)
@@ -267,8 +269,12 @@ std::optional<Names> getWrittenArgumentNames(const FunctionNode & function_node)
     if (function->getName() == "tuple")
     {
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(function->getResultType().get());
-        if (tuple_type && tuple_type->hasExplicitNames())
-            return tuple_type->getElementNames();
+        if (!tuple_type || !tuple_type->hasExplicitNames())
+            return {};
+
+        const auto & names = tuple_type->getElementNames();
+        if (!ignore_case || std::ranges::all_of(names, [](const String & name) { return toLowerCopyASCII(name) == name; }))
+            return names;
     }
 
     return {};
@@ -329,7 +335,7 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 
     if (options.argument_name_aliases)
     {
-        const auto argument_names = getWrittenArgumentNames(*this);
+        const auto argument_names = getWrittenArgumentNames(*this, options.ignore_case);
         auto & argument_asts = function_ast->arguments->children;
         if (argument_names && argument_names->size() == argument_asts.size())
         {
@@ -345,7 +351,8 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
                     continue;
 
                 argument_with_alias->setAlias(name);
-                options.argument_name_aliases->push_back({.argument = argument_asts[i], .function = function_ast});
+                options.argument_name_aliases->push_back(
+                    {.argument = argument_asts[i], .function = function_ast, .ignore_case = options.ignore_case});
             }
         }
     }

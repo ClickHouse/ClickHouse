@@ -542,8 +542,12 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     return result_query_node;
 }
 
-ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
+ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & outer_options) const
 {
+    auto options = outer_options;
+    if (options.argument_name_aliases)
+        options.ignore_case = getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+
     auto select_query = make_intrusive<ASTSelectQuery>();
     /// Preserve the parser invariant `recursive_with -> with() != nullptr`.
     select_query->recursive_with = is_recursive_with && hasWith();

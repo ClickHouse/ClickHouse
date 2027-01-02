@@ -73,11 +73,12 @@ using TableExpressionNodePtr = std::shared_ptr<ITableExpressionNode>;
 using TableExpressionNodeWeakPtr = std::weak_ptr<ITableExpressionNode>;
 using TableExpressionNodes = std::vector<TableExpressionNodePtr>;
 
-/// An argument that got an alias, and its function.
+/// An argument that got an alias, its function, and `ConvertToASTOptions::ignore_case` of its `SELECT`.
 struct ArgumentNameAlias
 {
     ASTPtr argument;
     ASTPtr function;
+    bool ignore_case = false;
 };
 
 using ArgumentNameAliases = VectorWithMemoryTracking<ArgumentNameAlias>;
@@ -106,6 +107,9 @@ struct ConvertToASTOptions
     /// If set, an argument of a function that writes the names of its arguments into its result (`formatRow`, a named `tuple`)
     /// is written with that name as an alias and added here.
     ArgumentNameAliases * argument_name_aliases = nullptr;
+
+    /// Set by `QueryNode` along with `argument_name_aliases`: the reader of the query lower-cases the names in this `SELECT`.
+    bool ignore_case = false;
 };
 
 /** The part of a query tree node that is the same for all node types: the type, the children, the aliases and the
