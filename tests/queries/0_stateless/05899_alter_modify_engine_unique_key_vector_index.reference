@@ -1,0 +1,3 @@
+uk	MergeTree	id
+vec	ReplacingMergeTree
+vec	0

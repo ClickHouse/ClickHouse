@@ -1,0 +1,19 @@
+before	0
+pending	1	1
+loaded	1	ReplacingMergeTree
+refused	1	0
+other settings	1	0
+plain	0
+-- A copy of the definition
+copy	1	ReplacingMergeTree
+copy, merged	2	500
+copy, skipped	1
+copy, final	2	500
+-- A table created with the setting
+created, merged	2	500
+created, skipped	1
+created, final	2	500
+-- The same merge semantics
+same	1
+same, skipped	1
+same, final	2	500

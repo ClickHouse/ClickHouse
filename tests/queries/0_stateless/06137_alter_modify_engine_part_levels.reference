@@ -1,0 +1,33 @@
+-- MergeTree to ReplacingMergeTree
+parts	1	3	1
+final	2	500
+final, no merge across partitions	2	500
+final, no split of ranges	2	500
+final, vertical	2	500
+final, not vertical	2	500
+final, in order	1	200
+final, in order	2	300
+final after another load	2	500
+merged	2	500
+skipped	1
+inserted, merged on insert	1	2
+skipped	1
+inserted, not merged on insert	2	3
+merged	1	2
+-- MergeTree to SummingMergeTree, with a merge while the change is pending
+pending	6	67
+final	1	7
+final	2	60
+final, no merge across partitions	1	7
+final, no merge across partitions	2	60
+merged	1	7
+merged	2	60
+-- MergeTree to CollapsingMergeTree to ReplacingMergeTree
+collapsing, final	2	1
+collapsing, merged	2	-1
+collapsing, merged	2	1
+replacing, final	2	1
+replacing, merged	2	1
+-- The same merge semantics: the levels stay trusted
+skipped	1
+final	1	200
