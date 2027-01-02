@@ -23,6 +23,7 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
@@ -479,13 +480,22 @@ bool hasTrivialCountIncompatibleModifiers(
 /// table has no row policies for the current user or the combined filter is
 /// always-true. Mirrors the effective-filter check used by
 /// buildRowPolicyFilterIfNeeded.
-RowPolicyFilterPtr getEffectiveRowPolicyFilter(const StoragePtr & storage, const ContextPtr & query_context)
+/// Use the name resolved by the analyzer even if the storage has since been renamed by `EXCHANGE TABLES`.
+RowPolicyFilterPtr getEffectiveRowPolicyFilter(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & query_context)
 {
-    auto storage_id = storage->getStorageID();
     if (!storage_id.hasDatabase())
         return nullptr;
     auto row_policy_filter = query_context->getRowPolicyFilter(
         storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+
+    if (const auto * alias = storage->as<StorageAlias>())
+    {
+        const auto target_storage_id = alias->getTargetTable()->getStorageID();
+        auto target_row_policy_filter = query_context->getRowPolicyFilter(
+            target_storage_id.getDatabaseName(), target_storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+        row_policy_filter = combineRowPolicyFilters(std::move(row_policy_filter), std::move(target_row_policy_filter));
+    }
+
     if (!row_policy_filter || row_policy_filter->isAlwaysTrue())
         return nullptr;
     return row_policy_filter;
@@ -511,11 +521,12 @@ bool applyTrivialCountIfPossible(
         return false;
 
     const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+    const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
     if (!storage->supportsTrivialCountOptimization(
             table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot(), query_context))
         return false;
 
-    if (getEffectiveRowPolicyFilter(storage, query_context))
+    if (getEffectiveRowPolicyFilter(storage, storage_id, query_context))
         return false;
 
     if (select_query_info.additional_filter_ast)
@@ -638,11 +649,12 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
         return false;
 
     const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+    const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
     if (!storage->supportsTrivialCountOptimization(
             table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot(), query_context))
         return false;
 
-    if (getEffectiveRowPolicyFilter(storage, query_context))
+    if (getEffectiveRowPolicyFilter(storage, storage_id, query_context))
         return false;
 
     if (select_query_info.additional_filter_ast)
@@ -900,6 +912,7 @@ void updatePrewhereOutputsIfNeeded(SelectQueryInfo & table_expression_query_info
 }
 
 std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & storage,
+    const StorageID & storage_id,
     SelectQueryInfo & table_expression_query_info,
     PlannerContextPtr & planner_context,
     std::set<std::string> & used_row_policies,
@@ -907,7 +920,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
 {
     const auto & query_context = planner_context->getQueryContext();
 
-    auto row_policy_filter = getEffectiveRowPolicyFilter(storage, query_context);
+    auto row_policy_filter = getEffectiveRowPolicyFilter(storage, storage_id, query_context);
     if (!row_policy_filter)
         return {};
 
@@ -1165,6 +1178,7 @@ bool containsWindowFunction(const IAST & node)
 /// - ORDER BY items must be plain column references resolved to this view
 void pushOrderByIntoView(
     const StoragePtr & storage,
+    const StorageID & storage_id,
     const StorageSnapshotPtr & storage_snapshot,
     const SelectQueryInfo & select_query_info,
     const QueryTreeNodePtr & table_expression,
@@ -1257,7 +1271,7 @@ void pushOrderByIntoView(
     /// `StorageView` does not support prewhere), so pushing `LIMIT` would
     /// truncate before the row-policy filter runs and could return fewer rows
     /// than expected.
-    if (getEffectiveRowPolicyFilter(storage, query_context))
+    if (getEffectiveRowPolicyFilter(storage, storage_id, query_context))
         return;
 
     /// Skip when `additional_table_filters` matches this view: the additional
@@ -1639,6 +1653,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     if (table_node || table_function_node)
     {
         const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+        const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
         auto table_expression_query_info = select_query_info;
@@ -1660,7 +1675,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// above, so it must run inside the same `!only_analyze` branch — otherwise
             /// the check at the top of the function would see a null `additional_filter_ast`
             /// and fail to block the pushdown when `additional_table_filters` are configured.
-            pushOrderByIntoView(storage, storage_snapshot, select_query_info, table_expression, is_single_table_expression, query_context, table_expression_query_info);
+            pushOrderByIntoView(storage, storage_id, storage_snapshot, select_query_info, table_expression, is_single_table_expression, query_context, table_expression_query_info);
         }
 
         const size_t memory_limited_max_threads = getMaxThreadsForAvailableMemory(
@@ -1702,7 +1717,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// planning further down: the trivial-LIMIT optimization must be disabled
             /// whenever those filters actually apply, so the flags must agree.
             bool has_additional_filters = !!table_expression_query_info.additional_filter_ast
-                || !!getEffectiveRowPolicyFilter(storage, query_context);
+                || !!getEffectiveRowPolicyFilter(storage, storage_id, query_context);
             if (!has_additional_filters)
                 max_block_size_limited = mainQueryNodeBlockSizeByLimit(select_query_info);
             if (max_block_size_limited)
@@ -1930,7 +1945,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 auto row_policy_filter_info = buildRowPolicyFilterIfNeeded(
-                    storage, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
+                    storage, storage_id, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
                 if (row_policy_filter_info)
                 {
                     table_expression_data.setRowLevelFilterActions(row_policy_filter_info->actions.clone());
@@ -2092,7 +2107,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         /// enforces the view policy in the right namespace and handles the Distributed
                         /// policy (not propagated to shards — see issue #28334) and used_row_policies
                         /// bookkeeping correctly, so we fall back to it whenever any policy is present.
-                        const auto & view_id = storage->getStorageID();
+                        const auto & view_id = storage_id;
                         const auto & dist_id = underlying_dist->getStorageID();
                         auto view_row_policy = query_context->getRowPolicyFilter(
                             view_id.getDatabaseName(), view_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
@@ -2331,8 +2346,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             /// view's own storage, so repeat it here for the table the read is actually handed to. For
                             /// `SQL SECURITY NONE` the override context has already dropped the invoker's key, so the
                             /// check is a no-op there.
-                            const auto & underlying_dist_cluster = *underlying_dist->as<const StorageDistributed &>().getCluster();
-                            if (inner_context->canUseParallelReplicasCustomKeyForCluster(underlying_dist_cluster))
+                            const auto underlying_dist_cluster = underlying_dist->as<const StorageDistributed &>().getCluster();
+                            if (inner_context->canUseParallelReplicasCustomKeyForCluster(*underlying_dist_cluster))
                             {
                                 auto custom_key_ast = parseCustomKeyForTable(
                                     inner_context->getSettingsRef()[Setting::parallel_replicas_custom_key], *inner_context);
