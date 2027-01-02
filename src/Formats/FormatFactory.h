@@ -320,13 +320,16 @@ public:
         const std::optional<UInt64> & min_block_size_bytes = std::nullopt) const;
 
     /// Checks all preconditions. Returns ordinary format if parallel formatting cannot be done.
+    /// `share_encoding_threads` is for the files that a query writes: there can be many of them at once,
+    /// so they take the threads from the encoding runner of the query.
     OutputFormatPtr getOutputFormatParallelIfPossible(
         const String & name,
         WriteBuffer & buf,
         const Block & sample,
         const ContextPtr & context,
         const std::optional<FormatSettings> & format_settings = std::nullopt,
-        FormatFilterInfoPtr format_filter_info = nullptr) const;
+        FormatFilterInfoPtr format_filter_info = nullptr,
+        bool share_encoding_threads = false) const;
 
     OutputFormatPtr getOutputFormat(
         const String & name,

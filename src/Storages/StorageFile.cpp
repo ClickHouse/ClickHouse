@@ -4467,8 +4467,9 @@ public:
             DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
             settings[Setting::max_generic_compression_threads]);
 
-        writer = FormatFactory::instance().getOutputFormatParallelIfPossible(format_name,
-                                                                             *write_buf, metadata_snapshot->getSampleBlock(), getContext(), format_settings);
+        writer = FormatFactory::instance().getOutputFormatParallelIfPossible(
+            format_name, *write_buf, metadata_snapshot->getSampleBlock(), getContext(), format_settings,
+            /* format_filter_info */ nullptr, /* share_encoding_threads */ true);
 
         if (do_not_write_prefix)
             writer->doNotWritePrefix();

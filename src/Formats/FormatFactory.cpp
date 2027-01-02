@@ -975,13 +975,22 @@ static void addExistingProgressToOutputFormat(OutputFormatPtr format, const Cont
     }
 }
 
+/// All the output formats of a query share one runner.
+static FormatEncodingRunnerPtr getEncodingRunner(const ContextPtr & context)
+{
+    return context->hasQueryContext()
+        ? context->getFormatEncodingRunner()
+        : std::make_shared<FormatEncodingRunner>(context->getSettingsRef());
+}
+
 OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     const String & name,
     WriteBuffer & buf,
     const Block & sample,
     const ContextPtr & context,
     const std::optional<FormatSettings> & _format_settings,
-    FormatFilterInfoPtr format_filter_info) const
+    FormatFilterInfoPtr format_filter_info,
+    bool share_encoding_threads) const
 {
     const auto & creators = getCreators(name);
     const auto & output_getter = creators.output_creator;
@@ -991,15 +1000,23 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     const Settings & settings = context->getSettingsRef();
 
+    /// With one shared thread the thread that writes does all the work, so the ordinary format is enough.
+    const bool has_threads = !share_encoding_threads || settings[Setting::max_threads] > 1;
+
     if (output_getter && settings[Setting::output_format_parallel_formatting] && creators.supports_parallel_formatting
-        && !settings[Setting::output_format_json_array_of_rows])
+        && !settings[Setting::output_format_json_array_of_rows] && has_threads)
     {
         auto formatter_creator = [output_getter, sample, format_settings, format_filter_info] (WriteBuffer & output) -> OutputFormatPtr
         {
             return output_getter(output, sample, format_settings, format_filter_info);
         };
 
-        ParallelFormattingOutputFormat::Params builder{buf, std::make_shared<const Block>(sample), formatter_creator, settings[Setting::max_threads]};
+        ParallelFormattingOutputFormat::Params builder{
+            buf,
+            std::make_shared<const Block>(sample),
+            formatter_creator,
+            settings[Setting::max_threads],
+            share_encoding_threads ? getEncodingRunner(context) : nullptr};
 
         if (context->hasQueryContext() && settings[Setting::log_queries])
             context->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Format, name);
@@ -1035,13 +1052,7 @@ OutputFormatPtr FormatFactory::getOutputFormat(
 
     OutputFormatPtr format;
     if (creators.output_creator_with_encoding_runner)
-    {
-        /// All the output formats of a query share one runner.
-        auto encoding_runner = context->hasQueryContext()
-            ? context->getFormatEncodingRunner()
-            : std::make_shared<FormatEncodingRunner>(context->getSettingsRef());
-        format = creators.output_creator_with_encoding_runner(buf, sample, format_settings, format_filter_info, std::move(encoding_runner));
-    }
+        format = creators.output_creator_with_encoding_runner(buf, sample, format_settings, format_filter_info, getEncodingRunner(context));
     else
         format = creators.output_creator(buf, sample, format_settings, format_filter_info);
 

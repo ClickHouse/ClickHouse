@@ -28,4 +28,22 @@ bool FormatEncodingRunner::trySchedule(std::function<void()> task)
     return max_threads > 1 && runner.trySchedule(std::move(task));
 }
 
+Memory<> FormatEncodingRunner::takeBuffer()
+{
+    std::lock_guard lock(buffers_mutex);
+    if (free_buffers.empty())
+        return {};
+
+    Memory<> buffer = std::move(free_buffers.back());
+    free_buffers.pop_back();
+    return buffer;
+}
+
+void FormatEncodingRunner::returnBuffer(Memory<> buffer)
+{
+    std::lock_guard lock(buffers_mutex);
+    if (free_buffers.size() < max_threads)
+        free_buffers.push_back(std::move(buffer));
+}
+
 }

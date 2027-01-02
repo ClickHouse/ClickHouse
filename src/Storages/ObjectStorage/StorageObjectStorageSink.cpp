@@ -94,7 +94,7 @@ StorageObjectStorageSink::StorageObjectStorageSink(
         settings[Setting::max_generic_compression_threads]);
 
     writer = FormatFactory::instance().getOutputFormatParallelIfPossible(
-        format, *write_buf, *sample_block, context, format_settings_, std::move(format_filter_info));
+        format, *write_buf, *sample_block, context, format_settings_, std::move(format_filter_info), /* share_encoding_threads */ true);
 }
 
 void StorageObjectStorageSink::consume(Chunk & chunk)

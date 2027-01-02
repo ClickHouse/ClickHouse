@@ -520,7 +520,10 @@ public:
     bool isDisabled() const { return mode == Mode::Disabled; }
     bool isManual() const { return mode == Mode::Manual; }
 
-    bool isIdle() const { return active_tasks.load(std::memory_order_relaxed) == 0; }
+    bool isIdle() const { return getActiveTasks() == 0; }
+
+    /// Queued and running tasks.
+    size_t getActiveTasks() const { return active_tasks.load(std::memory_order_relaxed); }
 
 private:
     /// Stop thread if it had nothing to do for this long.
