@@ -121,6 +121,7 @@ TEST(StorageObjectStorageArchive, DistributedArchiveRejectsUnknownSize)
         /*max_threads_count=*/1,
         /*is_archive_=*/true,
         object_storage,
+        /*table_location_=*/"",
         context);
 
     try
@@ -246,6 +247,7 @@ TEST(StorageObjectStorageArchive, EntryOutlivesReadTaskIterator)
         /*max_threads_count=*/1,
         /*is_archive_=*/true,
         storage.object_storage,
+        /*table_location_=*/"",
         context);
 
     auto info = iterator->next(/*processor=*/0);

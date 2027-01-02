@@ -10,6 +10,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -25,12 +26,26 @@ size_t getTaskWeight(const ObjectInfoPtr & object_info)
     return 1;
 }
 
-String getSchedulingIdentifier(const ObjectInfoPtr & object_info, bool send_over_whole_archive)
+String getSchedulingIdentifier(const ObjectInfoPtr & object_info, bool send_over_whole_archive, bool include_file_bucket_info = true)
 {
     if (send_over_whole_archive && object_info->isArchive())
         return object_info->getIdentifierForPath(object_info->getPathToArchive());
 
-    return object_info->getIdentifier();
+    if (auto metadata_path = object_info->getPathInDataLakeMetadata())
+    {
+        /// The coordinator may not be a replica, and replicas need not share its filesystem, so local files cannot be dispatched.
+        if (auto local_path = object_info->getExternalLocalPath())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Iceberg metadata references the file '{}' on the local filesystem, outside of the table location. "
+                "Such a file cannot be read by a cluster function, which distributes the work across replicas that "
+                "do not share this filesystem. Read the table without the `*Cluster` function instead",
+                *local_path);
+
+        return object_info->getIdentifierForPath(*metadata_path, include_file_bucket_info);
+    }
+
+    return object_info->getIdentifier(include_file_bucket_info);
 }
 
 }
@@ -180,8 +195,8 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
         }
         else
         {
-            file_identifier = object_info->getIdentifier();
-            placement_identifier = object_info->getIdentifier(/*include_file_bucket_info=*/ false);
+            file_identifier = getSchedulingIdentifier(object_info, send_over_whole_archive);
+            placement_identifier = getSchedulingIdentifier(object_info, send_over_whole_archive, /*include_file_bucket_info=*/ false);
         }
 
         size_t file_replica_idx = getReplicaForFile(placement_identifier);

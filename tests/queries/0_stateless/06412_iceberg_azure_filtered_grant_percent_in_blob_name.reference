@@ -1,0 +1,4 @@
+--- grant on granted/
+abfs://container@acc/granted/x.parquet
+--- grant on granted%2F
+abfs://container@acc/granted%2Fx.parquet

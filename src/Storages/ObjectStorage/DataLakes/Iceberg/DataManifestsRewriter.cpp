@@ -244,6 +244,7 @@ DataManifestsRewriter::DataManifestsRewriter(
     Poco::JSON::Object::Ptr metadata_object_,
     const PersistentTableComponents & persistent_table_components_,
     ObjectStoragePtr object_storage_,
+    std::shared_ptr<ExternalStorageCache> external_storages_,
     ContextPtr context_,
     SharedHeader sample_block_,
     String write_format_,
@@ -252,6 +253,7 @@ DataManifestsRewriter::DataManifestsRewriter(
     : metadata_object(metadata_object_)
     , persistent_table_components(persistent_table_components_)
     , object_storage(std::move(object_storage_))
+    , external_storages(std::move(external_storages_))
     , context(std::move(context_))
     , sample_block(std::move(sample_block_))
     , write_format(std::move(write_format_))
@@ -283,7 +285,7 @@ void DataManifestsRewriter::collect(
         ManifestEntry entry;
     };
 
-    ManifestFilesPrefetcher prefetcher(object_storage, persistent_table_components, context, log, data_manifests);
+    ManifestFilesPrefetcher prefetcher(object_storage, persistent_table_components, context, log, data_manifests, external_storages);
     while (auto fetch = prefetcher.take())
     {
         const ManifestFileCacheKey & manifest = fetch->key();

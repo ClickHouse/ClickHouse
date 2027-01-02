@@ -1,6 +1,7 @@
 #include <Formats/ColumnNameMaps.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -769,7 +770,8 @@ static DeletionVectorPlan planDeletionVectors(
     const PersistentTableComponents & persistent_table_components,
     ContextPtr context,
     Int32 current_schema_id,
-    LoggerPtr log)
+    LoggerPtr log,
+    ExternalStorageCache & external_storages)
 {
     const auto manifest_list_path = getCurrentManifestListPath(metadata);
     if (!manifest_list_path)
@@ -780,13 +782,13 @@ static DeletionVectorPlan planDeletionVectors(
     std::unordered_map<const ProcessedManifestFileEntry *, size_t> manifest_of_position_delete;
     std::unordered_set<size_t> manifests_without_live_files;
 
-    const auto manifest_list = getManifestList(object_storage, persistent_table_components, context, *manifest_list_path, log);
+    const auto manifest_list = getManifestList(object_storage, persistent_table_components, context, *manifest_list_path, log, external_storages);
     for (size_t manifest_index = 0; manifest_index < manifest_list.size(); ++manifest_index)
     {
         const auto & manifest = manifest_list[manifest_index];
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest, current_schema_id,
-            metadata->getValue<Int32>(f_format_version), tryGetPartitionSpecs(metadata));
+            metadata->getValue<Int32>(f_format_version), external_storages, tryGetPartitionSpecs(metadata));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -806,18 +808,22 @@ static DeletionVectorPlan planDeletionVectors(
     }
     std::sort(position_deletes.begin(), position_deletes.end());
     const auto & path_resolver = persistent_table_components.path_resolver;
-    const auto position_deletes_by_data_file = groupPositionDeletesByDataFile(position_deletes, path_resolver);
+    auto storage_identity = [&](const IcebergPathFromMetadata & path)
+    {
+        return tryResolveStorageIdentity(
+            persistent_table_components.table_location, path, object_storage, external_storages, context, path_resolver);
+    };
+    auto match_key = [&](const IcebergPathFromMetadata & path)
+    { return IcebergPathResolver::positionDeleteMatchKey(path, storage_identity(path)); };
+    const auto position_deletes_by_data_file = groupPositionDeletesByDataFile(position_deletes, storage_identity);
     /// The keys of the bounds of `position_deletes_by_data_file.other`, in its order.
     std::vector<std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey>> bound_keys;
     bound_keys.reserve(position_deletes_by_data_file.other.size());
     for (const auto & position_delete : position_deletes_by_data_file.other)
-    {
-        const auto & lower = position_delete->parsed_entry->lower_reference_data_file_path;
-        const auto & upper = position_delete->parsed_entry->upper_reference_data_file_path;
-        bound_keys.emplace_back(
-            lower ? path_resolver.positionDeleteMatchKey(*lower) : PositionDeleteMatchKey{},
-            upper ? path_resolver.positionDeleteMatchKey(*upper) : PositionDeleteMatchKey{});
-    }
+        bound_keys.push_back(IcebergPathResolver::positionDeleteBoundKeys(
+            position_delete->parsed_entry->lower_reference_data_file_path,
+            position_delete->parsed_entry->upper_reference_data_file_path,
+            storage_identity));
 
     std::unordered_set<size_t> manifests_to_rewrite;
     for (const auto & [path, _] : positions_by_data_file)
@@ -828,29 +834,29 @@ static DeletionVectorPlan planDeletionVectors(
         auto & matched_file = matched_file_it->second;
         const auto & data_file_path = matched_file.entry->parsed_entry->file_path_key;
 
-        const auto data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
+        const auto data_file_key = match_key(data_file_path);
 
         auto object_info = std::make_shared<IcebergDataObjectInfo>(
-            matched_file.entry, path_resolver.resolve(data_file_path), current_schema_id,
+            matched_file.entry, data_file_path.serialize(), current_schema_id,
             PartitionColumnValues{});
         auto add_position_delete = [&](const ProcessedManifestFileEntryPtr & position_delete, PositionDeleteScope scope)
         {
             const auto & delete_entry = *position_delete->parsed_entry;
-            const auto resolved_delete_path = path_resolver.resolve(delete_entry.file_path_key);
+            const auto delete_path = delete_entry.file_path_key.serialize();
             if (delete_entry.isDeletionVector())
             {
                 /// The `referenced_data_file` of a deletion vector may spell the data file path differently.
                 const auto & referenced = delete_entry.referenced_data_file_path;
                 if (referenced != data_file_path
-                    && !(referenced && data_file_key.identity && path_resolver.tryStorageIdentity(*referenced) == data_file_key.identity))
+                    && !(referenced && data_file_key.identity && storage_identity(*referenced) == data_file_key.identity))
                     return;
-                object_info->addDeletionVector(position_delete, resolved_delete_path);
+                object_info->addDeletionVector(position_delete, delete_path);
                 plan.replaced_deletion_vectors.push_back(position_delete);
                 manifests_to_rewrite.insert(manifest_of_position_delete.at(position_delete.get()));
             }
             else
             {
-                object_info->addPositionDeleteFile(position_delete, resolved_delete_path, scope == PositionDeleteScope::ThisFile);
+                object_info->addPositionDeleteFile(position_delete, delete_path, scope == PositionDeleteScope::ThisFile);
                 const auto & lower = delete_entry.lower_reference_data_file_path;
                 if (lower.has_value() && lower == delete_entry.upper_reference_data_file_path)
                 {
@@ -904,7 +910,12 @@ static Int64 sumRecordCounts(const std::vector<ProcessedManifestFileEntryPtr> & 
 
 /// The size a delete file contributes to the `total-files-size` of a snapshot: the blob of a deletion vector,
 /// which may share its Puffin file with other vectors, and the whole file of a position delete file.
-static Int64 sumContentSizes(const std::vector<ProcessedManifestFileEntryPtr> & entries)
+static Int64 sumContentSizes(
+    const std::vector<ProcessedManifestFileEntryPtr> & entries,
+    const ObjectStoragePtr & object_storage,
+    ExternalStorageCache & external_storages,
+    const ContextPtr & context,
+    const PersistentTableComponents & persistent_table_components)
 {
     Int64 result = 0;
     for (const auto & entry : entries)
@@ -913,10 +924,20 @@ static Int64 sumContentSizes(const std::vector<ProcessedManifestFileEntryPtr> & 
         if (parsed_entry.isDeletionVector())
         {
             if (!parsed_entry.content_size_in_bytes)
+            {
+                /// The diagnostic names the delete file, which the user may not be allowed to read.
+                checkPathReadable(
+                    persistent_table_components.table_location,
+                    parsed_entry.file_path_key.serialize(),
+                    object_storage,
+                    external_storages,
+                    context,
+                    persistent_table_components.path_resolver);
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR,
                     "Iceberg deletion vector in {} has no `content_size_in_bytes`",
                     parsed_entry.file_path_key.serialize());
+            }
             result += *parsed_entry.content_size_in_bytes;
         }
         else
@@ -931,12 +952,13 @@ static void addPreviousDeletes(
     ObjectStoragePtr object_storage,
     const IcebergPathResolver & path_resolver,
     const std::optional<FormatSettings> & format_settings,
-    ContextPtr context)
+    ContextPtr context,
+    ExternalStorageCache & external_storages)
 {
     for (const auto & [path, matched_file] : plan.matched_files)
         if (matched_file.previous_deletes)
-            positions_by_data_file.at(path)
-                |= readDeletedPositions(matched_file.previous_deletes, object_storage, path_resolver, format_settings, context);
+            positions_by_data_file.at(path) |= readDeletedPositions(
+                matched_file.previous_deletes, object_storage, path_resolver, format_settings, context, external_storages);
 }
 
 static void writeDeletionVectorManifests(
@@ -948,6 +970,7 @@ static void writeDeletionVectorManifests(
     const Iceberg::IcebergPathResolver & path_resolver,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context,
     Strings & written_manifests,
     Iceberg::Snapshot & snapshot)
@@ -1006,7 +1029,7 @@ static void writeDeletionVectorManifests(
     {
         auto rewritten = rewriteDeleteManifest(
             manifest, data_files_with_replaced_vectors, replaced_position_delete_files, new_snapshot_id, filename_generator, path_resolver,
-            object_storage, context);
+            object_storage, external_storages, context);
         written_manifests.push_back(path_resolver.resolve(rewritten.manifest_list_entry.path));
         removed_files += rewritten.removed_files;
         removed_rows += rewritten.removed_rows;
@@ -1031,6 +1054,7 @@ static bool writeMetadataFiles(
     IcebergColumnSketches * updated_rows_sketches,
     bool write_statistics,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context,
     FileNamesGenerator & filename_generator,
     const Iceberg::IcebergPathResolver & path_resolver,
@@ -1103,7 +1127,9 @@ static bool writeMetadataFiles(
         const auto & plan = deletion_vectors->plan;
         removals.position_delete_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());
         removals.position_deletes = sumRecordCounts(plan.replaced_deletion_vectors) + sumRecordCounts(plan.replaced_position_delete_files);
-        removals.files_size = sumContentSizes(plan.replaced_deletion_vectors) + sumContentSizes(plan.replaced_position_delete_files);
+        removals.files_size
+            = sumContentSizes(plan.replaced_deletion_vectors, object_storage, external_storages, context, persistent_table_components)
+            + sumContentSizes(plan.replaced_position_delete_files, object_storage, external_storages, context, persistent_table_components);
     }
 
     auto result = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
@@ -1206,19 +1232,19 @@ static bool writeMetadataFiles(
         if (deletion_vectors)
             writeDeletionVectorManifests(
                 *deletion_vectors, metadata, new_snapshot, data_sample_block, filename_generator, path_resolver,
-                persistent_table_components, object_storage, context, *manifest_entries_in_storage, snapshot);
+                persistent_table_components, object_storage, external_storages, context, *manifest_entries_in_storage, snapshot);
 
         if (deletion_vectors)
             snapshot.carryOverParentManifests(deletion_vectors->plan.manifests_to_carry_forward);
         else
             snapshot.carryOverParentManifests();
-        snapshot.writeManifestListToObjectStorage(object_storage, path_resolver, context);
+        snapshot.writeManifestListToObjectStorage(object_storage, external_storages, path_resolver, context);
 
         /// An UPDATE adds the new versions of the updated rows, a DELETE keeps the parent's sketches.
         if (write_statistics)
             statistics_file_path = writeIcebergTableStatisticsNdv(
                 updated_rows_sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, path_resolver,
-                object_storage, context);
+                object_storage, external_storages, context);
 
         fiu_do_on(FailPoints::iceberg_writes_cleanup,
         {
@@ -1312,6 +1338,7 @@ void validateSnapshotForMutation(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
+    ExternalStorageCache & external_storages,
     bool allow_deletion_vectors,
     const Poco::JSON::Object::Ptr & partition_spec,
     RecordedTruncateValues & recorded_truncate_values,
@@ -1351,7 +1378,7 @@ void validateSnapshotForMutation(
     };
 
     auto manifest_list_path = IcebergPathFromMetadata::deserialize(current_snapshot->getValue<String>(f_manifest_list));
-    auto manifest_list_entries = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
+    auto manifest_list_entries = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log, external_storages);
     for (const auto & manifest_list_entry : manifest_list_entries)
     {
         auto files_handle = getManifestFileEntriesHandle(
@@ -1362,6 +1389,7 @@ void validateSnapshotForMutation(
             manifest_list_entry,
             current_schema_id,
             metadata->getValue<Int32>(f_format_version),
+            external_storages,
             tryGetPartitionSpecs(metadata));
         const auto & data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
 
@@ -1379,12 +1407,22 @@ void validateSnapshotForMutation(
         {
             const String & file_format = file_entry->parsed_entry->file_format;
             if (Poco::toLower(file_format) != "parquet")
+            {
+                /// The diagnostic names the data file, which the user may not be allowed to read.
+                checkPathReadable(
+                    persistent_table_components.table_location,
+                    file_entry->parsed_entry->file_path_key.serialize(),
+                    object_storage,
+                    external_storages,
+                    context,
+                    persistent_table_components.path_resolver);
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Iceberg DELETE and UPDATE require all data files in the current snapshot to be Parquet, "
                     "but data file `{}` has format `{}`",
-                    file_entry->parsed_entry->file_path_key.serialize(),
+                    file_entry->parsed_entry->file_path_key,
                     file_format);
+            }
 
             const auto & partition_value = file_entry->normalized_partition_key_value;
             for (const auto & partition_field : *file_entry->common_partition_specification)
@@ -1409,6 +1447,15 @@ void validateSnapshotForMutation(
                 const Int64 recorded_value = value.safeGet<Int64>();
                 if (source_type.isInt32()
                     && (recorded_value < std::numeric_limits<Int32>::min() || recorded_value > std::numeric_limits<Int32>::max()))
+                {
+                    /// The diagnostic names the data file, which the user may not be allowed to read.
+                    checkPathReadable(
+                        persistent_table_components.table_location,
+                        file_entry->parsed_entry->file_path_key.serialize(),
+                        object_storage,
+                        external_storages,
+                        context,
+                        persistent_table_components.path_resolver);
                     throw Exception(
                         ErrorCodes::NOT_IMPLEMENTED,
                         "Iceberg DELETE and UPDATE are not supported for this table: data file `{}` has `{}` partition value {}, "
@@ -1417,6 +1464,7 @@ void validateSnapshotForMutation(
                         file_entry->parsed_entry->file_path_key.serialize(),
                         partition_field.partition_name,
                         recorded_value);
+                }
 
                 /// The data file may predate an `int` -> `long` promotion, and Iceberg truncates an `int` in 32-bit arithmetic,
                 /// so a `long` truncation of its rows may give another value.
@@ -1444,6 +1492,7 @@ void mutate(
     StorageMetadataPtr storage_metadata,
     const StorageID & storage_id,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
     const String & write_format,
@@ -1541,6 +1590,7 @@ void mutate(
             context,
             log,
             static_cast<Int32>(current_schema_id),
+            external_storages,
             /* allow_deletion_vectors */ format_version >= 3,
             partititon_spec,
             recorded_truncate_values,
@@ -1599,10 +1649,10 @@ void mutate(
             {
                 deletion_vectors.plan = planDeletionVectors(
                     positions_by_data_file, metadata, object_storage, persistent_table_components, context,
-                    static_cast<Int32>(current_schema_id), log);
+                    static_cast<Int32>(current_schema_id), log, external_storages);
                 addPreviousDeletes(
                     deletion_vectors.plan, positions_by_data_file, object_storage, persistent_table_components.path_resolver,
-                    format_settings, context);
+                    format_settings, context, external_storages);
                 deletion_vectors.file = writeDeletionVectorsFile(
                     positions_by_data_file, filename_generator, persistent_table_components.path_resolver, object_storage, context);
             }
@@ -1618,6 +1668,7 @@ void mutate(
                     updated_data_files.sketches.get(),
                     write_statistics,
                     object_storage,
+                    external_storages,
                     context,
                     filename_generator,
                     persistent_table_components.path_resolver,
@@ -1675,6 +1726,7 @@ void mutate(
                 updated_data_files.sketches.get(),
                 write_statistics,
                 object_storage,
+                external_storages,
                 context,
                 filename_generator,
                 persistent_table_components.path_resolver,

@@ -11,6 +11,11 @@
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 
+namespace DB
+{
+struct ExternalStorageCache;
+}
+
 namespace DB::Iceberg
 {
 
@@ -72,9 +77,16 @@ public:
     /// For a table of format version 3, assigns the row ids of the added rows, which sets `added-rows` of the snapshot and
     /// `next-row-id` of the table.
     void writeManifestList(
-        WriteBuffer & buf, const ObjectStoragePtr & object_storage, const IcebergPathResolver & path_resolver, const ContextPtr & context);
+        WriteBuffer & buf,
+        const ObjectStoragePtr & object_storage,
+        ExternalStorageCache & external_storages,
+        const IcebergPathResolver & path_resolver,
+        const ContextPtr & context);
     void writeManifestListToObjectStorage(
-        const ObjectStoragePtr & object_storage, const IcebergPathResolver & path_resolver, const ContextPtr & context);
+        const ObjectStoragePtr & object_storage,
+        ExternalStorageCache & external_storages,
+        const IcebergPathResolver & path_resolver,
+        const ContextPtr & context);
 
     [[nodiscard]] const Poco::JSON::Object::Ptr & getSnapshotObject() const { return snapshot; }
     [[nodiscard]] const IcebergPathFromMetadata & getManifestListPath() const { return manifest_list_path; }

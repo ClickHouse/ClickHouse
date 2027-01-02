@@ -11,6 +11,7 @@
 #include <Processors/Formats/Impl/Puffin/PuffinDeletionVector.h>
 #include <Processors/Formats/Impl/Puffin/PuffinWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Common/Exception.h>
@@ -191,6 +192,7 @@ RewrittenDeleteManifest rewriteDeleteManifest(
     FileNamesGenerator & filename_generator,
     const IcebergPathResolver & path_resolver,
     ObjectStoragePtr object_storage,
+    ExternalStorageCache & external_storages,
     ContextPtr context)
 {
     if (source.content_type != ManifestFileContentType::DELETE)
@@ -200,8 +202,10 @@ RewrittenDeleteManifest rewriteDeleteManifest(
             source.manifest_file_path.serialize());
 
     const String source_path = source.manifest_file_path.serialize();
-    RelativePathWithMetadata source_object(path_resolver.resolve(source.manifest_file_path));
-    auto read_buf = createReadBuffer(source_object, object_storage, context, getLogger("IcebergDeletionVectorWriter"));
+    auto [source_storage, source_key] = resolveObjectStorageForPath(
+        path_resolver.getTableLocation(), source_path, object_storage, external_storages, context, path_resolver);
+    RelativePathWithMetadata source_object(source_key);
+    auto read_buf = createReadBuffer(source_object, source_storage, context, getLogger("IcebergDeletionVectorWriter"));
     auto reader_base = std::make_unique<avro::DataFileReaderBase>(
         std::make_unique<AvroInputStreamReadBufferAdapter>(*read_buf), MAX_AVRO_SCHEMA_DEPTH);
     const auto source_metadata = reader_base->metadata();

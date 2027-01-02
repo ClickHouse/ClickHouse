@@ -28,6 +28,7 @@
 #include <Functions/FunctionDateOrDateTimeToSomething.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/identity.h>
+#include <IO/CompressionMethod.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
@@ -54,6 +55,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <base/Decimal.h>
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
@@ -405,7 +407,8 @@ IcebergWriteSession::IcebergWriteSession(
     std::shared_ptr<DataLake::ICatalog> catalog_,
     const Iceberg::PersistentTableComponents & persistent_table_components_,
     const StorageID & table_id_,
-    std::optional<Int32> planned_schema_id_)
+    std::optional<Int32> planned_schema_id_,
+    std::shared_ptr<ExternalStorageCache> external_storages_)
     : sample_block(sample_block_)
     , object_storage(object_storage_)
     , format_settings(format_settings_)
@@ -417,6 +420,7 @@ IcebergWriteSession::IcebergWriteSession(
     , path_resolver(std::make_shared<const Iceberg::IcebergPathResolver>(persistent_table_components_.path_resolver))
     , data_lake_settings(configuration_->getDataLakeSettings())
     , write_format(configuration_->format)
+    , external_storages(std::move(external_storages_))
 {
     /// Once per insert, whatever the number of its sinks is.
     readLatestMetadata();
@@ -643,6 +647,7 @@ IcebergWriteSession::PartitionWriter & IcebergWriteSession::addWriter(const Chun
         data_file_uploads,
         path_resolver,
         object_storage,
+        *external_storages,
         context,
         format_settings,
         write_format,
@@ -1138,6 +1143,7 @@ bool mergeManifestsOnAppend(
     Poco::JSON::Object::Ptr metadata,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
+    std::shared_ptr<ExternalStorageCache> external_storages,
     ContextPtr context,
     SharedHeader sample_block,
     const String & write_format,
@@ -1176,7 +1182,8 @@ bool mergeManifestsOnAppend(
     ManifestFileCacheKeys read_parent_manifests;
     if (!known_parent_manifests)
         read_parent_manifests = getManifestList(
-            object_storage, persistent_table_components, context, getManifestListPath(metadata, parent_snapshot_id), log);
+            object_storage, persistent_table_components, context, getManifestListPath(metadata, parent_snapshot_id), log,
+            *external_storages);
     const ManifestFileCacheKeys & parent_manifests = known_parent_manifests ? *known_parent_manifests : read_parent_manifests;
 
     /// The number of entries that fit in a manifest of the target size, estimated from the existing data manifests.
@@ -1216,6 +1223,7 @@ bool mergeManifestsOnAppend(
         metadata,
         persistent_table_components,
         object_storage,
+        external_storages,
         context,
         sample_block,
         write_format,
@@ -1317,7 +1325,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         if (write_column_sketches)
             statistics_file_path = writeIcebergTableStatisticsNdv(
                 sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
-                context, &pending_statistics_write);
+                *external_storages, context, &pending_statistics_write);
 
         ManifestFileCacheKeys parent_manifests;
         std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
@@ -1325,7 +1333,8 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             merge_settings && parent_snapshot != -1 && written_manifests.empty())
         {
             parent_manifests = Iceberg::getManifestList(
-                object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log);
+                object_storage, persistent_table_components, context, Iceberg::getManifestListPath(metadata, parent_snapshot), log,
+                *external_storages);
             compaction_searcher.emplace(
                 *merge_settings, static_cast<Int32>(partition_spec_id), partitioner ? partitioner->getResultTypes() : DataTypes{});
             for (const auto & manifest : parent_manifests)
@@ -1368,7 +1377,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                             {
                                 return Iceberg::readManifestIfMergeable(
                                     candidate, partition_key, schema_id, table_format_version, table_partition_specs, write_format,
-                                    persistent_table_components, object_storage, context);
+                                    persistent_table_components, object_storage, *external_storages, context);
                             });
                         Iceberg::mergeManifests(manifest, manifests_to_merge);
                         for (const auto & merged_manifest : manifests_to_merge)
@@ -1394,6 +1403,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     metadata,
                     persistent_table_components,
                     object_storage,
+                    external_storages,
                     context,
                     sample_block,
                     write_format,
@@ -1456,7 +1466,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     snapshot.carryOverParentManifests();
             }
             manifest_entries_in_storage.push_back(storage_manifest_list_name);
-            snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
+            snapshot.writeManifestListToObjectStorage(object_storage, *external_storages, resolver, context);
         }
 
         pending_statistics_write.wait();

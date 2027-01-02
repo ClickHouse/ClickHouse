@@ -1,5 +1,6 @@
 #pragma once
 #include <Processors/Formats/IInputFormat.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
 #include <Poco/JSON/Array.h>
 #include "config.h"
 
@@ -9,6 +10,7 @@
 #include <Processors/ISimpleTransform.h>
 #include <roaring/roaring64map.hh>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
 namespace DB::Iceberg
 {
@@ -22,7 +24,8 @@ public:
         const IcebergPathResolver & path_resolver_,
         const std::optional<FormatSettings> & format_settings,
         FormatParserSharedResourcesPtr parser_shared_resources,
-        ContextPtr context_);
+        ContextPtr context_,
+        ExternalStorageCache & external_storages_);
 
     [[nodiscard]] size_t numPositionDeleteFiles() const { return position_delete_files.size(); }
 
@@ -73,6 +76,7 @@ private:
     const ObjectStoragePtr object_storage;
     const IcebergPathResolver path_resolver;
     ContextPtr context;
+    ExternalStorageCache & external_storages;
     LoggerPtr log = getLogger("IcebergPositionDeletesReader");
 
     /// We need to keep the read buffers alive since the position_delete_files depend on them.
@@ -104,10 +108,12 @@ public:
         const IcebergPathResolver & path_resolver_,
         const std::optional<FormatSettings> & format_settings_,
         FormatParserSharedResourcesPtr parser_shared_resources_,
-        ContextPtr context_)
+        ContextPtr context_,
+        std::shared_ptr<ExternalStorageCache> external_storages_)
         : ISimpleTransform(header_, header_, false)
         , iceberg_object_info(iceberg_object_info_)
-        , reader(iceberg_object_info_, object_storage_, path_resolver_, format_settings_, parser_shared_resources_, context_)
+        , external_storages(std::move(external_storages_))
+        , reader(iceberg_object_info_, object_storage_, path_resolver_, format_settings_, parser_shared_resources_, context_, *external_storages)
     {
     }
 
@@ -115,6 +121,7 @@ public:
 
 protected:
     IcebergDataObjectInfoPtr iceberg_object_info;
+    std::shared_ptr<ExternalStorageCache> external_storages;
     IcebergPositionDeletesReader reader;
 };
 
@@ -130,9 +137,17 @@ public:
         const IcebergPathResolver & path_resolver_,
         const std::optional<FormatSettings> & format_settings_,
         FormatParserSharedResourcesPtr parser_shared_resources_,
-        ContextPtr context_)
+        ContextPtr context_,
+        std::shared_ptr<ExternalStorageCache> external_storages_)
         : IcebergPositionDeleteTransform(
-              header_, iceberg_object_info_, object_storage_, path_resolver_, format_settings_, parser_shared_resources_, context_)
+              header_,
+              iceberg_object_info_,
+              object_storage_,
+              path_resolver_,
+              format_settings_,
+              parser_shared_resources_,
+              context_,
+              std::move(external_storages_))
     {
         initialize();
     }
@@ -152,7 +167,8 @@ roaring::Roaring64Map readDeletedPositions(
     ObjectStoragePtr object_storage,
     const IcebergPathResolver & path_resolver,
     const std::optional<FormatSettings> & format_settings,
-    ContextPtr context);
+    ContextPtr context,
+    ExternalStorageCache & external_storages);
 
 /// Requires both the deletes and the input Chunk-s to arrive in order of increasing row number.
 class IcebergStreamingPositionDeleteTransform final : public IcebergPositionDeleteTransform
@@ -165,9 +181,17 @@ public:
         const IcebergPathResolver & path_resolver_,
         const std::optional<FormatSettings> & format_settings_,
         FormatParserSharedResourcesPtr parser_shared_resources_,
-        ContextPtr context_)
+        ContextPtr context_,
+        std::shared_ptr<ExternalStorageCache> external_storages_)
         : IcebergPositionDeleteTransform(
-              header_, iceberg_object_info_, object_storage_, path_resolver_, format_settings_, parser_shared_resources_, context_)
+              header_,
+              iceberg_object_info_,
+              object_storage_,
+              path_resolver_,
+              format_settings_,
+              parser_shared_resources_,
+              context_,
+              std::move(external_storages_))
     {
         initialize();
     }
