@@ -391,7 +391,7 @@ void MergingSortedAlgorithm::insertRows(const SortCursorImpl & current, size_t n
     }
 }
 
-void MergingSortedAlgorithm::insertChunk(size_t source_num)
+Chunk MergingSortedAlgorithm::insertChunk(size_t source_num)
 {
     Chunk chunk = std::move(current_inputs[source_num].chunk);
     size_t chunk_num_rows = chunk.getNumRows();
@@ -403,7 +403,7 @@ void MergingSortedAlgorithm::insertChunk(size_t source_num)
             out_row_sources_buf->write(row_source.data);
     }
 
-    merged_data.insertChunk(std::move(chunk), chunk_num_rows);
+    return merged_data.insertChunkAndPull(std::move(chunk), chunk_num_rows);
 }
 
 }
