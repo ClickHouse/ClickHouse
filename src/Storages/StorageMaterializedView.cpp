@@ -982,8 +982,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
             query_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
             refresh_context->setSetting(name, Field(UInt64{1}));
         }
-        /// The stored columns of the target are final, so the CREATE must not apply these settings to them again.
-        /// They also affect the query of the view (table function structures).
+        /// The stored columns of the target are final, but the query of the view (table function structures) needs these settings.
         for (const auto * name : {"data_type_default_nullable", "flatten_nested"})
         {
             query_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
