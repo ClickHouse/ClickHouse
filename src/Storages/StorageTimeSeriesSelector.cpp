@@ -1118,7 +1118,9 @@ namespace
         /// column in the samples table, so a filter over it decides by the id alone (see `makeInSourceTableCondition`).
         const bool has_bucketed_samples = source_storage.getStorageSettings()->hasBucketedSamples();
 
-        ASTs tags_only, per_bucket_conditions, other;
+        ASTs tags_only;
+        ASTs per_bucket_conditions;
+        ASTs other;
         std::unordered_set<String> tag_column_names;
         for (const auto & [tag_name, column_name] : column_name_by_tag_name)
             tag_column_names.insert(column_name);
@@ -2081,7 +2083,7 @@ void StorageTimeSeriesSelector::readImpl(
             end_inclusive_buckets,
             std::move(whole_metric_id_range_condition),
             config.table_timestamp_type,
-            std::move(samples_filter));
+            samples_filter);
     }
 
     select_query = convertToReturnColumns(
