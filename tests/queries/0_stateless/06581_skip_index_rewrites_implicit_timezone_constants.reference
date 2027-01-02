@@ -1,0 +1,18 @@
+toDateTime, primary key, by name	1
+toDateTime, primary key, by structure	1
+toDateTime, primary key, without index	1
+toDateTime, minmax, by name	1
+toDateTime, minmax, by structure	1
+toDateTime, minmax, without index	1
+toDateTime, partition key, by name	1
+toDateTime, partition key, by structure	1
+toDateTime, partition key, without index	1
+toDateTime64, primary key, by name	1
+toDateTime64, primary key, by structure	1
+toDateTime64, primary key, without index	1
+toDateTime64, minmax, by name	1
+toDateTime64, minmax, by structure	1
+toDateTime64, minmax, without index	1
+toDateTime64, partition key, by name	1
+toDateTime64, partition key, by structure	1
+toDateTime64, partition key, without index	1

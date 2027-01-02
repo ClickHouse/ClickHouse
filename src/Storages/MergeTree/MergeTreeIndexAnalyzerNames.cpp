@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <DataTypes/Utils.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Interpreters/Context.h>
@@ -66,12 +67,16 @@ using FoldedConstants = std::unordered_map<String, std::pair<DataTypePtr, Column
 /// enough: it ignores the parameters that do not change the representation, but change the results
 /// of functions, such as the time zone of `DateTime` (`toString` formats the same timestamp
 /// differently in `UTC` and in `Europe/Berlin`), also inside composite types. The name of a type
-/// includes all its parameters.
+/// includes all its explicit parameters, but not the implicit time zone of `DateTime` and `DateTime64`
+/// without an explicit one, which comes from `session_timezone` when the type is created
+/// (`toDateTime(0)` in the stored key and in the query can have different time zones), so these are
+/// compared separately.
 bool isSameValueType(const DataTypePtr & lhs, const DataTypePtr & rhs)
 {
     const auto lhs_type = removeLowCardinality(lhs);
     const auto rhs_type = removeLowCardinality(rhs);
-    return lhs_type->equals(*rhs_type) && lhs_type->getName() == rhs_type->getName();
+    return lhs_type->equals(*rhs_type) && lhs_type->getName() == rhs_type->getName()
+        && haveSameImplicitTimeZones(*lhs_type, *rhs_type);
 }
 
 /// Whether two one-row columns of a constant of the type `type` hold the same value. `Field` comparison
