@@ -309,7 +309,8 @@ QueryPipeline readPart(
         /*filtered_rows_count=*/ nullptr,
         /*apply_deleted_mask=*/ false,
         /*read_with_direct_io=*/ false,
-        /*allow_remote_fs_prefetch=*/ false));
+        /*allow_remote_fs_prefetch=*/ false,
+        /*one_granule_per_block=*/ true));
     pipeline.setProcessListElement(context->getProcessListElement());
     return pipeline;
 }

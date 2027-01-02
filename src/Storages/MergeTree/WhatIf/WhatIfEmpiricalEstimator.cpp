@@ -277,7 +277,8 @@ bool tryEstimateEmpirical(
                 std::make_shared<std::atomic<size_t>>(0),
                 false,
                 false,
-                /*allow_remote_fs_prefetch=*/ true);
+                /*allow_remote_fs_prefetch=*/ true,
+                /*one_granule_per_block=*/ true);
 
             QueryPipeline pipeline = budget.makeScanPipeline(std::move(pipe), *read_step);
             PullingPipelineExecutor executor(pipeline);

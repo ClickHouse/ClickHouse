@@ -322,7 +322,8 @@ Pipe makePartPipe(
         std::make_shared<std::atomic<size_t>>(0),
         false,
         false,
-        /*allow_remote_fs_prefetch=*/ true);
+        /*allow_remote_fs_prefetch=*/ true,
+        /*one_granule_per_block=*/ true);
 }
 
 /// the bytes of a calculated block with its states in memory of the aggregation, and with its states in memory of their own

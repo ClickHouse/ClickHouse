@@ -25,6 +25,7 @@ ENGINE = MergeTree
 ORDER BY id
 SETTINGS
     index_granularity = 1,
+    merge_max_block_size = 2,
     min_bytes_for_wide_part = 0,
     text_index_max_memory_usage_before_flush = 1073741824,
     text_index_max_processed_tokens_before_flush = 1;
@@ -34,7 +35,7 @@ INSERT INTO text_index_flush_settings SELECT number, concat('token', toString(nu
 ALTER TABLE text_index_flush_settings
     ADD INDEX idx s TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000;
 ALTER TABLE text_index_flush_settings
-    MATERIALIZE INDEX idx SETTINGS mutations_sync = 2, max_block_size = 2;
+    MATERIALIZE INDEX idx SETTINGS mutations_sync = 2;
 
 SYSTEM FLUSH LOGS part_log;
 

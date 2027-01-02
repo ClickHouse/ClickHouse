@@ -1,0 +1,38 @@
+<!--
+    A merge and mutations of a part with small granules (`index_granularity = 128`, 2 M rows), which read the part in
+    blocks of `merge_max_block_size` rows rather than one granule at a time.
+    The merge is `OPTIMIZE ... DRY RUN`, which does not commit the merged part. Each mutation restores the pristine part
+    first, in the same shell query (`DROP PARTITION ALL, ATTACH PARTITION ALL FROM`, hard links).
+    Not on Iceberg tables: `OPTIMIZE ... DRY RUN`, `ATTACH PARTITION` and lightweight deletes need MergeTree.
+-->
+<test iceberg="0">
+    <create_query>
+        CREATE TABLE small_granules_src (id UInt64, s String, v UInt64)
+        ENGINE = MergeTree ORDER BY id
+        SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, old_parts_lifetime = 0
+    </create_query>
+    <create_query>CREATE TABLE small_granules AS small_granules_src</create_query>
+
+    <fill_query>SYSTEM STOP MERGES small_granules_src</fill_query>
+    <fill_query>
+        INSERT INTO small_granules_src SELECT number, toString(number), number FROM numbers(2000000)
+        SETTINGS max_insert_threads = 1, max_block_size = 2000000, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0
+    </fill_query>
+    <fill_query>SELECT throwIf(count() != 1 OR sum(rows) != 2000000) FROM system.parts WHERE database = currentDatabase() AND table = 'small_granules_src' AND active</fill_query>
+
+    <fill_query>ALTER TABLE small_granules DROP PARTITION ALL, ATTACH PARTITION ALL FROM small_granules_src, UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 2</fill_query>
+    <fill_query>SELECT throwIf((count(), sum(v)) != (2000000, 2000001000000)) FROM small_granules</fill_query>
+    <fill_query>ALTER TABLE small_granules DROP PARTITION ALL, ATTACH PARTITION ALL FROM small_granules_src</fill_query>
+    <fill_query>DELETE FROM small_granules WHERE id % 10 = 0 SETTINGS lightweight_delete_mode = 'alter_update', lightweight_deletes_sync = 2</fill_query>
+    <fill_query>SELECT throwIf(count() != 1800000) FROM small_granules</fill_query>
+
+    <query>OPTIMIZE TABLE small_granules_src DRY RUN PARTS 'all_1_1_0' SETTINGS optimize_dry_run_check_part = 0</query>
+    <query type="shell"><![CDATA[
+        ${CLICKHOUSE_CLIENT} --mutations_sync 2 --query "ALTER TABLE small_granules DROP PARTITION ALL, ATTACH PARTITION ALL FROM small_granules_src, UPDATE v = v + 1 WHERE 1"
+    ]]></query>
+    <query type="shell"><![CDATA[
+        ${CLICKHOUSE_CLIENT} --lightweight_delete_mode alter_update --lightweight_deletes_sync 2 --query "ALTER TABLE small_granules DROP PARTITION ALL, ATTACH PARTITION ALL FROM small_granules_src; DELETE FROM small_granules WHERE id % 10 = 0"
+    ]]></query>
+
+    <drop_query>DROP TABLE IF EXISTS small_granules, small_granules_src SYNC</drop_query>
+</test>

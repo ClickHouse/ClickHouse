@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# With one row per granule, merges and mutations process one row per block, so `sleepEachRow(0.1)`
+# With one row per granule and `merge_max_block_size = 1`, merges and mutations process one row per block, so `sleepEachRow(0.1)`
 # keeps them running for minutes, past the check below, and they notice a cancellation within one block.
 for table in t_merge t_mutation; do
     $CLICKHOUSE_CLIENT -q "
@@ -15,7 +15,7 @@ for table in t_merge t_mutation; do
         ENGINE = MergeTree
         PARTITION BY p
         ORDER BY tuple()
-        SETTINGS index_granularity = 1, number_of_free_entries_in_pool_to_execute_mutation = 0
+        SETTINGS index_granularity = 1, merge_max_block_size = 1, number_of_free_entries_in_pool_to_execute_mutation = 0
     "
 done
 
