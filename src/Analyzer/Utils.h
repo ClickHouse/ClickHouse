@@ -259,6 +259,19 @@ TableExpressionNodePtr getPrewhereTableExpression(const QueryTreeNodePtr & prewh
 /// Update mutable context for subquery execution
 void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context);
 
+/// Make the subqueries of a row policy complete: the overflow modes become `throw`, `skip_unavailable_shards` and the parallel
+/// replicas settings 0, `additional_table_filters` empty, each pinned by a `CONST` constraint. The limits are kept.
+void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context);
+
+/// A copy of `context` with `updateContextForRowPolicySubquery` applied: the context of the subqueries of a row policy.
+ContextMutablePtr createRowPolicyContext(const ContextPtr & context);
+
+/// True if `context` has the settings and the constraints of `updateContextForRowPolicySubquery`.
+bool isRestrictedForRowPolicySubquery(const Context & context);
+
+/// `_row_policy` if `isRestrictedForRowPolicySubquery`, otherwise empty: the scalars of a row policy are not shared with the query.
+String scalarSubqueryKeySuffix(const Context & context);
+
 /** Build query to read specified columns from table expression.
   * Specified mutable context will be used as query context.
   */

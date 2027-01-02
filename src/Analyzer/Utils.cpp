@@ -44,6 +44,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/validateColumnType.h>
 
+#include <Access/SettingsConstraintsAndProfileIDs.h>
+
 #include <Common/DateLUTImpl.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
@@ -1405,6 +1407,84 @@ void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context)
     /// The calculation of extremes does not make sense and is not necessary (if you do it, then the extremes of the subquery can be taken for whole query).
     subquery_settings[Setting::extremes] = false;
     mutable_context->setSettings(subquery_settings);
+}
+
+namespace
+{
+
+/// The settings that make a subquery return a partial result, filter the rows it reads or read only a slice of a table.
+/// Their defaults are the complete values.
+constexpr std::string_view settings_dropping_rows[] = {
+    "set_overflow_mode",
+    "distinct_overflow_mode",
+    "group_by_overflow_mode",
+    "sort_overflow_mode",
+    "join_overflow_mode",
+    "transfer_overflow_mode",
+    "read_overflow_mode",
+    "read_overflow_mode_leaf",
+    "timeout_overflow_mode",
+    "timeout_overflow_mode_leaf",
+    "skip_unavailable_shards",
+    "additional_table_filters",
+    "allow_experimental_parallel_reading_from_replicas",
+    "parallel_replicas_count",
+    "parallel_replica_offset",
+};
+
+const Settings & getBuiltinDefaultSettings()
+{
+    static const Settings default_settings;
+    return default_settings;
+}
+
+}
+
+void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context)
+{
+    const auto & default_settings = getBuiltinDefaultSettings();
+    Settings subquery_settings = mutable_context->getSettingsCopy();
+    for (auto name : settings_dropping_rows)
+    {
+        auto complete_value = default_settings.get(name);
+        if (subquery_settings.get(name) != complete_value)
+            subquery_settings.set(name, complete_value);
+    }
+    mutable_context->setSettings(subquery_settings);
+
+    auto constraints_and_profiles = std::make_shared<SettingsConstraintsAndProfileIDs>(*mutable_context->getSettingsConstraintsAndCurrentProfiles());
+    for (auto name : settings_dropping_rows)
+        constraints_and_profiles->constraints.set(String{name}, Field{}, Field{}, {}, SettingConstraintWritability::CONST);
+    mutable_context->setSettingsConstraintsAndCurrentProfiles(std::move(constraints_and_profiles));
+}
+
+ContextMutablePtr createRowPolicyContext(const ContextPtr & context)
+{
+    auto row_policy_context = Context::createCopy(context);
+    updateContextForRowPolicySubquery(row_policy_context);
+    return row_policy_context;
+}
+
+bool isRestrictedForRowPolicySubquery(const Context & context)
+{
+    const auto & default_settings = getBuiltinDefaultSettings();
+    const auto & settings = context.getSettingsRef();
+    auto constraints_and_profiles = context.getSettingsConstraintsAndCurrentProfiles();
+    return std::ranges::all_of(settings_dropping_rows, [&](std::string_view name)
+    {
+        Field min_value;
+        Field max_value;
+        VectorWithMemoryTracking<Field> disallowed_values;
+        SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
+        /// With the default settings, so that `readonly` does not hide the constraint.
+        constraints_and_profiles->constraints.get(default_settings, name, min_value, max_value, disallowed_values, writability);
+        return writability == SettingConstraintWritability::CONST && settings.get(name) == default_settings.get(name);
+    });
+}
+
+String scalarSubqueryKeySuffix(const Context & context)
+{
+    return isRestrictedForRowPolicySubquery(context) ? "_row_policy" : "";
 }
 
 TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAndTypes & columns,

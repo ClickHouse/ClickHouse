@@ -137,10 +137,12 @@ FilterDAGInfo buildFilterInfo(ASTPtr filter_expression,
         NameSet table_expression_required_names_without_filter = {},
         bool check_access_rights = false);
 
+/// `row_policy_context`: the context of a row policy restricted by `updateContextForRowPolicySubquery` (see `collectSets`).
 FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         const TableExpressionNodePtr & table_expression,
         PlannerContextPtr & planner_context,
-        NameSet table_expression_required_names_without_filter = {});
+        NameSet table_expression_required_names_without_filter = {},
+        const ContextPtr & row_policy_context = nullptr);
 
 ASTPtr parseAdditionalResultFilter(const Settings & settings);
 

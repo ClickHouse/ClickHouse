@@ -1934,6 +1934,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
+            if (row_policy_data_opt)
+                child.plan.addInterpreterContext(row_policy_data_opt->getRowPolicyContext());
             child.distributed_plan_local_object = modified_context->getDistributedPlanLocalObject();
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
@@ -2853,11 +2855,13 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
             expr = std::move(expanded_expr);
     }
 
+    row_policy_context = createRowPolicyContext(local_context);
+
     /// Leave the predicate's `IN (subquery)` sets unbuilt and keep them: `addFilterTransform` plants
     /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
     /// `addStorageFilter` build it as an ordered set and prune granules.
     actions_dag = analyzeExpressionToActionsDAG(
-        expr, needed_columns, local_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
+        expr, needed_columns, row_policy_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
 
     /// The filter column is dropped from the stream after filtering, so it must be a dedicated
     /// column that does not coincide with a data column. Wrap the policy predicate in a

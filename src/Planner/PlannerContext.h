@@ -200,7 +200,17 @@ public:
     using SetKey = std::string;
 
     /// Create set key for set source node
-    [[nodiscard]] SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const;
+    /// `row_policy_set`: a set of a row policy whose subqueries use the settings of `updateContextForRowPolicySubquery`.
+    /// It has a key and a name of its own, so the policy neither adopts nor changes a set of the query with the same source.
+    [[nodiscard]] SetKey
+    createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set = false) const;
+
+    static PreparedSets::Hash createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set);
+
+    /// The context of the row policies of this query, see `createRowPolicyContext`. Its functions may keep it weakly,
+    /// so the plan of the query keeps it alive. Null until the first `getRowPolicyContext`.
+    ContextPtr getRowPolicyContext();
+    [[nodiscard]] const ContextPtr & getRowPolicyContextIfCreated() const { return row_policy_context; }
 
     PreparedSets & getPreparedSets() { return prepared_sets; }
 
@@ -232,6 +242,8 @@ private:
 
     /// Global planner context
     GlobalPlannerContextPtr global_planner_context;
+
+    ContextPtr row_policy_context;
 
     bool is_ast_level_optimization_allowed;
 

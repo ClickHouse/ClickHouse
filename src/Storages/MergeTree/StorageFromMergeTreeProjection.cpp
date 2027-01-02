@@ -2,8 +2,15 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/RowPolicyDefs.h>
+#include <Analyzer/Utils.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
+#include <Columns/ColumnSet.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/PreparedSets.h>
+#include <Planner/PlannerContext.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
@@ -22,6 +29,45 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
     extern const int UNKNOWN_IDENTIFIER;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+}
+
+namespace
+{
+
+bool usesSetFromSubquery(const ActionsDAG & actions);
+
+bool usesSetFromSubquery(const IColumn & column)
+{
+    if (const auto * constant = typeid_cast<const ColumnConst *>(&column))
+        return usesSetFromSubquery(constant->getDataColumn());
+    if (const auto * column_set = typeid_cast<const ColumnSet *>(&column))
+        return typeid_cast<const FutureSetFromSubquery *>(column_set->getData().get()) != nullptr;
+    if (const auto * function = typeid_cast<const ColumnFunction *>(&column))
+    {
+        if (const auto * expression = typeid_cast<const FunctionExpression *>(function->getFunction().get());
+            expression && usesSetFromSubquery(expression->getAcionsDAG()))
+            return true;
+        for (const auto & captured : function->getCapturedColumns())
+            if (captured.column && usesSetFromSubquery(*captured.column))
+                return true;
+    }
+    return false;
+}
+
+/// Also inside lambdas: their sets are captured columns, and their bodies are DAGs of their own.
+bool usesSetFromSubquery(const ActionsDAG & actions)
+{
+    for (const auto & node : actions.getNodes())
+    {
+        if (node.column && usesSetFromSubquery(*node.column))
+            return true;
+        if (const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
+            capture && usesSetFromSubquery(capture->getAcionsDAG()))
+            return true;
+    }
+    return false;
+}
+
 }
 
 StorageFromMergeTreeProjection::StorageFromMergeTreeProjection(
@@ -73,7 +119,7 @@ void StorageFromMergeTreeProjection::read(
             if (context->hasQueryContext())
                 context->getQueryContext()->addUsedRowPolicy(policy->getFullName().toString());
 
-        auto policy_context = makeContextForRowPolicyFilter(query_info.planner_context->getQueryContext());
+        auto policy_context = query_info.planner_context->getRowPolicyContext();
         query_plan.addInterpreterContext(policy_context);
 
         FilterDAGInfo filter_info;
@@ -88,7 +134,15 @@ void StorageFromMergeTreeProjection::read(
                 query_info.planner_context->isViewSourceInSubqueries(),
                 /*check_access_rights=*/ false,
                 /*allow_compound_table_identifier_qualification=*/ false);
-            filter_info = buildFilterInfo(std::move(filter_query_tree), query_info.table_expression, query_info.planner_context);
+            filter_info = buildFilterInfo(
+                std::move(filter_query_tree), query_info.table_expression, query_info.planner_context, {}, policy_context);
+
+            /// the step that builds the sets of the query is already planned, so a set from a subquery would not be built
+            if (usesSetFromSubquery(filter_info.actions))
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "Cannot read from projection `{}` of table {} because its row policy has a subquery, which is not "
+                    "evaluated for this read, so it cannot be enforced",
+                    projection->name, parent_storage_id.getNameForLogs());
         }
         catch (const Exception & e)
         {

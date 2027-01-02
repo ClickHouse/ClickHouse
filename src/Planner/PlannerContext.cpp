@@ -6,10 +6,12 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <IO/WriteHelpers.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 
 namespace DB
 {
@@ -231,7 +233,8 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
-PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const
+PlannerContext::SetKey PlannerContext::createSetKey(
+    const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set) const
 {
     /// An initiator holds an Array-typed scalar subquery as a `__getScalar` reference, every other server its value.
     QueryTreeNodePtr set_source_value_node;
@@ -262,7 +265,31 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
     }
 
     /// For other cases we will cast left operand to the type of the set source, so no difference in types.
-    return "__set_" + toString(set_source_hash);
+    return "__set_" + toString(set_source_hash) + (row_policy_set ? "_row_policy" : "");
+}
+
+PreparedSets::Hash PlannerContext::createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set)
+{
+    auto hash = set_source_node->getTreeHash({.ignore_cte = true});
+    /// A set of values (a literal or a scalar) has the same contents and settings for the policy and for the query.
+    const auto node_type = set_source_node->getNodeType();
+    if (!row_policy_set || node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::FUNCTION)
+        return hash;
+
+    SipHash salted_hash;
+    salted_hash.update(std::string_view{"row_policy"});
+    salted_hash.update(hash.low64);
+    salted_hash.update(hash.high64);
+    PreparedSets::Hash result;
+    salted_hash.get128(result.low64, result.high64);
+    return result;
+}
+
+ContextPtr PlannerContext::getRowPolicyContext()
+{
+    if (!row_policy_context)
+        row_policy_context = createRowPolicyContext(makeContextForRowPolicyFilter(query_context));
+    return row_policy_context;
 }
 
 }

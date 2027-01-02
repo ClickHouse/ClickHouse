@@ -161,7 +161,9 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         node_with_hash.hash = getSipHash128AsPair(hash);
     }
 
-    auto str_hash = DB::toString(node_with_hash.hash);
+    /// The scalars of a row policy are computed with other settings, see `updateContextForRowPolicySubquery`.
+    const auto key_suffix = scalarSubqueryKeySuffix(*context);
+    auto str_hash = DB::toString(node_with_hash.hash) + key_suffix;
 
     bool can_use_global_scalars = !only_analyze_subquery && !reads_view_source;
 
@@ -489,7 +491,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     auto & nearest_query_scope_query_node = nearest_query_scope->scope_node->as<QueryNode &>();
     auto & mutable_context = nearest_query_scope_query_node.getMutableContext();
 
-    auto scalar_query_hash_string = DB::toString(node_with_hash.hash) + (only_analyze_subquery ? "_analyze" : "");
+    auto scalar_query_hash_string = DB::toString(node_with_hash.hash) + key_suffix + (only_analyze_subquery ? "_analyze" : "");
 
     if (mutable_context->hasQueryContext())
         mutable_context->getQueryContext()->addScalar(scalar_query_hash_string, scalar_block);

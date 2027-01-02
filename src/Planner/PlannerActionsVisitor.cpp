@@ -145,10 +145,12 @@ class ActionNodeNameHelper
 public:
     ActionNodeNameHelper(QueryTreeNodeToName & node_to_name_,
         const PlannerContext & planner_context_,
-        bool use_column_identifier_as_action_node_name_)
+        bool use_column_identifier_as_action_node_name_,
+        bool row_policy_sets_ = false)
         : node_to_name(node_to_name_)
         , planner_context(planner_context_)
         , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
+        , row_policy_sets(row_policy_sets_)
     {
     }
 
@@ -507,7 +509,8 @@ private:
                 {
                     const auto & in_first_argument_node = function_node.getArguments().getNodes().at(0);
                     const auto & in_second_argument_node = function_node.getArguments().getNodes().at(1);
-                    in_function_second_argument_node_name = planner_context.createSetKey(in_first_argument_node->getResultType(), in_second_argument_node);
+                    in_function_second_argument_node_name
+                        = planner_context.createSetKey(in_first_argument_node->getResultType(), in_second_argument_node, row_policy_sets);
                 }
 
                 WriteBufferFromOwnString buffer;
@@ -747,6 +750,7 @@ private:
     QueryTreeNodeToName & node_to_name;
     const PlannerContext & planner_context;
     bool use_column_identifier_as_action_node_name = true;
+    bool row_policy_sets = false;
     /// The lambdas whose bodies are being named, outermost first.
     LambdaScopes lambda_scopes;
     /// The nodes that have a column shadowed by a lambda argument, in the body of some lambdas at least.
@@ -946,7 +950,8 @@ public:
         ActionsDAG & actions_dag,
         const PlannerContextPtr & planner_context_,
         const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-        bool use_column_identifier_as_action_node_name_);
+        bool use_column_identifier_as_action_node_name_,
+        bool row_policy_sets_);
 
     std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> visit(QueryTreeNodePtr expression_node);
 
@@ -1037,18 +1042,21 @@ private:
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set;
     ActionNodeNameHelper action_node_name_helper;
     bool use_column_identifier_as_action_node_name;
+    bool row_policy_sets;
 };
 
 PlannerActionsVisitorImpl::PlannerActionsVisitorImpl(
     ActionsDAG & actions_dag,
     const PlannerContextPtr & planner_context_,
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-    bool use_column_identifier_as_action_node_name_
+    bool use_column_identifier_as_action_node_name_,
+    bool row_policy_sets_
 )
     : planner_context(planner_context_)
     , correlated_columns_set(correlated_columns_set_)
-    , action_node_name_helper(node_to_node_name, *planner_context, use_column_identifier_as_action_node_name_)
+    , action_node_name_helper(node_to_node_name, *planner_context, use_column_identifier_as_action_node_name_, row_policy_sets_)
     , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
+    , row_policy_sets(row_policy_sets_)
 {
     actions_stack.emplace_back(actions_dag, nullptr);
 }
@@ -1399,7 +1407,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
         in_second_is_deterministic = const_node->isDeterministic();
 
     FutureSetPtr set;
-    auto set_key = in_second_argument->getTreeHash({ .ignore_cte = true });
+    auto set_key = PlannerContext::createSetHash(in_second_argument, row_policy_sets);
 
     if (!subquery_or_table)
     {
@@ -1426,7 +1434,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
             "No set is registered for key {}",
             PreparedSets::toString(set_key, set_element_types));
 
-    auto name = planner_context->createSetKey(in_first_argument->getResultType(), in_second_argument);
+    auto name = planner_context->createSetKey(in_first_argument->getResultType(), in_second_argument, row_policy_sets);
     auto type = make_intrusive<DataTypeSet>();
     ColumnConstPtr column = ColumnConst::create(ColumnSet::create(1, std::move(set)), 0);
 
@@ -1469,7 +1477,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     /// Name the columns of the hint as those around it: in `PREWHERE` they are the columns of the table, not identifiers. A
     /// hint reads them from the same columns, and its inputs are compared with those of the same hint in another analysis,
     /// whose identifiers can be numbered otherwise.
-    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, use_column_identifier_as_action_node_name);
+    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, use_column_identifier_as_action_node_name, row_policy_sets);
 
     for (const auto & argument : function_node.getArguments())
     {
@@ -1836,10 +1844,12 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 PlannerActionsVisitor::PlannerActionsVisitor(
     const PlannerContextPtr & planner_context_,
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
-    bool use_column_identifier_as_action_node_name_)
+    bool use_column_identifier_as_action_node_name_,
+    bool row_policy_sets_)
     : planner_context(planner_context_)
     , correlated_columns_set(correlated_columns_set_)
     , use_column_identifier_as_action_node_name(use_column_identifier_as_action_node_name_)
+    , row_policy_sets(row_policy_sets_)
 {}
 
 std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisitor::visit(ActionsDAG & actions_dag, QueryTreeNodePtr expression_node)
@@ -1848,7 +1858,8 @@ std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> PlannerActionsVisito
         actions_dag,
         planner_context,
         correlated_columns_set,
-        use_column_identifier_as_action_node_name);
+        use_column_identifier_as_action_node_name,
+        row_policy_sets);
     return actions_visitor_impl.visit(expression_node);
 }
 

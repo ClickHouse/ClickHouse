@@ -357,6 +357,9 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
+        /// The functions of the policy may keep it weakly, so the plan must keep it.
+        [[nodiscard]] const ContextPtr & getRowPolicyContext() const { return row_policy_context; }
+
     private:
         std::string filter_column_name; // complex filter, may contain logic operations
         ActionsDAG actions_dag;
@@ -364,6 +367,7 @@ private:
         StorageMetadataPtr storage_metadata_snapshot;
         /// The policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
         std::vector<FutureSetFromSubqueryPtr> subquery_sets;
+        ContextPtr row_policy_context;
     };
 
     using RowPolicyDataOpt = std::optional<RowPolicyData>;
