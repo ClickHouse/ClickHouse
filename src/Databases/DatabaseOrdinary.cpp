@@ -6,13 +6,13 @@
 #include <Core/Defines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsFields.h>
 #include <Core/UUID.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DDLLoadingDependencyVisitor.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseMetadataDiskSettings.h>
 #include <Databases/DatabaseOnDisk.h>
-#include <Core/SettingsFields.h>
 #include <Databases/DatabaseOrdinary.h>
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/DatabasesCommon.h>
@@ -43,6 +43,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/PoolId.h>
 #include <Common/escapeForFileName.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/AsyncLoader.h>
 #include <Interpreters/TransactionManager.h>
@@ -80,7 +81,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
+    extern const int NOT_IMPLEMENTED;
     extern const int TABLE_ALREADY_EXISTS;
     extern const int UNFINISHED;
     extern const int UNKNOWN_DATABASE_ENGINE;
@@ -190,6 +191,33 @@ bool DatabaseOrdinary::hasLeaderElectionAsNotReplicated(const ASTCreateQuery & c
     /// Resolved the way the `MergeTree` loader resolves it: the definition's own `SETTINGS` over the `merge_tree` defaults.
     return isBoolSettingEnabledInDefinition(
         create_query, "leader_election", local_context->getMergeTreeSettings()[MergeTreeSetting::leader_election]);
+}
+
+void DatabaseOrdinary::keepLeaderElectionDisabledAsNotReplicated(ASTCreateQuery & create_query, ContextPtr local_context)
+{
+    /// A `ReplicatedMergeTree` never has `leader_election` on: it refuses to attach with it.
+    if (!local_context->getMergeTreeSettings()[MergeTreeSetting::leader_election])
+        return;
+
+    if (create_query.storage->settings && create_query.storage->settings->changes.tryGet("leader_election"))
+        return;
+
+    /// The deprecated syntax with the engine parameters cannot have `SETTINGS`: adding them would make the
+    /// parameters be interpreted as the extended syntax, and the rewritten definition could not be attached.
+    if (!create_query.storage->isExtendedStorageDefinition())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as not replicated: it is defined with the deprecated syntax, which cannot keep "
+            "`leader_election = 0`, and the server's `merge_tree` defaults enable `leader_election`.",
+            backQuoteIfNeed(create_query.getTable()));
+
+    if (!create_query.storage->settings)
+    {
+        auto settings_ast = make_intrusive<ASTSetQuery>();
+        settings_ast->is_standalone = false;
+        create_query.storage->set(create_query.storage->settings, settings_ast);
+    }
+    create_query.storage->settings->changes.setSetting("leader_election", Field(false));
 }
 
 TableZnodeInfo DatabaseOrdinary::checkReplicaPathIsSafe(const ASTCreateQuery & create_query, ContextPtr local_context, bool stores_path_literally)
@@ -688,11 +716,6 @@ static bool isEagerEngine(const String & engine_name)
     return eager_engines.contains(engine_name);
 }
 
-bool DatabaseOrdinary::loadsTablesLazily() const
-{
-    return database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables];
-}
-
 bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const
 {
     if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
@@ -781,21 +804,27 @@ void DatabaseOrdinary::loadTableLazy(
         const auto & create_query = parsed_ast->as<const ASTCreateQuery &>();
         auto [_, table] = createTableFromAST(
             create_query, db_name, table_data_path, load_context, mode);
-
-        /// The database keeps a `StorageTableProxy` in place of a lazily loaded table, and the proxy does not pass
-        /// `dropSkipsDataDirectoryCleanup` and `checkTableCanBeRenamed` to the table: `DROP TABLE` would remove
-        /// the shared data of a table with `leader_election`, and `RENAME TABLE` would not be refused.
-        if (table->dropSkipsDataDirectoryCleanup())
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Table {} has `leader_election` enabled, which is not supported for a lazily loaded table "
-                "(the `lazy_load_tables` setting of the database)",
-                table->getStorageID().getNameForLogs());
-
         return table;
     };
 
+    /// `RENAME DATABASE` asks every table whether it forbids the rename, via
+    /// `checkTableCanBeRenamedByDatabaseRename`. Answering it for a lazy table needs nothing from
+    /// the storage — see `DatabaseRenameGuardHint`, which resolves the answer from the `CREATE`
+    /// query available here at no cost. Without this the proxy would have to materialize (and
+    /// `startup()`) every table in the database on each rename. That is not a hypothetical cost: a
+    /// `ReplicatedMergeTree` cannot carry `leader_election` in its own `CREATE` query (that is
+    /// rejected at create), but it does inherit a server-wide `merge_tree` default, and under such
+    /// a default materializing it fails the whole `RENAME DATABASE`, because
+    /// `StorageReplicatedMergeTree` refuses to attach with the setting on. The same predicate
+    /// decides whether `StorageTableProxy::drop` may swallow a failure to materialize the table.
+    auto may_use_leader_election
+        = [hint = DatabaseRenameGuardHint::fromCreateQuery(query), global_context = local_context->getGlobalContext()]
+    {
+        return hint.mayNeedGuard(global_context);
+    };
+
     auto proxy = std::make_shared<StorageTableProxy>(
-        table_id, std::move(get_nested), std::move(columns));
+        table_id, std::move(get_nested), std::move(columns), std::move(may_use_leader_election));
 
     attachTable(local_context, query.getTable(), proxy, table_data_path);
 }

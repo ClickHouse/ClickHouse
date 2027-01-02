@@ -49,6 +49,15 @@ struct WriteSettings
     /// `object_storage_write_if_none_match` may be dropped where the storage cannot express it (a multipart upload to GCS).
     bool object_storage_write_if_none_match_best_effort = false;
 
+    /// The write is sent to the storage at most once: nothing on the way (the client library, the write buffer)
+    /// sends the request again after a failure, so every failure gets to the caller, also one after which the
+    /// storage still applies the request. It is for a conditional write whose condition can hold again later (it
+    /// names an object that another writer may put back, or the absence of the object): a copy of such a request
+    /// that is still in flight would be applied once more then, and the object of this write would come back over
+    /// a newer one. The caller makes another attempt with other content instead. A storage that cannot guarantee
+    /// it must refuse the write.
+    bool object_storage_write_single_request = false;
+
     /// A reader must never see a partially written object: it has to see either the previous version or the new one.
     /// Object storages like S3 and Azure always publish an object at once; a local object storage writes to a
     /// temporary file and renames it over the target.

@@ -1,0 +1,24 @@
+-- an insert, the deletion of all its rows, a retry
+3
+0
+1
+-- a retry after a takeover
+0
+-- the same block after its partition was dropped and after a takeover
+3
+-- two inserts merged before the deletion of all their rows, retries, a takeover, retries
+2
+1
+0
+0
+-- an insert, the deletion of all its rows, a merge of the empty part, a retry, a takeover, a retry
+3
+0	0	0
+0	0	3
+1	1	0
+0
+0
+-- two inserts cancelled by a SummingMergeTree merge, a retry, a takeover, a retry
+1
+0	0
+0	0
