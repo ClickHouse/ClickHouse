@@ -339,8 +339,8 @@ namespace
 /// format is asked about parts that cannot be shared.
 const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPart & part) { return part.checksums; }
 const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPartInfoForReader & part) { return part.getChecksums(); }
-const IDataPartStorage & getStorage(const IMergeTreeDataPart & part) { return part.getDataPartStorage(); }
-const IDataPartStorage & getStorage(const IMergeTreeDataPartInfoForReader & part) { return *part.getDataPartStorage(); }
+DataPartStoragePtr getStorage(const IMergeTreeDataPart & part) { return part.getDataPartStoragePtr(); }
+DataPartStoragePtr getStorage(const IMergeTreeDataPartInfoForReader & part) { return part.getDataPartStorage(); }
 const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPart & part) { return part.getSecondaryIndexColumnTypes(); }
 const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPartInfoForReader & part) { return part.getSecondaryIndexColumnTypes(); }
 
@@ -451,7 +451,7 @@ MergeTreeIndexFormat getDeserializedFormatImpl(
     /// Discover what is on disk first: a part that does not have this index at all cannot
     /// mis-decode anything, and asking the type question only about parts that DO have it lets the
     /// check refuse outright when the part records no type for a required column.
-    auto format = skip_index.getPhysicalFormat(getChecksums(part), getStorage(part), relative_path_prefix);
+    auto format = skip_index.getPhysicalFormat(getChecksums(part), *getStorage(part), relative_path_prefix);
     if (!format)
         return format;
 

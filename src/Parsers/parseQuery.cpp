@@ -478,7 +478,7 @@ static ASTInsertQuery * getInsertAST(const ASTPtr & ast)
     /// Either it is INSERT or EXPLAIN INSERT.
     if (auto * explain = ast->as<ASTExplainQuery>())
     {
-        if (auto explained_query = explain->getExplainedQuery())
+        if (const auto & explained_query = explain->getExplainedQuery())
         {
             return explained_query->as<ASTInsertQuery>();
         }
@@ -525,6 +525,7 @@ ASTPtr tryParseQuery(
         diagnostics->expected.failed_subquery_readings.reset();
         diagnostics->expected.failed_literal_readings.reset();
         diagnostics->expected.failed_data_type_readings.reset();
+        diagnostics->expected.failed_eval_query_readings.reset();
         diagnostics->error_token = Token{};
         diagnostics->backtracks = 0;
     }

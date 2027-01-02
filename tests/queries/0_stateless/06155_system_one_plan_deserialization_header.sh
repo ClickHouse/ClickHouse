@@ -154,6 +154,12 @@ for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):   # n
     for label, second in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)]), ("other type", [("a", U16)]),
                           ("two columns", [("a", U8), ("b", U8)])):
         run(f"{step} {label}", step, payload, [("a", U8)], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", second)])
+# A plan of a secondary query, which other servers send and any client can declare, is refused with the same code.
+for label, columns in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)])):
+    run(f"Limit {label} secondary", "Limit", b"\x00\x01\x00", columns, [("ReadNothing", b"", [("a", U8)])], query_kind=2)
+for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):
+    run(f"{step} other name secondary", step, payload, [("a", U8)],
+        [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])], query_kind=2)
 
 def inp(name, type_):
     return b"\x00" + sb(name) + type_ + vu(0) + b"\x00"   # an `INPUT` node: no children, no column
@@ -175,19 +181,20 @@ def join(nodes, inputs, outputs, sides=None, kind=CROSS, strictness=UNSPECIFIED,
 # The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs.
 AB = [inp("a", U8), inp("b", U8)]
 AAB = [inp("a", U8), inp("a", U8), inp("b", U8)]
-for label, nodes, outputs, left, right, sides in (
-        ("well-formed", AB, [0, 1], [("a", U8)], [("b", U8)], None),
-        ("well-formed version 2", AB, [0, 1], [("a", U8)], [("b", U8)], [b"\x00", b"\x01"]),
-        ("missing DAG input", [], [], [("a", U8)], [], None),
-        ("extra column", AB, [0, 1], [("a", U8)], [("b", U8), ("c", U8)], None),
-        ("extra column version 2", AB, [0, 1], [("a", U8), ("x", U8)], [("b", U8)], [b"\x00", b"\x01"]),
-        ("input not in headers", AB, [0, 1], [("a", U8)], [("c", U8)], None),
-        ("duplicate input", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], None),
-        ("duplicate input version 2", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], [b"\x00", b"\x00", b"\x01"]),
-        ("no output columns", AB, [], [("a", U8)], [("b", U8)], None)):
-    run(f"Join {label}", "Join", join(nodes, list(range(len(nodes))), outputs, sides),
-        [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
-        0 if sides is None else 2)
+for query_kind in (1, 2):
+    for label, nodes, outputs, left, right, sides in (
+            ("well-formed", AB, [0, 1], [("a", U8)], [("b", U8)], None),
+            ("well-formed version 2", AB, [0, 1], [("a", U8)], [("b", U8)], [b"\x00", b"\x01"]),
+            ("missing DAG input", [], [], [("a", U8)], [], None),
+            ("extra column", AB, [0, 1], [("a", U8)], [("b", U8), ("c", U8)], None),
+            ("extra column version 2", AB, [0, 1], [("a", U8), ("x", U8)], [("b", U8)], [b"\x00", b"\x01"]),
+            ("input not in headers", AB, [0, 1], [("a", U8)], [("c", U8)], None),
+            ("duplicate input", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], None),
+            ("duplicate input version 2", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], [b"\x00", b"\x00", b"\x01"]),
+            ("no output columns", AB, [], [("a", U8)], [("b", U8)], None)):
+        run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(nodes, list(range(len(nodes))), outputs, sides),
+            [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
+            0 if sides is None else 2, query_kind)
 
 # `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join. The right
 # side has a row, which a `FULL` or a `RIGHT ANTI` join returns as not joined.
@@ -226,12 +233,13 @@ SET = b"\x01" + sb("__set") + b"\x21" + vu(0) + b"\x03" + b"\x00" + SET_HASH   #
 EXPRESSION = node("Expression", [("a", U8)], dag([inp("a", U8), SET], [0], [0]), READ_A)
 def gather(child):
     return node("GatherSend", [], sb("x") + vu(0), child)
-for label, root, sets in (
-        ("Set from a subquery", EXPRESSION, subquery_set(READ_B)),
-        ("GatherSend over a set from a subquery", gather(EXPRESSION), subquery_set(READ_B)),
-        ("Set from a subquery with GatherSend", EXPRESSION, subquery_set(gather(READ_B))),
-        ("GatherSend without sets", gather(READ_A), vu(0))):
-    send(label, vu(VERSION) + body(root, sets))
+for query_kind in (1, 2):
+    for label, root, sets in (
+            ("Set from a subquery", EXPRESSION, subquery_set(READ_B)),
+            ("GatherSend over a set from a subquery", gather(EXPRESSION), subquery_set(READ_B)),
+            ("Set from a subquery with GatherSend", EXPRESSION, subquery_set(gather(READ_B))),
+            ("GatherSend without sets", gather(READ_A), vu(0))):
+        send(label + (" secondary" if query_kind == 2 else ""), vu(VERSION) + body(root, sets), query_kind)
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"

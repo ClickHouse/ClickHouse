@@ -444,7 +444,8 @@ static const ASTTableExpression * getFirstTableExpression(const ASTSelectQuery &
     if (!select.tables())
         return {};
 
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return {};
 
@@ -460,7 +461,8 @@ static ASTTableExpression * getFirstTableExpression(ASTSelectQuery & select)
     if (!select.tables())
         return {};
 
-    auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return {};
 
@@ -476,7 +478,8 @@ static const ASTArrayJoin * getFirstArrayJoin(const ASTSelectQuery & select)
     if (!select.tables())
         return {};
 
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return {};
 
@@ -501,7 +504,8 @@ static const ASTTablesInSelectQueryElement * getFirstTableJoin(const ASTSelectQu
     if (!select.tables())
         return nullptr;
 
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return nullptr;
 
@@ -585,7 +589,8 @@ bool ASTSelectQuery::hasJoin() const
     if (!tables())
         return false;
 
-    const auto & tables_in_select_query = tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables_ast = tables();
+    const auto & tables_in_select_query = tables_ast->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return false;
 
@@ -629,7 +634,7 @@ void ASTSelectQuery::replaceDatabaseAndTable(const StorageID & table_id)
         element->table_expression = table_expr;
         element->children.emplace_back(table_expr);
         tables()->children.emplace_back(element);
-        table_expression = table_expr.get();
+        table_expression = getFirstTableExpression(*this);
     }
 
     String table_alias = getTableExpressionAlias(table_expression);
@@ -652,7 +657,7 @@ void ASTSelectQuery::addTableFunction(const ASTPtr & table_function_ptr)
         element->table_expression = table_expr;
         element->children.emplace_back(table_expr);
         tables()->children.emplace_back(element);
-        table_expression = table_expr.get();
+        table_expression = getFirstTableExpression(*this);
     }
 
     String table_alias = getTableExpressionAlias(table_expression);
@@ -756,7 +761,8 @@ void ASTSelectQuery::normalizeChildrenOrder()
 
 void ASTSelectQuery::setFinal() // NOLINT method can be made const
 {
-    auto & tables_in_select_query = tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables_ast = tables();
+    auto & tables_in_select_query = tables_ast->as<ASTTablesInSelectQuery &>();
 
     if (tables_in_select_query.children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Tables list is empty, it's a bug");

@@ -765,7 +765,7 @@ private:
 
         /// The nested type is owned by the array type, which outlives this call.
         const auto & nested_type = array_type->getNestedType();
-        return dynamic_cast<const IDataTypeEnum *>(removeNullable(removeLowCardinality(nested_type)).get());
+        return dynamic_cast<const IDataTypeEnum *>(&removeNullable(removeLowCardinality(*nested_type)));
     }
 
     /// What a date or time type counts. Two types that count different things are told apart by a

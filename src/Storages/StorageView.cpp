@@ -79,6 +79,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsBool extremes;
@@ -287,7 +288,7 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         return nullptr;
     }
 
-    const auto * select_expr_list = select->select().get();
+    const auto select_expr_list = select->select();
     if (!select_expr_list)
     {
         return nullptr;
@@ -314,7 +315,7 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         }
     }
 
-    const auto * tables = select->tables().get();
+    const auto tables = select->tables();
     /// Every JOIN and ARRAY JOIN clause is a separate element of this list.
     if (!tables || tables->children.size() != 1)
     {
@@ -413,6 +414,10 @@ ContextMutablePtr getViewContext(
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
+    /// Only the caller's filter: a `DEFINER` or `NONE` body has dropped it and keeps the value of its own settings.
+    if (storage_snapshot->metadata->sql_security_type != SQLSecurityType::DEFINER
+        && storage_snapshot->metadata->sql_security_type != SQLSecurityType::NONE)
+        view_settings[Setting::additional_result_filter] = "";
     if (apply_final)
         view_settings[Setting::final] = true;
     view_context->setSettings(view_settings);
@@ -445,7 +450,8 @@ void applySampleToViewQuery(
         ASTTableExpression * table_expression = nullptr;
         if (auto * select = child->as<ASTSelectQuery>(); select && select->tables() && !select->tables()->children.empty())
         {
-            const auto & elements = select->tables()->children;
+            const auto tables = select->tables();
+            const auto & elements = tables->children;
             const auto * first = elements.front()->as<ASTTablesInSelectQueryElement>();
             const bool only_array_joins = std::all_of(elements.begin() + 1, elements.end(), [](const ASTPtr & element)
             {

@@ -154,7 +154,8 @@ void rejectTextIndexTransformWithoutInitiatorUser(const IndexDescription & index
 
 bool hasTextIndexPreOrPostProcessor(const ASTIndexDeclaration & declaration)
 {
-    const auto * type = declaration.getType() ? declaration.getType()->as<ASTFunction>() : nullptr;
+    const auto type_ast = declaration.getType();
+    const auto * type = type_ast ? type_ast->as<ASTFunction>() : nullptr;
     if (!type || Poco::toLower(type->name) != TEXT_INDEX_NAME || !type->arguments)
         return false;
 

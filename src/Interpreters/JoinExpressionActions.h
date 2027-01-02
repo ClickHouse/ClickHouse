@@ -13,11 +13,6 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 enum class JoinConditionOperator : UInt8
 {
     And,
@@ -223,16 +218,10 @@ public:
     JoinExpressionActions(ActionsDAG && actions_dag, InputSlots input_slots);
     /// For a DAG that comes without slots: the side of an input is the header that has its name.
     /// The n-th input of a name on a side reads the n-th column of that name.
-    /// `error_code` is thrown when `actions_dag` does not match the headers.
-    JoinExpressionActions(
-        const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, int error_code = ErrorCodes::LOGICAL_ERROR);
+    JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag);
     /// `input_sides[i]` is the side of `actions_dag.getInputs()[i]`. The position follows the same rule of names.
     JoinExpressionActions(
-        const Block & left_header,
-        const Block & right_header,
-        ActionsDAG && actions_dag,
-        const VectorWithMemoryTracking<JoinTableSide> & input_sides,
-        int error_code = ErrorCodes::LOGICAL_ERROR);
+        const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, const VectorWithMemoryTracking<JoinTableSide> & input_sides);
 
     JoinExpressionActions clone(ActionsDAG::NodeMapping & node_map) const;
 
@@ -240,6 +229,7 @@ public:
     JoinActionRef addInput(const String & column_name, const DataTypePtr & type, JoinInputSlot slot);
 
     [[nodiscard]] std::shared_ptr<ActionsDAG> getActionsDAG() const;
+    [[nodiscard]] const ActionsDAG & getActionsDAGReference() const [[clang::lifetimebound]];
 
     [[nodiscard]] const InputSlots & getInputSlots() const;
     [[nodiscard]] JoinInputSlot getInputSlot(NodeRawPtr input) const;

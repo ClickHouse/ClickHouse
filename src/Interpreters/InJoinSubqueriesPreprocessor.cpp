@@ -194,7 +194,8 @@ void InJoinSubqueriesPreprocessor::visit(ASTPtr & ast) const
     if (getContext()->getSettingsRef()[Setting::distributed_product_mode] == DistributedProductMode::ALLOW)
         return;
 
-    const auto & tables_in_select_query = query->tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = query->tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return;
 

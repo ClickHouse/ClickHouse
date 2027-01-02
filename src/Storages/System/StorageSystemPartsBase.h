@@ -50,7 +50,7 @@ struct StoragesInfo
     String engine;
 
     bool need_inactive_parts = false;
-    MergeTreeData * data = nullptr;
+    std::shared_ptr<MergeTreeData> data;
 
     explicit operator bool() const { return storage != nullptr; }
 

@@ -174,6 +174,7 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 
 #include <filesystem>
+#include <type_traits>
 #include <unordered_set>
 
 #include <Common/Jemalloc.h>
@@ -3513,78 +3514,56 @@ try
                         /* supports_runtime_reconfiguration = */ false);
                 });
 
-            /// HTTP control endpoints
+            auto create_keeper_http_server = [&]<typename Socket>(
+                std::type_identity<Socket>,
+                const char * control_port_name,
+                const HTTPRequestHandlerFactoryPtr & handler_factory,
+                const char * description)
+            {
+                createServer(
+                    config(), listen_host, control_port_name, listen_try, /* start_server: */ false,
+                    servers_to_start_before_tables,
+                    [&](UInt16 port) -> ProtocolServerAdapter
+                    {
+                        auto http_context = httpContext();
+                        Poco::Timespan keep_alive_timeout(server_settings[ServerSetting::keep_alive_timeout].totalSeconds(), 0);
+                        Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
+                        http_params->setTimeout(http_context->getReceiveTimeout());
+                        http_params->setKeepAliveTimeout(keep_alive_timeout);
+                        http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
+                        http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
+
+                        Socket socket;
+                        auto address = socketBindListen(server_settings, socket, listen_host, port);
+                        socket.setReceiveTimeout(http_context->getReceiveTimeout());
+                        socket.setSendTimeout(http_context->getSendTimeout());
+                        return ProtocolServerAdapter(
+                            listen_host,
+                            control_port_name,
+                            ServerType::Type::END,
+                            description + address.toString(),
+                            std::make_unique<HTTPServer>(std::move(http_context), handler_factory, server_pool, socket, http_params),
+                            /* supports_runtime_reconfiguration = */ false);
+                    });
+            };
+
+            /// Parse handlers before `createServer` so `listen_try` cannot hide configuration errors.
             port_name = "keeper_server.http_control.port";
             if (!config().getString(port_name, "").empty())
             {
                 auto handler_factory = createKeeperHTTPHandlerFactory(
                     config_getter(), global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPHandler-factory");
-                createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
-                servers_to_start_before_tables,
-                [&](UInt16 port) -> ProtocolServerAdapter
-                {
-                    auto http_context = httpContext();
-                    Poco::Timespan keep_alive_timeout(server_settings[ServerSetting::keep_alive_timeout].totalSeconds(), 0);
-                    Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
-                    http_params->setTimeout(http_context->getReceiveTimeout());
-                    http_params->setKeepAliveTimeout(keep_alive_timeout);
-                    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
-                    http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
-
-                    Poco::Net::ServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port);
-                    socket.setReceiveTimeout(http_context->getReceiveTimeout());
-                    socket.setSendTimeout(http_context->getSendTimeout());
-                    return ProtocolServerAdapter(
-                        listen_host,
-                        port_name,
-                        ServerType::Type::END,
-                        "HTTP Control: http://" + address.toString(),
-                        std::make_unique<HTTPServer>(
-                            std::move(http_context),
-                            handler_factory,
-                            server_pool,
-                            socket,
-                            http_params),
-                        /* supports_runtime_reconfiguration = */ false);
-                });
+                create_keeper_http_server(
+                    std::type_identity<Poco::Net::ServerSocket>{}, port_name, handler_factory, "HTTP Control: http://");
             }
 
-            /// HTTPS control endpoints
             port_name = "keeper_server.http_control.secure_port";
             if (!config().getString(port_name, "").empty())
             {
                 auto handler_factory = createKeeperHTTPHandlerFactory(
                     config_getter(), global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPSHandler-factory");
-                createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
-                servers_to_start_before_tables,
-                [&](UInt16 port) -> ProtocolServerAdapter
-                {
-                    auto http_context = httpContext();
-                    Poco::Timespan keep_alive_timeout(server_settings[ServerSetting::keep_alive_timeout].totalSeconds(), 0);
-                    Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
-                    http_params->setTimeout(http_context->getReceiveTimeout());
-                    http_params->setKeepAliveTimeout(keep_alive_timeout);
-                    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
-                    http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
-
-                    Poco::Net::SecureServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port);
-                    socket.setReceiveTimeout(http_context->getReceiveTimeout());
-                    socket.setSendTimeout(http_context->getSendTimeout());
-                    return ProtocolServerAdapter(
-                        listen_host,
-                        port_name,
-                        ServerType::Type::END,
-                        "HTTPS Control: https://" + address.toString(),
-                        std::make_unique<HTTPServer>(
-                            std::move(http_context),
-                            handler_factory,
-                            server_pool,
-                            socket,
-                            http_params),
-                        /* supports_runtime_reconfiguration = */ false);
-                });
+                create_keeper_http_server(
+                    std::type_identity<Poco::Net::SecureServerSocket>{}, port_name, handler_factory, "HTTPS Control: https://");
             }
         }
 #else

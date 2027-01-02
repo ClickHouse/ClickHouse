@@ -135,7 +135,8 @@ void appendRowSizes(ProjectionPartData & out, const Block & block, bool merged)
         /// the writer sizes a state as it serializes it, see `ColumnAggregateFunction::serializedSizeEstimate`
         if (const auto * states = typeid_cast<const ColumnAggregateFunction *>(elem.column.get()))
         {
-            const auto & function = *states->getAggregateFunction();
+            const auto function_ptr = states->getAggregateFunction();
+            const auto & function = *function_ptr;
             if (function.hasTrivialDestructor() && !function.allocatesMemoryInArena())
             {
                 fixed += static_cast<UInt32>(sizeof(AggregateDataPtr) + function.sizeOfData());
@@ -231,7 +232,8 @@ void setStoredBytes(ProjectionPartData & out, const Block & block)
 
         if (const auto * states = typeid_cast<const ColumnAggregateFunction *>(elem.column.get()))
         {
-            const auto & function = *states->getAggregateFunction();
+            const auto function_ptr = states->getAggregateFunction();
+            const auto & function = *function_ptr;
             out.merge_history_unknown |= !function.hasTrivialDestructor() || function.allocatesMemoryInArena();
             auto empty = states->cloneEmpty();
             empty->insertDefault();

@@ -657,7 +657,8 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
             return;
         }
 
-        const auto & patch_part = *patch_part_info->getDataPart();
+        const auto patch_data_part = patch_part_info->getDataPart();
+        const auto & patch_part = *patch_data_part;
         if (!partCanWriteToColumnsCache(patch_part))
             continue;
 
