@@ -145,7 +145,8 @@ struct IdentifierResolveScope
     /// Argument can be expression like constant, column, function or table expression
     std::unordered_map<std::string, QueryTreeNodePtr> expression_argument_name_to_node;
 
-    /// Set when this lambda scope inlines a call: the projection names of the call's arguments.
+    /// Set when this lambda scope inlines a call: the call and the projection names of its arguments.
+    QueryTreeNodePtr inlined_call;
     std::optional<ProjectionNames> inlined_call_arguments_projection_names;
 
     /// The inlined call is a SQL UDF call, or a SQL UDF call was inlined while resolving within this scope.

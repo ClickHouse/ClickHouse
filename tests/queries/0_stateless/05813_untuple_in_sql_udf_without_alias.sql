@@ -52,10 +52,17 @@ WITH map_05813(fn, xs) AS v, (fn, xs) -> v AS l SELECT l(x -> x + 1, [1]), l(x -
 SELECT * FROM (WITH (fn, v) -> plus(apply_lambda_05813(fn, v), 0) AS l SELECT l(x -> x + 1, 1), l(x -> x + 2, 1)) FORMAT TSVWithNames;
 WITH (fn, v) -> plus(apply_lambda_05813(fn, v), 0) AS l SELECT l(x -> x + 1, 1), l(x -> x + 2, 1) FORMAT TSVWithNames;
 SELECT * FROM (WITH x -> untuple(tuple(map_05813(y -> y, [x]))) AS l SELECT l(11), l(22)) FORMAT TSVWithNames;
+SELECT '-- a WITH lambda called by a rewrite: ARRAY[x] is array(x), NOT IN calls not()';
+SELECT * FROM (WITH x -> untuple_value_05813(x) AS array SELECT ARRAY[11], ARRAY[22]) FORMAT TSVWithNames;
+SELECT * FROM (WITH x -> untuple_value_05813(x) AS array, y -> ARRAY[y] AS l SELECT l(11), l(22)) FORMAT TSVWithNames;
+SELECT * FROM (WITH x -> untuple_value_05813(x) AS array, y -> ARRAY[y] AS l SELECT l(11) AS a) FORMAT TSVWithNames;
+WITH x -> untuple_value_05813(x) AS `not` SELECT 1 NOT IN (tuple(number)) FROM numbers(2) FORMAT Null;
 SELECT '-- WITH lambdas without a SQL UDF call keep their names: stored view definitions keep WITH lambdas';
 SELECT * FROM (WITH (fn, v) -> plus(fn(v), 0) AS l SELECT l(x -> x + 1, 1)) FORMAT TSVWithNames;
 SELECT * FROM (WITH x -> untuple(tuple(x)) AS l SELECT l(11)) FORMAT TSVWithNames;
 SELECT * FROM (WITH x -> untuple(tuple(x)) AS l, y -> l(y) AS k SELECT k(11)) FORMAT TSVWithNames;
+CREATE VIEW v_array (`tupleElement((x), '1')` UInt8) AS WITH x -> untuple(tuple(x)) AS array, y -> ARRAY[y] AS l SELECT l(11) AS a;
+SELECT * FROM v_array;
 SELECT * FROM (WITH (fn, xs) -> arrayMap(fn, xs) AS l SELECT l(x -> x + 1, [1])) FORMAT TSVWithNames;
 SELECT '-- a SQL UDF passed by name keeps the names too: CREATE substitutes only SQL UDF calls';
 SELECT * FROM (WITH x -> untuple(tuple(arrayMap(identity_05813, [x]))) AS l SELECT l(11)) FORMAT TSVWithNames;
@@ -97,6 +104,7 @@ SELECT format_row_05813(number) FROM numbers(1);
 
 DROP VIEW v;
 DROP VIEW v_with;
+DROP VIEW v_array;
 DROP VIEW v_by_name;
 DROP VIEW v_apply;
 DROP TABLE mv_apply_05813;
