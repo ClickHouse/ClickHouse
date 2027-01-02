@@ -1,0 +1,81 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>shards</name>
+            <values>
+                <value>1</value>
+                <value>4</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE hashed_array_load_source_table
+        (
+            id UInt64,
+            id_key String,
+            value_int UInt64,
+            value_string String,
+            value_nullable Nullable(UInt64)
+        ) ENGINE = Memory
+    </create_query>
+
+    <create_query>
+        CREATE DICTIONARY IF NOT EXISTS hashed_array_load_simple_key_s{shards}
+        (
+            id UInt64,
+            value_int UInt64
+        )
+        PRIMARY KEY id
+        SOURCE(CLICKHOUSE(TABLE 'hashed_array_load_source_table'))
+        LAYOUT(HASHED_ARRAY(SHARDS {shards}))
+        LIFETIME(0)
+    </create_query>
+
+    <create_query>
+        CREATE DICTIONARY IF NOT EXISTS hashed_array_load_simple_key_attributes_s{shards}
+        (
+            id UInt64,
+            value_int UInt64,
+            value_string String,
+            value_nullable Nullable(UInt64)
+        )
+        PRIMARY KEY id
+        SOURCE(CLICKHOUSE(TABLE 'hashed_array_load_source_table'))
+        LAYOUT(HASHED_ARRAY(SHARDS {shards}))
+        LIFETIME(0)
+    </create_query>
+
+    <create_query>
+        CREATE DICTIONARY IF NOT EXISTS hashed_array_load_complex_key_s{shards}
+        (
+            id UInt64,
+            id_key String,
+            value_int UInt64
+        )
+        PRIMARY KEY id, id_key
+        SOURCE(CLICKHOUSE(TABLE 'hashed_array_load_source_table'))
+        LAYOUT(COMPLEX_KEY_HASHED_ARRAY(SHARDS {shards}))
+        LIFETIME(0)
+    </create_query>
+
+    <fill_query>
+        INSERT INTO hashed_array_load_source_table
+        SELECT number, toString(number), number, concat('value_', toString(number)), if(number % 10 = 0, NULL, number)
+        FROM numbers(5_000_000)
+    </fill_query>
+
+    <fill_query>SYSTEM RELOAD DICTIONARY hashed_array_load_simple_key_s{shards}</fill_query>
+    <fill_query>SYSTEM RELOAD DICTIONARY hashed_array_load_simple_key_attributes_s{shards}</fill_query>
+    <fill_query>SYSTEM RELOAD DICTIONARY hashed_array_load_complex_key_s{shards}</fill_query>
+
+    <query>SYSTEM RELOAD DICTIONARY hashed_array_load_simple_key_s{shards}</query>
+    <query>SYSTEM RELOAD DICTIONARY hashed_array_load_simple_key_attributes_s{shards}</query>
+    <query>SYSTEM RELOAD DICTIONARY hashed_array_load_complex_key_s{shards}</query>
+
+    <drop_query>DROP DICTIONARY IF EXISTS hashed_array_load_simple_key_s{shards}</drop_query>
+    <drop_query>DROP DICTIONARY IF EXISTS hashed_array_load_simple_key_attributes_s{shards}</drop_query>
+    <drop_query>DROP DICTIONARY IF EXISTS hashed_array_load_complex_key_s{shards}</drop_query>
+
+    <drop_query>DROP TABLE IF EXISTS hashed_array_load_source_table</drop_query>
+</test>
