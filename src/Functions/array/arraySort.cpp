@@ -8,6 +8,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/array/arraySort.h>
 #include <Functions/array/arraySortKeys.h>
+#include <Functions/array/arraySortPrefixKeys.h>
 #include <Common/NaNUtils.h>
 #include <Common/iota.h>
 #include <base/extended_types.h>
@@ -206,18 +207,19 @@ void sortEqualByPosition(size_t * first, const size_t * last, size_t offset, con
     }
 }
 
-/// Sorts the range of every array in the permutation.
+/// Sorts the range of every array in the permutation with `sort` (see `DefaultSort` and `PrefixKeySort`).
 /// Without `limit_column`, and for a limit of zero, it is the full sort.
 /// A full sort is stable if `stable` is set. `less_by_position`, if given, is `less` with the ties ordered by position:
 /// the stable sort of small arrays uses it, which is faster than a separate pass over the ties.
-template <typename Comparator, typename LessByPosition = std::nullptr_t>
+template <typename Comparator, typename LessByPosition = std::nullptr_t, typename Sort = DefaultSort>
 void sortRanges(
     ColumnArray::OffsetsView offsets,
     const IColumn * limit_column,
     IColumn::Permutation & permutation,
     Comparator less,
     bool stable,
-    LessByPosition less_by_position = nullptr)
+    LessByPosition less_by_position = nullptr,
+    Sort sort = {})
 {
     /// With a total order, `pdqsort` does not use its fast path for many equal elements, so it is only good for small arrays.
     static constexpr size_t max_size_to_sort_by_position = 64;
@@ -235,11 +237,11 @@ void sortRanges(
         if (limit)
         {
             const auto effective_limit = std::min<size_t>(limit, next_offset - current_offset);
-            ::partial_sort(indexes + current_offset, indexes + current_offset + effective_limit, indexes + next_offset, less);
+            sort(indexes + current_offset, indexes + current_offset + effective_limit, indexes + next_offset, less);
         }
         else if (!stable)
         {
-            ::sort(indexes + current_offset, indexes + next_offset, less);
+            sort(indexes + current_offset, indexes + next_offset, less);
         }
         else
         {
@@ -256,7 +258,7 @@ void sortRanges(
 
             if (!sorted_by_position)
             {
-                ::sort(indexes + current_offset, indexes + next_offset, less);
+                sort(indexes + current_offset, indexes + next_offset, less);
                 if (range_size > 1)
                     sortEqualByPosition(indexes + current_offset, indexes + next_offset, current_offset, less, buffer);
             }
@@ -307,17 +309,22 @@ bool trySortRangesByKeys(
 }
 
 /// Sorts by the rows of `mapped` with the comparison of the column.
+/// Strings are sorted by their prefix keys first, see `PrefixKeySort`.
 template <bool positive>
 void sortRangesByColumn(
     ColumnArray::OffsetsView offsets, const IColumn & mapped, const IColumn * limit_column, IColumn::Permutation & permutation, bool stable)
 {
-    if (checkAndGetColumn<ColumnString>(&mapped))
+    if (const auto * column_string = checkAndGetColumn<ColumnString>(&mapped))
     {
-        sortRanges(offsets, limit_column, permutation, Less<positive, ColumnString>(mapped), stable);
+        sortRanges(
+            offsets, limit_column, permutation, Less<positive, ColumnString>(mapped), stable, nullptr,
+            makePrefixKeySort<positive>(prefixKeyGetter(*column_string)));
     }
-    else if (checkAndGetColumn<ColumnFixedString>(&mapped))
+    else if (const auto * column_fixed_string = checkAndGetColumn<ColumnFixedString>(&mapped))
     {
-        sortRanges(offsets, limit_column, permutation, Less<positive, ColumnFixedString>(mapped), stable);
+        sortRanges(
+            offsets, limit_column, permutation, Less<positive, ColumnFixedString>(mapped), stable, nullptr,
+            makePrefixKeySort<positive>(prefixKeyGetter(*column_fixed_string)));
     }
     else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped); nullable && !nullable->hasNullMap())
     {
@@ -329,16 +336,26 @@ void sortRangesByColumn(
         const IColumn & nested_column = nullable->getNestedColumn();
         NullMapView null_map = *nullable->tryGetNullMapData();
 
-        if (checkAndGetColumn<ColumnString>(&nested_column))
-            sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map), stable);
-        else if (checkAndGetColumn<ColumnFixedString>(&nested_column))
-            sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnFixedString>(nested_column, null_map), stable);
+        if (const auto * nested_string = checkAndGetColumn<ColumnString>(&nested_column))
+            sortRanges(
+                offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map), stable, nullptr,
+                makePrefixKeySort<positive>(makeNullablePrefixKeyGetter<positive>(prefixKeyGetter(*nested_string), null_map)));
+        else if (const auto * nested_fixed_string = checkAndGetColumn<ColumnFixedString>(&nested_column))
+            sortRanges(
+                offsets, limit_column, permutation, NullableLess<positive, ColumnFixedString>(nested_column, null_map), stable, nullptr,
+                makePrefixKeySort<positive>(makeNullablePrefixKeyGetter<positive>(prefixKeyGetter(*nested_fixed_string), null_map)));
         else
             sortRanges(offsets, limit_column, permutation, GenericLess<positive>(mapped), stable);
     }
     else
     {
-        sortRanges(offsets, limit_column, permutation, GenericLess<positive>(mapped), stable);
+        GenericLess<positive> less(mapped);
+        bool sorted_by_prefix_keys = callWithGenericStringPrefixKeyGetter(mapped, [&](auto get_key)
+        {
+            sortRanges(offsets, limit_column, permutation, less, stable, nullptr, makePrefixKeySort<positive>(get_key));
+        });
+        if (!sorted_by_prefix_keys)
+            sortRanges(offsets, limit_column, permutation, less, stable);
     }
 }
 

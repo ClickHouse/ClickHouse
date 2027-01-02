@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/array/arraySortKeys.h>
+#include <Functions/array/arraySortPrefixKeys.h>
 #include <base/sort.h>
 
 
@@ -95,15 +96,16 @@ size_t readK(const IColumn & k_column, bool k_is_signed, size_t row, const char 
 }
 
 /// K-selection pass for a single call, specialized at compile time on the comparator type.
-/// Builds the result `ColumnArray`.
-template <typename Comparator>
+/// Builds the result `ColumnArray`. Sorts with `sort`, see `DefaultSort` and `PrefixKeySort`.
+template <typename Comparator, typename Sort = DefaultSort>
 ColumnPtr applyComparator(
     const IColumn & k_column,
     bool k_is_signed,
     const ColumnArray & source,
     const IColumn & mapped,
     const char * function_name,
-    Comparator cmp)
+    Comparator cmp,
+    Sort sort = {})
 {
     const auto & offsets = source.getOffsets();
     const size_t size = offsets.size();
@@ -168,9 +170,9 @@ ColumnPtr applyComparator(
         const size_t take = std::min(k, row_indices.size());
 
         if (take == row_indices.size())
-            ::sort(row_indices.begin(), row_indices.end(), cmp);
+            sort(row_indices.begin(), row_indices.end(), cmp);
         else
-            ::partial_sort(row_indices.begin(), row_indices.begin() + take, row_indices.end(), cmp);
+            sort(row_indices.begin(), row_indices.begin() + take, row_indices.end(), cmp);
 
         for (size_t j = 0; j < take; ++j)
             indexes.push_back(row_indices[j]);
@@ -212,14 +214,27 @@ ColumnPtr dispatchByColumn(
         });
     }
 
-    if (checkAndGetColumn<ColumnString>(mapped_data))
-        return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, Less<IsAscending, ColumnString>(*mapped_data));
+    /// Strings are sorted by their prefix keys first, see `PrefixKeySort`.
+    if (const auto * column_string = checkAndGetColumn<ColumnString>(mapped_data))
+        return applyComparator(
+            k_column, k_is_signed, source, *mapped_full, function_name, Less<IsAscending, ColumnString>(*mapped_data),
+            makePrefixKeySort<IsAscending>(prefixKeyGetter(*column_string)));
 
-    if (checkAndGetColumn<ColumnFixedString>(mapped_data))
-        return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, Less<IsAscending, ColumnFixedString>(*mapped_data));
+    if (const auto * column_fixed_string = checkAndGetColumn<ColumnFixedString>(mapped_data))
+        return applyComparator(
+            k_column, k_is_signed, source, *mapped_full, function_name, Less<IsAscending, ColumnFixedString>(*mapped_data),
+            makePrefixKeySort<IsAscending>(prefixKeyGetter(*column_fixed_string)));
 
     /// Fall back to GenericLess<>.
-    return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, GenericLess<IsAscending>(*mapped_data));
+    GenericLess<IsAscending> less(*mapped_data);
+    ColumnPtr result;
+    bool sorted_by_prefix_keys = callWithGenericStringPrefixKeyGetter(*mapped_data, [&](auto get_key)
+    {
+        result = applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, less, makePrefixKeySort<IsAscending>(get_key));
+    });
+    if (sorted_by_prefix_keys)
+        return result;
+    return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, less);
 }
 
 }
