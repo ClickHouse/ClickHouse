@@ -52,6 +52,7 @@
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
+#include <Common/Hex.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
@@ -1068,11 +1069,29 @@ const ActionsDAG::Node & ActionsDAG::addFunctionImpl(
     if (result_name.empty())
     {
         result_name = function_base->getName() + "(";
-        for (size_t i = 0; i < num_arguments; ++i)
+
+        size_t name_size = result_name.size() + 1;
+        for (const auto * child : node.children)
+            name_size += child->result_name.size() + 2;
+
+        if (name_size > MAX_GENERATED_NAME_SIZE)
         {
-            if (i)
-                result_name += ", ";
-            result_name += node.children[i]->result_name;
+            SipHash hash;
+            for (const auto * child : node.children)
+            {
+                hash.update(child->result_name.size());
+                hash.update(child->result_name);
+            }
+            result_name += getHexUIntLowercase(hash.get128());
+        }
+        else
+        {
+            for (size_t i = 0; i < num_arguments; ++i)
+            {
+                if (i)
+                    result_name += ", ";
+                result_name += node.children[i]->result_name;
+            }
         }
         result_name += ")";
     }

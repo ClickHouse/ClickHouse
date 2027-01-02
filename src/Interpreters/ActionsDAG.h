@@ -273,6 +273,10 @@ public:
         const FunctionBasePtr & function_base,
         NodeRawConstPtrs children,
         std::string result_name);
+
+    /// An empty `result_name` makes `addFunction` generate `function(children)`. A longer name than this gets a hash of the children instead.
+    static constexpr size_t MAX_GENERATED_NAME_SIZE = 65536;
+
     const Node & addCast(const Node & node_to_cast, const DataTypePtr & cast_type, std::string result_name, ContextPtr context);
     /// Convert a node used as a condition to `result_type` keeping its truth value, e.g. 256 and 0.5
     /// stay true where a bare cast to `UInt8` would make them false. `context` is only needed to turn

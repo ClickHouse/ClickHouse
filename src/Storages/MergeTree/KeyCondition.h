@@ -665,6 +665,8 @@ private:
         /// of the node in the DAG, see `findKeyName`.
         /// Empty if `key_structure` is set or if there is no filter.
         const std::unordered_map<String, const ActionsDAG::Node *> key_nodes_by_index_name;
+        /// The longest name in `key_nodes_by_index_name`, so a longer node name matches none of them.
+        const size_t max_key_name_size = 0;
         /// Set if the filter matches the key by structure, not by names.
         const std::shared_ptr<KeyStructure> key_structure;
         /// Filter columns named like a node the key computes (not like a column it reads).
@@ -771,7 +773,7 @@ private:
     void extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group);
 
     /// The name in the key DAG of the key node with the name `index_name` for index analysis, or an empty string if there is none.
-    static String findKeyName(const BuildInfo & info, const String & index_name);
+    static String findKeyName(const BuildInfo & info, const std::optional<String> & index_name);
     /// The same for `node`, also by its `moduloLegacy` spelling.
     void extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & func, const BuildInfo & info, AtomGroup & group);
     /// `rewritten_constant` overrides the typed constant operand of the comparison, for a

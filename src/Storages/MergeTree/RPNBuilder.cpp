@@ -353,7 +353,8 @@ namespace
 /// whose constants have the names of the analyzer, e.g. `1_UInt8`. The predicate clone already has such names (see `cloneDAGWithInversionPushDown`).
 void appendColumnNameWithoutAlias(
     const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false,
-    bool remove_nullable_and_low_cardinality = true, bool constants_by_value = false);
+    bool remove_nullable_and_low_cardinality = true, bool constants_by_value = false,
+    size_t max_size = std::numeric_limits<size_t>::max());
 
 /// Produces the lambda's column name in the AST format `lambda(tuple(args), body)`.
 /// Used both for live FUNCTION nodes wrapping `ExecutableFunctionCapture`/`FunctionCapture` and for
@@ -365,7 +366,8 @@ void appendLambdaColumnName(
     WriteBuffer & out,
     const ContextPtr & context,
     bool legacy,
-    bool constants_by_value)
+    bool constants_by_value,
+    size_t max_size)
 {
     writeString("lambda(tuple(", out);
     bool first = true;
@@ -384,7 +386,7 @@ void appendLambdaColumnName(
     ActionsDAGWithInversionPushDown inverted_capture_dag(capture_dag.getOutputs().at(0), context, /* boolean_context */ false);
     /// The body of a key lambda is named as a key too: its constants must get the names of a key (`for_key`).
     appendColumnNameWithoutAlias(
-        *inverted_capture_dag.predicate, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false, constants_by_value);
+        *inverted_capture_dag.predicate, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false, constants_by_value, max_size);
     writeChar(')', out);
 }
 
@@ -395,7 +397,8 @@ bool tryAppendConstantFunctionColumnName(
     WriteBuffer & out,
     const ContextPtr & context,
     bool legacy,
-    bool constants_by_value)
+    bool constants_by_value,
+    size_t max_size)
 {
     const auto * column_const = node.column.get();
     if (!column_const)
@@ -437,7 +440,7 @@ bool tryAppendConstantFunctionColumnName(
         capture_dag = ActionsDAG::merge(std::move(captured_columns_dag), std::move(capture_dag));
     }
 
-    appendLambdaColumnName(capture, std::move(capture_dag), out, context, legacy, constants_by_value);
+    appendLambdaColumnName(capture, std::move(capture_dag), out, context, legacy, constants_by_value, max_size);
     return true;
 }
 
@@ -448,8 +451,11 @@ bool tryAppendConstantFunctionColumnName(
 /// `byteSize(t % 19)`. The constants are then named with their types, the same as in the key, so they do not match.
 void appendColumnNameWithoutAlias(
     const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy,
-    bool remove_nullable_and_low_cardinality, bool constants_by_value)
+    bool remove_nullable_and_low_cardinality, bool constants_by_value, size_t max_size)
 {
+    if (out.count() > max_size)
+        return;
+
     switch (node.type)
     {
         case ActionsDAG::ActionType::INPUT:
@@ -460,7 +466,7 @@ void appendColumnNameWithoutAlias(
             /// A constant-folded lambda is a `ColumnConst` of a `ColumnFunction`. Recover the
             /// `lambda(tuple(args), body)` AST form so the name aligns with what the index sample
             /// block produced for the same expression (the index goes through the old analyzer).
-            if (tryAppendConstantFunctionColumnName(node, out, context, legacy, constants_by_value))
+            if (tryAppendConstantFunctionColumnName(node, out, context, legacy, constants_by_value, max_size))
                 break;
 
             /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
@@ -480,11 +486,11 @@ void appendColumnNameWithoutAlias(
             break;
         }
         case ActionsDAG::ActionType::ALIAS:
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, remove_nullable_and_low_cardinality, constants_by_value);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, remove_nullable_and_low_cardinality, constants_by_value, max_size);
             break;
         case ActionsDAG::ActionType::ARRAY_JOIN:
             writeCString("arrayJoin(", out);
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false, constants_by_value);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false, constants_by_value, max_size);
             writeChar(')', out);
             break;
         case ActionsDAG::ActionType::FUNCTION:
@@ -503,7 +509,7 @@ void appendColumnNameWithoutAlias(
                     capture_dag = ActionsDAG::merge(std::move(captured_columns_dag), std::move(capture_dag));
                 }
 
-                appendLambdaColumnName(*capture, std::move(capture_dag), out, context, legacy, constants_by_value);
+                appendLambdaColumnName(*capture, std::move(capture_dag), out, context, legacy, constants_by_value, max_size);
                 break;
             }
             else
@@ -535,7 +541,7 @@ void appendColumnNameWithoutAlias(
                     writeCString(", ", out);
                 first = false;
 
-                appendColumnNameWithoutAlias(*arg, out, context, legacy, remove_in_arguments, constants_by_value);
+                appendColumnNameWithoutAlias(*arg, out, context, legacy, remove_in_arguments, constants_by_value, max_size);
             }
             writeChar(')', out);
             break;
@@ -550,6 +556,18 @@ String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr
 {
     WriteBufferFromOwnString out;
     appendColumnNameWithoutAlias(node, out, context, legacy);
+
+    return std::move(out.str());
+}
+
+std::optional<String> tryGetColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr & context, bool legacy, size_t max_size)
+{
+    WriteBufferFromOwnString out;
+    appendColumnNameWithoutAlias(
+        node, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ true, /*constants_by_value=*/ false, max_size);
+    /// The name of an input is stored, not generated: return it whole, e.g. a JSON subcolumn with a long path.
+    if (out.count() > max_size && node.getWithoutAlias()->type != ActionsDAG::ActionType::INPUT)
+        return {};
 
     return std::move(out.str());
 }
@@ -578,6 +596,16 @@ std::string RPNBuilderTreeNode::getColumnName() const
 std::string RPNBuilderTreeNode::getColumnNameWithModuloLegacy() const
 {
     return getColumnNameWithoutAlias(*dag_node, getContext(), true /*legacy*/);
+}
+
+std::optional<std::string> RPNBuilderTreeNode::tryGetColumnName(size_t max_size) const
+{
+    return tryGetColumnNameWithoutAlias(*dag_node, getContext(), false /*legacy*/, max_size);
+}
+
+std::optional<std::string> RPNBuilderTreeNode::tryGetColumnNameWithModuloLegacy(size_t max_size) const
+{
+    return tryGetColumnNameWithoutAlias(*dag_node, getContext(), true /*legacy*/, max_size);
 }
 
 bool RPNBuilderTreeNode::isFunction() const
@@ -834,6 +862,14 @@ const ActionsDAG::Node * unwrapLosslessConversion(const ActionsDAG::Node * node,
         return node;
 
     return unwrapLosslessConversion(node_without_alias->children.front(), allow_drop_nullable);
+}
+
+size_t maxIndexLookupNameSize(const Names & names)
+{
+    size_t max_size = ActionsDAG::MAX_GENERATED_NAME_SIZE;
+    for (const auto & name : names)
+        max_size = std::max(max_size, name.size());
+    return max_size;
 }
 
 template <typename RPNElement>

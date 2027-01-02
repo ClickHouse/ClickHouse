@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <array>
 #include <unordered_set>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -932,10 +933,22 @@ static bool isTrivialCast(const ActionsDAG::Node & node, bool value_is_truth_tes
     return false;
 }
 
+namespace
+{
+
+/// What `cloneDAGWithInversionPushDown` has cloned, so a node shared by several parents is cloned once per pair of flags.
+struct InversionCloneCache
+{
+    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> inputs;
+    std::array<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>, 4> clones;
+};
+
+}
+
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context,
     bool need_inversion,
     bool boolean_context);
@@ -944,14 +957,14 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
     const ActionsDAG::Node & condition,
     const String & condition_name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context);
 
 static const ActionsDAG::Node * rewriteClonedCondition(
     const ActionsDAG::Node * condition,
     const String & condition_name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context);
 
 /// Rewrite `<op>(coalesce(a_1, ..., a_N), const)` (or with `ifNull`, or with the constant on the
@@ -982,7 +995,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     const ActionsDAG::Node & node,
     const String & op_name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
     if (node.children.size() != 2)
@@ -1041,6 +1054,10 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
         if (child->result_type->onlyNull())
             continue;
 
+        /// A repeated argument is `NULL` wherever its first occurrence is, so it is never the result.
+        if (std::ranges::find(normalized_args, child) != normalized_args.end())
+            continue;
+
         if (!canContainNull(*child->result_type))
         {
             /// Non-Nullable terminator: a non-constant column folds into `y_M` (no separate
@@ -1066,10 +1083,10 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     std::vector<const ActionsDAG::Node *> cloned_args;
     cloned_args.reserve(m + (has_trailing_const ? 1 : 0));
     for (const auto * y : normalized_args)
-        cloned_args.push_back(&cloneDAGWithInversionPushDown(*y, inverted_dag, inputs_mapping, context, false, /* boolean_context */ false));
+        cloned_args.push_back(&cloneDAGWithInversionPushDown(*y, inverted_dag, cache, context, false, /* boolean_context */ false));
     if (has_trailing_const)
-        cloned_args.push_back(&cloneDAGWithInversionPushDown(*trailing_const, inverted_dag, inputs_mapping, context, false, /* boolean_context */ false));
-    const auto & const_cloned = cloneDAGWithInversionPushDown(*const_node, inverted_dag, inputs_mapping, context, false, /* boolean_context */ false);
+        cloned_args.push_back(&cloneDAGWithInversionPushDown(*trailing_const, inverted_dag, cache, context, false, /* boolean_context */ false));
+    const auto & const_cloned = cloneDAGWithInversionPushDown(*const_node, inverted_dag, cache, context, false, /* boolean_context */ false);
 
     const String canonical_op_str{canonical_op};
     auto op_func = FunctionFactory::instance().get(canonical_op_str, context);
@@ -1077,7 +1094,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     {
         const auto & cmp_node = inverted_dag.addFunction(op_func, {lhs, &const_cloned}, "");
         /// The built comparison goes through the whole rewrite chain too, so a later pass keeps the template's RPN layout.
-        return *rewriteClonedCondition(&cmp_node, canonical_op_str, inverted_dag, inputs_mapping, context);
+        return *rewriteClonedCondition(&cmp_node, canonical_op_str, inverted_dag, cache, context);
     };
 
     const size_t total = cloned_args.size();
@@ -1153,7 +1170,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceCondition(
     const ActionsDAG::Node & node,
     const String & name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
     if (name != "coalesce" && name != "ifNull")
@@ -1163,7 +1180,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceCondition(
         return nullptr;
 
     /// The unwrapped predicate replaces the boolean wrapper, so it stays in boolean context.
-    return &cloneDAGWithInversionPushDown(*node.children[0], inverted_dag, inputs_mapping, context, false, /* boolean_context */ true);
+    return &cloneDAGWithInversionPushDown(*node.children[0], inverted_dag, cache, context, false, /* boolean_context */ true);
 }
 
 /// Boolean-valued functions (result in {0, 1, NULL}) that are NOT `atom_map` atoms: the logical
@@ -1243,7 +1260,7 @@ static const ActionsDAG::Node * tryRewriteIsTrueCondition(
     const ActionsDAG::Node & node,
     const String & name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
     /// `X IS TRUE` -> `X <=> true` (const 1); `X != false` -> `X != 0` (const 0).
@@ -1284,7 +1301,7 @@ static const ActionsDAG::Node * tryRewriteIsTrueCondition(
         return nullptr;
 
     /// The unwrapped predicate replaces the boolean wrapper, so it stays in boolean context.
-    return &cloneDAGWithInversionPushDown(*predicate, inverted_dag, inputs_mapping, context, false, /* boolean_context */ true);
+    return &cloneDAGWithInversionPushDown(*predicate, inverted_dag, cache, context, false, /* boolean_context */ true);
 }
 
 /// Rewrite `X IN (<all-true const set>)`, e.g. `(k = 42) IN (true)`, to bare `X` for key analysis,
@@ -1301,7 +1318,7 @@ static const ActionsDAG::Node * tryRewriteInTruthyCondition(
     const ActionsDAG::Node & node,
     const String & name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
     /// Only the plain `in`; `notIn` is negation and `globalIn`/`nullIn` have different NULL semantics.
@@ -1367,14 +1384,14 @@ static const ActionsDAG::Node * tryRewriteInTruthyCondition(
     }
 
     /// The unwrapped predicate replaces the `IN` wrapper, so it stays in boolean context.
-    return &cloneDAGWithInversionPushDown(*predicate, inverted_dag, inputs_mapping, context, false, /* boolean_context */ true);
+    return &cloneDAGWithInversionPushDown(*predicate, inverted_dag, cache, context, false, /* boolean_context */ true);
 }
 
 static const ActionsDAG::Node * tryRewriteNullIfComparison(
     const ActionsDAG::Node & node,
     const String & op_name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
     if (node.children.size() != 2)
@@ -1440,8 +1457,8 @@ static const ActionsDAG::Node * tryRewriteNullIfComparison(
     if (!function_builder)
         return nullptr;
 
-    const auto & cloned_col = cloneDAGWithInversionPushDown(*col_node, inverted_dag, inputs_mapping, context, false, false);
-    const auto & cloned_const = cloneDAGWithInversionPushDown(*const_node, inverted_dag, inputs_mapping, context, false, false);
+    const auto & cloned_col = cloneDAGWithInversionPushDown(*col_node, inverted_dag, cache, context, false, false);
+    const auto & cloned_const = cloneDAGWithInversionPushDown(*const_node, inverted_dag, cache, context, false, false);
 
     ActionsDAG::NodeRawConstPtrs args = {&cloned_col, &cloned_const};
     const auto & cmp_node = inverted_dag.addFunction(function_builder, args, "");
@@ -1449,7 +1466,7 @@ static const ActionsDAG::Node * tryRewriteNullIfComparison(
     /// the template KeyCondition and each skip-index KeyCondition produce the same RPN atoms.
     /// Without this, nullIf(coalesce(a, b), sentinel) = const can expand coalesce differently
     /// across passes, causing filterMarksUsingIndex to misalign atom positions and drop granules.
-    return rewriteClonedCondition(&cmp_node, String(canonical_op), inverted_dag, inputs_mapping, context);
+    return rewriteClonedCondition(&cmp_node, String(canonical_op), inverted_dag, cache, context);
 }
 
 /// Rewrites that are valid only for a non-inverted condition in a boolean context.
@@ -1458,22 +1475,22 @@ static const ActionsDAG::Node * tryRewriteBooleanCondition(
     const ActionsDAG::Node & condition,
     const String & condition_name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
-    if (const auto * rewritten = tryRewriteIsTrueCondition(condition, condition_name, inverted_dag, inputs_mapping, context))
+    if (const auto * rewritten = tryRewriteIsTrueCondition(condition, condition_name, inverted_dag, cache, context))
         return rewritten;
-    if (const auto * rewritten = tryRewriteInTruthyCondition(condition, condition_name, inverted_dag, inputs_mapping, context))
+    if (const auto * rewritten = tryRewriteInTruthyCondition(condition, condition_name, inverted_dag, cache, context))
         return rewritten;
 
     if (!context->getSettingsRef()[Setting::allow_key_condition_coalesce_rewrite])
         return nullptr;
 
-    if (const auto * rewritten = tryRewriteCoalesceComparison(condition, condition_name, inverted_dag, inputs_mapping, context))
+    if (const auto * rewritten = tryRewriteCoalesceComparison(condition, condition_name, inverted_dag, cache, context))
         return rewritten;
-    if (const auto * rewritten = tryRewriteCoalesceCondition(condition, condition_name, inverted_dag, inputs_mapping, context))
+    if (const auto * rewritten = tryRewriteCoalesceCondition(condition, condition_name, inverted_dag, cache, context))
         return rewritten;
-    if (const auto * rewritten = tryRewriteNullIfComparison(condition, condition_name, inverted_dag, inputs_mapping, context))
+    if (const auto * rewritten = tryRewriteNullIfComparison(condition, condition_name, inverted_dag, cache, context))
         return rewritten;
 
     return nullptr;
@@ -1491,7 +1508,7 @@ static const ActionsDAG::Node * tryRewriteIdempotentOrInvolutiveComparison(
     const ActionsDAG::Node & node,
     const String & name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
     /// The rewrite runs before it is known which indexes exist, so it has to be cheap compared to the index analysis.
@@ -1601,7 +1618,7 @@ static const ActionsDAG::Node * tryRewriteIdempotentOrInvolutiveComparison(
             values_node = &inverted_dag.addColumn(
                 ColumnConst::create(ColumnSet::create(1, std::move(set)), 0),
                 make_intrusive<DataTypeSet>(),
-                fmt::format("{}_{}", constant->result_name, call->result_name));
+                fmt::format("{}_{}", constant->result_name, PreparedSets::toString(hash, {})));
         }
         else
         {
@@ -1615,7 +1632,7 @@ static const ActionsDAG::Node * tryRewriteIdempotentOrInvolutiveComparison(
 
     if (is_involution)
     {
-        const auto * comparison = rewriteClonedCondition(&add_comparison(x, calculate()), name, inverted_dag, inputs_mapping, context);
+        const auto * comparison = rewriteClonedCondition(&add_comparison(x, calculate()), name, inverted_dag, cache, context);
         if (comparison->type == ActionsDAG::ActionType::COLUMN)
             return comparison;
         return &inverted_dag.addFunction(FunctionFactory::instance().get("and", context), {&node, comparison}, "");
@@ -1654,13 +1671,13 @@ static const ActionsDAG::Node * rewriteClonedCondition(
     const ActionsDAG::Node * condition,
     const String & condition_name,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context)
 {
-    if (const auto * rewritten = tryRewriteBooleanCondition(*condition, condition_name, inverted_dag, inputs_mapping, context))
+    if (const auto * rewritten = tryRewriteBooleanCondition(*condition, condition_name, inverted_dag, cache, context))
         return rewritten;
     if (const auto * rewritten
-        = tryRewriteIdempotentOrInvolutiveComparison(*condition, condition_name, inverted_dag, inputs_mapping, context))
+        = tryRewriteIdempotentOrInvolutiveComparison(*condition, condition_name, inverted_dag, cache, context))
         return rewritten;
     return condition;
 }
@@ -1684,11 +1701,15 @@ static const ActionsDAG::Node * tryRemoveRepeatedConjunct(const ActionsDAG::Node
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> & inputs_mapping,
+    InversionCloneCache & cache,
     const ContextPtr & context,
     const bool need_inversion,
     const bool boolean_context)
 {
+    auto & clones = cache.clones[(need_inversion ? 2 : 0) + (boolean_context ? 1 : 0)];
+    if (auto it = clones.find(&node); it != clones.end())
+        return *it->second;
+
     const ActionsDAG::Node * res = nullptr;
     bool handled_inversion = false;
 
@@ -1697,13 +1718,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     /// operand's type for the `not()` result type, so it is only valid where the value is discarded.
     if (need_inversion && boolean_context
         && ((node.column && node.column->onlyNull()) || node.result_type->onlyNull()))
-        return cloneDAGWithInversionPushDown(node, inverted_dag, inputs_mapping, context, false, boolean_context);
+        return cloneDAGWithInversionPushDown(node, inverted_dag, cache, context, false, boolean_context);
 
     switch (node.type)
     {
         case ActionsDAG::ActionType::INPUT:
         {
-            auto & input = inputs_mapping[&node];
+            auto & input = cache.inputs[&node];
             if (input == nullptr)
                 /// Note: inputs order is not important here. Will match columns by names.
                 input = &inverted_dag.addInput({node.column, node.result_type, node.result_name});
@@ -1735,13 +1756,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
         case ActionsDAG::ActionType::ALIAS:
         {
             /// Ignore aliases
-            res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, inputs_mapping, context, need_inversion, boolean_context);
+            res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, cache, context, need_inversion, boolean_context);
             handled_inversion = true;
             break;
         }
         case ActionsDAG::ActionType::ARRAY_JOIN:
         {
-            const auto & arg = cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, inputs_mapping, context, false, /* boolean_context */ false);
+            const auto & arg = cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, cache, context, false, /* boolean_context */ false);
             res = &inverted_dag.addArrayJoin(arg, {});
             break;
         }
@@ -1762,7 +1783,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
             /// explicit `not()` wrapper, so the result is the same `UInt8` the original `not` produced.
             if (name == "not" && (boolean_context || !need_inversion))
             {
-                res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, inputs_mapping, context, !need_inversion, boolean_context);
+                res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, cache, context, !need_inversion, boolean_context);
                 handled_inversion = true;
             }
             else if (name == "indexHint" && need_inversion)
@@ -1787,7 +1808,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
 
                         for (auto & arg : children)
                             arg = &cloneDAGWithInversionPushDown(
-                                *arg, inverted_dag, inputs_mapping, context, /* need_inversion */ false, boolean_context);
+                                *arg, inverted_dag, cache, context, /* need_inversion */ false, boolean_context);
 
                         /// `node.function_base` is built for no arguments; the copy gets the hint's arguments as children.
                         index_hint_resolver = std::make_shared<FunctionToOverloadResolverAdaptor>(adaptor->getFunction());
@@ -1808,7 +1829,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// constant one and a function above it - `assumeNotNull(materialize(NULL))` - then
                 /// folds and throws while trying to build a non-empty `Nothing` column. Index analysis
                 /// learns nothing from such an argument anyway.
-                res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, inputs_mapping, context, need_inversion, boolean_context);
+                res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, cache, context, need_inversion, boolean_context);
 
                 /// `need_inversion` was already pushed into the child; avoid adding an extra `not()` wrapper
                 /// Without this, we could add an extra `not()` here (double inversion), e.g. `NOT materialize(x = 0)` -> `not(notEquals(x, 0))`.
@@ -1817,7 +1838,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
             else if (isTrivialCast(node, /* value_is_truth_tested */ boolean_context))
             {
                 /// Remove trivial cast and keep its first argument.
-                res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, inputs_mapping, context, need_inversion, boolean_context);
+                res = &cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, cache, context, need_inversion, boolean_context);
 
                 /// `need_inversion` was already pushed into the child; avoid adding an extra `not()` wrapper
                 /// Without this, we could add an extra `not()` here (double inversion), e.g. `NOT CAST(x = 0, 'UInt8')` -> `not(notEquals(x, 0))`.
@@ -1828,7 +1849,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 ActionsDAG::NodeRawConstPtrs children(node.children);
 
                 for (auto & arg : children)
-                    arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, need_inversion, boolean_context);
+                    arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, cache, context, need_inversion, boolean_context);
 
                 FunctionOverloadResolverPtr function_builder;
 
@@ -1849,7 +1870,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 handled_inversion = true;
             }
             else if (const auto * rewritten = !need_inversion && boolean_context
-                         ? tryRewriteBooleanCondition(node, name, inverted_dag, inputs_mapping, context)
+                         ? tryRewriteBooleanCondition(node, name, inverted_dag, cache, context)
                          : nullptr)
             {
                 res = rewritten;
@@ -1864,7 +1885,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// and must be left alone.
                 const bool child_boolean_context = boolean_context && (name == "and" || name == "or");
                 for (auto & arg : children)
-                    arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
+                    arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, cache, context, false, child_boolean_context);
 
                 if (boolean_context && name == "and")
                 {
@@ -1887,7 +1908,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
                     if (boolean_context)
-                        res = rewriteClonedCondition(res, func_name, inverted_dag, inputs_mapping, context);
+                        res = rewriteClonedCondition(res, func_name, inverted_dag, cache, context);
                     handled_inversion = true;
                 }
                 else
@@ -1918,7 +1939,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     }
 
                     if (!need_inversion && boolean_context)
-                        res = rewriteClonedCondition(res, name, inverted_dag, inputs_mapping, context);
+                        res = rewriteClonedCondition(res, name, inverted_dag, cache, context);
                 }
             }
             break;
@@ -1934,6 +1955,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     if (!handled_inversion && need_inversion)
         res = &inverted_dag.addFunction(FunctionFactory::instance().get("not", context), {res}, "");
 
+    clones.emplace(&node, res);
     return *res;
 }
 
@@ -1941,9 +1963,9 @@ static ActionsDAG cloneDAGWithInversionPushDown(const ActionsDAG::Node * predica
 {
     ActionsDAG res;
 
-    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> inputs_mapping;
+    InversionCloneCache cache;
 
-    predicate = &DB::cloneDAGWithInversionPushDown(*predicate, res, inputs_mapping, context, false, boolean_context);
+    predicate = &DB::cloneDAGWithInversionPushDown(*predicate, res, cache, context, false, boolean_context);
 
     res.getOutputs() = {predicate};
 
@@ -2070,9 +2092,12 @@ static NameSet getColumnsNamedLikeKeyExpressions(
     return result;
 }
 
-String KeyCondition::findKeyName(const BuildInfo & info, const String & index_name)
+String KeyCondition::findKeyName(const BuildInfo & info, const std::optional<String> & index_name)
 {
-    auto it = info.key_nodes_by_index_name.find(index_name);
+    if (!index_name)
+        return {};
+
+    auto it = info.key_nodes_by_index_name.find(*index_name);
     if (it == info.key_nodes_by_index_name.end())
         return {};
     return it->second->result_name;
@@ -2220,6 +2245,9 @@ KeyCondition::KeyCondition(
     auto key_nodes_by_index_name = match_by_structure || !filter_dag.predicate
         ? std::unordered_map<String, const ActionsDAG::Node *>{}
         : getKeyNodesByIndexName(key_expr_->getActionsDAG(), key_columns, names_depending_on_argument_names, context);
+    size_t max_key_name_size = 0;
+    for (const auto & [name, _] : key_nodes_by_index_name)
+        max_key_name_size = std::max(max_key_name_size, name.size());
     /// A filter column matches only a key column with its name when the nodes match by structure.
     /// It is computed before `key_nodes_by_index_name` is moved into `info`.
     auto columns_named_like_key_expressions
@@ -2227,6 +2255,7 @@ KeyCondition::KeyCondition(
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .key_nodes_by_index_name = std::move(key_nodes_by_index_name),
+        .max_key_name_size = max_key_name_size,
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
         .columns_named_like_key_expressions = std::move(columns_named_like_key_expressions),
         .require_ready_sets = require_ready_sets_,
@@ -3285,14 +3314,14 @@ KeyCondition::findKeySubexpression(const RPNBuilderTreeNode & node, const BuildI
     /// for such a match. For negative values, the substitution can filter more partitions than needed.
     if (!info.key_structure)
     {
-        String expr_name = findKeyName(info, node.getColumnName());
+        String expr_name = findKeyName(info, node.tryGetColumnName(info.max_key_name_size));
         if (!expr_name.empty())
             return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
 
         if (!allow_modulo_legacy)
             return {};
 
-        expr_name = findKeyName(info, node.getColumnNameWithModuloLegacy());
+        expr_name = findKeyName(info, node.tryGetColumnNameWithModuloLegacy(info.max_key_name_size));
         if (!expr_name.empty())
             return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
 
@@ -3326,7 +3355,7 @@ String KeyCondition::findKeyColumnName(const RPNBuilderTreeNode & node, const Bu
 {
     if (!info.key_structure)
     {
-        String name = findKeyName(info, node.getColumnName());
+        String name = findKeyName(info, node.tryGetColumnName(info.max_key_name_size));
         return key_columns.contains(name) ? name : String{};
     }
 
@@ -5563,7 +5592,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
         auto is_curve_argument = [&](const SpaceFillingCurveArgument & argument)
         {
             if (!info.key_structure)
-                return argument.name == node.getColumnName();
+                return node.tryGetColumnName(argument.name.size()) == argument.name;
             return argument.structural_class
                 && *argument.structural_class == info.key_structure->classes->addSubtree(node.getDAGNode());
         };

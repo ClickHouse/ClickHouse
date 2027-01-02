@@ -133,7 +133,9 @@ public:
     using AtomMap = std::unordered_map<std::string, void(*)(RPNElement & out, const String & column, const Field & value)>;
     static const AtomMap atom_map;
 
-    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
+    /// A name longer than this is not a column of `metadata`, nor a `.null` subcolumn of one.
+    static size_t getMaxNameSizeToLookUp(const StorageMetadataPtr & metadata);
+    bool extractAtomFromTree(const StorageMetadataPtr & metadata, size_t max_name_size, const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     [[nodiscard]] UInt64 getTotalRows() const { return total_rows; }
 

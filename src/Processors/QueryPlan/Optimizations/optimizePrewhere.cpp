@@ -83,6 +83,7 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
     /// `finalize` reads the statistics of the columns of the atoms, and `IN` those of its left-hand column only if its set
     /// is built. The set is not read here.
     const ConditionSelectivityEstimator estimator(context);
+    const size_t max_name_size = ConditionSelectivityEstimator::getMaxNameSizeToLookUp(metadata);
     NameSet columns;
     auto extract_atom = [&](const RPNBuilderTreeNode & node, RPNElement & out)
     {
@@ -91,9 +92,9 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
         {
             const auto rhs = func->getArgumentAt(1);
             const auto future_set = rhs.isConstant() ? rhs.tryGetPreparedSet() : nullptr;
-            const auto lhs_name = func->getArgumentAt(0).getColumnName();
-            if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
-                columns.insert(lhs_name);
+            const auto lhs_name = func->getArgumentAt(0).tryGetColumnName(max_name_size);
+            if (lhs_name && future_set && future_set->get() && metadata->getColumns().tryGet(*lhs_name))
+                columns.insert(*lhs_name);
             return false;
         }
 
@@ -105,7 +106,7 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
             if (auto name = getSingleInputName(*node.getDAGNode()); !name.empty())
                 columns.insert(std::move(name));
         }
-        return estimator.extractAtomFromTree(metadata, node, out);
+        return estimator.extractAtomFromTree(metadata, max_name_size, node, out);
     };
 
     const auto rpn = RPNBuilder<RPNElement>(RPNBuilderTreeNode(&predicate, context), extract_atom).extractRPN();
