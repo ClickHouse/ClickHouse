@@ -54,4 +54,31 @@ private:
     }
 };
 
+/// Drops the totals and extremes of its input. Placed by correlated subquery decorrelation over a part of
+/// the subquery that may produce totals (`WITH TOTALS`, a query result cache hit): the totals of a
+/// subquery are not part of its value, and would otherwise be propagated by the decorrelation joins
+/// as the totals of the outer query.
+class DropTotalsAndExtremesStep : public ITransformingStep
+{
+public:
+    explicit DropTotalsAndExtremesStep(const SharedHeader & input_header_);
+
+    [[nodiscard]] String getName() const override { return "DropTotalsAndExtremes"; }
+
+    void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
+
+    void serialize(Serialization & ctx) const override;
+    [[nodiscard]] bool isSerializable() const override { return true; }
+
+    static QueryPlanStepPtr deserialize(Deserialization & ctx);
+
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
+
+private:
+    void updateOutputHeader() override
+    {
+        output_header = input_headers.front();
+    }
+};
+
 }

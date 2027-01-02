@@ -2,6 +2,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
+#include <Processors/QueryPlan/BypassExtremesSteps.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 
@@ -163,7 +164,9 @@ void QueryPlan::serialize(WriteBuffer & out, const SerializationFlags & flags) c
         auto * node = frame.node;
 
         if (typeid_cast<DelayedCreatingSetsStep *>(node->step.get())
-            || typeid_cast<DelayedMaterializingCTEsStep *>(node->step.get()))
+            || typeid_cast<DelayedMaterializingCTEsStep *>(node->step.get())
+            || (flags.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DROP_TOTALS_AND_EXTREMES
+                && typeid_cast<DropTotalsAndExtremesStep *>(node->step.get())))
         {
             frame.node = node->children.front();
             continue;

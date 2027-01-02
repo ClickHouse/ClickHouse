@@ -43,6 +43,7 @@
 #include <Planner/Utils.h>
 
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BypassExtremesSteps.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -55,6 +56,7 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 
@@ -739,6 +741,24 @@ void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubqu
 
 QueryPlan decorrelateQueryPlan(DecorrelationContext & context, QueryPlan::Node * node);
 
+/// Extract the subplan of `node`, which does not use correlated columns, to be joined by decorrelation.
+/// The totals and extremes of a subquery are not a part of its value (a non-correlated scalar subquery
+/// reads only its data), but the decorrelation joins would propagate them as the totals of the outer
+/// query, so they are dropped here. The step is added only when the subplan can produce totals: apart
+/// from the filter push-down, it is opaque for the plan optimizations.
+QueryPlan extractUncorrelatedSubplan(DecorrelationContext & context, QueryPlan::Node * node)
+{
+    bool can_produce_totals = QueryPlanOptimizations::canProduceTotals(*node);
+    auto subplan = context.correlated_query_plan.extractSubplan(node);
+    if (can_produce_totals)
+    {
+        auto drop_step = std::make_unique<DropTotalsAndExtremesStep>(subplan.getCurrentHeader());
+        drop_step->setStepDescription("Drop totals and extremes of correlated subquery");
+        subplan.addStep(std::move(drop_step));
+    }
+    return subplan;
+}
+
 /// An equality above a step that keeps a number of rows per evaluation (`LIMIT`, `OFFSET`) does not
 /// constrain the rows the step chooses from, so its equivalences must not be used below the step.
 QueryPlan decorrelateRowLimitingStepInput(DecorrelationContext & context, QueryPlan::Node * input)
@@ -876,7 +896,7 @@ QueryPlan decorrelateQueryPlan(
                     outputs.push_back(substituted);
                 }
 
-                auto result_plan = context.correlated_query_plan.extractSubplan(node);
+                auto result_plan = extractUncorrelatedSubplan(context, node);
 
                 if (needs_prefilter)
                 {
@@ -937,7 +957,7 @@ QueryPlan decorrelateQueryPlan(
                 return result_plan;
             }
         }
-        QueryPlan lhs_plan = context.correlated_query_plan.extractSubplan(node);
+        QueryPlan lhs_plan = extractUncorrelatedSubplan(context, node);
 
         /// The inner subplan can have zero output columns when it only contributes cardinality (e.g. an
         /// EXISTS body reduced to a bare filter). Such a relation loses its row count on the streamed side

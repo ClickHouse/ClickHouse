@@ -1,0 +1,114 @@
+{
+	"meta":
+	[
+		{
+			"name": "number",
+			"type": "UInt64"
+		}
+	],
+
+	"data":
+	[
+		[0],
+		[1],
+		[2]
+	],
+
+	"rows": 3
+}
+{
+	"meta":
+	[
+		{
+			"name": "number",
+			"type": "UInt64"
+		},
+		{
+			"name": "s",
+			"type": "Nullable(UInt64)"
+		}
+	],
+
+	"data":
+	[
+		[0, 0],
+		[1, 1],
+		[2, 2]
+	],
+
+	"rows": 3
+}
+{
+	"meta":
+	[
+		{
+			"name": "number",
+			"type": "UInt64"
+		}
+	],
+
+	"data":
+	[
+		[0],
+		[1],
+		[2]
+	],
+
+	"rows": 3
+}
+0
+1
+2
+
+0
+{
+	"meta":
+	[
+		{
+			"name": "number",
+			"type": "UInt64"
+		}
+	],
+
+	"data":
+	[
+		[0],
+		[1],
+		[2]
+	],
+
+	"rows": 3
+}
+{
+	"meta":
+	[
+		{
+			"name": "number",
+			"type": "UInt64"
+		},
+		{
+			"name": "s",
+			"type": "Nullable(UInt64)"
+		}
+	],
+
+	"data":
+	[
+		[0, 0],
+		[1, 1],
+		[2, 2]
+	],
+
+	"rows": 3
+}
+0
+1
+2
+
+0
+1	1
+0	1
+1
+0
+1
+2

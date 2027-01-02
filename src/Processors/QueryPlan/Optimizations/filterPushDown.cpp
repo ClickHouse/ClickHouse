@@ -25,6 +25,7 @@
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/BypassExtremesSteps.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -1923,6 +1924,14 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
         std::swap(parent, child);
         /// DelayedCreatingSets - Filter - Something
+        return 2;
+    }
+
+    if (typeid_cast<DropTotalsAndExtremesStep *>(child.get()))
+    {
+        /// The step changes neither the rows nor the header, so the whole filter goes below it.
+        child->updateInputHeader(filter->getOutputHeader());
+        std::swap(parent, child);
         return 2;
     }
 
