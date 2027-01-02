@@ -28,6 +28,9 @@ public:
     String getName() const override { return "Proxy"; }
 
     bool isRemote() const override { return getNested()->isRemote(); }
+    /// Forwarded so callers classify the wrapped engine; without it a
+    /// table-function proxy reports false and bypasses the mutation guards.
+    bool isExternalDatabase() const override { return getNested()->isExternalDatabase(); }
     bool readRequiresAnalyzedQuery() const override { return getNested()->readRequiresAnalyzedQuery(); }
     std::vector<StoragePtr> getUnderlyingStorages() const override { return getNested()->getUnderlyingStorages(); }
     bool isView() const override { return getNested()->isView(); }

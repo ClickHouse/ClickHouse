@@ -43,6 +43,7 @@ namespace ErrorCodes
 {
     extern const int TABLE_IS_DROPPED;
     extern const int NOT_IMPLEMENTED;
+    extern const int INFINITE_LOOP;
     extern const int SUPPORT_IS_DISABLED;
     extern const int DEADLOCK_AVOIDED;
     extern const int LOGICAL_ERROR;
@@ -368,6 +369,41 @@ void IStorage::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}",
                 command.type, getName());
     }
+}
+
+StoragePtr IStorage::tryGetFinalStorageForMutations(const StoragePtr & storage, const ContextPtr & context)
+{
+    std::vector<StoragePtr> chain{storage};
+    while (true)
+    {
+        StoragePtr next;
+        try
+        {
+            next = chain.back()->getStorageForMutations(context);
+        }
+        catch (...)
+        {
+            /// Ok: the mutation resolves the chain again and reports this.
+            break;
+        }
+        if (!next || std::ranges::contains(chain, next))
+            break;
+        chain.push_back(std::move(next));
+    }
+    return chain.back();
+}
+
+StoragePtr IStorage::getFinalStorageForMutations(const StoragePtr & storage, const ContextPtr & context)
+{
+    std::vector<StoragePtr> chain{storage};
+    while (auto next = chain.back()->getStorageForMutations(context))
+    {
+        if (std::ranges::contains(chain, next))
+            throw Exception(ErrorCodes::INFINITE_LOOP, "The mutation of {} is handed on in a cycle that reaches {} again",
+                storage->getStorageID().getNameForLogs(), next->getStorageID().getNameForLogs());
+        chain.push_back(std::move(next));
+    }
+    return chain.back();
 }
 
 void IStorage::checkMutationIsPossible(const MutationCommands & /*commands*/, const Settings & /*settings*/) const

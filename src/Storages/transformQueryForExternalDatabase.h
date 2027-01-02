@@ -132,4 +132,28 @@ void rejectOuterFilterForQueryBackedExternalSourceIfStrict(
   */
 void normalizeSubqueryForExternalDatabase(ASTPtr & node, LiteralEscapingStyle literal_escaping_style);
 
+/** Render a mutation predicate (`DELETE ... WHERE ...`) as a WHERE clause for
+  * the external database. All-or-nothing: a dropped condition would mutate
+  * unasked-for rows, so an untranslatable subexpression, or a column
+  * `column_checker` rejects, throws `INCORRECT_QUERY`; constants fold first.
+  */
+enum class ExternalDatabaseMutationColumnUsage
+{
+    Equality,   /// =, !=, IN, NOT IN
+    Ordering,   /// <, >, <=, >=
+    Pattern,    /// LIKE, NOT LIKE
+    IsNull,     /// IS NULL, IS NOT NULL
+};
+
+using ExternalDatabaseMutationColumnChecker
+    = std::function<void(const String & column_name, ExternalDatabaseMutationColumnUsage usage)>;
+
+String transformMutationPredicateForExternalDatabase(
+    const IAST & predicate,
+    const NamesAndTypesList & available_columns,
+    IdentifierQuotingStyle identifier_quoting_style,
+    LiteralEscapingStyle literal_escaping_style,
+    ContextPtr context,
+    const ExternalDatabaseMutationColumnChecker & column_checker = {});
+
 }

@@ -60,6 +60,18 @@ public:
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
 
+    /// `DELETE FROM ... WHERE ...` is routed to `mutate` (see `InterpreterDeleteQuery`).
+    bool supportsDelete() const override { return true; }
+
+    /// Only a single `DELETE`, and only for a table-backed (not query-backed)
+    /// storage.
+    void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
+
+    /// Runs the mutation as a `DELETE FROM ... WHERE ...` on PostgreSQL,
+    /// returning only after the commit. The predicate is pushed down in full or
+    /// the query fails. Never retried: a retry could apply it twice.
+    void mutate(const MutationCommands & commands, ContextPtr context) override;
+
     struct Configuration
     {
         String host;

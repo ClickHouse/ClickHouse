@@ -27,6 +27,10 @@ struct PostgreSQLCancelDeleter
     void operator()(pg_cancel * cancel) const noexcept;
 };
 
+/// Builds a libpq cancellation handle for a transaction's connection: a
+/// snapshot that `PQcancel` may be called on from another thread to interrupt a blocking statement.
+std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> makeCancelHandle(const pqxx::dbtransaction & tx);
+
 /// How to read `bytea` columns.
 struct PostgreSQLByteaOptions
 {

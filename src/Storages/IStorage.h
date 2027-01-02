@@ -722,6 +722,16 @@ public:
     /// The storage that `mutate` hands the mutations of this storage to, or nullptr if it runs them itself.
     virtual StoragePtr getStorageForMutations(const ContextPtr & /*context*/) const { return nullptr; }
 
+    /// The end of the `getStorageForMutations` chain of `storage`: the table a
+    /// mutation of it finally changes. Best effort, for classifying: stops at a
+    /// link that throws (access, a view that cannot forward) and on a cycle.
+    static StoragePtr tryGetFinalStorageForMutations(const StoragePtr & storage, const ContextPtr & context);
+
+    /// The same, for deciding what a query may do: lets each link's access
+    /// check and errors through, and throws `INFINITE_LOOP` on a cycle, so
+    /// nothing is learned about a target the user may not see.
+    static StoragePtr getFinalStorageForMutations(const StoragePtr & storage, const ContextPtr & context);
+
     /** ALTER tables with regard to its partitions.
       * Should handle locks for each command on its own.
       */

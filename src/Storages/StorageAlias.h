@@ -28,6 +28,10 @@ public:
 
     bool isMergeTree() const override;
 
+    /// The target's answer, so a delete through an alias of an external
+    /// table keeps the `ON CLUSTER` guard and runs once in a Replicated DB.
+    bool isExternalDatabase() const override;
+
     /// Answers for the target, as `isMergeTree` and `isRemote` do.
     bool producesMergeableState(const ContextPtr & query_context) const override;
 

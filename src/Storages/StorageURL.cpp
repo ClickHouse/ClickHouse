@@ -3956,9 +3956,12 @@ public:
 
     /// Engine classification is used by policy checks (e.g. the `disable_insertion_and_mutation`
     /// guard in `InterpreterInsertQuery`, which exempts external engines), so report the class of
-    /// the delegate instead of the `IStorage` default of a local engine. Deliberately not done in
-    /// `StorageProxy`: the lazy proxies (`StorageTableProxy`, `StorageTableFunctionProxy`) would
-    /// have to materialize and start up the nested storage just to answer a classification query.
+    /// the delegate instead of the `IStorage` default of a local engine. `StorageProxy` does not
+    /// forward most of these, because the lazy proxies (`StorageTableProxy`,
+    /// `StorageTableFunctionProxy`) would have to materialize and start up the nested storage just
+    /// to answer a classification query. The exception is `isExternalDatabase`, which `StorageProxy`
+    /// now forwards so the DELETE/mutation guards can classify a `StorageTableFunctionProxy`
+    /// (`CREATE TABLE t AS postgresql(...)`) that `resolveStorageProxyLoading` never unwraps.
     bool isDataLake() const override { return nested->isDataLake(); }
     bool isExternalDatabase() const override { return nested->isExternalDatabase(); }
     bool isObjectStorage() const override { return nested->isObjectStorage(); }

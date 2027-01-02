@@ -46,17 +46,12 @@ void PostgreSQLCancelDeleter::operator()(pg_cancel * cancel) const noexcept
     PQfreeCancel(cancel);
 }
 
-namespace
-{
-
 std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> makeCancelHandle(const pqxx::dbtransaction & tx)
 {
     std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> handle(PQgetCancel(getLibpqConnection(tx)));
     if (!handle)
         throw Exception(ErrorCodes::POSTGRESQL_CONNECTION_FAILURE, "Cannot prepare the cancellation of the PostgreSQL query");
     return handle;
-}
-
 }
 
 template<typename T>

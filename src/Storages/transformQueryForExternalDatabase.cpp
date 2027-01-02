@@ -66,6 +66,10 @@ public:
         /// Leave a constant of a date and time type with an explicit time zone as an expression,
         /// so that the condition is not pushed down (see `ExternalDatabaseLiteralConverter`).
         bool keep_constants_with_time_zone = false;
+        /// Fold a non-NULL `Nullable` / `LowCardinality` number to a number,
+        /// not a string, so a mutation's literal checks see its type: `'0'`
+        /// would hide a decimal or floating-point value.
+        bool unwrap_nullable_numbers = false;
     };
 
     static bool needChildVisit(ASTPtr &, const ASTPtr &)
@@ -101,7 +105,7 @@ public:
                 /// Left as is, so the condition is not pushed down: an `Enum` compares by name or by value depending on the other operand.
                 return;
             }
-            else if (isNumber(result.type))
+            else if (isNumber(data.unwrap_nullable_numbers ? removeLowCardinalityAndNullable(result.type) : result.type))
             {
                 node = make_intrusive<ASTLiteral>(assert_cast<const ColumnConst &>(*result.column).getField());
             }
@@ -187,6 +191,46 @@ bool isConstantCondition(const ASTFunction & function)
     return is_one_or_zero(arguments[0], false) && is_one_or_zero(arguments[1], true);
 }
 
+/// In a mutation predicate, an integer where a condition is expected (the
+/// whole predicate, an `and`/`or`/`not` argument) -> `1 = 1` if nonzero, as
+/// ClickHouse reads it, else `1 = 0`: the remote takes no bare integer there.
+/// Comparison operands are kept; 128/256-bit ones are refused, like ClickHouse.
+void normalizeMutationConstantConditions(ASTPtr & node, const IAST & predicate)
+{
+    checkStackSize();
+
+    if (const auto * literal = node->as<ASTLiteral>())
+    {
+        const Field & value = literal->value;
+        switch (value.getType())
+        {
+            case Field::Types::UInt64:
+                node = makeConstantCondition(value.safeGet<UInt64>() != 0);
+                return;
+            case Field::Types::Int64:
+                node = makeConstantCondition(value.safeGet<Int64>() != 0);
+                return;
+            case Field::Types::UInt128:
+            case Field::Types::Int128:
+            case Field::Types::UInt256:
+            case Field::Types::Int256:
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "The mutation predicate '{}' uses a constant of type '{}' as a condition, which ClickHouse "
+                    "does not accept as a condition either",
+                    predicate.formatForErrorMessage(), String(value.getTypeName()));
+            default:
+                return;
+        }
+    }
+
+    if (auto * function = node->as<ASTFunction>();
+        function && function->arguments && (function->name == "and" || function->name == "or" || function->name == "not"))
+    {
+        for (auto & argument : function->arguments->children)
+            normalizeMutationConstantConditions(argument, predicate);
+    }
+}
+
 class DropAliasesMatcher
 {
 public:
@@ -206,13 +250,18 @@ public:
 };
 
 void replaceConstantExpressions(
-    ASTPtr & node, ContextPtr context, const NamesAndTypesList & all_columns, bool keep_constants_with_time_zone)
+    ASTPtr & node,
+    ContextPtr context,
+    const NamesAndTypesList & all_columns,
+    bool keep_constants_with_time_zone,
+    bool unwrap_nullable_numbers)
 {
     auto syntax_result = TreeRewriter(context).analyze(node, all_columns);
 
     ReplacingConstantExpressionsMatcherNumOrStr::Data data;
     data.block_with_constants = KeyCondition::getBlockWithConstants(node, syntax_result, context);
     data.keep_constants_with_time_zone = keep_constants_with_time_zone;
+    data.unwrap_nullable_numbers = unwrap_nullable_numbers;
 
     InDepthNodeVisitor<ReplacingConstantExpressionsMatcherNumOrStr, true> visitor(data);
     visitor.visit(node);
@@ -1100,6 +1149,9 @@ bool removeUnknownChildren(ASTs & children, const SourceColumnNames & known_name
 /// return `true` if we should leave node in tree
 RemoveUnknownSubexpressionsResult removeUnknownSubexpressions(ASTPtr & node, const SourceColumnNames & known_names)
 {
+    /// Walks the user's predicate, so its depth is unbounded.
+    checkStackSize();
+
     if (auto * ident = node->as<ASTIdentifier>())
     {
         auto it = known_names.find(ident->name());
@@ -1428,7 +1480,8 @@ String transformQueryForExternalDatabaseImpl(
 
     if (original_where && where_result.keep)
     {
-        replaceConstantExpressions(original_where, context, available_columns, /* keep_constants_with_time_zone= */ static_cast<bool>(literal_converter));
+        replaceConstantExpressions(original_where, context, available_columns,
+            /* keep_constants_with_time_zone= */ static_cast<bool>(literal_converter), /* unwrap_nullable_numbers= */ false);
 
         /// Replace like WHERE 1 AND 1 to WHERE 1 = 1 AND 1 = 1
         ReplaceLiteralToExprVisitor::Data replace_literal_to_expr_data;
@@ -1955,6 +2008,234 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
 void normalizeSubqueryForExternalDatabase(ASTPtr & node, LiteralEscapingStyle literal_escaping_style)
 {
     normalizeSubqueryForExternalDatabaseImpl(node, literal_escaping_style, RowValueContext::Disallowed);
+}
+
+String transformMutationPredicateForExternalDatabase(
+    const IAST & predicate,
+    const NamesAndTypesList & available_columns,
+    IdentifierQuotingStyle identifier_quoting_style,
+    LiteralEscapingStyle literal_escaping_style,
+    ContextPtr context,
+    const ExternalDatabaseMutationColumnChecker & column_checker)
+{
+    ASTPtr where = predicate.clone();
+
+    /// Every identifier must be a real column: unlike SELECT pushdown, dropping
+    /// a subexpression here widens the filter and mutates unasked-for rows.
+    SourceColumnNames known_columns;
+    for (const auto & column : available_columns)
+        known_columns.emplace(column.name, column.name);
+
+    const auto removal_result = removeUnknownSubexpressionsFromWhere(where, known_columns);
+    if (!removal_result.keep || removal_result.modified)
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
+            predicate.formatForErrorMessage());
+
+    /// Fold constants (`toDate('2026-01-01')`) so more predicates translate;
+    /// time-zone ones too, as the grammar is scalar-only and validated. A
+    /// `Nullable` number stays a number, so a decimal or float hidden in
+    /// `toNullable(...)` still meets the literal check below.
+    replaceConstantExpressions(where, context, available_columns, /*keep_constants_with_time_zone=*/ false,
+        /*unwrap_nullable_numbers=*/ true);
+
+    /// `WHERE 2`, `x AND toInt64(1)`, `NOT 0` -> `1 = 1` / `1 = 0`: a bare
+    /// integer is not a condition for the remote; any nonzero one is true.
+    normalizeMutationConstantConditions(where, predicate);
+
+    if (!isCompatible(where, literal_escaping_style, available_columns, RowValueContext::BooleanPredicate,
+                      /*unsupported_functions=*/ {}, /*require_dialect_neutral_literals=*/ false,
+                      /*literal_converter=*/ {}))
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
+            predicate.formatForErrorMessage());
+
+    /// A mutation commits what the remote matched and cannot re-filter locally
+    /// like SELECT, so every comparison must provably match.
+    {
+        std::unordered_map<String, DataTypePtr> column_type_by_name;
+        for (const auto & column : available_columns)
+            column_type_by_name.emplace(column.name, column.type);
+
+        /// True if `field` holds only scalars that compare the same on the remote: int,
+        /// string, uuid, bool, null (and tuples of those, for an `IN` set). Array/Map
+        /// literals never reach here: `isCompatible` above already rejected them.
+        std::function<bool(const Field &)> field_is_allowed = [&](const Field & field) -> bool
+        {
+            checkStackSize();
+            switch (field.getType())
+            {
+                case Field::Types::Null:
+                case Field::Types::UInt64:
+                case Field::Types::Int64:
+                case Field::Types::UInt128:
+                case Field::Types::Int128:
+                case Field::Types::UInt256:
+                case Field::Types::Int256:
+                case Field::Types::String:
+                case Field::Types::Bool:
+                case Field::Types::UUID:
+                    return true;
+                case Field::Types::Tuple:
+                    for (const auto & element : field.safeGet<Tuple>())
+                        if (!field_is_allowed(element))
+                            return false;
+                    return true;
+                default:
+                    return false;
+            }
+        };
+
+        std::vector<const IAST *> stack{where.get()};
+        while (!stack.empty())
+        {
+            const IAST * node = stack.back();
+            stack.pop_back();
+            if (const auto * identifier = node->as<ASTIdentifier>())
+            {
+                const auto it = column_type_by_name.find(identifier->name());
+                if (it != column_type_by_name.end())
+                {
+                    const WhichDataType which(removeLowCardinalityAndNullable(it->second));
+                    if (which.isFloat())
+                        throw Exception(ErrorCodes::INCORRECT_QUERY,
+                            "The mutation predicate '{}' references the floating-point column '{}', whose "
+                            "comparison semantics (notably the ordering of NaN) differ between ClickHouse and "
+                            "the external database, so it is not pushed down",
+                            predicate.formatForErrorMessage(), identifier->name());
+                    if (which.isDecimal())
+                        throw Exception(ErrorCodes::INCORRECT_QUERY,
+                            "The mutation predicate '{}' references the decimal column '{}', whose comparison "
+                            "can rescale an operand into a fixed-width integer and overflow (wrapping under "
+                            "decimal_check_overflow = 0, throwing under = 1) while the external database "
+                            "compares exactly, so it is not pushed down",
+                            predicate.formatForErrorMessage(), identifier->name());
+                }
+            }
+            else if (const auto * literal = node->as<ASTLiteral>())
+            {
+                if (!field_is_allowed(literal->value))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The mutation predicate '{}' contains a literal of type '{}', which is not among the types "
+                        "whose comparison is proven to match the external database (integer, string, UUID, boolean "
+                        "and NULL). Floating-point and decimal literals in particular can denote or match a "
+                        "different value there, so the predicate is not pushed down",
+                        predicate.formatForErrorMessage(), String(literal->value.getTypeName()));
+            }
+            for (const auto & child : node->children)
+                stack.push_back(child.get());
+        }
+    }
+
+    /// The predicate is already translatable and un-widened; the only remaining
+    /// divergence is a column whose remote type/collation compares differently.
+    if (column_checker)
+    {
+        const auto classify = [](const String & name) -> std::optional<ExternalDatabaseMutationColumnUsage>
+        {
+            if (name == "equals" || name == "notEquals" || name == "in" || name == "notIn")
+                return ExternalDatabaseMutationColumnUsage::Equality;
+            if (name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals")
+                return ExternalDatabaseMutationColumnUsage::Ordering;
+            if (name == "like" || name == "notLike")
+                return ExternalDatabaseMutationColumnUsage::Pattern;
+            if (name == "isNull" || name == "isNotNull")
+                return ExternalDatabaseMutationColumnUsage::IsNull;
+            return {};
+        };
+
+        std::function<void(const IAST *)> visit = [&](const IAST * node)
+        {
+            checkStackSize();
+
+            /// A bare column reached here is a truth value (`WHERE flag`),
+            /// validated by no comparison, so fail closed.
+            if (const auto * bare = node->as<ASTIdentifier>())
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "The mutation predicate '{}' uses column '{}' directly as a condition; only a "
+                    "comparison on a supported column can be pushed down to the external database",
+                    predicate.formatForErrorMessage(), bare->name());
+
+            const auto * function = node->as<ASTFunction>();
+            const auto usage = function ? classify(function->name) : std::nullopt;
+
+            if (!function || !usage || !function->arguments)
+            {
+                /// `and`/`or`/`not` and any other node: descend to the comparisons beneath it.
+                for (const auto & child : node->children)
+                    visit(child.get());
+                return;
+            }
+
+            const auto & args = function->arguments->children;
+
+            /// A row-null test on a tuple (`(a, b) IS NULL`) tests the fields,
+            /// while ClickHouse tests the tuple value; only a plain-column null test matches.
+            if (*usage == ExternalDatabaseMutationColumnUsage::IsNull)
+            {
+                const auto * identifier = args.size() == 1 ? args[0]->as<ASTIdentifier>() : nullptr;
+                if (!identifier)
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "A NULL test (IS NULL / IS NOT NULL) in the mutation predicate '{}' can be pushed "
+                        "down to the external database only on a plain column, not on a tuple or "
+                        "expression, because the two engines evaluate it differently",
+                        predicate.formatForErrorMessage());
+                column_checker(identifier->name(), *usage);
+                return;
+            }
+
+            /// True if a subtree references a table column; tells a row of
+            /// columns (`(a, b)`) from a pure-literal operand (an `IN` set or literal row).
+            std::function<bool(const IAST *)> references_column = [&](const IAST * subtree) -> bool
+            {
+                checkStackSize();
+                if (subtree->as<ASTIdentifier>())
+                    return true;
+                for (const auto & child : subtree->children)
+                    if (references_column(child.get()))
+                        return true;
+                return false;
+            };
+
+            /// Only scalar-column comparisons push down.
+            std::function<void(const IAST *)> handle_operand = [&](const IAST * operand)
+            {
+                checkStackSize();
+                if (const auto * identifier = operand->as<ASTIdentifier>())
+                {
+                    column_checker(identifier->name(), *usage);
+                    return;
+                }
+                if (const auto * nested = operand->as<ASTFunction>();
+                    nested && (classify(nested->name) || nested->name == "and" || nested->name == "or" || nested->name == "not"))
+                {
+                    visit(operand);
+                    return;
+                }
+                if (references_column(operand))
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "The mutation predicate '{}' compares a tuple/row value that references a column; "
+                        "only scalar-column comparisons can be pushed down to the external database, "
+                        "because row comparison and membership evaluate NULLs differently in the two engines",
+                        predicate.formatForErrorMessage());
+            };
+            for (const auto & argument : args)
+                handle_operand(argument.get());
+        };
+        visit(where.get());
+    }
+
+    dropAliases(where);
+
+    WriteBufferFromOwnString out;
+    IAST::FormatSettings format_settings(
+        /*one_line=*/ true,
+        /*identifier_quoting_rule=*/ IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/ identifier_quoting_style,
+        /*show_secrets_=*/ true,
+        /*literal_escaping_style=*/ literal_escaping_style);
+    where->format(out, format_settings);
+    return out.str();
 }
 
 }

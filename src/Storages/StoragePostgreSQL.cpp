@@ -10,11 +10,13 @@
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/thread_local_rng.h>
+#include <Common/ThreadPool.h>
 
 #include <Core/Settings.h>
 #include <Core/PostgreSQL/PoolWithFailover.h>
 #include <Core/PostgreSQL/bytea.h>
 
+#include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
@@ -34,7 +36,9 @@
 
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
+#include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -47,6 +51,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
+#include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/TableNameOrQuery.h>
 #include <Storages/transformQueryForExternalDatabase.h>
@@ -57,14 +62,24 @@
 #include <Databases/PostgreSQL/fetchPostgreSQLTableStructure.h>
 
 #include <base/range.h>
+#include <base/scope_guard.h>
 
 #include <boost/algorithm/string/join.hpp>
+#include <fmt/format.h>
+
+#include <array>
+#include <condition_variable>
+#include <mutex>
+#include <unordered_map>
+
+#include <libpq-fe.h>
 
 
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_postgresql_mutations;
     extern const SettingsBool external_table_functions_use_nulls;
     extern const SettingsUInt64 glob_expansion_max_elements;
     extern const SettingsBool postgresql_decode_bytea;
@@ -85,12 +100,189 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_QUERY;
+    extern const int LOGICAL_ERROR;
+    extern const int POSTGRESQL_CONNECTION_FAILURE;
+    extern const int POSTGRESQL_QUERY_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
 {
 /// Infer the structure of a result of a user-provided query by running it with `LIMIT 0` on the PostgreSQL side.
 ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const String & query, bool use_nulls);
+}
+
+namespace
+{
+
+/// Stable built-in PostgreSQL type OIDs (from `pg_type.h`), used to vet a
+/// remote column's type before a DELETE predicate referencing it is pushed down.
+constexpr pqxx::oid PG_TYPE_OID_INT8 = 20;
+constexpr pqxx::oid PG_TYPE_OID_INT2 = 21;
+constexpr pqxx::oid PG_TYPE_OID_INT4 = 23;
+constexpr pqxx::oid PG_TYPE_OID_TEXT = 25;
+constexpr pqxx::oid PG_TYPE_OID_VARCHAR = 1043;
+constexpr pqxx::oid PG_TYPE_OID_UUID = 2950;
+
+struct RemoteColumnForMutation
+{
+    pqxx::oid type_oid = 0;
+    bool collation_is_deterministic = true;
+    bool is_nullable = true;
+};
+
+/// Read each column's type OID and collation determinism in the delete's
+/// transaction/snapshot. The relation is cast to `regclass` as the delete does,
+/// so a missing table raises `42P01`. `collisdeterministic` needs PG 12+, older servers are all-deterministic.
+std::unordered_map<String, RemoteColumnForMutation>
+fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
+{
+    const bool has_collation_determinism = tx.conn().server_version() >= 120000;
+    const String determinism = has_collation_determinism ? "COALESCE(c.collisdeterministic, true)" : "true";
+
+    const String query = fmt::format(
+        "SELECT a.attname, a.atttypid, {}, a.attnotnull "
+        "FROM pg_attribute a "
+        "LEFT JOIN pg_collation c ON c.oid = a.attcollation "
+        "WHERE a.attrelid = {}::regclass AND NOT a.attisdropped AND a.attnum > 0",
+        determinism, tx.quote(quoted_table));
+
+    std::unordered_map<String, RemoteColumnForMutation> columns;
+    const pqxx::result rows = tx.exec(query);
+    /// The row iterator yields a lightweight `row_ref` by value; bind by value
+    /// (a reference would bind a temporary, which `-Wrange-loop-bind-reference`
+    /// rejects).
+    for (const auto row : rows)
+        columns.emplace(
+            row[0].as<std::string>(),
+            RemoteColumnForMutation{
+                .type_oid = row[1].as<pqxx::oid>(),
+                .collation_is_deterministic = row[2].as<bool>(),
+                .is_nullable = !row[3].as<bool>()});
+    return columns;
+}
+
+/// Throw unless the remote column's comparison is provably identical to the
+/// ClickHouse column's for this usage, so the DELETE removes exactly the
+/// selected rows. Fail-closed allowlist: integer and uuid, text/varchar under
+/// equality with a deterministic collation, nullable remote needs Nullable.
+void checkRemoteColumnEquivalenceForDelete(
+    const String & column,
+    ExternalDatabaseMutationColumnUsage usage,
+    const NamesAndTypesList & clickhouse_columns,
+    const std::unordered_map<String, RemoteColumnForMutation> & remote_columns,
+    const String & table)
+{
+    DataTypePtr clickhouse_type;
+    for (const auto & name_and_type : clickhouse_columns)
+        if (name_and_type.name == column)
+        {
+            clickhouse_type = name_and_type.type;
+            break;
+        }
+
+    const auto remote_it = remote_columns.find(column);
+
+    auto reject = [&](const String & reason)
+    {
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "The DELETE predicate cannot be pushed down to PostgreSQL: column '{}.{}' {}",
+            table, column, reason);
+    };
+
+    if (!clickhouse_type || remote_it == remote_columns.end())
+    {
+        reject("could not be resolved to a PostgreSQL column");
+        return;
+    }
+
+    const auto & remote = remote_it->second;
+
+    /// A remote NULL is read as the column default for a non-Nullable
+    /// ClickHouse type, so a predicate on it can match
+    /// different rows. Require a Nullable ClickHouse column whenever the remote
+    /// is nullable. Applies to every usage.
+    if (remote.is_nullable && !isNullableOrLowCardinalityNullable(clickhouse_type))
+        reject("is nullable in PostgreSQL but the ClickHouse column is not Nullable");
+
+    /// Restrict IS NULL / IS NOT NULL to the scalar OIDs.
+    if (usage == ExternalDatabaseMutationColumnUsage::IsNull)
+    {
+        switch (remote.type_oid)
+        {
+            case PG_TYPE_OID_INT2:
+            case PG_TYPE_OID_INT4:
+            case PG_TYPE_OID_INT8:
+            case PG_TYPE_OID_UUID:
+            case PG_TYPE_OID_TEXT:
+            case PG_TYPE_OID_VARCHAR:
+                return;
+            default:
+                reject(fmt::format(
+                    "has an unsupported PostgreSQL type (OID {}) for an IS NULL / IS NOT NULL test",
+                    remote.type_oid));
+                return;
+        }
+    }
+
+    const WhichDataType which(removeLowCardinalityAndNullable(clickhouse_type));
+
+    if (usage == ExternalDatabaseMutationColumnUsage::Pattern)
+    {
+        reject("is used with LIKE/NOT LIKE, which is not pushed down for deletes");
+        return;
+    }
+
+    switch (remote.type_oid)
+    {
+        case PG_TYPE_OID_INT2:
+        case PG_TYPE_OID_INT4:
+        case PG_TYPE_OID_INT8:
+        {
+            /// The remote value is read into the CH column via `static_cast`, so the CH type must hold the whole remote int range without
+            /// narrowing or sign change; else the row CH sees (`255` as `Int8` -> -1) differs from the remote. Require a signed CH int as wide.
+            if (!which.isInteger())
+                reject("is an integer in PostgreSQL but not an integer in ClickHouse");
+            const int remote_bits
+                = remote.type_oid == PG_TYPE_OID_INT2 ? 16 : (remote.type_oid == PG_TYPE_OID_INT4 ? 32 : 64);
+            int clickhouse_signed_bits = 0;
+            if (which.isInt8())
+                clickhouse_signed_bits = 8;
+            else if (which.isInt16())
+                clickhouse_signed_bits = 16;
+            else if (which.isInt32())
+                clickhouse_signed_bits = 32;
+            else if (which.isInt64())
+                clickhouse_signed_bits = 64;
+            else if (which.isInt128())
+                clickhouse_signed_bits = 128;
+            else if (which.isInt256())
+                clickhouse_signed_bits = 256;
+            if (clickhouse_signed_bits < remote_bits)
+                reject(fmt::format(
+                    "is a {}-bit PostgreSQL integer that the ClickHouse column cannot hold without "
+                    "narrowing or a sign change",
+                    remote_bits));
+            return;
+        }
+        case PG_TYPE_OID_UUID:
+            if (!which.isUUID())
+                reject("is a uuid in PostgreSQL but not a UUID in ClickHouse");
+            return;
+        case PG_TYPE_OID_TEXT:
+        case PG_TYPE_OID_VARCHAR:
+            if (!which.isString())
+                reject("is text in PostgreSQL but not String in ClickHouse");
+            if (usage != ExternalDatabaseMutationColumnUsage::Equality)
+                reject("is a text column compared with an ordering operator");
+            if (!remote.collation_is_deterministic)
+                reject("is a text column with a non-deterministic collation");
+            return;
+        default:
+            reject(fmt::format("has an unsupported PostgreSQL type (OID {}) for delete pushdown", remote.type_oid));
+    }
+}
+
 }
 
 StoragePostgreSQL::StoragePostgreSQL(
@@ -696,6 +888,184 @@ SinkToStoragePtr StoragePostgreSQL::write(
         local_context->getSettingsRef()[Setting::postgresql_decode_bytea]);
 }
 
+void StoragePostgreSQL::checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const
+{
+    if (commands.empty())
+        return;
+
+    if (!settings[Setting::allow_experimental_postgresql_mutations])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Mutations (DELETE/UPDATE) on the PostgreSQL table engine are experimental and disabled by "
+            "default. Set `allow_experimental_postgresql_mutations = 1` to enable them.");
+
+    if (remote_table_or_query.isQuery())
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Cannot mutate a PostgreSQL table representing the result of a query");
+
+    if (commands.size() > 1)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Mutations cannot be combined for the PostgreSQL table engine");
+
+    if (commands.front().type != MutationCommand::Type::DELETE)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only the DELETE mutation is supported for the PostgreSQL table engine");
+}
+
+void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr local_context)
+{
+    if (commands.empty())
+        return;
+
+    checkMutationIsPossible(commands, local_context->getSettingsRef());
+
+    /// Hoisted into a local: `ast` reparses `ast_text` on every call.
+    const auto alter_command = commands.front().ast();
+    if (!alter_command || !alter_command->predicate)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The DELETE mutation command has no predicate");
+
+    /// Bound to a local: `getInMemoryMetadataPtr` returns a handle whose
+    /// `operator->` is deleted on an rvalue, so it must outlive the member access.
+    const auto metadata = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
+    const NamesAndTypesList clickhouse_columns = metadata->getColumns().getAllPhysical();
+
+    auto connection_holder = pool->get();
+    auto & connection = connection_holder->get();
+
+    /// `pqxx::table_path` is a `std::initializer_list` whose backing array dies
+    /// at the end of the full-expression; pass the braced list straight to
+    /// `quote_table` so it stays alive for the call, since a variable first
+    /// would dangle (`-Wdangling`).
+    const String quoted_table = remote_table_schema.empty()
+        ? connection.quote_table({remote_table_or_query.getTableName()})
+        : connection.quote_table({remote_table_schema, remote_table_or_query.getTableName()});
+
+    /// Lets `KILL QUERY` and `max_execution_time` interrupt a statement blocked on a remote lock.
+    const QueryStatusPtr query_status = local_context->getProcessListElement();
+
+    /// Executed in a single transaction; returns only after PostgreSQL confirms
+    /// the commit. Never retried.
+    try
+    {
+        pqxx::work tx(connection);
+
+        /// `LOCK TABLE`, `exec` and `commit` all block and libpqxx can't
+        /// interrupt them, so a watcher thread sends `PQcancel` while the query
+        /// is killed, set up before the lock to keep a waiting delete killable.
+        /// Re-issued until done, since one early cancel interrupts nothing.
+        auto cancel_handle = makeCancelHandle(tx);
+        std::mutex watcher_mutex;
+        std::condition_variable watcher_cv;
+        bool statement_finished = false;
+
+        ThreadFromGlobalPool cancel_watcher([&]
+        {
+            std::unique_lock lock(watcher_mutex);
+            while (!statement_finished)
+            {
+                if (query_status && query_status->isKilled())
+                {
+                    std::array<char, 256> error{};
+                    if (!PQcancel(cancel_handle.get(), error.data(), static_cast<int>(error.size())))
+                        LOG_WARNING(log, "Cannot cancel the PostgreSQL statement: {}", error.data());
+                }
+                watcher_cv.wait_for(lock, std::chrono::milliseconds(100));
+            }
+        });
+
+        SCOPE_EXIT({
+            {
+                std::lock_guard lock(watcher_mutex);
+                statement_finished = true;
+            }
+            watcher_cv.notify_all();
+            cancel_watcher.join();
+        });
+
+        /// A kill that landed while acquiring the connection or running `BEGIN`
+        /// must stop before anything is sent: nothing applied yet, so fail closed.
+        if (query_status)
+            query_status->throwIfKilled();
+
+        /// Blocks an `ALTER` (`ACCESS EXCLUSIVE`) until commit, so the schema
+        /// checked below holds. `DELETE`'s own mode, so `DELETE` privilege is
+        /// enough (`ACCESS SHARE` needs table `SELECT` before PostgreSQL 16).
+        /// Taken before the catalog read; a missing relation -> `42P01`.
+        tx.exec("LOCK TABLE " + quoted_table + " IN ROW EXCLUSIVE MODE");
+
+        /// Translate the predicate against the column types/collations read in
+        /// THIS transaction, so the validated schema is the one the delete runs
+        /// against. Translated in full or the query fails, and each column must
+        /// be provably equivalent.
+        const auto remote_columns = fetchRemoteColumnsForMutation(tx, quoted_table);
+        const String table_name = getStorageID().getFullTableName();
+        const String where = transformMutationPredicateForExternalDatabase(
+            *alter_command->predicate,
+            clickhouse_columns,
+            IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
+            LiteralEscapingStyle::PostgreSQL,
+            local_context,
+            [&](const String & column, ExternalDatabaseMutationColumnUsage usage)
+            {
+                checkRemoteColumnEquivalenceForDelete(
+                    column, usage, clickhouse_columns, remote_columns, table_name);
+            });
+
+        const String query = fmt::format("DELETE FROM {} WHERE {}", quoted_table, where);
+        LOG_TRACE(log, "Query: {}", query);
+
+        /// A kill during the lock or translation stops before the DELETE is
+        /// sent, not after: it would take row locks and fire triggers.
+        if (query_status)
+            query_status->throwIfKilled();
+
+        const auto result = tx.exec(query);
+
+        /// A kill after the statement but before the commit must not commit:
+        /// throwing here rolls the transaction back, so an interrupted delete
+        /// applies nothing.
+        if (query_status)
+            query_status->throwIfKilled();
+
+        tx.commit();
+        LOG_DEBUG(log, "Deleted {} rows on the PostgreSQL side", result.affected_rows());
+    }
+    catch (const pqxx::in_doubt_error & e)
+    {
+        connection_holder->setBroken();
+        throw Exception(ErrorCodes::POSTGRESQL_QUERY_ERROR,
+            "The outcome of the PostgreSQL transaction is unknown: the connection failed while its COMMIT was in progress. "
+            "The DELETE may or may not have been applied; it is not retried automatically. Error: {}", e.what());
+    }
+    catch (const pqxx::statement_completion_unknown & e)
+    {
+        connection_holder->setBroken();
+        throw Exception(ErrorCodes::POSTGRESQL_QUERY_ERROR,
+            "The outcome of the PostgreSQL statement is unknown: the connection failed while it was executing. "
+            "The DELETE may or may not have been applied; it is not retried automatically. Error: {}", e.what());
+    }
+    catch (const pqxx::broken_connection & e)
+    {
+        connection_holder->setBroken();
+        throw Exception(ErrorCodes::POSTGRESQL_CONNECTION_FAILURE,
+            "The connection to PostgreSQL failed before the transaction was committed, so nothing was applied. Error: {}", e.what());
+    }
+    catch (const pqxx::sql_error & e)
+    {
+        /// A statement cancelled by `KILL QUERY` or `max_execution_time`
+        /// returns a `query_canceled` error (the watcher sent `PQcancel`);
+        /// report it as the cancellation it is, not a generic PG error.
+        /// PostgreSQL rolled the transaction back.
+        if (query_status)
+            query_status->throwIfKilled();
+        /// Also `pqxx::transaction_rollback`: a deadlock or serialization failure ends here,
+        /// rolled back on the PostgreSQL side and reported to the caller.
+        throw Exception(ErrorCodes::POSTGRESQL_QUERY_ERROR,
+            "PostgreSQL returned an error (SQLSTATE {}): {}", e.sqlstate(), e.what());
+    }
+    catch (const pqxx::failure & e)
+    {
+        connection_holder->setBroken();
+        throw Exception(ErrorCodes::POSTGRESQL_QUERY_ERROR, "PostgreSQL error: {}", e.what());
+    }
+}
+
 postgres::ConnectionSSLParams StoragePostgreSQL::getSSLParams(const NamedCollection & named_collection)
 {
     /// A path to a certificate or a key is only accepted from the server configuration file: the
@@ -1037,7 +1407,7 @@ void registerStoragePostgreSQL(StorageFactory & factory)
     },
     Documentation{
         .description = R"DOCS_MD(
-The PostgreSQL engine allows `SELECT` and `INSERT` queries on data stored on a remote PostgreSQL server.
+The PostgreSQL engine allows `SELECT`, `INSERT` and `DELETE` queries on data stored on a remote PostgreSQL server.
 
 <Note>
 Currently, only PostgreSQL versions 12 and up are supported for the table engine.
@@ -1190,6 +1560,18 @@ SETTINGS postgresql_connection_pool_size = 32, postgresql_connection_pool_auto_c
 Simple `WHERE` clauses such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` are executed on the PostgreSQL server.
 
 All joins, aggregations, sorting, and `IN [ array ]` conditions are executed in ClickHouse after the query to PostgreSQL finishes. The `LIMIT` sampling constraint is pushed to PostgreSQL only when it is safe and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled; otherwise, it is executed in ClickHouse.
+
+## Deleting rows {#deleting-rows}
+
+<Note>
+Deleting rows from a PostgreSQL table engine is an experimental feature and is disabled by default. To run `DELETE FROM ...` or `ALTER TABLE ... DELETE`, you must enable [`allow_experimental_postgresql_mutations = 1`](/reference/settings/session-settings#allow_experimental_postgresql_mutations).
+</Note>
+
+`DELETE FROM pg_table WHERE ...` and `ALTER TABLE pg_table DELETE WHERE ...` are executed as a single `DELETE FROM ... WHERE ...` statement on the PostgreSQL side, in its own transaction. The query returns success only after PostgreSQL confirms the commit, and it is never retried automatically: if the connection fails while the commit is in progress, the query fails reporting that the outcome is unknown.
+
+The `WHERE` predicate must be translated into PostgreSQL SQL in full: unlike `SELECT`, a predicate is never split into a remote and a local part, because weakening it would delete rows the query did not ask to delete. A query whose predicate contains expressions with no PostgreSQL form fails with `INCORRECT_QUERY` (constant expressions are folded into literals first, so they are fine). A table backed by a query (see below) cannot be mutated. `UPDATE` is not supported yet.
+
+A `SELECT` re-checks the pushed-down predicate locally, so it can push a comparison optimistically; a `DELETE` cannot, so it is pushed down only when every column it compares is provably equivalent between ClickHouse and PostgreSQL. The predicate's remote column types and collations are read inside the delete's own transaction and checked against the ClickHouse columns. The initial version supports integer and `uuid` columns, and `text`/`varchar` columns compared only with `=`, `!=` or `IN` under a deterministic collation; a nullable remote column additionally requires a `Nullable` ClickHouse column (a remote `NULL` is otherwise read as the column default, which changes which rows a predicate matches). Any other column or comparison (decimals, floats, booleans, dates, timestamps, `char(n)`, text ordering or `LIKE`, non-deterministic collations) fails with `INCORRECT_QUERY` rather than risk deleting rows ClickHouse would not have matched.
 
 ## Passing a query instead of a table name {#passing-a-query}
 

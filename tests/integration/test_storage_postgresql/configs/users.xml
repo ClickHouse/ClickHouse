@@ -1,10 +1,19 @@
 <clickhouse>
+    <profiles>
+        <default>
+            <!-- The PostgreSQL engine DELETE/UPDATE pushdown is gated behind this experimental
+                 opt-in; enable it so the delete tests exercise the feature. -->
+            <allow_experimental_postgresql_mutations>1</allow_experimental_postgresql_mutations>
+        </default>
+    </profiles>
     <users>
         <default>
             <password></password>
             <profile>default</profile>
             <named_collection_control>1</named_collection_control>
             <show_named_collections_secrets>1</show_named_collections_secrets>
+            <!-- To create a restricted user in the DELETE access tests. -->
+            <access_management>1</access_management>
         </default>
     </users>
 </clickhouse>

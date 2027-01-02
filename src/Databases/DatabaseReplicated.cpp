@@ -3439,6 +3439,20 @@ bool DatabaseReplicated::shouldReplicateQuery(const ContextPtr & query_context, 
         return table->supportsReplication();
     };
 
+    /// An external-database table (PostgreSQL, MySQL, ...) is shared by every
+    /// replica: they point at the same remote. A data mutation must run once,
+    /// not go in the retried DDL log that would re-send a non-idempotent
+    /// statement per replica; metadata still replicates.
+    const auto is_external_database_table = [&](const ASTPtr & ast)
+    {
+        auto table_id = query_context->resolveStorageID(ast, Context::ResolveOrdinary);
+        StoragePtr table = DatabaseCatalog::instance().getTable(table_id, query_context);
+
+        /// Classify what the mutation changes: a view, alias or proxy hands it
+        /// on, e.g. a materialized view to its PostgreSQL inner table.
+        return IStorage::tryGetFinalStorageForMutations(table, query_context)->isExternalDatabase();
+    };
+
     const auto has_many_shards = [&]()
     {
         /// If there is only 1 shard then there is no need to replicate some queries.
@@ -3460,7 +3474,11 @@ bool DatabaseReplicated::shouldReplicateQuery(const ContextPtr & query_context, 
         if (is_keeper_map_table(query_ptr) && !alter->isSettingsOrCommentAlter())
             return false;
 
-        if (has_many_shards() || !is_replicated_table(query_ptr))
+        /// For an external-database table skip the `!is_replicated_table`
+        /// "replicate it" shortcut: fall through to the command-type split so a
+        /// metadata ALTER still replicates while a data mutation (`ALTER ...
+        /// DELETE`/`UPDATE`) runs once.
+        if (!is_external_database_table(query_ptr) && (has_many_shards() || !is_replicated_table(query_ptr)))
             return true;
 
         try
@@ -3493,6 +3511,11 @@ bool DatabaseReplicated::shouldReplicateQuery(const ContextPtr & query_context, 
     if (query_ptr->as<const ASTDeleteQuery>() || query_ptr->as<const ASTUpdateQuery>())
     {
         if (is_keeper_map_table(query_ptr))
+            return false;
+
+        /// Runs once on the shared remote, not per replica (see
+        /// `is_external_database_table`).
+        if (is_external_database_table(query_ptr))
             return false;
 
         return has_many_shards() || !is_replicated_table(query_ptr);
