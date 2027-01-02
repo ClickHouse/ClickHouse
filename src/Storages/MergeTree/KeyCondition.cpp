@@ -3732,6 +3732,21 @@ static bool castKeptEveryValue(
 }
 
 
+/// `castKeptEveryValue` for a cast that `canBeSafelyCast` allows. It can change only a `Bool` that holds a byte
+/// other than 0 and 1: a cast into another type with a `Bool`, such as `Nullable(Bool)`, turns it into 1.
+static bool safeCastKeptEveryValue(
+    const ColumnPtr & column, const DataTypePtr & type, const ColumnPtr & cast_column, const DataTypePtr & cast_type)
+{
+    if (!anyInTypeTree(*cast_type, [](const IDataType & node) { return isBool(node.getPtr()) || isSimpleAggregateFunctionOfBool(node); }))
+        return true;
+
+    for (size_t i = 0, size = column->size(); i < size; ++i)
+        if ((*cast_column)[i] != (*column)[i])
+            return castKeptEveryValue(column, type, cast_column, cast_type);
+    return true;
+}
+
+
 /// Cast column to target_type and fail if the cast introduces NULLs.
 ///
 /// `out_is_exact` reports whether every value also survived the cast unchanged. A value that fits the
@@ -3747,7 +3762,10 @@ static bool castColumnWithoutNulls(
 
     if (canBeSafelyCast(type, target_type))
     {
-        column = castColumnAccurate({column, type, ""}, target_type);
+        const ColumnPtr cast_column = castColumnAccurate({column, type, ""}, target_type);
+        if (!safeCastKeptEveryValue(column, type, cast_column, target_type))
+            return false;
+        column = cast_column;
         type = target_type;
         return true;
     }
@@ -4625,6 +4643,8 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (canBeSafelyCast(set_element_type, key_column_type))
         {
             transformed_set_columns[set_element_index] = castColumn({set_column, set_element_type, {}}, key_column_type);
+            if (!safeCastKeptEveryValue(set_column, set_element_type, transformed_set_columns[set_element_index], key_column_type))
+                return false;
             continue;
         }
 

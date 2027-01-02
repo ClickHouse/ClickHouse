@@ -101,7 +101,7 @@ static bool equals(const DataTypes & lhs, const DataTypes & rhs)
 
     for (size_t i = 0; i < size; ++i)
     {
-        if (!lhs[i]->equals(*rhs[i]))
+        if (!isSameType(*lhs[i], *rhs[i]))
             return false;
     }
 
