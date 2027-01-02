@@ -28,7 +28,7 @@ namespace DB
 /// A stream takes a `Reader` for one append and offers its sample after releasing the reader.
 /// Each sample belongs to one generation, even when one table replaces another.
 /// Samples decide when to enable, replace or retire the table. Wide keys point into the buckets, so
-/// the caller must call `finish` before releasing any bucket.
+/// the caller must call `finish` before releasing any bucket, including on a spill.
 template <typename Key, typename Hashes>
 class SharedKeyCache
 {
@@ -308,7 +308,7 @@ public:
             LOG_TRACE(log, "Retired shared key cache after rejecting {} of {} keys", sample->rejected(), sample->lookups());
     }
 
-    /// Waits for readers before the final build can drain buckets. A stream that reports
+    /// Waits for readers before a spill or the final build can drain buckets. A stream that reports
     /// its sample after this point cannot restart the cache.
     void finish()
     {

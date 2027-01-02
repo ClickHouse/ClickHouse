@@ -1,6 +1,8 @@
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
 
 #include <Columns/ColumnVector.h>
+#include <Interpreters/DiskSet/Builder.h>
+#include <Interpreters/DiskSet/DiskSet.h>
 #include <Common/assert_cast.h>
 
 
@@ -17,26 +19,49 @@ AdaptiveSet::~AdaptiveSet() = default;
 
 size_t AdaptiveSet::getTotalRowCount() const
 {
-    return std::visit([](const auto & form) { return form->size(); }, keys);
+    if (const auto * keys_on_disk = std::get_if<KeysOnDisk>(&keys))
+        return (*keys_on_disk)->getTotalRowCount();
+    return std::visit([](const auto & form) { return form->size(); }, std::get<KeysInMemory>(keys));
 }
 
 size_t AdaptiveSet::getTotalByteCount() const
 {
-    return std::visit([](const auto & form) { return form->getBufferSizeInBytes(); }, keys);
+    if (const auto * keys_on_disk = std::get_if<KeysOnDisk>(&keys))
+        return (*keys_on_disk)->getTotalByteCount();
+    return std::visit([](const auto & form) { return form->getBufferSizeInBytes(); }, std::get<KeysInMemory>(keys));
+}
+
+size_t AdaptiveSet::allocatedBytes() const
+{
+    return std::visit([](const auto & form) -> size_t
+    {
+        if constexpr (requires { form->allocatedBytes(); })
+            return form->allocatedBytes();
+        else
+            return form->getBufferSizeInBytes();
+    }, std::get<KeysInMemory>(keys));
 }
 
 void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UInt8> found) const
 {
+    if (const auto * keys_on_disk = std::get_if<KeysOnDisk>(&keys))
+    {
+        const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/std::nullopt);
+        (*keys_on_disk)->containsBatch(*fingerprints, found);
+        return;
+    }
+
     std::visit([&]<typename Form>(const std::unique_ptr<Form> & form)
     {
         const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/std::nullopt);
         const auto & data = assert_cast<const ColumnVector<typename Form::key_type> &>(*fingerprints).getData();
         form->containsBatch({data.data(), data.size()}, found);
-    }, keys);
+    }, std::get<KeysInMemory>(keys));
 }
 
 void AdaptiveSet::decode(MutableColumns & key_columns, const IColumn * distinct_fingerprints) const
 {
+    chassert(isInMemory());
     if (distinct_fingerprints)
     {
         encoding.decode(*distinct_fingerprints, key_columns);
@@ -49,7 +74,26 @@ void AdaptiveSet::decode(MutableColumns & key_columns, const IColumn * distinct_
         auto fingerprints = ColumnVector<typename Form::key_type>::create();
         form->appendKeysTo(fingerprints->getData());
         encoding.decode(*fingerprints, key_columns);
-    }, keys);
+    }, std::get<KeysInMemory>(keys));
+}
+
+std::unique_ptr<AdaptiveSet> AdaptiveSet::spill(DiskSetBuilder & builder, size_t max_rows) const
+{
+    chassert(isInMemory());
+    std::visit([&]<typename Form>(const std::unique_ptr<Form> & form)
+    {
+        using Key = typename Form::key_type;
+        auto column = ColumnVector<Key>::create();
+        form->forEachValue([&](Key key)
+        {
+            column->getData().push_back(key);
+            if (column->size() == max_rows)
+                builder.add(std::exchange(column, ColumnVector<Key>::create()));
+        });
+        if (!column->empty())
+            builder.add(std::move(column));
+    }, std::get<KeysInMemory>(keys));
+    return std::make_unique<AdaptiveSet>(encoding, builder.finish());
 }
 
 }

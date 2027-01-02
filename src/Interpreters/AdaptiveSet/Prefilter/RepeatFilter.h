@@ -44,11 +44,31 @@ public:
         }
     }
 
-    /// Offers the stream's sample after the append releases its reader.
+    /// Offers the stream's sample once the builder has checked whether the buffered keys should spill.
     void mergeCacheSample() { shared_cache.mergeSample(sample); }
 
     /// Moves the keys of the set to `buffered`. Call it before the buckets are read.
     void finish(Buffered & buffered) { moveLocalKeys(buffered); }
+
+    /// Passes the keys of the set in batches of at most `max_rows`, and frees the set. Each batch stays valid
+    /// until `consume` returns.
+    template <typename Consume>
+    void drainLocalKeys(size_t max_rows, Consume && consume)
+    {
+        chassert(max_rows);
+        PaddedPODArray<Key> batch;
+        local_keys.takeKeys([&](Key key)
+        {
+            batch.push_back(key);
+            if (batch.size() == max_rows)
+            {
+                consume(std::span<const Key>{batch.data(), batch.size()});
+                batch.clear();
+            }
+        });
+        if (!batch.empty())
+            consume(std::span<const Key>{batch.data(), batch.size()});
+    }
 
     /// The exact number of distinct keys in the set.
     [[nodiscard]] size_t getLocalDistinctCount() const { return local_keys.size(); }

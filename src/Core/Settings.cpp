@@ -4635,7 +4635,7 @@ See [IN in external memory](/reference/statements/in#in-in-external-memory).
 Builds the set of `IN` with a subquery on the threads that read it. It applies to fixed-size keys of up to 32 bytes.
 The threads remove repeated keys and build the hash table in parallel, one partition at a time.
 Short keys use a flag for each possible value. Dense keys can use a bitmap, and small sets fit in one table.
-The parallel build keeps the set in memory and ignores `max_bytes_before_external_set` and `max_bytes_ratio_before_external_set`.
+When the set spills, each thread sorts its own keys before they are written to disk.
 )", 0, \
         {"27.1", false, false, "New setting to build the set of `IN` with a subquery on all the threads that read the subquery."}) \
     \
@@ -5223,7 +5223,7 @@ Possible values:
 - Any positive integer. Recommended range of values: \[1000, 100000\].
 )", 0) \
     DECLARE(UInt64ZeroOrAtLeastTwo, max_external_merge_fan_in, 64, R"(
-Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT` and external `LIMIT BY`. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
+Limits the number of temporary files merged simultaneously for external sorting, including sorting for `full_sorting_merge` joins, external `DISTINCT`, external `LIMIT BY` and the sets of `IN` that spill to disk. A set of `IN` reads files whose keys do not overlap one after another, so they count as one file: a set whose keys arrive in order needs no intermediate merges. Any remaining in-memory run joins only the final merge and does not count toward this limit. Larger collections are reduced through intermediate merges on disk, which combine the smallest files first to minimize the amount of data rewritten.
 
 Smaller nonzero values reduce the number of active readers but can require more disk I/O. This setting does not change the spill threshold or bound total query memory.
 

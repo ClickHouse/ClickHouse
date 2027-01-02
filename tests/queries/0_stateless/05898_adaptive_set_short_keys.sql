@@ -3,7 +3,6 @@
 -- blocks give several streams.
 
 SET enable_adaptive_set = 1, max_threads = 4, max_block_size = 1000;
-SET max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 
 -- Keys of 1 byte: 64 of the 256 values.
 SELECT count() FROM numbers(1000) WHERE toUInt8(number) IN (SELECT toUInt8(number * 4) FROM numbers_mt(20000))

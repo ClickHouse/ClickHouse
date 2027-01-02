@@ -91,6 +91,9 @@ public:
 
     void releaseStreams() override { decltype(streams){}.swap(streams); }
 
+    [[nodiscard]] ProcessorMemoryStats getMemoryStats() const override { return {}; }
+    size_t spill() override { return 0; }
+
 private:
     using Values = FixedHashSet<Key>;
 

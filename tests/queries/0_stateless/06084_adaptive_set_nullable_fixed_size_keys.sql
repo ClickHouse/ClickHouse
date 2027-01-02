@@ -43,3 +43,9 @@ WHERE (if(number % 7 = 0, NULL, intHash64(number % 3000)), toUInt8(number % 3))
 SELECT 'wide part', count() FROM numbers(20000)
 WHERE (if(number % 7 = 0, NULL, toUInt128(number % 3000)), toUInt8(number % 3))
     IN (SELECT if(number % 3 = 0, NULL, toUInt128(number % 3000)), toUInt8(number % 3) FROM numbers(6000));
+
+-- The set on disk packs its keys and its probes the same way.
+SELECT 'flags on disk', count() FROM numbers(20000)
+WHERE (if(number % 7 = 0, NULL, toUInt8(number % 200)), if(number % 11 = 0, NULL, toUInt16(number % 1000)))
+    IN (SELECT if(number % 3 = 0, NULL, toUInt8(number % 200)), if(number % 5 = 0, NULL, toUInt16(number % 1000)) FROM numbers(6000))
+SETTINGS max_bytes_before_external_set = 1;

@@ -82,13 +82,6 @@ CreatingSetStep::CreatingSetStep(
 
 void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
-    /// A parallel build keeps the set in memory. Each stream drops its own repeats.
-    if (canBuildAdaptiveSet())
-    {
-        buildAdaptiveSet(pipeline, build_settings);
-        return;
-    }
-
     const size_t max_bytes_before_external_set = getMaxBytesBeforeExternalProcessing(
         set_settings.max_bytes_before_external_set,
         set_settings.max_bytes_ratio_before_external_set,
@@ -115,10 +108,18 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                 set_settings.temporary_files_codec),
             .min_free_disk_space = set_settings.min_free_disk_space,
             .max_block_size = set_settings.max_block_size,
+            .max_merge_fan_in = set_settings.max_external_merge_fan_in,
             .max_bytes_for_bloom_filter = set_settings.max_bytes_for_external_set_bloom_filter,
             .max_bytes_for_cache = set_settings.max_bytes_for_external_set_cache,
             .process_list_element = build_settings.process_list_element,
         };
+    }
+
+    /// Each stream of a parallel build removes its own repeats, so it needs no preliminary distinct.
+    if (canBuildAdaptiveSet())
+    {
+        buildAdaptiveSet(pipeline, build_settings, std::move(spill_settings));
+        return;
     }
 
     /// With a single input stream the set fill deduplicates just as well on its own; the pre-distinct
@@ -162,7 +163,8 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         recoverable_build);
 }
 
-void CreatingSetStep::buildAdaptiveSet(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
+void CreatingSetStep::buildAdaptiveSet(
+    QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings, SetSpillSettings spill_settings)
 {
     pipeline.dropTotalsAndExtremes();
 
@@ -199,7 +201,8 @@ void CreatingSetStep::buildAdaptiveSet(QueryPipelineBuilder & pipeline, const Bu
         : build_settings.max_threads;
 
     auto build_state = AdaptiveCreatingSetsTransform::createState(
-        set_and_key, prepared_sets_cache, recoverable_build, pipeline.getNumStreams(), max_build_workers, reads_all_rows);
+        set_and_key, prepared_sets_cache, std::move(spill_settings), recoverable_build, pipeline.getNumStreams(), max_build_workers,
+        reads_all_rows);
 
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)
