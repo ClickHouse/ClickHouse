@@ -75,6 +75,11 @@ DROP TABLE t_datetime;
 DROP TABLE IF EXISTS t_datetime64;
 CREATE TABLE t_datetime64 (d DateTime64(3, 'UTC'), x UInt8) ENGINE = MergeTree PARTITION BY d ORDER BY x;
 INSERT INTO t_datetime64 VALUES ('1900-01-01 00:00:00', 1), ('1970-01-01 00:00:00', 2), ('2024-03-01 00:00:00', 3), ('2024-03-01 01:00:00', 4), ('2024-03-01 12:34:56.789', 5);
+-- A timestamp without digits must not select the Unix epoch.
+ALTER TABLE t_datetime64 DROP PARTITION ''; -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_datetime64 DROP PARTITION '-'; -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_datetime64 DROP PARTITION '.'; -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_datetime64 DROP PARTITION '-.'; -- { serverError INVALID_PARTITION_VALUE }
 ALTER TABLE t_datetime64 DROP PARTITION '2024-02-30 00:00:00'; -- { serverError INVALID_PARTITION_VALUE }
 ALTER TABLE t_datetime64 DROP PARTITION '2024-02-29 25:00:00'; -- { serverError INVALID_PARTITION_VALUE }
 ALTER TABLE t_datetime64 DROP PARTITION '2024-13-01 00:00:00'; -- { serverError INVALID_PARTITION_VALUE }
@@ -83,9 +88,15 @@ ALTER TABLE t_datetime64 DROP PARTITION '0000-00-00 00:00:00'; -- { serverError 
 ALTER TABLE t_datetime64 DROP PARTITION '2024-03-01 12:34:56.7891'; -- { serverError INVALID_PARTITION_VALUE }
 ALTER TABLE t_datetime64 DROP PARTITION '1709296496.7891'; -- { serverError INVALID_PARTITION_VALUE }
 SELECT 'datetime64, nothing dropped', groupArray(x) FROM (SELECT x FROM t_datetime64 ORDER BY x);
+-- A timestamp can have digits only after the decimal point.
+INSERT INTO t_datetime64 VALUES ('1970-01-01 00:00:00.500', 6);
+ALTER TABLE t_datetime64 DROP PARTITION '.5';
 ALTER TABLE t_datetime64 DROP PARTITION '2024-03-01 00:00:00';
 ALTER TABLE t_datetime64 DROP PARTITION '2024-03-01 12:34:56.78900';
 ALTER TABLE t_datetime64 DROP PARTITION '1970-01-01';
+-- A numeric timestamp that explicitly spells zero still names the epoch.
+INSERT INTO t_datetime64 VALUES ('1970-01-01 00:00:00', 7);
+ALTER TABLE t_datetime64 DROP PARTITION '0.0';
 -- A `.` date separator is not a fractional point.
 ALTER TABLE t_datetime64 DROP PARTITION '2024.03.01 01:00:00.000';
 SELECT 'datetime64, valid literals', groupArray(x) FROM (SELECT x FROM t_datetime64 ORDER BY x);
