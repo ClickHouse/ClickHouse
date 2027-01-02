@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS t_compact_sizes_shared;
 DROP TABLE IF EXISTS t_compact_sizes_prewhere;
 DROP TABLE IF EXISTS t_compact_sizes_subcolumn;
 DROP TABLE IF EXISTS t_compact_sizes_heavy_path;
+DROP TABLE IF EXISTS t_compact_sizes_wide_key;
 DROP TABLE IF EXISTS t_compact_sizes_autopr;
 
 CREATE TABLE t_compact_sizes (id UInt64, n Int64, s String, j JSON, d DateTime)
@@ -130,6 +131,23 @@ SELECT 0 < position(prewhere_line, 'equals(__table1.s,') AND position(prewhere_l
     ) WHERE explain LIKE '%Prewhere filter column%'
 );
 DROP TABLE t_compact_sizes_heavy_path;
+
+SELECT 'A wide key column behind a range does not run first because it compresses well';
+CREATE TABLE t_compact_sizes_wide_key (c1 DateTime('UTC'), c2 String, c3 String)
+ENGINE = MergeTree ORDER BY (c1, c2, c3)
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, compress_per_column_in_compact_parts = 1,
+    index_granularity = 8192, index_granularity_bytes = '10M', auto_statistics_types = '', default_compression_codec = 'LZ4';
+INSERT INTO t_compact_sizes_wide_key SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + intDiv(number, 100),
+    concat(if(number % 10 = 9, 'b', 'a'), repeat('x', 200)), leftPad(toString(number), 30, '0')
+FROM numbers(20000);
+SELECT 0 < position(prewhere_line, 'equals(__table1.c3,') AND position(prewhere_line, 'equals(__table1.c3,') < position(prewhere_line, 'like(__table1.c2,') FROM (
+    SELECT extractAll(explain, 'Prewhere filter column: ([^\n]+)')[1] AS prewhere_line FROM (
+        EXPLAIN actions = 1 SELECT count() FROM t_compact_sizes_wide_key
+        WHERE c1 >= '2020-01-01 00:00:00' AND c2 LIKE '%ax%' AND c3 = '000000000000000000000000005000'
+        SETTINGS move_primary_key_columns_to_end_of_prewhere = 1
+    ) WHERE explain LIKE '%Prewhere filter column%'
+);
+DROP TABLE t_compact_sizes_wide_key;
 
 SELECT 'The early estimate of automatic parallel replicas does not under-count a subcolumn of a Compact part';
 CREATE TABLE t_compact_sizes_autopr (key UInt64, t Tuple(a UInt32, s String))

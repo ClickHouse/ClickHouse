@@ -4290,7 +4290,7 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
     const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const
 {
     std::vector<std::pair<String, ColumnSize>> sizes;
-    /// A compact part publishes no sizes of its columns, so every size here would be zero.
+    /// A compact part has no sizes of its subcolumns, see `MergeTreeData::addColumnSizesOfParts`.
     if (part_type == MergeTreeDataPartType::Compact)
         return sizes;
     sizes.reserve(column_names.size());
