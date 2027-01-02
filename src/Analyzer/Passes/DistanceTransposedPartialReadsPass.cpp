@@ -10,6 +10,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -257,7 +258,7 @@ public:
         if (is_quantized)
         {
             const auto * ref_array = checkAndGetDataType<DataTypeArray>(ref_vec_type.get());
-            if (ref_array && WhichDataType(ref_array->getNestedType()).isInt8())
+            if (ref_array && WhichDataType(removeLowCardinality(ref_array->getNestedType())).isInt8())
                 expected_ref_vec_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt8>());
             else
                 expected_ref_vec_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
