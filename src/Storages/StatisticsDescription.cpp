@@ -7,6 +7,7 @@
 #include <Parsers/ASTStatisticsDeclaration.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/Statistics/Statistics.h>
 #include <Interpreters/IdentifierSemantic.h>
 
 
@@ -198,22 +199,28 @@ void ColumnStatisticsDescription::clear()
     types_to_desc.clear();
 }
 
-std::vector<std::pair<String, ColumnStatisticsDescription>> ColumnStatisticsDescription::fromAST(const ASTPtr & definition_ast, const ColumnsDescription & columns)
+std::vector<std::pair<String, ColumnStatisticsDescription>> ColumnStatisticsDescription::fromAST(
+    const ASTPtr & definition_ast, const ColumnsDescription & columns, const String & default_statistics_types)
 {
     const auto * stat_definition_ast = definition_ast->as<ASTStatisticsDeclaration>();
     if (!stat_definition_ast)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot cast AST to ASTSingleStatisticsDeclaration");
 
     StatisticsTypeDescMap statistics_types;
-    for (const auto & stat_ast : stat_definition_ast->types->children)
+    if (!stat_definition_ast->types)
+        statistics_types = parseColumnStatisticsFromString(default_statistics_types, /*is_implicit=*/ false);
+    else
     {
-        String stat_type_name = stat_ast->as<ASTFunction &>().name;
-        auto stat_type = stringToStatisticsType(Poco::toLower(stat_type_name));
-        if (statistics_types.contains(stat_type))
-            throw Exception(ErrorCodes::INCORRECT_QUERY, "Statistics type {} was specified more than once", stat_type_name);
+        for (const auto & stat_ast : stat_definition_ast->types->children)
+        {
+            String stat_type_name = stat_ast->as<ASTFunction &>().name;
+            auto stat_type = stringToStatisticsType(Poco::toLower(stat_type_name));
+            if (statistics_types.contains(stat_type))
+                throw Exception(ErrorCodes::INCORRECT_QUERY, "Statistics type {} was specified more than once", stat_type_name);
 
-        SingleStatisticsDescription stat(stat_type, stat_ast->clone(), false);
-        statistics_types.emplace(stat.type, std::move(stat));
+            SingleStatisticsDescription stat(stat_type, stat_ast->clone(), false);
+            statistics_types.emplace(stat.type, std::move(stat));
+        }
     }
 
     std::vector<std::pair<String, ColumnStatisticsDescription>> result;
@@ -230,6 +237,8 @@ std::vector<std::pair<String, ColumnStatisticsDescription>> ColumnStatisticsDesc
         const auto & column = columns.getPhysical(physical_column_name);
         stats.data_type = column.type;
         stats.types_to_desc = statistics_types;
+        if (!stat_definition_ast->types)
+            stats = MergeTreeStatisticsFactory::instance().cloneWithSupportedStatistics(stats, column.type);
         result.emplace_back(physical_column_name, stats);
     }
 

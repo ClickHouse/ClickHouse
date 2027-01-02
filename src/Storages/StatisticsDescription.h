@@ -67,7 +67,8 @@ struct ColumnStatisticsDescription
     [[nodiscard]] String getNameForLogs() const;
 
     /// get a vector of <column name, statistics desc> pair
-    static std::vector<std::pair<String, ColumnStatisticsDescription>> fromAST(const ASTPtr & definition_ast, const ColumnsDescription & columns);
+    static std::vector<std::pair<String, ColumnStatisticsDescription>> fromAST(
+        const ASTPtr & definition_ast, const ColumnsDescription & columns, const String & default_statistics_types = {});
     static ColumnStatisticsDescription fromStatisticsDescriptionAST(const ASTPtr & statistics_desc, const String & column_name, DataTypePtr data_type);
 
     using StatisticsTypeDescMap = std::map<StatisticsType, SingleStatisticsDescription>;

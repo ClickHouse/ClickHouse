@@ -1646,6 +1646,9 @@ public:
     /// When `settings_changes` is provided, apply the overrides on top of the table settings.
     MergeTreeSettingsPtr getSettings(const SettingsChanges * settings_changes = nullptr) const;
 
+    /// Returns default settings for storage with possible changes from global config.
+    virtual std::unique_ptr<MergeTreeSettings> getDefaultSettings() const = 0;
+
     StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override;
 
     /// Whether the per-part metadata version is stored in the engine's metadata storage instead of
@@ -2823,9 +2826,6 @@ private:
 
     // Get partition matcher for FREEZE / UNFREEZE queries.
     MatcherFn getPartitionMatcher(const ASTPtr & partition, ContextPtr context) const;
-
-    /// Returns default settings for storage with possible changes from global config.
-    virtual std::unique_ptr<MergeTreeSettings> getDefaultSettings() const = 0;
 
     /// @param is_last_attempt - if false, an I/O error, or an object store not-found of an Active part, is rethrown
     /// instead of marking the part broken, so that the load is retried.

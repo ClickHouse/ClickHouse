@@ -144,6 +144,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserCompoundColumnDeclaration parser_col_decl(/* require_type = */ true, /* allow_null_modifiers = */ true);
     ParserIndexDeclaration parser_idx_decl;
     ParserStatisticsDeclaration parser_stat_decl;
+    ParserStatisticsDeclaration parser_add_stat_decl(/*type_optional_=*/ true);
     ParserStatisticsDeclarationWithoutTypes parser_stat_decl_without_types;
     ParserConstraintDeclaration parser_constraint_decl;
     ParserProjectionDeclaration parser_projection_decl;
@@ -403,7 +404,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 if (s_if_not_exists.ignore(pos, expected))
                     command->if_not_exists = true;
 
-                if (!parser_stat_decl.parse(pos, command_statistics_decl, expected))
+                if (!parser_add_stat_decl.parse(pos, command_statistics_decl, expected))
                     return false;
 
                 command->type = ASTAlterCommand::ADD_STATISTICS;
@@ -3298,7 +3299,7 @@ ALTER TABLE [db.]name [ON CLUSTER cluster] CLEAR PROJECTION [IF EXISTS] name [IN
 
 The following operations are available:
 
--   `ALTER TABLE [db].table ADD STATISTICS [IF NOT EXISTS] (column list) TYPE (type list)` - Adds statistic description to tables metadata.
+-   `ALTER TABLE [db].table ADD STATISTICS [IF NOT EXISTS] (column list) [TYPE (type list)]` - Adds statistic description to tables metadata.
 
 -   `ALTER TABLE [db].table MODIFY STATISTICS (column list) TYPE (type list)` - Modifies statistic description to tables metadata.
 
@@ -3311,6 +3312,13 @@ The following operations are available:
 The first two commands are lightweight in a sense that they only change metadata or remove files.
 
 Also, they are replicated, syncing statistics metadata via ZooKeeper.
+
+When `ADD STATISTICS` omits `TYPE`, the types are taken from the table's effective
+`auto_statistics_types` setting. Only types supported by each named column are added.
+An empty setting, or a column supporting none of these types, adds no statistics.
+The selected types are stored as explicit declarations: later changes to `auto_statistics_types`
+do not change them. The command does not modify table settings or statistics on other columns.
+An explicit `TYPE` list keeps its usual validation and duplicate handling.
 
 ## Example: {#example}
 
@@ -3325,7 +3333,7 @@ Statistic are supported only for [`*MergeTree`](/reference/engines/table-engines
 </Note>
 )DOCS_MD",
         .syntax = R"(
-ALTER TABLE [db].table ADD STATISTICS [IF NOT EXISTS] (column list) TYPE (type list)
+ALTER TABLE [db].table ADD STATISTICS [IF NOT EXISTS] (column list) [TYPE (type list)]
 ALTER TABLE [db].table MODIFY STATISTICS (column list) TYPE (type list)
 ALTER TABLE [db].table DROP STATISTICS [IF EXISTS] (column list)
 ALTER TABLE [db].table CLEAR STATISTICS [IF EXISTS] (column list)

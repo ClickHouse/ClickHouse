@@ -11,6 +11,7 @@
 #include <Backups/BackupsWorker.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -61,6 +62,7 @@
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/IStreamingStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -223,10 +225,6 @@ void checkModifiedQueryPermissions(
 /// not reach this: it is refused unless its hosts run as the initiating user.
 void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
 {
-    StorageMetadataHandle metadata;
-    if (table)
-        metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-
     bool adds_transform = false;
     for (const auto & child : alter.command_list->children)
     {
@@ -241,7 +239,19 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
 
     /// Against the schema the whole statement produces: a command of the same statement can change what
     /// an alias in a transform expands to. Transforms only, so other statements get no extra analysis.
-    if (!adds_transform || !metadata)
+    if (!adds_transform || !table)
+        return;
+
+    StoragePtr metadata_table = table;
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> aliases;
+    while (auto alias = castStorage<StorageAlias>(metadata_table, DeferredTable::Load))
+    {
+        if (!aliases.emplace(alias->getStorageID()).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cyclic alias target while checking index permissions");
+        metadata_table = alias->getTargetTable();
+    }
+    auto metadata = metadata_table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    if (!metadata)
         return;
 
     AlterCommands commands;
@@ -274,15 +284,19 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     commands.validate(table, context);
 
     bool share_nested = true;
-    if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+    std::unique_ptr<MergeTreeSettings> settings_defaults;
+    if (auto * merge_tree = castStorage<MergeTreeData>(metadata_table, DeferredTable::Load).get())
+    {
         share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+        settings_defaults = merge_tree->getDefaultSettings();
+    }
 
     StorageInMemoryMetadata metadata_copy = *metadata;
     commands.prepare(metadata_copy, share_nested);
     table->checkAlterIsPossible(commands, context);
     /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
     removeImplicitStatistics(metadata_copy.columns);
-    commands.apply(metadata_copy, context, share_nested);
+    commands.apply(metadata_copy, context, share_nested, settings_defaults.get());
 
 }
 

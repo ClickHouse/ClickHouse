@@ -524,11 +524,16 @@ protected:
 class ParserStatisticsDeclaration : public IParserBase
 {
 public:
-    ParserStatisticsDeclaration() = default;
+    explicit ParserStatisticsDeclaration(bool type_optional_ = false) : type_optional(type_optional_)
+    {
+    }
 
 protected:
     [[nodiscard]] const char * getName() const override { return "statistics declaration"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
+
+private:
+    bool type_optional;
 };
 
 class ParserStatisticsDeclarationWithoutTypes : public IParserBase
