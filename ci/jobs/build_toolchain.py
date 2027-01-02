@@ -30,7 +30,7 @@ LLVM_VERSION = "23"
 # The commit is pinned instead of taking the tip of the branch: this job is cached by the digest
 # of this file, so the toolchain is rebuilt when `LLVM_COMMIT` changes, and only then.
 LLVM_REPO = "https://github.com/ClickHouse/llvm-project.git"
-LLVM_COMMIT = "031abec98deefb77f2265a1aeb38216f6602c10a"
+LLVM_COMMIT = "58f48c50553bf375992e6c0ad5850706d026776d"
 LLVM_SOURCE_DIR = f"{TEMP}/llvm-project"
 NINJA_SOURCE_DIR = f"{TEMP}/ninja-src"
 NINJA_BUILD_DIR = f"{TEMP}/ninja-build"
