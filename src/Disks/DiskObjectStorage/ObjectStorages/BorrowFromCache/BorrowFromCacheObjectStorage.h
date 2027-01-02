@@ -36,6 +36,9 @@ public:
 
     std::string getDescription() const override { return "borrow_from_cache:" + name; }
 
+    /// The objects live only in this disk's in-memory namespace, so the disk name identifies them.
+    std::string getDataLocation() const override { return "borrow_from_cache:" + name; }
+
     bool exists(const StoredObject & object) const override;
 
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
