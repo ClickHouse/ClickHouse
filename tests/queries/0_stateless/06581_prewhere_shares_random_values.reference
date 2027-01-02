@@ -18,13 +18,17 @@ JOIN ON	0	1
 ARRAY JOIN	0	1
 ARRAY JOIN of the value	0	1
 Memory	0	1
+Memory, virtual column	0	1
 Merge	0	1
+Buffer	0	1
+Buffer, other type	0	1
 remote, window	0	1
 remote and local, window	0	1
 Merge over Distributed, JOIN	0	1
 RIGHT JOIN	0	1000
 RIGHT JOIN, NULL	0	1000
 JOIN ON, function without columns	1	1
+JOIN ON, nested functions without columns	1	1
 FINAL	2000	1
 guard of an exception	999
 guard of an exception, Memory	999

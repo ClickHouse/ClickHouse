@@ -3,6 +3,8 @@
 -- A random value computed in PREWHERE must have the same value in the rest of the query.
 -- Each query returns the number of rows that do not match their own PREWHERE, and whether there are any rows.
 
+DROP TABLE IF EXISTS t_buffer;
+DROP TABLE IF EXISTS t_buffer_converted;
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS t_memory;
 DROP TABLE IF EXISTS t_merge;
@@ -47,7 +49,18 @@ CREATE TABLE t_distributed (number UInt64) ENGINE = Distributed(test_shard_local
 CREATE TABLE t_merge_distributed (number UInt64) ENGINE = Merge(currentDatabase(), '^t_distributed$');
 
 SELECT 'Memory', countIf(x % 2 != 1), count() > 0 FROM (SELECT rand() AS x FROM t_memory PREWHERE x % 2 = 1);
+SELECT 'Memory, virtual column', countIf(x % 2 != 1), countIf(_table = 't_memory') > 0 FROM (SELECT _table, rand(number) AS x FROM t_memory PREWHERE x % 2 = 1);
 SELECT 'Merge', countIf(x % 2 != 1), count() > 0 FROM (SELECT rand() AS x FROM t_merge PREWHERE x % 2 = 1);
+
+-- Both the destination and the buffer have rows. The second table declares the column differently, so the rows of the destination are converted.
+CREATE TABLE t_buffer (number UInt64) ENGINE = Buffer(currentDatabase(), 't', 1, 1000, 1000, 1000000, 10000000, 1000000000, 10000000000);
+CREATE TABLE t_buffer_converted (number UInt32) ENGINE = Buffer(currentDatabase(), 't', 1, 1000, 1000, 1000000, 10000000, 1000000000, 10000000000);
+INSERT INTO t_buffer SELECT number + 1000 FROM numbers(1000);
+INSERT INTO t_buffer_converted SELECT number + 1000 FROM numbers(1000);
+SELECT 'Buffer', countIf(x % 2 != 1), uniq(number >= 1000) = 2 FROM (SELECT number, rand(number) AS x FROM t_buffer PREWHERE x % 2 = 1);
+SET send_logs_level = 'error';
+SELECT 'Buffer, other type', countIf(x % 2 != 1), uniq(number >= 1000) = 2 FROM (SELECT number, rand(number) AS x FROM t_buffer_converted PREWHERE x % 2 = 1);
+
 SELECT 'remote, window', countIf(x % 2 != 1), sum(c) > 0 FROM (SELECT rand() AS x, count() OVER () AS c FROM remote('127.0.0.{1,2}', currentDatabase(), t) PREWHERE x % 2 = 1) SETTINGS prefer_localhost_replica = 0;
 SELECT 'remote and local, window', countIf(x % 2 != 1), sum(c) > 0 FROM (SELECT rand() AS x, count() OVER () AS c FROM remote('127.0.0.{1,2}', currentDatabase(), t) PREWHERE x % 2 = 1) SETTINGS prefer_localhost_replica = 1;
 
@@ -62,6 +75,7 @@ SELECT 'RIGHT JOIN, NULL', countIf(x = 0), count() FROM (SELECT rand() AS x FROM
 
 -- The key of the right side would depend on both sides, which ASOF JOIN does not support.
 SELECT 'JOIN ON, function without columns', sum(x) > 0, count() > 0 FROM (SELECT rand() AS x FROM t ASOF INNER JOIN j ON t.number = j.k + rand() % 1 AND t.number >= j.k PREWHERE x % 2 = 1);
+SELECT 'JOIN ON, nested functions without columns', sum(x) > 0, count() > 0 FROM (SELECT rand() AS x FROM t ASOF INNER JOIN j ON t.number = j.k + rand(rand()) % 1 AND t.number >= j.k PREWHERE rand(rand()) % 2 = 1);
 
 -- SummingMergeTree would sum the values.
 CREATE TABLE t_final (number UInt64, v UInt64) ENGINE = SummingMergeTree ORDER BY number;
@@ -73,11 +87,13 @@ SELECT 'FINAL', sum(v), max(x) FROM (SELECT v, randBernoulli(0.5) AS x FROM t_fi
 SELECT 'guard of an exception', count() FROM (SELECT arrayShuffle([intDiv(100, number), 1]) AS s FROM t PREWHERE number != 0 AND s[1] >= 0);
 SELECT 'guard of an exception, Memory', count() FROM (SELECT arrayShuffle([intDiv(100, number), 1]) AS s FROM t_memory PREWHERE number != 0 AND s[1] >= 0);
 
--- A column with the name of the function.
+-- The read would return the value under the name of the column.
 CREATE TABLE t_named (number UInt64, `rand(number)` UInt32) ENGINE = MergeTree ORDER BY number;
 INSERT INTO t_named SELECT number, 7 FROM numbers(1000);
 SELECT 'column with the name of the function', countIf(c != 7), count() > 0, uniq(x) > 1 FROM (SELECT `rand(number)` AS c, rand(number) AS x FROM t_named PREWHERE rand(number) % 2 = 1);
 
+DROP TABLE t_buffer;
+DROP TABLE t_buffer_converted;
 DROP TABLE t_named;
 DROP TABLE t_final;
 DROP TABLE t_merge_distributed;

@@ -564,9 +564,11 @@ private:
         else if (in_join_condition && collectReferencedColumnNames(inlined_node, table_expression).empty())
         {
             /// A call without columns (`rand()`) belongs to no side of the JOIN. With the value of this table in its place,
-            /// a key of the other side would depend on both sides and could not be a key.
+            /// a key of the other side would depend on both sides and could not be a key. The same is true for the functions
+            /// in its arguments.
             if (auto it = values.find(name_in_read); it != values.end())
                 it->second.clear();
+            return false;
         }
         else
         {
