@@ -53,6 +53,8 @@ enum class ROS2Kind : UInt8
     Float32,
     Float64,
     String,
+    /// `uint8[]`, `byte[]` or `char[]`, such as an image. An array with a fixed size is usually a few numbers, so it stays an array.
+    Bytes,
     Message,
 };
 
@@ -266,6 +268,11 @@ private:
         if (const auto primitive = tryGetROS2Primitive(type))
         {
             field.kind = *primitive;
+            if (field.kind == ROS2Kind::UInt8 && field.is_array && !field.fixed_size)
+            {
+                field.kind = ROS2Kind::Bytes;
+                field.is_array = false;
+            }
             return field;
         }
 
@@ -342,16 +349,22 @@ public:
         pos += bytes;
     }
 
-    /// The length has the zero byte at the end of the string.
+    std::string_view readBytes()
+    {
+        const auto size = read<UInt32>();
+        if (available() < size) [[unlikely]]
+            throwEnd(size);
+
+        const std::string_view value(pos, size);
+        pos += size;
+        return value;
+    }
+
+    /// Without the zero byte at its end.
     std::string_view readString()
     {
-        const auto length = read<UInt32>();
-        if (available() < length) [[unlikely]]
-            throwEnd(length);
-
-        const std::string_view value(pos, length ? length - 1 : 0);
-        pos += length;
-        return value;
+        const std::string_view value = readBytes();
+        return value.substr(0, value.empty() ? 0 : value.size() - 1);
     }
 
     void align(size_t size)
@@ -407,6 +420,7 @@ decltype(auto) callWithNumber(ROS2Kind kind, F && f)
         case ROS2Kind::Float64: return f(Float64());
         case ROS2Kind::Bool:
         case ROS2Kind::String:
+        case ROS2Kind::Bytes:
         case ROS2Kind::Message:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A ROS 2 field is not a number");
     }
@@ -445,7 +459,7 @@ void skipValues(const ROS2Messages & messages, const ROS2Field & field, UInt32 s
     if (size == 0)
         return;
 
-    if (field.kind != ROS2Kind::String && field.kind != ROS2Kind::Message)
+    if (field.kind != ROS2Kind::String && field.kind != ROS2Kind::Bytes && field.kind != ROS2Kind::Message)
     {
         const size_t value_size = field.kind == ROS2Kind::Bool ? 1 : callWithNumber(field.kind, [](auto number) { return sizeof(number); });
         reader.align(value_size);
@@ -455,8 +469,8 @@ void skipValues(const ROS2Messages & messages, const ROS2Field & field, UInt32 s
 
     for (UInt32 i = 0; i < size; ++i)
     {
-        if (field.kind == ROS2Kind::String)
-            reader.readString();
+        if (field.kind != ROS2Kind::Message)
+            reader.readBytes();
         else
             skipMessage(messages, messages[field.message], reader);
     }
@@ -544,6 +558,7 @@ private:
             case ROS2Kind::Bool:
                 return DataTypeFactory::instance().get("Bool");
             case ROS2Kind::String:
+            case ROS2Kind::Bytes:
                 return make_intrusive<DataTypeString>();
             case ROS2Kind::Message:
                 if (field.is_time && paths.isWhole())
@@ -630,9 +645,10 @@ private:
                     assert_cast<ColumnUInt8 &>(to).insertValue(reader.read<UInt8>() != 0);
                 break;
             case ROS2Kind::String:
+            case ROS2Kind::Bytes:
                 for (UInt32 i = 0; i < size; ++i)
                 {
-                    const std::string_view value = reader.readString();
+                    const std::string_view value = typed_field.field->kind == ROS2Kind::String ? reader.readString() : reader.readBytes();
                     assert_cast<ColumnString &>(to).insertData(value.data(), value.size());
                 }
                 break;

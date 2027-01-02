@@ -1,0 +1,13 @@
+=== the type of a topic ===
+Tuple(image Nullable(String), raw Nullable(String), text Nullable(String), rgb Array(UInt8), flags Array(UInt8), unused Nullable(String), last Nullable(Int32))
+00FF5B315D	AP9bMV0=	ab	xyz	[1,2,3]	[4,5]	7
+				[6,7,8]	[9,10]	8
+=== the fields before the last one are skipped ===
+7
+8
+=== the type JSON ===
+{'flags':'Array(UInt8)','image':'String','last':'Int32','raw':'String','rgb':'Array(UInt8)','text':'String','unused':'String'}	00FF5B315D	[1,2,3]	7
+{'flags':'Array(UInt8)','image':'String','last':'Int32','raw':'String','rgb':'Array(UInt8)','text':'String','unused':'String'}		[6,7,8]	8
+=== bytes to numbers and numbers to bytes ===
+[0,255,91,49,93]	010203
+[]	060708

@@ -336,6 +336,26 @@ write_messages(
     ],
 )
 
+
+def pack_bytes_message(image, raw, text, numbers, unused, last):
+    data = b""
+    for array in (image, raw, text):
+        data += bytes(-len(data) % 4) + pack_string(array)
+    data += numbers
+    data += bytes(-len(data) % 4) + pack_string(unused)
+    return CDR + data + bytes(-len(data) % 4) + struct.pack("<i", last)
+
+
+# Arrays of bytes with and without a fixed size. The second message has empty ones.
+schema = b"uint8[] image\nbyte[] raw\nchar[<=4] text\nuint8[3] rgb\nbyte[2] flags\nuint8[] unused\nint32 last\n"
+bytes_messages = [
+    pack_bytes_message(b"\x00\xff[1]", b"ab", b"xyz", bytes([1, 2, 3, 4, 5]), b"123", 7),
+    pack_bytes_message(b"", b"", b"", bytes([6, 7, 8, 9, 10]), b"", 8),
+]
+write_messages("messages/bytes", [(b"/bytes", b"cdr", (b"p/Bytes", b"ros2msg", schema), bytes_messages)])
+# The array has more bytes than the message.
+write_messages("messages/damaged_bytes", [(b"/damaged", b"cdr", (b"p/Image", b"ros2msg", b"uint8[] image\n"), [CDR + struct.pack("<I", 100) + b"abc"])])
+
 # Two recordings of one topic. The second one does not have the fields `speed` and `wheels`.
 version = (b"p/State", b"ros2msg", b"int32 id\nfloat64 speed\nint32[] wheels\n")
 write_messages("messages/versions/1", [(b"/state", b"cdr", version, [CDR + struct.pack("<i4xdI2i", 1, 10.0, 2, 3, 4)])])

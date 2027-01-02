@@ -489,6 +489,10 @@ The software of a robot changes, and so do its messages. ClickHouse takes the
 fields from the first recording that has the topic. If another recording does not
 have a field, the field is `NULL`, or empty if it is an array or a map.
 
+A field that only the later recordings have is an unknown identifier. Name it in
+a structure, as in the last example, or read the messages as `JSON` without the
+setting.
+
 In a structure that you write yourself, use `Nullable` types. A missing field of
 another type has the default value of the type, such as `0`.
 
@@ -509,6 +513,9 @@ AS SELECT
 FROM file('*.mcap', MCAP)
 SETTINGS input_format_mcap_topic = '/imu/data'
 ```
+
+To load whole messages, use `SELECT * EXCEPT data`. The column `data` has the same
+messages again, as bytes, and makes the table about twice as large.
 
 A table over the files themselves, for example with the engine `S3`, takes the
 settings of the format only from its `CREATE TABLE` query:
@@ -592,31 +599,91 @@ before the image.
 ### Read the points of a lidar {#read-lidar-points}
 
 A `sensor_msgs/msg/PointCloud2` message has its points as bytes in the field
-`data`. One point takes `point_step` bytes, and the field `fields` tells where
-each value of a point starts. Here `x`, `y` and `z` are `Float32` at the bytes 0,
-4 and 8:
+`data`. One point takes `point_step` bytes, and `fields` tells where each value of
+a point starts:
+
+```sql title="Query"
+SELECT message.point_step, message.fields.name, message.fields.offset
+FROM file('shuttle.mcap', MCAP)
+LIMIT 1
+SETTINGS input_format_mcap_topic = '/lidar/velodyne/front/cloud'
+```
+
+```text title="Response"
+┌─message.point_step─┬─message.fields.name─────────────────────┬─message.fields.offset─┐
+│                 22 │ ['x','y','z','intensity','ring','time'] │ [0,4,8,12,16,18]      │
+└────────────────────┴─────────────────────────────────────────┴───────────────────────┘
+```
+
+Cut `data` into points of 22 bytes, and take the values from them. `x`, `y` and `z`
+are `Float32`, and the positions in `substring` start with 1:
 
 ```sql title="Query"
 SELECT
-    i AS point,
-    i * message.point_step AS start,
-    reinterpretAsFloat32(char(message.data[start + 1], message.data[start + 2], message.data[start + 3], message.data[start + 4])) AS x,
-    reinterpretAsFloat32(char(message.data[start + 5], message.data[start + 6], message.data[start + 7], message.data[start + 8])) AS y,
-    reinterpretAsFloat32(char(message.data[start + 9], message.data[start + 10], message.data[start + 11], message.data[start + 12])) AS z
+    log_time,
+    count() AS points,
+    min(reinterpretAsFloat32(substring(point, 9, 4))) AS min_z,
+    max(reinterpretAsFloat32(substring(point, 9, 4))) AS max_z
 FROM file('shuttle.mcap', MCAP)
-ARRAY JOIN range(assumeNotNull(message.width * message.height)) AS i
-ORDER BY log_time, i
+ARRAY JOIN reinterpret(message.data, 'Array(FixedString(22))') AS point
+GROUP BY log_time
+ORDER BY log_time
 LIMIT 3
 SETTINGS input_format_mcap_topic = '/lidar/velodyne/front/cloud'
 ```
 
 ```text title="Response"
-┌─point─┬─start─┬─────────x─┬─────────y─┬───────────z─┐
-│     0 │     0 │ 1.0641043 │ 1.9016529 │  -0.5838958 │
-│     1 │    22 │ 1.5755602 │  2.814519 │ 0.056301463 │
-│     2 │    44 │ 1.2064327 │ 2.1542394 │ -0.57002604 │
-└───────┴───────┴───────────┴───────────┴─────────────┘
+┌──────────────────────log_time─┬─points─┬───────min_z─┬──────max_z─┐
+│ 2024-09-03 02:32:03.400012242 │  22035 │   -0.798198 │  16.669971 │
+│ 2024-09-03 02:32:03.588814925 │  22121 │   -0.798198 │ 14.4141865 │
+│ 2024-09-03 02:32:03.792579441 │  22332 │ -0.81165653 │   14.46487 │
+└───────────────────────────────┴────────┴─────────────┴────────────┘
 ```
+
+### Load the numbers of all the topics into one table {#load-all-numbers}
+
+A table with a row for each number needs no columns for the fields of a topic.
+The query takes the paths of the `JSON` messages with their values, and an element
+of an array becomes a row with its position:
+
+```sql title="Query"
+CREATE TABLE signals
+ENGINE = MergeTree
+ORDER BY (topic, path, position, log_time)
+AS SELECT topic, log_time, path, position, toFloat64OrNull(number) AS value
+FROM
+(
+    SELECT topic, log_time, path, splitByChar(',', trimBoth(text, '[]')) AS numbers
+    FROM file('shuttle.mcap', MCAP)
+    ARRAY JOIN
+        JSONAllPaths(message) AS path,
+        JSONAllValues(message) AS text,
+        mapValues(JSONAllPathsWithTypes(message)) AS type
+    WHERE topic LIKE '/imu/%' AND match(type, '^(Array\\(|Nullable\\()*(Int|UInt|Float)') AND text != '[]'
+)
+ARRAY JOIN numbers AS number, arrayEnumerate(numbers) AS position
+```
+
+```sql title="Query"
+SELECT path, position, count() AS values, avg(value) AS average
+FROM signals
+WHERE topic = '/imu/data' AND path IN ('linear_acceleration.z', 'orientation_covariance')
+GROUP BY path, position
+ORDER BY path, position
+LIMIT 3
+```
+
+```text title="Response"
+┌─path───────────────────┬─position─┬─values─┬─────────────average─┐
+│ linear_acceleration.z  │        1 │    166 │   9.776585067611142 │
+│ orientation_covariance │        1 │    166 │ 9.91298489583533e-7 │
+│ orientation_covariance │        2 │    166 │                   0 │
+└────────────────────────┴──────────┴────────┴─────────────────────┘
+```
+
+The condition on `topic` leaves out the topics with large arrays, such as laser
+scans, which would have a row for each distance. Arrays of messages are not in
+the table.
 
 ## Columns {#columns}
 
@@ -673,7 +740,8 @@ Images, videos and other compressed data inside of a message stay as bytes.
 
 | Field | Type |
 |-------|------|
-| A number, a boolean, a string, `bytes` of Protobuf | The same type in ClickHouse, such as `Float64`, `Bool` or `String` |
+| A number, a boolean, a string | The same type in ClickHouse, such as `Float64`, `Bool` or `String` |
+| `bytes` of Protobuf, `uint8[]`, `byte[]` and `char[]` of ROS 2 | `String` with the bytes as they are |
 | `builtin_interfaces/Time` of ROS 2, `google.protobuf.Timestamp` | `DateTime64(9)` |
 | A nested message | `Tuple` with the names of its fields |
 | An array, a `repeated` field | `Array` |
@@ -687,6 +755,9 @@ changes it.
 Without it the values in `JSON` have the same types, a nested message and a map
 become paths, and an array of messages is an array of `JSON`.
 
+- An array of ROS 2 with a fixed size, such as `uint8[9]`, is `Array(UInt8)`.
+  `reinterpret(message.x, 'String')` and `reinterpret(message.x, 'Array(UInt8)')`
+  convert numbers to bytes and bytes to numbers.
 - Protobuf groups, extensions and a Protobuf type inside of itself are left out.
 - A `Tuple` cannot have a field with the name `null`, so this field is only in `JSON`.
 - JSON messages have the type `JSON` also with the setting, and so does a topic

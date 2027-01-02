@@ -26,7 +26,7 @@ SELECT '=== the message as text ===';
 SELECT message FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message String') WHERE topic = '/text';
 
 SELECT '=== large arrays and infinities ===';
-SELECT sequence, length(message.image::Array(UInt8)), length(message.scans[].ranges[1]), message.scans[].ranges[1][1]
+SELECT sequence, length(message.image::String), length(message.scans[].ranges[1]), message.scans[].ranges[1][1]
 FROM file('$TMP_DIR/messages/arrays.mcap', MCAP) ORDER BY sequence;
 
 SELECT '=== encodings, the last five are not decoded ===';
