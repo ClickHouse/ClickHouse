@@ -10,9 +10,12 @@
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/misc.h>
@@ -24,8 +27,18 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
+
+#include <limits>
 
 namespace DB
 {
@@ -37,6 +50,7 @@ namespace Setting
     extern const SettingsBool allow_suspicious_low_cardinality_types;
     extern const SettingsBool allow_suspicious_variant_types;
     extern const SettingsBool allow_suspicious_aggregate_function_version_0;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
@@ -366,6 +380,165 @@ void replaceObjectIdentifiersWithLiterals(ASTPtr & ast, const ColumnsDescription
         replaceObjectIdentifiersWithLiterals(child, columns);
 }
 
+using NameSetWithMemoryTracking = UnorderedSetWithMemoryTracking<String>;
+
+bool isOtherScope(const IAST & ast)
+{
+    return ast.as<ASTSubquery>() || ast.as<ASTSelectQuery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTTableExpression>();
+}
+
+/// The analyzer looks up a lambda argument by the full name of an identifier, then by its first part.
+bool isLambdaArgument(const ASTIdentifier & identifier, const NameSetWithMemoryTracking & lambda_arguments)
+{
+    return lambda_arguments.contains(identifier.name()) || lambda_arguments.contains(identifier.name_parts.at(0));
+}
+
+/// Whether an identifier of `ast` would read one of `lambda_arguments`, or an expression alias of `ast` has the name of one.
+bool bindsAny(const IAST & ast, const NameSetWithMemoryTracking & lambda_arguments)
+{
+    checkStackSize();
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && isLambdaArgument(*identifier, lambda_arguments))
+        return true;
+    if (auto alias = ast.tryGetAlias(); !alias.empty() && lambda_arguments.contains(alias))
+        return true;
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return bindsAny(*child, lambda_arguments); });
+}
+
+bool hasAlias(const IAST & ast)
+{
+    checkStackSize();
+    return !ast.tryGetAlias().empty() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasAlias(*child); });
+}
+
+bool hasNonDeterministicFunction(const IAST & ast, const ContextPtr & context)
+{
+    checkStackSize();
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name != "lambda")
+    {
+        auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+        if (!resolver || !resolver->isDeterministicInScopeOfQuery())
+            return true;
+    }
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return hasNonDeterministicFunction(*child, context); });
+}
+
+/// Replaces the reads of the insertion table columns that the `INSERT` does not write with the values the insertion
+/// table computes for them, like `addDefaultRequiredExpressionsRecursively`.
+class UnwrittenColumnsInliner
+{
+public:
+    UnwrittenColumnsInliner(
+        const ColumnsDescription & insertion_columns_, const Names & written_columns,
+        const VectorWithMemoryTracking<String> & defaulted_hint_columns, const ContextPtr & context_)
+        : insertion_columns(insertion_columns_)
+        , written(written_columns.begin(), written_columns.end())
+        , defaulted(defaulted_hint_columns.begin(), defaulted_hint_columns.end())
+        , context(context_)
+        , max_expanded_ast_elements(context->getSettingsRef()[Setting::max_expanded_ast_elements])
+    {
+    }
+
+    /// Whether `rewrite` stopped at a read, because the expression of the column defines an expression alias, a name in the
+    /// value is an argument of an enclosing lambda, or the copied values have more than `max_expanded_ast_elements` elements.
+    [[nodiscard]] bool declined() const { return is_declined; }
+
+    /// Returns whether `ast` changed. A replaced argument of a function keeps the name of the column, which functions such
+    /// as `tuple` and `formatRow` read, unless a hint column with a `DEFAULT` has that name: the `DEFAULT` is aliased by it.
+    bool rewrite(ASTPtr & ast, const NameSetWithMemoryTracking & lambda_arguments, bool is_argument = false)
+    {
+        checkStackSize();
+        if (is_declined || isOtherScope(*ast))
+            return false;
+
+        if (const auto * identifier = ast->as<ASTIdentifier>())
+        {
+            if (isLambdaArgument(*identifier, lambda_arguments))
+                return false;
+            auto name = IdentifierSemantic::getColumnName(*identifier);
+            const ASTPtr * value = name ? getValue(*name) : nullptr;
+            if (!value)
+                return false;
+            copied_elements += (*value)->checkSize(std::numeric_limits<size_t>::max());
+            if (copied_elements > max_expanded_ast_elements || bindsAny(**value, lambda_arguments))
+            {
+                is_declined = true;
+                return false;
+            }
+            ast = (*value)->clone();
+            if (is_argument && !defaulted.contains(*name))
+                ast->setAlias(*name);
+            return true;
+        }
+
+        if (auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+        {
+            NameSetWithMemoryTracking masked = lambda_arguments;
+            for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+                masked.insert(std::move(argument));
+            return rewrite(function->arguments->children[1], masked);
+        }
+
+        bool changed = false;
+        for (auto & child : ast->children)
+            changed |= rewrite(child, lambda_arguments, true);
+        return changed;
+    }
+
+private:
+    /// The value of `name` if it is an insertion table column that the `INSERT` does not write.
+    const ASTPtr * getValue(const String & name)
+    {
+        if (auto it = values.find(name); it != values.end())
+            return &it->second;
+
+        const auto * column = insertion_columns.tryGet(name);
+        if (!column || written.contains(name))
+            return nullptr;
+
+        if (column->default_desc.expression && hasAlias(*column->default_desc.expression))
+        {
+            is_declined = true;
+            return nullptr;
+        }
+
+        /// A non-deterministic value would differ from the one the insertion table computes for its own columns.
+        if (column->default_desc.expression && hasNonDeterministicFunction(*column->default_desc.expression, context))
+            return nullptr;
+
+        /// The insertion table takes the array sizes of an omitted `Nested` member from the other members.
+        if (!column->default_desc.expression && isArray(column->type) && Nested::extractTableName(name) != name)
+            return nullptr;
+
+        ASTPtr value;
+        if (column->default_desc.expression)
+        {
+            /// CREATE rejects cyclic `DEFAULT`s, this only bounds the recursion.
+            if (!expanding.insert(name).second)
+                return nullptr;
+            auto cast = makeASTFunction(
+                "_CAST", column->default_desc.expression->clone(), make_intrusive<ASTLiteral>(column->type->getName()));
+            rewrite(cast->arguments->children[0], {});
+            expanding.erase(name);
+            value = std::move(cast);
+        }
+        else
+            value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column->type->getName()));
+
+        return &values.emplace(name, std::move(value)).first->second;
+    }
+
+    const ColumnsDescription & insertion_columns;
+    const NameSetWithMemoryTracking written;
+    const NameSetWithMemoryTracking defaulted;
+    const ContextPtr context;
+    const size_t max_expanded_ast_elements;
+
+    UnorderedMapWithMemoryTracking<String, ASTPtr> values;
+    NameSetWithMemoryTracking expanding;
+    size_t copied_elements = 0;
+    bool is_declined = false;
+};
+
 }
 
 NameSet getStorageColumnsReadByDefault(const ColumnsDescription & columns, const ColumnDescription & column)
@@ -383,25 +556,62 @@ NameSet getStorageColumnsReadByDefault(const ColumnsDescription & columns, const
     return storage_reads;
 }
 
+/// Whether the `DEFAULT` of `column` reads a column of `insertion_columns` by a name the hint gives to other insertion table columns.
+static bool isMisbound(
+    const ColumnDescription & column, const ColumnsDescription & structure_hint,
+    const NameToNameSetMap & insertion_columns_by_hint_column, const ColumnsDescription & insertion_columns)
+{
+    return std::ranges::any_of(getStorageColumnsReadByDefault(structure_hint, column), [&](const String & read)
+        {
+            auto it = insertion_columns_by_hint_column.find(read);
+            return it != insertion_columns_by_hint_column.end() && !it->second.contains(read)
+                && insertion_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, read);
+        });
+}
+
+void inlineUnwrittenColumnsInStructureHint(
+    ColumnsDescription & structure_hint, const NameToNameSetMap & insertion_columns_by_hint_column,
+    const ColumnsDescription & insertion_columns, const Names & written_columns, const ContextPtr & context)
+{
+    VectorWithMemoryTracking<String> names;
+    auto expressions = make_intrusive<ASTExpressionList>();
+    for (const auto & column : structure_hint)
+    {
+        if (column.default_desc.expression)
+        {
+            names.push_back(column.name);
+            expressions->children.push_back(column.default_desc.expression->clone());
+        }
+    }
+
+    /// The `DEFAULT`s evaluated together resolve the expression aliases of each other and of the values they read.
+    if (hasAlias(*expressions))
+        return;
+
+    UnwrittenColumnsInliner inliner(insertion_columns, written_columns, names, context);
+    VectorWithMemoryTracking<size_t> changed;
+    for (size_t i = 0; i < names.size(); ++i)
+        if (inliner.rewrite(expressions->children[i], {}))
+            changed.push_back(i);
+
+    if (inliner.declined())
+        return;
+    for (size_t i : changed)
+    {
+        auto column = structure_hint.get(names[i]);
+        column.default_desc.expression = expressions->children[i];
+        if (!isMisbound(column, structure_hint, insertion_columns_by_hint_column, insertion_columns))
+            structure_hint.modify(names[i], [&](ColumnDescription & hint_column) { hint_column = column; });
+    }
+}
+
 void removeMisboundDefaultsFromStructureHint(
     ColumnsDescription & structure_hint, const NameToNameSetMap & insertion_columns_by_hint_column, const ColumnsDescription & insertion_columns)
 {
-    std::unordered_map<String, NameSet> reads;
-    for (const auto & column : structure_hint)
-        if (column.default_desc.expression)
-            reads.emplace(column.name, getStorageColumnsReadByDefault(structure_hint, column));
-
     NameSet removed;
-    for (const auto & [name, required] : reads)
-    {
-        if (std::ranges::any_of(required, [&](const String & read)
-            {
-                auto it = insertion_columns_by_hint_column.find(read);
-                return it != insertion_columns_by_hint_column.end() && !it->second.contains(read)
-                    && insertion_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, read);
-            }))
-            removed.insert(name);
-    }
+    for (const auto & column : structure_hint)
+        if (column.default_desc.expression && isMisbound(column, structure_hint, insertion_columns_by_hint_column, insertion_columns))
+            removed.insert(column.name);
 
     for (const auto & name : removed)
         structure_hint.modify(name, [](ColumnDescription & column) { column.default_desc = {}; });
