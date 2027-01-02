@@ -2075,21 +2075,29 @@ IndexColumnNameCollisions::IndexColumnNameCollisions(const IndexDescription & in
     /// A name computed here stays a collision even if the index also reads a column with that name, as in
     /// ``concat(substring(x, 1, 1), `substring(x, 1, 1)`)``: by name, the two cannot be told apart.
     if (index.expression_list_ast)
+        addNames(*index.expression_list_ast, /*add_identifiers=*/ true);
+}
+
+void IndexColumnNameCollisions::addComputedNames(const IAST & expression)
+{
+    addNames(expression, /*add_identifiers=*/ false);
+}
+
+void IndexColumnNameCollisions::addNames(const IAST & expression, bool add_identifiers)
+{
+    std::vector<const IAST *> stack{&expression};
+    while (!stack.empty())
     {
-        std::vector<const IAST *> stack{index.expression_list_ast.get()};
-        while (!stack.empty())
-        {
-            const IAST * ast = stack.back();
-            stack.pop_back();
+        const IAST * ast = stack.back();
+        stack.pop_back();
 
-            if (ast->as<ASTFunction>() || ast->as<ASTLiteral>())
-                computed_names.insert(ast->getColumnName());
-            else if (const auto * identifier = ast->as<ASTIdentifier>())
-                input_names.insert(identifier->name());
+        if (ast->as<ASTFunction>() || ast->as<ASTLiteral>())
+            computed_names.insert(ast->getColumnName());
+        else if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && add_identifiers)
+            input_names.insert(identifier->name());
 
-            for (const auto & child : ast->children)
-                stack.push_back(child.get());
-        }
+        for (const auto & child : ast->children)
+            stack.push_back(child.get());
     }
 }
 

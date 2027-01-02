@@ -863,12 +863,27 @@ bool MergeTreeIndexConditionText::hasSearchPatterns() const
     return std::ranges::any_of(all_search_queries, [](const auto & query) { return !query.second->getPatterns().empty(); });
 }
 
+bool MergeTreeIndexConditionText::readsColumnNamedLikeIndexExpression(const ActionsDAG::Node & node) const
+{
+    return index_column_name_collisions && index_column_name_collisions->isReadBy(node);
+}
+
 bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const
 {
-    if (const auto * dag_node = node.getDAGNode(); dag_node && index_column_name_collisions
-        && index_column_name_collisions->isReadBy(*dag_node))
+    if (!traverseAtomNodeImpl(node, out))
         return false;
 
+    /// The atom may be a genuine use of the index expression, and then the function must still use the tokenizer,
+    /// the preprocessor and the postprocessor of the index: `TextIndexDAGReplacer` finds them by the query of the atom.
+    /// But it may also match the index only by name, so nothing prunes by it, and it is not replaced by direct read.
+    if (const auto * dag_node = node.getDAGNode(); dag_node && readsColumnNamedLikeIndexExpression(*dag_node))
+        out.function = RPNElement::FUNCTION_UNKNOWN;
+
+    return true;
+}
+
+bool MergeTreeIndexConditionText::traverseAtomNodeImpl(const RPNBuilderTreeNode & node, RPNElement & out) const
+{
     {
         Field const_value;
         DataTypePtr const_type;

@@ -165,6 +165,40 @@ SELECT count() FROM t_normalized_name WHERE has(arrayMap(v -> if(`notEmpty(v)`, 
 SETTINGS use_skip_indexes = 0, query_plan_direct_read_from_text_index = 0;
 DROP TABLE t_normalized_name;
 
+-- The index reads a column named like a subexpression of its normalized expression, inside a lambda body.
+SELECT 'normalized expression read by the index';
+DROP TABLE IF EXISTS t_normalized_read;
+CREATE TABLE t_normalized_read
+(
+    k UInt64, a Array(String), `notEmpty(v)` UInt8,
+    INDEX s arrayMap(v -> if(v != '', v, toString(`notEmpty(v)`)), a) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_normalized_read VALUES (1, ['hit'], 0);
+SELECT count() FROM t_normalized_read WHERE has(arrayMap(v -> if(`notEmpty(v)`, v, toString(`notEmpty(v)`)), a), '0')
+SETTINGS query_plan_direct_read_from_text_index = 1;
+SELECT count() FROM t_normalized_read WHERE has(arrayMap(v -> if(`notEmpty(v)`, v, toString(`notEmpty(v)`)), a), '0')
+SETTINGS query_plan_direct_read_from_text_index = 0;
+DROP TABLE t_normalized_read;
+
+-- On a collision, a genuine use of the index expression still uses the tokenizer of the index.
+SELECT 'tokenizer on collision';
+DROP TABLE IF EXISTS t_tokenizer_collision;
+CREATE TABLE t_tokenizer_collision
+(
+    k UInt64, x String, `'q'` String,
+    INDEX s concat(x, 'q', `'q'`) TYPE text(tokenizer = splitByString([';'])) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_tokenizer_collision VALUES (1, 'FOO', '-bar');
+SELECT count() FROM t_tokenizer_collision WHERE hasAnyTokens(concat(x, 'q', `'q'`), ['FOOq-bar'])
+SETTINGS use_skip_indexes = 0, query_plan_direct_read_from_text_index = 0, use_query_condition_cache = 0;
+SELECT count() FROM t_tokenizer_collision WHERE hasAnyTokens(concat(x, 'q', `'q'`), ['FOOq-bar'])
+SETTINGS query_plan_direct_read_from_text_index = 0, use_query_condition_cache = 0;
+SELECT count() FROM t_tokenizer_collision WHERE hasAnyTokens(concat(x, 'q', `'q'`), ['FOOq-bar'])
+SETTINGS query_plan_direct_read_from_text_index = 1, use_query_condition_cache = 0;
+DROP TABLE t_tokenizer_collision;
+
 -- An index on a column with such a name is still used for that column.
 SELECT 'index on the column itself';
 DROP TABLE IF EXISTS t_index_on_column;

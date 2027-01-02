@@ -209,6 +209,10 @@ public:
 
     /// Create text search query for the function node if it is suitable for optimization.
     [[nodiscard]] TextSearchQueryPtr createTextSearchQuery(const ActionsDAG::Node & node) const;
+    /// True if the subtree of `node` reads a column named like a subexpression of the index expression, e.g. a column
+    /// `lower(x)` next to an index on `upper(lower(x))`. Such a subtree may match the index only by name, so it must
+    /// not be answered by the index.
+    [[nodiscard]] bool readsColumnNamedLikeIndexExpression(const ActionsDAG::Node & node) const;
     /// Whether the index can answer the predicate of the function node.
     [[nodiscard]] bool canAnswerFunctionNode(const ActionsDAG::Node & node) const;
     /// Whether `node` is the index expression itself, not an expression the index answers through it,
@@ -259,6 +263,7 @@ private:
     using RPN = std::vector<RPNElement>;
 
     bool traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const;
+    bool traverseAtomNodeImpl(const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     /// Whether the function accepts a tokenizer definition as its third argument and the given node
     /// is a constant one that denotes the index tokenizer.

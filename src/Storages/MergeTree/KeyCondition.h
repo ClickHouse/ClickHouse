@@ -60,14 +60,22 @@ class IndexColumnNameCollisions
 public:
     explicit IndexColumnNameCollisions(const IndexDescription & index);
 
+    /// Also treat the subexpressions of another representation of the index expression as computed, e.g. the
+    /// normalized expression of a `text` index, including the bodies of its lambdas.
+    void addComputedNames(const IAST & expression);
+
     /// True if a column with this name can look like a subexpression of the index expression.
-    bool isCollidingName(const String & name) const;
+    [[nodiscard]] bool isCollidingName(const String & name) const;
     /// True if the subtree of `root` reads such a column.
-    bool isReadBy(const ActionsDAG::Node & root) const;
+    [[nodiscard]] bool isReadBy(const ActionsDAG::Node & root) const;
     /// True if the filter reads such a column anywhere.
-    bool isReadByFilter(const ActionsDAG & filter_dag) const;
+    [[nodiscard]] bool isReadByFilter(const ActionsDAG & filter_dag) const;
 
 private:
+    /// Adds the names of the functions and literals of `expression` to `computed_names`, and the names of its
+    /// identifiers to `input_names` if `add_identifiers`.
+    void addNames(const IAST & expression, bool add_identifiers);
+
     /// The names of the subexpressions the index computes.
     NameSet computed_names;
     /// The names of the columns the index reads.
