@@ -21,18 +21,17 @@ FileLogSource::FileLogSource(
     StorageFileLog & storage_,
     const StorageSnapshotPtr & storage_snapshot_,
     const ContextPtr & context_,
-    const Names & columns,
+    SharedHeader header,
     size_t max_block_size_,
     size_t poll_time_out_,
     size_t stream_number_,
     size_t max_streams_number_,
     StreamingHandleErrorMode handle_error_mode_,
     bool skip_broken_records_)
-    : ISource(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns)))
+    : ISource(std::move(header))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
     , context(context_)
-    , column_names(columns)
     , max_block_size(max_block_size_)
     , poll_time_out(poll_time_out_)
     , stream_number(stream_number_)
