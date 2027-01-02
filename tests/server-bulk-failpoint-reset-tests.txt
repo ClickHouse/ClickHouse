@@ -1,0 +1,3 @@
+05223_system_disable_all_fault_injection_points.sql
+05224_system_disable_all_fault_injection_points_access.sh
+05225_system_disable_all_fault_injection_points_wakes_paused.sh
