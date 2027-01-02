@@ -2102,6 +2102,28 @@ std::shared_ptr<const ActionsDAG> IcebergSchemaProcessor::getSchemaTransformatio
         = getSchemaTransformationDag(old_schema_it->second, new_schema_it->second, old_id, new_id);
 }
 
+void IcebergSchemaProcessor::checkDatePromotionSupportedByFormatVersion(Int32 old_id, Int32 new_id, Int32 format_version) const
+{
+    if (format_version >= 3 || old_id == new_id)
+        return;
+
+    const auto old_types = collectIcebergPrimitiveTypesById(getIcebergTableSchemaById(old_id)->getArray(f_fields));
+    for (const auto & [field_id, new_type] : collectIcebergPrimitiveTypesById(getIcebergTableSchemaById(new_id)->getArray(f_fields)))
+    {
+        const auto old_type = old_types.find(field_id);
+        if (old_type != old_types.end() && old_type->second == f_date && (new_type == f_timestamp || new_type == f_timestamp_ns))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Can't promote type date to type {} in a table of format version {}, field id is {}, old schema id is {}, new "
+                "schema id is {}. Iceberg allows this promotion since format version 3",
+                new_type,
+                format_version,
+                field_id,
+                old_id,
+                new_id);
+    }
+}
+
 Poco::JSON::Object::Ptr IcebergSchemaProcessor::getIcebergTableSchemaById(Int32 id) const
 {
     SharedLockGuard lock(mutex);

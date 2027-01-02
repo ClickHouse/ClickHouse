@@ -1,0 +1,11 @@
+date to timestamp
+rejected
+rejected
+rejected
+rejected
+the same table upgraded to version 3 by another writer
+1	2020-01-02
+a column added in version 2
+1	2020-01-02	\N
+date to timestamp_ns in a struct
+rejected

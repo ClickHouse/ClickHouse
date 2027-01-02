@@ -560,6 +560,20 @@ void IcebergIterator::checkDeletionVectorBlob(
         persistent_components.path_resolver);
 }
 
+void IcebergIterator::checkDatePromotion(Int32 data_file_schema_id)
+{
+    if (data_file_schema_id == table_state_snapshot->schema_id)
+        return;
+
+    std::lock_guard lock(checked_schemas_mutex);
+    if (checked_schema_ids.contains(data_file_schema_id))
+        return;
+
+    persistent_components.schema_processor->checkDatePromotionSupportedByFormatVersion(
+        data_file_schema_id, table_state_snapshot->schema_id, data_snapshot->format_version);
+    checked_schema_ids.insert(data_file_schema_id);
+}
+
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
 {
     /// The threads calling `next` share the data manifests: a thread continues an idle partially read
@@ -832,6 +846,7 @@ ObjectInfoPtr IcebergIterator::next(size_t)
             ProfileEvents::increment(ProfileEvents::IcebergRuntimeFilterPrunedFiles);
             continue;
         }
+        checkDatePromotion(manifest_file_entry->resolved_schema_id);
         IcebergDataObjectInfoPtr object_info
             = std::make_shared<IcebergDataObjectInfo>(
                 manifest_file_entry,

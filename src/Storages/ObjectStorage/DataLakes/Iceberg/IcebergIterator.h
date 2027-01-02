@@ -22,6 +22,7 @@
 #include <base/defines.h>
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -72,6 +73,7 @@ private:
         const Iceberg::DeletionVectorObject & deletion_vector,
         const Iceberg::IcebergPathFromMetadata & puffin_file,
         const Iceberg::IcebergPathFromMetadata & data_file);
+    void checkDatePromotion(Int32 data_file_schema_id);
 
     LoggerPtr logger;
     ObjectStoragePtr object_storage;
@@ -127,6 +129,10 @@ private:
     std::mutex puffin_footers_mutex;
     /// Footers of the Puffin files of the attached deletion vectors, read once per query.
     UnorderedMapWithMemoryTracking<String, std::shared_ptr<PuffinFooterOnce>> puffin_footers TSA_GUARDED_BY(puffin_footers_mutex);
+
+    std::mutex checked_schemas_mutex;
+    /// The schemas of data files whose `date` promotions the format version of this read allows.
+    UnorderedSetWithMemoryTracking<Int32> checked_schema_ids TSA_GUARDED_BY(checked_schemas_mutex);
 };
 }
 

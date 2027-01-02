@@ -148,6 +148,9 @@ public:
     static bool isSchemaIdWithoutExternalIdentity(Int32 id) { return id < 0; }
     std::shared_ptr<NamesAndTypesList> getClickHouseTableSchemaById(Int32 id);
     std::shared_ptr<const ActionsDAG> getSchemaTransformationDagByIds(Int32 old_id, Int32 new_id);
+    /// Throws ICEBERG_SPECIFICATION_VIOLATION if `format_version` is below 3 and a `date` field of the schema `old_id`
+    /// is `timestamp` or `timestamp_ns` in the schema `new_id`: Iceberg allows this promotion since format version 3.
+    void checkDatePromotionSupportedByFormatVersion(Int32 old_id, Int32 new_id, Int32 format_version) const;
     NameAndTypePair getFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
     std::optional<NameAndTypePair> tryGetFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
 
