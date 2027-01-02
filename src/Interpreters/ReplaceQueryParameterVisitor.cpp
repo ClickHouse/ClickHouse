@@ -243,7 +243,7 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
 
 }
 
-Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name)
+Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name, bool is_setting_value)
 {
     const auto data_type = DataTypeFactory::instance().get(type_name);
 
@@ -296,9 +296,14 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
         /// or `output_format_json_quote_64bit_integers`) cannot change the value. The exception is the
         /// boolean representations: `_CAST` parses with the settings of the query, which recognize only
         /// the custom spellings of `Bool` inside e.g. `Variant(Bool, String)`, so write the same spellings.
+        /// A setting value is not parsed by `_CAST` but by the settings machinery, which accepts only the
+        /// canonical spellings of booleans, so it keeps the default representations.
         FormatSettings round_trip_settings;
-        round_trip_settings.bool_true_representation = format_settings.bool_true_representation;
-        round_trip_settings.bool_false_representation = format_settings.bool_false_representation;
+        if (!is_setting_value)
+        {
+            round_trip_settings.bool_true_representation = format_settings.bool_true_representation;
+            round_trip_settings.bool_false_representation = format_settings.bool_false_representation;
+        }
         WriteBufferFromOwnString value_buf;
         serialization->serializeText(temp_column, 0, value_buf, round_trip_settings);
         literal = value_buf.str();
@@ -319,7 +324,7 @@ void ReplaceQueryParameterVisitor::visitQueryParameter(ASTPtr & ast)
     String alias = ast_param.alias;
 
     const auto data_type = DataTypeFactory::instance().get(type_name);
-    Field literal = resolveParameterValueAsField(ast_param.name, type_name);
+    Field literal = resolveParameterValueAsField(ast_param.name, type_name, /* is_setting_value = */ false);
 
     ast = makeASTForQueryParameter(literal, type_name, data_type);
 
@@ -344,7 +349,7 @@ void ReplaceQueryParameterVisitor::visitSettingsChanges(SettingsChanges & change
         if (!param)
             continue; /// Some other AST-valued setting, e.g. `disk = disk(...)`; leave it untouched.
 
-        change.value = resolveParameterValueAsField(param->name, param->type);
+        change.value = resolveParameterValueAsField(param->name, param->type, /* is_setting_value = */ true);
     }
 }
 

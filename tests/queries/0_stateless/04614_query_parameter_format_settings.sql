@@ -55,3 +55,13 @@ set param_p = 'disabled';
 select variantType({p:Variant(Bool, String)});
 set param_p = 'other';
 select variantType({p:Variant(Bool, String)});
+
+select 'Bool parameter as a setting value under custom boolean representations';
+set param_p = 'true';
+select 1 settings log_queries = {p:Bool};
+set param_p = 'enabled';
+select 2 settings log_queries = {p:Bool};
+set log_queries = {p:Bool};
+select value from system.settings where name = 'log_queries';
+set param_p = 'disabled';
+select 3 settings log_queries = {p:Bool};

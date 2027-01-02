@@ -53,7 +53,9 @@ private:
     /// Resolve a query parameter (name + declared type) into a concrete Field value.
     /// Shared by visitQueryParameter (which wraps it into an AST literal) and visitSettingsChanges
     /// (which stores it directly as a setting value).
-    Field resolveParameterValueAsField(const String & name, const String & type_name);
+    /// `is_setting_value` is true for a value of a setting (e.g. `SET max_threads = {threads:UInt64}`),
+    /// which is applied by the settings machinery rather than cast from the returned `Field` in a query.
+    Field resolveParameterValueAsField(const String & name, const String & type_name, bool is_setting_value);
 };
 
 /// Resolve query parameters used as setting values in a SettingsChanges list, in place.
