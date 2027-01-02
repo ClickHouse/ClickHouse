@@ -1,0 +1,48 @@
+6400	3200	3200	4800	3200	6400	154000000	9600
+rows only in vertical	0
+rows only in horizontal	0
+t_column_ttl_horizontal	['d','de','i','k','keep_until','lc','n','s','v1','v2','v3','v4']
+t_column_ttl_vertical	['d','de','i','k','keep_until','lc','n','s','v1','v2','v3','v4']
+0
+1
+1
+3200
+3200
+t_column_ttl_horizontal	1
+t_column_ttl_vertical	1
+3000	1834	2000	8497500
+replacing rows only in vertical	0
+replacing rows only in horizontal	0
+(i)	2000	1000	['fresh']	1999000
+(i) differing rows	0
+(ii)	2000	1000	2000	1999000
+(ii) differing rows	0
+(iii)	2000	1000	1999000
+(iii) differing rows	0
+(iv)	2000	1000	1000
+(iv) differing rows	0
+(v)	2000	1000	4000	1999000
+(v) differing rows	0
+(vi)	2000	4000
+(vi) projection	2000	4000
+(vi) projection horizontal	2000	4000
+(vii)	t_ttl_unstored_index_column	1
+(vii)	t_ttl_unstored_index_column_horizontal	1
+t_column_ttl_horizontal	Horizontal	6400
+t_column_ttl_replacing_horizontal	Horizontal	3000
+t_column_ttl_replacing_vertical	Vertical	3000
+t_column_ttl_setting_off	Horizontal	2000
+t_column_ttl_setting_on	Vertical	2000
+t_column_ttl_vertical	Vertical	6400
+t_ttl_default_expression	Horizontal	2000
+t_ttl_default_expression_horizontal	Horizontal	2000
+t_ttl_dependency_on_ttl_column	Horizontal	2000
+t_ttl_dependency_on_ttl_column_horizontal	Horizontal	2000
+t_ttl_missing_dependency_column_ttl	Horizontal	2000
+t_ttl_missing_dependency_column_ttl_horizontal	Horizontal	2000
+t_ttl_nested_array	Horizontal	2000
+t_ttl_nested_array_horizontal	Horizontal	2000
+t_ttl_unstored_index_column	Horizontal	2000
+t_ttl_unstored_index_column_horizontal	Horizontal	2000
+t_ttl_unstored_nested_member	Horizontal	2000
+t_ttl_unstored_nested_member_horizontal	Horizontal	2000
