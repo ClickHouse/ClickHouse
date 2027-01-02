@@ -7,6 +7,8 @@ SET force_primary_key_reverse_order = 0;
 
 SET max_threads = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, use_columns_cache = 0,
     enable_parallel_replicas = 0, merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0;
+-- The test checks the decompression of the bulk reader of `String`, and a deduplicated column is read in another way.
+SET deduplicate_strings_on_read = 0;
 
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS t2;

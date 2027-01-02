@@ -134,6 +134,8 @@ public:
 
     bool isExpensive() const override { return function->isExpensive(); }
 
+    bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments_) const override { return function->isCostlyPerValue(arguments_); }
+
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
     const ComparisonParams * getComparisonParams() const override { return function->getComparisonParams(); }

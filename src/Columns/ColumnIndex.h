@@ -29,6 +29,9 @@ public:
     void insertIndexesRange(const IColumn & column, size_t offset, size_t limit);
     void insertIndexesRangeWithShift(const IColumn & column, size_t offset, size_t limit, size_t shift, size_t max_result_index);
     void insertIndexesRange(size_t start, size_t length);
+    /// Appends `length` indexes, none of which is greater than `max_index`. The type of the indexes is
+    /// expanded only as far as `max_index` requires, whatever the type of the source is.
+    void insertIndexes(const UInt32 * new_indexes, size_t length, size_t max_index);
 
     void popBack(size_t n) { indexes->popBack(n); }
     void reserve(size_t n) { indexes->reserve(n); }

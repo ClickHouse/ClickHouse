@@ -2,6 +2,9 @@
 -- no-parallel-replicas: block structure (blockNumber, byteSize) changes under parallel replicas.
 
 SET enable_lazy_columns_replication=0;
+-- The same for the columns that are replicated since they were read: a long value is in the memory once,
+-- so the blocks are squashed after the JOIN, while `byteSize` tells the size of the value in every row.
+SET deduplicate_strings_on_read = 0;
 
 DROP TABLE IF EXISTS t1;
 DROP TABLE IF EXISTS t2;

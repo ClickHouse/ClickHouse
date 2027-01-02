@@ -23,6 +23,7 @@ class IMergeTreeDataPart;
 class TemporaryDataOnDiskScope;
 using TemporaryDataOnDiskScopePtr = std::shared_ptr<TemporaryDataOnDiskScope>;
 struct TemporaryDataOnDiskSettings;
+class StringDeduplicationController;
 using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 class MMappedFileCache;
@@ -157,6 +158,9 @@ struct MergeTreeReaderSettings
     /// Sub-objects of a JSON column with at most this many SHARED typed paths read each path from its own region
     /// in a v2 part; wider sub-objects read from the plain layout.
     size_t object_shared_data_max_sub_object_paths_to_read_separately = 32;
+    /// If set, `String` columns of parts where they compress well are read as `ColumnReplicated`
+    /// with repeated values stored once (see `StringDeduplicator`). Shared by all readers of the query.
+    std::shared_ptr<StringDeduplicationController> string_deduplication;
 
     static MergeTreeReaderSettings createFromContext(const ContextPtr & context);
     /// Note storage_settings used only in private, do not remove

@@ -16,6 +16,12 @@
 -- `max_threads_min_free_memory_per_thread` lowers while the server has little free memory left (see
 -- its description in `src/Core/Settings.cpp`) even where `max_threads` is set by hand. Neither the
 -- number of shards nor the merged report may depend on that, so that cap is pinned off as well.
+--
+-- Whether a group spills follows the bytes of its right side, and the rows of the column `w` hold the
+-- same long string in most of the groups. Read with the repeated values stored once
+-- (`deduplicate_strings_on_read`), such a group takes almost no memory and does not spill.
+
+SET deduplicate_strings_on_read = 0;
 
 DROP TABLE IF EXISTS jbs_l1; DROP TABLE IF EXISTS jbs_r1; DROP TABLE IF EXISTS jbs_l2; DROP TABLE IF EXISTS jbs_r2;
 
