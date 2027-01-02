@@ -329,9 +329,11 @@ TEST(ExtentHooks, Default)
 
     bool zero = false;
     bool commit = true;
-    char * p = static_cast<char *>(extent_hooks.alloc(nullptr, nullptr, 8 * PAGE, PAGE, &zero, &commit));
+    unsigned alloc_flags = 1;
+    char * p = static_cast<char *>(extent_hooks.alloc(nullptr, nullptr, 8 * PAGE, PAGE, &zero, &commit, &alloc_flags));
     REQUIRE(p != nullptr);
     CHECK(zero);
+    CHECK_EQ(alloc_flags, 0u);
     CHECK(!extent_hooks.split(nullptr, p, 8 * PAGE, 4 * PAGE, 4 * PAGE, true));
     CHECK(!extent_hooks.merge(nullptr, p, 4 * PAGE, p + 4 * PAGE, 4 * PAGE, true));
     memset(p, 3, 8 * PAGE);

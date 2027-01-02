@@ -375,7 +375,9 @@ public:
 
     /// Select an extent from this set of the given size and alignment. Returns null if no such item could be found.
     /// jemalloc: eset_fit
-    Extent * fit(size_t extent_size, size_t alignment, bool exact_only, unsigned log2_max_fit);
+    /// With `prefer_small`, the smallest fitting size class wins instead of the oldest/lowest extent of all the fitting
+    /// ones (used for the pinned set, to avoid splitting larger extents).
+    Extent * fit(size_t extent_size, size_t alignment, bool exact_only, unsigned log2_max_fit, bool prefer_small = false);
 
     /// The LRU-first extent (oldest insertion), or null.
     ALLOCATOR_ALWAYS_INLINE Extent * lruFirst() const { return lru.first(); }
@@ -425,7 +427,7 @@ private:
 
     /// Do first-fit extent selection, i.e. select the oldest/lowest extent that is large enough.
     /// jemalloc: eset_first_fit
-    Extent * firstFit(size_t size, bool exact_only, unsigned log2_max_fit);
+    Extent * firstFit(size_t size, bool exact_only, unsigned log2_max_fit, bool prefer_small);
 };
 
 /// Measured from the C build (the size is observable through `stats.metadata`: three `ecache_t` per arena).

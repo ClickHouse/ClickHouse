@@ -14,6 +14,7 @@
 /// attempt, reproduced by `extentAllocWrapper`).
 
 #include <allocator/Common.h>
+#include <allocator/Extent.h>
 #include <allocator/Pages.h>
 
 #include <atomic>
@@ -27,6 +28,9 @@ extern "C" {
 
 namespace jemalloc
 {
+
+static_assert(EXTENT_ALLOC_FLAGS_PINNED == EXTENT_ALLOC_FLAG_PINNED && EXTENT_ALLOC_FLAGS_MASK == EXTENT_ALLOC_FLAG_MASK);
+static_assert(LOG2_PAGE >= 8, "Extent alloc flags require page size of at least 256");
 
 class ThreadState;
 
@@ -257,9 +261,11 @@ public:
     /// jemalloc: ehooks_guard_will_fail
     ALLOCATOR_ALWAYS_INLINE bool guardWillFail() const { return !areDefault(); }
 
+    /// The flags a custom hook ORed into the low bits of the returned address (`EXTENT_ALLOC_FLAGS_*`) are stripped
+    /// and stored to `*alloc_flags`.
     /// jemalloc: ehooks_alloc
-    ALLOCATOR_ALWAYS_INLINE void *
-    alloc(ThreadState * thread_state, void * new_addr, size_t size, size_t alignment, bool * zero, bool * commit) const
+    ALLOCATOR_ALWAYS_INLINE void * alloc(
+        ThreadState * thread_state, void * new_addr, size_t size, size_t alignment, bool * zero, bool * commit, unsigned * alloc_flags) const
     {
         [[maybe_unused]] bool original_zero = *zero;
         void * result;
@@ -268,6 +274,17 @@ public:
             result = extentHooksDefaultAllocImpl(thread_state, new_addr, size, alignment, zero, commit, idxGet());
         else
             result = extentHooksCustomAlloc(thread_state, extent_hooks_ptr, new_addr, size, alignment, zero, commit, idxGet());
+        if (result != nullptr)
+        {
+            *alloc_flags = unsigned(reinterpret_cast<uintptr_t>(result) & EXTENT_ALLOC_FLAGS_MASK);
+            result = static_cast<char *>(result) - *alloc_flags;
+            /// Pinned hooks must also set `*commit`; pinned memory bypasses commit/decommit.
+            ALLOCATOR_ASSERT(!(*alloc_flags & EXTENT_ALLOC_FLAGS_PINNED) || *commit);
+        }
+        else
+        {
+            *alloc_flags = 0;
+        }
         ALLOCATOR_ASSERT(new_addr == nullptr || result == nullptr || new_addr == result);
         ALLOCATOR_ASSERT(!original_zero || *zero);
         if constexpr (config::debug)

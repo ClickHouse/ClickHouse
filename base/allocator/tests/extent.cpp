@@ -116,7 +116,22 @@ TEST(Extent, Accessors)
 
     e->setState(extent_state_merging);
     CHECK_EQ(e->state(), extent_state_merging);
-    CHECK_EQ((e->packed_bits >> 17) & 7, 5u);
+    CHECK_EQ((e->packed_bits >> 17) & 7, 6u);
+    e->setState(extent_state_pinned);
+    CHECK_EQ(e->state(), extent_state_pinned);
+    CHECK(!extentStateInTransition(extent_state_pinned));
+    e->setState(extent_state_merging);
+
+    /// The pinned bit follows `is_head` and is set from the alloc hook flags.
+    CHECK(!e->pinned());
+    e->hookFlagsInit(EXTENT_ALLOC_FLAGS_PINNED | 0x80);
+    CHECK(e->pinned());
+    CHECK_EQ(e->allocFlagsGet(), EXTENT_ALLOC_FLAGS_PINNED);
+    CHECK_EQ((e->packed_bits >> extent_bits::pinned.shift) & 1, 1u);
+    CHECK_EQ(extent_bits::pinned.shift, extent_bits::is_head.end());
+    e->hookFlagsInit(0);
+    CHECK(!e->pinned());
+    CHECK_EQ(e->allocFlagsGet(), 0u);
 
     e->setSizeClassIdx(SIZE_CLASS_NUM_SIZES);
     CHECK_EQ(e->sizeClassIdxMaybeInvalid(), SIZE_CLASS_NUM_SIZES);

@@ -154,11 +154,11 @@ TEST(Mallctl, NameToNumericPath)
     checkNumericPath("arenas.bin.3.nshards", {10, 9, 3, 3});
     checkNumericPath("arenas.lookup", {10, 13});
     checkNumericPath("prof.stats", {11, 10});
-    checkNumericPath("stats.arenas.0.bins.5.mutex.max_num_thds", {12, 11, 0, 34, 5, 10, 6});
-    checkNumericPath("stats.arenas.4096.hpa_shard.nonfull_slabs.63.ndirty_huge", {12, 11, 4096, 38, 11, 63, 5});
-    checkNumericPath("stats.arenas.1.hpa_sec_dalloc_noflush", {12, 11, 1, 29});
-    checkNumericPath("stats.mutexes.reset", {12, 10, 9});
-    checkNumericPath("stats.zero_reallocs", {12, 12});
+    checkNumericPath("stats.arenas.0.bins.5.mutex.max_num_thds", {12, 12, 0, 35, 5, 10, 6});
+    checkNumericPath("stats.arenas.4096.hpa_shard.nonfull_slabs.63.ndirty_huge", {12, 12, 4096, 39, 11, 63, 5});
+    checkNumericPath("stats.arenas.1.hpa_sec_dalloc_noflush", {12, 12, 1, 30});
+    checkNumericPath("stats.mutexes.reset", {12, 11, 9});
+    checkNumericPath("stats.zero_reallocs", {12, 13});
     checkNumericPath("approximate_stats.active", {13, 0});
     checkNumericPath("experimental.thread.activity_callback", {14, 6, 0});
 }
@@ -167,8 +167,8 @@ TEST(Mallctl, PartialNames)
 {
     /// Partial names succeed in `mallctlnametomib`.
     checkNumericPath("stats", {12});
-    checkNumericPath("stats.arenas", {12, 11});
-    checkNumericPath("stats.arenas.0", {12, 11, 0});
+    checkNumericPath("stats.arenas", {12, 12});
+    checkNumericPath("stats.arenas.0", {12, 12, 0});
     checkNumericPath("arena.4097", {9, 4097});
     checkNumericPath("opt.malloc_conf", {7, 79});
 
@@ -178,7 +178,7 @@ TEST(Mallctl, PartialNames)
     CHECK_EQ(nameToNumericPath("stats.arenas.0.pactive", numeric_path, &len), 0);
     CHECK_EQ(len, size_t(2));
     CHECK_EQ(numeric_path[0], size_t(12));
-    CHECK_EQ(numeric_path[1], size_t(11));
+    CHECK_EQ(numeric_path[1], size_t(12));
     CHECK_EQ(numeric_path[2], size_t(0));
 
     /// ... but they are not leaves.
@@ -213,10 +213,10 @@ TEST(Mallctl, InvalidNames)
     checkNoEntry("arena.4098");
     /// `stats.arenas.<i>`: only initialized arenas (at the last refresh), the alias, and 4096 (4097 only after a
     /// destroy).
-    checkNumericPath("stats.arenas.1", {12, 11, 1});
+    checkNumericPath("stats.arenas.1", {12, 12, 1});
     checkNoEntry("stats.arenas.2");
-    checkNumericPath("stats.arenas.4", {12, 11, 4});
-    checkNumericPath("stats.arenas.4096", {12, 11, 4096});
+    checkNumericPath("stats.arenas.4", {12, 12, 4});
+    checkNumericPath("stats.arenas.4096", {12, 12, 4096});
     checkNoEntry("stats.arenas.4097");
     checkNoEntry("experimental.arenas.4097");
     checkNumericPath("experimental.arenas.0.pactivep", {14, 2, 0, 0});
@@ -229,9 +229,9 @@ TEST(Mallctl, LenientIndices)
 {
     /// `malloc_strtoumax` skips whitespace, accepts a sign, and stops at the first non-digit (the element is still
     /// delimited by the dot).
-    checkNumericPath("stats.arenas.0x.pactive", {12, 11, 0, 5});
-    checkNumericPath("stats.arenas. 1.pactive", {12, 11, 1, 5});
-    checkNumericPath("stats.arenas.+1.pactive", {12, 11, 1, 5});
+    checkNumericPath("stats.arenas.0x.pactive", {12, 12, 0, 5});
+    checkNumericPath("stats.arenas. 1.pactive", {12, 12, 1, 5});
+    checkNumericPath("stats.arenas.+1.pactive", {12, 12, 1, 5});
     checkNumericPath("arenas.bin.007.size", {10, 9, 7, 0});
     checkNoEntry("stats.arenas..pactive");
 }
@@ -249,9 +249,9 @@ TEST(Mallctl, OffByOneIndices)
     std::snprintf(name, sizeof(name), "arenas.lextent.%u.size", SIZE_CLASS_NUM_SIZES - SIZE_CLASS_NUM_BINS + 1);
     checkNoEntry(name);
     std::snprintf(name, sizeof(name), "stats.arenas.0.bins.%u.nmalloc", SIZE_CLASS_NUM_BINS);
-    checkNumericPath(name, {12, 11, 0, 34, SIZE_CLASS_NUM_BINS, 0});
+    checkNumericPath(name, {12, 12, 0, 35, SIZE_CLASS_NUM_BINS, 0});
     std::snprintf(name, sizeof(name), "stats.arenas.0.extents.%u.ndirty", SIZE_CLASS_NUM_PAGE_SIZES - 1);
-    checkNumericPath(name, {12, 11, 0, 36, SIZE_CLASS_NUM_PAGE_SIZES - 1, 0});
+    checkNumericPath(name, {12, 12, 0, 37, SIZE_CLASS_NUM_PAGE_SIZES - 1, 0});
     std::snprintf(name, sizeof(name), "stats.arenas.0.extents.%u.ndirty", SIZE_CLASS_NUM_PAGE_SIZES);
     checkNoEntry(name);
     checkNoEntry("stats.arenas.0.hpa_shard.nonfull_slabs.64");
@@ -318,7 +318,7 @@ TEST(Mallctl, ExtendNumericPathByName)
     CHECK_EQ(mallctlExtendNumericPathByName(test_thread_state, numeric_path, 2, "0.bins.3.curregs", &total), 0);
     CHECK_EQ(total, size_t(6));
     CHECK_EQ(numeric_path[2], size_t(0));
-    CHECK_EQ(numeric_path[3], size_t(34));
+    CHECK_EQ(numeric_path[3], size_t(35));
     CHECK_EQ(numeric_path[4], size_t(3));
     CHECK_EQ(numeric_path[5], size_t(3));
 
@@ -784,7 +784,7 @@ TEST(Mallctl, TreeShape)
           Expected{"tcache", 3},
           Expected{"arenas", 14},
           Expected{"prof", 11},
-          Expected{"stats", 13},
+          Expected{"stats", 14},
           Expected{"stats.mutexes", 10},
           Expected{"stats.mutexes.ctl", 7},
           Expected{"experimental", 7},

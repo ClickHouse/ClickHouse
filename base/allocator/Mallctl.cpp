@@ -230,6 +230,7 @@ void mallctlArenaStatsSummedDestroyedMerge(MallctlArena * mallctl_summed_destroy
         {
             summed_destroyed_stats->arena_stats.mapped += arena_stats->arena_stats.mapped;
             summed_destroyed_page_allocator_stats.retained += arena_page_allocator_stats.retained;
+            summed_destroyed_page_allocator_stats.pinned += arena_page_allocator_stats.pinned;
             summed_destroyed_stats->arena_stats.page_allocator_shard_stats.extent_available
                 += arena_stats->arena_stats.page_allocator_shard_stats.extent_available;
         }
@@ -343,9 +344,11 @@ void mallctlArenaStatsSummedDestroyedMerge(MallctlArena * mallctl_summed_destroy
             summed_destroyed_stats->extent_stats[i].num_dirty += arena_stats->extent_stats[i].num_dirty;
             summed_destroyed_stats->extent_stats[i].num_muzzy += arena_stats->extent_stats[i].num_muzzy;
             summed_destroyed_stats->extent_stats[i].num_retained += arena_stats->extent_stats[i].num_retained;
+            summed_destroyed_stats->extent_stats[i].num_pinned += arena_stats->extent_stats[i].num_pinned;
             summed_destroyed_stats->extent_stats[i].dirty_bytes += arena_stats->extent_stats[i].dirty_bytes;
             summed_destroyed_stats->extent_stats[i].muzzy_bytes += arena_stats->extent_stats[i].muzzy_bytes;
             summed_destroyed_stats->extent_stats[i].retained_bytes += arena_stats->extent_stats[i].retained_bytes;
+            summed_destroyed_stats->extent_stats[i].pinned_bytes += arena_stats->extent_stats[i].pinned_bytes;
         }
 
         /// The HPA stats (`hpa_shard_stats_accum`) are always zero.
@@ -432,6 +435,7 @@ void mallctlRefresh(ThreadState * thread_state)
         mallctl_stats->metadata_transparent_huge_pages = summed_stats->arena_stats.metadata_transparent_huge_pages;
         mallctl_stats->mapped = summed_stats->arena_stats.mapped;
         mallctl_stats->retained = summed_stats->arena_stats.page_allocator_shard_stats.page_allocator_stats.retained;
+        mallctl_stats->pinned = summed_stats->arena_stats.page_allocator_shard_stats.page_allocator_stats.pinned;
 
         mallctlBackgroundThreadStatsRead(thread_state);
 

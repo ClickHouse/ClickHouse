@@ -45,7 +45,9 @@ void ExtentSet::insert(Extent * extent)
     if constexpr (config::stats)
         statsAdd(page_size_class_idx, size);
 
-    lru.append(extent);
+    /// Pinned extents skip the LRU as they do not decay.
+    if (!extent->pinned())
+        lru.append(extent);
     size_t num_pages_add = size >> LOG2_PAGE;
     /// All modifications to npages hold the mutex, so we don't need an atomic fetch-add; we can get by with a load
     /// followed by a store.
@@ -77,7 +79,8 @@ void ExtentSet::remove(Extent * extent)
         if (Extent::compareSummary(extent_comparison_summary, bins[page_size_class_idx].heap_min) == 0)
             bins[page_size_class_idx].heap_min = bins[page_size_class_idx].heap.first()->comparisonSummary();
     }
-    lru.remove(extent);
+    if (!extent->pinned())
+        lru.remove(extent);
     /// As in `insert`, we hold the mutex and so don't need atomic operations for updating npages.
     size_t current_extents_num_pages = num_pages.load(std::memory_order_relaxed);
     ALLOCATOR_ASSERT(current_extents_num_pages >= (size >> LOG2_PAGE));
@@ -181,7 +184,10 @@ Extent * ExtentSet::fitAlignment(size_t min_size, size_t max_size, size_t alignm
 /// `log2_max_fit` is the (log of the) maximum ratio between the requested size and the returned size that we'll allow.
 /// This can reduce fragmentation by avoiding reusing and splitting large extents for smaller sizes. In practice, it's
 /// set to `opt.lg_extent_max_active_fit` for the dirty set and `SIZE_CLASS_PTR_BITS` for others.
-Extent * ExtentSet::firstFit(size_t size, bool exact_only, unsigned log2_max_fit)
+///
+/// If `prefer_small` is true, return as soon as the smallest fitting bin yields a candidate, instead of scanning further
+/// bins for an older/lower extent. Useful for fragmentation control for the pinned set.
+Extent * ExtentSet::firstFit(size_t size, bool exact_only, unsigned log2_max_fit, bool prefer_small)
 {
     Extent * result = nullptr;
     ExtentComparisonSummary result_summary{0, 0};
@@ -218,7 +224,11 @@ Extent * ExtentSet::firstFit(size_t size, bool exact_only, unsigned log2_max_fit
     /// [1MB, 1.25MB), may contain candidates satisfying the usize and thus should be enumerated.
     PageSizeClassIdx page_size_class_idx_prev = size_classes::pageSizeToPageSizeClassIdx(size_classes::pageSizeQuantizeFloor(size));
     if (size_classes::largeSizeClassesDisabled() && page_size_class_idx != page_size_class_idx_prev)
+    {
         result = enumerateSearch(size, page_size_class_idx_prev, /* exact_only */ false, &result_summary);
+        if (prefer_small && result != nullptr)
+            return result;
+    }
 
     for (PageSizeClassIdx i = PageSizeClassIdx(bitmap.findFirstSet(size_t(page_size_class_idx))); i < EXTENT_SET_NUM_PAGE_SIZES;
          i = PageSizeClassIdx(bitmap.findFirstSet(size_t(i) + 1)))
@@ -242,6 +252,8 @@ Extent * ExtentSet::firstFit(size_t size, bool exact_only, unsigned log2_max_fit
             ALLOCATOR_ASSERT(result == nullptr || Extent::compareSerialNumberAndAddress(extent, result) < 0);
             ALLOCATOR_ASSERT(result == nullptr || Extent::compareSummary(bins[i].heap_min, extent->comparisonSummary()) == 0);
             result = extent;
+            if (prefer_small)
+                return result;
             result_summary = bins[i].heap_min;
         }
         if (i == SIZE_CLASS_NUM_PAGE_SIZES)
@@ -252,14 +264,14 @@ Extent * ExtentSet::firstFit(size_t size, bool exact_only, unsigned log2_max_fit
     return result;
 }
 
-Extent * ExtentSet::fit(size_t extent_size, size_t alignment, bool exact_only, unsigned log2_max_fit)
+Extent * ExtentSet::fit(size_t extent_size, size_t alignment, bool exact_only, unsigned log2_max_fit, bool prefer_small)
 {
     size_t max_size = extent_size + pageCeiling(alignment) - PAGE;
     /// Beware size_t wrap-around.
     if (max_size < extent_size)
         return nullptr;
 
-    Extent * extent = firstFit(max_size, exact_only, log2_max_fit);
+    Extent * extent = firstFit(max_size, exact_only, log2_max_fit, prefer_small);
 
     if (alignment > PAGE && extent == nullptr)
     {

@@ -190,7 +190,7 @@ static_assert(
         + sizeof(ArenaStatsLarge) * (SIZE_CLASS_NUM_SIZES - SIZE_CLASS_NUM_BINS)
         + sizeof(PageAllocatorExtentStats) * SIZE_CLASS_NUM_PAGE_SIZES + HUGE_PAGE_SHARD_STATS_PLACEHOLDER_SIZE);
 /// Measured from the C build (aarch64 glibc, LOG2_PAGE=16).
-static_assert(LOG2_PAGE != 16 || sizeof(MallctlArenaStats) == 40784, "Must have the size of ctl_arena_stats_t");
+static_assert(LOG2_PAGE != 16 || sizeof(MallctlArenaStats) == 43784, "Must have the size of ctl_arena_stats_t");
 
 /// jemalloc: ctl_arena_t
 struct MallctlArena
@@ -242,12 +242,13 @@ struct MallctlStats
     size_t resident;
     size_t mapped;
     size_t retained;
+    size_t pinned;
 
     BackgroundThreadStats background_thread;
     MutexProfilingData mutex_profiling_data[mutex_profiling_num_global_mutexes];
 };
 
-static_assert(sizeof(MallctlStats) == 736, "Must have the size of ctl_stats_t");
+static_assert(sizeof(MallctlStats) == 744, "Must have the size of ctl_stats_t");
 
 /// `mallctl_mutex` protects `mallctl_stats->*` and `mallctl_arenas->*`. Name "ctl", rank `MutexRank::MALLCTL`.
 /// jemalloc: ctl_mtx
@@ -456,12 +457,12 @@ MallctlIndex profilingStatsBinsIIndex, profilingStatsLargeExtentsIIndex;
 
 /// `stats.*` (MallctlStats.cpp; the mutex leaves are generated in MallctlTree.cpp).
 MallctlLeaf statsAllocated, statsActive, statsMetadata, statsMetadataExtent, statsMetadataRadixTree, statsMetadataTransparentHugePages,
-    statsResident, statsMapped, statsRetained, statsBackgroundThreadNumThreads, statsBackgroundThreadNumRuns,
+    statsResident, statsMapped, statsRetained, statsPinned, statsBackgroundThreadNumThreads, statsBackgroundThreadNumRuns,
     statsBackgroundThreadRunInterval, statsMutexesReset, statsZeroReallocs;
 
 /// `stats.arenas.<i>.*` (MallctlStats.cpp); the index function is in Mallctl.cpp.
 MallctlLeaf statsArenasINumThreads, statsArenasIUptime, statsArenasISbrk, statsArenasIDirtyDecayMs, statsArenasIMuzzyDecayMs,
-    statsArenasIActivePages, statsArenasIDirtyPages, statsArenasIMuzzyPages, statsArenasIMapped, statsArenasIRetained,
+    statsArenasIActivePages, statsArenasIDirtyPages, statsArenasIMuzzyPages, statsArenasIMapped, statsArenasIRetained, statsArenasIPinned,
     statsArenasIExtentAvailable, statsArenasIDirtyNumPurge, statsArenasIDirtyNumMadvises, statsArenasIDirtyPurged,
     statsArenasIMuzzyNumPurge, statsArenasIMuzzyNumMadvises, statsArenasIMuzzyPurged, statsArenasIBase, statsArenasIInternal,
     statsArenasIMetadataExtent, statsArenasIMetadataRadixTree, statsArenasIMetadataTransparentHugePages, statsArenasIThreadCacheBytes,
@@ -480,8 +481,8 @@ MallctlLeaf statsArenasIBinsJNumAllocations, statsArenasIBinsJNumDeallocations, 
     statsArenasIBinsJNumSlabChanges, statsArenasIBinsJCurrentSlabs, statsArenasIBinsJNonFullSlabs;
 MallctlLeaf statsArenasILargeExtentsJNumAllocations, statsArenasILargeExtentsJNumDeallocations, statsArenasILargeExtentsJNumRequests,
     statsArenasILargeExtentsJCurrentLargeExtents;
-MallctlLeaf statsArenasIExtentsJNumDirty, statsArenasIExtentsJNumMuzzy, statsArenasIExtentsJNumRetained, statsArenasIExtentsJDirtyBytes,
-    statsArenasIExtentsJMuzzyBytes, statsArenasIExtentsJRetainedBytes;
+MallctlLeaf statsArenasIExtentsJNumDirty, statsArenasIExtentsJNumMuzzy, statsArenasIExtentsJNumRetained, statsArenasIExtentsJNumPinned,
+    statsArenasIExtentsJDirtyBytes, statsArenasIExtentsJMuzzyBytes, statsArenasIExtentsJRetainedBytes, statsArenasIExtentsJPinnedBytes;
 MallctlIndex statsArenasIBinsJIndex, statsArenasILargeExtentsJIndex, statsArenasIExtentsJIndex, statsArenasIHugePageShardNonFullSlabsJIndex;
 
 /// `approximate_stats.*` (MallctlStats.cpp).

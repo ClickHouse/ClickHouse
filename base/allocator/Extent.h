@@ -38,10 +38,18 @@ enum ExtentState : unsigned
     extent_state_dirty = 1,
     extent_state_muzzy = 2,
     extent_state_retained = 3,
-    extent_state_transition = 4, /// States below are intermediate.
-    extent_state_merging = 5,
-    extent_state_max = 5, /// Sanity checking only.
+    extent_state_pinned = 4,
+    extent_state_transition = 5, /// States below are intermediate.
+    extent_state_merging = 6,
+    extent_state_max = 6, /// Sanity checking only.
 };
+
+/// The flags a custom extent alloc hook may OR into the returned pointer (the public `EXTENT_ALLOC_FLAG_PINNED`,
+/// `EXTENT_ALLOC_FLAG_MASK` of `jemalloc_typedefs.h`, checked to be equal in ExtentHooks.h). A pinned extent is backed
+/// by non-reclaimable memory: it is never purged or decommitted, never merged with non-pinned extents, and cached
+/// separately (`PageAllocator::extent_cache_pinned`).
+inline constexpr unsigned EXTENT_ALLOC_FLAGS_PINNED = 0x1U;
+inline constexpr unsigned EXTENT_ALLOC_FLAGS_MASK = 0xFFU;
 
 /// jemalloc: extent_head_state_t
 enum ExtentHeadState : unsigned
@@ -122,7 +130,7 @@ struct ExtentBitField
 namespace extent_bits
 {
 
-/// 00000000 ... 0000ssss ssffffff ffffiiii iiiitttg zpcbaaaa aaaaaaaa (for LOG2_PAGE = 12)
+/// 00000000 ... 0nhsssss ssffffff ffffiiii iiiitttg zpcbaaaa aaaaaaaa (for LOG2_PAGE = 12)
 inline constexpr ExtentBitField arena{MALLOCX_ARENA_BITS, 0};
 inline constexpr ExtentBitField slab{1, arena.end()};
 inline constexpr ExtentBitField committed{1, slab.end()};
@@ -134,8 +142,10 @@ inline constexpr ExtentBitField size_class_idx{log2CeilConst(SIZE_CLASS_NUM_SIZE
 inline constexpr ExtentBitField num_free{SIZE_CLASS_LOG2_SLAB_MAX_REGIONS + 1, size_class_idx.end()};
 inline constexpr ExtentBitField bin_shard{6, num_free.end()};
 inline constexpr ExtentBitField is_head{1, bin_shard.end()};
+/// True if the alloc hook signaled non-reclaimable backing (`EXTENT_ALLOC_FLAG_PINNED`).
+inline constexpr ExtentBitField pinned{1, is_head.end()};
 
-static_assert(is_head.end() <= 64);
+static_assert(pinned.end() <= 64);
 
 }
 
@@ -151,7 +161,7 @@ class Extent
 {
 public:
     /// a: arena_ind, b: slab, c: committed, p: pai, z: zeroed, g: guarded, t: state, i: szind, f: nfree,
-    /// s: bin_shard, h: is_head. See `extent_bits`.
+    /// s: bin_shard, h: is_head, n: pinned. See `extent_bits`.
     uint64_t packed_bits;
 
     /// Pointer to the extent that this structure is responsible for.
@@ -485,6 +495,18 @@ public:
     /// jemalloc: edata_is_head_set
     ALLOCATOR_ALWAYS_INLINE void setIsHead(bool is_head) { setBits(extent_bits::is_head, is_head); }
 
+    /// jemalloc: edata_pinned_get
+    ALLOCATOR_ALWAYS_INLINE bool pinned() const { return bool(getBits(extent_bits::pinned)); }
+
+    /// jemalloc: edata_pinned_set
+    ALLOCATOR_ALWAYS_INLINE void setPinned(bool pinned) { setBits(extent_bits::pinned, pinned); }
+
+    /// jemalloc: edata_hook_flags_init
+    ALLOCATOR_ALWAYS_INLINE void hookFlagsInit(unsigned alloc_flags) { setPinned((alloc_flags & EXTENT_ALLOC_FLAGS_PINNED) != 0); }
+
+    /// jemalloc: edata_alloc_flags_get
+    ALLOCATOR_ALWAYS_INLINE unsigned allocFlagsGet() const { return pinned() ? EXTENT_ALLOC_FLAGS_PINNED : 0; }
+
     /// jemalloc: edata_prof_tctx_set
     ALLOCATOR_ALWAYS_INLINE void setProfilingThreadContext(ProfilingThreadContext * thread_context)
     {
@@ -552,6 +574,7 @@ public:
         setCommitted(committed);
         setAllocatorKind(allocator_kind);
         setIsHead(is_head == EXTENT_IS_HEAD);
+        hookFlagsInit(0);
         if constexpr (config::profiling)
             setProfilingThreadContext(nullptr);
     }
@@ -573,6 +596,7 @@ public:
         /// This isn't strictly true, but base allocated extents never get deallocated and can't be looked up in the
         /// emap, but no sense in wasting a state bit to encode this fact.
         setAllocatorKind(EXTENT_ALLOCATOR_PAGE_ALLOCATOR);
+        hookFlagsInit(0);
     }
 
     /// --- Comparators -----------------------------------------------------------------------------------------------

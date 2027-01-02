@@ -63,7 +63,8 @@ TEST(Mutex, Names)
     CHECK_STREQ(mutex_profiling_arena_names[arena_profiling_mutex_base], "base");
     CHECK_STREQ(mutex_profiling_arena_names[mutex_profiling_num_arena_mutexes - 1], "hpa_sec");
     CHECK_EQ(unsigned(mutex_profiling_num_global_mutexes), 9u);
-    CHECK_EQ(unsigned(mutex_profiling_num_arena_mutexes), 12u);
+    CHECK_EQ(unsigned(mutex_profiling_num_arena_mutexes), 13u);
+    CHECK_STREQ(mutex_profiling_arena_names[arena_profiling_mutex_extents_pinned], "extents_pinned");
     CHECK_STREQ(mutex_profiling_uint64_counters[mutex_counter_total_wait_time].human, "total_wait_ns");
     CHECK(mutex_profiling_uint64_counters[mutex_counter_num_spin_acquired_per_second].derived);
     CHECK_EQ(

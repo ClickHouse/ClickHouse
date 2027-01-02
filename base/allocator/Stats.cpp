@@ -797,6 +797,8 @@ ALLOCATOR_COLD void statsArenaExtentsPrint(Emitter & emitter, unsigned i)
     ColumnHeader muzzy_column;
     ColumnHeader num_retained_column;
     ColumnHeader retained_column;
+    ColumnHeader num_pinned_column;
+    ColumnHeader pinned_column;
     ColumnHeader num_total_column;
     ColumnHeader total_column;
 
@@ -808,6 +810,8 @@ ALLOCATOR_COLD void statsArenaExtentsPrint(Emitter & emitter, unsigned i)
     muzzy_column.init(row, header_row, "muzzy", nullptr, RIGHT, 13, EmitterType::Size);
     num_retained_column.init(row, header_row, "nretained", nullptr, RIGHT, 13, EmitterType::Size);
     retained_column.init(row, header_row, "retained", nullptr, RIGHT, 13, EmitterType::Size);
+    num_pinned_column.init(row, header_row, "npinned", nullptr, RIGHT, 13, EmitterType::Size);
+    pinned_column.init(row, header_row, "pinned", nullptr, RIGHT, 13, EmitterType::Size);
     num_total_column.init(row, header_row, "ntotal", nullptr, RIGHT, 13, EmitterType::Size);
     total_column.init(row, header_row, "total", nullptr, RIGHT, 13, EmitterType::Size);
 
@@ -828,22 +832,26 @@ ALLOCATOR_COLD void statsArenaExtentsPrint(Emitter & emitter, unsigned i)
         size_t num_dirty;
         size_t num_muzzy;
         size_t num_retained;
+        size_t num_pinned;
         size_t total;
         size_t dirty_bytes;
         size_t muzzy_bytes;
         size_t retained_bytes;
+        size_t pinned_bytes;
         size_t total_bytes;
         stats_arenas_numeric_path[4] = j;
 
         mallctlLeaf(stats_arenas_numeric_path, 5, "ndirty", &num_dirty);
         mallctlLeaf(stats_arenas_numeric_path, 5, "nmuzzy", &num_muzzy);
         mallctlLeaf(stats_arenas_numeric_path, 5, "nretained", &num_retained);
+        mallctlLeaf(stats_arenas_numeric_path, 5, "npinned", &num_pinned);
         mallctlLeaf(stats_arenas_numeric_path, 5, "dirty_bytes", &dirty_bytes);
         mallctlLeaf(stats_arenas_numeric_path, 5, "muzzy_bytes", &muzzy_bytes);
         mallctlLeaf(stats_arenas_numeric_path, 5, "retained_bytes", &retained_bytes);
+        mallctlLeaf(stats_arenas_numeric_path, 5, "pinned_bytes", &pinned_bytes);
 
-        total = num_dirty + num_muzzy + num_retained;
-        total_bytes = dirty_bytes + muzzy_bytes + retained_bytes;
+        total = num_dirty + num_muzzy + num_retained + num_pinned;
+        total_bytes = dirty_bytes + muzzy_bytes + retained_bytes + pinned_bytes;
 
         in_gap_prev = in_gap;
         in_gap = (total == 0);
@@ -855,10 +863,12 @@ ALLOCATOR_COLD void statsArenaExtentsPrint(Emitter & emitter, unsigned i)
         emitter.jsonKeyValue("ndirty", EmitterType::Size, &num_dirty);
         emitter.jsonKeyValue("nmuzzy", EmitterType::Size, &num_muzzy);
         emitter.jsonKeyValue("nretained", EmitterType::Size, &num_retained);
+        emitter.jsonKeyValue("npinned", EmitterType::Size, &num_pinned);
 
         emitter.jsonKeyValue("dirty_bytes", EmitterType::Size, &dirty_bytes);
         emitter.jsonKeyValue("muzzy_bytes", EmitterType::Size, &muzzy_bytes);
         emitter.jsonKeyValue("retained_bytes", EmitterType::Size, &retained_bytes);
+        emitter.jsonKeyValue("pinned_bytes", EmitterType::Size, &pinned_bytes);
         emitter.jsonObjectEnd();
 
         size.column.size_value = size_classes::pageSizeClassIdxToSize(j);
@@ -870,6 +880,8 @@ ALLOCATOR_COLD void statsArenaExtentsPrint(Emitter & emitter, unsigned i)
         muzzy_column.column.size_value = muzzy_bytes;
         num_retained_column.column.size_value = num_retained;
         retained_column.column.size_value = retained_bytes;
+        num_pinned_column.column.size_value = num_pinned;
+        pinned_column.column.size_value = pinned_bytes;
         num_total_column.column.size_value = total;
         total_column.column.size_value = total_bytes;
 
@@ -1529,6 +1541,7 @@ statsArenaPrint(Emitter & emitter, unsigned i, bool bins, bool large, bool mutex
     static constexpr MemoryStat memory_stats[] = {
         {"stats.arenas.0.mapped", "mapped", "mapped:"},
         {"stats.arenas.0.retained", "retained", "retained:"},
+        {"stats.arenas.0.pinned", "pinned", "pinned:"},
         {"stats.arenas.0.base", "base", "base:"},
         {"stats.arenas.0.internal", "internal", "internal:"},
         {"stats.arenas.0.metadata_edata", "metadata_edata", "metadata_edata:"},
@@ -1943,6 +1956,7 @@ ALLOCATOR_COLD void statsPrintHelper(
     size_t resident;
     size_t mapped;
     size_t retained;
+    size_t pinned;
     size_t num_background_threads;
     size_t zero_reallocs;
     uint64_t background_thread_num_runs;
@@ -1957,6 +1971,7 @@ ALLOCATOR_COLD void statsPrintHelper(
     mallctlGet("stats.resident", &resident);
     mallctlGet("stats.mapped", &mapped);
     mallctlGet("stats.retained", &retained);
+    mallctlGet("stats.pinned", &pinned);
 
     mallctlGet("stats.zero_reallocs", &zero_reallocs);
 
@@ -1984,12 +1999,13 @@ ALLOCATOR_COLD void statsPrintHelper(
     emitter.jsonKeyValue("resident", EmitterType::Size, &resident);
     emitter.jsonKeyValue("mapped", EmitterType::Size, &mapped);
     emitter.jsonKeyValue("retained", EmitterType::Size, &retained);
+    emitter.jsonKeyValue("pinned", EmitterType::Size, &pinned);
     emitter.jsonKeyValue("zero_reallocs", EmitterType::Size, &zero_reallocs);
 
     emitter.tablePrintf(
         "Allocated: %zu, active: %zu, "
         "metadata: %zu (n_thp %zu, edata %zu, rtree %zu), resident: %zu, "
-        "mapped: %zu, retained: %zu\n",
+        "mapped: %zu, retained: %zu, pinned: %zu\n",
         allocated,
         active,
         metadata,
@@ -1998,7 +2014,8 @@ ALLOCATOR_COLD void statsPrintHelper(
         metadata_radix_tree,
         resident,
         mapped,
-        retained);
+        retained,
+        pinned);
 
     /// Strange behaviors
     emitter.tablePrintf("Count of realloc(non-null-ptr, 0) calls: %zu\n", zero_reallocs);

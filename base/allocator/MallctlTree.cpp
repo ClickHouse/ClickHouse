@@ -495,9 +495,11 @@ constexpr MallctlNode stats_arenas_i_extents_j_node[] = {
     leaf("ndirty", mallctl::statsArenasIExtentsJNumDirty),
     leaf("nmuzzy", mallctl::statsArenasIExtentsJNumMuzzy),
     leaf("nretained", mallctl::statsArenasIExtentsJNumRetained),
+    leaf("npinned", mallctl::statsArenasIExtentsJNumPinned),
     leaf("dirty_bytes", mallctl::statsArenasIExtentsJDirtyBytes),
     leaf("muzzy_bytes", mallctl::statsArenasIExtentsJMuzzyBytes),
     leaf("retained_bytes", mallctl::statsArenasIExtentsJRetainedBytes),
+    leaf("pinned_bytes", mallctl::statsArenasIExtentsJPinnedBytes),
 };
 constexpr MallctlNode super_stats_arenas_i_extents_j_node[] = {super(stats_arenas_i_extents_j_node)};
 
@@ -508,6 +510,7 @@ constexpr MallctlNode stats_arenas_i_mutexes_node[] = {
     named("extents_dirty", mutex_profiling_node<&mallctl::arenaMutexProfilingDataOf<arena_profiling_mutex_extents_dirty>>),
     named("extents_muzzy", mutex_profiling_node<&mallctl::arenaMutexProfilingDataOf<arena_profiling_mutex_extents_muzzy>>),
     named("extents_retained", mutex_profiling_node<&mallctl::arenaMutexProfilingDataOf<arena_profiling_mutex_extents_retained>>),
+    named("extents_pinned", mutex_profiling_node<&mallctl::arenaMutexProfilingDataOf<arena_profiling_mutex_extents_pinned>>),
     named("decay_dirty", mutex_profiling_node<&mallctl::arenaMutexProfilingDataOf<arena_profiling_mutex_decay_dirty>>),
     named("decay_muzzy", mutex_profiling_node<&mallctl::arenaMutexProfilingDataOf<arena_profiling_mutex_decay_muzzy>>),
     named("base", mutex_profiling_node<&mallctl::arenaMutexProfilingDataOf<arena_profiling_mutex_base>>),
@@ -559,6 +562,7 @@ constexpr MallctlNode stats_arenas_i_node[] = {
     leaf("pmuzzy", mallctl::statsArenasIMuzzyPages),
     leaf("mapped", mallctl::statsArenasIMapped),
     leaf("retained", mallctl::statsArenasIRetained),
+    leaf("pinned", mallctl::statsArenasIPinned),
     leaf("extent_avail", mallctl::statsArenasIExtentAvailable),
     leaf("dirty_npurge", mallctl::statsArenasIDirtyNumPurge),
     leaf("dirty_nmadvise", mallctl::statsArenasIDirtyNumMadvises),
@@ -628,6 +632,7 @@ constexpr MallctlNode stats_node[] = {
     leaf("resident", mallctl::statsResident),
     leaf("mapped", mallctl::statsMapped),
     leaf("retained", mallctl::statsRetained),
+    leaf("pinned", mallctl::statsPinned),
     named("background_thread", stats_background_thread_node),
     named("mutexes", stats_mutexes_node),
     indexed("arenas", mallctl::statsArenasIIndex, super_stats_arenas_i_node),

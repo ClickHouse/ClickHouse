@@ -217,6 +217,7 @@ void extentActivateLocked(
 bool extentTryDelayedCoalesce(
     ThreadState * thread_state, PageAllocator * page_allocator, ExtentHooks * extent_hooks, ExtentCache * extent_cache, Extent * extent)
 {
+    extent_cache->mutex.assertOwner(thread_state);
     page_allocator->extent_map->updateExtentState(thread_state, extent, extent_state_active);
 
     bool coalesced;
@@ -245,7 +246,9 @@ void extentsAbandonVM(
     if constexpr (config::stats)
         page_allocator->stats->abandoned_vm.fetch_add(size, std::memory_order_relaxed);
     /// Leak the extent after making sure its pages have already been purged, so that this is only a virtual memory
-    /// leak.
+    /// leak, except when the extent is pinned (unpurgeable), for which a real memory leak happens. This is acceptable
+    /// because reaching this path requires that an extent split fail, which is already an exceptional condition
+    /// (typically an OOM on the `Extent` allocation).
     if (extent_cache->state == extent_state_dirty)
     {
         if (extentPurgeLazyImpl(thread_state, extent_hooks, extent, 0, size, growing_retained))
@@ -305,12 +308,18 @@ Extent * extentRecycleExtract(
         /// When that small request is freed, though, it won't merge back with the larger extent if delayed coalescing
         /// is on. The large extent can then no longer satisfy a request for its original size. To limit this effect,
         /// when delayed coalescing is enabled, we put a cap on how big an extent we can split for a request.
-        unsigned log2_max_fit = extent_cache->delay_coalesce ? unsigned(options.log2_extent_max_active_fit) : SIZE_CLASS_PTR_BITS;
+        ///
+        /// Pinned extents are exempt: they are never purged, so the cap doesn't apply.
+        unsigned log2_max_fit = (extent_cache->delay_coalesce && extent_cache != &page_allocator->extent_cache_pinned)
+            ? unsigned(options.log2_extent_max_active_fit)
+            : SIZE_CLASS_PTR_BITS;
 
         /// If split and merge are not allowed (Windows w/o retain), try exact fit only. For simplicity purposes,
         /// splitting guarded extents is not supported. Hence, we do only exact fit for guarded allocations.
         bool exact_only = (!config::maps_coalesce && !options.retain) || guarded;
-        extent = extent_set->fit(size, alignment, exact_only, log2_max_fit);
+        /// When selecting a pinned extent, avoid breaking a larger extent if a smaller one works.
+        bool prefer_small = (extent_cache == &page_allocator->extent_cache_pinned);
+        extent = extent_set->fit(size, alignment, exact_only, log2_max_fit, prefer_small);
     }
     if (extent == nullptr)
         return nullptr;
@@ -515,6 +524,7 @@ Extent * extentGrowRetained(
     void * ptr;
     bool zeroed;
     bool committed;
+    unsigned alloc_flags;
     Extent * lead;
     Extent * trail;
     Extent * to_leak = nullptr;
@@ -534,7 +544,8 @@ Extent * extentGrowRetained(
     zeroed = false;
     committed = false;
 
-    ptr = extent_hooks->alloc(thread_state, nullptr, alloc_size, PAGE, &zeroed, &committed);
+    alloc_flags = 0;
+    ptr = extent_hooks->alloc(thread_state, nullptr, alloc_size, PAGE, &zeroed, &committed, &alloc_flags);
 
     if (ptr == nullptr)
     {
@@ -554,6 +565,9 @@ Extent * extentGrowRetained(
         committed,
         EXTENT_ALLOCATOR_PAGE_ALLOCATOR,
         EXTENT_IS_HEAD);
+    extent->hookFlagsInit(alloc_flags);
+    if (alloc_flags & EXTENT_ALLOC_FLAGS_PINNED)
+        page_allocator->has_pinned.store(true, std::memory_order_relaxed);
 
     if (extentRegisterNoGrowthDumpAdd(thread_state, page_allocator, extent))
     {
@@ -570,9 +584,9 @@ Extent * extentGrowRetained(
     if (result == SplitInteriorResult::Ok)
     {
         if (lead != nullptr)
-            extentRecord(thread_state, page_allocator, extent_hooks, &page_allocator->extent_cache_retained, lead);
+            page_allocator->recordGrown(thread_state, extent_hooks, lead);
         if (trail != nullptr)
-            extentRecord(thread_state, page_allocator, extent_hooks, &page_allocator->extent_cache_retained, trail);
+            page_allocator->recordGrown(thread_state, extent_hooks, trail);
     }
     else
     {
@@ -582,7 +596,7 @@ Extent * extentGrowRetained(
         {
             if constexpr (config::profiling)
                 extentGrowthDumpAdd(thread_state, to_salvage);
-            extentRecord(thread_state, page_allocator, extent_hooks, &page_allocator->extent_cache_retained, to_salvage);
+            page_allocator->recordGrown(thread_state, extent_hooks, to_salvage);
         }
         if (to_leak != nullptr)
         {
@@ -594,6 +608,8 @@ Extent * extentGrowRetained(
 
     if (*commit && !extent->committed())
     {
+        /// Pinned memory must be committed by the hook.
+        ALLOCATOR_ASSERT(!extent->pinned());
         if (extentCommitImpl(thread_state, extent_hooks, extent, 0, extent->size(), true))
         {
             extentRecord(thread_state, page_allocator, extent_hooks, &page_allocator->extent_cache_retained, extent);
@@ -609,8 +625,10 @@ Extent * extentGrowRetained(
         }
     }
 
-    /// Increment the grow index if doing so wouldn't exceed the allowed range. All opportunities for failure are past.
-    page_allocator->exponential_grow.sizeCommit(exponential_grow_skip);
+    /// Increment the grow index if doing so wouldn't exceed the allowed range. Skip for pinned: pinned memory is a
+    /// finite resource; oversized remnants waste it. All opportunities for failure are past.
+    if (!(alloc_flags & EXTENT_ALLOC_FLAGS_PINNED))
+        page_allocator->exponential_grow.sizeCommit(exponential_grow_skip);
     page_allocator->grow_mutex.unlock(thread_state);
 
     /// The THP handling of the huge arena (`huge_arena_pac_thp.thp_madvise`, `extent_handle_huge_arena_thp`) is not
@@ -907,6 +925,7 @@ Extent * extentSplitImpl(
         extent->committed(),
         EXTENT_ALLOCATOR_PAGE_ALLOCATOR,
         EXTENT_NOT_HEAD);
+    trail->hookFlagsInit(extent->allocFlagsGet());
     ExtentMapPrepare prepare;
     bool error = page_allocator->extent_map->splitPrepare(thread_state, &prepare, extent, size_a, trail, size_b);
     if (error)
@@ -967,6 +986,8 @@ bool extentMergeImpl(
     a->setSize(a->size() + b->size());
     a->setSerialNumber((a->serialNumber() < b->serialNumber()) ? a->serialNumber() : b->serialNumber());
     a->setZeroed(a->zeroed() && b->zeroed());
+
+    ALLOCATOR_ASSERT(a->pinned() == b->pinned());
 
     page_allocator->extent_map->mergeCommit(thread_state, &prepare, a, b);
 
@@ -1105,7 +1126,8 @@ Extent * extentCacheEvict(
     switch (extent_cache->state)
     {
         case extent_state_dirty:
-        case extent_state_muzzy: page_allocator->extent_map->updateExtentState(thread_state, extent, extent_state_active); break;
+        case extent_state_muzzy:
+        case extent_state_pinned: page_allocator->extent_map->updateExtentState(thread_state, extent, extent_state_active); break;
         case extent_state_retained: extentDeregister(thread_state, page_allocator, extent); break;
         case extent_state_active:
         case extent_state_transition:
@@ -1155,10 +1177,11 @@ void extentRecord(
     }
     else if (extent->size() >= SIZE_CLASS_LARGE_MIN_CLASS)
     {
-        ALLOCATOR_ASSERT(extent_cache == &page_allocator->extent_cache_dirty);
+        ALLOCATOR_ASSERT(
+            extent->pinned() ? (extent_cache == &page_allocator->extent_cache_pinned) : (extent_cache == &page_allocator->extent_cache_dirty));
         /// Always coalesce large extents eagerly.
         ///
-        /// (fork patch 3c14707b) The maximum size of large extents after coalescing in the dirty cache: if the combined
+        /// (fork patch 3c14707b) The maximum size of large extents after coalescing in the pinned/dirty cache: if the combined
         /// size of two extents would exceed it, the coalescing is skipped. This improves dirty cache reuse efficiency
         /// by maintaining appropriately sized extents that match common allocation requests, similar to how
         /// `log2_max_fit` is used during extent reuse. During decay/purge, no coalescing restrictions are applied to the
@@ -1173,7 +1196,9 @@ void extentRecord(
             ALLOCATOR_ASSERT(extent->state() == extent_state_active);
             extent = extentTryCoalesceLarge(thread_state, page_allocator, extent_hooks, extent_cache, extent, max_size, &coalesced);
         } while (coalesced);
-        if (extent->size() >= page_allocator->oversize_threshold.load(std::memory_order_relaxed) && !backgroundThreadEnabled()
+        /// Pinned extents cannot be purged; skip the oversize shortcut.
+        if (extent_cache == &page_allocator->extent_cache_dirty
+            && extent->size() >= page_allocator->oversize_threshold.load(std::memory_order_relaxed) && !backgroundThreadEnabled()
             && extentMayForceDecay(page_allocator))
         {
             /// Shortcut to purge the oversize extent eagerly.
@@ -1218,14 +1243,15 @@ void * extentHooksAllocWithSbrk(
     size_t size,
     size_t alignment,
     bool * zero,
-    bool * commit)
+    bool * commit,
+    unsigned * alloc_flags)
 {
     if constexpr (!config::have_sbrk)
-        return extent_hooks->alloc(thread_state, new_addr, size, alignment, zero, commit);
+        return extent_hooks->alloc(thread_state, new_addr, size, alignment, zero, commit, alloc_flags);
     /// The DSS is a part of the default alloc hook. (A custom hook that calls the default table's `alloc` gets the
     /// attempt in jemalloc as well; this is not reproduced, the C entry point does not know the page allocator.)
     if (!extent_hooks->areDefault())
-        return extent_hooks->alloc(thread_state, new_addr, size, alignment, zero, commit);
+        return extent_hooks->alloc(thread_state, new_addr, size, alignment, zero, commit, alloc_flags);
 
     Arena * arena = arenaGet(thread_state, extent_hooks->idxGet(), false);
     /// A null arena indicates `arena_create`.
@@ -1233,7 +1259,7 @@ void * extentHooksAllocWithSbrk(
         = arena == nullptr ? SbrkPrecedence::Disabled : SbrkPrecedence(arena->sbrk_precedence.load(std::memory_order_relaxed));
     if (sbrk == SbrkPrecedence::Primary)
         extentAllocSbrkFailed(thread_state, page_allocator);
-    void * result = extent_hooks->alloc(thread_state, new_addr, size, alignment, zero, commit);
+    void * result = extent_hooks->alloc(thread_state, new_addr, size, alignment, zero, commit, alloc_flags);
     if (result == nullptr && sbrk == SbrkPrecedence::Secondary)
         extentAllocSbrkFailed(thread_state, page_allocator);
     return result;
@@ -1256,7 +1282,9 @@ Extent * extentAllocWrapper(
     if (extent == nullptr)
         return nullptr;
     size_t page_alignment = alignmentCeiling(alignment, PAGE);
-    void * addr = extentHooksAllocWithSbrk(thread_state, page_allocator, extent_hooks, new_addr, size, page_alignment, &zero, commit);
+    unsigned alloc_flags = 0;
+    void * addr
+        = extentHooksAllocWithSbrk(thread_state, page_allocator, extent_hooks, new_addr, size, page_alignment, &zero, commit, &alloc_flags);
     if (addr == nullptr)
     {
         page_allocator->extent_pool->put(thread_state, extent);
@@ -1274,6 +1302,9 @@ Extent * extentAllocWrapper(
         *commit,
         EXTENT_ALLOCATOR_PAGE_ALLOCATOR,
         options.retain ? EXTENT_IS_HEAD : EXTENT_NOT_HEAD);
+    extent->hookFlagsInit(alloc_flags);
+    if (alloc_flags & EXTENT_ALLOC_FLAGS_PINNED)
+        page_allocator->has_pinned.store(true, std::memory_order_relaxed);
     /// Retained memory is not counted towards gdump. Only if an extent is allocated as a separate mapping, i.e.
     /// `growing_retained` is false, then gdump should be updated.
     bool growth_dump_add = !growing_retained;

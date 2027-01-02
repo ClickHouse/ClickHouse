@@ -77,7 +77,8 @@ void * Base::map(ThreadState * thread_state, ExtentHooks * extent_hooks, unsigne
     /// For the default hooks `extent_alloc_mmap` is called directly, bypassing `ehooks_default_alloc_impl`.
     if (extent_hooks->areDefault())
         return extentAllocMmap(nullptr, size, alignment, &zero, &commit);
-    return extent_hooks->alloc(thread_state, nullptr, size, alignment, &zero, &commit);
+    [[maybe_unused]] unsigned alloc_flags;
+    return extent_hooks->alloc(thread_state, nullptr, size, alignment, &zero, &commit, &alloc_flags);
 }
 
 /// Cascade through dalloc, decommit, purge_forced, and purge_lazy, stopping at first success. This cascade is

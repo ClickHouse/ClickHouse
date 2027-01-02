@@ -125,6 +125,9 @@ ALLOCATOR_ALWAYS_INLINE bool extentCanAcquireNeighbor(
             /// allowed).
             return false;
         }
+        /// Do not merge pinned and non-pinned extents.
+        if (extent->pinned() != neighbor->pinned())
+            return false;
     }
     else
     {
@@ -159,6 +162,7 @@ ALLOCATOR_ALWAYS_INLINE void extentAssertCanCoalesce([[maybe_unused]] const Exte
     ALLOCATOR_ASSERT(inner->state() == extent_state_active);
     ALLOCATOR_ASSERT(outer->state() == extent_state_merging);
     ALLOCATOR_ASSERT(!inner->guarded() && !outer->guarded());
+    ALLOCATOR_ASSERT(inner->pinned() == outer->pinned());
     ALLOCATOR_ASSERT(inner->base() == outer->past() || outer->base() == inner->past());
 }
 

@@ -181,9 +181,9 @@ struct ArenaStats
 
 static_assert(offsetof(ArenaStats, internal) == 48);
 static_assert(offsetof(ArenaStats, page_allocator_shard_stats) == 104);
-static_assert(offsetof(ArenaStats, mutex_profiling_data) == 200);
-static_assert(offsetof(ArenaStats, large_stats) == 968);
-static_assert(sizeof(ArenaStats) == 968 + 56 * (SIZE_CLASS_NUM_SIZES - SIZE_CLASS_NUM_BINS) + 8);
+static_assert(offsetof(ArenaStats, mutex_profiling_data) == 208);
+static_assert(offsetof(ArenaStats, large_stats) == 1040);
+static_assert(sizeof(ArenaStats) == 1040 + 56 * (SIZE_CLASS_NUM_SIZES - SIZE_CLASS_NUM_BINS) + 8);
 
 /// jemalloc: arena_stats_large_flush_nrequests_add
 ALLOCATOR_ALWAYS_INLINE void
@@ -265,9 +265,9 @@ public:
 
 /// Measured from the C build (`stats.metadata` depends on the size of the arena allocation).
 #if defined(__linux__) && defined(__GLIBC__) && defined(__aarch64__)
-static_assert(sizeof(Arena) == (LOG2_PAGE == 12 ? 80768 : (LOG2_PAGE == 14 ? 77952 : 75200)), "arena_t size (aarch64 glibc)");
+static_assert(sizeof(Arena) == (LOG2_PAGE == 12 ? 100288 : (LOG2_PAGE == 14 ? 96704 : 93184)), "arena_t size (aarch64 glibc)");
 static_assert(offsetof(Arena, stats) == 24);
-static_assert(offsetof(Arena, page_allocator_shard) == (LOG2_PAGE == 12 ? 12288 : (LOG2_PAGE == 14 ? 11840 : 11392)));
+static_assert(offsetof(Arena, page_allocator_shard) == (LOG2_PAGE == 12 ? 12352 : (LOG2_PAGE == 14 ? 11904 : 11456)));
 #endif
 
 /// --- arena_inlines_a.h ---------------------------------------------------------------------------------------------

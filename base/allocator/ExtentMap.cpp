@@ -39,7 +39,8 @@ Extent * ExtentMap::tryAcquireExtentNeighborImpl(
     ALLOCATOR_ASSERT(!expanding || forward);
     ALLOCATOR_ASSERT(!extentStateInTransition(expected_state));
     ALLOCATOR_ASSERT(
-        expected_state == extent_state_dirty || expected_state == extent_state_muzzy || expected_state == extent_state_retained);
+        expected_state == extent_state_dirty || expected_state == extent_state_muzzy || expected_state == extent_state_retained
+        || expected_state == extent_state_pinned);
 
     void * neighbor_addr = forward ? extent->past() : extent->before();
     /// This is subtle; the rtree code asserts that its input pointer is non-null, and this is a useful thing to check.

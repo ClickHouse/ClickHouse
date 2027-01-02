@@ -62,6 +62,7 @@ ALLOCATOR_MALLCTL_STATS_LEAF(statsMetadataTransparentHugePages, size_t, mallctl_
 ALLOCATOR_MALLCTL_STATS_LEAF(statsResident, size_t, mallctl_stats->resident)
 ALLOCATOR_MALLCTL_STATS_LEAF(statsMapped, size_t, mallctl_stats->mapped)
 ALLOCATOR_MALLCTL_STATS_LEAF(statsRetained, size_t, mallctl_stats->retained)
+ALLOCATOR_MALLCTL_STATS_LEAF(statsPinned, size_t, mallctl_stats->pinned)
 
 ALLOCATOR_MALLCTL_STATS_LEAF(statsBackgroundThreadNumThreads, size_t, mallctl_stats->background_thread.num_threads)
 ALLOCATOR_MALLCTL_STATS_LEAF(statsBackgroundThreadNumRuns, uint64_t, mallctl_stats->background_thread.num_runs)
@@ -116,6 +117,7 @@ int statsMutexesReset(ThreadState & thread_state, const size_t *, size_t, void *
         mutexProfilingReset(thread_state_ptr, arena->page_allocator_shard.page_allocator.extent_cache_dirty.mutex);
         mutexProfilingReset(thread_state_ptr, arena->page_allocator_shard.page_allocator.extent_cache_muzzy.mutex);
         mutexProfilingReset(thread_state_ptr, arena->page_allocator_shard.page_allocator.extent_cache_retained.mutex);
+        mutexProfilingReset(thread_state_ptr, arena->page_allocator_shard.page_allocator.extent_cache_pinned.mutex);
         mutexProfilingReset(thread_state_ptr, arena->page_allocator_shard.page_allocator.decay_dirty.mutex);
         mutexProfilingReset(thread_state_ptr, arena->page_allocator_shard.page_allocator.decay_muzzy.mutex);
         mutexProfilingReset(thread_state_ptr, arena->thread_cache_list_mutex);
@@ -293,6 +295,7 @@ int statsArenasIUptime(
 
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIMapped, size_t, slotStats(m)->arena_stats.mapped)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIRetained, size_t, slotPageAllocator(m).retained)
+ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIPinned, size_t, slotPageAllocator(m).pinned)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentAvailable, size_t, slotStats(m)->arena_stats.page_allocator_shard_stats.extent_available)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIDirtyNumPurge, uint64_t, slotPageAllocator(m).decay_dirty.num_purge.readUnsynchronized())
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIDirtyNumMadvises, uint64_t, slotPageAllocator(m).decay_dirty.num_madvises.readUnsynchronized())
@@ -337,9 +340,11 @@ ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasILargeExtentsJCurrentLargeExtents, size_t
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJNumDirty, size_t, slotExtents(m).num_dirty)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJNumMuzzy, size_t, slotExtents(m).num_muzzy)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJNumRetained, size_t, slotExtents(m).num_retained)
+ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJNumPinned, size_t, slotExtents(m).num_pinned)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJDirtyBytes, size_t, slotExtents(m).dirty_bytes)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJMuzzyBytes, size_t, slotExtents(m).muzzy_bytes)
 ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJRetainedBytes, size_t, slotExtents(m).retained_bytes)
+ALLOCATOR_MALLCTL_SLOT_LEAF(statsArenasIExtentsJPinnedBytes, size_t, slotExtents(m).pinned_bytes)
 
 #undef ALLOCATOR_MALLCTL_SLOT_LEAF
 

@@ -105,6 +105,8 @@ struct PageAllocatorExtentStats
     size_t muzzy_bytes;
     size_t num_retained;
     size_t retained_bytes;
+    size_t num_pinned;
+    size_t pinned_bytes;
 };
 
 /// jemalloc: pac_stats_t
@@ -117,6 +119,10 @@ struct PageAllocatorStats
     /// decommitted or purged), but they are excluded from the mapped statistic. Derived.
     size_t retained = 0;
 
+    /// Number of bytes in pinned (non-reclaimable) extents currently cached. Unlike retained, pinned bytes count toward
+    /// `page_allocator_mapped`. Derived.
+    size_t pinned = 0;
+
     /// Number of bytes currently mapped, excluding retained memory (and any base-allocated memory, which is tracked by
     /// the arena stats). Named "pac_mapped" to avoid confusion with the arena stats "mapped".
     std::atomic<size_t> page_allocator_mapped{0};
@@ -125,7 +131,7 @@ struct PageAllocatorStats
     std::atomic<size_t> abandoned_vm{0};
 };
 
-static_assert(sizeof(PageAllocatorStats) == 72);
+static_assert(sizeof(PageAllocatorStats) == 80);
 
 /// Page allocator classic: an implementation of the page allocator interface that can be used for arenas with custom
 /// extent hooks, can always satisfy any allocation request (including highly-fragmentary ones), and can use efficient
@@ -258,18 +264,31 @@ public:
     /// jemalloc: pac_destroy
     void destroy(ThreadState * thread_state);
 
+    /// Records an extent obtained by growing: to the pinned cache (counting it as mapped) if it is pinned, otherwise to
+    /// the retained cache.
+    /// jemalloc: pac_record_grown
+    void recordGrown(ThreadState * thread_state, ExtentHooks * extent_hooks, Extent * extent);
+
+    /// Deallocates an extent to the pinned cache if it is pinned, otherwise to the dirty cache.
+    /// jemalloc: pac_ecache_dalloc (static)
+    void cacheDeallocate(ThreadState * thread_state, ExtentHooks * extent_hooks, Extent * extent);
+
     /// jemalloc: pac_decay_data_get
     void decayDataGet(ExtentState state, Decay ** result_decay, DecayStats ** result_decay_stats, ExtentCache ** r_extent_cache);
 
     /// The `pai_t` vtable of jemalloc (must be the first member). The interface is devirtualized; the space is kept so
     /// that the layout (and `sizeof(arena_t)`, observable through `stats.metadata`) is identical.
     void * page_allocator_interface_placeholder[5] = {};
+    /// True once pinned memory has been seen.
+    std::atomic<bool> has_pinned{false};
 
     /// Collections of extents that were previously allocated. These are used when allocating extents, in an attempt
     /// to re-use address space. Synchronization: internal.
     ExtentCache extent_cache_dirty;
     ExtentCache extent_cache_muzzy;
     ExtentCache extent_cache_retained;
+    /// Pinned extents: no decay, delayed coalescing.
+    ExtentCache extent_cache_pinned;
 
     Base * base = nullptr;
     ExtentMap * extent_map = nullptr;
@@ -325,7 +344,7 @@ private:
 size_t pageAllocatorAllocRetainedBatchedSize(size_t size);
 
 #if defined(__linux__) && defined(__GLIBC__) && defined(__aarch64__)
-static_assert(sizeof(PageAllocator) == (LOG2_PAGE == 12 ? 62280 : (LOG2_PAGE == 14 ? 59928 : 57624)), "pac_t size (aarch64 glibc)");
+static_assert(sizeof(PageAllocator) == (LOG2_PAGE == 12 ? 81736 : (LOG2_PAGE == 14 ? 78600 : 75528)), "pac_t size (aarch64 glibc)");
 #endif
 
 /// --- pa.h ----------------------------------------------------------------------------------------------------------
@@ -342,7 +361,7 @@ struct PageAllocatorShardStats
     PageAllocatorStats page_allocator_stats;
 };
 
-static_assert(sizeof(PageAllocatorShardStats) == 80);
+static_assert(sizeof(PageAllocatorShardStats) == 88);
 
 /// The size of `hpa_shard_t` (HPA is dropped; the space is kept for an identical `sizeof(arena_t)`).
 inline constexpr size_t HUGE_PAGE_SHARD_PLACEHOLDER_SIZE = 5888;
@@ -553,7 +572,7 @@ private:
 
 #if defined(__linux__) && defined(__GLIBC__) && defined(__aarch64__)
 static_assert(
-    sizeof(PageAllocatorShard) == (LOG2_PAGE == 12 ? 68416 : (LOG2_PAGE == 14 ? 66048 : 63744)), "pa_shard_t size (aarch64 glibc)");
+    sizeof(PageAllocatorShard) == (LOG2_PAGE == 12 ? 87872 : (LOG2_PAGE == 14 ? 84736 : 81664)), "pa_shard_t size (aarch64 glibc)");
 static_assert(alignof(PageAllocatorShard) == 64);
 #endif
 

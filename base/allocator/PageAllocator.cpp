@@ -28,6 +28,7 @@ void PageAllocator::decayDataGet(ExtentState state, Decay ** result_decay, Decay
             return;
         case extent_state_active:
         case extent_state_retained:
+        case extent_state_pinned:
         case extent_state_transition:
         case extent_state_merging:
         default: ALLOCATOR_NOT_REACHED();
@@ -61,6 +62,10 @@ bool PageAllocator::init(
     /// path.
     if (extent_cache_retained.init(thread_state, extent_state_retained, idx, /* delay_coalesce */ false))
         return true;
+    /// Pinned extents: no decay, delayed coalescing.
+    if (extent_cache_pinned.init(thread_state, extent_state_pinned, idx, /* delay_coalesce */ true))
+        return true;
+    has_pinned.store(false, std::memory_order_relaxed);
     exponential_grow.init();
     if (grow_mutex.init("extent_grow", MutexRank::EXTENT_GROW, MutexLockOrder::RankExclusive))
         return true;
@@ -82,6 +87,19 @@ bool PageAllocator::init(
     return false;
 }
 
+void PageAllocator::recordGrown(ThreadState * thread_state, ExtentHooks * extent_hooks, Extent * extent)
+{
+    bool pinned = extent->pinned();
+    if (pinned && config::stats)
+        stats->page_allocator_mapped.fetch_add(extent->size(), std::memory_order_relaxed);
+    extentRecord(thread_state, this, extent_hooks, pinned ? &extent_cache_pinned : &extent_cache_retained, extent);
+}
+
+void PageAllocator::cacheDeallocate(ThreadState * thread_state, ExtentHooks * extent_hooks, Extent * extent)
+{
+    extentCacheDeallocate(thread_state, this, extent_hooks, extent->pinned() ? &extent_cache_pinned : &extent_cache_dirty, extent);
+}
+
 size_t pageAllocatorAllocRetainedBatchedSize(size_t size)
 {
     if (size > SIZE_CLASS_LARGE_MAX_CLASS)
@@ -101,7 +119,14 @@ PageAllocator::allocReal(ThreadState * thread_state, ExtentHooks * extent_hooks,
     ALLOCATOR_ASSERT(!guarded || alignment <= PAGE);
     size_t newly_mapped_size = 0;
 
-    Extent * extent = extentCacheAlloc(thread_state, this, extent_hooks, &extent_cache_dirty, nullptr, size, alignment, zero, guarded);
+    Extent * extent = nullptr;
+
+    /// Guarded allocations need surrounding guard pages, which the pinned cache does not maintain; skip it in that case.
+    if (!guarded && has_pinned.load(std::memory_order_relaxed) && extent_cache_pinned.numPagesGet() > 0)
+        extent = extentCacheAlloc(thread_state, this, extent_hooks, &extent_cache_pinned, nullptr, size, alignment, zero, guarded);
+
+    if (extent == nullptr)
+        extent = extentCacheAlloc(thread_state, this, extent_hooks, &extent_cache_dirty, nullptr, size, alignment, zero, guarded);
 
     if (extent == nullptr && mayHaveMuzzy())
         extent = extentCacheAlloc(thread_state, this, extent_hooks, &extent_cache_muzzy, nullptr, size, alignment, zero, guarded);
@@ -128,12 +153,12 @@ PageAllocator::allocReal(ThreadState * thread_state, ExtentHooks * extent_hooks,
                 = extentSplitWrapper(thread_state, this, extent_hooks, extent, size, batched_size - size, /* holding_core_locks */ false);
             if (trail == nullptr)
             {
-                extentCacheDeallocate(thread_state, this, extent_hooks, &extent_cache_retained, extent);
+                recordGrown(thread_state, extent_hooks, extent);
                 extent = nullptr;
             }
             else
             {
-                extentCacheDeallocate(thread_state, this, extent_hooks, &extent_cache_dirty, trail);
+                cacheDeallocate(thread_state, extent_hooks, trail);
             }
         }
 
@@ -219,22 +244,47 @@ bool PageAllocator::expand(
 
     if (extent_hooks->mergeWillFail())
         return true;
-    Extent * trail
-        = extentCacheAlloc(thread_state, this, extent_hooks, &extent_cache_dirty, extent, expand_amount, PAGE, zero, /* guarded */ false);
-    if (trail == nullptr)
+    Extent * trail = nullptr;
+    if (extent->pinned())
+    {
         trail = extentCacheAlloc(
-            thread_state, this, extent_hooks, &extent_cache_muzzy, extent, expand_amount, PAGE, zero, /* guarded */ false);
-    if (trail == nullptr)
-    {
-        trail = extentCacheAllocGrow(
-            thread_state, this, extent_hooks, &extent_cache_retained, extent, expand_amount, PAGE, zero, /* guarded */ false);
-        mapped_add = expand_amount;
+            thread_state, this, extent_hooks, &extent_cache_pinned, extent, expand_amount, PAGE, zero, /* guarded */ false);
+        /// Only the pinned cache can hold a mergeable neighbor; dirty, muzzy, and retained extents are non-pinned.
+        /// Pinned memory is already committed, and hooks are unlikely to reserve adjacent pinned space for growth, so
+        /// don't consult the hook to grow in place.
+        if (trail == nullptr)
+            return true;
+        ALLOCATOR_ASSERT(trail->pinned());
     }
-    if (trail == nullptr)
-        return true;
-    if (extentMergeWrapper(thread_state, this, extent_hooks, extent, trail))
+    else
     {
-        extentDeallocateWrapper(thread_state, this, extent_hooks, trail);
+        trail = extentCacheAlloc(
+            thread_state, this, extent_hooks, &extent_cache_dirty, extent, expand_amount, PAGE, zero, /* guarded */ false);
+        if (trail == nullptr)
+            trail = extentCacheAlloc(
+                thread_state, this, extent_hooks, &extent_cache_muzzy, extent, expand_amount, PAGE, zero, /* guarded */ false);
+        if (trail == nullptr)
+        {
+            trail = extentCacheAllocGrow(
+                thread_state, this, extent_hooks, &extent_cache_retained, extent, expand_amount, PAGE, zero, /* guarded */ false);
+            mapped_add = expand_amount;
+        }
+        if (trail == nullptr)
+            return true;
+    }
+    /// `extentMergeWrapper` requires matching pinnedness.
+    if (extent->pinned() != trail->pinned() || extentMergeWrapper(thread_state, this, extent_hooks, extent, trail))
+    {
+        if (trail->pinned())
+        {
+            if constexpr (config::stats)
+                stats->page_allocator_mapped.fetch_add(mapped_add, std::memory_order_relaxed);
+            extentCacheDeallocate(thread_state, this, extent_hooks, &extent_cache_pinned, trail);
+        }
+        else
+        {
+            extentDeallocateWrapper(thread_state, this, extent_hooks, trail);
+        }
         return true;
     }
     if (config::stats && mapped_add > 0)
@@ -254,8 +304,10 @@ bool PageAllocator::shrink(ThreadState * thread_state, Extent * extent, size_t o
     Extent * trail = extentSplitWrapper(thread_state, this, extent_hooks, extent, new_size, shrink_amount, /* holding_core_locks */ false);
     if (trail == nullptr)
         return true;
-    extentCacheDeallocate(thread_state, this, extent_hooks, &extent_cache_dirty, trail);
-    *deferred_work_generated = true;
+    bool pinned = trail->pinned();
+    cacheDeallocate(thread_state, extent_hooks, trail);
+    if (!pinned)
+        *deferred_work_generated = true;
     return false;
 }
 
@@ -279,9 +331,11 @@ void PageAllocator::deallocate(ThreadState * thread_state, Extent * extent, bool
         }
     }
 
-    extentCacheDeallocate(thread_state, this, extent_hooks, &extent_cache_dirty, extent);
+    bool pinned = extent->pinned();
+    cacheDeallocate(thread_state, extent_hooks, extent);
     /// Purging of deallocated pages is deferred.
-    *deferred_work_generated = true;
+    if (!pinned)
+        *deferred_work_generated = true;
 }
 
 namespace
@@ -418,6 +472,7 @@ size_t PageAllocator::decayStashed(
                 break;
             case extent_state_active:
             case extent_state_retained:
+            case extent_state_pinned:
             case extent_state_transition:
             case extent_state_merging:
             default: ALLOCATOR_NOT_REACHED();
@@ -566,6 +621,37 @@ void PageAllocator::destroy(ThreadState * thread_state)
         sanitizer_bump_alloc.current_region = nullptr;
     }
     Extent * extent;
+    if (has_pinned.load(std::memory_order_relaxed))
+    {
+        /// Reroute pinned extents through the retained cache: clearing the pinned bit lets the eager coalescing of the
+        /// retained cache merge fragments back to their original OS-allocation bases, so the destroy hook can release
+        /// whole reservations. Subtract them from `page_allocator_mapped` along the way because retained memory is
+        /// excluded from `stats.mapped`.
+        ExtentListInactive pinned_list;
+        pinned_list.init();
+        extent_cache_pinned.mutex.lock(thread_state);
+        ALLOCATOR_ASSERT(extent_cache_pinned.guarded_extent_set.numPagesGet() == 0);
+        size_t pinned_bytes = extent_cache_pinned.extent_set.numPagesGet() << LOG2_PAGE;
+        while (extent_cache_pinned.extent_set.numPagesGet() > 0)
+        {
+            extent = extent_cache_pinned.extent_set.fit(PAGE, PAGE, /* exact_only */ false, SIZE_CLASS_PTR_BITS, /* prefer_small */ false);
+            ALLOCATOR_ASSERT(extent != nullptr);
+            ALLOCATOR_ASSERT(extent->pinned());
+            extent_cache_pinned.extent_set.remove(extent);
+            extent_map->updateExtentState(thread_state, extent, extent_state_active);
+            extent->setPinned(false);
+            pinned_list.append(extent);
+        }
+        extent_cache_pinned.mutex.unlock(thread_state);
+        if (config::stats && pinned_bytes > 0)
+            stats->page_allocator_mapped.fetch_sub(pinned_bytes, std::memory_order_relaxed);
+        while ((extent = pinned_list.first()) != nullptr)
+        {
+            pinned_list.remove(extent);
+            extentRecord(thread_state, this, extent_hooks, &extent_cache_retained, extent);
+        }
+    }
+    ALLOCATOR_ASSERT(extent_cache_pinned.numPagesGet() == 0);
     while ((extent = extentCacheEvict(thread_state, this, extent_hooks, &extent_cache_retained, 0)) != nullptr)
         extentDestroyWrapper(thread_state, this, extent_hooks, extent);
 }
@@ -803,6 +889,7 @@ void PageAllocatorShard::prefork4(ThreadState * thread_state)
     page_allocator.extent_cache_dirty.prefork(thread_state);
     page_allocator.extent_cache_muzzy.prefork(thread_state);
     page_allocator.extent_cache_retained.prefork(thread_state);
+    page_allocator.extent_cache_pinned.prefork(thread_state);
 }
 
 void PageAllocatorShard::prefork5(ThreadState * thread_state)
@@ -816,6 +903,7 @@ void PageAllocatorShard::postforkParent(ThreadState * thread_state)
     page_allocator.extent_cache_dirty.postforkParent(thread_state);
     page_allocator.extent_cache_muzzy.postforkParent(thread_state);
     page_allocator.extent_cache_retained.postforkParent(thread_state);
+    page_allocator.extent_cache_pinned.postforkParent(thread_state);
     page_allocator.grow_mutex.postforkParent(thread_state);
     page_allocator.decay_dirty.mutex.postforkParent(thread_state);
     page_allocator.decay_muzzy.mutex.postforkParent(thread_state);
@@ -827,6 +915,7 @@ void PageAllocatorShard::postforkChild(ThreadState * thread_state)
     page_allocator.extent_cache_dirty.postforkChild(thread_state);
     page_allocator.extent_cache_muzzy.postforkChild(thread_state);
     page_allocator.extent_cache_retained.postforkChild(thread_state);
+    page_allocator.extent_cache_pinned.postforkChild(thread_state);
     page_allocator.grow_mutex.postforkChild(thread_state);
     page_allocator.decay_dirty.mutex.postforkChild(thread_state);
     page_allocator.decay_muzzy.mutex.postforkChild(thread_state);
@@ -848,11 +937,13 @@ void PageAllocatorShard::statsMerge(
     static_assert(config::stats);
 
     page_allocator_shard_stats_out->page_allocator_stats.retained += page_allocator.extent_cache_retained.numPagesGet() << LOG2_PAGE;
+    page_allocator_shard_stats_out->page_allocator_stats.pinned += page_allocator.extent_cache_pinned.numPagesGet() << LOG2_PAGE;
     page_allocator_shard_stats_out->extent_available += extent_pool.count();
 
     size_t resident_pages = 0;
     resident_pages += numActiveGet();
     resident_pages += numDirtyGet();
+    resident_pages += page_allocator.extent_cache_pinned.numPagesGet();
     *resident += (resident_pages << LOG2_PAGE);
 
     /// Dirty decay stats.
@@ -885,6 +976,8 @@ void PageAllocatorShard::statsMerge(
         extent_stats_out[i].dirty_bytes = page_allocator.extent_cache_dirty.numBytesGet(i);
         extent_stats_out[i].muzzy_bytes = page_allocator.extent_cache_muzzy.numBytesGet(i);
         extent_stats_out[i].retained_bytes = page_allocator.extent_cache_retained.numBytesGet(i);
+        extent_stats_out[i].num_pinned = page_allocator.extent_cache_pinned.numExtentsGet(i);
+        extent_stats_out[i].pinned_bytes = page_allocator.extent_cache_pinned.numBytesGet(i);
     }
 }
 
@@ -913,6 +1006,8 @@ void PageAllocatorShard::mutexStatsRead(
         thread_state, mutex_profiling_data, page_allocator.extent_cache_muzzy.mutex, arena_profiling_mutex_extents_muzzy);
     pageAllocatorShardMutexStatsReadSingle(
         thread_state, mutex_profiling_data, page_allocator.extent_cache_retained.mutex, arena_profiling_mutex_extents_retained);
+    pageAllocatorShardMutexStatsReadSingle(
+        thread_state, mutex_profiling_data, page_allocator.extent_cache_pinned.mutex, arena_profiling_mutex_extents_pinned);
     pageAllocatorShardMutexStatsReadSingle(
         thread_state, mutex_profiling_data, page_allocator.decay_dirty.mutex, arena_profiling_mutex_decay_dirty);
     pageAllocatorShardMutexStatsReadSingle(

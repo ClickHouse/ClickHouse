@@ -799,6 +799,7 @@ static void arenaPrepareBaseDeletion(ThreadState & thread_state, Base * base_to_
         arenaPrepareBaseDeletionSync(thread_state, &page_allocator.extent_cache_dirty.mutex, delayed_mutex, &num_delayed);
         arenaPrepareBaseDeletionSync(thread_state, &page_allocator.extent_cache_muzzy.mutex, delayed_mutex, &num_delayed);
         arenaPrepareBaseDeletionSync(thread_state, &page_allocator.extent_cache_retained.mutex, delayed_mutex, &num_delayed);
+        arenaPrepareBaseDeletionSync(thread_state, &page_allocator.extent_cache_pinned.mutex, delayed_mutex, &num_delayed);
     }
     arenaPrepareBaseDeletionSyncFinish(thread_state, delayed_mutex, num_delayed);
 }
