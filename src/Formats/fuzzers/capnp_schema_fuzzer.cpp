@@ -32,12 +32,10 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 {
     MainThreadStatus::getInstance();
 
-    /// Every distinct schema is stored in a file of the schema cache directory, keep only a few of them.
     String directory_template = (std::filesystem::temp_directory_path() / "capnp_schema_fuzzer.XXXXXX").string();
     if (!mkdtemp(directory_template.data()))
         std::abort();
     schema_directory = directory_template;
-    FormatSchemaInfo::setCacheMaxEntries(100);
 
     return 0;
 }

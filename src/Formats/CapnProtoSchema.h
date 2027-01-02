@@ -148,10 +148,10 @@ private:
 };
 
 /// Owns the types of a message. The types refer to each other, and a struct can contain itself.
+/// The enums are in the compiled schema, which `fields_source` keeps.
 struct SchemaStorage
 {
     DequeWithMemoryTracking<StructSchema> structs;
-    DequeWithMemoryTracking<EnumSchema> enums;
     DequeWithMemoryTracking<Type> types;
     /// It is the last one, so it is destroyed before the structs it refers to.
     std::unique_ptr<IStructFieldsSource> fields_source;

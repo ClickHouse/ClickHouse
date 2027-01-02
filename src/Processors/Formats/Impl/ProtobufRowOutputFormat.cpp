@@ -26,7 +26,7 @@ ProtobufRowOutputFormat::ProtobufRowOutputFormat(
     bool with_length_delimiter_)
     : IRowOutputFormat(header_, out_)
     , writer(std::make_unique<ProtobufWriter>(out))
-    , descriptor_holder(ProtobufSchemas::instance().getMessageTypeForFormatSchema(
+    , descriptor_holder(ProtobufSchemas::getMessageTypeForFormatSchema(
           schema_info_.getSchemaInfo(), ProtobufSchemas::WithEnvelope::No, settings_.protobuf.google_protos_path))
     , serializer(ProtobufSerializer::create(
           header_->getNames(),
