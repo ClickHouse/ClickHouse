@@ -55,6 +55,8 @@
 #include <Planner/Utils.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 
@@ -75,6 +77,39 @@ namespace ErrorCodes
 
 namespace
 {
+struct SubcolumnOfColumn
+{
+    String column_name;
+    DataTypePtr column_type;
+    String subcolumn_name;
+};
+
+/// The physical column missing in `block` that `name` is a subcolumn of. Not of an `ALIAS` or `EPHEMERAL` column: the part reader
+/// does not read the columns that its expression needs when only a subcolumn of it is required, so its default would be computed
+/// from wrong values. An `EPHEMERAL` column is looked up as well, because it hides a subcolumn with the same name of another column
+/// (`a.key_x` next to a `Map` column `a`).
+std::optional<SubcolumnOfColumn> tryGetSubcolumnOfColumn(const Block & block, const ColumnsDescription & columns, const String & name)
+{
+    auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, name);
+    if (!subcolumn || !subcolumn->isSubcolumn())
+        return {};
+
+    const String storage_name = subcolumn->getNameInStorage();
+    if (!columns.hasPhysical(storage_name))
+        return {};
+
+    /// The column is in the block, so the expressions resolve the subcolumn from it. The name may also be bound inside the
+    /// expression that requires it (`arrayMap(f -> (f AS abs) + `abs.size0`, arr)`), and an alias with this name would hide it.
+    if (block.has(storage_name))
+        return {};
+
+    /// Nor of a `Nested` member: the reader builds a missing member from the sizes of its stored siblings, not from its type default.
+    if (isArray(subcolumn->getTypeInStorage()) && Nested::extractTableName(storage_name) != storage_name)
+        return {};
+
+    return SubcolumnOfColumn{storage_name, subcolumn->getTypeInStorage(), subcolumn->getSubcolumnName()};
+}
+
 /// The parameters of `lambda(tuple(x, y), body)`, see `RequiredSourceColumnsMatcher`.
 std::vector<ASTPtr *> getLambdaParameters(ASTFunction & lambda)
 {
@@ -462,6 +497,39 @@ bool convertsNullToDefault(const Block & block, const String & name, const DataT
     return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
 }
 
+struct TypedDefault
+{
+    DataTypePtr type;
+    bool convert_null_to_default;
+};
+
+using TypedDefaults = MapWithMemoryTracking<String, TypedDefault>;
+
+/// The state of building the default expressions of the missing columns.
+struct MissingColumnsDefaults
+{
+    NameSet added_columns;
+    TypedDefaults typed_defaults;
+
+    /// The default expressions are evaluated in one expression list, so a top-level callable alias of one of them
+    /// (`(x -> 42) AS defaultValueOfTypeName`) is visible in the others, and a call of a function with its name that is
+    /// added here would be resolved to it. Such a call is not added then (`disabled_functions`, see `defaultRequiredExpressions`).
+    /// The aliases are not renamed instead: a rename would have to respect every binding of the name in all the default
+    /// expressions, such as the parameters of nested lambdas and the columns preferred to aliases by `prefer_column_name_to_alias`.
+    NameSet disabled_functions;
+    /// The functions added here and the callable aliases of the added table defaults.
+    NameSet used_functions;
+    NameSet callable_aliases_of_defaults;
+
+    bool canAddFunction(const String & function_name)
+    {
+        if (disabled_functions.contains(function_name))
+            return false;
+        used_functions.insert(function_name);
+        return true;
+    }
+};
+
 ASTPtr makeNestedMemberDefault(const DataTypeArray & type, const String & sizes_source)
 {
     auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(type.getNestedType()->getName()));
@@ -476,7 +544,7 @@ void addDefaultRequiredExpressionsRecursively(
     DataTypePtr required_column_type,
     const ColumnsDescription & columns,
     ASTPtr default_expr_list_accum,
-    NameSet & added_columns,
+    MissingColumnsDefaults & state,
     bool null_as_default,
     const NameToNameMap & nested_sizes_sources)
 {
@@ -485,7 +553,7 @@ void addDefaultRequiredExpressionsRecursively(
     bool is_column_in_query = block.has(required_column_name);
     bool convert_null_to_default = convertsNullToDefault(block, required_column_name, required_column_type, null_as_default);
 
-    if ((is_column_in_query && !convert_null_to_default) || added_columns.contains(required_column_name))
+    if ((is_column_in_query && !convert_null_to_default) || state.added_columns.contains(required_column_name))
         return;
 
     auto column_default = columns.getDefault(required_column_name);
@@ -565,7 +633,7 @@ void addDefaultRequiredExpressionsRecursively(
         }
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
 
-        added_columns.emplace(required_column_name);
+        state.added_columns.emplace(required_column_name);
 
         for (const auto & next_required_column_name : required_columns_names)
         {
@@ -574,7 +642,7 @@ void addDefaultRequiredExpressionsRecursively(
             const auto * next_column = columns.tryGet(next_required_column_name);
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, next_column ? next_column->type : required_column_type,
-                columns, default_expr_list_accum, added_columns,
+                columns, default_expr_list_accum, state,
                 null_as_default && next_column, nested_sizes_sources);
         }
     }
@@ -594,44 +662,97 @@ void addDefaultRequiredExpressionsRecursively(
             const auto & sizes_source = sizes_source_it->second;
             auto expr = makeNestedMemberDefault(*array_type, sizes_source);
             default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
-            added_columns.emplace(required_column_name);
+            state.added_columns.emplace(required_column_name);
 
             addDefaultRequiredExpressionsRecursively(block,
                 sizes_source, columns.get(sizes_source).type,
-                columns, default_expr_list_accum, added_columns,
+                columns, default_expr_list_accum, state,
                 null_as_default, nested_sizes_sources);
             return;
         }
 
         /// This column is required, but doesn't have default expression, so lets use "default default"
-        auto default_value = column.type->getDefault();
-        ASTPtr expr = make_intrusive<ASTLiteral>(default_value);
+        /// A literal of the default value does not carry the type of the column: the default of `FixedString(3)` is an empty
+        /// `String`, of `Array(UInt32)` is `Array(Nothing)`, of `Nullable(String)` is `Nullable(Nothing)`, and the default of
+        /// `QBit` cannot even be cast back from its literal. So build the default from the declared type itself, otherwise
+        /// the default expressions that depend on this column are evaluated over a different type, and the result of `ifNull`
+        /// below can be of a different type too.
+        /// Replace this placeholder with a typed constant before resolving aliases. A function call can be
+        /// captured by a callable alias, and casting a literal cannot reconstruct types containing `QBit`.
+        ASTPtr expr = make_intrusive<ASTLiteral>(Null{});
+        state.typed_defaults.emplace(required_column_name, TypedDefault{column.type, is_column_in_query && convert_null_to_default});
         if (is_column_in_query && convert_null_to_default)
-        {
-            /// We should CAST default value to required type, otherwise the result of ifNull function can be different type.
-            auto cast_expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
-            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(cast_expr));
-        }
+            expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
-        added_columns.emplace(required_column_name);
+        state.added_columns.emplace(required_column_name);
+    }
+    else if (auto subcolumn = tryGetSubcolumnOfColumn(block, columns, required_column_name);
+             subcolumn && state.canAddFunction("getSubcolumn"))
+    {
+        /// A subcolumn (e.g. `payload.note`) of a column missing in the part: take it from the default of that column, which
+        /// also covers subcolumns that differ from the default of their own type, such as `.null` of a `Nullable` column.
+        /// When a call of `getSubcolumn` would be resolved to a callable alias (see `MissingColumnsDefaults`), the
+        /// subcolumn is left to the reader, which fills it with the default of its own type.
+        addDefaultRequiredExpressionsRecursively(block,
+            subcolumn->column_name, subcolumn->column_type,
+            columns, default_expr_list_accum, state,
+            /* null_as_default */ false, nested_sizes_sources);
+
+        ASTPtr expr = makeASTFunction("getSubcolumn",
+            make_intrusive<ASTIdentifier>(subcolumn->column_name), make_intrusive<ASTLiteral>(subcolumn->subcolumn_name));
+        default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
+        state.added_columns.emplace(required_column_name);
     }
 }
 
 
-ASTPtr defaultRequiredExpressions(
+struct DefaultExpressions
+{
+    ASTPtr expressions;
+    TypedDefaults typed_defaults;
+};
+
+DefaultExpressions defaultRequiredExpressions(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default,
     const NameToNameMap & nested_sizes_sources)
 {
-    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
+    ASTPtr default_expr_list;
+    TypedDefaults typed_defaults;
+    NameSet disabled_functions;
 
-    NameSet added_columns;
-    for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default, nested_sizes_sources);
+    /// Only the callable aliases of the table defaults that are added matter. They are known after the list is built,
+    /// so it is built again without the functions that they would capture. The set of such functions only grows.
+    while (true)
+    {
+        default_expr_list = make_intrusive<ASTExpressionList>();
+        MissingColumnsDefaults state;
+        state.disabled_functions = disabled_functions;
+
+        for (const auto & column : required_columns)
+            addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, state, null_as_default, nested_sizes_sources);
+
+        collectLambdaBodyLambdaAliases(default_expr_list, state.callable_aliases_of_defaults);
+        bool captured = false;
+        for (const auto & function_name : state.used_functions)
+        {
+            if (state.callable_aliases_of_defaults.contains(function_name))
+            {
+                disabled_functions.insert(function_name);
+                captured = true;
+            }
+        }
+
+        if (!captured)
+        {
+            typed_defaults = std::move(state.typed_defaults);
+            break;
+        }
+    }
 
     if (default_expr_list->children.empty())
-        return nullptr;
+        return {};
 
-    return default_expr_list;
+    return {std::move(default_expr_list), std::move(typed_defaults)};
 }
 
 ASTPtr convertRequiredExpressions(Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool forbid_default_defaults)
@@ -694,7 +815,9 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
-ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns)
+ResolvedExpressionList resolveExpressionList(
+    const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns,
+    const TypedDefaults & typed_defaults = {})
 {
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
@@ -702,6 +825,25 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
         execution_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(expr_list, execution_context);
+    for (auto & child : expression->getChildren())
+    {
+        auto it = typed_defaults.find(child->getAlias());
+        if (it == typed_defaults.end())
+            continue;
+
+        const auto & typed_default = it->second;
+        auto constant = std::make_shared<ConstantNode>(ConstantValue(typed_default.type->getDefault(), typed_default.type));
+        if (typed_default.convert_null_to_default)
+        {
+            auto & function = child->as<FunctionNode &>();
+            function.getArguments().getNodes().at(1) = std::move(constant);
+        }
+        else
+        {
+            constant->setAlias(child->getAlias());
+            child = std::move(constant);
+        }
+    }
 
     ColumnsDescription fake_column_descriptions{};
     /// The analyzer builds a `Nested` prefix (`n` for `n.a`, `n.b`) from these columns in their order, which must be the table's.
@@ -725,12 +867,13 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     ASTPtr expr_list,
     bool save_unneeded_columns,
     ContextPtr context,
-    const ColumnsDescription & columns)
+    const ColumnsDescription & columns,
+    const TypedDefaults & typed_defaults = {})
 {
     if (!expr_list)
         return {};
 
-    auto resolved = resolveExpressionList(header, expr_list, context, columns);
+    auto resolved = resolveExpressionList(header, expr_list, context, columns, typed_defaults);
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
 
@@ -795,10 +938,10 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default)
 {
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, /*nested_sizes_sources=*/ {});
-    if (!expr_list)
+    auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default, /*nested_sizes_sources=*/ {});
+    if (!defaults.expressions)
         return nullptr;
-    return resolveExpressionList(header, expr_list, context, columns).expression;
+    return resolveExpressionList(header, defaults.expressions, context, columns, defaults.typed_defaults).expression;
 }
 
 std::optional<ActionsDAG> evaluateMissingDefaults(
@@ -813,8 +956,8 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     if (!columns.hasDefaults() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
         return {};
 
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources);
-    return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context, columns);
+    auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources);
+    return createExpressionsAnalyzer(header, defaults.expressions, save_unneeded_columns, context, columns, defaults.typed_defaults);
 }
 
 /// The column of `columns` or `available_columns` that `name` is or is a subcolumn of, exact names first.
