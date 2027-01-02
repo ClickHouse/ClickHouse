@@ -86,8 +86,7 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
         positional_args.push_back(arg);
     }
 
-    /// The syntax of the versions before 27.1, to be removed in 27.2: the times are positional, and no argument is given by name.
-    /// A call in the current syntax always has a named time.
+    /// The syntax before 27.1, to be removed in 27.2: the times are positional. A call in the current syntax always has a named time.
     if (named_args.empty() && (positional_args.size() >= 3) && (positional_args.size() <= 6))
     {
         const Strings time_names = (positional_args.size() <= 4) ? Strings{"time"} : Strings{"start_time", "end_time", "step"};

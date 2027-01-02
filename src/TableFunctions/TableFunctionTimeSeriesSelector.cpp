@@ -177,8 +177,7 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
         positional_args.push_back(arg);
     }
 
-    /// The syntax of 26.11 and 26.12, to be removed in 27.2: `min_time`, `max_time` and `return_columns` are positional and required,
-    /// and no argument is given by name.
+    /// The syntax of 26.11 and 26.12, to be removed in 27.2: `min_time`, `max_time` and `return_columns` are positional and required.
     const bool is_previous_syntax = named_args.empty() && ((positional_args.size() == 5) || (positional_args.size() == 6));
     if (is_previous_syntax)
     {
