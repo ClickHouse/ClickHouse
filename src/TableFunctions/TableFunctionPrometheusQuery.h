@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/ConstantValue.h>
 #include <Parsers/StorageID.h>
 #include <Storages/StoragePrometheusQuery.h>
 #include <TableFunctions/ITableFunction.h>
@@ -45,7 +46,23 @@ private:
         return "";
     }
 
-    StoragePrometheusQuery::Configuration config;
+    /// The arguments, read without looking the TimeSeries table up: parsing the query and the times needs its timestamp scale.
+    struct Arguments
+    {
+        StorageID time_series_storage_id = StorageID::createEmpty();
+        String query;
+        std::optional<ConstantValue> time;
+        std::optional<ConstantValue> start_time;
+        std::optional<ConstantValue> end_time;
+        std::optional<ConstantValue> step;
+        std::optional<ConstantValue> lookback_delta;
+    };
+
+    StoragePrometheusQuery::Configuration resolveConfiguration(const ContextPtr & context) const;
+
+    Arguments parsed_args;
+    /// Not set for a stored definition: its TimeSeries table is looked up when the table function is executed.
+    std::optional<StoragePrometheusQuery::Configuration> config;
 };
 
 }

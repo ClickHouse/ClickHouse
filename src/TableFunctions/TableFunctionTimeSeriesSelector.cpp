@@ -1,6 +1,5 @@
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
-#include <Access/Common/AccessFlags.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -60,10 +59,9 @@ String getStringConstArgument(const ASTPtr & arg, const ContextPtr & context, st
     return String(value.getDataAt());
 }
 
-/// Reads the argument `selector`: a string with a selector or an array of such strings.
-VectorWithMemoryTracking<PrometheusQueryTree> getSelectorsArgument(const ASTPtr & arg, const ContextPtr & context)
+/// Parses the value of the argument `selector`: a string with a selector or an array of such strings.
+VectorWithMemoryTracking<PrometheusQueryTree> parseSelectors(const ConstantValue & value)
 {
-    const auto value = evaluateConstantExpressionAsColumn(arg, context);
     const auto type = removeLowCardinalityAndNullable(value.getType());
 
     VectorWithMemoryTracking<PrometheusQueryTree> selectors;
@@ -213,47 +211,19 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
         time_series_storage_id.database_name = getStringConstArgument(database_arg, context, "database");
     }
 
-    time_series_storage_id = context->resolveStorageID(time_series_storage_id);
-    /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
-    /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
-    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
-
-    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
-    checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
-    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
-    auto [table_timestamp_type, table_value_type] = splitTimeSeriesType(
-        time_series_metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion())).type);
-    auto tags_target = time_series_storage->getTargetTable(ViewTarget::Tags, context);
-    auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
-    DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
-
-    auto selectors = getSelectorsArgument(selector_arg, context);
-
-    std::optional<ConstantValue> min_time_value;
-    std::optional<ConstantValue> max_time_value;
+    parsed_args = {};
+    parsed_args.time_series_storage_id
+        = resolveTimeSeriesTableArgument(std::move(time_series_storage_id), context, arguments_from_stored_definition);
+    parsed_args.selector = evaluateConstantExpressionAsColumn(selector_arg, context);
     if (auto min_time_arg = find_named_arg("min_time"))
-        min_time_value = evaluateConstantExpressionAsColumn(min_time_arg, context);
+        parsed_args.min_time = evaluateConstantExpressionAsColumn(min_time_arg, context);
     if (auto max_time_arg = find_named_arg("max_time"))
-        max_time_value = evaluateConstantExpressionAsColumn(max_time_arg, context);
-
-    UInt32 table_timestamp_scale = tryGetDecimalScale(*table_timestamp_type).value_or(0);
-    UInt32 parameters_scale = getTimeScale(table_timestamp_scale,
-        min_time_value ? min_time_value->getType() : DataTypePtr(), max_time_value ? max_time_value->getType() : DataTypePtr());
-    auto min_time = min_time_value
-        ? std::optional<DateTime64>(parseTimeSeriesTimestamp(resolveActiveAlternative(*min_time_value), parameters_scale))
-        : std::nullopt;
-    auto max_time = max_time_value
-        ? std::optional<DateTime64>(parseTimeSeriesTimestamp(resolveActiveAlternative(*max_time_value), parameters_scale))
-        : std::nullopt;
+        parsed_args.max_time = evaluateConstantExpressionAsColumn(max_time_arg, context);
 
     /// The argument `return_columns` names the returned columns (see `ReturnColumns`), 'id_tags' by default.
-    ReturnColumns return_columns = ReturnColumns::IDTags;
-    String return_columns_str{toString(return_columns)};
     if (auto return_columns_arg = find_named_arg("return_columns"))
-    {
-        return_columns_str = getStringConstArgument(return_columns_arg, context, "return_columns");
-        return_columns = parseReturnColumns(return_columns_str, name);
-    }
+        parsed_args.return_columns = parseReturnColumns(getStringConstArgument(return_columns_arg, context, "return_columns"), name);
+    const ReturnColumns return_columns = parsed_args.return_columns;
 
     /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for `timeSeriesIdToTags`,
     /// false by default.
@@ -271,17 +241,17 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' with the argument 'return_columns' = {} returns no identifiers of time series, "
             "so it can't be used with the argument 'store_tags_in_context' = true",
-            name, quoteString(return_columns_str));
+            name, quoteString(toString(return_columns)));
+    parsed_args.store_tags_in_context = store_tags_in_context;
 
     /// The argument `tag_name` names the tag whose values 'tag_value' returns.
-    String tag_name;
     auto tag_name_arg = find_named_arg("tag_name");
     if (tag_name_arg)
-        tag_name = getStringConstArgument(tag_name_arg, context, "tag_name");
+        parsed_args.tag_name = getStringConstArgument(tag_name_arg, context, "tag_name");
 
     if (return_columns == ReturnColumns::TagValue)
     {
-        if (tag_name.empty())
+        if (parsed_args.tag_name.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Table function '{}' with the argument 'return_columns' = 'tag_value' requires the argument 'tag_name' "
                 "with a non-empty name of a tag",
@@ -291,31 +261,67 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' accepts the argument 'tag_name' only with the argument 'return_columns' = 'tag_value', got {}",
-            name, quoteString(return_columns_str));
+            name, quoteString(toString(return_columns)));
     }
 
-    config = {};
-    config.time_series_storage_id = std::move(time_series_storage_id);
-    config.table_id_type = std::move(table_id_type);
-    config.table_timestamp_type = std::move(table_timestamp_type);
-    config.table_value_type = std::move(table_value_type);
-    config.table_samples_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{config.table_timestamp_type, config.table_value_type}));
+    config.reset();
+    if (!arguments_from_stored_definition)
+        config = resolveConfiguration(context);
+}
+
+StorageTimeSeriesSelector::Configuration TableFunctionTimeSeriesSelector::resolveConfiguration(const ContextPtr & context) const
+{
+    using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
+
+    auto time_series_storage_id = context->tryResolveStorageID(parsed_args.time_series_storage_id);
+    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
+    checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
+    auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+    auto [table_timestamp_type, table_value_type] = splitTimeSeriesType(
+        time_series_metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion())).type);
+    auto tags_target = time_series_storage->getTargetTable(ViewTarget::Tags, context);
+    auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+    DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
+
+    auto selectors = parseSelectors(*parsed_args.selector);
+
+    const auto & min_time_value = parsed_args.min_time;
+    const auto & max_time_value = parsed_args.max_time;
+    UInt32 table_timestamp_scale = tryGetDecimalScale(*table_timestamp_type).value_or(0);
+    UInt32 parameters_scale = getTimeScale(table_timestamp_scale,
+        min_time_value ? min_time_value->getType() : DataTypePtr(), max_time_value ? max_time_value->getType() : DataTypePtr());
+    auto min_time = min_time_value
+        ? std::optional<DateTime64>(parseTimeSeriesTimestamp(resolveActiveAlternative(*min_time_value), parameters_scale))
+        : std::nullopt;
+    auto max_time = max_time_value
+        ? std::optional<DateTime64>(parseTimeSeriesTimestamp(resolveActiveAlternative(*max_time_value), parameters_scale))
+        : std::nullopt;
+
+    const ReturnColumns return_columns = parsed_args.return_columns;
+
+    StorageTimeSeriesSelector::Configuration res{};
+    res.time_series_storage_id = std::move(time_series_storage_id);
+    res.table_id_type = std::move(table_id_type);
+    res.table_timestamp_type = std::move(table_timestamp_type);
+    res.table_value_type = std::move(table_value_type);
+    res.table_samples_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{res.table_timestamp_type, res.table_value_type}));
     if (time_series_storage->getStorageSettings()->hasHistogramsInSamples())
-        config.table_histograms_type = TimeSeriesHistogramsColumns::makeHistogramsArrayType(config.table_timestamp_type);
+        res.table_histograms_type = TimeSeriesHistogramsColumns::makeHistogramsArrayType(res.table_timestamp_type);
     else if ((return_columns == ReturnColumns::IDHistograms)
              || (return_columns == ReturnColumns::IDSamplesHistograms))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' with the argument 'return_columns' = {} requires a TimeSeries table storing native histogram samples "
             "(`version` at least {}), but the table {} has version {}",
-            name, quoteString(return_columns_str), TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
-            config.time_series_storage_id.getNameForLogs(), time_series_storage->getVersion());
-    config.return_columns = return_columns;
-    config.tag_name = std::move(tag_name);
-    config.selectors = std::move(selectors);
-    config.time_scale = parameters_scale;
-    config.min_time = min_time;
-    config.max_time = max_time;
-    config.store_tags_in_context = store_tags_in_context;
+            name, quoteString(toString(return_columns)), TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS,
+            res.time_series_storage_id.getNameForLogs(), time_series_storage->getVersion());
+    res.return_columns = return_columns;
+    res.tag_name = parsed_args.tag_name;
+    res.selectors = std::move(selectors);
+    res.time_scale = parameters_scale;
+    res.min_time = min_time;
+    res.max_time = max_time;
+    res.store_tags_in_context = parsed_args.store_tags_in_context;
+    return res;
 }
 
 VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
@@ -326,7 +332,10 @@ VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisFo
     return result;
 }
 
-ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(ContextPtr /* context */, bool /* is_insert_query */) const
+namespace
+{
+
+ColumnsDescription getColumnsDescription(const StorageTimeSeriesSelector::Configuration & config)
 {
     using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
     switch (config.return_columns)
@@ -379,15 +388,23 @@ ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(Cont
     UNREACHABLE();
 }
 
+}
+
+ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(ContextPtr context, bool /* is_insert_query */) const
+{
+    return getColumnsDescription(config ? *config : resolveConfiguration(context));
+}
+
 StoragePtr TableFunctionTimeSeriesSelector::executeImpl(
         const ASTPtr & /* ast_function */,
         ContextPtr context,
         const String & table_name,
         ColumnsDescription /* cached_columns */,
-        bool is_insert_query) const
+        bool /* is_insert_query */) const
 {
-    auto columns = getActualTableStructure(context, is_insert_query);
-    auto res = std::make_shared<StorageTimeSeriesSelector>(StorageID(getDatabaseName(), table_name), columns, config);
+    const auto resolved_config = config ? *config : resolveConfiguration(context);
+    auto res = std::make_shared<StorageTimeSeriesSelector>(
+        StorageID(getDatabaseName(), table_name), getColumnsDescription(resolved_config), resolved_config);
     res->startup();
     return res;
 }

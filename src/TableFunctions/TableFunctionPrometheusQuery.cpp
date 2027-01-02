@@ -1,10 +1,10 @@
 #include <TableFunctions/TableFunctionPrometheusQuery.h>
 
-#include <Access/Common/AccessFlags.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Core/ConstantValue.h>
 #include <Core/QualifiedTableName.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/convertColumnToType.h>
@@ -112,7 +112,6 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
                         "Table function '{}' requires the argument 'query' to be a literal with type String, got {}. "
                         "The arguments after 'query' are given by name, for example time = now()",
                         name, query_value.isNull() ? "NULL" : query_value.getType()->getName());
-    String query_string{query_value.getDataAt()};
 
     StorageID time_series_storage_id = StorageID::createEmpty();
 
@@ -148,11 +147,32 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
         time_series_storage_id.database_name = getStringConstArgument(database_arg, context, "database");
     }
 
-    time_series_storage_id = context->resolveStorageID(time_series_storage_id);
-    /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
-    /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
-    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
+    auto evaluate_named_arg = [&](const String & arg_name) -> std::optional<ConstantValue>
+    {
+        if (auto arg = find_named_arg(arg_name))
+            return evaluateConstantExpressionAsColumn(arg, context);
+        return std::nullopt;
+    };
 
+    parsed_args = {};
+    parsed_args.time_series_storage_id
+        = resolveTimeSeriesTableArgument(std::move(time_series_storage_id), context, arguments_from_stored_definition);
+    parsed_args.query = query_value.getDataAt();
+    parsed_args.time = evaluate_named_arg("time");
+    parsed_args.start_time = evaluate_named_arg("start_time");
+    parsed_args.end_time = evaluate_named_arg("end_time");
+    parsed_args.step = evaluate_named_arg("step");
+    parsed_args.lookback_delta = evaluate_named_arg("lookback_delta");
+
+    config.reset();
+    if (!arguments_from_stored_definition)
+        config = resolveConfiguration(context);
+}
+
+
+StoragePrometheusQuery::Configuration TableFunctionPrometheusQuery::resolveConfiguration(const ContextPtr & context) const
+{
+    auto time_series_storage_id = context->tryResolveStorageID(parsed_args.time_series_storage_id);
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
     UInt64 time_series_version = time_series_storage->getVersion();
@@ -162,49 +182,43 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
 
     UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
 
-    PrometheusQueryTree promql_query{query_string, time_scale};
+    PrometheusQueryTree promql_query{parsed_args.query, time_scale};
 
-    config = {};
-    auto & evaluation_settings = config.evaluation_settings;
+    StoragePrometheusQuery::Configuration res{};
+    auto & evaluation_settings = res.evaluation_settings;
     DataTypes time_parameter_types;  /// The types of the timestamp parameters: they can specify the time zone of the results.
 
-    auto time_arg = find_named_arg("time");
-    auto start_time_arg = find_named_arg("start_time");
-    auto end_time_arg = find_named_arg("end_time");
-    auto step_arg = find_named_arg("step");
+    const auto & time_value = parsed_args.time;
+    const auto & start_time_value = parsed_args.start_time;
+    const auto & end_time_value = parsed_args.end_time;
+    const auto & step_value = parsed_args.step;
 
     /// The query is evaluated over a range if the range is given, otherwise at the evaluation time.
-    if (start_time_arg || end_time_arg || step_arg)
+    if (start_time_value || end_time_value || step_value)
     {
-        if (time_arg)
+        if (time_value)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Table function '{}' accepts either the argument 'time' or the arguments 'start_time', 'end_time' and 'step', "
                             "got both",
                             name);
-        if (!start_time_arg || !end_time_arg || !step_arg)
+        if (!start_time_value || !end_time_value || !step_value)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                             "Table function '{}' requires all the arguments 'start_time', 'end_time' and 'step' for a range query",
                             name);
 
-        const auto start_time_value = evaluateConstantExpressionAsColumn(start_time_arg, context);
-        const auto end_time_value = evaluateConstantExpressionAsColumn(end_time_arg, context);
-        const auto step_value = evaluateConstantExpressionAsColumn(step_arg, context);
-
         evaluation_settings.mode = PrometheusQueryEvaluationMode::QUERY_RANGE;
-        evaluation_settings.start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(start_time_value), time_scale);
-        evaluation_settings.end_time = parseTimeSeriesTimestamp(resolveActiveAlternative(end_time_value), time_scale);
-        evaluation_settings.step = parseTimeSeriesDuration(resolveActiveAlternative(step_value), time_scale);
-        time_parameter_types = {start_time_value.getType(), end_time_value.getType()};
+        evaluation_settings.start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(*start_time_value), time_scale);
+        evaluation_settings.end_time = parseTimeSeriesTimestamp(resolveActiveAlternative(*end_time_value), time_scale);
+        evaluation_settings.step = parseTimeSeriesDuration(resolveActiveAlternative(*step_value), time_scale);
+        time_parameter_types = {start_time_value->getType(), end_time_value->getType()};
     }
-    else if (time_arg)
+    else if (time_value)
     {
-        const auto time_value = evaluateConstantExpressionAsColumn(time_arg, context);
-
         evaluation_settings.mode = PrometheusQueryEvaluationMode::QUERY;
-        evaluation_settings.start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(time_value), time_scale);
+        evaluation_settings.start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(*time_value), time_scale);
         evaluation_settings.end_time = evaluation_settings.start_time;
         evaluation_settings.step = 0;
-        time_parameter_types = {time_value.getType()};
+        time_parameter_types = {time_value->getType()};
     }
     else
     {
@@ -214,22 +228,22 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
                         name);
     }
 
-    if (auto lookback_delta_arg = find_named_arg("lookback_delta"))
+    if (parsed_args.lookback_delta)
     {
-        const auto lookback_delta_value = evaluateConstantExpressionAsColumn(lookback_delta_arg, context);
-        const auto lookback_delta = parseTimeSeriesDuration(resolveActiveAlternative(lookback_delta_value), time_scale);
+        const auto lookback_delta = parseTimeSeriesDuration(resolveActiveAlternative(*parsed_args.lookback_delta), time_scale);
         if (lookback_delta <= 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' requires the argument 'lookback_delta' to be positive, got {}",
-                            name, lookback_delta_arg->formatForErrorMessage());
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' requires the argument 'lookback_delta' to be positive, got {} seconds",
+                            name, toString(lookback_delta, time_scale));
         evaluation_settings.lookback_delta = lookback_delta;
     }
 
-    config.promql_query = std::make_shared<PrometheusQueryTree>(std::move(promql_query));
+    res.promql_query = std::make_shared<PrometheusQueryTree>(std::move(promql_query));
     evaluation_settings.time_series_storage_id = std::move(time_series_storage_id);
     evaluation_settings.time_series_version = time_series_version;
     evaluation_settings.time_zone = getPromQLResultTimeZone(table_timestamp_type, time_parameter_types);
     evaluation_settings.table_timestamp_type = std::move(table_timestamp_type);
     evaluation_settings.time_scale = time_scale;
+    return res;
 }
 
 
@@ -243,11 +257,21 @@ VectorWithMemoryTracking<size_t> TableFunctionPrometheusQuery::skipAnalysisForAr
 }
 
 
-ColumnsDescription
-TableFunctionPrometheusQuery::getActualTableStructure(ContextPtr /* context */, bool /* is_insert_query */) const
+namespace
+{
+
+ColumnsDescription getColumnsDescription(const StoragePrometheusQuery::Configuration & config)
 {
     PrometheusQueryToSQL::Converter converter{config.promql_query, config.evaluation_settings};
     return converter.getResultColumns();
+}
+
+}
+
+
+ColumnsDescription TableFunctionPrometheusQuery::getActualTableStructure(ContextPtr context, bool /* is_insert_query */) const
+{
+    return getColumnsDescription(config ? *config : resolveConfiguration(context));
 }
 
 
@@ -256,10 +280,11 @@ StoragePtr TableFunctionPrometheusQuery::executeImpl(
     ContextPtr context,
     const String & table_name,
     ColumnsDescription /* cached_columns */,
-    bool is_insert_query) const
+    bool /* is_insert_query */) const
 {
-    auto columns = getActualTableStructure(context, is_insert_query);
-    auto res = std::make_shared<StoragePrometheusQuery>(StorageID(getDatabaseName(), table_name), columns, config);
+    const auto resolved_config = config ? *config : resolveConfiguration(context);
+    auto res = std::make_shared<StoragePrometheusQuery>(
+        StorageID(getDatabaseName(), table_name), getColumnsDescription(resolved_config), resolved_config);
     res->startup();
     return res;
 }
