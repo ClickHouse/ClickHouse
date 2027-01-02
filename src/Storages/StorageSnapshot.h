@@ -92,6 +92,11 @@ using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 
 /// true if the target subcolumn sits inside the source column, judged by substream paths
 bool subcolumnDescendsFromColumn(
+    const NameAndTypePair & source,
+    const NameAndTypePair & target,
+    const SerializationSubstreamPath & target_path);
+
+bool subcolumnDescendsFromColumn(
     const StorageSnapshotPtr & storage_snapshot,
     const String & source_column_name,
     const NameAndTypePair & target,

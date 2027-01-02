@@ -18,7 +18,7 @@ class ExpressionActions;
 /// present, which is what the matchers below can match a subcolumn against.
 using JSONIndexArgumentTypes = std::unordered_map<size_t, DataTypePtr>;
 
-/// Whether another column claims the subcolumn `name` of `json_column`, e.g. a column `j.a` beside `JSON` `j`.
+/// Whether another column or a `Tuple` element claims the subcolumn `name` of `json_column`, e.g. a column `j.a` beside `JSON` `j`.
 using IsShadowingJSONSubcolumn = std::function<bool(std::string_view name, std::string_view json_column)>;
 
 /// Collect the argument types of the JSON index functions of an index expression.
@@ -45,7 +45,7 @@ struct JSONSubcolumnIndexInfo
 ///   - No matching index column is found in the header
 ///   - The subcolumn is a sub-object access (^ prefix) or a combined literal+sub-object access (@ prefix)
 ///   - The subcolumn reaches inside a declared typed path of the `JSON` type (see the implementation)
-///   - Another column claims the name (`is_shadowing_subcolumn`)
+///   - Another column or a `Tuple` element claims the name (`is_shadowing_subcolumn`)
 std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
     const String & column_name,
     const Block & header,

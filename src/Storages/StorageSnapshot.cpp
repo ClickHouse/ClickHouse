@@ -280,19 +280,17 @@ static bool isSameSubstream(const ISerialization::Substream & lhs, const ISerial
 /// prefix of the rewritten subcolumn's: inside ``Tuple(`j.m` Map(..), j JSON(m Map(..)))`` the element and
 /// the JSON path both answer to `c.j.m` and only the paths differ. A non-subcolumn sits at the root.
 bool subcolumnDescendsFromColumn(
-    const StorageSnapshotPtr & storage_snapshot,
-    const String & source_column_name,
+    const NameAndTypePair & source,
     const NameAndTypePair & target,
     const ISerialization::SubstreamPath & target_path)
 {
-    auto source = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), source_column_name);
-    if (!source || source->getNameInStorage() != target.getNameInStorage())
+    if (source.getNameInStorage() != target.getNameInStorage())
         return false;
 
     ISerialization::SubstreamPath source_path;
-    if (source->isSubcolumn())
+    if (source.isSubcolumn())
     {
-        auto source_info = source->getTypeInStorage()->tryGetSubcolumnInfo(source->getSubcolumnName());
+        auto source_info = source.getTypeInStorage()->tryGetSubcolumnInfo(source.getSubcolumnName());
         if (!source_info)
             return false;
         source_path = source_info->substreams_path;
@@ -300,6 +298,16 @@ bool subcolumnDescendsFromColumn(
 
     return target_path.size() > source_path.size()
         && std::equal(source_path.begin(), source_path.end(), target_path.begin(), isSameSubstream);
+}
+
+bool subcolumnDescendsFromColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const NameAndTypePair & target,
+    const ISerialization::SubstreamPath & target_path)
+{
+    auto source = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), source_column_name);
+    return source && subcolumnDescendsFromColumn(*source, target, target_path);
 }
 
 std::optional<ISerialization::SubstreamPath> tryGetPathOfSubcolumnOfColumn(

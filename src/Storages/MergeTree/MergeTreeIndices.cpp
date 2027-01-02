@@ -16,6 +16,7 @@
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/StorageSnapshot.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
 #include <Common/ServerOwnedMemory.h>
@@ -105,26 +106,20 @@ IsShadowingColumn IMergeTreeIndex::getMapSubcolumnShadowingCheck() const
 
 IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
 {
-    /// A column or its regular subcolumn wins over a dynamic path, which belongs to the shortest `JSON` column.
+    /// The storage column alone does not tell the owner: in ``c Tuple(j JSON, `j.x` String)`` the name `c.j.x`
+    /// is the sibling of `c.j`, not its path.
     return [metadata = metadata_snapshot](std::string_view name, std::string_view json_column)
     {
         const auto & columns = metadata->getColumns();
-        auto options = GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns();
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, String(name));
+        auto json = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, String(json_column));
+        if (!column || !json || column->getNameInStorage() != json->getNameInStorage())
+            return true;
+        if (!json->isSubcolumn())
+            return false;
 
-        if (auto column = columns.tryGetColumn(options, String(name)))
-        {
-            auto json = columns.tryGetColumn(options, String(json_column));
-            if (!json || column->getNameInStorage() != json->getNameInStorage())
-                return true;
-        }
-
-        for (size_t end = json_column.find('.'); end != std::string_view::npos; end = json_column.find('.', end + 1))
-        {
-            auto prefix = columns.tryGetColumn(options, String(json_column.substr(0, end)));
-            if (prefix && isObject(removeNullable(removeLowCardinality(prefix->type))))
-                return true;
-        }
-        return false;
+        auto info = column->getTypeInStorage()->tryGetSubcolumnInfo(column->getSubcolumnName());
+        return !info || !subcolumnDescendsFromColumn(*json, *column, info->substreams_path);
     };
 }
 

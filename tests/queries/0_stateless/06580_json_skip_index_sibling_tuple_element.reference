@@ -1,0 +1,27 @@
+a sibling element, one index at a time
+1
+1
+1
+1
+1
+other predicates on sibling elements
+1
+1
+1
+1
+1
+a path of the indexed JSON uses every index
+1
+1
+a Nullable(JSON) element
+1
+1
+a column beside a top-level JSON, one index at a time
+1
+1
+1
+1
+an index over a typed path: the typed path j.a.b is not inside j.a, the path k.a.c is inside k.a
+1
+1
+1
