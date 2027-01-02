@@ -122,6 +122,7 @@ StoragePtr TableFunctionHive::executeImpl(
         "",
         partition_by_ast,
         std::make_unique<HiveSettings>(),
+        /*use_query_settings_for_partition_values_=*/ !creates_table,
         context_);
 
     return storage;

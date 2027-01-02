@@ -26,7 +26,6 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/parseURI.h>
@@ -425,14 +424,16 @@ StorageHive::StorageHive(
     const String & comment_,
     const ASTPtr & partition_by_ast_,
     std::unique_ptr<HiveSettings> storage_settings_,
+    bool use_query_settings_for_partition_values_,
     ContextPtr context_)
     : IStorage(table_id_)
-    , WithContext(context_)
+    , WithContext(context_->getGlobalContext())
     , hive_metastore_url(hive_metastore_url_)
     , hive_database(hive_database_)
     , hive_table(hive_table_)
     , partition_by_ast(partition_by_ast_)
     , storage_settings(std::move(storage_settings_))
+    , use_query_settings_for_partition_values(use_query_settings_for_partition_values_)
 {
     /// Check hive metastore url.
     getContext()->getRemoteHostFilter().checkURL(parseURI(hive_metastore_url));
@@ -441,7 +442,7 @@ StorageHive::StorageHive(
     storage_metadata.setColumns(columns_);
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment_);
-    storage_metadata.partition_key = KeyDescription::getKeyFromAST(partition_by_ast, storage_metadata.columns, {}, getContext());
+    storage_metadata.partition_key = KeyDescription::getKeyFromAST(partition_by_ast, storage_metadata.columns, {}, context_);
 
     VirtualColumnsDescription virtuals_desc;
     virtuals_desc.addEphemeral("_path", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
@@ -512,7 +513,7 @@ void StorageHive::initMinMaxIndexExpression()
     ASTPtr partition_key_expr_list = extractKeyExpressionList(partition_by_ast);
     if (!partition_key_expr_list->children.empty())
     {
-        partition_key_expr = analyzeExpressionToActions(partition_key_expr_list, metadata_snapshot->getColumns().getAllPhysical(), getContext());
+        partition_key_expr = metadata_snapshot->getPartitionKey().expression;
 
         /// Add all columns used in the partition key to the min-max index.
         partition_name_types = partition_key_expr->getRequiredColumnsWithTypes();
@@ -626,7 +627,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
     writeString("\n", wb);
 
     ReadBufferFromString buffer(wb.str());
-    ContextPtr context = getContext();
+    ContextPtr context = use_query_settings_for_partition_values ? context_ : getContext();
     auto format = FormatFactory::instance().getInput(
         "CSV",
         buffer,
@@ -655,7 +656,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
             ranges.emplace_back(fields[i]);
 
         ActionsDAGWithInversionPushDown inverted_dag(filter_actions_dag->getOutputs().front(), context_, /* boolean_context */ true);
-        const KeyCondition partition_key_condition(inverted_dag, context, partition_names, partition_minmax_idx_expr);
+        const KeyCondition partition_key_condition(inverted_dag, context_, partition_names, partition_minmax_idx_expr);
         if (!partition_key_condition.checkInHyperrectangle(ranges, partition_types).can_be_true)
             return {};
     }
@@ -759,7 +760,7 @@ HiveFileWithSkipSplits StorageHive::getHiveFileIfNeeded(
     if (filter_actions_dag && prune_level >= PruneLevel::File)
     {
         ActionsDAGWithInversionPushDown inverted_dag(filter_actions_dag->getOutputs().front(), context_, /* boolean_context */ true);
-        const KeyCondition hivefile_key_condition(inverted_dag, getContext(), hivefile_name_types.getNames(), hivefile_minmax_idx_expr);
+        const KeyCondition hivefile_key_condition(inverted_dag, context_, hivefile_name_types.getNames(), hivefile_minmax_idx_expr);
         if (hive_file->useFileMinMaxIndex())
         {
             /// Load file level minmax index and apply
@@ -1144,6 +1145,7 @@ void registerStorageHive(StorageFactory & factory)
                 args.comment,
                 partition_by->ptr(),
                 std::move(hive_settings),
+                /*use_query_settings_for_partition_values_=*/ false,
                 args.getContext());
         },
         SecretArgumentsSpec{},
