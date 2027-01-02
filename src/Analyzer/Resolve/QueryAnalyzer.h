@@ -31,6 +31,7 @@ class ITableFunction;
 class JoinNode;
 class ColumnNode;
 class IdentifierNode;
+using FunctionNodePtr = std::shared_ptr<FunctionNode>;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
@@ -323,6 +324,8 @@ private:
     void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
 
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
+
+    ProjectionNames resolveUniquePredicate(QueryTreeNodePtr & node, const FunctionNodePtr & function_node_ptr, IdentifierResolveScope & scope, bool allow_niladic_functions);
 
     ProjectionNames resolveExpressionNode(
         QueryTreeNodePtr & node,

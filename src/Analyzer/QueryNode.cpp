@@ -25,6 +25,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTInterpolateElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTSubquery.h>
@@ -92,7 +93,6 @@ QueryNode::QueryNode(ContextMutablePtr context_)
 
 void QueryNode::resolveProjectionColumns(NamesAndTypes projection_columns_value)
 {
-
     // Ensure the number of aliases matches the number of projection columns
     if (!this->projection_aliases_to_override.empty())
     {
@@ -103,8 +103,34 @@ void QueryNode::resolveProjectionColumns(NamesAndTypes projection_columns_value)
                 projection_columns_value.size(),
                 this->projection_aliases_to_override.size());
 
+        /// The projection can be renamed more than once: e.g. the columns of a CTE `t(a, b)` get one more name
+        /// when `x IN t` is rewritten to a join. The second time the names passed here are the overridden ones,
+        /// while the `INTERPOLATE` items still refer to the names the columns have in this query, so keep the earliest.
+        const bool keep_names_before_override = projection_column_names_before_override.size() == projection_columns_value.size();
+        if (!keep_names_before_override)
+        {
+            projection_column_names_before_override.clear();
+            projection_column_names_before_override.reserve(projection_columns_value.size());
+        }
+
         for (size_t i = 0; i < projection_columns_value.size(); ++i)
+        {
+            if (!keep_names_before_override)
+                projection_column_names_before_override.push_back(std::move(projection_columns_value[i].name));
             projection_columns_value[i].name = this->projection_aliases_to_override[i];
+        }
+
+        /// The names are kept only if they differ, so that a subquery whose columns are renamed to the same names,
+        /// e.g. `(SELECT 1 AS x) AS t(x)`, is the same expression as the subquery without the column aliases.
+        bool has_renamed_columns = false;
+        for (size_t i = 0; i < projection_columns_value.size(); ++i)
+            has_renamed_columns |= projection_column_names_before_override[i] != projection_columns_value[i].name;
+        if (!has_renamed_columns)
+            projection_column_names_before_override.clear();
+    }
+    else
+    {
+        projection_column_names_before_override.clear();
     }
     projection_columns = std::move(projection_columns_value);
 }
@@ -122,20 +148,34 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
 
         projection_nodes[write_index] = projection_nodes[i];
         projection_columns[write_index] = projection_columns[i];
+        if (!projection_column_names_before_override.empty())
+            projection_column_names_before_override[write_index] = projection_column_names_before_override[i];
         ++write_index;
     }
 
     projection_nodes.erase(projection_nodes.begin() + write_index, projection_nodes.end());
     projection_columns.erase(projection_columns.begin() + write_index, projection_columns.end());
+    if (!projection_column_names_before_override.empty())
+        projection_column_names_before_override.resize(write_index);
 
     /// A bare `INTERPOLATE` has an empty list and interpolates every column that is not a sort key, so there is nothing to remove from it.
     if (hasInterpolate() && !getInterpolate()->as<ListNode &>().getNodes().empty())
     {
+        /// An `INTERPOLATE` item names its target by the name the column has in this query,
+        /// not by the name given to it from outside, e.g. by the column aliases of a CTE `t(a, b)`.
         std::unordered_set<String> used_projection_columns;
         /// The targets are lower-cased with `enable_case_insensitive_syntax`, a projection column of `*` keeps its real name.
         const bool ignore_case = getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
-        for (const auto & projection : projection_columns)
-            used_projection_columns.insert(ignore_case ? toLowerCopyASCII(projection.name) : projection.name);
+        auto add_used_projection_column = [&](const String & name)
+        {
+            used_projection_columns.insert(ignore_case ? toLowerCopyASCII(name) : name);
+        };
+        if (!projection_column_names_before_override.empty())
+            for (const auto & name : projection_column_names_before_override)
+                add_used_projection_column(name);
+        else
+            for (const auto & projection : projection_columns)
+                add_used_projection_column(projection.name);
 
         auto & interpolate_node = getInterpolate();
         auto & interpolate_list_nodes = interpolate_node->as<ListNode &>().getNodes();
@@ -427,6 +467,7 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         is_shuffle == rhs_typed.is_shuffle &&
         is_limit_after_all == rhs_typed.is_limit_after_all &&
         projection_columns == rhs_typed.projection_columns &&
+        projection_column_names_before_override == rhs_typed.projection_column_names_before_override &&
         settings_changes == rhs_typed.settings_changes &&
         default_settings == rhs_typed.default_settings &&
         query_parameters == rhs_typed.query_parameters;
@@ -466,6 +507,14 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
             state.update(projection_alias.size());
             state.update(projection_alias);
         }
+    }
+
+    /// The `INTERPOLATE` items refer to the columns by these names, so they decide which column is interpolated.
+    state.update(projection_column_names_before_override.size());
+    for (const auto & name_before_override : projection_column_names_before_override)
+    {
+        state.update(name_before_override.size());
+        state.update(name_before_override);
     }
 
     state.update(is_materialized);
@@ -538,8 +587,119 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->default_settings = default_settings;
     result_query_node->query_parameters = query_parameters;
     result_query_node->projection_aliases_to_override = projection_aliases_to_override;
+    result_query_node->projection_column_names_before_override = projection_column_names_before_override;
 
     return result_query_node;
+}
+
+namespace
+{
+
+/// Collect the names a fresh name must not collide with: short identifiers and alias declarations, e.g. `y_1` in `(1 AS y_1)`.
+void collectShortIdentifierNames(const ASTPtr & ast, std::unordered_set<String> & names)
+{
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        names.insert(alias);
+
+    if (auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->isShort())
+            names.insert(identifier->shortName());
+        return;
+    }
+
+    for (const auto & child : ast->children)
+        collectShortIdentifierNames(child, names);
+}
+
+/// Inside the expression of an `INTERPOLATE` item, the interpolated column is the only one written as a short identifier
+/// with this name: it shadows everything else there. Subqueries have their own names and are not visited.
+/// A lambda parameter with the same name shadows the column in the lambda body, so the body is left as is there.
+/// A lambda parameter with the new name is renamed to a fresh name first, so that it does not capture the renamed column.
+void renameShortIdentifier(const ASTPtr & ast, const String & name, const String & new_name)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->isShort() && identifier->shortName() == name)
+            identifier->setShortName(new_name);
+        return;
+    }
+
+    if (auto * function = ast->as<ASTFunction>(); function && function->isLambdaFunction() && function->arguments
+        && function->arguments->children.size() == 2)
+    {
+        const auto * parameters_function = function->arguments->children[0]->as<ASTFunction>();
+        const auto & body = function->arguments->children[1];
+        if (parameters_function && parameters_function->arguments)
+        {
+            ASTIdentifier * parameter_with_new_name = nullptr;
+            for (const auto & parameter_ast : parameters_function->arguments->children)
+            {
+                auto * parameter = parameter_ast->as<ASTIdentifier>();
+                if (!parameter)
+                    continue;
+                if (parameter->name() == name)
+                    return;
+                if (parameter->name() == new_name)
+                    parameter_with_new_name = parameter;
+            }
+
+            if (parameter_with_new_name)
+            {
+                std::unordered_set<String> used_names;
+                collectShortIdentifierNames(ast, used_names);
+                used_names.insert(name);
+
+                String fresh_name;
+                for (size_t i = 1;; ++i)
+                {
+                    fresh_name = new_name + "_" + std::to_string(i);
+                    if (!used_names.contains(fresh_name))
+                        break;
+                }
+
+                renameShortIdentifier(body, new_name, fresh_name);
+                parameter_with_new_name->setShortName(fresh_name);
+            }
+
+            renameShortIdentifier(body, name, new_name);
+            return;
+        }
+    }
+
+    for (const auto & child : ast->children)
+        renameShortIdentifier(child, name, new_name);
+}
+
+/// Collect the alias declarations of an `INTERPOLATE` item expression. Subqueries have their own aliases and are not visited.
+void collectAliasDeclarations(const ASTPtr & ast, std::unordered_set<String> & aliases)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+
+    for (const auto & child : ast->children)
+        collectAliasDeclarations(child, aliases);
+}
+
+/// Rename the alias declarations with the name `name` in an `INTERPOLATE` item expression. Subqueries are not visited.
+void renameAliasDeclarations(const ASTPtr & ast, const String & name, const String & new_name)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (ast->tryGetAlias() == name)
+        ast->setAlias(new_name);
+
+    for (const auto & child : ast->children)
+        renameAliasDeclarations(child, name, new_name);
+}
+
 }
 
 ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
@@ -688,7 +848,100 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
         select_query->setExpression(ASTSelectQuery::Expression::ORDER_BY, getOrderBy().toAST(options));
 
     if (hasInterpolate())
-        select_query->setExpression(ASTSelectQuery::Expression::INTERPOLATE, getInterpolate()->toAST(options));
+    {
+        auto interpolate_ast = getInterpolate()->toAST(options);
+
+        /// The projection above is written with the names given to the columns from outside, while an `INTERPOLATE` item
+        /// refers to its column by the name it has in this query. Rename the items as well, so that the query is valid
+        /// for whoever parses it again, e.g. a shard.
+        /// Several projection columns can have the same name in this query, e.g. `SELECT x, x`, and an item interpolates
+        /// all of them, while from outside they have distinct names. Such an item becomes one item per column.
+        if (!projection_column_names_before_override.empty())
+        {
+            std::unordered_map<String, std::vector<String>> renamed_columns;
+            bool has_renamed_columns = false;
+            for (size_t i = 0; i < projection_columns.size(); ++i)
+            {
+                renamed_columns[projection_column_names_before_override[i]].push_back(projection_columns[i].name);
+                has_renamed_columns |= projection_column_names_before_override[i] != projection_columns[i].name;
+            }
+
+            if (has_renamed_columns)
+            {
+                /// An alias declared in an item expression may have the name given to a column from outside, e.g. `y` in
+                /// `INTERPOLATE (x AS x + (1 AS y))` with the column `x` named `y` from outside. Then the query would have
+                /// two different expressions for this alias. Rename such an alias and its references to a fresh name.
+                std::unordered_set<String> new_names;
+                for (size_t i = 0; i < projection_columns.size(); ++i)
+                    if (projection_column_names_before_override[i] != projection_columns[i].name)
+                        new_names.insert(projection_columns[i].name);
+
+                std::unordered_set<String> used_names;
+                bool used_names_collected = false;
+                for (const auto & interpolate_element_ast : interpolate_ast->children)
+                {
+                    auto & interpolate_element = interpolate_element_ast->as<ASTInterpolateElement &>();
+                    std::unordered_set<String> aliases;
+                    collectAliasDeclarations(interpolate_element.expr, aliases);
+                    for (const auto & alias : aliases)
+                    {
+                        /// The interpolated column itself is referenced by its name in this query, it is renamed below.
+                        if (!new_names.contains(alias) || alias == interpolate_element.column)
+                            continue;
+
+                        if (!used_names_collected)
+                        {
+                            collectShortIdentifierNames(select_query, used_names);
+                            collectShortIdentifierNames(interpolate_ast, used_names);
+                            for (size_t i = 0; i < projection_columns.size(); ++i)
+                            {
+                                used_names.insert(projection_column_names_before_override[i]);
+                                used_names.insert(projection_columns[i].name);
+                            }
+                            used_names_collected = true;
+                        }
+
+                        String fresh_name;
+                        for (size_t i = 1;; ++i)
+                        {
+                            fresh_name = alias + "_" + std::to_string(i);
+                            if (!used_names.contains(fresh_name))
+                                break;
+                        }
+                        used_names.insert(fresh_name);
+
+                        renameShortIdentifier(interpolate_element.expr, alias, fresh_name);
+                        renameAliasDeclarations(interpolate_element.expr, alias, fresh_name);
+                    }
+                }
+
+                ASTs renamed_interpolate_elements;
+                renamed_interpolate_elements.reserve(interpolate_ast->children.size());
+                for (const auto & interpolate_element_ast : interpolate_ast->children)
+                {
+                    const auto & interpolate_element = interpolate_element_ast->as<const ASTInterpolateElement &>();
+                    auto it = renamed_columns.find(interpolate_element.column);
+                    if (it == renamed_columns.end())
+                    {
+                        renamed_interpolate_elements.push_back(interpolate_element_ast);
+                        continue;
+                    }
+
+                    for (const auto & new_name : it->second)
+                    {
+                        auto renamed_element_ast = interpolate_element_ast->clone();
+                        auto & renamed_element = renamed_element_ast->as<ASTInterpolateElement &>();
+                        renameShortIdentifier(renamed_element.expr, interpolate_element.column, new_name);
+                        renamed_element.column = new_name;
+                        renamed_interpolate_elements.push_back(std::move(renamed_element_ast));
+                    }
+                }
+                interpolate_ast->children = std::move(renamed_interpolate_elements);
+            }
+        }
+
+        select_query->setExpression(ASTSelectQuery::Expression::INTERPOLATE, std::move(interpolate_ast));
+    }
 
     if (hasLimitByLimit())
         select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY_LENGTH, getLimitByLimit()->toAST(options));
