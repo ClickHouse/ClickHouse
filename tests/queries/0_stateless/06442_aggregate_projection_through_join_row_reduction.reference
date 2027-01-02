@@ -1,0 +1,13 @@
+-- two rows per key: the projection reads fewer marks, but the table is read
+0
+-- the same with prefer_optimize_projection: the projection is read
+1
+-- 64 rows per key: the projection is read
+1
+-- the same results from the table and from the projection
+0	500	1000	0.5
+1	500	1000	0.5
+2	500	1000	0.5
+0	500	1000	0.5
+1	500	1000	0.5
+2	500	1000	0.5

@@ -1,0 +1,12 @@
+-- states of a fixed size: the projection is read
+1
+-- a state of uniq: the table is read, unless the projection is preferred
+0
+1
+-- the same result from the table and from the projection
+name0	14994000	30
+name1	14997000	30
+name2	9997000	20
+name0	14994000	30
+name1	14997000	30
+name2	9997000	20
