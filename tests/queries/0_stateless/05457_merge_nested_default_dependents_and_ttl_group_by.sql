@@ -54,7 +54,13 @@ SETTINGS min_bytes_for_wide_part = 1, max_bytes_to_merge_at_max_space_in_pool = 
 INSERT INTO t_ttl_group_by_nested_default VALUES (1, '2000-01-01 01:00:00', [1, 2]);
 INSERT INTO t_ttl_group_by_nested_default VALUES (1, '2000-01-01 02:00:00', [1, 2]);
 ALTER TABLE t_ttl_group_by_nested_default ADD COLUMN m UInt64;
-ALTER TABLE t_ttl_group_by_nested_default ADD COLUMN `n.b` Array(UInt64) DEFAULT arrayMap(x -> x + m, `n.a`);
+-- The arrays of a `Nested` share their sizes, so the `SET` of `TTL GROUP BY` must assign them all.
+-- The TTL is applied by the merge below, not materialized by the `ALTER`
+-- (https://github.com/ClickHouse/ClickHouse/issues/121860).
+ALTER TABLE t_ttl_group_by_nested_default
+    ADD COLUMN `n.b` Array(UInt64) DEFAULT arrayMap(x -> x + m, `n.a`),
+    MODIFY TTL ts GROUP BY id, toStartOfDay(ts) SET ts = min(ts), `n.a` = any(`n.a`), `n.b` = any(`n.b`)
+SETTINGS materialize_ttl_after_modify = 0;
 OPTIMIZE TABLE t_ttl_group_by_nested_default FINAL;
 SELECT 'ttl group by nested', id, ts, `n.a`, `n.b`, length(`n.a`) = length(`n.b`) FROM t_ttl_group_by_nested_default;
 CHECK TABLE t_ttl_group_by_nested_default SETTINGS check_query_single_value_result = 1;
