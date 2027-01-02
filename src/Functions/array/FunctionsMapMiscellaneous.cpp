@@ -110,7 +110,12 @@ public:
         return impl.useDefaultImplementationForLowCardinalityColumns();
     }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return impl.useDefaultImplementationForConstants(); }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override  { return false; }
+
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override
+    {
+        /// A user-supplied lambda can throw on entries of a row skipped by a conditional.
+        return isHigherOrderFunction();
+    }
 
     /// Per-`Name` opt-in to declarative signatures:
     /// - `Name::signature` (authoritative): the DSL is used directly; the
