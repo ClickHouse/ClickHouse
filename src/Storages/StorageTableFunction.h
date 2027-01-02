@@ -193,10 +193,20 @@ public:
             proxy_columns.modify(nested_column.name, copy_default);
         }
 
-        if (changed)
+        /// The cached metadata has no virtual columns: they are known only to the nested storage.
+        /// `DESCRIBE` with `describe_include_virtual_columns` reads them from the metadata of this table.
+        const auto & nested_virtuals = nested_metadata->virtuals;
+        bool virtuals_changed = nested_virtuals.size() != proxy_metadata->virtuals.size();
+        for (auto it = nested_virtuals.begin(); !virtuals_changed && it != nested_virtuals.end(); ++it)
+            virtuals_changed = !proxy_metadata->virtuals.has(it->name);
+
+        if (changed || virtuals_changed)
         {
             StorageInMemoryMetadata updated_metadata = *proxy_metadata;
-            updated_metadata.setColumns(std::move(proxy_columns));
+            if (changed)
+                updated_metadata.setColumns(std::move(proxy_columns));
+            if (virtuals_changed)
+                updated_metadata.setVirtuals(nested_virtuals);
             setInMemoryMetadata(updated_metadata);
         }
     }
@@ -206,7 +216,7 @@ public:
         std::lock_guard lock{nested_mutex};
         /// A nested storage resolved after `checkTableCanBeDropped` (e.g. by a read that was executing the
         /// table function meanwhile) was not authorized to delete its data in the dropping session.
-        bool authorized;
+        bool authorized = false;
         {
             std::lock_guard resolved_lock{resolved_nested_mutex};
             authorized = nested_drop_authorized;
