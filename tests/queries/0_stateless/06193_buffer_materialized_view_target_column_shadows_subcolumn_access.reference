@@ -1,0 +1,8 @@
+-- Buffer: SELECT(s) on the destination allows s.size, SELECT(s.size) does not
+OK: 3	3
+ACCESS_DENIED
+ACCESS_DENIED
+-- materialized view: the same for its definer
+OK: 3	3
+ACCESS_DENIED
+ACCESS_DENIED
