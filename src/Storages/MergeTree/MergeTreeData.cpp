@@ -13,6 +13,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
 #include <Storages/PartitionCommands.h>
 #include <Common/CurrentThread.h>
 #include <Common/OptimizedRegularExpression.h>
@@ -17585,6 +17586,52 @@ bool MergeTreeData::scheduleDataProcessingJob(BackgroundJobsAssignee & /*assigne
     return false;
 }
 
+namespace
+{
+struct TTLMovePlan
+{
+    std::vector<size_t> ends;
+    std::atomic<size_t> next{0};
+
+    TTLMovePlan(const MergeTreeMovingParts & parts, size_t max_threads)
+    {
+        /// Experimental minimum average work per task. Never split an individual part.
+        constexpr size_t min_bytes = 4 * 1024 * 1024;
+        size_t remaining = 0;
+        for (const auto & entry : parts)
+            remaining += entry.part->getBytesOnDisk();
+
+        size_t groups = std::max<size_t>(1, std::min({parts.size(), max_threads, remaining / min_bytes}));
+        ends.reserve(groups);
+        size_t pos = 0;
+        while (groups > 1)
+        {
+            const size_t target = remaining / groups + (remaining % groups != 0);
+            size_t bytes = 0;
+            do
+            {
+                bytes += parts[pos++].part->getBytesOnDisk();
+            }
+            while (bytes < target && parts.size() - pos >= groups);
+            ends.push_back(pos);
+            remaining -= bytes;
+            --groups;
+        }
+        ends.push_back(parts.size());
+    }
+
+    bool claim(size_t & begin, size_t & end)
+    {
+        const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+        if (index >= ends.size())
+            return false;
+        begin = index ? ends[index - 1] : 0;
+        end = ends[index];
+        return true;
+    }
+};
+}
+
 bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
 {
     if ((*getSettings())[MergeTreeSetting::table_readonly])
@@ -17593,17 +17640,55 @@ bool MergeTreeData::scheduleDataMovingJob(BackgroundJobsAssignee & assignee)
     if (parts_mover.moves_blocker.isCancelled())
         return false;
 
-    auto moving_tagger = selectPartsForMove();
-    if (moving_tagger->parts_to_move.empty())
+    bool ttl_only = false;
+    auto moving_tagger = selectPartsForMove(&ttl_only);
+    const auto & parts = moving_tagger->parts_to_move;
+    if (parts.empty())
         return false;
 
-    assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
-        [this, moving_tagger] () mutable
-        {
-            ReadSettings read_settings = Context::getGlobalContextInstance()->getReadSettings();
-            WriteSettings write_settings = Context::getGlobalContextInstance()->getWriteSettings();
-            return moveParts(moving_tagger, read_settings, write_settings, /* wait_for_move_if_zero_copy= */ false) == MovePartsOutcome::PartsMoved;
-        }, moves_assignee_trigger, getStorageID()));
+    /// Selection has released the movement locks. Keep reservations and tracking
+    /// in one tagger until the last accepted worker releases it.
+    const size_t max_threads = ttl_only ? getContext()->getMovesExecutor()->getMaxThreads() : 1;
+    if (max_threads <= 1 || parts.size() == 1)
+    {
+        assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
+            [this, moving_tagger]
+            {
+                auto global_context = Context::getGlobalContextInstance();
+                return moveParts(moving_tagger, global_context->getReadSettings(), global_context->getWriteSettings(), false)
+                    == MovePartsOutcome::PartsMoved;
+            }, moves_assignee_trigger, getStorageID()));
+        return true;
+    }
+
+    auto plan = std::make_shared<TTLMovePlan>(parts, max_threads);
+    for (size_t i = 0; i < plan->ends.size(); ++i)
+    {
+        if (plan->next.load(std::memory_order_relaxed) >= plan->ends.size())
+            break;
+
+        /// Accepted workers drain the remaining ranges if the shared pool is full.
+        if (!assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
+                [this, moving_tagger, plan]
+                {
+                    auto global_context = Context::getGlobalContextInstance();
+                    const auto read_settings = global_context->getReadSettings();
+                    const auto write_settings = global_context->getWriteSettings();
+                    size_t first = 0;
+                    size_t last = 0;
+                    bool moved = false;
+                    while (!parts_mover.moves_blocker.isCancelled() && plan->claim(first, last))
+                    {
+                        const auto outcome = movePartsRange(moving_tagger, read_settings, write_settings, false, first, last);
+                        /// Preserve delayed rescheduling if a later range is postponed.
+                        if (outcome != MovePartsOutcome::PartsMoved)
+                            return false;
+                        moved = true;
+                    }
+                    return moved;
+                }, moves_assignee_trigger, getStorageID())))
+            break;
+    }
     return true;
 }
 
@@ -17646,7 +17731,7 @@ std::future<MovePartsOutcome> MergeTreeData::movePartsToSpace(const CurrentlyMov
     return finish_move_future;
 }
 
-MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
+MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove(bool * ttl_only)
 {
     MergeTreeMovingParts parts_to_move;
 
@@ -17674,7 +17759,7 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
 
     std::lock_guard moving_lock(moving_parts_mutex);
 
-    parts_mover.selectPartsForMove(parts_to_move, can_move, moving_lock);
+    parts_mover.selectPartsForMove(parts_to_move, can_move, moving_lock, ttl_only);
     return std::make_shared<CurrentlyMovingPartsTagger>(std::move(parts_to_move), *this);
 }
 
@@ -17712,13 +17797,21 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
 
 MovePartsOutcome MergeTreeData::moveParts(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool wait_for_move_if_zero_copy)
 {
-    LOG_INFO(log, "Got {} parts to move.", moving_tagger->parts_to_move.size());
+    return movePartsRange(moving_tagger, read_settings, write_settings, wait_for_move_if_zero_copy, 0, moving_tagger->parts_to_move.size());
+}
+
+MovePartsOutcome MergeTreeData::movePartsRange(
+    const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings,
+    const WriteSettings & write_settings, bool wait_for_move_if_zero_copy, size_t begin_index, size_t end_index)
+{
+    LOG_INFO(log, "Got {} parts to move.", end_index - begin_index);
 
     const auto settings = getSettings();
 
     MovePartsOutcome result{MovePartsOutcome::PartsMoved};
-    for (const auto & moving_part : moving_tagger->parts_to_move)
+    for (size_t index = begin_index; index < end_index; ++index)
     {
+        const auto & moving_part = moving_tagger->parts_to_move[index];
         Stopwatch stopwatch;
         MergeTreePartsMover::TemporaryClonedPart cloned_part;
         ProfileEventsScope profile_events_scope;

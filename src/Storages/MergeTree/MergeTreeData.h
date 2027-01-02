@@ -2779,7 +2779,11 @@ private:
     MovePartsOutcome moveParts(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool wait_for_move_if_zero_copy);
 
     /// Select parts for move and disks for them. Used in background moving processes.
-    CurrentlyMovingPartsTaggerPtr selectPartsForMove();
+    CurrentlyMovingPartsTaggerPtr selectPartsForMove(bool * ttl_only = nullptr);
+
+    MovePartsOutcome movePartsRange(
+        const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings,
+        const WriteSettings & write_settings, bool wait_for_move_if_zero_copy, size_t begin_index, size_t end_index);
 
     /// Check selected parts for movements. Used by ALTER ... MOVE queries.
     CurrentlyMovingPartsTaggerPtr checkPartsForMove(const DataPartsVector & parts, SpacePtr space);

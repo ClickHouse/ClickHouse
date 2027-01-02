@@ -1558,3 +1558,72 @@ def test_concurrent_alter_with_ttl_move(started_cluster, engine, request):
 #       It was the flakiest amongst them all - the method of slowing down moves via throughput trottling coulnd't guarantee that we'd catch the move when trying to cancel it
 #       Removed the test as not having a more stable alternative (should explore using FailPoints for that)
 #       To minimally compensate coverage of pausing - added STOP/START to 'test_concurrent_alter_with_ttl_move' (concurrent randomized churner test)
+
+
+def test_background_ttl_moves_are_batched(started_cluster, request):
+    node = node1
+    table_name = unique_table_name(request)
+
+    try:
+        node.query(
+            f"""
+            CREATE TABLE {table_name}
+            (
+                id UInt64,
+                ts DateTime,
+                payload String CODEC(NONE)
+            )
+            ENGINE = MergeTree
+            PARTITION BY id
+            ORDER BY id
+            TTL ts + INTERVAL 1 DAY TO VOLUME 'external'
+            SETTINGS storage_policy = 'jbod_without_instant_ttl_move'
+            """
+        )
+
+        node.query(f"SYSTEM STOP MOVES {table_name}")
+
+        # Create enough expired parts to exceed one TTL move batch.
+        node.query(
+            f"""
+            INSERT INTO {table_name}
+            SELECT
+                number,
+                toDateTime('2020-01-01'),
+                randomString(1048576)
+            FROM numbers(33)
+            """
+        )
+
+        assert get_disks_state(node, table_name) == {
+            "jbod1": {"rows": 33}
+        }
+
+        checksum_query = (
+            f"SELECT count(), uniqExact(id), sum(cityHash64(id, payload)) "
+            f"FROM {table_name}"
+        )
+
+        before = node.query(checksum_query)
+
+        node.query(f"SYSTEM START MOVES {table_name}")
+
+        wait_if_moving_then_assert_disks(
+            node,
+            table_name,
+            target_state={"external": {"rows": 33}},
+        )
+
+        assert node.query(checksum_query) == before
+
+        # Verify that the eligible parts were distributed across multiple
+        # move tasks without relying on execution timing or worker IDs.
+        node.wait_for_log_line(
+            rf"default\.{table_name} .*Got [0-9]+ parts to move",
+            filename="/var/log/clickhouse-server/log.log",
+            repetitions=2,
+            timeout=15,
+        )
+
+    finally:
+        drop_if_exists(node, table_name)
