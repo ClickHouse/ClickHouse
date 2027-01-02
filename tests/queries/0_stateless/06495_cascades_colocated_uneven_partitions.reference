@@ -1,0 +1,66 @@
+-- 1. equal partitions: the join is co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin (co-located by toYYYYMM(#0)) )
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (PartitionedRead default.t_uneven_left)
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (PartitionedRead default.t_uneven_right)
+56000	1567972000	1567972000
+56000	1567972000	1567972000
+-- 2. a filter leaves one month, which one node would read: the join has shuffles
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + WHERE))
+          JoinLogical (Shuffle HashJoin )
+            Expression ((WHERE + Change column names to column identifiers))
+              ShuffleExchange
+                ReadFromMergeTree (ParallelRead default.t_uneven_left)
+            Expression ((WHERE + Change column names to column identifiers))
+              ShuffleExchange
+                ReadFromMergeTree (ParallelRead default.t_uneven_right)
+7000	195986000	195986000
+7000	195986000	195986000
+-- 3. one month has most rows: the join has shuffles
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression (Before GROUP BY)
+          JoinLogical (Shuffle HashJoin )
+            Expression (Change column names to column identifiers)
+              ShuffleExchange
+                ReadFromMergeTree (ParallelRead default.t_uneven_month_left)
+            Expression (Change column names to column identifiers)
+              ShuffleExchange
+                ReadFromMergeTree (ParallelRead default.t_uneven_month_right)
+56000	1567972000	1567972000
+56000	1567972000	1567972000
+-- 4. GROUP BY with equal partitions: no shuffle
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression ((Before GROUP BY + Change column names to column identifiers))
+              ReadFromMergeTree (PartitionedRead default.t_uneven_left)
+56000	56000	1567972000
+56000	56000	1567972000
+-- 5. GROUP BY with one large month: a shuffle
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Aggregating
+            Expression ((Before GROUP BY + Change column names to column identifiers))
+              ShuffleExchange
+                ReadFromMergeTree (ParallelRead default.t_uneven_month_left)
+56000	56000	1567972000
+56000	56000	1567972000

@@ -66,7 +66,9 @@ struct MergeTreePartition
     void create(const StorageMetadataPtr & metadata_snapshot, Block block, size_t row, ContextPtr context);
 
     /// Adjust partition key and execute its expression on block. Return sample block according to used expression.
-    static NamesAndTypesList executePartitionByExpression(const StorageMetadataPtr & metadata_snapshot, Block & block, ContextPtr context);
+    /// With `key_element` only that element of the partition key is computed and returned.
+    static NamesAndTypesList executePartitionByExpression(
+        const StorageMetadataPtr & metadata_snapshot, Block & block, ContextPtr context, std::optional<size_t> key_element = std::nullopt);
 
     /// Make a modified partition key with substitution from modulo to moduloLegacy. Used in paritionPruner.
     static KeyDescription adjustPartitionKey(const StorageMetadataPtr & metadata_snapshot, ContextPtr context);

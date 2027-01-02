@@ -89,6 +89,12 @@ public:
     /// top-N emits up to L rows on each of its nodes while the group stats are trimmed to L.
     /// Set during costing (statistics are derived by then); parents price exchanges on it.
     std::optional<Float64> physical_output_rows;
+
+    /// The part of the output rows on the node with the most rows, when a table read divided them by partition
+    /// value: 1/N for equal partitions, up to 1 if one node has all rows. Not set when an exchange or a read
+    /// that balances its nodes divided the rows. Set during costing; the operators above the read have the
+    /// same uneven rows until the next exchange, so parents compute their parallelism from it.
+    std::optional<Float64> largest_node_share;
 };
 
 using GroupExpressionPtr = std::shared_ptr<GroupExpression>;
