@@ -1,0 +1,21 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: Depends on AWS
+
+-- Every entry of every archive must be read, also when a replica gets another archive after it was told that there are no more.
+
+SET cluster_function_process_archive_on_multiple_nodes = 0;
+
+-- Each archive has 4 entries of one row.
+{% for i in range(20) -%}
+INSERT INTO FUNCTION s3(s3_conn, filename = currentDatabase() || '/06581_s3cluster_whole_archive_all_entries/{{ i }}.zip', format = 'RawBLOB', structure = 'x String', compression_method = 'none') SETTINGS s3_truncate_on_insert = 1 SELECT unhex('504b03041400000000000000210053fc516702000000020000000100000030310a504b03041400000000000000210053fc516702000000020000000100000031310a504b03041400000000000000210053fc516702000000020000000100000032310a504b03041400000000000000210053fc516702000000020000000100000033310a504b010214031400000000000000210053fc5167020000000200000001000000000000000000000080010000000030504b010214031400000000000000210053fc5167020000000200000001000000000000000000000080012100000031504b010214031400000000000000210053fc5167020000000200000001000000000000000000000080014200000032504b010214031400000000000000210053fc5167020000000200000001000000000000000000000080016300000033504b05060000000004000400bc000000840000000000');
+{% endfor -%}
+
+{% for _ in range(5) -%}
+SELECT count() FROM
+(
+{% for _ in range(8) -%}
+    {{ 'UNION ALL ' if not loop.first }}SELECT x FROM s3Cluster('test_cluster_one_shard_three_replicas_localhost', s3_conn, filename = currentDatabase() || '/06581_s3cluster_whole_archive_all_entries/{0..19}.zip :: *', format = 'TSV', structure = 'x UInt8')
+{% endfor -%}
+)
+SETTINGS max_threads = 4;
+{% endfor -%}
