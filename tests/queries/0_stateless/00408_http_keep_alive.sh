@@ -23,7 +23,7 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE async_inserts (id UInt32, s String) ENGINE
 
 tmp_prefix=00408_${CLICKHOUSE_DATABASE}
 clean() {
-    rm -f "$tmp_prefix"*
+    rm -f "$CURDIR/$tmp_prefix"*
 }
 trap clean EXIT
 
