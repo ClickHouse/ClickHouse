@@ -3,6 +3,7 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/LambdaNode.h>
@@ -62,6 +63,7 @@ public:
             }
             case QueryTreeNodeType::ARRAY_JOIN:
             {
+                ++array_join_count;
                 /// Simulate previous behaviour and preserve table naming with previous versions
                 ++next_id;
                 break;
@@ -123,9 +125,14 @@ public:
 
                 /// Avoid aliasing IN `table`
                 bool revisit = arguments.back()->getNodeType() != QueryTreeNodeType::TABLE;
+                const auto previous_array_join_count = array_join_count;
                 in_subquery_depth += revisit;
                 visit(arguments.back());
                 in_subquery_depth -= revisit;
+
+                if (array_join_count != previous_array_join_count && isQueryOrUnionNode(arguments.back())
+                    && !isCorrelatedQueryOrUnionNode(arguments.back()))
+                    in_subqueries_with_array_join.push_back(arguments.back());
 
                 if (revisit && in_subquery_depth == 0)
                     CreateUniqueTableAliasesVisitor(getContext()).visit(arguments.back());
@@ -141,7 +148,10 @@ public:
         return true;
     }
 
+    QueryTreeNodes in_subqueries_with_array_join;
+
 private:
+    size_t array_join_count = 0;
     size_t next_id = 0;
     size_t in_subquery_depth = 0;
 
@@ -158,7 +168,22 @@ class CreateUniqueArrayJoinAliasesVisitor : public InDepthQueryTreeVisitorWithCo
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<CreateUniqueArrayJoinAliasesVisitor>;
-    using Base::Base;
+    CreateUniqueArrayJoinAliasesVisitor(const ContextPtr & context, const QueryTreeNodes & in_subqueries)
+        : Base(context)
+    {
+        if (in_subqueries.size() < 2)
+            return;
+
+        /// `PlannerContext::createSetKey` includes the generated column names. group equal `IN` subqueries
+        /// before renaming any columns, so the keys of the structural comparison never change.
+        QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<size_t> groups;
+        for (const auto & subquery : in_subqueries)
+        {
+            auto it = groups.try_emplace(subquery, groups.size()).first;
+            subquery_group.emplace(subquery.get(), it->second);
+        }
+        group_start.resize(groups.size());
+    }
 
     void enterImpl(QueryTreeNodePtr & node)
     {
@@ -194,6 +219,29 @@ public:
 
         node = std::move(new_column_node);
         replaced_nodes_set.insert(node);
+    }
+
+    bool needChildVisit(QueryTreeNodePtr &, QueryTreeNodePtr & child)
+    {
+        if (subquery_group.empty() || !isQueryOrUnionNode(child))
+            return true;
+        auto it = subquery_group.find(child.get());
+        if (it == subquery_group.end())
+            return true;
+
+        auto & start = group_start[it->second];
+        if (!start)
+        {
+            start = next_id;
+            return true;
+        }
+
+        /// repeat the first copy's numbering, but still count the expressions for subsequent joins.
+        const size_t outer_id = next_id;
+        next_id = *start;
+        visit(child);
+        next_id = outer_id + (next_id - *start);
+        return false;
     }
 
 private:
@@ -235,6 +283,8 @@ private:
 
     size_t next_id = 0;
 
+    std::unordered_map<const IQueryTreeNode *, size_t> subquery_group;
+    std::vector<std::optional<size_t>> group_start;
     std::unordered_map<ArrayJoinNode *, RenamingMap> renaming;
 
     // TODO: Remove this field when identifier resolution cache removed from analyzer.
@@ -249,12 +299,13 @@ void createUniqueAliasesIfNecessary(QueryTreeNodePtr & node, const ContextPtr & 
      * For each table expression in the Query Tree generate and add a unique alias.
      * If table expression had an alias in initial query tree, override it.
      */
-    CreateUniqueTableAliasesVisitor(context).visit(node);
+    CreateUniqueTableAliasesVisitor table_aliases(context);
+    table_aliases.visit(node);
 
     /* Generate unique aliases for array join expressions.
      * It's required to create a valid AST for distributed query.
      */
-    CreateUniqueArrayJoinAliasesVisitor(context).visit(node);
+    CreateUniqueArrayJoinAliasesVisitor(context, table_aliases.in_subqueries_with_array_join).visit(node);
 }
 
 }
