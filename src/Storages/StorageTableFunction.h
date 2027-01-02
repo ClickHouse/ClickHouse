@@ -27,8 +27,10 @@ class StorageTableFunctionProxy final : public StorageProxy
 {
 public:
     StorageTableFunctionProxy(const StorageID & table_id_, GetNestedStorageFunc get_nested_,
-            ColumnsDescription cached_columns, bool add_conversion_ = true, bool has_unreplicated_table_data_on_disk_ = false)
+            ColumnsDescription cached_columns, bool add_conversion_ = true, bool has_unreplicated_table_data_on_disk_ = false,
+            bool is_object_storage_ = false, bool is_data_lake_ = false)
     : StorageProxy(table_id_), get_nested(std::move(get_nested_)), add_conversion(add_conversion_)
+    , is_object_storage(is_object_storage_), is_data_lake(is_data_lake_)
     , has_unreplicated_table_data_on_disk(has_unreplicated_table_data_on_disk_)
     {
         StorageInMemoryMetadata cached_metadata;
@@ -77,6 +79,10 @@ public:
     /// Reported by the table function itself, so that the check does not execute it.
     bool hasUnreplicatedTableDataOnDisk() const override { return has_unreplicated_table_data_on_disk; }
     bool supportsReplication() const override { return false; }
+    /// Reported by the table function itself, so that classifying the table (e.g. whether an `INSERT` writes out
+    /// to external storage, which `disable_insertion_and_mutation` allows) does not execute the table function.
+    bool isObjectStorage() const override { return is_object_storage; }
+    bool isDataLake() const override { return is_data_lake; }
 
     /// A table function that has not been resolved yet holds no data and has started no background
     /// activity, so size and lock queries have a correct answer that does not require resolving it.
@@ -187,10 +193,20 @@ public:
             proxy_columns.modify(nested_column.name, copy_default);
         }
 
-        if (changed)
+        /// The cached metadata has no virtual columns: they are known only to the nested storage.
+        /// `DESCRIBE` with `describe_include_virtual_columns` reads them from the metadata of this table.
+        const auto & nested_virtuals = nested_metadata->virtuals;
+        bool virtuals_changed = nested_virtuals.size() != proxy_metadata->virtuals.size();
+        for (auto it = nested_virtuals.begin(); !virtuals_changed && it != nested_virtuals.end(); ++it)
+            virtuals_changed = !proxy_metadata->virtuals.has(it->name);
+
+        if (changed || virtuals_changed)
         {
             StorageInMemoryMetadata updated_metadata = *proxy_metadata;
-            updated_metadata.setColumns(std::move(proxy_columns));
+            if (changed)
+                updated_metadata.setColumns(std::move(proxy_columns));
+            if (virtuals_changed)
+                updated_metadata.setVirtuals(nested_virtuals);
             setInMemoryMetadata(updated_metadata);
         }
     }
@@ -198,7 +214,14 @@ public:
     void drop() override
     {
         std::lock_guard lock{nested_mutex};
-        if (nested)
+        /// A nested storage resolved after `checkTableCanBeDropped` (e.g. by a read that was executing the
+        /// table function meanwhile) was not authorized to delete its data in the dropping session.
+        bool authorized = false;
+        {
+            std::lock_guard resolved_lock{resolved_nested_mutex};
+            authorized = nested_drop_authorized;
+        }
+        if (nested && authorized)
             nested->drop();
     }
 
@@ -239,6 +262,17 @@ public:
 
         std::erase_if(*supported, [&](const auto & name) { return drifted.contains(name); });
         return supported;
+    }
+
+    /// `IStorage` defaults to `false`, which would make `SELECT count()` parse the external data instead of
+    /// counting rows from the metadata (e.g. Parquet footers) as the nested `File`, `URL` or object storage does.
+    /// Asked only when planning a read of this table, which resolves the table function anyway.
+    bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        auto storage = getNested();
+        const auto nested_metadata = storage->getInMemoryMetadataPtr(query_context, false);
+        auto nested_snapshot = storage->getStorageSnapshot(nested_metadata, query_context);
+        return storage->supportsTrivialCountOptimization(nested_snapshot, query_context);
     }
 
     void read(
@@ -323,7 +357,24 @@ public:
     }
 
     bool isView() const override { return false; }
-    void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const override {}
+    /// Not resolving the table function keeps `DROP` working while its source is unavailable, and `drop` above
+    /// does nothing with a nested storage that was not resolved at the time of this check. Once resolved, `drop`
+    /// delegates to it (e.g. an Iceberg table deletes its files), so the nested storage must authorize that in the
+    /// dropping session. A nested storage published after this check, by a query that was executing the table
+    /// function meanwhile, was not authorized, so `drop` leaves it alone.
+    void checkTableCanBeDropped(ContextPtr query_context) const override
+    {
+        {
+            std::lock_guard lock{resolved_nested_mutex};
+            nested_drop_authorized = false;
+        }
+        auto storage = nestedIfResolved();
+        if (!storage)
+            return;
+        storage->checkTableCanBeDropped(query_context);
+        std::lock_guard lock{resolved_nested_mutex};
+        nested_drop_authorized = true;
+    }
     /// Table functions store no data on disk, so there is nothing for the size guard to
     /// reject. Override (instead of inheriting StorageProxy's forward) to avoid loading
     /// the nested table, matching `checkTableCanBeDropped` above.
@@ -345,7 +396,11 @@ private:
     mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
+    /// Whether the last `checkTableCanBeDropped` authorized `drop` of `nested`. Guarded by `resolved_nested_mutex`.
+    mutable bool nested_drop_authorized = false;
     const bool add_conversion;
+    const bool is_object_storage;
+    const bool is_data_lake;
     const bool has_unreplicated_table_data_on_disk;
 };
 

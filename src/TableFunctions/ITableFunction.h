@@ -47,6 +47,11 @@ class ITableFunction : public std::enable_shared_from_this<ITableFunction>
 public:
     static std::string getDatabaseName() { return "_table_function"; }
 
+    /// The name which is used in ENGINE section of the CREATE query.
+    /// This name is registered in the storage factory and used
+    /// to check privileges.
+    virtual const char * getStorageEngineName() const = 0;
+
     /// Get the main function name.
     virtual std::string getName() const = 0;
 
@@ -59,6 +64,10 @@ public:
     /// Used to classify `CREATE TABLE ... AS table_function(...)` without executing the table function,
     /// see `IStorage::hasUnreplicatedTableDataOnDisk`.
     virtual bool hasUnreplicatedTableDataOnDisk() const { return false; }
+    /// Whether the storage created by this table function is an object storage or a data lake, see `IStorage::isObjectStorage`
+    /// and `IStorage::isDataLake`. Used to classify `CREATE TABLE ... AS table_function(...)` without executing the table function.
+    virtual bool createsObjectStorage() const { return false; }
+    virtual bool createsDataLake() const { return false; }
 
     /** Return array of table function arguments indexes for which query tree analysis must be skipped.
       * It is important for table functions that take subqueries, because otherwise analyzer will resolve them.
@@ -182,7 +191,8 @@ public:
     /// access yet (the `URL` database resolves a table before knowing whether it is the source or
     /// the target of the query) and therefore run their own source access checks around the call.
     StoragePtr
-    execute(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns_ = {}, bool use_global_context = false, bool is_insert_query = false, bool check_create_temporary_table = true, bool check_source_access = true) const;
+    execute(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns_ = {}, bool use_global_context = false, bool is_insert_query = false, bool check_create_temporary_table = true, bool check_source_access = true,
+        bool force_lazy_init = false) const;
 
     /// Returns actual table structure after enforcing the same access checks as `execute`: source, engine,
     /// source object, and `CREATE TEMPORARY TABLE` (for table functions not allowed in readonly mode).
@@ -262,11 +272,6 @@ protected:
 private:
     virtual StoragePtr executeImpl(
         const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const = 0;
-
-    /// The name which is used in ENGINE section of the CREATE query.
-    /// This name is registered in the storage factory and used
-    /// to check privileges.
-    virtual const char * getStorageEngineName() const = 0;
 
     /// Opt in only for engines exposing a server-side capability with no other access gate
     /// (`Executable` runs a user-provided script). Wrapper engines such as `Merge` or `Loop` are

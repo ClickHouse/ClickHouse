@@ -1,7 +1,7 @@
 --- A: explicit structure, created with the setting on, reloaded with it off
 created	URL
 gate refused: 0
-reloaded	URL
+reloaded	Proxy
 plan	1	1
 gate refused: 0
 gate refused: 0
@@ -22,7 +22,8 @@ gate refused: 1
 --- D: a path without a listable glob never consults the setting
 created	URL
 gate refused: 0
-reloaded	URL
+reloaded	Proxy
+plan	1	1
 gate refused: 0
 --- E: INSERT INTO FUNCTION reaches a writable storage
 insert ok: 1
@@ -31,7 +32,8 @@ gate refused: 0
 --- F: a scheme handled by a delegate is untouched
 created	File
 gate refused: 0
-reloaded	File
+reloaded	Proxy
+plan	1
 gate refused: 0
 --- G: a query against url() still requires the setting
 gate refused: 1
