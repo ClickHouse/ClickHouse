@@ -1,0 +1,18 @@
+dictGet, HASHED
+0	{"a":"x","u":0,"z":"m"}
+1	{"a":"y","u":7,"z":"n"}
+2	{"a":"x","u":0,"z":"m"}
+dictGet, DIRECT
+0	{"a":"x","u":0,"z":"m"}
+1	{"a":"y","u":7,"z":"n"}
+2	{"a":"x","u":0,"z":"m"}
+dictGet in a filter
+0
+2
+direct join, Nullable key
+1	{"a":"y","u":7,"z":"n"}
+2	{"a":"x","u":0,"z":"m"}
+\N	{"a":"x","u":0,"z":"m"}
+direct join, JSON key
+{"a":"y","b":1}	{"a":"x"}	
+{"a":"y"}	{"a":"y"}	stored

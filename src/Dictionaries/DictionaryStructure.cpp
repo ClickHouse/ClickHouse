@@ -8,6 +8,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Formats/FormatSettings.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -333,7 +334,10 @@ VectorWithMemoryTracking<DictionaryAttribute> DictionaryStructure::getAttributes
                 }
                 else if (null_value_string.empty())
                 {
-                    null_value = initial_type->getDefault();
+                    /// `getDefault` of `JSON` is an empty `Object`, and inserting it gives an absent typed path the zero of its column.
+                    null_value = initial_type->isDefaultInsertTrivial()
+                        ? initial_type->getDefault()
+                        : initial_type->createColumnConstWithDefaultValue(1)->getField();
                 }
                 else
                 {
