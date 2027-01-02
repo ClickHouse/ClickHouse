@@ -1,0 +1,13 @@
+0	Compact	1	0
+1	Wide	1	0
+attached	0	1	41	42	84	0	1
+attached	1	1	41	42	84	0	1
+attached	1	2	41	42	84	0	1
+cleared	0	1	0	1	2	99	100
+cleared	1	1	0	1	2	99	100
+cleared	1	2	0	1	2	99	100
+index	3
+1
+pending	3
+merged	1	0	1	\N	1	0	1	7
+merged	2	0	1	\N	1	0	1	7

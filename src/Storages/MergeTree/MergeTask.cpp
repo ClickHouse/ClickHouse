@@ -1059,6 +1059,13 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                     renamed_column_targets.emplace(rename.rename_to);
             }
 
+            /// The pending CLEAR recomputes the columns that depend on `new_name` only in a part that has `new_name`.
+            for (const auto & [new_name, old_name] : conversions->getClearedRenamedColumns())
+            {
+                if (part->tryGetColumn(old_name) || part->getSerializationInfos().isMissingColumn(old_name))
+                    renamed_column_targets.emplace(new_name);
+            }
+
             /// A patch may still need a rename that every base part has already passed.
             for (const auto & patch : conversions->getAllPatches())
             {

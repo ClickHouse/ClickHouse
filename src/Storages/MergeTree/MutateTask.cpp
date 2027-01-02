@@ -949,6 +949,16 @@ static void splitAndModifyMutationCommands(
         return name;
     };
 
+    auto clearsColumnStoredUnderOldName = [&](const MutationCommand & command)
+    {
+        if (command.type != MutationCommand::Type::DROP_COLUMN || !command.clear)
+            return false;
+        const auto & cleared_columns = alter_conversions->getClearedRenamedColumns();
+        auto it = cleared_columns.find(command.column_name);
+        return it != cleared_columns.end()
+            && (part_columns.has(it->second) || part->getSerializationInfos().isMissingColumn(it->second));
+    };
+
     /// `a.b.x` can be a subcolumn of `a.b` even when a column `a` exists, so resolve by type, not by prefix.
     auto getColumnNameInStorage = [&](const String & name) -> std::optional<String>
     {
@@ -1126,6 +1136,12 @@ static void splitAndModifyMutationCommands(
                             dropped_columns.emplace(command.column_name);
                     }
                 }
+            }
+            else if (clearsColumnStoredUnderOldName(command))
+            {
+                for_interpreter.push_back(command);
+                for_file_renames.push_back(command);
+                mutated_columns.emplace(command.column_name);
             }
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
@@ -1458,6 +1474,11 @@ static void splitAndModifyMutationCommands(
             {
                 if (part->getSerializationInfos().isMissingColumn(command.column_name))
                     renamed_markers_in_batch[command.rename_to] = command.column_name;
+            }
+            else if (clearsColumnStoredUnderOldName(command))
+            {
+                for_interpreter.push_back(command);
+                for_file_renames.push_back(command);
             }
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
