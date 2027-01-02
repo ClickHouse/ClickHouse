@@ -1,0 +1,10 @@
+ts_datetime without a timestamp: 32
+ts_datetime with a timestamp: 0
+ts_datetime64_0 without a timestamp: 32
+ts_datetime64_0 with a timestamp: 0
+ts_datetime64_3 without a timestamp: 0
+ts_datetime64_3 with a timestamp: 0
+ts_datetime	b	1000
+ts_datetime64_0	b	1000000
+ts_datetime64_3	a	-1
+ts_datetime64_3	b	1000000

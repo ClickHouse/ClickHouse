@@ -1,0 +1,5 @@
+join: 0
+describe: [(0, True, 1), (0, False, 0)] response size below metadata * 2: True
+leave: 0
+commit: 0 0
+offset fetch: [('topic', 0, 10), ('topic', 1, 20), ('other', 0, -1)]

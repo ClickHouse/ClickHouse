@@ -1,0 +1,12 @@
+new producer: 0 0
+epoch 0: 0
+retry in epoch 0 is deduplicated: 0
+bump: 0 True 1
+retried bump: 0 True 1
+retry in epoch 1: 0
+delayed epoch 0 is fenced: True
+bump to 2: 0
+stale bump is fenced: True
+epoch 1 is fenced: True
+epoch 2: 0
+written: [b'a', b'b', b'e']
