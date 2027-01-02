@@ -18,7 +18,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int DECIMAL_OVERFLOW;
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -37,55 +36,6 @@ struct DecimalOpHelpers
      *
      * Here and below we use UInt8 for storing digits (0-9 range with maximum carry of 9 will definitely fit this)
      */
-    static VectorWithMemoryTracking<UInt8> multiply(const VectorWithMemoryTracking<UInt8> & num1, const VectorWithMemoryTracking<UInt8> & num2)
-    {
-        const auto len1 = static_cast<UInt16>(num1.size());
-        const auto len2 = static_cast<UInt16>(num2.size());
-        if (len1 == 0 || len2 == 0)
-            return {0};
-
-        VectorWithMemoryTracking<UInt8> result(len1 + len2, 0);
-        UInt16 i_n1 = 0;
-        UInt16 i_n2 = 0;
-
-        for (Int32 i = len1 - 1; i >= 0; --i)
-        {
-            UInt16 carry = 0;
-            i_n2 = 0;
-            for (Int32 j = len2 - 1; j >= 0; --j)
-            {
-                if (unlikely(i_n1 + i_n2 >= len1 + len2))
-                    throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow: result bigger that Decimal256");
-                UInt16 sum = num1[i] * num2[j] + result[i_n1 + i_n2] + carry;
-                carry = sum / 10;
-                result[i_n1 + i_n2] = sum % 10;
-                ++i_n2;
-            }
-
-            if (carry > 0)
-            {
-                if (unlikely(i_n1 + i_n2 >= len1 + len2))
-                    throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow: result bigger that Decimal256");
-                result[i_n1 + i_n2] += carry;
-            }
-
-            ++i_n1;
-        }
-
-        // Maximum Int32 value exceeds 2 billion, we can safely use it for array length storing
-        Int32 i = static_cast<Int32>(result.size() - 1);
-
-        while (i >= 0 && result[i] == 0)
-        {
-            result.pop_back();
-            --i;
-        }
-        if (i == -1)
-            return {0};
-
-        std::reverse(result.begin(), result.end());
-        return result;
-    }
 
     /// The absolute value of `x` in the unsigned type of the width of `Wide`. The arithmetic below is on absolute
     /// values, and the absolute value of the minimum of `Wide` does not fit into `Wide` itself.
@@ -409,7 +359,11 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        return resolveOverload(arguments, result_type, input_rows_count);
+        /// An operation that is implemented for columns of any decimal types has no need for the loops below.
+        if constexpr (requires { Transform::executeOnColumns(arguments, result_type); })
+            return Transform::executeOnColumns(arguments, result_type);
+        else
+            return resolveOverload(arguments, result_type, input_rows_count);
     }
 
 private:
