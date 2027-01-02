@@ -2,6 +2,7 @@
 #include <Processors/QueryPlan/AggregatingStep.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <DataTypes/DataTypeNullable.h>
@@ -68,6 +69,11 @@ size_t tryConvertUniqToCount(QueryPlan::Node * parent_node, QueryPlan::Nodes & /
             continue;
 
         if (!canReplaceUniqWithCount(*aggregates[i].function))
+            continue;
+
+        /// With `aggregate_functions_skip_nan`, `uniq` does not count NaN values,
+        /// while `SELECT DISTINCT` and `GROUP BY` emit rows for them.
+        if (isAggregateFunctionSkippingNaN(*aggregates[i].function))
             continue;
 
         if (!areRowsDistinctBy(*parent_node->children.front(), aggregates[i].argument_names))

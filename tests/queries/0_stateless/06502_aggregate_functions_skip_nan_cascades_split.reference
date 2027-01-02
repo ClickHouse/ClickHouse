@@ -1,0 +1,16 @@
+-- the split: an aggregation by x on every node, a shuffle by x, then the count
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        MergingAggregated
+          ShuffleExchange
+            Aggregating
+              Expression ((Before GROUP BY + Change column names to column identifiers))
+                ReadFromMergeTree (ParallelRead default.t_skip_nan_split)
+-- without the split
+500	4000	4000	1	1	1	2000
+-- with the split
+500	4000	4000	1	1	1	2000
+-- with the split, NaN values are processed
+500	5000	nan

@@ -1,5 +1,6 @@
 #include <Analyzer/Passes/RewriteAggregateFunctionOrNullPass.h>
 
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -22,6 +23,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool aggregate_functions_null_for_empty;
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool optimize_rewrite_aggregate_function_or_null;
 }
@@ -149,6 +151,11 @@ public:
         }
         else
         {
+            /// With `aggregate_functions_skip_nan`, `count()` counts the rows with NaN, while the plain function skips
+            /// them, so for only NaN values the result would be the default of the plain function instead of NULL.
+            if (settings[Setting::aggregate_functions_skip_nan] && canAggregateFunctionSkipNaN(*function_node->getAggregateFunction()))
+                return;
+
             /// `-OrNull` returns NULL if there was no row, and every row counts for an argument that cannot be NULL.
             auto count_function = std::make_shared<FunctionNode>("count");
             resolveAggregateFunctionNodeByName(*count_function, "count");

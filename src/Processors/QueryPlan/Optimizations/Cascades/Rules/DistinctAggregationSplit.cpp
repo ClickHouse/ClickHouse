@@ -3,6 +3,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -137,6 +138,11 @@ static AggregateDescription withCombinator(
     AggregateFunctionProperties properties;
     result.function = AggregateFunctionFactory::instance().get(
         aggregate.function->getName() + combinator, NullsAction::EMPTY, argument_types, aggregate.parameters, properties);
+    /// The factory does not know about the setting `aggregate_functions_skip_nan` of the query: the function of the
+    /// source step skips the rows with NaN by an adapter, which the state of the same rows needs as well. The merge
+    /// of the states takes no floating-point arguments, so there is nothing to skip in it.
+    if (isAggregateFunctionSkippingNaN(*aggregate.function))
+        result.function = makeAggregateFunctionSkippingNaN(result.function);
     result.parameters = aggregate.parameters;
     result.argument_names = argument_names;
     result.column_name = aggregate.column_name;

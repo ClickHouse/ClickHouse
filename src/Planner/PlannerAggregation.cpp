@@ -1,5 +1,7 @@
 #include <Planner/PlannerAggregation.h>
 
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
+
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 
@@ -19,6 +21,7 @@ namespace Setting
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const SettingsBool adaptive_aggregator_disable_thaw;
     extern const SettingsBool adaptive_aggregator_combine_rows;
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_aggregate_expressions;
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
@@ -58,6 +61,8 @@ AggregateDescriptions extractAggregateDescriptions(const QueryTreeNodes & aggreg
     NameSet unique_aggregate_action_node_names;
     AggregateDescriptions aggregate_descriptions;
 
+    const bool skip_nan = planner_context.getQueryContext()->getSettingsRef()[Setting::aggregate_functions_skip_nan];
+
     for (const auto & aggregate_function_node : aggregate_function_nodes)
     {
         const auto & aggregate_function_node_typed = aggregate_function_node->as<FunctionNode &>();
@@ -68,6 +73,11 @@ AggregateDescriptions extractAggregateDescriptions(const QueryTreeNodes & aggreg
 
         AggregateDescription aggregate_description;
         aggregate_description.function = aggregate_function_node_typed.getAggregateFunction();
+
+        /// The functions of the query tree are the ones that the factory creates, without the adapter: it is added here,
+        /// after all passes over the query tree, which resolve the functions again when they change them.
+        if (skip_nan)
+            aggregate_description.function = makeAggregateFunctionSkippingNaN(aggregate_description.function);
 
         const auto & parameters_nodes = aggregate_function_node_typed.getParameters().getNodes();
         aggregate_description.parameters.reserve(parameters_nodes.size());

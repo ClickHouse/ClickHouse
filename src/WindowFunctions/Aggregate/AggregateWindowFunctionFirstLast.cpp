@@ -2,6 +2,7 @@
 #include <WindowFunctions/Common/WindowArguments.h>
 #include <WindowFunctions/Common/WindowBounds.h>
 
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <DataTypes/IDataType.h>
@@ -59,6 +60,10 @@ AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionFirstLast(const Aggre
 {
     const DataTypes & argument_types = function->getArgumentTypes();
     if (argument_types.size() != 1 || !isNumber(argument_types.front()))
+        return nullptr;
+
+    /// The evaluator reads the endpoint of the frame directly, so it would not skip the NaN values that the adapter skips.
+    if (isAggregateFunctionSkippingNaN(*function))
         return nullptr;
 
     const String name = function->getName();

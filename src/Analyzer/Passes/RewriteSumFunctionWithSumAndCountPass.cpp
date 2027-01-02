@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/RewriteSumFunctionWithSumAndCountPass.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
@@ -14,6 +15,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool optimize_arithmetic_operations_in_aggregate_functions;
 }
 
@@ -67,6 +69,14 @@ public:
 
         const auto literal_type = literal->getResultType();
         if (!literal_type || !WhichDataType(literal_type).isNumber())
+            return;
+
+        /// With `aggregate_functions_skip_nan`, `sum` skips the rows in which the sum with the constant is NaN, and the
+        /// rewritten expression is not the same. For a constant that is NaN or infinity, the skipped rows are not the rows
+        /// in which the column is NaN: `inf - inf` is NaN. If every row of a group is skipped, `sum(-1 - x)` is 0, while
+        /// `-1 * count(x) - sum(x)` is -0.
+        if (getSettings()[Setting::aggregate_functions_skip_nan]
+            && canAggregateFunctionSkipNaN(*function_node->getAggregateFunction()))
             return;
 
         const auto * column_node = func_plus_minus_nodes[column_id]->as<ColumnNode>();
