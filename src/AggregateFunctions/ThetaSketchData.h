@@ -22,7 +22,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
-    extern const int CORRUPTED_DATA;
+    extern const int INCORRECT_DATA;
     extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
@@ -226,10 +226,10 @@ public:
             /// malformed input. These are not `DB::Exception`, so without translation
             /// they escape `SerializationAggregateFunction`'s `catch (...)` block, reach
             /// the top level as `LOGICAL_ERROR` (code 1001), and abort the process via
-            /// `abortOnFailedAssertion`. Translate to `CORRUPTED_DATA` so the bad input
+            /// `abortOnFailedAssertion`. Translate to `INCORRECT_DATA` so the bad input
             /// is rejected cleanly.
             throw Exception(
-                ErrorCodes::CORRUPTED_DATA,
+                ErrorCodes::INCORRECT_DATA,
                 "Cannot deserialize Theta sketch state: {}",
                 e.what());
         }
