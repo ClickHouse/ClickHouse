@@ -89,17 +89,17 @@ CustomDiskRegistrationPtr MergeTreeSettings::resolveDiskSetting(
     /// kept: the disks of the earlier ones would not stay registered, so they could not be looked up after this.
     for (const auto * name : {"disk", "storage_policy"})
     {
-        size_t occurrences = std::ranges::count_if(changes, [&](const SettingChange & change) { return change.name == name; });
-        for (size_t i = 0; occurrences > 1; )
-        {
+        size_t last = changes.size();
+        for (size_t i = 0; i < changes.size(); ++i)
             if (changes[i].name == name)
-            {
-                changes.erase(changes.begin() + i);
-                --occurrences;
-            }
-            else
-                ++i;
-        }
+                last = i;
+
+        SettingsChanges kept;
+        kept.reserve(changes.size());
+        for (size_t i = 0; i < changes.size(); ++i)
+            if (changes[i].name != name || i == last)
+                kept.push_back(std::move(changes[i]));
+        changes = std::move(kept);
     }
 
     /// Only the `disk` and `storage_policy` settings yield a registration, and each of them occurs at most once now.
