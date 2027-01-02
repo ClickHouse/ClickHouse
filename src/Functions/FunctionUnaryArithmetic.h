@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Native.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
@@ -21,6 +22,7 @@
 
 #include "config.h"
 #include <Common/TargetSpecific.h>
+#include <algorithm>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
@@ -197,6 +199,12 @@ class FunctionUnaryArithmetic : public IFunction
         return FunctionFactory::instance().get("tupleNegate", context_);
     }
 
+    /// `negate` of a tuple with a `Dynamic` or a `Variant` can throw for some values only, also for a value behind a NULL.
+    static bool hasRuntimeTypedArgument(const auto & arguments)
+    {
+        return std::ranges::any_of(arguments, [](const auto & argument) { return hasRuntimeTypedType(argument.type); });
+    }
+
 public:
     static constexpr auto name = Name::name;
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionUnaryArithmetic>(context_); }
@@ -212,9 +220,14 @@ public:
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return is_injective; }
     [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName &) const override { return false; }
     [[nodiscard]] bool isInvolution(const ColumnsWithTypeAndName &) const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
-        return false;
+        return hasRuntimeTypedArgument(arguments);
+    }
+
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return !hasRuntimeTypedArgument(arguments);
     }
 
     /// Only the operations on native numbers that are known not to throw are described: `factorial`, for example, can.
