@@ -740,7 +740,8 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
 
 static std::shared_ptr<const IKeyValueEntity> getEntityForLookup(const std::shared_ptr<const IDictionary> & dictionary)
 {
-    if (dictionary->getSpecialKeyType() == DictionarySpecialKeyType::Range)
+    /// A lookup by a special key does not find the rows with an equal key, which a JOIN needs.
+    if (dictionary->getSpecialKeyType() != DictionarySpecialKeyType::None)
         return nullptr;
     /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
     return std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);

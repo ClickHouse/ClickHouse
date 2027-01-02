@@ -12,7 +12,7 @@ namespace DB
 /// evaluates a prometheus query at the evaluation time `time`.
 /// Table function prometheusQuery([database, ]table, query, start_time = ..., end_time = ..., step = ...[, lookback_delta = ...])
 /// evaluates a prometheus query over a range of evaluation times.
-/// The arguments after `query` are given by name only (`name = value`).
+/// The arguments after `query` are given by name only (`name = value`), except in the syntax of the versions before 27.1.
 /// The arguments are described in the documentation of the function. The function has the alias `prometheusQueryRange`.
 /// Depending on the type of the specified prometheus query this table function returns either columns (tags, timestamp, values) or
 /// (tags, samples) or (scalar) or (string). The `samples` column is named `time_series` for tables of versions before 3

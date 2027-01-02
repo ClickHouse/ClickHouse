@@ -2,9 +2,11 @@
 # (base/base/sanitizer_options.h), which apply to the whole binary, and replaces `ClientBase::runLibFuzzer`.
 set (FUZZER_OWN_BINARY ON)
 
-clickhouse_add_executable(clickhouse_fuzzer clickhouse_fuzzer.cpp)
+set (LOGICAL_ERROR_REPORTER "${ClickHouse_SOURCE_DIR}/src/Fuzzers/LogicalErrorReporter.cpp")
+
+clickhouse_add_executable(clickhouse_fuzzer clickhouse_fuzzer.cpp ${LOGICAL_ERROR_REPORTER})
 # Runs `clickhouse local` like `clickhouse_fuzzer`, with the hooks of `clickhouse_fuzzer.cpp` defined.
-clickhouse_add_executable(mergetree_part_fuzzer clickhouse_fuzzer.cpp mergetree_part_fuzzer.cpp)
+clickhouse_add_executable(mergetree_part_fuzzer clickhouse_fuzzer.cpp mergetree_part_fuzzer.cpp ${LOGICAL_ERROR_REPORTER})
 
 foreach (target clickhouse_fuzzer mergetree_part_fuzzer)
     target_include_directories (${target} PRIVATE ..)
