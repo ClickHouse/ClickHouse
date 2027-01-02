@@ -1,0 +1,15 @@
+<clickhouse>
+    <remote_servers>
+        <with_secret>
+            <secret>secret</secret>
+            <shard>
+                <replica><host>worker</host><port>9000</port></replica>
+            </shard>
+        </with_secret>
+        <without_secret>
+            <shard>
+                <replica><host>worker</host><port>9000</port></replica>
+            </shard>
+        </without_secret>
+    </remote_servers>
+</clickhouse>
