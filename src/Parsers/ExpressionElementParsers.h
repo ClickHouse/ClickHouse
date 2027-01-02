@@ -7,6 +7,7 @@
 #include <optional>
 #include <string_view>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -616,8 +617,8 @@ struct LiteralAsText
     bool all_integers = true;
     /// No number in it is negative.
     bool all_non_negative = true;
-    /// It holds a `NULL`, which only a `Nullable` target reads back.
-    bool has_null = false;
+    /// Sorted unique array nesting depths at which `NULL` appears in the literal.
+    VectorWithMemoryTracking<size_t> null_depths;
     /// It holds a round bracket, which the text keeps as a tuple even where the expression parser reads it as a
     /// parenthesized expression: `[(1)]` is the array `[1]` in an expression.
     bool has_round_bracket = false;

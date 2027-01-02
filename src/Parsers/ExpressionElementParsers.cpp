@@ -1388,7 +1388,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
         {
             if (!isOneOf<OpeningSquareBracket, OpeningRoundBracket, Comma>(last_token))
                 return fail();
-            literal.has_null = true;
+            literal.null_depths.push_back(stack.size());
             stack.back().holds_scalar = true;
             if (verbatim && tokenText(pos) != "NULL")
                 *verbatim = false;
@@ -1427,6 +1427,11 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
         remember(closed->begin, std::nullopt);
         return false;
     }
+
+    /// Keep `NULL` depths sorted and unique, so that they can be compared with the sorted `Nullable` depths.
+    /// This is done here, so that every caller, with or without `build_text`, gets them normalized.
+    std::ranges::sort(literal.null_depths);
+    literal.null_depths.erase(std::unique(literal.null_depths.begin(), literal.null_depths.end()), literal.null_depths.end());
 
     return true;
 }
@@ -1519,8 +1524,8 @@ enum class NumeralReader : uint8_t
     UnsignedInteger,
 };
 
-/// `nullable` is set when a `Nullable` is passed on the way, which is what reads a `NULL` back.
-static NumeralReader numeralReaderOf(const IAST & type, bool & nullable)
+/// Records the array nesting depths at which `Nullable` occurs while walking to the numeral type.
+static NumeralReader numeralReaderOf(const IAST & type, VectorWithMemoryTracking<size_t> & nullable_depths, size_t array_depth)
 {
     const auto * data_type = type.as<ASTDataType>();
     if (!data_type)
@@ -1536,8 +1541,14 @@ static NumeralReader numeralReaderOf(const IAST & type, bool & nullable)
         const auto arguments = data_type->getArguments();
         if (!arguments || arguments->children.size() != 1)
             return NumeralReader::None;
-        nullable |= name == "NULLABLE";
-        return numeralReaderOf(*arguments->children[0], nullable);
+
+        if (name == "ARRAY")
+            array_depth++;
+
+        if (name == "NULLABLE")
+            nullable_depths.push_back(array_depth);
+
+        return numeralReaderOf(*arguments->children[0], nullable_depths, array_depth);
     }
 
     static const UnorderedSetWithMemoryTracking<std::string_view> decimal_names
@@ -1557,6 +1568,31 @@ static NumeralReader numeralReaderOf(const IAST & type, bool & nullable)
     return NumeralReader::None;
 }
 
+static bool nullDepthsAreNullable(const VectorWithMemoryTracking<size_t> & null_depths, const VectorWithMemoryTracking<size_t> & nullable_depths)
+{
+    size_t null_pos = 0;
+    size_t nullable_pos = 0;
+
+    while (null_pos < null_depths.size() && nullable_pos < nullable_depths.size())
+    {
+        if (null_depths[null_pos] == nullable_depths[nullable_pos])
+        {
+            ++null_pos;
+            ++nullable_pos;
+        }
+        else if (null_depths[null_pos] > nullable_depths[nullable_pos])
+        {
+            ++nullable_pos;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    return null_pos == null_depths.size();
+}
+
 bool typeReadsLiteralExactly(const String & type_text, const LiteralAsText & literal, const IParser::Pos & outer_pos)
 {
     Tokens tokens(type_text.data(), type_text.data() + type_text.size());
@@ -1573,11 +1609,11 @@ bool typeReadsLiteralExactly(const String & type_text, const LiteralAsText & lit
     if (!ParserDataType().parse(pos, type, expected) || !pos->isEnd())
         return false;
 
-    bool nullable = false;
-    const NumeralReader reader = numeralReaderOf(*type, nullable);
+    VectorWithMemoryTracking<size_t> nullable_depths;
+    const NumeralReader reader = numeralReaderOf(*type, nullable_depths, /*array_depth=*/0);
 
     /// A `NULL` element is only read back by a `Nullable` target.
-    if (literal.has_null && !nullable)
+    if (!nullDepthsAreNullable(literal.null_depths, nullable_depths))
         return false;
 
     switch (reader)
@@ -1689,7 +1725,7 @@ bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     /// see `typeReadsLiteralExactly`. Everything else falls back to the ordinary expression path,
     /// where a `NULL` converts, or fails to, the way it always did: the text parsers of some types
     /// would silently turn it into a default value instead.
-    if (literal.has_null && !typeReadsLiteralExactly(*type_text, literal, pos))
+    if (!literal.null_depths.empty() && !typeReadsLiteralExactly(*type_text, literal, pos))
         return false;
 
     /// The text is a literal only together with the type that reads it, so it is not recorded in the
