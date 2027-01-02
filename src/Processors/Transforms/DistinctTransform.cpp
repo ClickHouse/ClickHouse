@@ -125,8 +125,8 @@ ProcessorMemoryStats DistinctTransform::getMemoryStats() const
     ProcessorMemoryStats res;
     if (allow_spilling && distinct_set)
     {
+        /// The spill drops the set and lets the downstream consumer deduplicate, so it needs no memory.
         res.spillable_memory_bytes = distinct_set->getTotalByteCount();
-        res.need_reserved_memory_bytes = res.spillable_memory_bytes;
     }
     return res;
 }

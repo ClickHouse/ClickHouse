@@ -542,7 +542,8 @@ TEST(BlockNestedLoopJoinData, SpillingOnDemandMovesTheStoredBlocksOut)
     /// ... until the scheduler asks for it, even when less than requested can be released.
     const size_t resident_bytes = data->getInMemoryBytes();
     EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, resident_bytes);
-    EXPECT_EQ(spillable->getMemoryStats().need_reserved_memory_bytes, 2 * data->getMaxInMemoryBlockBytes());
+    EXPECT_EQ(spillable->getMemoryStats().need_reserved_memory_bytes,
+        data->getMaxInMemoryBlockBytes() + getTemporaryFileWriteBuffersSize(TemporaryDataOnDiskSettings{}.buffer_size));
     EXPECT_EQ(spillable->spill(resident_bytes + 1), resident_bytes);
     EXPECT_EQ(data->getNumSpilledBlocks(), 2);
     EXPECT_EQ(data->getInMemoryBytes(), 0);

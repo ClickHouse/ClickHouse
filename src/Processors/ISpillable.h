@@ -46,6 +46,8 @@ private:
         size_t owners = 0;
         const IProcessor * scheduled_owner = nullptr;
         Int64 reclaimable = 0;
+        /// `need_reserved_memory_bytes` while `reclaimable` is positive, else 0.
+        Int64 headroom = 0;
         bool in_progress = false;
     };
 

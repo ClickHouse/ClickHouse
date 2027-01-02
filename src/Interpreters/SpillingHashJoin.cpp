@@ -1,3 +1,4 @@
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/SpillingHashJoin.h>
 
 #include <Interpreters/GraceHashJoin.h>
@@ -229,10 +230,8 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
         auto res = grace_join->getMemoryStats();
         if (!build_sealed.load(std::memory_order_acquire))
         {
-            /// `takeStoredBlock` releases the stored bytes one block at a time.
-            const auto unconverted_bytes = hash_join->getTotalByteCount();
-            res.spillable_memory_bytes += unconverted_bytes;
-            res.need_reserved_memory_bytes += unconverted_bytes;
+            /// Blocks that are still to replay. A spill of the grace join does not touch them.
+            res.spillable_memory_bytes += hash_join->getTotalByteCount();
         }
         return res;
     }
@@ -240,8 +239,10 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
     ProcessorMemoryStats res;
     /// Include the active round's charge until its workers have settled the actual growth.
     res.spillable_memory_bytes = spill_budget->getUsed();
-    /// The released blocks stay alive while the grace join re-inserts them.
-    res.need_reserved_memory_bytes = res.spillable_memory_bytes;
+    /// The switch releases the maps, and then moves one stored block at a time to the external join. `GraceHashJoin` opens a
+    /// temporary file for each side of each bucket, `MergeJoin` writes one file at a time.
+    const size_t num_files = keep_left_block_order ? 1 : 2 * std::max<size_t>(initial_num_buckets, 2);
+    res.need_reserved_memory_bytes = num_files * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size);
     return res;
 }
 

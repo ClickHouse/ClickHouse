@@ -993,11 +993,11 @@ private:
         return child->selectAllocationToKill(killer, limit, details);
     }
 
-    ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, String & details) override
+    ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details) override
     {
         chassert(child);
         // Single-child passthrough: the child returns nullptr if nothing in its subtree is reclaimable.
-        return child->selectAllocationToSpill(at_least, details);
+        return child->selectAllocationToSpill(at_least, headroom_limit, details);
     }
 
     void propagateUpdateSchedulingSettings() override

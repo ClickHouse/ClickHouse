@@ -1301,8 +1301,10 @@ ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
 
     ProcessorMemoryStats res;
     res.spillable_memory_bytes = freed;
-    /// Reserve for hash-table growth using the full bucket size.
-    res.need_reserved_memory_bytes = hash_join->getByteCountEstimate() * 3;
+    /// The split doubles the bucket count, and each new bucket opens a temporary file for each side. Then it scatters one
+    /// chunk at a time.
+    res.need_reserved_memory_bytes = getNumBuckets() * 2 * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size)
+        + split_scratch.load(std::memory_order_relaxed);
     return res;
 }
 

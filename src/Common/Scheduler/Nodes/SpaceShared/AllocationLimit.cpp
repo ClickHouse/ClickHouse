@@ -101,11 +101,21 @@ ResourceAllocation * AllocationLimit::selectAllocationToKill(IncreaseRequest & k
     return child->selectAllocationToKill(killer, limit, details);
 }
 
-ResourceAllocation * AllocationLimit::selectAllocationToSpill(ResourceCost at_least, String & details)
+ResourceAllocation * AllocationLimit::selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details)
 {
     if (!child)
         return nullptr;
-    return child->selectAllocationToSpill(at_least, details);
+    return child->selectAllocationToSpill(at_least, std::min(headroom_limit, std::max<ResourceCost>(0, max_allocated - allocated)), details);
+}
+
+ResourceCost AllocationLimit::getSpillThreshold() const
+{
+    if (soft_limit >= max_allocated)
+        return soft_limit;
+    /// Usage crosses the threshold by one increase, and queries report the headroom with a deadband of 1/8,
+    /// so keep 1/8 more: the spill that the crossing triggers still fits under the victim filter.
+    const ResourceCost reserved = headroom + headroom / 8;
+    return std::max<ResourceCost>(0, std::min(soft_limit, max_allocated - std::min(reserved, max_allocated)));
 }
 
 void AllocationLimit::checkSoftLimit()
@@ -116,19 +126,23 @@ void AllocationLimit::checkSoftLimit()
     checking_soft_limit = true;
     SCOPE_EXIT({ checking_soft_limit = false; });
 
-    while (!decrease && reclaimable > 0 && allocated > soft_limit)
+    while (!decrease && reclaimable > 0)
     {
-        ResourceCost need = allocated - soft_limit - reclaiming;
+        const ResourceCost threshold = getSpillThreshold();
+        if (allocated <= threshold)
+            break;
+        ResourceCost need = allocated - threshold - reclaiming;
         if (need <= 0)
             break;
 
+        /// No victim when no spill fits under `max_allocated`: the hard limit evicts if memory runs out.
         String details;
-        ResourceAllocation * victim = selectAllocationToSpill(need, details);
+        ResourceAllocation * victim = selectAllocationToSpill(need, std::numeric_limits<ResourceCost>::max(), details);
         if (!victim)
             break;
 
-        SCHED_DBG("{} -- spilling(allocated={}, soft={}, need={}, available={}, victim={})",
-            getPath(), allocated, soft_limit, need, reclaimable, victim->id);
+        SCHED_DBG("{} -- spilling(allocated={}, soft={}, headroom={}, need={}, available={}, victim={})",
+            getPath(), allocated, soft_limit, headroom, need, reclaimable, victim->id);
         if (victim->queue.requestSpill(*victim, need) > 0)
             ++spills;
     }
@@ -187,7 +201,7 @@ void AllocationLimit::propagateUpdate(ISpaceSharedNode & from_child, Update && u
     apply(update);
     // Spill updates propagate outside queue locks. Pure increase relays may hold a queue lock
     // and must not enter victim selection here.
-    const bool spill_changed = update.reclaimable_delta != 0 || update.reclaiming_delta != 0;
+    const bool spill_changed = update.reclaimable_delta != 0 || update.reclaiming_delta != 0 || update.headroom_delta != 0;
     const bool structure_changed = update.attached || update.detached;
     bool reapply_constraint = false;
     if (update.attached)

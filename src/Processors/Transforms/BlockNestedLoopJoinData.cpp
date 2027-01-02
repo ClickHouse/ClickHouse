@@ -379,8 +379,8 @@ ProcessorMemoryStats BlockNestedLoopJoinData::getMemoryStats() const
     ProcessorMemoryStats stats;
     stats.spillable_memory_bytes = getInMemoryBytes();
     /// Blocks are written one at a time: reserve space for the largest decompressed block and
-    /// the buffer the temporary stream writes it through.
-    stats.need_reserved_memory_bytes = 2 * getMaxInMemoryBlockBytes();
+    /// the buffers of the temporary file.
+    stats.need_reserved_memory_bytes = getMaxInMemoryBlockBytes() + getTemporaryFileWriteBuffersSize(store_settings.tmp_data->getSettings().buffer_size);
     return stats;
 }
 
