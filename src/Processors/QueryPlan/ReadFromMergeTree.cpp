@@ -2689,6 +2689,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
             num_streams,
             context,
             std::move(in_order_reading_step_getter),
+            in_order_column_names_to_read,
             true /*split_parts_ranges_into_intersecting_and_non_intersecting_final*/,
             true /*split_intersecting_parts_ranges_into_layers*/);
 
@@ -3486,6 +3487,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                     max_layers,
                     context,
                     std::move(in_order_reading_step_getter),
+                    column_names,
                     split_parts_ranges_into_intersecting_and_non_intersecting_final,
                     split_intersecting_parts_ranges_into_layers);
 

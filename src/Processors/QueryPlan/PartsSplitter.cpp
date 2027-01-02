@@ -986,19 +986,42 @@ static SplitPartsByRanges splitIntoLayers(
     return {.layers = std::move(result_layers), .borders = std::move(borders), .in_reverse_order = in_reverse_order, .streams = {}};
 }
 
+/// The least and the greatest average number of uncompressed bytes that `columns` can take in a row of `part`.
+/// They differ if the size of some column is not known: a compact part has only the size of all its columns together.
+static std::pair<Float64, Float64> getBytesPerRow(const IMergeTreeDataPart & part, const Names & columns)
+{
+    const size_t part_bytes = part.getBytesUncompressedOnDisk();
+    const auto column_sizes = part.getColumnSizes();
+
+    size_t bytes = 0;
+    bool all_sizes_are_known = true;
+    for (const auto & name : columns)
+    {
+        if (const auto it = column_sizes->find(name); it != column_sizes->end())
+            bytes += it->second.data_uncompressed;
+        else if (const auto column = part.tryGetColumn(name); column && column->type->haveMaximumSizeOfValue())
+            bytes += column->type->getMaximumSizeOfValueInMemory() * part.rows_count;
+        else
+            all_sizes_are_known = false;
+    }
+    bytes = std::min(bytes, part_bytes);
+
+    const auto rows = static_cast<Float64>(part.rows_count);
+    return {static_cast<Float64>(bytes) / rows, static_cast<Float64>(all_sizes_are_known ? bytes : part_bytes) / rows};
+}
+
 /// Adds the parts that `splitIntoLayers` skipped: to each layer, the granules that can have its rows, judging by the key columns that
 /// the part has in memory. The filters of the layers drop the other rows.
 /// Returns false if the layers would read more than `max_repeated_rows` rows again. Rows that are wider than the average row count as more
 /// rows, and a granule counts as at least `min_rows_per_granule` rows, because every read has to open the part.
 static bool addOtherPartsToLayers(
-    SplitPartsByRanges & split, const RangesInDataParts & ranges_in_data_parts, const IndexAccess & index_access, size_t max_repeated_rows)
+    SplitPartsByRanges & split,
+    const RangesInDataParts & ranges_in_data_parts,
+    const IndexAccess & index_access,
+    size_t max_repeated_rows,
+    const Names & columns_to_read)
 {
     static constexpr size_t min_rows_per_granule = 8192;
-
-    const auto get_bytes_per_row = [](const RangesInDataPart & part)
-    {
-        return static_cast<Float64>(part.data_part->getBytesUncompressedOnDisk()) / static_cast<Float64>(part.data_part->rows_count);
-    };
 
     Float64 total_rows = 0;
     Float64 total_bytes = 0;
@@ -1006,7 +1029,7 @@ static bool addOtherPartsToLayers(
     {
         const auto part_rows = static_cast<Float64>(part.getRowsCount());
         total_rows += part_rows;
-        total_bytes += part_rows * get_bytes_per_row(part);
+        total_bytes += part_rows * getBytesPerRow(*part.data_part, columns_to_read).first;
     }
 
     Float64 max_rows = static_cast<Float64>(max_repeated_rows);
@@ -1018,7 +1041,8 @@ static bool addOtherPartsToLayers(
 
         const auto & part = ranges_in_data_parts[part_index];
         const auto & index_granularity = part.data_part->index_granularity;
-        const Float64 relative_width = std::max(1., get_bytes_per_row(part) * total_rows / total_bytes);
+        const Float64 bytes_per_row = getBytesPerRow(*part.data_part, columns_to_read).second;
+        const Float64 relative_width = std::max(1., bytes_per_row * total_rows / std::max(1., total_bytes));
         const auto get_rows = [&](const MarkRange & range)
         {
             return std::max(
@@ -1068,7 +1092,8 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     size_t max_layers,
     size_t max_columns_in_index,
     bool in_reverse_order,
-    const LoggerPtr & logger)
+    const LoggerPtr & logger,
+    const Names & columns_to_read)
 {
     IndexAccess index_access(ranges_in_data_parts, max_columns_in_index);
     SplitPartsByRanges split;
@@ -1080,11 +1105,11 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     const size_t common_columns = index_access.getNumColumns();
     const size_t max_repeated_rows = ranges_in_data_parts.getRowsCountAllParts() / 4;
     const size_t num_columns = index_access.getNumColumnsWithoutSmallParts(max_repeated_rows, max_columns_in_index);
-    if (num_columns > common_columns)
+    if (num_columns > common_columns && !columns_to_read.empty())
     {
         index_access.setNumColumns(num_columns);
         split = splitIntoLayers(ranges_in_data_parts, index_access, max_layers, in_reverse_order);
-        if (!addOtherPartsToLayers(split, ranges_in_data_parts, index_access, max_repeated_rows))
+        if (!addOtherPartsToLayers(split, ranges_in_data_parts, index_access, max_repeated_rows, columns_to_read))
             split.layers.clear();
     }
 
@@ -1419,6 +1444,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     size_t max_layers,
     ContextPtr context,
     ReadingInOrderStepGetter && in_order_reading_step_getter,
+    const Names & columns_to_read,
     bool split_parts_ranges_into_intersecting_and_non_intersecting_final,
     bool split_intersecting_parts_ranges_into_layers)
 {
@@ -1473,7 +1499,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     }
 
     auto split_ranges = splitIntersectingPartsRangesIntoLayers(
-        intersecting_parts_ranges, max_layers, primary_key.column_names.size(), in_reverse_order, logger);
+        intersecting_parts_ranges, max_layers, primary_key.column_names.size(), in_reverse_order, logger, columns_to_read);
     result.borders = split_ranges.borders;
     result.merging_pipes = readByLayers(std::move(split_ranges), primary_key, create_merging_pipe, context);
     return result;
