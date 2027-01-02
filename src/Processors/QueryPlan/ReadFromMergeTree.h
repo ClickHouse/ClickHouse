@@ -354,6 +354,8 @@ public:
     UInt64 getSelectedParts() const { return selected_parts; }
     UInt64 getSelectedRows() const { return selected_rows; }
     UInt64 getSelectedMarks() const { return selected_marks; }
+    UInt64 getSelectedDataCompressedBytes() const { return selected_data_compressed_bytes; }
+    UInt64 getSelectedDataUncompressedBytes() const { return selected_data_uncompressed_bytes; }
 
     struct Indexes
     {
@@ -1044,6 +1046,8 @@ private:
     UInt64 selected_parts = 0;
     UInt64 selected_rows = 0;
     UInt64 selected_marks = 0;
+    UInt64 selected_data_compressed_bytes = 0;
+    UInt64 selected_data_uncompressed_bytes = 0;
 
     /// When query has WHERE and LIMIT we cannot stop reading after reaching the limit,
     /// because we can read many rows that do not satisfy the condition.
@@ -1126,6 +1130,11 @@ private:
     /// ports is a part of the plan: the JOIN above consumes exactly one port per layer and pairs the
     /// ports of its two sides positionally (see `QueryPipelineBuilder::joinPipelinesYShapedByShards`).
     size_t getNumStreamsWhenNothingToRead(const AnalysisResult & result) const;
+
+    /// The size of the data `EXPLAIN ESTIMATE` expects the read of `result` to fetch: the streams of the stored columns the reader
+    /// of each part reads, with the columns that sampling and `FINAL` add and the inputs of the defaults of the columns the part
+    /// lacks, of `PREWHERE` and of the mutations applied on the fly, scaled by the share of the rows of the part that are selected.
+    ColumnSize estimateSelectedDataSize(const AnalysisResult & result) const;
 
     Pipe spreadMarkRangesAmongStreams(
         RangesInDataParts && parts_with_ranges,

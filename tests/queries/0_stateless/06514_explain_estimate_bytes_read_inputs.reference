@@ -1,0 +1,7 @@
+nested size0	9000
+nested member	9000
+nested both members	8000
+sample	9000
+mutation on the fly	129000
+mutation not applied	1000
+lazy materialization	1

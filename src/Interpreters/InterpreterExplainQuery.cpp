@@ -549,6 +549,8 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
             {"parts", make_intrusive<DataTypeUInt64>()},
             {"rows", make_intrusive<DataTypeUInt64>()},
             {"marks", make_intrusive<DataTypeUInt64>()},
+            {"data_compressed_bytes", make_intrusive<DataTypeUInt64>()},
+            {"data_uncompressed_bytes", make_intrusive<DataTypeUInt64>()},
         };
         return Block({
             {cols[0].type->createColumn(), cols[0].type, cols[0].name},
@@ -556,6 +558,8 @@ Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind
             {cols[2].type->createColumn(), cols[2].type, cols[2].name},
             {cols[3].type->createColumn(), cols[3].type, cols[3].name},
             {cols[4].type->createColumn(), cols[4].type, cols[4].name},
+            {cols[5].type->createColumn(), cols[5].type, cols[5].name},
+            {cols[6].type->createColumn(), cols[6].type, cols[6].name},
         });
     }
 
@@ -1444,7 +1448,12 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
             /// `explainEstimate` reads the counters that `ReadFromMergeTree` fills when it is built into this pipeline.
             optimization_settings.make_distributed_plan = false;
-            auto builder = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
+            /// The bytes are estimated from the columns of `ReadFromMergeTree`, so the columns that lazy materialization
+            /// would move to a separate later read must stay in it. This does not change the selected parts, rows and marks.
+            optimization_settings.optimize_lazy_materialization = false;
+            BuildQueryPipelineSettings build_settings(context);
+            build_settings.collect_read_estimates = true;
+            auto builder = plan.buildQueryPipeline(optimization_settings, build_settings);
 
             plan.explainEstimate(res_columns);
             insert_buf = false;

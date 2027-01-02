@@ -4286,6 +4286,14 @@ std::vector<SubcolumnStreamsPtr> IMergeTreeDataPart::calculateSubcolumnStreams(c
     return std::vector<SubcolumnStreamsPtr>(subcolumns.size(), std::make_shared<SubcolumnStreams>());
 }
 
+ColumnSize IMergeTreeDataPart::calculateReadSizeOfColumns(const NamesAndTypesList & columns) const
+{
+    ColumnSize size;
+    for (const auto & column : columns)
+        size.add(column.isSubcolumn() ? getSubcolumnSize(column.name) : getColumnSize(column.name));
+    return size;
+}
+
 std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::getColumnAndSubcolumnSizes(
     const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const
 {

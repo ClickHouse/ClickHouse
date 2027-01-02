@@ -221,6 +221,11 @@ public:
     /// sized by it.
     ColumnSize getTotalColumnsReadSize() const { return calculateTotalColumnsReadSize(); }
 
+    /// The size of the streams a read of `columns`, the columns and subcolumns of the part, touches. A stream that several
+    /// of them share, such as the sizes of a `Nested`, is counted once. Zero where columns are not stored in streams of
+    /// their own, as in a `Compact` part.
+    ColumnSize getReadSizeOfColumns(const NamesAndTypesList & columns) const { return calculateReadSizeOfColumns(columns); }
+
     /// Return information about secondary indexes size on disk for all indexes in part
     IndexSize getTotalSecondaryIndicesSize() const;
 
@@ -1007,6 +1012,9 @@ protected:
     /// Calculate the size of the streams a read of all columns touches; the size on disk where columns are not stored
     /// in streams of their own.
     virtual ColumnSize calculateTotalColumnsReadSize() const { return getTotalColumnsSize(); }
+
+    /// See `getReadSizeOfColumns`.
+    virtual ColumnSize calculateReadSizeOfColumns(const NamesAndTypesList & columns) const;
 
     std::optional<String> getRelativePathForDetachedPart(const String & prefix, bool broken) const;
 

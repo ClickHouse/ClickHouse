@@ -42,8 +42,8 @@ CREATE TABLE tab (key UInt64, str String, INDEX text_idx(str) TYPE text(tokenize
 INSERT INTO tab VALUES (1, '北京欢迎你');
 
 -- The needle is tokenized with the same 'icu' tokenizer so it matches the index tokens.
-EXPLAIN ESTIMATE SELECT * FROM tab WHERE hasAnyTokens(str, tokens('北京', 'icu', 'zh'));
-EXPLAIN ESTIMATE SELECT * FROM tab WHERE hasAnyTokens(str, tokens('上海', 'icu', 'zh'));
+SELECT database, table, parts, rows, marks FROM (EXPLAIN ESTIMATE SELECT * FROM tab WHERE hasAnyTokens(str, tokens('北京', 'icu', 'zh')));
+SELECT database, table, parts, rows, marks FROM (EXPLAIN ESTIMATE SELECT * FROM tab WHERE hasAnyTokens(str, tokens('上海', 'icu', 'zh')));
 
 DROP TABLE tab;
 -- { echoOff }

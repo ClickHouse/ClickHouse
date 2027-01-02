@@ -321,6 +321,41 @@ ColumnSize MergeTreeDataPartWide::calculateTotalColumnsReadSize() const
     return size;
 }
 
+ColumnSize MergeTreeDataPartWide::calculateReadSizeOfColumns(const NamesAndTypesList & columns) const
+{
+    ColumnSize size;
+    if (checksums.empty())
+        return size;
+
+    /// Not `getColumnSize`: it charges a stream that several columns share, such as the sizes of a `Nested`, to the first
+    /// of them only, while a read of any of them touches it.
+    std::unordered_set<String> counted_files;
+    for (const auto & column : columns)
+    {
+        if (column.isSubcolumn())
+        {
+            auto streams = tryGetCachedSubcolumnStreams(column.name);
+            if (!streams)
+                streams = calculateSubcolumnStreams(NamesAndTypesList{column}).front();
+            for (const auto & stream : streams->streams)
+                addStreamWithSizeHintToColumnSize(stream, size, counted_files);
+        }
+        else if (!getParentPart() && rows_count != 0 && column.type->hasDynamicSubcolumns())
+        {
+            /// As in `calculateColumnReadSize`: only the read streams, not a second representation of the data.
+            for (const auto & [_, streams] : getListOfStreamsForColumns({column}, getReadSettingsForMetadata()))
+                for (const auto & stream : streams)
+                    addStreamWithSizeHintToColumnSize(stream, size, counted_files);
+        }
+        else
+        {
+            size.add(getColumnSizeImpl(column, &counted_files));
+        }
+    }
+
+    return size;
+}
+
 ColumnSize MergeTreeDataPartWide::getColumnReadSize(const NameAndTypePair & column) const
 {
     /// A column without dynamic subcolumns reads its whole on-disk size (see calculateColumnReadSize), which is already

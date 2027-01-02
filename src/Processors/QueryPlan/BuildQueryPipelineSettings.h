@@ -65,6 +65,8 @@ struct BuildQueryPipelineSettings
     bool enable_multiple_filters_transforms_for_and_chain;
     bool allow_preliminary_distinct_abandoning;
     bool optimize_uniq_exact_radix_partitioning;
+    /// Set by `EXPLAIN ESTIMATE`: the reading steps also calculate the estimates that only it shows, such as the bytes to read.
+    bool collect_read_estimates = false;
 
     ExpressionActionsSettings actions_settings;
     QueryStatusPtr process_list_element;

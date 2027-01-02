@@ -24,19 +24,19 @@ INSERT INTO t_sparse_pk_unknown_false SELECT number, number, number FROM numbers
 
 -- { echo }
 
-EXPLAIN ESTIMATE
+SELECT database, table, parts, rows, marks FROM (EXPLAIN ESTIMATE
 SELECT count() FROM t_sparse_pk_unknown_false
 WHERE ignore(c) AND 0
-SETTINGS use_lightweight_primary_key_index_analysis = 0;
+SETTINGS use_lightweight_primary_key_index_analysis = 0);
 
 SELECT count() FROM t_sparse_pk_unknown_false
 WHERE ignore(c) AND 0
 SETTINGS use_lightweight_primary_key_index_analysis = 0;
 
-EXPLAIN ESTIMATE
+SELECT database, table, parts, rows, marks FROM (EXPLAIN ESTIMATE
 SELECT count() FROM t_sparse_pk_unknown_false
 WHERE ignore(c) AND 0
-SETTINGS use_lightweight_primary_key_index_analysis = 1;
+SETTINGS use_lightweight_primary_key_index_analysis = 1);
 
 SELECT count() FROM t_sparse_pk_unknown_false
 WHERE ignore(c) AND 0
