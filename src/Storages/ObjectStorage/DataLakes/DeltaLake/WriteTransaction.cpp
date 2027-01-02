@@ -171,9 +171,7 @@ const std::unordered_set<String> & WriteTransaction::getTimestampNtzPaths() cons
 
 void WriteTransaction::create(const DB::Names & partition_columns)
 {
-    /// Taken before the engine is built: if the credentials change between them, the commit builds a new engine.
-    engine_credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
-    engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
+    engine = kernel_helper->getEngine();
 
     /// The transaction starts from the latest version of the table.
     using KernelTransactionBuilder
@@ -351,14 +349,8 @@ void WriteTransaction::commitImpl(const std::vector<CommitFile> & files, const s
     });
 
     /// The S3 client can refresh the credentials while it writes the data files, but the engine of `create` keeps
-    /// the old ones. The kernel takes the engine at commit, so the log is written with a new one.
-    const auto credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
-    if (credentials_fingerprint != engine_credentials_fingerprint)
-    {
-        LOG_DEBUG(log, "The credentials changed after the transaction was created, building a new engine for the commit");
-        engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
-        engine_credentials_fingerprint = credentials_fingerprint;
-    }
+    /// the old ones. The kernel takes the engine at commit, so the log is written with the current one.
+    engine = kernel_helper->getEngine();
 
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
     KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
@@ -421,7 +413,7 @@ void WriteTransaction::createTable()
     /// The kernel needs the table location's root directory to exist; create it up front. No-op for object stores (S3/Azure).
     kernel_helper->prepareForTableCreation();
 
-    engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
+    engine = kernel_helper->getEngine();
 
     DeltaLake::KernelCreateSchemaState schema_state;
     schema_state.schema_list = &table_schema;

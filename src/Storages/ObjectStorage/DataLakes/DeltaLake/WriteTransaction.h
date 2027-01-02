@@ -66,9 +66,7 @@ private:
     const LoggerPtr log;
     std::string path_prefix;
 
-    KernelExternEngine engine;
-    /// The credentials fingerprint of `kernel_helper` when `engine` was built.
-    DB::UInt128 engine_credentials_fingerprint{};
+    DeltaLake::KernelEnginePtr engine;
     KernelSnapshot snapshot;
     KernelTransaction transaction;
     KernelWriteContext unpartitioned_write_context;
