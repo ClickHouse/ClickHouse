@@ -4,5 +4,6 @@ if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
 endif()
 
 if (ENABLE_FUZZING)
+    add_subdirectory(Formats/fuzzers)
     add_subdirectory(fuzzers)
 endif()
