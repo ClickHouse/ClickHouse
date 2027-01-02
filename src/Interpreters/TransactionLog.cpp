@@ -63,6 +63,7 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
+    extern const char transaction_log_pause_before_loading_entries[];
     extern const char tx_log_abort_cleanup_multi[];
 }
 
@@ -959,6 +960,8 @@ CSN TransactionLog::readLogForward(const zkutil::ZooKeeperPtr & zookeeper, CSN f
 
 std::optional<CSN> TransactionLog::loadNewEntries(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::transaction_log_pause_before_loading_entries);
+
     auto component_guard = Coordination::setCurrentComponent("TransactionLog::loadNewEntries");
     Stopwatch watch;
     Strings names;
