@@ -148,8 +148,7 @@ public:
     /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
     void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
 
-    /// Leave the names that may be something else than a table or a dictionary: a visible alias of a table expression
-    /// or of a string, a name declared by any enclosing `WITH` and, on the right side of `IN`, a column.
+    /// Leave the names that may be something else: a visible alias, a name declared by `WITH` and, after `IN`, a column.
     void keepAmbiguousNames(const IAST & definition)
     {
         keep_ambiguous_names = true;
@@ -179,9 +178,7 @@ private:
     mutable std::unordered_map<String, std::vector<WithDeclaration>> with_aliases;
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
-    /// The aliases that a name in `FROM` of the current select query can refer to.
     mutable UnorderedSetWithMemoryTracking<String> table_aliases;
-    /// The aliases of strings that an expression of the current select query can refer to, the ones of the enclosing queries included.
     mutable UnorderedSetWithMemoryTracking<String> string_aliases;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
@@ -400,7 +397,6 @@ private:
             collectAliases(child);
     }
 
-    /// Collect the aliases of the table expressions of `FROM`.
     void collectTableAliases(const IAST & tables) const
     {
         for (const auto & element : tables.children)
@@ -420,7 +416,7 @@ private:
         }
     }
 
-    /// For example, `WITH 'd' AS name SELECT dictGet(name, ...)`. Skips the nested select queries.
+    /// A dictionary can be given by the alias of a string: `WITH 'd' AS name SELECT dictGet(name, ...)`.
     void collectStringAliases(const IAST & ast) const
     {
         for (const auto & child : ast.children)

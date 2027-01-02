@@ -3286,7 +3286,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     {
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
-        /// The names in the bodies of the functions are stored too, so they need the database as well.
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
         visitor.keepAmbiguousNames(create);
         if (create.select && create.isView())
