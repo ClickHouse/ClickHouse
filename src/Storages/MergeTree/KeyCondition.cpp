@@ -2719,6 +2719,26 @@ static bool applyFunctionChainToColumn(
     if (castMayReorderTupleElements(result_type, in_argument_type))
         return false;
 
+    /// A conversion to `Bool` maps every non-zero number to `true` (even `accurateOrNull` does), so it
+    /// does not keep the value of a comparison bound: `y >= -1` would become `y >= true`, which drops
+    /// the `false` rows. Only the numbers `0` and `1` are kept as they are.
+    if (isBool(removeNullable(in_argument_type)) && !isBool(removeNullable(result_type)))
+    {
+        for (size_t i = 0; i < result_column->size(); ++i)
+        {
+            const Field value = (*result_column)[i];
+            const auto which = value.getType();
+            if (which == Field::Types::UInt64 || which == Field::Types::Int64 || which == Field::Types::Float64
+                || which == Field::Types::UInt128 || which == Field::Types::Int128 || which == Field::Types::UInt256
+                || which == Field::Types::Int256 || which == Field::Types::Decimal32 || which == Field::Types::Decimal64
+                || which == Field::Types::Decimal128 || which == Field::Types::Decimal256)
+            {
+                if (!accurateEquals(value, Field(UInt64(0))) && !accurateEquals(value, Field(UInt64(1))))
+                    return false;
+            }
+        }
+    }
+
     if (canBeSafelyCast(result_type, in_argument_type))
     {
         result_column = castColumnAccurate({result_column, result_type, ""}, in_argument_type);
