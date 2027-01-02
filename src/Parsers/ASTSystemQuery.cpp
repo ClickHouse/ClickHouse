@@ -197,6 +197,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         Type::CLEAR_DISTRIBUTED_CACHE,
         Type::SYNC_FILESYSTEM_CACHE,
         Type::CLEAR_QUERY_CACHE,
+        Type::CLEAR_PART_AGGREGATION_CACHE,
     };
 
     if (!queries_with_on_cluster_at_end.contains(type) && !cluster.empty())
@@ -427,6 +428,10 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
                 print_keyword(" TAG ");
                 ostr << quoteString(*query_result_cache_tag);
             }
+            break;
+        }
+        case Type::CLEAR_PART_AGGREGATION_CACHE:
+        {
             break;
         }
         case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
