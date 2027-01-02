@@ -50,6 +50,10 @@ UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> SelectQueryIn
     if (planner_context)
     {
         auto & table_expression_data = planner_context->getTableExpressionDataOrThrow(table_expression);
+        for (const auto & [name, column] : table_expression_data.getIndexHintColumns())
+            node_name_to_input_node_column.emplace(
+                table_expression_data.getColumnIdentifierOrThrow(name), ColumnWithTypeAndName(nullptr, column.type, name));
+
         for (const auto & [column_identifier, column_name] : table_expression_data.getColumnIdentifierToColumnName())
         {
             /// ALIAS columns cannot be used in the filter expression without being calculated in ActionsDAG,

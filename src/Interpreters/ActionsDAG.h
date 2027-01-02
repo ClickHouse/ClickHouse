@@ -705,6 +705,8 @@ public:
       * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
       * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
       * that the JOIN key has in the two maps above, which go by name.
+      * @param left_stream_push_down_enabled - whether the join allows filtering the left stream.
+      * @param right_stream_push_down_enabled - whether the join allows filtering the right stream.
       * @param keep_runtime_filters_out_of_left_stream - the left stream is only matched against (RIGHT OUTER or ANTI join).
       * @param keep_runtime_filters_out_of_right_stream - the right stream is only matched against (LEFT OUTER or ANTI join).
       * @param filter_is_always_false - no row passes the filter, and a side whose emptiness empties the join output receives it.
@@ -722,9 +724,14 @@ public:
         const NameSet & cross_type_equivalent_columns,
         const NameSet & null_rejecting_equivalent_columns,
         const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
+        bool left_stream_push_down_enabled,
+        bool right_stream_push_down_enabled,
         bool keep_runtime_filters_out_of_left_stream,
         bool keep_runtime_filters_out_of_right_stream,
         bool filter_is_always_false);
+
+    /// Rebind the private argument DAGs of indexHint without renaming the surrounding expression.
+    void remapIndexHintInputs(const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & mapping);
 
     /** Build filter dag from multiple filter dags.
       *

@@ -75,7 +75,7 @@ struct QueryDAG
     bool build(QueryPlan::Node & node);
 
 private:
-    bool buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes);
+    bool buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes, const SelectQueryInfo *& query_info);
     void appendExpression(const ActionsDAG & expression);
     void appendDescription(const IQueryPlanStep & step);
 };

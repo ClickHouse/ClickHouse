@@ -463,11 +463,12 @@ static const ActionsDAG::Node * findInOutputs(ActionsDAG & dag, const std::strin
     return nullptr;
 }
 
-bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes)
+bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes, const SelectQueryInfo *& query_info)
 {
     IQueryPlanStep * step = node.step.get();
     if (auto * reading = typeid_cast<ReadFromMergeTree *>(step))
     {
+        query_info = &reading->getQueryInfo();
         if (const auto & row_level_filter = reading->getRowLevelFilter())
         {
             appendExpression(row_level_filter->actions);
@@ -491,7 +492,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
     if (node.children.size() != 1)
         return false;
 
-    if (!buildImpl(*node.children.front(), filter_nodes))
+    if (!buildImpl(*node.children.front(), filter_nodes, query_info))
         return false;
 
     if (auto * expression = typeid_cast<ExpressionStep *>(step))
@@ -534,11 +535,18 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
 bool QueryDAG::build(QueryPlan::Node & node)
 {
     ActionsDAG::NodeRawConstPtrs filter_nodes;
-    if (!buildImpl(node, filter_nodes))
+    const SelectQueryInfo * query_info = nullptr;
+    if (!buildImpl(node, filter_nodes, query_info))
         return false;
 
     if (!filter_nodes.empty())
     {
+        /// Projection analysis uses this DAG instead of the storage filter DAG. A hint can
+        /// refer to a qualified column that is absent from the columns read by the query.
+        if (query_info && std::ranges::any_of(dag->getNodes(), [](const auto & action)
+            { return action.type == ActionsDAG::ActionType::FUNCTION && action.function_base->getName() == "indexHint"; }))
+            dag->remapIndexHintInputs(query_info->buildNodeNameToInputNodeColumn());
+
         filter_node = filter_nodes.back();
 
         if (filter_nodes.size() > 1)

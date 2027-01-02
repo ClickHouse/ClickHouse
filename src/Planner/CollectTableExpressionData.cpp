@@ -72,11 +72,11 @@ public:
         {
             /// The column is not read, but index analysis over it prunes granules, and which granules
             /// survive is observable in the result. Keep enforcing column grants for it.
+            auto & data = planner_context->getOrCreateTableExpressionData(column_node->getColumnSource());
             if (select_added_columns)
-            {
-                auto & index_hint_table_expression_data = planner_context->getOrCreateTableExpressionData(column_node->getColumnSource());
-                index_hint_table_expression_data.markColumnForAccessCheck(column_node->getColumnName());
-            }
+                data.markColumnForAccessCheck(column_node->getColumnName());
+            if (!data.getColumnIdentifierOrNull(column_node->getColumnName()))
+                data.addIndexHintColumn(column_node->getColumn(), planner_context->getGlobalPlannerContext()->createColumnIdentifier(node));
             return;
         }
 
@@ -126,7 +126,7 @@ public:
                     return;
                 }
 
-                auto column_identifier = planner_context->getGlobalPlannerContext()->createColumnIdentifier(node);
+                const auto & column_identifier = getOrCreateColumnIdentifier(table_expression_data, node);
 
                 /// The ALIAS column may be referenced from inside a subquery, which collectSets
                 /// never descends into (it skips QUERY and UNION children), so register the sets
@@ -191,8 +191,15 @@ public:
             return;
         }
 
-        auto column_identifier = planner_context->getGlobalPlannerContext()->createColumnIdentifier(node);
+        const auto & column_identifier = getOrCreateColumnIdentifier(table_expression_data, node);
         table_expression_data.addColumn(column_node->getColumn(), column_identifier, select_added_columns);
+    }
+
+    [[nodiscard]] const ColumnIdentifier & getOrCreateColumnIdentifier(const TableExpressionData & data, const QueryTreeNodePtr & node) const
+    {
+        if (const auto * identifier = data.getColumnIdentifierOrNull(node->as<ColumnNode &>().getColumnName()))
+            return *identifier;
+        return planner_context->getGlobalPlannerContext()->createColumnIdentifier(node);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
