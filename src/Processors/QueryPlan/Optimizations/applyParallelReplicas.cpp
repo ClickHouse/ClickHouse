@@ -1,6 +1,7 @@
 #include <functional>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <Columns/ColumnConst.h>
@@ -79,6 +80,10 @@ struct ReadToDistribute
 };
 
 static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges = false);
+
+/// Put a split marker above every read of the subtree to distribute (defined below).
+/// Returns the new root of the subtree, or `nullptr` if there is nothing to distribute.
+static QueryPlan::Node * insertSplitsAboveReads(QueryPlan::Node * root, QueryPlan::Nodes & nodes);
 
 /// Side of a JOIN; `Left`/`Right` double as the join node's child indices.
 enum class JoinSide : size_t
@@ -437,17 +442,21 @@ class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplic
     QueryPlan::Nodes & nodes;
     const QueryPlanOptimizationSettings & optimization_settings;
     const Optimization::ExtraSettings & extra_settings;
+    /// Whether a LIMIT above `root` must read till the end, see `mustReadTillEnd`.
+    const bool read_till_end_above_root;
 
 public:
     ApplyParallelReplicasVisitor(
         QueryPlan::Node * root_,
         QueryPlan::Nodes & nodes_,
         const QueryPlanOptimizationSettings & optimization_settings_,
-        const Optimization::ExtraSettings & extra_settings_)
+        const Optimization::ExtraSettings & extra_settings_,
+        bool read_till_end_above_root_ = false)
         : QueryPlanVisitor<ApplyParallelReplicasVisitor>(root_)
         , nodes(nodes_)
         , optimization_settings(optimization_settings_)
         , extra_settings(extra_settings_)
+        , read_till_end_above_root(read_till_end_above_root_)
     {
     }
 
@@ -557,6 +566,64 @@ public:
         }
     }
 
+    static bool hasSplit(const QueryPlan::Node * node)
+    {
+        return typeid_cast<const ParallelReplicasSplitStep *>(node->step.get()) || std::ranges::any_of(node->children, hasSplit);
+    }
+
+    /// Does the fragment below a split marker end with a step that makes its rows fewer? The lifting puts such a step on the
+    /// chain of single-input steps at the top of the fragment.
+    static bool fragmentReducesRows(const QueryPlan::Node * split_node)
+    {
+        for (const auto * node = split_node->children.front();; node = node->children.front())
+        {
+            const auto * step = node->step.get();
+            if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const DistinctStep *>(step) || typeid_cast<const LimitStep *>(step))
+                return true;
+            if (node->children.size() != 1)
+                return false;
+        }
+    }
+
+    static void removeSplitsOfNotReducingFragments(QueryPlan::Node *& node)
+    {
+        if (typeid_cast<const ParallelReplicasSplitStep *>(node->step.get()))
+        {
+            if (!fragmentReducesRows(node))
+                node = node->children.front();
+            return;
+        }
+        for (auto *& child : node->children)
+            removeSplitsOfNotReducingFragments(child);
+    }
+
+    /// A shipped join needs its other side whole on every replica, so only the coordinated side has got a split marker so far.
+    /// This join stays local, so the other side can be distributed too, as separate fragments with their own coordinators.
+    /// Only the fragments that make the rows fewer are kept: otherwise the replicas would send whole tables to the initiator.
+    void distributeOtherSideOfLocalJoin(QueryPlan::Node * join_node)
+    {
+        const auto coordinated_side = coordinatedJoinSide(join_node);
+        if (coordinated_side == JoinSide::None)
+            return;
+
+        /// Without a marker, this join can be inside the other side of an outer join, which can still be shipped.
+        if (!hasSplit(join_node->children[static_cast<size_t>(coordinated_side)]))
+            return;
+
+        const auto other_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
+        auto *& other_child = join_node->children[static_cast<size_t>(other_side)];
+
+        auto * other_root = insertSplitsAboveReads(other_child, nodes);
+        if (!other_root)
+            return;
+
+        ApplyParallelReplicasVisitor(other_root, nodes, optimization_settings, extra_settings, mustReadTillEnd()).visit();
+        removeSplitsOfNotReducingFragments(other_root);
+        if (typeid_cast<const ParallelReplicasSplitStep *>(other_root->step.get()))
+            moveBuildRuntimeFiltersAboveSplit(other_root);
+        other_child = other_root;
+    }
+
     void visitBottomUpImpl(QueryPlan::Node * current_node, QueryPlan::Node * parent_node)
     {
         liftSplitsAboveUnion(current_node);
@@ -564,9 +631,12 @@ public:
 
         /// The split was not lifted above this join, so the join stays local.
         if (typeid_cast<const JoinStepLogical *>(current_node->step.get()))
+        {
             for (auto * child : current_node->children)
                 if (typeid_cast<const ParallelReplicasSplitStep *>(child->step.get()))
                     moveBuildRuntimeFiltersAboveSplit(child);
+            distributeOtherSideOfLocalJoin(current_node);
+        }
 
         if (!parent_node)
             return;
@@ -786,7 +856,7 @@ private:
             if (const auto * limit = typeid_cast<const LimitStep *>(frame.node->step.get()))
                 if (limit->alwaysReadTillEnd())
                     return true;
-        return false;
+        return read_till_end_above_root;
     }
 
     /// The sort is cloned into the fragment and serialized, so it must be serializable - which for a
@@ -1100,11 +1170,18 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
     /// of its own to distribute but is shipped inside the fragment and read in full by every replica.
     expandMergeReadsForParallelReplicas(query_plan);
 
+    auto * new_root = insertSplitsAboveReads(root, nodes);
+    if (new_root && new_root != root)
+        query_plan.replaceRootNode(new_root);
+}
+
+static QueryPlan::Node * insertSplitsAboveReads(QueryPlan::Node * root, QueryPlan::Nodes & nodes)
+{
     UnorderedSetWithMemoryTracking<const QueryPlan::Node *> eligible;
     for (const auto & read : collectReadsToDistribute(root))
         eligible.insert(read.node);
     if (eligible.empty())
-        return;
+        return nullptr;
 
     /// The split step is created directly above the read. When converting the split marker into a
     /// distributed fragment, the fragment's execution context is taken from the ReadFromMergeTree step.
@@ -1117,10 +1194,7 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
     };
 
     if (eligible.contains(root))
-    {
-        query_plan.replaceRootNode(make_split_above(root));
-        return;
-    }
+        return make_split_above(root);
 
     /// Collect (parent, child index) of every eligible read first, then wrap — avoids mutating the tree
     /// while traversing it.
@@ -1138,6 +1212,8 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
 
     for (auto & [parent, i] : to_wrap)
         parent->children[i] = make_split_above(parent->children[i]);
+
+    return root;
 }
 
 void applyParallelReplicas(
