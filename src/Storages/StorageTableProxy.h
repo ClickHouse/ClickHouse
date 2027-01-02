@@ -7,6 +7,7 @@
 #include <Storages/StorageProxy.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
+#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
 
 
@@ -81,6 +82,10 @@ public:
             return nested;
 
         LOG_TRACE(log, "Loading lazy table on first access");
+
+        /// A lazy load belongs to the database. Cancelling the first reader during a
+        /// large `Set` restore would force every subsequent reader to start over.
+        ThreadStatus::QueryCancellationBlocker blocker;
 
         auto nested_storage = get_nested();
         nested_storage->startup();
