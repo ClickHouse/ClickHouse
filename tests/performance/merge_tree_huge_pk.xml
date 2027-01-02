@@ -182,6 +182,13 @@
     LIMIT 1048576
 </create_query>
 
+    <create_query>
+        CREATE TABLE huge_pk_projection AS huge_pk
+        ENGINE = MergeTree PARTITION BY c001 ORDER BY c002
+    </create_query>
+    <create_query>ALTER TABLE huge_pk_projection ADD PROJECTION p (SELECT c002, sum(c003) GROUP BY c002)</create_query>
+    <fill_query>INSERT INTO huge_pk_projection (c001, c002, c003, c701) SELECT number % 5, number % 7, number % 3, number % 20 FROM numbers(10000)</fill_query>
+
     <!-- some queries with PK conditions -->
     <query><![CDATA[SELECT count() FROM huge_pk WHERE c001 > 10]]></query>
     <query><![CDATA[SELECT count() FROM huge_pk WHERE c001 in (2,3) and c400 in (10,0) and c100 < 2]]></query>
@@ -189,5 +196,10 @@
     <!-- column c701 is not in PK-->
     <query><![CDATA[SELECT count() FROM huge_pk WHERE c701 > 10]]></query>
 
+    <!-- planning analyzes the implicit projection of a partitioned table, and `p` for any aggregation -->
+    <query><![CDATA[SELECT count() FROM huge_pk_projection WHERE c701 > 10]]></query>
+    <query>SELECT c002, sum(c003) FROM huge_pk_projection GROUP BY c002</query>
+
     <drop_query>DROP TABLE IF EXISTS huge_pk</drop_query>
+    <drop_query>DROP TABLE IF EXISTS huge_pk_projection</drop_query>
 </test>
