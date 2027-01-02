@@ -69,18 +69,19 @@ namespace
 /// The sizes of the arrays are unknown, so an array join is assumed to produce this many rows per input row.
 constexpr Float64 array_join_rows_multiplier = 100;
 
-/// The statistics of an aggregation with `aggregator_params` over `input_stats`: an `AggregatingStep`, or the
+/// The statistics of an aggregation over `input_stats`: an `AggregatingStep`, or the
 /// `MergingAggregatedStep` that finishes an aggregation split into partial ones.
 RelationStats
-estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool is_grouping_sets, const RelationStats & input_stats)
+estimateAggregatingStepStats(const AggregationDescription & description, const AggregationSettings & settings, const RelationStats & input_stats)
 {
+    const bool is_grouping_sets = !description.grouping_sets.empty();
     std::optional<Float64> total_number_of_distinct_values = 1;
     bool multiplies_clamped_ndv = false;
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
     aggregation_stats.source = input_stats.source;
-    for (const auto & key : aggregator_params.keys)
+    for (const auto & key : description.getKeyNames())
     {
         auto key_stats = input_stats.column_stats.find(key);
         if (key_stats == input_stats.column_stats.end())
@@ -107,19 +108,19 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     }
 
     /// A global aggregation emits one row even on empty input by default.
-    if (aggregator_params.keys.empty() && !is_grouping_sets && !aggregator_params.empty_result_for_aggregation_by_empty_set)
+    if (description.keys.empty() && !is_grouping_sets && !settings.empty_result_for_aggregation_by_empty_set)
         aggregation_stats.estimated_rows = 1;
     else if (total_number_of_distinct_values && input_stats.estimated_rows)
         aggregation_stats.estimated_rows = toUInt64Saturating(std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows)));
     else
         aggregation_stats.estimated_rows = input_stats.estimated_rows;
 
-    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
+    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !description.keys.empty()
         && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
-    if (is_grouping_sets || aggregator_params.overflow_row)
+    if (is_grouping_sets || description.overflow_row)
     {
         aggregation_stats.addTransformation(Unmodeled);
         if (aggregation_stats.source == RowEstimateSource::PrimaryIndex)
@@ -128,7 +129,7 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
 
     /// `max_rows_to_group_by` with overflow mode ANY keeps the first keys seen and BREAK stops reading:
     /// either way the output keys are a subset of the input's.
-    if (aggregator_params.max_rows_to_group_by && aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
+    if (settings.max_rows_to_group_by && settings.group_by_overflow_mode != OverflowMode::THROW)
         aggregation_stats.addTransformation(RowSubset);
 
     /// Grouping keys used to come without a value range. They keep one only while it encloses the output keys, which
@@ -303,12 +304,12 @@ NameSet getRequiredInputColumns(const IQueryPlanStep & step, const NameSet & req
     /// The estimated rows of an aggregation multiply the distinct counts of all its keys.
     if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(&step))
     {
-        const auto & keys = aggregating_step->getAggregatorParameters().keys;
+        const Names keys = aggregating_step->getKeyNames();
         return NameSet(keys.begin(), keys.end());
     }
     if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(&step))
     {
-        const auto & keys = merging_aggregated_step->getParams().keys;
+        const Names keys = merging_aggregated_step->getKeyNames();
         return NameSet(keys.begin(), keys.end());
     }
 
@@ -469,13 +470,13 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         }
         case UnaryStepStatsKind::Aggregating: {
             const auto & aggregating_step = static_cast<const AggregatingStep &>(step);
-            return estimateAggregatingStepStats(aggregating_step.getAggregatorParameters(), aggregating_step.isGroupingSets(), input_stats);
+            return estimateAggregatingStepStats(aggregating_step.getDescription(), aggregating_step.getSettings(), input_stats);
         }
         case UnaryStepStatsKind::MergingAggregated: {
             /// It keeps the keys, the grouping sets and the limits of the aggregation it finishes (see
             /// `makeMergeOfPartialStates`), so its output is estimated like that of the aggregation.
             const auto & merging_aggregated_step = static_cast<const MergingAggregatedStep &>(step);
-            return estimateAggregatingStepStats(merging_aggregated_step.getParams(), merging_aggregated_step.isGroupingSets(), input_stats);
+            return estimateAggregatingStepStats(merging_aggregated_step.getDescription(), merging_aggregated_step.getSettings(), input_stats);
         }
         case UnaryStepStatsKind::Sorting:
         {

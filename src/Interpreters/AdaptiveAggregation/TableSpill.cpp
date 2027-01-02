@@ -97,7 +97,7 @@ public:
         , layout(producer.session->layout)
         , first_bucket(producer.index * ADAPTIVE_AGGREGATION_NUM_BUCKETS / producer.session->producers)
         , format(aggregator.spilledGroupRecordFormat<Method>())
-        , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.min_free_disk_space)
+        , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.settings.min_free_disk_space)
         , large_threshold(std::max(table.memoryUsage() / ADAPTIVE_AGGREGATION_NUM_BUCKETS, adaptive_large_states_min_bytes))
         , states_out([this]() -> WriteBuffer & { return startStreamedGroup(*current_group); })
         , blocks(table.hasCellIndex() ? 1 : layout.partitionsPerBucket())
@@ -239,10 +239,10 @@ private:
     void writeKeyedRecord(char * record, const Group & group, const SpilledGroupStates & states) const
     {
         format.write(record, group.key, group.hash, states);
+        const size_t bucket = Method::Data::getBucketFromHash(group.hash);
         chassert(
             !table.isTwoLevel()
-            || format.hash(getDataVariant<Method>(table).data.impls[Method::Data::getBucketFromHash(group.hash)], record)
-                == group.hash);
+            || stagedRecordHash(format, getDataVariant<Method>(table).data.impls[bucket], record, bucket) == group.hash);
     }
 
     void serializeStates(Group & group)
@@ -251,7 +251,7 @@ private:
         {
             if (format.states_field.with_rank)
                 group.rank = getCountState(
-                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k_rank_index]);
+                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()]);
 
             current_group = &group;
             states_out.startGroup();
@@ -379,7 +379,7 @@ Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & 
 {
     /// The merge uses each table's ranks to prune groups without reading them back.
     adaptive.ensureTopKBins();
-    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.adaptiveTopKPrunes(), /*max_rank_per_bucket=*/nullptr);
+    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.bucket_top_k.prunes(), /*max_rank_per_bucket=*/nullptr);
 
     /// The index gives the writer each partition without converting the table to two levels. The
     /// scope guard releases it under the same memory tracker even if the write fails.
@@ -396,7 +396,7 @@ Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & 
         case AggregatedDataVariants::Type::NAME##_two_level: \
             written = TableGroupsWriter<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>(*this, table, adaptive).write(); \
             break;
-        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
         default:
             throw Exception(
@@ -587,7 +587,7 @@ void Aggregator::mergeLargeSpilledStatesOnPool(
                 destroyAggregateStates(states);
     });
 
-    const size_t jobs = std::min({params.max_threads, waiting.size(), bytes / adaptive_large_states_job_bytes});
+    const size_t jobs = std::min({params.settings.max_threads, waiting.size(), bytes / adaptive_large_states_job_bytes});
     forEachOnPool(*thread_pool, waiting.size(), jobs, [&](size_t i)
     {
         if (is_cancelled.load(std::memory_order_seq_cst))

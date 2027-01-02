@@ -354,3 +354,26 @@ def test_reload_keeps_keeper_listeners(started_cluster):
         assert (
             requests.get(secure_ready_url, timeout=10, verify=False).status_code == 200
         )
+
+
+def test_keeper_http_listeners_share_one_session(started_cluster):
+    """All Keeper HTTP listeners of a server use one Keeper session. Every new
+    session of the server sets its session node, which bumps the node version."""
+    # After a restart no listener has a session yet, whatever earlier tests did.
+    node.restart_clickhouse()
+    keeper_utils.wait_until_connected(cluster, node)
+    host = cluster.get_instance_ip("node")
+    server_uuid = node.query("SELECT serverUUID()").strip()
+    session_node = f"/clickhouse/sessions/internal/{server_uuid}"
+    zk = keeper_utils.get_fake_zk(cluster, "node")
+    try:
+        secure_url = f"https://{host}:9282/api/v1/storage/"
+        assert requests.get(secure_url, timeout=30, verify=False).status_code == 200
+        version = zk.get(session_node)[1].version
+
+        url = f"http://{host}:9182/api/v1/storage/"
+        assert requests.get(url, timeout=30).status_code == 200
+        assert zk.get(session_node)[1].version == version
+    finally:
+        zk.stop()
+        zk.close()
