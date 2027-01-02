@@ -101,9 +101,15 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         if constexpr (StatFunc::num_args == 2)
-            this->data(place).add(
-                static_cast<ResultType>(static_cast<const ColVecT1 &>(*columns[0]).getData()[row_num]),
-                static_cast<ResultType>(static_cast<const ColVecT2 &>(*columns[1]).getData()[row_num]));
+        {
+            /// Fallback for pairs of types without a dedicated instantiation: the columns can be of any numeric type.
+            if constexpr (is_decimal<T1>)
+                this->data(place).add(columns[0]->getFloat64(row_num), columns[1]->getFloat64(row_num));
+            else
+                this->data(place).add(
+                    static_cast<ResultType>(static_cast<const ColVecT1 &>(*columns[0]).getData()[row_num]),
+                    static_cast<ResultType>(static_cast<const ColVecT2 &>(*columns[1]).getData()[row_num]));
+        }
         else
         {
             if constexpr (is_decimal<T1>)
@@ -181,9 +187,7 @@ public:
                 /// than fusing both flags into the accumulation loop.
                 const auto * if_flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
                 const size_t span = row_end - row_begin;
-                auto final_flags = std::make_unique_for_overwrite<UInt8[]>(span);
-                for (size_t i = row_begin; i < row_end; ++i)
-                    final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+                auto final_flags = mergeIfAndNullFlags(null_map, if_flags, row_begin, row_end);
 
                 if constexpr (StatFunc::num_args == 2)
                     data.template addManyConditional<T1, T2, false>(
@@ -353,6 +357,8 @@ AggregateFunctionPtr createAggregateFunctionStatisticsBinary(
     assertBinary(name, argument_types);
 
     AggregateFunctionPtr res(createWithTwoBasicNumericTypes<FunctionTemplate>(*argument_types[0], *argument_types[1], argument_types, kind));
+    if (!res && isNumber(argument_types[0]) && isNumber(argument_types[1]))
+        res.reset(new FunctionTemplate<Decimal256, Decimal256>(argument_types, kind));
     if (!res)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal types {} and {} of arguments for aggregate function {}",
             argument_types[0]->getName(), argument_types[1]->getName(), name);

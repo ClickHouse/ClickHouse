@@ -3,8 +3,6 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/InMemoryRemovalQueue.h>
 
-#include <base/defines.h>
-
 namespace DB
 {
 
@@ -13,9 +11,7 @@ class MetadataStorageFromCacheObjectStorage : public IMetadataStorage
     friend class MetadataStorageFromCacheObjectStorageTransaction;
 
 public:
-    /// `object_storage_` is the object storage of the wrapped disk. It is asked whether it is read-only on every
-    /// call of `hasDeadBlobsQueue`, because its `readonly` setting may change on config reload.
-    MetadataStorageFromCacheObjectStorage(MetadataStoragePtr underlying_, ObjectStoragePtr object_storage_);
+    explicit MetadataStorageFromCacheObjectStorage(MetadataStoragePtr underlying_);
     ~MetadataStorageFromCacheObjectStorage() override = default;
 
     MetadataStoragePtr getUnderlying() const;
@@ -80,7 +76,6 @@ public:
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
     int64_t getDeadBlobsQueueEstimate() override;
     bool hasDeadBlobsQueue() const override;
-    void setDeadBlobsQueuedCallback(std::function<void()> callback) override;
 
     BlobsToReplicate getBlobsToReplicate(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsReplicated(const BlobsToReplicate & blobs) override;
@@ -96,15 +91,8 @@ public:
 
 private:
     const MetadataStoragePtr underlying;
-    const ObjectStoragePtr object_storage;
 
     InMemoryRemovalQueue objects_to_remove;
-
-    /// Queues the blobs removed by a committed transaction and wakes up the blob killer.
-    void submitForRemoval(const StoredObjects & blobs);
-
-    std::mutex dead_blobs_queued_callback_mutex;
-    std::function<void()> dead_blobs_queued_callback TSA_GUARDED_BY(dead_blobs_queued_callback_mutex);
 };
 
 class MetadataStorageFromCacheObjectStorageTransaction : public IMetadataTransaction

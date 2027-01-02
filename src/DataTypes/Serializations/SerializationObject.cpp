@@ -90,8 +90,7 @@ SerializationObject::SerializationObject(
     const DataTypeObject::TypedPathsMap & typed_paths_types_,
     const std::unordered_map<String, SerializationPtr> & typed_paths_serializations_,
     const std::unordered_set<String> & shared_typed_paths_,
-    const std::unordered_set<String> & paths_to_skip_,
-    const std::vector<String> & path_regexps_to_skip_,
+    const DataTypeObject::PathsToSkipPtr & paths_to_skip_,
     const DataTypePtr & dynamic_type_,
     const SerializationPtr & dynamic_serialization_)
     : typed_paths_types(typed_paths_types_)
@@ -117,28 +116,6 @@ SerializationObject::SerializationObject(
 
     if (!shared_typed_paths.empty())
         typed_shared_data_serialization = SerializationObjectTypedSharedData::create(shared_typed_paths);
-    sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
-    std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
-    for (const auto & regexp_str : path_regexps_to_skip_)
-        path_regexps_to_skip.emplace_back(regexp_str);
-}
-
-bool SerializationObject::shouldSkipPath(const String & path) const
-{
-    if (paths_to_skip.contains(path))
-        return true;
-
-    auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-    if (it != sorted_paths_to_skip.end() && it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it)))
-        return true;
-
-    for (const auto & regexp : path_regexps_to_skip)
-    {
-        if (re2::RE2::FullMatch(path, regexp))
-            return true;
-    }
-
-    return false;
 }
 
 SerializationObject::SerializationVersion::SerializationVersion(UInt64 version) : value(static_cast<Value>(version))
@@ -1348,12 +1325,15 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
     {
         String path;
         readStringBinaryGrowing(path, istr);
-        if (!shouldSkipPath(path))
+        /// Typed paths are never skipped.
+        if (auto it = typed_paths_serializations.find(path); it != typed_paths_serializations.end())
         {
-            if (auto it = typed_paths_serializations.find(path); it != typed_paths_serializations.end())
-                it->second->deserializeBinary(object[path], istr, settings);
-            else
-                dynamic_serialization->deserializeBinary(object[path], istr, settings);
+            it->second->deserializeBinary(object[path], istr, settings);
+        }
+        /// Full match regardless of the setting, see `deserializeBinary` of a column.
+        else if (!paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false))
+        {
+            dynamic_serialization->deserializeBinary(object[path], istr, settings);
         }
         else
         {
@@ -1459,7 +1439,11 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
         {
             String path;
             readStringBinaryGrowing(path, istr);
-            if (!shouldSkipPath(path))
+            /// Typed paths are never skipped. Regexps are matched in full regardless of the setting: binary data
+            /// often holds values already parsed under the type (aggregate states, `Dynamic`) and is read with
+            /// default settings, and full matching never skips a path that parsing under either mode kept.
+            if (typed_paths_serializations.contains(path)
+                || !paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false))
             {
                 /// Check if we have this path in typed paths.
                 if (auto typed_it = typed_paths_serializations.find(path); typed_it != typed_paths_serializations.end())
