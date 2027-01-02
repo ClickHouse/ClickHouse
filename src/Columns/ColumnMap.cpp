@@ -27,7 +27,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// Compares rows in the same order as `ColumnArray` over `ColumnTuple`. If `Column` is `ColumnString`, no call is virtual.
+/// The order must be the same as that of `ColumnArray` over `ColumnTuple`.
 template <typename Column>
 struct MapRows
 {
@@ -88,7 +88,6 @@ ALWAYS_INLINE bool isMapOfStrings(const ColumnMap & map)
     return typeid_cast<const ColumnString *>(&data.getColumn(1)) && typeid_cast<const ColumnString *>(&data.getColumn(0));
 }
 
-/// Calls `f` with the comparator for the sorting and the comparator for equality.
 template <typename Column, typename F>
 void dispatchMapComparator(
     const ColumnMap & map, IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability, int nan_direction_hint, F && f)
