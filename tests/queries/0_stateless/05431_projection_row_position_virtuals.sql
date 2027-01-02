@@ -23,10 +23,18 @@ SELECT _part_offset FROM t_proj_offset WHERE key = 3 SETTINGS force_optimize_pro
 SELECT _part_granule_offset FROM t_proj_offset WHERE key = 3 SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 -- the projection's part filtering must not prune by its own offsets either (a key set, so the exclusion search is used)
 SELECT key FROM t_proj_offset WHERE val IN (997, 950) AND _part_offset = 3 SETTINGS optimize_use_projection_filtering = 1;
--- the same for an offset in `indexHint`, which the query does not read: in a normal projection, the part filtering and an aggregate projection
+-- the same for an offset in `indexHint`, which the query does not read: in a normal projection, an aggregate projection and the part filtering
 SELECT key FROM t_proj_offset WHERE val = 997 AND indexHint(_part_offset < 50) SETTINGS prefer_optimize_projection = 1;
-SELECT arraySort(groupArray(_part_offset)) FROM t_proj_offset WHERE val IN (997, 950) AND indexHint(_part_offset < 10) SETTINGS optimize_use_projection_filtering = 1;
 SELECT val, sum(key) FROM t_proj_offset WHERE val = 997 AND indexHint(_part_offset < 50) GROUP BY val SETTINGS prefer_optimize_projection = 1;
+DROP TABLE IF EXISTS t_proj_filter;
+CREATE TABLE t_proj_filter (key UInt64, val UInt64, PROJECTION p_val (SELECT val ORDER BY val) WITH SETTINGS (index_granularity = 1))
+ENGINE = MergeTree ORDER BY key
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760, auto_statistics_types = '';
+INSERT INTO t_proj_filter SELECT number, 1000 - number FROM numbers(64);
+SELECT arraySort(groupArray(key)) FROM t_proj_filter WHERE val IN (997, 950) AND indexHint(_part_offset < 10) SETTINGS optimize_use_projection_filtering = 1;
+-- the projection does filter the part of this table when no row matches
+SELECT count() FROM (EXPLAIN projections = 1 SELECT key FROM t_proj_filter WHERE val = 5
+    SETTINGS optimize_use_projection_filtering = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%used for part-level filtering%';
 
 -- after a merge the projection wins on marks without any setting
 DROP TABLE IF EXISTS t_proj_offset_merged;
@@ -120,11 +128,11 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, index_g
          patch_parts_version = 'v2', lightweight_mutation_projection_mode = 'rebuild';
 
 INSERT INTO t_proj_lwu_alter SELECT number, if(number % 2, 1, -1), 'old' FROM numbers(10);
-ALTER TABLE t_proj_lwu_alter UPDATE s = 'new' WHERE v > 0 SETTINGS alter_update_mode = 'lightweight';
+ALTER TABLE t_proj_lwu_alter UPDATE s = 'new' WHERE v > 0 SETTINGS alter_update_mode = 'lightweight_force';
 SELECT arraySort(groupArray(k)) FROM t_proj_lwu_alter WHERE s = 'new';
 
 INSERT INTO t_proj_lwu_delete SELECT number, if(number % 2, 1, -1), 'old' FROM numbers(10);
-DELETE FROM t_proj_lwu_delete WHERE v > 0 SETTINGS lightweight_delete_mode = 'lightweight_update';
+DELETE FROM t_proj_lwu_delete WHERE v > 0 SETTINGS lightweight_delete_mode = 'lightweight_update_force';
 SELECT arraySort(groupArray(k)) FROM t_proj_lwu_delete;
 
 -- a lazy read over a join can read the projection parts by their own offsets, but the query must get the parent's
@@ -144,11 +152,16 @@ SELECT t.k, t.payload, t._part_offset FROM t_proj_lazy AS t JOIN t_proj_lazy_rig
 WHERE t.id IN ('id5', 'id7') ORDER BY t.k DESC LIMIT 2;
 SELECT t.k, t.payload FROM t_proj_lazy AS t JOIN t_proj_lazy_right AS r ON t.k = r.k
 WHERE t.id IN ('id5', 'id7') ORDER BY t.k DESC LIMIT 2 SETTINGS force_optimize_projection = 1;
+SELECT countIf(explain ILIKE '%ReadFromMergeTree (p)%'), countIf(explain ILIKE '%LazilyReadFromMergeTree%')
+FROM (EXPLAIN SELECT t.k, t.payload FROM t_proj_lazy AS t JOIN t_proj_lazy_right AS r ON t.k = r.k
+      WHERE t.id IN ('id5', 'id7') ORDER BY t.k DESC LIMIT 2 SETTINGS force_optimize_projection = 1);
 
 -- the same for EXPLAIN WHATIF
 DROP TABLE IF EXISTS t_proj_whatif;
 CREATE TABLE t_proj_whatif (k UInt64, id UInt64, payload String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 INSERT INTO t_proj_whatif SELECT number, 10000 - number, concat('payload', toString(number)) FROM numbers(10000);
+SELECT countIf(explain ILIKE '%LazilyReadFromMergeTree%')
+FROM (EXPLAIN SELECT k, payload FROM t_proj_whatif WHERE id IN (5, 7) ORDER BY k LIMIT 2);
 CREATE HYPOTHETICAL PROJECTION p_id ON t_proj_whatif (SELECT k, id, payload ORDER BY id);
 SELECT extract(explain, 'status:\\s*(\\w+)')
 FROM (EXPLAIN WHATIF SELECT k, payload FROM t_proj_whatif WHERE id IN (5, 7) ORDER BY k LIMIT 2)
@@ -158,6 +171,7 @@ FROM (EXPLAIN WHATIF SELECT k, payload, _part_offset FROM t_proj_whatif WHERE id
 WHERE match(explain, '^\\s*status:');
 
 DROP TABLE t_proj_offset;
+DROP TABLE t_proj_filter;
 DROP TABLE t_proj_offset_merged;
 DROP TABLE t_proj_offset_stored;
 DROP TABLE t_proj_reserved;
