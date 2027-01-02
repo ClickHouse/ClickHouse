@@ -75,4 +75,7 @@
     <merge_tree>
         <add_minmax_index_for_numeric_columns>0</add_minmax_index_for_numeric_columns>
     </merge_tree>
+
+    <!-- The directory for the local disks that tests define with `disk(...)`. Both servers use it. -->
+    <custom_local_disks_base_directory>/tmp/perf_custom_disks/</custom_local_disks_base_directory>
 </clickhouse>

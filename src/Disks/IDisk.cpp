@@ -95,6 +95,16 @@ std::unique_ptr<ReadBufferFromFileBase> IDisk::readFile(
     return pipeline.build();
 }
 
+void IDisk::prepareReadFromObjects(
+    const String & path,
+    const StoredObjects & /*objects*/,
+    const ReadSettings & settings,
+    std::optional<size_t> read_hint,
+    ReadPipeline & pipeline) const
+{
+    prepareRead(path, settings, read_hint, pipeline);
+}
+
 std::unique_ptr<ReadBufferFromFileBase> IDisk::readFileIfExists( /// NOLINT
     const String & path,
     const ReadSettings & settings,

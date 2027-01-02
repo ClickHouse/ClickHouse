@@ -859,13 +859,23 @@ void DiskObjectStorage::prepareRead(
     if (settings.remote_fs_settings.ignore_object_size && !metadata_storage->mayCacheByObjectPath() && storage_objects.size() == 1)
         storage_objects.front().bytes_size = StoredObject::UnknownSize;
 
+    prepareReadFromObjects(path, storage_objects, settings, read_hint, pipeline);
+}
+
+void DiskObjectStorage::prepareReadFromObjects(
+    const String & /*path*/,
+    const StoredObjects & objects,
+    const ReadSettings & settings,
+    std::optional<size_t> read_hint,
+    ReadPipeline & pipeline) const
+{
     auto read_settings = settings;
     auto global_context = Context::getGlobalContextInstance();
     auto storage = object_storages->takePointingTo(cluster->getLocalLocation());
 
     /// Empty objects (zero-blob file) — set an empty source so `ReadPipeline::build`
     /// returns `ReadBufferFromEmptyFile`. No stages are needed below the source.
-    if (storage_objects.empty())
+    if (objects.empty())
     {
         pipeline.setSource(std::move(storage), StoredObjects{}, settings);
         return;
@@ -900,7 +910,7 @@ void DiskObjectStorage::prepareRead(
 
     /// Delegate to the object storage to set source and add cache stage if needed.
     /// CachedObjectStorage::prepareRead adds needFilesystemCache automatically.
-    storage->prepareRead(storage, storage_objects, read_settings, read_hint, pipeline);
+    storage->prepareRead(storage, objects, read_settings, read_hint, pipeline);
 
     /// Let the experimental ReaderExecutor reuse held source connections across sequential
     /// windows; independent of the cache / prefetch stages below. A null limit (feature off

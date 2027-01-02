@@ -1,7 +1,8 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-distributed-cache
 -- no-fasttest: needs an object-storage disk (minio). Fast test passes --fast-test to
 -- tests/config/install.sh, which clears EXPORT_S3_STORAGE_POLICIES, so the s3 policies are not
 -- installed there at all.
+-- no-distributed-cache: reads through the distributed cache do not make the S3 requests that the test counts.
 
 -- `MergeTreeData::Transaction::commit` updates the table's per-column and per-secondary-index size
 -- aggregates inside a `NOEXCEPT_SCOPE` whose catch-all terminates the server. For a part whose sizes
@@ -31,7 +32,7 @@ DROP TABLE IF EXISTS packed_commit_warm SYNC;
 -- (and `prewarm_primary_key_cache`, both randomized) the index lives only in the shared, bounded
 -- `PrimaryIndexCache`. Evaluating the mutation predicate on the source part needs the index, so
 -- whenever concurrent tests evict the entry, `primary.idx` is opened again inside the `MutatePart`
--- counter scope. That happens in one arm but not the other, and it cancels the single `FileOpen`
+-- counter scope. That happens in one arm but not the other, and it cancels the single read
 -- that separates the cold arm from the warm control.
 
 -- Cold arm: the mutation's cloned part arrives with its sizes not yet computed.
@@ -109,27 +110,28 @@ FROM system.part_log
 WHERE database = currentDatabase() AND table LIKE 'packed_commit_%' AND event_type = 'MutatePart';
 
 -- The warm control computes the sizes when it loads the cloned part, so its `MutatePart` row always
--- contains that one archive read. The cold arm must contain strictly fewer file opens, because
+-- contains that one archive read. The cold arm must contain strictly fewer reads, because
 -- after the fix it does not read the archive at all: not when loading (the sizes stay lazy) and not
 -- in the commit (the aggregates are dropped instead of updated). Before the fix it read in the
--- commit, so it opened the same number of files as the control.
+-- commit, so it made the same number of reads as the control.
 --
 -- Strictly fewer, not "no more than": the unfixed build reads exactly as much as the control, so a
 -- "no more than" assertion would hold on both builds and the test would prove nothing.
 --
--- `FileOpen` is the counter because it does not depend on which reader implementation serves the
+-- `S3GetObject` is the counter because it does not depend on which reader implementation serves the
 -- read, so the assertion survives `local_filesystem_read_method` and `remote_filesystem_read_method`
--- randomization.
-SELECT 'fewer_file_open',
-    maxIf(ProfileEvents['FileOpen'], table = 'packed_commit_cold')
-   < maxIf(ProfileEvents['FileOpen'], table = 'packed_commit_warm')
+-- randomization. `FileOpen` does not count these reads: the local metadata file of an archive is opened
+-- once per part, and the other reads of the cloned part already opened it.
+SELECT 'fewer_s3_get_object',
+    maxIf(ProfileEvents['S3GetObject'], table = 'packed_commit_cold')
+   < maxIf(ProfileEvents['S3GetObject'], table = 'packed_commit_warm')
 FROM system.part_log
 WHERE database = currentDatabase() AND table LIKE 'packed_commit_%' AND event_type = 'MutatePart';
 
 -- The same statement in bytes moved through `ThreadPoolRemoteFSReader::execute`, which as noted above
 -- runs synchronously on the mutation thread here, so the `MutatePart` row collects it.
 --
--- It is a second read-volume signal beside `FileOpen`, not the scheduling observable: the
+-- It is a second read-volume signal beside `S3GetObject`, not the scheduling observable: the
 -- `MutatePart` row collects the same increment also when a pool worker of the mutation makes the
 -- read. The claim that the read is handed to a pool, and so can raise
 -- `CANNOT_SCHEDULE_TASK`, is carried by the fix's rationale and by the boundary probe instead.

@@ -337,18 +337,36 @@ void DiskEncrypted::copyFile(
 }
 
 
+static std::optional<size_t> addHeaderSizeToReadHint(std::optional<size_t> read_hint)
+{
+    if (read_hint && *read_hint > 0)
+        return *read_hint + FileEncryption::Header::kSize;
+    return read_hint;
+}
+
 void DiskEncrypted::prepareRead(
     const String & path,
     const ReadSettings & settings,
     std::optional<size_t> read_hint,
     ReadPipeline & pipeline) const
 {
-    if (read_hint && *read_hint > 0)
-        read_hint = *read_hint + FileEncryption::Header::kSize;
+    delegate->prepareRead(wrappedPath(path), settings, addHeaderSizeToReadHint(read_hint), pipeline);
+    addDecryptionStages(path, settings, pipeline);
+}
 
-    auto wrapped_path = wrappedPath(path);
-    delegate->prepareRead(wrapped_path, settings, read_hint, pipeline);
+void DiskEncrypted::prepareReadFromObjects(
+    const String & path,
+    const StoredObjects & objects,
+    const ReadSettings & settings,
+    std::optional<size_t> read_hint,
+    ReadPipeline & pipeline) const
+{
+    delegate->prepareReadFromObjects(wrappedPath(path), objects, settings, addHeaderSizeToReadHint(read_hint), pipeline);
+    addDecryptionStages(path, settings, pipeline);
+}
 
+void DiskEncrypted::addDecryptionStages(const String & path, const ReadSettings & settings, ReadPipeline & pipeline) const
+{
     auto encryption_settings = current_settings.get();
     pipeline.needDecryption(
         path,

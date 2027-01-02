@@ -586,6 +586,7 @@ void DataPartStorageOnDiskPacked::commitTransaction()
 
     if (!reader.get())
         reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), getRelativeDataPath(), getReadSettings()));
+    reader.get()->rememberLocation();
 }
 
 void DataPartStorageOnDiskPacked::undoTransaction()
@@ -665,8 +666,12 @@ TransactionCommitOutcomeVariant DataPartStorageOnDiskPacked::tryCommitTransactio
         transaction.reset();
         is_precommitted = false;
 
-        if (!reader.get() && isSuccessfulOutcome(result))
-            reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), getRelativeDataPath(), getReadSettings()));
+        if (isSuccessfulOutcome(result))
+        {
+            if (!reader.get())
+                reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), getRelativeDataPath(), getReadSettings()));
+            reader.get()->rememberLocation();
+        }
     }
 
     return result;
@@ -729,9 +734,9 @@ void DataPartStorageOnDiskPacked::copyInvalidatedSystemColumnsFile(
 
 void DataPartStorageOnDiskPacked::resetReader(const ReadSettings & read_settings)
 {
-    /// The reader caches only the archive index, which is path-independent: a rename or move does
-    /// not change the offsets inside data.packed, and reads resolve the archive's current location
-    /// through readFile. So there is nothing to refresh on relocation, and the skip-indices
+    /// The archive index of the reader is path-independent: a rename or move does not change the
+    /// offsets inside data.packed, and readFile looks up the blobs again when the disk or the path
+    /// has changed. So there is nothing to refresh on relocation, and the skip-indices
     /// overlay (also path-independent) does not need dropping either. Only load the reader once,
     /// when it has not been initialized yet.
     if (reader.get())
@@ -739,7 +744,10 @@ void DataPartStorageOnDiskPacked::resetReader(const ReadSettings & read_settings
 
     auto data_path = getRelativeDataPath();
     if (volume->getDisk()->existsFile(data_path))
+    {
         reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), data_path, read_settings));
+        reader.get()->rememberLocation();
+    }
 }
 
 std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskPacked::getSkipIndicesPackedReader() const

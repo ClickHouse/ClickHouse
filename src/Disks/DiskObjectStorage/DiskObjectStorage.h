@@ -172,6 +172,13 @@ public:
         std::optional<size_t> read_hint,
         ReadPipeline & pipeline) const override;
 
+    void prepareReadFromObjects(
+        const String & path,
+        const StoredObjects & objects,
+        const ReadSettings & settings,
+        std::optional<size_t> read_hint,
+        ReadPipeline & pipeline) const override;
+
     std::unique_ptr<ReadBufferFromFileBase> readFileIfExists(
         const String & path,
         const ReadSettings & settings,
