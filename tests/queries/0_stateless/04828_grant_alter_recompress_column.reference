@@ -1,0 +1,10 @@
+no recompress privilege:
+ACCESS_DENIED
+privilege on another column:
+ACCESS_DENIED
+privilege on the target column only:
+ACCESS_DENIED
+recompress column privilege:
+OK
+column group privilege:
+OK
