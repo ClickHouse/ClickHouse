@@ -1,0 +1,7 @@
+1	1
+d	Dynamic	1
+s	String	0
+v	Variant(String, UInt64)	1
+d	Dynamic	1	1
+s	String	0	0
+v	Variant(String, UInt64)	1	1
