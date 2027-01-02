@@ -328,11 +328,11 @@ public:
         getMetadata()->alter(params, context, storage_id, catalog);
     }
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageObjectStorageConfiguration::CredentialsConfigurationCallback refresh_credentials_callback) override
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override
     {
         if (ready_object_storage)
             return ready_object_storage;
-        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, refresh_credentials_callback);
+        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, credentials_provider);
     }
 
     void check(ContextPtr context) override
