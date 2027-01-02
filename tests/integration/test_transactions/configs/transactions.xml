@@ -1,6 +1,11 @@
 <clickhouse>
     <allow_experimental_transactions>42</allow_experimental_transactions>
 
+    <transaction_log>
+        <!-- A server that can keep the newest entries of the log must not: a test waits for its truncation. -->
+        <csn_log_retention>0</csn_log_retention>
+    </transaction_log>
+
     <merge_tree>
         <old_parts_lifetime>100500</old_parts_lifetime>
         <remove_rolled_back_parts_immediately>0</remove_rolled_back_parts_immediately>
