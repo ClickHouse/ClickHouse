@@ -196,6 +196,7 @@ namespace Setting
     extern const SettingsDistributedProductMode distributed_product_mode;
     extern const SettingsUInt64 distributed_push_down_limit;
     extern const SettingsBool extremes;
+    extern const SettingsBool final;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsBool insert_distributed_one_random_shard;
@@ -983,6 +984,11 @@ bool StorageDistributed::useDistributedPlanForReading(const ContextPtr & local_c
         /// `make_distributed_plan` distributes a plain `ReadFromRemote` itself.
         && !settings[Setting::make_distributed_plan]
         && !settings[Setting::distributed_group_by_no_merge]
+        /// The setting `final` adds `FINAL` only to the tables that support it, which the initiator
+        /// does not know for the remote table: `AutoFinalOnQueryPass` skips remote storages and the
+        /// shard reads the serialized `ReadFromTableStep` with its modifiers as they are. The legacy
+        /// path sends the query with the setting, and each shard applies it to its own table.
+        && !settings[Setting::final]
         /// `distributed_product_mode = 'local'` requires per-shard subquery rewriting.
         && settings[Setting::distributed_product_mode] != DistributedProductMode::LOCAL
         /// The shared per-shard plan carries no replica slice, so with offset-based parallel replicas

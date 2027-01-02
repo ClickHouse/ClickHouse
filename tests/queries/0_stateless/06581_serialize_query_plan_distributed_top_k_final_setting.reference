@@ -1,0 +1,15 @@
+-- final = 1 keeps the classic path, which merges the sorted streams of the shards
+1
+1	2
+1	2
+-- explicit FINAL
+1	2
+1	2
+-- optimization disabled
+1	2
+1	2
+-- no FINAL
+1	1
+1	1
+1	2
+1	2
