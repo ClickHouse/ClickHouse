@@ -443,7 +443,7 @@ struct AdaptiveSharedCombiner::Generation
     /// would update counts or ranks at scattered offsets. Each group needs at least two
     /// producers and room for the same key range. Each extra group can stage its own first
     /// records and rank improvements. Limit those duplicates to one per unused sample slot.
-    size_t chooseTableCount(const Layout & shape, size_t producer_count) const
+    [[nodiscard]] size_t chooseTableCount(const Layout & shape, size_t producer_count) const
     {
         if (2 * window.scattered_updates < window.records)
             return 1;
