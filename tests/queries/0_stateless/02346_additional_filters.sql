@@ -109,3 +109,71 @@ select * from (select x + 1 as a, y from table_1 union all select x as a, y from
 select * from table_1 order by x settings additional_result_filter='x in (select number from numbers(3))';
 select count() as c from table_1 settings additional_result_filter='c in (select 4)';
 select count() as c from table_1 settings additional_result_filter='c in (select 3)';
+
+-- { echoOff }
+
+drop table if exists atf_merge_outer;
+drop table if exists atf_merge;
+drop table if exists atf_merge2;
+drop table if exists atf_merge_dist;
+drop table if exists atf_merge_big;
+drop table if exists atf_remote_dist;
+drop table if exists atf_remote_dist2;
+drop table if exists atf_big_dist;
+drop table if exists atf_local;
+drop table if exists atf_remote;
+drop table if exists atf_big;
+drop table if exists atf_merge_phys;
+drop table if exists atf_phys_dist;
+drop table if exists atf_phys;
+drop table if exists atf_local_coin;
+
+create table atf_local (key Int32, value Int32) engine = MergeTree order by key;
+create table atf_remote (key Int32, value Int32) engine = MergeTree order by key;
+insert into atf_local values (1, 10), (2, 20);
+insert into atf_remote values (5, 50), (6, 60);
+create table atf_remote_dist as atf_remote engine = Distributed(test_shard_localhost, currentDatabase(), atf_remote);
+create table atf_remote_dist2 as atf_remote engine = Distributed(test_cluster_two_shards, currentDatabase(), atf_remote);
+create table atf_merge as atf_local engine = Merge(currentDatabase(), '^(atf_local|atf_remote_dist)$');
+create table atf_merge2 as atf_local engine = Merge(currentDatabase(), '^(atf_local|atf_remote_dist2)$');
+create table atf_merge_dist as atf_local engine = Merge(currentDatabase(), '^atf_remote_dist2$');
+create table atf_merge_outer as atf_local engine = Merge(currentDatabase(), '^atf_merge$');
+
+-- additional_table_filters of a Merge table applies to all its tables, also next to a Distributed one
+-- { echoOn }
+select key, value from atf_merge order by key settings additional_table_filters = {'atf_merge' : 'value >= 20'};
+select value >= 20, count() from atf_merge group by 1 order by 1 settings additional_table_filters = {'atf_merge' : 'value >= 20'};
+select key, value from atf_merge order by key settings additional_table_filters = {'atf_merge' : 'value >= 20', 'atf_local' : 'value < 20'};
+select count() from atf_merge2 settings additional_table_filters = {'atf_merge2' : 'value >= 20'};
+select count() from merge(currentDatabase(), '^(atf_local|atf_remote_dist)$') as m settings additional_table_filters = {'m' : 'value >= 20'};
+select count() from atf_merge_outer settings additional_table_filters = {'atf_merge_outer' : 'value >= 20'};
+select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 55'};
+select count() > 0 from (explain select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 20'}) where explain ilike '%MergingAggregated%';
+
+-- { echoOff }
+
+create table atf_big (key Int32, value Int32, coin UInt8 alias rand64() % 2, tup Tuple(b UInt8), `tup.b` UInt8 alias rand64() % 2) engine = MergeTree order by key;
+insert into atf_big (key, value) select number, number from numbers(100000);
+create table atf_big_dist as atf_big engine = Distributed(test_shard_localhost, currentDatabase(), atf_big);
+create table atf_merge_big as atf_big engine = Merge(currentDatabase(), '^(atf_local|atf_big_dist)$');
+
+-- the filter is applied once: a non-deterministic filter keeps about half of the rows
+-- { echoOn }
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
+select count() between 45000 and 55000 from atf_merge_big array join [1] as one settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'coin = 0'};
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : '`tup.b` = 0'};
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'arrayReduce(\'groupArraySample(1)\', [0, 1])[1] = 0'};
+
+-- { echoOff }
+
+create table atf_local_coin (key Int32, value Int32, coin UInt8) engine = MergeTree order by key;
+insert into atf_local_coin values (1, 10, 1);
+create table atf_phys as atf_local_coin;
+insert into atf_phys select number, number, number % 2 from numbers(100000);
+create table atf_phys_dist (key Int32, value Int32, coin UInt8 alias rand64() % 2) engine = Distributed(test_shard_localhost, currentDatabase(), atf_phys);
+create table atf_merge_phys as atf_local_coin engine = Merge(currentDatabase(), '^(atf_local_coin|atf_phys_dist)$');
+
+-- also when only the underlying table declares the ALIAS column
+-- { echoOn }
+select count() between 45000 and 55000 from atf_merge_phys settings additional_table_filters = {'atf_merge_phys' : 'coin = 0'};
