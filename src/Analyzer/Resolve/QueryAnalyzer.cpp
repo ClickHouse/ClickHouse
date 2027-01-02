@@ -3492,7 +3492,8 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
 {
     if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
     {
-        node = replace_transformer->findReplacementExpression(column_name)->clone();
+        /// With `enable_case_insensitive_syntax`, the replacements are found by the lower-cased name.
+        node = replace_transformer->findReplacementExpression(CaseInsensitiveResolution::getNameKey(column_name, scope))->clone();
         return resolveExpressionNode(node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
     }
 
@@ -3566,14 +3567,16 @@ QueryTreeNodePtr QueryAnalyzer::tryGetTransformerOfNeededNode(
 
     if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
     {
+        /// With `enable_case_insensitive_syntax`, the replacements are found by the lower-cased name.
+        String name_key = CaseInsensitiveResolution::getNameKey(column_name, scope);
         auto element = tryGetUntupledElementAsWritten(
-            replace_transformer->findReplacementExpression(column_name), node_to_resolve->node, node_to_resolve->nodes_count, scope);
+            replace_transformer->findReplacementExpression(name_key), node_to_resolve->node, node_to_resolve->nodes_count, scope);
         if (!element)
             return transformer;
 
         node_to_resolve->only_needed_node_is_resolved = true;
         return std::make_shared<ReplaceColumnTransformerNode>(
-            std::vector<ReplaceColumnTransformerNode::Replacement>{{column_name, std::move(element)}}, false /*is_strict*/);
+            std::vector<ReplaceColumnTransformerNode::Replacement>{{std::move(name_key), std::move(element)}}, false /*is_strict*/);
     }
 
     const auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>();
@@ -4727,7 +4730,7 @@ QueryTreeNodePtr QueryAnalyzer::tryResolveExpressionArgumentBeforeAggregation(
     if (is_whole_argument)
         return argument_it->second;
 
-    return identifier_resolver.tryResolveIdentifierFromCompoundExpression(identifier, 1 /*identifier_bind_size*/, argument_it->second, {}, lambda_scope);
+    return identifier_resolver.tryResolveIdentifierFromCompoundExpression(identifier_lookup, 1 /*identifier_bind_size*/, argument_it->second, {}, lambda_scope);
 }
 
 namespace
