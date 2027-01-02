@@ -1,0 +1,43 @@
+-- the constant is the sort key
+UTC	1970-01-01 00:00:01
+UTC	1970-01-01 00:00:01
+UTC	1970-01-01 00:00:02
+UTC	1970-01-01 00:00:02
+UTC	1970-01-01 00:00:01
+UTC	1970-01-01 00:00:01
+UTC	1970-01-01 00:00:02
+UTC	1970-01-01 00:00:02
+a\0\0	3
+a\0\0	3
+b\0\0	3
+b\0\0	3
+a\0\0	FixedString(3)
+a\0\0	FixedString(3)
+b\0\0	FixedString(3)
+b\0\0	FixedString(3)
+-- the constant is an argument of the sort key
+3	1\0\0	a\0\0
+3	1\0\0	a\0\0
+3	2\0\0	b\0\0
+3	2\0\0	b\0\0
+-- above a join
+UTC	1970-01-01 00:00:02	b
+UTC	1970-01-01 00:00:02	b
+-- a constant of the right side of a LEFT JOIN is not a constant above the join
+1	a	0	0
+1	a	0	0
+2	b	5	5
+2	b	5	5
+-- the columns are read lazily on both shards
+2
+2
+2
+-- a filter that PREWHERE has cut
+3	a\0\0	[1,2]
+3	a\0\0	[1,2]
+3	b\0\0	[3]
+3	b\0\0	[3]
+2
+-- above ARRAY JOIN in a distributed plan
+3	ax\0
+3	bx\0
