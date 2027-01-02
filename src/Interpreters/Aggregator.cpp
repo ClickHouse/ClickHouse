@@ -3100,7 +3100,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     const std::atomic<bool> * is_cancelled) const
 {
     /// The buckets of a two-level table must not grow together past the threshold of external aggregation.
-    TwoLevelHashTableGroupedGrowthMemoryThreshold grouped_growth_memory_threshold(params.max_bytes_before_external_group_by);
+    TwoLevelHashTableGroupedGrowthMemoryThreshold grouped_growth_memory_threshold(params.settings.max_bytes_before_external_group_by);
 
     /// A replacement pays off only if another block arrives. A spill between blocks may already
     /// have emptied the table and put the producer back into its learning phase.
@@ -3541,7 +3541,7 @@ size_t Aggregator::spill(AggregatedDataVariants & data_variants, bool no_more_ke
         return 0;
 
     /// The buckets of a two-level table must not grow together past the threshold of external aggregation.
-    TwoLevelHashTableGroupedGrowthMemoryThreshold grouped_growth_memory_threshold(params.max_bytes_before_external_group_by);
+    TwoLevelHashTableGroupedGrowthMemoryThreshold grouped_growth_memory_threshold(params.settings.max_bytes_before_external_group_by);
 
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     switchToOwnTracker(data_variants, memory_tracker_switcher);
@@ -7438,7 +7438,7 @@ void Aggregator::mergeWithoutKeyStreamsImpl(
 bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_overflows, AggregatedDataVariants & result, bool & no_more_keys, std::atomic<bool> & is_cancelled) const
 {
     /// The buckets of a two-level table must not grow together past the threshold of external aggregation.
-    TwoLevelHashTableGroupedGrowthMemoryThreshold grouped_growth_memory_threshold(params.max_bytes_before_external_group_by);
+    TwoLevelHashTableGroupedGrowthMemoryThreshold grouped_growth_memory_threshold(params.settings.max_bytes_before_external_group_by);
     /// `result` will destroy the states of aggregate functions in the destructor
     result.aggregator = this;
 
