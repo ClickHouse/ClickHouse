@@ -23,6 +23,8 @@ struct ExternalDistinctTraits
     static constexpr const char * transform_name = "ExternalDistinctTransform";
     static constexpr const char * merge_transform_name = "DistinctSortedTransform";
     static constexpr const char * operator_name = "DISTINCT";
+    /// A preview keeps the first row of each key, like the final result.
+    static constexpr bool supports_query_result_previews = true;
 
     static Filter createFilter(const Block & header, const GroupLimitParams & params, const IProcessor & /*owner*/)
     {

@@ -612,6 +612,9 @@ public:
     /// Override and return true if function needs to depend on the state of the data.
     virtual bool isStateful() const { return false; }
 
+    /// See `IFunctionBase::hasObservableSideEffects`. Used by the `Dynamic` and `Variant` adaptors,
+    /// which build the actual function for each type inside the column only during execution.
+    virtual bool hasObservableSideEffects() const { return false; }
     /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
     virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
 

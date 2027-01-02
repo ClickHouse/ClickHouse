@@ -1,5 +1,6 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/QueryResultPreview.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -184,7 +185,8 @@ public:
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
         bool sort_totals = false,
-        bool with_ties = false);
+        bool with_ties = false,
+        const QueryResultPreviewsSettings * query_result_previews_settings = nullptr);
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
@@ -243,7 +245,11 @@ private:
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
         const PositionalSortDescription & result_sort_desc,
-        UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties);
+        UInt64 limit_,
+        TopKThresholdTrackerPtr threshold_tracker,
+        bool sort_totals,
+        bool with_ties,
+        const QueryResultPreviewsSettings * query_result_previews_settings);
 
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
@@ -260,7 +266,8 @@ private:
         const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
-        bool skip_partial_sort = false);
+        bool skip_partial_sort = false,
+        const QueryResultPreviewsSettings * query_result_previews_settings = nullptr);
 
     /// A sort description with positions in the input header. The sort does not use `WITH FILL`, which `FillingStep` does,
     /// but `EXPLAIN` and the serialized plan have it.

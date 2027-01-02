@@ -1,0 +1,14 @@
+--- a single aggregation
+has previews
+10000000
+--- UNION ALL of two aggregations
+no previews
+10000000
+10000000
+--- UNION ALL of an aggregation and a branch without previews
+no previews
+1
+10000000
+--- the result of UNION ALL
+10000000
+49999995000000

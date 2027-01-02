@@ -18,6 +18,8 @@ public:
     {
     }
 
+    bool recalculatesFrames() const override { return true; }
+
     void resetPartition() override
     {
         state.recreate();

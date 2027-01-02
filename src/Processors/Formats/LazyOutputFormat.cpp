@@ -1,6 +1,7 @@
 #include <IO/NullWriteBuffer.h>
 #include <Processors/Formats/LazyOutputFormat.h>
 #include <Processors/Port.h>
+#include <Processors/QueryResultPreview.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 
@@ -12,8 +13,8 @@ namespace DB
 
 NullWriteBuffer LazyOutputFormat::out;
 
-LazyOutputFormat::LazyOutputFormat(SharedHeader header)
-    : IOutputFormat(std::move(header), out), queue(2)
+LazyOutputFormat::LazyOutputFormat(SharedHeader header, bool with_query_result_previews_)
+    : IOutputFormat(std::move(header), out), queue(2), with_query_result_previews(with_query_result_previews_)
 {
 }
 
@@ -40,7 +41,9 @@ Chunk LazyOutputFormat::getChunk(UInt64 milliseconds)
         }
     }
 
-    if (chunk)
+    /// Query result previews (see `QueryResultPreview.h`) are not part of the result and must not
+    /// count towards the rows and bytes of `ProfileInfo`.
+    if (chunk && !isQueryResultPreview(chunk))
         info.update(chunk.getNumRows(), chunk.allocatedBytes());
 
     return chunk;
@@ -48,7 +51,12 @@ Chunk LazyOutputFormat::getChunk(UInt64 milliseconds)
 
 void LazyOutputFormat::consume(Chunk chunk)
 {
-    /// This is the only producer, so a free place stays free.
+    enqueue(std::move(chunk));
+}
+
+void LazyOutputFormat::enqueue(Chunk chunk)
+{
+    /// This is the only producer (results and previews are both pushed by the format), so a free place stays free.
     std::optional<CPULeaseParkGuard> park;
     if (queue.size() >= queue.maxFill())
         park.emplace();

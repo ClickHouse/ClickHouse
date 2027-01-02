@@ -15,7 +15,9 @@ class LazyOutputFormat : public IOutputFormat
 {
 
 public:
-    explicit LazyOutputFormat(SharedHeader header);
+    /// `with_query_result_previews` must be set only by consumers that tell preview chunks apart
+    /// from the result (by `Block::info.is_preview`), such as `TCPHandler` and `LocalConnection`.
+    explicit LazyOutputFormat(SharedHeader header, bool with_query_result_previews_ = false);
 
     String getName() const override { return "LazyOutputFormat"; }
 
@@ -63,15 +65,35 @@ public:
     bool expectMaterializedColumns() const override { return false; }
     bool supportsSpecialSerializationKinds() const override { return true; }
 
+    /// Preview chunks are queued like data (keeping their annotation) and delivered to the client
+    /// by the native protocol as `PreviewData` packets (see `TCPHandler`). Only when the consumer
+    /// asked for them: other consumers (scalar subqueries, gRPC, Prometheus) would take a preview
+    /// for a part of the result.
+    bool canWriteQueryResultPreviews() const override { return with_query_result_previews; }
+
 protected:
     void consume(Chunk chunk) override;
+
+    void consumeQueryResultPreview(Chunk chunk) override
+    {
+        /// Previews precede the result: once a chunk of the result has been queued, a preview is
+        /// stale, and the native protocol must not send `PreviewData` after `Data` (the same guard
+        /// as in `IOutputFormat::consumeQueryResultPreview`). A preview can still arrive late, for
+        /// example from another input of `IMergingTransformBase` after it has pushed its output.
+        if (finalized || !need_write_prefix)
+            return;
+        enqueue(std::move(chunk));
+    }
 
     void consumeTotals(Chunk chunk) override { totals = std::move(chunk); }
     void consumeExtremes(Chunk chunk) override { extremes = std::move(chunk); }
 
 private:
+    /// Queues a chunk of the result or a preview, parking the CPU lease while the queue is full.
+    void enqueue(Chunk chunk);
 
     ConcurrentBoundedQueue<Chunk> queue;
+    const bool with_query_result_previews;
     std::atomic<bool> keep_queued_chunks_on_cancel{false};
     Chunk totals;
     Chunk extremes;

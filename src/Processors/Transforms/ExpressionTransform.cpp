@@ -5,6 +5,7 @@
 #include <memory>
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
+#include <Processors/QueryResultPreview.h>
 
 
 namespace DB
@@ -54,6 +55,30 @@ ExpressionTransform::ExpressionTransform(
 
 void ExpressionTransform::transform(Chunk & chunk)
 {
+    const auto preview = chunk.getChunkInfos().get<QueryResultPreviewInfo>();
+    if (!preview)
+    {
+        executeExpression(chunk);
+        return;
+    }
+
+    /// A function may throw on the intermediate values of a preview (see `QueryResultPreview.h`).
+    /// Then the preview is dropped: nothing is pushed, not even an empty chunk, which would lose
+    /// the preview marker and reach the main output format as part of the real result.
+    try
+    {
+        executeExpression(chunk);
+    }
+    catch (const Exception & e)
+    {
+        onQueryResultPreviewEvaluationError(e, *preview, isCancelled());
+        chunk.clear();
+        dropOutput();
+    }
+}
+
+void ExpressionTransform::executeExpression(Chunk & chunk)
+{
     size_t num_rows = chunk.getNumRows();
 
     if (isCancelled())
@@ -75,6 +100,11 @@ void ExpressionTransform::transform(Chunk & chunk)
 
     if (updater)
         updater->recordOutputChunk(chunk, getOutputPort().getHeader());
+}
+
+bool ExpressionTransform::supportsQueryResultPreviews() const
+{
+    return canEvaluateOnQueryResultPreviews(expression->getActionsDAG());
 }
 
 void ExpressionTransform::onCancel() noexcept
