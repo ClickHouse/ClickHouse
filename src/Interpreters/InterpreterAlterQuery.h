@@ -65,6 +65,8 @@ public:
 
 private:
     [[nodiscard]] AccessRightsElements getRequiredAccess(const StoragePtr & storage) const;
+    [[nodiscard]] AccessRightsElements getRequiredAccess(
+        const StoragePtr & storage, const String & database, const String & table, const ASTs & commands) const;
 
     /// Adds the grants `processSQLSecurityOption` demands for the view's stored SQL security, so replacing the
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.

@@ -72,6 +72,8 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
+#include <functional>
+
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
@@ -634,7 +636,12 @@ void checkStatisticsMutationsAreAllowed(const MutationCommands & commands, const
     }
 }
 
-BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context, bool no_ddl_lock)
+BlockIO runCommandSegments(
+    CommandSegments & segments,
+    const StoragePtr & table,
+    const ContextPtr & context,
+    bool no_ddl_lock,
+    const std::function<void(const AlterCommands &)> & check_access)
 {
     BlockIO res;
     const auto & settings = context->getSettingsRef();
@@ -674,6 +681,8 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             /// then all repopulate from the metadata committed as of holding the lock.
             if (auto metadata_cache = context->getQueryMetadataCache())
                 metadata_cache->clear();
+            /// The access was checked without the lock, and the columns may have changed since.
+            check_access(*alter_commands);
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
             alter_commands->validate(table, context);
 
@@ -1158,7 +1167,19 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// would invert the lock order of RENAME/EXCHANGE/DROP.
     }
 
-    return runCommandSegments(segments, table, getContext(), alter.no_ddl_lock);
+    auto check_access = [&](const AlterCommands & commands)
+    {
+        if (skip_access_check)
+            return;
+        ASTs command_asts;
+        for (const auto & command : commands)
+            command_asts.push_back(command.ast);
+        /// The grants belong to the name, and the table may have been renamed since the first check.
+        const auto current_id = table->getStorageID();
+        getContext()->checkAccess(
+            getRequiredAccess(resolveStorageProxyLoading(table), current_id.database_name, current_id.table_name, command_asts));
+    };
+    return runCommandSegments(segments, table, getContext(), alter.no_ddl_lock, check_access);
 }
 
 BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
@@ -1356,6 +1377,13 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
 
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
+    const auto & alter = query_ptr->as<ASTAlterQuery &>();
+    return getRequiredAccess(storage, alter.getDatabase(), alter.getTable(), alter.command_list->children);
+}
+
+AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
+    const StoragePtr & storage, const String & database, const String & table, const ASTs & commands) const
+{
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
     const auto row_exists_column_kind = getRowExistsColumnKind(storage, getContext());
@@ -1369,7 +1397,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     /// `processSQLSecurityOption` has already authorized exactly that. The stored security then says
     /// nothing about the body being written, so it must not add a requirement of its own.
     const bool sql_security_is_being_replaced = std::ranges::any_of(
-        alter.command_list->children,
+        commands,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
     /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
@@ -1380,17 +1408,17 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
         : StorageMetadataHandle{};
     NameSet columns_added_by_statement;
-    for (const auto & child : alter.command_list->children)
+    for (const auto & child : commands)
     {
         const auto & command = child->as<ASTAlterCommand &>();
         /// `ON LOCAL GROUP` on a view changes its refresh settings, which is what `MODIFY REFRESH` is granted for.
         /// Only the settings commands can have it. Other commands with the flag keep their own access.
         const bool is_settings_command = command.type == ASTAlterCommand::MODIFY_SETTING || command.type == ASTAlterCommand::RESET_SETTING;
         if (is_settings_command && command.on_local_group && storage && storage->isView())
-            required_access.emplace_back(AccessType::ALTER_VIEW_MODIFY_REFRESH, alter.getDatabase(), alter.getTable());
+            required_access.emplace_back(AccessType::ALTER_VIEW_MODIFY_REFRESH, database, table);
         else
             required_access.append_range(getRequiredAccessForCommand(
-                command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
+                command, database, table, row_exists_column_kind, context_for_source,
                 storage && alter.cluster.empty() ? storage->getName() : ""));
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
@@ -1400,19 +1428,19 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         {
             /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
             if (alter.cluster.empty())
-                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+                addRequiredSelectForSamplingKey(required_access, command, database, table, storage, getContext());
             else
-                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+                required_access.emplace_back(AccessType::SELECT, database, table);
         }
 
         if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_column_kind); !expressions.empty())
         {
             const Names columns_read = getColumnsReadByExpressionsOverTable(
-                expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
+                expressions, StorageID(database, table), metadata, getContext(), columns_added_by_statement);
             if (!columns_read.empty())
-                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+                required_access.emplace_back(AccessType::SELECT, database, table, columns_read);
             if (mayReadAnyColumn(expressions, getContext()))
-                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+                required_access.emplace_back(AccessType::SELECT, database, table);
         }
 
         /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. The name of a virtual column reads that one after

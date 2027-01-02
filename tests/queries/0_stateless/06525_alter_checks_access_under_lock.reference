@@ -1,0 +1,15 @@
+-- a column that reads another column than at the first check
+ACCESS_DENIED
+['n.x']
+UNKNOWN_IDENTIFIER
+-- the table is renamed while a mutation of the statement runs
+ACCESS_DENIED
+['id','n']
+-- allowed: a mutation reads a column of the same statement, and the statement goes on
+new
+-- refused: a command after the mutation reads such a column, which exists by then
+ACCESS_DENIED
+['id','n','z','w']
+-- the table is renamed while the statement waits for a mutation of the table
+CANNOT_ASSIGN_ALTER
+['id','v','n']

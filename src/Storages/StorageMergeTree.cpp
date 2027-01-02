@@ -211,6 +211,7 @@ namespace ErrorCodes
     extern const int NOT_ENOUGH_SPACE;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int CANNOT_ASSIGN_ALTER;
     extern const int CANNOT_ASSIGN_OPTIMIZE;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNKNOWN_POLICY;
@@ -1432,7 +1433,7 @@ void StorageMergeTree::alter(
         }
 
         /// Waiting for a mutation takes as long as the mutation runs, so the guard is not held for it.
-        /// It is re-acquired under the table locks and re-resolves the table, a concurrent DROP can win.
+        /// It is re-acquired under the table locks, a concurrent DROP or RENAME can win.
         auto wait_for_mutation_unguarded = [&](Int64 version_to_wait)
         {
             const bool reacquire = ddl_guard != nullptr;
@@ -1442,7 +1443,11 @@ void StorageMergeTree::alter(
             {
                 ddl_guard = DatabaseCatalog::instance().getDDLGuardForStorage(
                     shared_from_this(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
-                table_id = getStorageID();
+                /// The grants and the row policies were checked for the name that the table had before the wait.
+                if (getStorageID().getQualifiedName() != table_id.getQualifiedName())
+                    throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                        "Cannot alter table {} because it was renamed while the query was waiting for a mutation",
+                        table_id.getNameForLogs());
             }
         };
 
