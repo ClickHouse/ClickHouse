@@ -4831,7 +4831,9 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// on the full table scan should not cause an immediate failure.
     bool projection_parts_exist = std::any_of(res_parts.begin(), res_parts.end(), [](const auto & part) { return part.data_part->isProjectionPart(); });
     bool has_projections = metadata_snapshot->hasProjections() || projection_parts_exist || find_exact_ranges;
-    bool support_projection_optimization = settings[Setting::parallel_replicas_support_projection] && (has_projections || find_exact_ranges);
+    const auto & local_plan_settings = ClusterProxy::getParallelReplicasLocalPlanSettings(context_);
+    bool support_projection_optimization
+        = local_plan_settings[Setting::parallel_replicas_support_projection] && (has_projections || find_exact_ranges);
 
     auto reader_settings = MergeTreeReaderSettings::createForQuery(context_, *data_settings_, query_info_);
     if (!allow_query_condition_cache_)
@@ -4885,7 +4887,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// partition limit for the followers.
     const bool skip_index_analysis = context_->canUseParallelReplicasOnFollower() && is_parallel_reading_from_replicas_
         && ClusterProxy::canUseLocalPlanForParallelReplicas(context_)
-        && settings[Setting::parallel_replicas_index_analysis_only_on_coordinator]
+        && local_plan_settings[Setting::parallel_replicas_index_analysis_only_on_coordinator]
         /// If parallel replicas support projection optimization, selected_marks will be used to determine the optimal projection.
         && !support_projection_optimization;
 

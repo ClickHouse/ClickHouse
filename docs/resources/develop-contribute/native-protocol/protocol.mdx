@@ -629,7 +629,7 @@ Client → Server, embedded in the Query body (field 2). Gated by `CLIENT_INFO` 
 | 15 | version_patch                | VarUInt | universal    | VERSION_PATCH (v54401), TCP only       | Client patch version |
 | 16 | open_telemetry               | (below) | client       | OPEN_TELEMETRY (v54442)                | Trace context. Clients without tracing send `0`. |
 | 17 | collaborate_with_initiator   | VarUInt | inter-server | PARALLEL_REPLICAS (v54453)             | Bool as VarUInt. External clients send `0`. |
-| 18 | count_participating_replicas | VarUInt | inter-server | PARALLEL_REPLICAS (v54453)             | The number of replicas when the initiator coordinates a parallel replicas read (from revision 54513; `0` below it), else `0`. External clients send `0`. |
+| 18 | count_participating_replicas | VarUInt | inter-server | PARALLEL_REPLICAS (v54453)             | The number of replicas when the initiator coordinates a parallel replicas read (from revision 54518; `0` below it), else `0`. External clients send `0`. |
 | 19 | number_of_current_replica    | VarUInt | inter-server | PARALLEL_REPLICAS (v54453)             | External clients send `0`. |
 | 20 | script_query_number          | VarUInt | client       | QUERY_AND_LINE_NUMBERS (v54475)        | 1-indexed statement position in a multi-statement script. External clients send `0`. |
 | 21 | script_line_number           | VarUInt | client       | QUERY_AND_LINE_NUMBERS (v54475)        | 1-indexed line number within the source script. External clients send `0`. |

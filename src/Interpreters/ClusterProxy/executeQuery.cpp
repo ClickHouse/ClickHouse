@@ -838,13 +838,6 @@ bool hasForeignShardScope(const ContextPtr & context)
     return true;
 }
 
-/// Decided once by the initiator for the whole coordinated read; a nested clause in the shipped text must not change them on a replica.
-static constexpr std::array parallel_replicas_topology_settings{
-    std::string_view{"parallel_replicas_local_plan"},
-    std::string_view{"parallel_replicas_prefer_local_replica"},
-    std::string_view{"parallel_replicas_support_projection"},
-    std::string_view{"parallel_replicas_index_analysis_only_on_coordinator"}};
-
 static ContextMutablePtr updateContextForParallelReplicas(const LoggerPtr & logger, const ContextPtr & context, const UInt64 & shard_num)
 {
     const auto & settings = context->getSettingsRef();
@@ -1231,7 +1224,6 @@ void executeQueryWithParallelReplicas(
     /// (`QueryNode::toAST`). The per-replica context packet is stripped in `updateContextForParallelReplicas`.
     auto forwarded_query_ast = query_ast->clone();
     stripInitiatorOnlySettingsFromQuery(forwarded_query_ast);
-    removeSettingsFromQuery(forwarded_query_ast, parallel_replicas_topology_settings);
 
     auto [cluster, shard_num] = prepareClusterForParallelReplicas(logger, context);
     auto new_context = updateContextForParallelReplicas(logger, context, shard_num);
@@ -1602,9 +1594,16 @@ bool canUseParallelReplicasOnInitiator(const ContextPtr & context)
     return false;
 }
 
+const Settings & getParallelReplicasLocalPlanSettings(const ContextPtr & context)
+{
+    if (context->getClientInfo().collaborate_with_initiator && context->hasQueryContext())
+        return context->getQueryContext()->getSettingsRef();
+    return context->getSettingsRef();
+}
+
 bool canUseLocalPlanForParallelReplicas(const ContextPtr & context)
 {
-    const auto & settings = context->getSettingsRef();
+    const auto & settings = getParallelReplicasLocalPlanSettings(context);
     if (!settings[Setting::parallel_replicas_local_plan] || !settings[Setting::parallel_replicas_prefer_local_replica])
         return false;
 
@@ -1866,7 +1865,6 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
         static constexpr std::array settings_pinned_by_initiator{
             std::string_view{"parallel_replicas_plan_based"}, std::string_view{"automatic_parallel_replicas_mode"}};
         removeSettingsFromQueryTopLevel(new_query_ast, settings_pinned_by_initiator);
-        removeSettingsFromQuery(new_query_ast, parallel_replicas_topology_settings);
 
         /// When a leaf timeout is set, drop 'max_execution_time' / 'timeout_overflow_mode' from the top-level
         /// SETTINGS of the query text (both on the INSERT itself and on the top-level SELECT) so that the leaf

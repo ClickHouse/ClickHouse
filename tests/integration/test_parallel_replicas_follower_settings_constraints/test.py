@@ -47,6 +47,10 @@ def start_cluster():
         for user, settings in USERS.items():
             node.query(f"CREATE USER {user} IDENTIFIED WITH no_password {settings}")
         node.query(f"GRANT SELECT ON default.* TO {', '.join(USERS)}")
+        node.query("CREATE SETTINGS PROFILE local_plan SETTINGS parallel_replicas_local_plan = 1")
+        node.query("CREATE VIEW v AS SELECT k FROM t SETTINGS parallel_replicas_local_plan = 1")
+        node.query("CREATE VIEW v_definer DEFINER = lp_user SQL SECURITY DEFINER AS SELECT k FROM t")
+        node.query("CREATE VIEW v_none SQL SECURITY NONE AS SELECT k FROM t")
         yield cluster
     finally:
         cluster.shutdown()
@@ -61,12 +65,14 @@ def run(query, cluster_name, query_id=None, **settings):
 
 
 # The replicas that finished `query_id`. The initiator cancels a replica that is left when the read of the one-part table `t`
-# is complete, so a coordinated read of `t` has 1 or 2.
-def followers(query_id):
+# is complete, so a coordinated read of `t` has 1 or 2. The body of a view with a definer is logged as a query of the definer:
+# `user`, the user of the replicas, leaves it out.
+def followers(query_id, user="%"):
     node.query("SYSTEM FLUSH LOGS query_log")
     return int(
         node.query(
-            f"SELECT count() FROM system.query_log WHERE initial_query_id = '{query_id}' AND NOT is_initial_query AND type = 'QueryFinish'"
+            f"SELECT count() FROM system.query_log WHERE initial_query_id = '{query_id}' AND NOT is_initial_query AND type = 'QueryFinish' "
+            f"AND user LIKE '{user}'"
         )
     )
 
@@ -131,12 +137,23 @@ def test_replica_takes_initiator_defaults(plan_based):
     assert followers(query_id) in (1, 2)
 
 
-def test_nested_settings_do_not_change_topology():
-    # Checks the query text that is sent to the replicas, which plan-based parallel replicas do not send.
+@pytest.mark.parametrize(
+    "source",
+    [
+        "(SELECT k FROM t SETTINGS parallel_replicas_local_plan = 1)",
+        "(SELECT k FROM t SETTINGS profile = 'local_plan')",
+        "v",
+        "v_definer",
+        "(SELECT k FROM v_none SETTINGS parallel_replicas_local_plan = 1)",
+    ],
+)
+def test_nested_settings_do_not_change_topology(source):
+    # With plan-based parallel replicas the replicas do not see the nested settings: they get a plan, not the query text.
     query_id = str(uuid.uuid4())
-    query = "SELECT count(), sum(k) FROM (SELECT k FROM t SETTINGS parallel_replicas_local_plan = 1)"
-    assert run(query, "rw_pr", query_id=query_id, parallel_replicas_plan_based=0) == "1000\t499500\n"
-    assert followers(query_id) in (1, 2)
+    query = f"SELECT count(), sum(k) FROM {source}"
+    settings = {"parallel_replicas_plan_based": 0, "parallel_replicas_allow_view_over_mergetree": 1}
+    assert run(query, "rw_pr", query_id=query_id, **settings) == "1000\t499500\n"
+    assert followers(query_id, user="rw_user") in (1, 2)
 
 
 @pytest.mark.parametrize("plan_based", [0, 1])

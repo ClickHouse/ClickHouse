@@ -186,6 +186,10 @@ struct LocalPlanParallelReplicasInfo
     std::optional<size_t> local_replica_index;
 };
 
+/// The settings that decide whether the initiator reads through a local plan and what the followers leave to it. A follower takes
+/// them from its query context: a nested `SETTINGS` clause changes only the context of its subquery, not the plan of the initiator.
+const Settings & getParallelReplicasLocalPlanSettings(const ContextPtr & context);
+
 /// Predicate gating the local-plan branch of `executeQueryWithParallelReplicas`. Also evaluated
 /// on followers in `ReadFromMergeTree` so they take the same topology decision as the initiator.
 bool canUseLocalPlanForParallelReplicas(const ContextPtr & context);
