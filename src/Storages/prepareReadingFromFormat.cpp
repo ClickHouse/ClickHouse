@@ -176,7 +176,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     {
         if (supports_tuple_elements)
         {
-            columns_to_read = filterTupleColumnsToRead(info.requested_columns);
+            columns_to_read = filterTupleColumnsToRead(info.requested_columns, &storage_snapshot->metadata->getColumns());
         }
         else if (!columns_to_read.empty())
         {
@@ -296,7 +296,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
     return info;
 }
 
-Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns)
+Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns, const ColumnsDescription * columns)
 {
     /// Format can read tuple element subcolumns, e.g. `t.x` or `t.a.x`.
     /// But we still need to do some processing on the set of requested columns:
@@ -332,7 +332,12 @@ Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns)
         auto & column_info = columns_info[idx];
         column_info.type = column_to_read.getTypeInStorage();
 
-        if (column_to_read.isSubcolumn())
+        /// Read a defaulted tuple as a whole so AddingDefaultsTransform can distinguish a missing
+        /// tuple from a missing field before ExtractColumnsTransform projects the requested elements.
+        const auto * parent = columns && column_to_read.isSubcolumn() && isTuple(column_info.type)
+            ? columns->tryGet(column_to_read.getNameInStorage()) : nullptr;
+        const bool has_tuple_default = parent && parent->default_desc.kind == ColumnDefaultKind::Default && parent->default_desc.expression;
+        if (column_to_read.isSubcolumn() && !has_tuple_default)
         {
             /// Element names may contain dots, so an element whose name prefixes the subcolumn name need not be on its path.
             /// Follow the substreams of the subcolumn the name resolves to, as getColumnFromBlock does.
