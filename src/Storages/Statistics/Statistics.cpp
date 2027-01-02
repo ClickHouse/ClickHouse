@@ -1185,16 +1185,10 @@ StatisticsPtr MergeTreeStatisticsFactory::tryCreateSingle(StatisticsType type, c
     return cit->second(desc, data_type);
 }
 
-ASTPtr parseStatisticsTypes(const String & statistics_types_str)
+ColumnStatisticsDescription::StatisticsTypeDescMap parseColumnStatisticsFromString(const String & str)
 {
     ParserStatisticsType stat_type_parser;
-    return parseQuery(
-        stat_type_parser, "(" + statistics_types_str + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-}
-
-static ColumnStatisticsDescription::StatisticsTypeDescMap parseImplicitStatistics(const String & str)
-{
-    auto stats_ast = parseStatisticsTypes(str);
+    auto stats_ast = parseQuery(stat_type_parser, "(" + str + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
     ColumnStatisticsDescription::StatisticsTypeDescMap result;
 
@@ -1205,7 +1199,7 @@ static ColumnStatisticsDescription::StatisticsTypeDescMap parseImplicitStatistic
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a function for statistic type, got: {}", arg->formatForLogging());
 
         auto stat_type = stringToStatisticsType(arg_func->name);
-        result.emplace(stat_type, SingleStatisticsDescription(stat_type, arg, /*is_implicit_=*/ true));
+        result.emplace(stat_type, SingleStatisticsDescription(stat_type, arg, true));
     }
 
     return result;
@@ -1241,7 +1235,7 @@ void addImplicitStatistics(ColumnsDescription & columns, const String & statisti
     if (statistics_types_str.empty())
         return;
 
-    auto stats_ast_map = parseImplicitStatistics(statistics_types_str);
+    auto stats_ast_map = parseColumnStatisticsFromString(statistics_types_str);
     const auto & factory = MergeTreeStatisticsFactory::instance();
 
     for (const auto & column : columns)

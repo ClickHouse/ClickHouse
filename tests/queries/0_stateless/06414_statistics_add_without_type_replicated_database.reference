@@ -1,1 +1,0 @@
-ADD STATISTICS id TYPE basic, uniq_v2), (ADD STATISTICS arr TYPE basic

@@ -203,8 +203,6 @@ std::vector<std::pair<String, ColumnStatisticsDescription>> ColumnStatisticsDesc
     const auto * stat_definition_ast = definition_ast->as<ASTStatisticsDeclaration>();
     if (!stat_definition_ast)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot cast AST to ASTSingleStatisticsDeclaration");
-    if (!stat_definition_ast->types)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The types of the statistics are not resolved");
 
     StatisticsTypeDescMap statistics_types;
     for (const auto & stat_ast : stat_definition_ast->types->children)

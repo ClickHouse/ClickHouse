@@ -18,12 +18,18 @@ s	basic(auto)
 f	TDigest,basic
 id	TDigest(auto)
 s	
---- Several commands in one ALTER ---
+--- Several commands in one ALTER: each command sees the changes of the previous ones ---
 f	TDigest,basic
-id	TDigest(auto)
-s	
+id	basic
+new_col	TDigest,basic(auto)
+s	basic(auto)
 --- Together with a text index with a preprocessor, which makes the permission check apply all the commands first ---
-f	String	
-id	UInt64	TDigest
-s	String	
-s	basic
+f	String	basic(auto)
+id	UInt64	basic
+new_col	UInt64	TDigest,basic(auto)
+s	String	basic
+--- Through an Alias table ---
+f	String	basic
+id	UInt64	basic
+new_col	UInt64	TDigest,basic(auto)
+s	String	basic
