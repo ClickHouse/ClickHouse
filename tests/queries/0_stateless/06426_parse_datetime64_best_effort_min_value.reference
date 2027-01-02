@@ -1,0 +1,14 @@
+-- the minimum value and the values just above it are parsed
+-9223372036854775808
+-9223372036854775808
+-9223372036854775808
+-9223372036854775808
+-9223372036854775807
+-9223372036100000000
+-9223372036854775808
+-- the same through casts and typed JSON paths with best effort parsing
+-9223372036854775808
+-9223372036854775808
+-- values below the minimum are still rejected
+\N
+\N
