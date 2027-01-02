@@ -1,0 +1,129 @@
+-- values
+1	1	text
+2	7	3
+3	-5	
+-- results
+numbers: same
+strings: same
+paths: same
+raw, has, length, type: same
+generic: same
+two columns: same
+the same call twice: same
+aliases: same
+group by: same
+group by the calls: same
+having: same
+order by: same
+where: same
+prewhere: same
+window: same
+subquery: same
+union: same
+join: same
+lambda: same
+lambda uses keys: same
+constant: same
+nested: same
+nullable: same
+projection: same
+remote: same
+rapidjson: same
+limit: same
+interpolate: same
+interpolate group by: same
+constant column: same
+constant column aggregated: same
+shared where: same
+shared prewhere: same
+top n: same
+order by and projection: same
+window and projection: same
+short-circuit: same
+where and other calls: same
+qualify: same
+limit until: same
+limit after: same
+grouped top n: same
+grouped having: same
+grouped projection: same
+rollup: same
+rollup uses nulls: same
+rollup uses nulls without the document: same
+cube uses nulls: same
+grouping sets uses nulls: same
+totals: same
+totals uses nulls: same
+totals uses nulls in a lambda: same
+view: same
+subquery of a table: same
+view of a table with a projection: same
+subquery of a table with a projection: same
+materialized view of a table with a projection: same
+sorting key: same
+view of a table with a sorting key: same
+partition key: same
+merge: same
+many calls: same
+-- rewritten
+numbers: fused
+generic: fused
+group by: fused
+order by: fused
+subquery: fused
+two columns: fused
+lambda uses keys: fused
+order by and projection: fused
+projection next to order by: fused
+window and projection: fused
+shared where and other calls: fused
+where and other calls: fused
+grouped projection: fused
+rollup: fused
+totals: fused
+subquery of a table: fused
+many calls: fused
+-- not rewritten
+one call: not fused
+the same call twice: not fused
+one call of each column: not fused
+where: not fused
+prewhere: not fused
+constant document: not fused
+nested document: not fused
+non-constant path: not fused
+low cardinality result: not fused
+nullable column: not fused
+lambda: not fused
+projection: not fused
+remote: not fused
+call in a lambda: not fused
+interpolate: not fused
+shared where: not fused
+shared prewhere: not fused
+top n: not fused
+window: not fused
+short-circuit if: not fused
+short-circuit and: not fused
+calls of where in projection: not fused
+qualify: not fused
+limit until: not fused
+grouped top n: not fused
+grouped having: not fused
+rollup uses nulls: not fused
+cube uses nulls: not fused
+totals uses nulls: not fused
+view of a table with a projection: not fused
+subquery of a table with a projection: not fused
+materialized view of a table with a projection: not fused
+sorting key: not fused
+view of a table with a sorting key: not fused
+partition key: not fused
+merge: not fused
+-- indexes
+where: Granules: 1/10
+shared where: Granules: 1/10
+shared prewhere: Granules: 1/10
+other calls: Granules: 1/10
+-- disabled
+not fused
