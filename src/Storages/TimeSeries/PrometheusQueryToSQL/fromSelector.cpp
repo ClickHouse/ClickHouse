@@ -7,6 +7,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
@@ -126,6 +127,13 @@ namespace
         typed_builder.select_list.back()->setAlias(ColumnNames::Value);
 
         typed_builder.from_table_function = makeASTFunction("view", shard_builder.getSelectQuery());
+
+        /// Match the saturating conversion of a plain Distributed read (createInternalCast): under `ignore`
+        /// a wrapped timestamp would pass the cast but be dropped by the sample filter.
+        auto settings = make_intrusive<ASTSetQuery>();
+        settings->is_standalone = false;
+        settings->changes.push_back(SettingChange("date_time_overflow_behavior", Field{String{"saturate"}}));
+        typed_builder.settings = std::move(settings);
 
         return typed_builder.getSelectQuery();
     }

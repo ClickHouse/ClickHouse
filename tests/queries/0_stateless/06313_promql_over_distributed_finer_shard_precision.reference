@@ -13,5 +13,7 @@ distributed	1
 0
 distributed	0
 distributed	0
+distributed_default_overflow	11
 distributed	11
 reference	11
+distributed_throw	11

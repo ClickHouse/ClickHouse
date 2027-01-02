@@ -122,6 +122,9 @@ ASTPtr SelectQueryBuilder::getSelectQuery()
         select_query->setExpression(ASTSelectQuery::Expression::WITH, std::move(with_expression_list_ast));
     }
 
+    if (settings)
+        select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
+
     auto list_of_selects = make_intrusive<ASTExpressionList>();
     list_of_selects->children.push_back(std::move(select_query));
     std::optional<SelectUnionMode> union_mode;

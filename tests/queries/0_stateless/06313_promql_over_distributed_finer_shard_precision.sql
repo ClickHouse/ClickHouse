@@ -48,11 +48,19 @@ SELECT count() FROM prometheusQuery(ts_dist_u, 'u[1s]', 141);
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', -140);
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', 6400000000);
 
+-- The shard-side casts saturate like the plain Distributed read under any date_time_overflow_behavior,
+-- so the negative sample of `n` lands on the epoch even under the default `ignore`.
+SELECT 'distributed_default_overflow', value FROM prometheusQuery(ts_dist_u, 'n', 140);
+
 -- A saturating conversion moves the sample of `n` from before the epoch to it, so the clipped lower bound must not drop it.
 SET date_time_overflow_behavior = 'saturate';
 CREATE TABLE ts_ref_u (samples Array(Tuple(DateTime, Float64))) ENGINE = TimeSeries;
 INSERT INTO ts_ref_u (metric_name, tags, samples) SELECT metric_name, tags, samples FROM ts_dist_u;
 SELECT 'distributed', value FROM prometheusQuery(ts_dist_u, 'n', 140);
 SELECT 'reference', value FROM prometheusQuery(ts_ref_u, 'n', 140);
+
+-- The internal conversion also ignores `throw`, so the distributed read keeps the sample at the epoch.
+SET date_time_overflow_behavior = 'throw';
+SELECT 'distributed_throw', value FROM prometheusQuery(ts_dist_u, 'n', 140);
 
 DROP TABLE ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_same, ts_dist_u, ts_ref_u;
