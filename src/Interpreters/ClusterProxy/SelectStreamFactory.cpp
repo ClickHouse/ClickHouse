@@ -64,7 +64,7 @@ SelectStreamFactory::SelectStreamFactory(
     SharedHeader header_,
     const StorageSnapshotPtr & storage_snapshot_,
     QueryProcessingStage::Enum processed_stage_)
-    : header(header_),
+    : header(std::move(header_)),
     storage_snapshot(storage_snapshot_),
     processed_stage(processed_stage_)
 {
@@ -225,7 +225,7 @@ void SelectStreamFactory::createForShard(
             return;
         }
 
-        const auto * replicated_storage = castStorage<StorageReplicatedMergeTree>(main_table_storage, DeferredTable::Load).get();
+        const auto replicated_storage = castStorage<const StorageReplicatedMergeTree>(main_table_storage, DeferredTable::Load);
 
         if (!replicated_storage)
         {

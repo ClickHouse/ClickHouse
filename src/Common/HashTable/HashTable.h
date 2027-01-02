@@ -17,12 +17,15 @@
 #include <Common/HashTable/HashTableGrowthBudget.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
+#include <Common/ProfileEvents.h>
 
 #include <boost/noncopyable.hpp>
 
 #include <algorithm>
 #include <concepts>
 #include <limits>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <math.h>
 #include <string.h>
@@ -38,6 +41,11 @@
   * Also, key in hash table must be of a type, such as that zero bytes is compared equals to zero key.
   */
 
+
+namespace ProfileEvents
+{
+    extern const Event RobinHoodHashTableFallbacks;
+}
 
 namespace DB
 {
@@ -282,6 +290,8 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculation
 
     UInt8 size_degree = initial_size_degree;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
+
+protected:
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     static constexpr size_t max_size_degree = 23;
 
@@ -347,11 +357,17 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   *
   * With `RobinHoodMode::OnMemoryPressure` the hash table stays out of the Robin Hood mode until a `HashTableGrowthBudget`
   * says that the next growth would cost too much memory. Then it switches in place, at any size where the Robin Hood mode
-  * holds more elements. `halveInRobinHoodMode` also moves it into the Robin Hood mode.
+  * holds more elements. `resizeWithMaxFill` can also move it into the Robin Hood mode.
   *
   * The memory layout is the same in both modes, and switching happens in place, without growing the buffer.
   * Hash tables check the mode only if the grower has the `isRobinHood` method (see `GrowerWithRobinHood`),
   * so there is no cost for other growers.
+  *
+  * The higher load factor relies on the keys being spread evenly over the buffer. They are not when they come in the order
+  * of their places, for example from another hash table with the same hash function (an inner GROUP BY by the same keys),
+  * or when the hash function is poor for them. Then the keys pile up in a part of the buffer, and every insert into the pile
+  * moves it, see `onCellsShifted`. The grower detects that and keeps the hash table at most half full until its next growth,
+  * as it is without the Robin Hood mode.
   *
   * Requirements to the cell: obtaining the hash value with `getHash` must be cheap (the hash is saved or cheap to compute),
   * and the hash table must not keep pointers to cells while inserting other elements,
@@ -366,7 +382,11 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     UInt8 size_degree = initial_size_degree;
     bool robin_hood = false;
     RobinHoodMode robin_hood_mode = RobinHoodMode::Always;
+    /// See `onCellsShifted`. It is at most `shifted_cells_debt_limit`.
+    UInt32 shifted_cells_debt = 0;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
+
+protected:
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
 
@@ -385,6 +405,7 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     {
         size_degree = size_degree_;
         robin_hood = robin_hood_;
+        shifted_cells_debt = 0;
         precalculated_mask = (1ULL << size_degree) - 1;
         precalculated_max_fill = maxFill(size_degree, robin_hood);
     }
@@ -399,6 +420,10 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     }
 
 public:
+    /// The smallest buffer that `setBufSize` puts in the Robin Hood mode with `RobinHoodMode::Always`, and the load factor of that mode.
+    static constexpr size_t robin_hood_min_buffer_size = 1ULL << (robin_hood_size_degree + 1);
+    static constexpr size_t robin_hood_max_fill_percent = robin_hood_max_load_factor_percent;
+
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
     [[nodiscard]] bool isRobinHood() const { return robin_hood; }
 
@@ -410,18 +435,45 @@ public:
         budget = budget_;
     }
 
-    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing outside the mode
-    /// `OnMemoryPressure`, in the Robin Hood mode, at the initial size, or if `num_elems` do not fit half the cells.
-    bool halveInRobinHoodMode(size_t num_elems)
+    /// With evenly spread keys, an insert at the max load factor moves about 50 cells on average, and fewer below it.
+    static constexpr size_t shifted_cells_allowed_per_insert = 64;
+    static constexpr size_t shifted_cells_debt_limit = 4096;
+
+    /** The hash table calls it when an insert in the Robin Hood mode has moved `num_cells` cells, `num_elems` is the number
+      * of elements before the insert. Returns true if the grower has lowered the max load factor to 0.5 until the next growth.
+      *
+      * It is a leaky bucket: every such insert adds the cells it moved above the allowance, and removes what it left
+      * of the allowance. Inserts into a pile of keys move much more than the allowance, one after another, so the bucket
+      * overflows after a few hundred of them, long before they cost more than a growth of the hash table. With evenly
+      * spread keys it can overflow only next to the max load factor, where the hash table grows anyway.
+      *
+      * A hash table that is less than half full does not grow at once: it grows when it gets half full, as it does
+      * without the Robin Hood mode, so it never takes more memory than it takes without that mode.
+      * The mode `OnMemoryPressure` is not changed: there the growth is what the hash table avoids.
+      */
+    bool ALWAYS_INLINE onCellsShifted(size_t num_cells, size_t num_elems)
     {
-        if (robin_hood_mode != RobinHoodMode::OnMemoryPressure || robin_hood || size_degree <= initial_size_degree)
+        if (robin_hood_mode != RobinHoodMode::Always)
             return false;
-        const UInt8 half_size_degree = static_cast<UInt8>(size_degree - 1);
-        if (num_elems > maxFill(half_size_degree, true))
+
+        size_t debt = shifted_cells_debt + num_cells;
+        debt = debt > shifted_cells_allowed_per_insert ? debt - shifted_cells_allowed_per_insert : 0;
+        if (debt <= shifted_cells_debt_limit)
+        {
+            shifted_cells_debt = static_cast<UInt32>(debt);
             return false;
-        setSizeDegree(half_size_degree, true);
+        }
+
+        shifted_cells_debt = 0;
+        const size_t lowered_max_fill = std::max(num_elems, maxFill(size_degree, false));
+        if (lowered_max_fill >= precalculated_max_fill)
+            return false;
+        precalculated_max_fill = lowered_max_fill;
         return true;
     }
+
+    /// Switches to the Robin Hood mode without changing the size. The hash table must order its chains next.
+    void switchToRobinHood() { setSizeDegree(size_degree, true); }
 
     void increaseSizeDegree(UInt8 delta)
     {
@@ -731,22 +783,35 @@ protected:
     }
 
     /// Make the cell at place_value empty by moving it and the following elements of the collision resolution chain one cell to the right.
-    /// Not inlined to keep the code of inserts small.
-    void NO_INLINE shiftCellsRight(size_t place_value)
+    void ALWAYS_INLINE shiftCellsRight(size_t place_value)
     {
-        size_t empty_place = findEmptyCell(place_value);
+        const size_t empty_place = findEmptyCell(place_value);
 
+        if constexpr (GrowerWithRobinHood<Grower>)
+        {
+            /// Long shifts, one after another, mean that the keys pile up, and the grower makes the hash table grow sooner.
+            const size_t num_cells = grower.place(common::subIgnoreOverflow(empty_place, place_value));
+            if (grower.onCellsShifted(num_cells, m_size)) [[unlikely]]
+                ProfileEvents::increment(ProfileEvents::RobinHoodHashTableFallbacks);
+        }
+
+        moveCellsRight(buf, grower.bufSize() - 1, place_value, empty_place);
+    }
+
+    /// Not inlined to keep the code of inserts small.
+    /// Static to not read the fields of the hash table: with such reads here, the speed of inserts depends on the code placement.
+    static void NO_INLINE moveCellsRight(Cell * cells, size_t last_place, size_t place_value, size_t empty_place)
+    {
         if (empty_place < place_value)
         {
             /// The chain wraps around the end of the buffer.
-            size_t last_place = grower.bufSize() - 1;
-            memmove(static_cast<void *>(&buf[1]), static_cast<const void *>(&buf[0]), empty_place * sizeof(Cell));
-            memcpy(static_cast<void *>(&buf[0]), static_cast<const void *>(&buf[last_place]), sizeof(Cell));
+            memmove(static_cast<void *>(&cells[1]), static_cast<const void *>(&cells[0]), empty_place * sizeof(Cell));
+            memcpy(static_cast<void *>(&cells[0]), static_cast<const void *>(&cells[last_place]), sizeof(Cell));
             empty_place = last_place;
         }
 
-        memmove(static_cast<void *>(&buf[place_value + 1]), static_cast<const void *>(&buf[place_value]), (empty_place - place_value) * sizeof(Cell));
-        buf[place_value].setZero();
+        memmove(static_cast<void *>(&cells[place_value + 1]), static_cast<const void *>(&cells[place_value]), (empty_place - place_value) * sizeof(Cell));
+        cells[place_value].setZero();
     }
 
     /** Reorder the elements in every collision resolution chain by their optimal positions, as required in the Robin Hood mode.
@@ -941,6 +1006,11 @@ protected:
         {
             new_grower.setBufSize(for_buf_size);
             if (new_grower.bufSize() <= old_size)
+                return;
+        }
+        else if constexpr (requires { new_grower.tryIncreaseSize(); })
+        {
+            if (!new_grower.tryIncreaseSize())
                 return;
         }
         else
@@ -1208,6 +1278,9 @@ public:
     using mapped_type = typename Cell::mapped_type;
     using value_type = typename Cell::value_type;
     using cell_type = Cell;
+
+    /// All keys have the same representation. Tables with several submaps have one key class per submap.
+    using CellsByKeyClass = std::tuple<Cell>;
 
     using LookupResult = Cell *;
     using ConstLookupResult = const Cell *;
@@ -1903,44 +1976,6 @@ public:
         return grower.bufSize() * sizeof(Cell);
     }
 
-    /// The bytes that `halveInRobinHoodMode` would free now, 0 if it would not change the hash table.
-    [[nodiscard]] size_t bytesFreedByHalving() const
-    requires GrowerWithRobinHood<Grower>
-    {
-        Grower half = grower;
-        return half.halveInRobinHoodMode(m_size) ? getBufferSizeInBytes() - half.bufSize() * sizeof(Cell) : 0;
-    }
-
-    /// Rebuilds the hash table in the Robin Hood mode in half the cells, if its elements fit there, and returns the bytes freed.
-    /// The new buffer is allocated before the old one is touched, so an exception leaves the hash table as it was.
-    size_t halveInRobinHoodMode()
-    requires GrowerWithRobinHood<Grower>
-    {
-        Grower half = grower;
-        if (!half.halveInRobinHoodMode(m_size))
-            return 0;
-
-        Cell * const old_buf = buf;
-        const size_t old_cells = grower.bufSize();
-        const size_t old_bytes = getBufferSizeInBytes();
-        Cell * const new_buf = reinterpret_cast<Cell *>(Allocator::alloc(allocCheckOverflow(half.bufSize())));
-        for (size_t i = 0; i < old_cells; ++i)
-        {
-            if (old_buf[i].isZero(*this))
-                continue;
-            size_t place_value = half.place(old_buf[i].getHash(*this));
-            while (!new_buf[place_value].isZero(*this))
-                place_value = half.next(place_value);
-            memcpy(static_cast<void *>(&new_buf[place_value]), static_cast<const void *>(&old_buf[i]), sizeof(Cell));
-        }
-
-        Allocator::free(old_buf, old_bytes);
-        buf = new_buf;
-        grower = half;
-        orderCollisionResolutionChains();
-        return old_bytes - getBufferSizeInBytes();
-    }
-
     /// Estimates the additional memory charged while inserting this many new keys. Each resize charges
     /// its replacement before releasing the old buffer's accounting, even when allocation grows in place.
     /// Capacity gained by preceding resizes remains charged throughout subsequent resizes.
@@ -1976,6 +2011,26 @@ public:
         return peak_extra_bytes;
     }
 
+    /// For a grower that keeps state of its own, see `JoinHashTableGrower`.
+    Grower & getGrower() noexcept { return grower; }
+
+    /// Grows the buffer to `buf_size` cells, a power of two, if it has fewer, and switches it to the Robin Hood mode if
+    /// `robin_hood`. Then lets the table fill up to `max_fill_percent` of its cells before an insert grows it. The calling
+    /// thread zeroes the new cells.
+    void resizeWithMaxFill(size_t buf_size, size_t max_fill_percent, bool robin_hood)
+    {
+        resize(0, buf_size);
+        if constexpr (GrowerWithRobinHood<Grower>)
+        {
+            if (robin_hood && !grower.isRobinHood())
+            {
+                grower.switchToRobinHood();
+                orderCollisionResolutionChains();
+            }
+        }
+        grower.setMaxFill(grower.bufSize() * max_fill_percent / 100);
+    }
+
     [[nodiscard]] size_t getBufferSizeInCells() const
     {
         return grower.bufSize();
@@ -1990,6 +2045,23 @@ public:
         if (ptr->isZero(*this))
             return 0;
         return ptr - buf + 1;
+    }
+
+    /// Calls `func(key_class, cell, hash)` in iteration order. The key class is a compile-time index
+    /// into `CellsByKeyClass`.
+    template <typename Func>
+    void ALWAYS_INLINE forEachCellWithHash(Func && func)
+    {
+        for (auto it = begin(), last = end(); it != last; ++it)
+            func(std::integral_constant<size_t, 0>{}, *it, it.getHash());
+    }
+
+    /// Returns the stored key for `emplaceIteratedKey`. The public key can have a different type.
+    /// For example, a map can expose a `PackedStringRef` as a `std::string_view`.
+    template <size_t key_class>
+    static decltype(auto) ALWAYS_INLINE iteratedKey(const std::tuple_element_t<key_class, CellsByKeyClass> & cell)
+    {
+        return Cell::getKey(cell.getValue());
     }
 
     /// Calls `func(cell)` for each occupied cell whose `offsetInternal` is in `[begin, end)`, in iteration order.

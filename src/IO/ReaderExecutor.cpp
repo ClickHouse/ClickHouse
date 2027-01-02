@@ -632,7 +632,7 @@ ChainedBuffers ReaderExecutor::fetchFillServe(size_t pos, ByteRange fetch_range,
 
 ReaderExecutor::BlockAndWindowSizes ReaderExecutor::sampleWindowSizes() const
 {
-    const MemoryPressureLevel pressure = CurrentThread::getMemoryPressureMonitor().currentLevel();
+    const MemoryPressureLevel pressure = CurrentThread::getMemoryPressureLevel();
     const size_t window = sizeAtPressure(pressure, window_size, WINDOW_REDUCTION);
     const size_t block = std::min(sizeAtPressure(pressure, block_size, BLOCK_REDUCTION), window);
     /// At least twice the window at every level: the lazy refill in `ensureResolved` then keeps a whole window
@@ -678,20 +678,15 @@ size_t ReaderExecutor::totalSize() const
     return toLogical(physical);
 }
 
-void ReaderExecutor::addDecryptionLayer(
-    [[maybe_unused]] String path,
-    [[maybe_unused]] KeyFinderFunc key_finder)
+void ReaderExecutor::addDecryptionLayer(String path, KeyFinderFunc key_finder)
 {
-#if USE_SSL
     decryptor.addLayer(std::move(path), std::move(key_finder));
     data_start_offset = decryptor.headerBytes();
     LOG_DEBUG(log, "Added decryption layer, data_start_offset={}", data_start_offset);
-#endif
 }
 
 void ReaderExecutor::initDecryption()
 {
-#if USE_SSL
     if (decryptor.initialized() || decryptor.empty())
         return;
 
@@ -758,18 +753,14 @@ void ReaderExecutor::initDecryption()
 
     if (encryption_header_cache)
         encryption_header_cache->write(object.remote_path, String(block->data(), got));
-#endif
 }
 
-void ReaderExecutor::decryptInPlaceIfNeeded(
-    [[maybe_unused]] char * data, [[maybe_unused]] size_t size, [[maybe_unused]] size_t logical_offset)
+void ReaderExecutor::decryptInPlaceIfNeeded(char * data, size_t size, size_t logical_offset)
 {
-#if USE_SSL
     if (decryptor.empty() || size == 0)
         return;
     StatTimer decrypt_scope(stats, Stats::DecryptMicroseconds);
     decryptor.decrypt(data, size, logical_offset);
-#endif
 }
 
 ChainedBuffers ReaderExecutor::readNextWindow()
@@ -850,6 +841,16 @@ void ReaderExecutor::seek(size_t new_position)
     reached_eof = false;
     /// The plan's memory hold is offset-keyed, so it stays correct; `ensureResolved` on the next read
     /// frees or resets it (a discontinuity `reset`s the plan, a forward move `dropBefore`s it).
+}
+
+void ReaderExecutor::setReadBounds(size_t left, size_t right)
+{
+    if (left >= right)
+        return;
+    /// The cache tiers see the physical file, past the encryption header.
+    const std::pair<size_t, size_t> physical{toPhysical(left), toPhysical(right)};
+    for (const auto & cache : cache_chain)
+        cache->setReadBounds(physical);
 }
 
 void ReaderExecutor::setRequestMap(ByteRangeSet ranges)

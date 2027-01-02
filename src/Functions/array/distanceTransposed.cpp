@@ -613,7 +613,8 @@ public:
         /// A larger reference vector is allowed: only its first `used_dims` elements are used and the rest are truncated.
         /// This lets a full-size query vector be reused for Matryoshka-style partial-dimension search (a smaller `used_dims`)
         /// without having to slice it first.
-        const ColumnArray & reference_vector = *assert_cast<const ColumnArray *>(extractFromConst(arguments.back().column).get());
+        const auto reference_column = extractFromConst(arguments.back().column);
+        const ColumnArray & reference_vector = assert_cast<const ColumnArray &>(*reference_column);
         const auto & offsets = reference_vector.getOffsets();
 
         /// In dry run, the offsets can be empty with non-constant reference vector
@@ -805,7 +806,8 @@ private:
         ColumnsWithTypeAndName converted_arguments;
 
         const auto * qbit_type = assert_cast<const DataTypeQBit *>(arguments[0].type.get());
-        const auto * qbit_ptr = assert_cast<const ColumnQBit *>(extractFromConst(arguments[0].column).get());
+        const auto qbit_column = extractFromConst(arguments[0].column);
+        const auto * qbit_ptr = assert_cast<const ColumnQBit *>(qbit_column.get());
         const auto & qbit_tuple = assert_cast<const ColumnTuple &>(qbit_ptr->getTupleColumn());
         const auto precision = arguments[2].column->getUInt(0);
         const auto qbit_is_const = arguments[0].column->isConst();

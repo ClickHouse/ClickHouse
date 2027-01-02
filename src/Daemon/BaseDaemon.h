@@ -5,6 +5,7 @@
 #include <memory>
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
@@ -109,11 +110,6 @@ public:
         return nullptr;
     }
 
-    /// close all process FDs except
-    /// 0-2 -- stdin, stdout, stderr
-    /// also doesn't close global internal pipes for signal handling
-    static void closeFDs();
-
     /// If this method is called after initialization and before run,
     /// will fork child process and setup watchdog that will print diagnostic info, if the child terminates.
     /// argv0 is needed to change process name (consequently, it is needed for scripts involving "pgrep", "pidof" to work correctly).
@@ -124,6 +120,14 @@ public:
 
     /// The working directory at the time the daemon was started, before any chdir calls.
     const std::string & getOriginalWorkingDirectory() const { return original_working_directory; }
+
+#if defined(OS_WINDOWS)
+    /// Windows asks a process to terminate by calling a function on some thread, not by a signal (see
+    /// `initializeTerminationAndSignalProcessing`), and this is what such a function calls. As with the signals of
+    /// the other platforms, the first request makes `waitForTerminationRequest` return, and the second one exits
+    /// at once, with the code `128 + sig`. Returns false if no daemon is there to terminate.
+    static bool requestTermination(int sig, std::string_view description);
+#endif
 
 protected:
     void loadConfiguration();
@@ -151,6 +155,7 @@ protected:
     void stopSignalListener();
 
     /// fork the main process and watch if it was killed
+    /// Windows has no `fork`, and the watchdog is not implemented there.
     void setupWatchdog();
 
     void waitForTerminationRequest() override;

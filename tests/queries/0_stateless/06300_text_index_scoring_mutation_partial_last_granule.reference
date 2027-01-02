@@ -1,0 +1,10 @@
+wide	7	[0,1,2,4,6,8,9]
+compact	7	[0,1,2,4,6,8,9]
+wide	0
+compact	0
+wide	entry	4	6
+wide	raft	7	7
+compact	entry	4	6
+compact	raft	7	7
+wide	8	5
+compact	8	5

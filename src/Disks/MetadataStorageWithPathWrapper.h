@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <string>
 
@@ -196,6 +192,8 @@ public:
 
     [[nodiscard]] bool supportsInlineData() const override { return delegate->supportsInlineData(); }
 
+    [[nodiscard]] bool writesMetadataSnapshot() const override { return delegate->writesMetadataSnapshot(); }
+
     [[nodiscard]] bool appliesOperationsEagerly() const override { return delegate->appliesOperationsEagerly(); }
 
     [[nodiscard]] bool areBlobPathsRandom() const override
@@ -282,6 +280,21 @@ public:
         return delegate->isRemote();
     }
 
+    [[nodiscard]] bool isPlain() const override
+    {
+        return delegate->isPlain();
+    }
+
+    [[nodiscard]] bool isWriteOnce() const override
+    {
+        return delegate->isWriteOnce();
+    }
+
+    [[nodiscard]] bool supportsHardLinks() const override
+    {
+        return delegate->supportsHardLinks();
+    }
+
     void updateCache(const std::vector<std::string> & paths, bool recursive, bool enforce_fresh, std::string * serialized_cache_update_description) override
     {
         delegate->updateCache(wrappedPaths(paths), recursive, enforce_fresh, serialized_cache_update_description);
@@ -327,11 +340,6 @@ public:
         return delegate->hasDeadBlobsQueue();
     }
 
-    void setDeadBlobsQueuedCallback(std::function<void()> callback) override
-    {
-        delegate->setDeadBlobsQueuedCallback(std::move(callback));
-    }
-
     BlobsToReplicate getBlobsToReplicate(const ClusterConfigurationPtr & cluster, int64_t max_count) override
     {
         return delegate->getBlobsToReplicate(cluster, max_count);
@@ -349,5 +357,3 @@ public:
 };
 
 }
-
-#endif

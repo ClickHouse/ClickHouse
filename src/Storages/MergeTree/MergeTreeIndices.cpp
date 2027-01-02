@@ -18,6 +18,7 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Common/escapeForFileName.h>
 #include <Common/SipHash.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <numeric>
 #include <typeindex>
@@ -338,8 +339,8 @@ namespace
 /// format is asked about parts that cannot be shared.
 const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPart & part) { return part.checksums; }
 const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPartInfoForReader & part) { return part.getChecksums(); }
-const IDataPartStorage & getStorage(const IMergeTreeDataPart & part) { return part.getDataPartStorage(); }
-const IDataPartStorage & getStorage(const IMergeTreeDataPartInfoForReader & part) { return *part.getDataPartStorage(); }
+DataPartStoragePtr getStorage(const IMergeTreeDataPart & part) { return part.getDataPartStoragePtr(); }
+DataPartStoragePtr getStorage(const IMergeTreeDataPartInfoForReader & part) { return part.getDataPartStorage(); }
 const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPart & part) { return part.getSecondaryIndexColumnTypes(); }
 const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPartInfoForReader & part) { return part.getSecondaryIndexColumnTypes(); }
 
@@ -450,7 +451,7 @@ MergeTreeIndexFormat getDeserializedFormatImpl(
     /// Discover what is on disk first: a part that does not have this index at all cannot
     /// mis-decode anything, and asking the type question only about parts that DO have it lets the
     /// check refuse outright when the part records no type for a required column.
-    auto format = skip_index.getPhysicalFormat(getChecksums(part), getStorage(part), relative_path_prefix);
+    auto format = skip_index.getPhysicalFormat(getChecksums(part), *getStorage(part), relative_path_prefix);
     if (!format)
         return format;
 
@@ -520,7 +521,7 @@ MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     /// reports nothing once a required system column is invalidated, while a file left on disk
     /// still has to be skipped/stripped here. Probes `getPotentialSubstreams`, not `getSubstreams`:
     /// a part may hold a substream that the current definition does not write (the legacy minmax
-    /// `.idx`, the text index `.pos` after the index was redefined without `support_phrase_search`).
+    /// `.idx`, the text index `.pos` and `.dl` after the index was redefined without `support_phrase_search` or `scoring`).
     MergeTreeIndexSubstreams substreams;
     for (const auto & substream : getPotentialSubstreams())
         if (indexFileExistsInChecksums(checksums, relative_path_prefix + substream.suffix, substream.extension, storage))
@@ -529,7 +530,7 @@ MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     return substreams;
 }
 
-void IMergeTreeIndexGranule::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const
+void IMergeTreeIndexGranule::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState &) const
 {
     auto * stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
     serializeBinary(stream->compressed_hashing);
@@ -725,7 +726,12 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
 
 MergeTreeIndexFactory & MergeTreeIndexFactory::instance()
 {
-    static MergeTreeIndexFactory instance;
+    static MergeTreeIndexFactory instance = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return MergeTreeIndexFactory();
+    }();
     return instance;
 }
 

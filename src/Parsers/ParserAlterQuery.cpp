@@ -91,6 +91,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_move_part(Keyword::MOVE_PART);
     ParserKeyword s_drop_detached_partition(Keyword::DROP_DETACHED_PARTITION);
     ParserKeyword s_drop_detached_part(Keyword::DROP_DETACHED_PART);
+    ParserKeyword s_like(Keyword::LIKE);
     ParserKeyword s_fetch_partition(Keyword::FETCH_PARTITION);
     ParserKeyword s_fetch_part(Keyword::FETCH_PART);
     ParserKeyword s_replace_partition(Keyword::REPLACE_PARTITION);
@@ -297,6 +298,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
             }
             else if (s_drop_detached_part.ignore(pos, expected))
             {
+                command->part_like = s_like.ignore(pos, expected);
                 if (!parser_string_and_substituion.parse(pos, command_partition, expected))
                     return false;
 
@@ -940,7 +942,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 /// but it can parse
                 /// (1 AS x)
                 /// which we should not allow as well.
-                if (!command_predicate->tryGetAlias().empty())
+                if (command_predicate->hasAlias())
                     return false;
 
                 command->type = ASTAlterCommand::DELETE;
@@ -980,7 +982,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 /// but it can parse
                 /// (1 AS x)
                 /// which we should not allow as well.
-                if (!command_predicate->tryGetAlias().empty())
+                if (command_predicate->hasAlias())
                     return false;
 
                 command->type = ASTAlterCommand::UPDATE;
@@ -1346,6 +1348,7 @@ These `ALTER` statements modify entities related to role-based access control:
 | [ALTER DATABASE ... MODIFY SETTING](/reference/statements/alter/database-setting) | Changes settings of a database engine. |
 | [ALTER NAMED COLLECTION](/reference/statements/alter/named-collection) | Modifies [Named Collections](/concepts/features/configuration/server-config/named-collections).                   |
 | [ALTER HANDLER](/reference/statements/create/handler#alter-handler) | Modifies a SQL-defined HTTP handler created by [CREATE HANDLER](/reference/statements/create/handler). |
+| [ALTER TABLE ... UNLOCK SNAPSHOT](/reference/statements/alter/unlock-snapshot) | Removes the lock of one table from a snapshot backup (ClickHouse Cloud only). |
 
 ## Combining actions in one `ALTER` {#combining-actions}
 
@@ -1936,6 +1939,29 @@ ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|par
 ```
 
 Removes the specified part or all parts of the specified partition from `detached`.
+
+To remove detached parts whose full directory names match a case-sensitive SQL `LIKE` pattern, use:
+
+```sql
+ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PART LIKE 'pattern'
+    SETTINGS allow_drop_detached = 1;
+```
+
+For example, remove parts with the `ignored_` prefix:
+
+```sql
+ALTER TABLE mt DROP DETACHED PART LIKE 'ignored\\_%'
+    SETTINGS allow_drop_detached = 1;
+```
+
+`%` matches any sequence of characters and `_` matches one character. Use backslash to escape
+literal `%`, `_`, or backslash characters; backslashes must also be escaped in SQL string literals.
+The pattern matches the name including any detachment reason prefix and retry suffix. No matches
+is a no-op. Entries starting with `attaching_` or `deleting_` are skipped because another operation
+may be using them. Other matching detached entries, including malformed part names, can be removed.
+This operation is local to the executing server unless `ON CLUSTER` is specified, and requires
+`allow_drop_detached = 1`, like the exact-name form.
+
 Read more about setting the partition expression in a section [How to set the partition expression](#how-to-set-partition-expression).
 
 ## FORGET PARTITION {#forget-partition}
@@ -2331,6 +2357,7 @@ The examples of `ALTER ... PARTITION` queries are demonstrated in the tests [`00
 ALTER TABLE table_name [ON CLUSTER cluster] DETACH PARTITION|PART partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|partition_expr
+ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PART LIKE 'pattern'
 ALTER TABLE table_name [ON CLUSTER cluster] FORGET PARTITION partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] ATTACH PARTITION|PART partition_expr
 ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM table1
@@ -2480,6 +2507,8 @@ The command changes the [sorting key](/reference/engines/table-engines/mergetree
 The command is lightweight in a sense that it only changes metadata. To keep the property that data part rows are ordered by the sorting key expression you cannot add expressions containing existing columns to the sorting key (only columns added by the `ADD COLUMN` command in the same `ALTER` query, without default column value).
 
 For the same reason you cannot change the sort direction (`ASC` or `DESC`) of a sorting key column that `new_expression` keeps: the existing parts stay physically sorted in the direction the column had when they were written, and no regular data part records that direction. To use a different direction, create a new table with the desired `ORDER BY` and copy the data into it with `INSERT ... SELECT`.
+
+An array column added to a [`Nested`](/reference/data-types/nested-data-structures/index) structure takes its array sizes from the other array columns of the structure in the existing parts. So you cannot add it to the sorting key if the structure already had an array column, unless the table was created with `share_nested_offsets = 0`.
 
 <Note>
 It only works for tables in the [`MergeTree`](/reference/engines/table-engines/mergetree-family/mergetree) family (including [replicated](/reference/engines/table-engines/mergetree-family/replication) tables).
@@ -3305,6 +3334,33 @@ ALTER TABLE [db].table MATERIALIZE STATISTICS [IF EXISTS] (column list)
 )",
         .parent = "ALTER",
         .related = {"ALTER", "CREATE TABLE", "EXPLAIN"},
+    };
+
+    documentation["ALTER TABLE ... UNLOCK SNAPSHOT"] =
+    {
+        .description = R"DOCS_MD(
+Introduced in: v25.3.0
+
+<ExperimentalBadge/>
+<CloudOnlyBadge/>
+
+Removes the lock that a snapshot backup holds on the parts of one table, while the rest of the snapshot keeps its locks. A snapshot backup is a lightweight backup created with the experimental [`BACKUP`](/reference/statements/backup#settings) setting `experimental_lightweight_snapshot`. `SYSTEM UNLOCK SNAPSHOT` removes all the locks of a snapshot. See [Unlock a snapshot](/concepts/features/backup-restore/snapshot#unlock-snapshot).
+
+## Syntax {#syntax}
+
+```sql
+ALTER TABLE [db.]table [ON CLUSTER cluster] UNLOCK SNAPSHOT 'snapshot_id' [FROM destination]
+```
+
+`FROM` names the destination of the snapshot. It can be omitted when the destination was stored in ClickHouse Keeper when the snapshot was created.
+
+Requires the `ALTER UNLOCK SNAPSHOT` privilege on the table. Opening the snapshot's destination also requires its `READ` [source privilege](/reference/statements/grant#sources) (`S3` or `AZURE`) and, for a named collection, the `NAMED COLLECTION` privilege.
+)DOCS_MD",
+        .syntax = R"(
+ALTER TABLE [db.]table [ON CLUSTER cluster] UNLOCK SNAPSHOT 'snapshot_id' [FROM destination]
+)",
+        .parent = "ALTER",
+        .related = {"ALTER", "BACKUP", "SYSTEM"},
     };
 
     documentation["ALTER TABLE ... MODIFY COMMENT"] =

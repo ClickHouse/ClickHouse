@@ -10,6 +10,9 @@
 namespace DB
 {
 
+/// The column of the common header of `columns` in the given common type: Const only if all of them are the same constant.
+ColumnWithTypeAndName getSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, const DataTypePtr & type);
+
 /// getLeastSupertype + related column changes with an option to use variant as common type
 ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, bool use_variant_as_common_type = false);
 

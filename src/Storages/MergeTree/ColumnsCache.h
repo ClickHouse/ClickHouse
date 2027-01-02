@@ -2,20 +2,28 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include <base/arithmeticOverflow.h>
 #include <Access/Common/AccessType.h>
 #include <Common/CacheBase.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/IMemoryReleasableCache.h>
 #include <Columns/IColumn.h>
 #include <Core/Defines.h>
 #include <Core/UUID.h>
+
+namespace CurrentMetrics
+{
+    extern const Metric ColumnsCacheDictionaryBytes;
+}
 
 namespace DB
 {
@@ -154,6 +162,10 @@ struct ColumnsCacheEntry
     /// start, see `makeColumnsCacheEntry`.
     std::atomic<bool> owned_by_server{false};
 
+    /// The memory of the `LowCardinality` dictionaries in `column` while the cache holds the entry, otherwise zero: a reader can
+    /// hold the entry long after it left the cache. Changed under the mutex of the shard, see `ColumnsCache::releasableSizeInBytes`.
+    CurrentMetrics::Increment dictionary_bytes{CurrentMetrics::ColumnsCacheDictionaryBytes, 0};
+
     ColumnsCacheEntry() = default;
     ~ColumnsCacheEntry();
 
@@ -188,6 +200,43 @@ struct ColumnsCacheWeightFunction
         /// its limit) rather than unbounded.
         return entry.column->allocatedBytes() + COLUMNS_CACHE_OVERHEAD;
     }
+};
+
+/// A stripe of a column that a reader is reading from the part to write it to the cache, see `ColumnsCache::claimFills`.
+struct ColumnsCacheFill
+{
+    std::mutex mutex;
+    std::condition_variable done_cv;
+    bool done = false;
+};
+
+using ColumnsCacheFillPtr = std::shared_ptr<ColumnsCacheFill>;
+
+/// Exponential moving average with weight `1 / inverse_weight`; starts at the first sample.
+inline double updateRunningAverage(double average, double sample, double inverse_weight)
+{
+    return average > 0 ? average + (sample - average) / inverse_weight : sample;
+}
+
+class ColumnsCache;
+
+/// The keys a reader has claimed, see `ColumnsCache::claimFills`. Released on destruction, which wakes up their waiters.
+class ColumnsCacheFillClaims
+{
+public:
+    ColumnsCacheFillClaims() = default;
+    ColumnsCacheFillClaims(ColumnsCacheFillClaims && other) noexcept;
+    ColumnsCacheFillClaims & operator=(ColumnsCacheFillClaims &&) = delete;
+    ~ColumnsCacheFillClaims();
+
+    [[nodiscard]] bool empty() const { return keys.empty(); }
+
+private:
+    friend class ColumnsCache;
+
+    ColumnsCache * cache = nullptr;
+    ColumnsCacheFillPtr fill;
+    std::vector<ColumnsCacheKey> keys;
 };
 
 /// Cache of deserialized columns for MergeTree tables.
@@ -230,6 +279,9 @@ public:
     /// Does not update hit/miss profile events; the reader counts them per granule it reads.
     std::vector<MappedPtr> getMany(const UInt128 & column_identity, size_t first_stripe, size_t end_stripe);
 
+    /// nullptr for the keys that are not in the cache.
+    std::vector<MappedPtr> getMany(const std::vector<Key> & keys);
+
     /// Insert the entries of several stripes. The key of every entry is `entry->key`.
     ///
     /// An entry that holds a part of a stripe is merged with the entry the cache holds for the
@@ -257,6 +309,41 @@ public:
     /// Whether the cache holds an entry under every one of the keys. Unlike `getMany`, it neither touches the
     /// priorities of the entries nor marks them as used, so a writer can check what of its write survived.
     bool containsAll(const std::vector<Key> & keys) const;
+
+    /// Concurrent reads of the same uncached stripes read them from the part once: one reader claims
+    /// a stripe, the others wait for its write and are served from the cache.
+    ///
+    /// `needed` are the keys a reader is about to read from the part, `to_claim` those of them it will
+    /// write to the cache in full. Fills of `needed` by other readers are returned in `in_progress`;
+    /// only when there are none, the unclaimed keys of `to_claim` are claimed.
+    ///
+    /// A reader must not wait while it holds claims, and must release them before it returns to the
+    /// pipeline executor, so that waits cannot form a cycle. The claimant's write can still be
+    /// rejected; the waiters then read for themselves.
+    ColumnsCacheFillClaims claimFills(const std::vector<Key> & needed, const std::vector<Key> & to_claim, std::vector<ColumnsCacheFillPtr> & in_progress);
+
+    /// Unchanged since a lookup: no fill has written anything since.
+    [[nodiscard]] UInt64 releasedFills() const { return released_fills.load(); }
+    [[nodiscard]] bool anyFillsInProgress() const { return claimed_keys.load() != 0; }
+
+    /// Waits until the fills are released, at most `max_wait_ns` if given, and not after the query is cancelled.
+    ///
+    /// The claimant can be slower than the waiter (slower storage, less CPU), so a reader waits at most
+    /// `MAX_WAIT_TO_READ_RATIO` times as long as reading the data itself would take, then reads it itself.
+    /// Not less: with oversubscribed CPUs, waiters that give up early read the data again and slow down
+    /// every other read.
+    static constexpr double MAX_WAIT_TO_READ_RATIO = 4;
+    /// And never longer than this: the estimate extrapolates from reads that can be dominated by a fixed
+    /// latency (a remote disk), and a claimant can be stuck far longer than any read takes.
+    static constexpr UInt64 MAX_FILL_WAIT_NANOSECONDS = 1'000'000'000;
+    static void waitForFills(const std::vector<ColumnsCacheFillPtr> & fills, std::optional<UInt64> max_wait_ns);
+
+    /// Average over all readers, for a reader that has not measured its own reads yet. The averages of
+    /// the time and of the values of the reads rather than of their ratio, so that small reads, whose
+    /// time is mostly a fixed latency, do not count as much as large ones.
+    static constexpr double DEFAULT_READ_NANOSECONDS_PER_VALUE = 1.0;
+    [[nodiscard]] double readNanosecondsPerValue() const;
+    void recordRead(double nanoseconds, double values);
 
     /// Whether a stripe that is not in the cache should be written to it. Nothing is written
     /// while the cache is shrunk to nothing by `autoResize`: the copy would be rejected anyway.
@@ -342,6 +429,8 @@ public:
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
     size_t configuredMaxSizeInBytes() const { return configured_max_size_in_bytes.load(std::memory_order_relaxed); }
     size_t sizeInBytes() const;
+    /// Without the `LowCardinality` dictionaries: every entry that shares one is charged for it, but it is freed only once.
+    [[nodiscard]] size_t releasableSizeInBytes() const override;
     size_t count() const;
 
     /// Metadata for a cache entry, used by system.columns_cache.
@@ -375,6 +464,21 @@ public:
     std::function<void()> on_entries_inserted_for_test;
 
 private:
+    friend class ColumnsCacheFillClaims;
+
+    /// See `claimFills`. Touched only by reads that miss, once per block, so one mutex is enough.
+    std::unordered_map<Key, ColumnsCacheFillPtr, ColumnsCacheKeyHash> fills;
+    std::mutex fills_mutex;
+    /// See `releasedFills` and `anyFillsInProgress`. Changed under `fills_mutex`, read without it.
+    std::atomic<UInt64> released_fills{0};
+    std::atomic<size_t> claimed_keys{0};
+
+    /// Updated without a lock: a lost update only delays the average. Own cache line: every reader writes it.
+    alignas(64) std::atomic<double> read_nanoseconds_average{0.0};
+    std::atomic<double> read_values_average{0.0};
+
+    void releaseFills(ColumnsCacheFillClaims & claims);
+
     using Base = CacheBase<ColumnsCacheKey, ColumnsCacheEntry, ColumnsCacheKeyHash, ColumnsCacheWeightFunction>;
 
     class Shard : public Base
@@ -445,7 +549,7 @@ private:
     /// different events never produce the same stamp. Guarded by index_mutex.
     UInt64 last_generation = 0;
 
-    UInt64 nextGeneration() { return ++last_generation; }
+    UInt64 nextGeneration() { ++last_generation; return last_generation; }
 
     /// The invalidation token a reader captures for a table: the later of the cache-wide and
     /// the per-table stamp. Stamps come from a single monotonic source, so the token changes

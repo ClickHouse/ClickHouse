@@ -10,7 +10,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/QueryParameterVisitor.h>
@@ -108,6 +108,30 @@ void formatLimitFirstExpression(const IAST & expression, WriteBuffer & ostr, con
         formatLimitExpression(expression, range_keywords, ostr, s, state, frame);
 }
 
+bool lastTableEndsWithSampleRatio(const ASTSelectQuery & select)
+{
+    if (!select.tables() || select.tables()->children.empty())
+        return false;
+    const auto & element = select.tables()->children.back()->as<ASTTablesInSelectQueryElement &>();
+    if (!element.table_expression)
+        return false;
+    if (const auto * join = element.table_join ? element.table_join->as<ASTTableJoin>() : nullptr;
+        join && (join->on_expression || join->using_expression_list))
+        return false;
+    const auto & table_expression = element.table_expression->as<ASTTableExpression &>();
+    return table_expression.sample_size && !table_expression.sample_offset && !table_expression.stream_settings;
+}
+
+/// Whether the SELECT-first form prints a standalone `OFFSET` right after the FROM clause.
+bool standaloneOffsetFollowsTables(const ASTSelectQuery & select)
+{
+    return select.limitOffset() && !select.limitLength() && !select.limitAfter() && !select.limitUntil()
+        && !select.aliases() && !select.prewhere() && !select.where() && !select.groupBy() && !select.group_by_all
+        && !select.group_by_with_rollup && !select.group_by_with_cube && !select.group_by_with_totals
+        && !select.having() && !select.window() && !select.qualify() && !select.orderBy() && !select.order_by_all
+        && !select.shuffle && !select.limitByLength();
+}
+
 }
 
 
@@ -190,18 +214,9 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
         ostr << s.nl_or_ws;
     }
 
-    /// When the table has a SAMPLE clause and the query has a standalone OFFSET
-    /// (without LIMIT), use FROM-first syntax so that SELECT separates SAMPLE
-    /// from OFFSET.  Otherwise, the formatted "... SAMPLE r OFFSET n ..." is
-    /// ambiguous: the parser would consume OFFSET as the SAMPLE offset instead
-    /// of a query-level OFFSET.
-    /// Note: FROM-first syntax is disabled for SELECTs inside INSERT to avoid
-    /// parsing ambiguity with INSERT ... FROM INFILE syntax.
-    bool format_from_first = sampleSize() && limitOffset() && !limitLength() && !frame.disable_from_first_syntax;
-
-    /// Reset the flag so that nested subqueries in the FROM clause can make their own decision
-    /// about FROM-first formatting (they might need it for SAMPLE + standalone OFFSET).
-    frame.disable_from_first_syntax = false;
+    /// Use FROM-first syntax when the SELECT-first form would print the standalone `OFFSET` right after a `SAMPLE` ratio:
+    /// the parser would read it as the sample offset.
+    bool format_from_first = lastTableEndsWithSampleRatio(*this) && standaloneOffsetFollowsTables(*this);
 
     if (format_from_first && tables())
     {
@@ -429,7 +444,8 @@ static const ASTTableExpression * getFirstTableExpression(const ASTSelectQuery &
     if (!select.tables())
         return {};
 
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return {};
 
@@ -445,7 +461,8 @@ static ASTTableExpression * getFirstTableExpression(ASTSelectQuery & select)
     if (!select.tables())
         return {};
 
-    auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return {};
 
@@ -461,7 +478,8 @@ static const ASTArrayJoin * getFirstArrayJoin(const ASTSelectQuery & select)
     if (!select.tables())
         return {};
 
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return {};
 
@@ -486,7 +504,8 @@ static const ASTTablesInSelectQueryElement * getFirstTableJoin(const ASTSelectQu
     if (!select.tables())
         return nullptr;
 
-    const auto & tables_in_select_query = select.tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables = select.tables();
+    const auto & tables_in_select_query = tables->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return nullptr;
 
@@ -570,7 +589,8 @@ bool ASTSelectQuery::hasJoin() const
     if (!tables())
         return false;
 
-    const auto & tables_in_select_query = tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables_ast = tables();
+    const auto & tables_in_select_query = tables_ast->as<ASTTablesInSelectQuery &>();
     if (tables_in_select_query.children.empty())
         return false;
 
@@ -614,7 +634,7 @@ void ASTSelectQuery::replaceDatabaseAndTable(const StorageID & table_id)
         element->table_expression = table_expr;
         element->children.emplace_back(table_expr);
         tables()->children.emplace_back(element);
-        table_expression = table_expr.get();
+        table_expression = getFirstTableExpression(*this);
     }
 
     String table_alias = getTableExpressionAlias(table_expression);
@@ -637,7 +657,7 @@ void ASTSelectQuery::addTableFunction(const ASTPtr & table_function_ptr)
         element->table_expression = table_expr;
         element->children.emplace_back(table_expr);
         tables()->children.emplace_back(element);
-        table_expression = table_expr.get();
+        table_expression = getFirstTableExpression(*this);
     }
 
     String table_alias = getTableExpressionAlias(table_expression);
@@ -741,7 +761,8 @@ void ASTSelectQuery::normalizeChildrenOrder()
 
 void ASTSelectQuery::setFinal() // NOLINT method can be made const
 {
-    auto & tables_in_select_query = tables()->as<ASTTablesInSelectQuery &>();
+    const auto tables_ast = tables();
+    auto & tables_in_select_query = tables_ast->as<ASTTablesInSelectQuery &>();
 
     if (tables_in_select_query.children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Tables list is empty, it's a bug");
@@ -756,12 +777,7 @@ void ASTSelectQuery::setFinal() // NOLINT method can be made const
 
 bool ASTSelectQuery::hasQueryParameters() const
 {
-    if (!has_query_parameters.has_value())
-    {
-        has_query_parameters = !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this)).empty();
-    }
-
-    return  has_query_parameters.value();
+    return !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this)).empty();
 }
 
 NameToNameMap ASTSelectQuery::getQueryParameters() const

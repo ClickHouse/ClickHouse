@@ -521,6 +521,7 @@ public:
     M(Int16, Int16, INDEX) \
     M(Int32, Int32, INDEX) \
     M(Int64, Int64, INDEX) \
+    M(BFloat16, BFloat16, INDEX) \
     M(Float32, Float32, INDEX) \
     M(Float64, Float64, INDEX) \
     M(UInt128, UInt128, INDEX) \
@@ -595,7 +596,10 @@ private:
         size_t num_taken = 0;
         for (size_t i = 0; i < instructions.size(); ++i)
             if (branch_is_taken[i])
-                dictionary_index_of_branch[i] = static_cast<UInt8>(known_values.positions[num_taken++]);
+            {
+                dictionary_index_of_branch[i] = static_cast<UInt8>(known_values.positions[num_taken]);
+                ++num_taken;
+            }
 
         for (auto & index : indexes_data)
             index = dictionary_index_of_branch[index];

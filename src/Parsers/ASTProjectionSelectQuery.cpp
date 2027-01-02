@@ -3,7 +3,7 @@
 #include <Common/SipHash.h>
 #include <IO/Operators.h>
 #include <base/EnumReflection.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTOrderByElement.h>
@@ -122,7 +122,8 @@ void ASTProjectionSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettin
         /// unwrapping it would change the AST or produce a definition which cannot be parsed back.
         ostr << s.nl_or_ws << indent_str << "ORDER BY";
         ASTPtr order_by;
-        if (auto * func = orderBy()->as<ASTFunction>(); func && func->name == "tuple" && func->arguments
+        const auto order_by_ast = orderBy();
+        if (auto * func = order_by_ast->as<ASTFunction>(); func && func->name == "tuple" && func->arguments
             && func->arguments->children.size() > 1
             && std::ranges::none_of(func->arguments->children, [](const ASTPtr & argument) { return !argument->tryGetAlias().empty(); }))
             order_by = func->arguments;

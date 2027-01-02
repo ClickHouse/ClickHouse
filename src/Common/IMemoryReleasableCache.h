@@ -23,6 +23,9 @@ public:
     /// towards the configured size if it leaves room. Returns true if the usage fits the limit after
     /// the resize.
     virtual bool autoResize(Int64 memory_usage, size_t memory_limit) = 0;
+
+    /// The part of the size of the cache that `autoResize` can give back.
+    [[nodiscard]] virtual size_t releasableSizeInBytes() const = 0;
 };
 
 /// The cache the global `MemoryTracker` asks to release memory when an allocation is about to exceed

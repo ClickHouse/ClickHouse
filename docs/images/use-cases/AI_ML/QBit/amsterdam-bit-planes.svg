@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="884" height="457" viewBox="0 0 884 457" font-family="Arial, sans-serif" fill="#182335">
+  <title>Reading the first four bit planes of the Amsterdam embedding</title>
+  <rect width="884" height="457" fill="white"/>
+  <text x="22" y="37" text-anchor="start" font-size="24" font-weight="700" fill="#182335">Amsterdam</text>
+  <text x="856" y="37" text-anchor="end" font-size="19" font-weight="400" fill="#49576c">First eight coordinates after rotation and quantization</text>
+  <text x="22" y="82" text-anchor="start" font-size="19" font-weight="400" fill="#49576c">Coordinate</text>
+  <text x="22" y="116" text-anchor="start" font-size="19" font-weight="700" fill="#6143bc">Int8 code</text>
+  <text x="179" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">1</text>
+  <text x="179" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">28</text>
+  <text x="248" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">2</text>
+  <text x="248" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">−50</text>
+  <text x="317" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">3</text>
+  <text x="317" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">68</text>
+  <text x="386" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">4</text>
+  <text x="386" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">−115</text>
+  <text x="455" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">5</text>
+  <text x="455" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">50</text>
+  <text x="524" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">6</text>
+  <text x="524" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">9</text>
+  <text x="593" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">7</text>
+  <text x="593" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">63</text>
+  <text x="662" y="82" text-anchor="middle" font-size="19" font-weight="400" fill="#49576c">8</text>
+  <text x="662" y="116" text-anchor="middle" font-size="22" font-weight="700" fill="#6143bc">24</text>
+  <path d="M22 132H858" stroke="#d4dce5" stroke-width="1.5"/>
+  <rect x="145" y="144" width="551" height="34" rx="4" fill="#e2f6ef"/>
+  <text x="22" y="168" text-anchor="start" font-size="19" font-weight="700" fill="#007563">Bit plane 1</text>
+  <text x="718" y="168" text-anchor="middle" font-size="22" font-weight="400" fill="#007563">…</text>
+  <text x="179" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="248" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="317" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="386" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="455" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="524" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="593" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="662" y="168" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <rect x="145" y="182" width="551" height="34" rx="4" fill="#e2f6ef"/>
+  <text x="22" y="206" text-anchor="start" font-size="19" font-weight="700" fill="#007563">Bit plane 2</text>
+  <text x="718" y="206" text-anchor="middle" font-size="22" font-weight="400" fill="#007563">…</text>
+  <text x="179" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="248" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="317" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="386" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="455" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="524" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="593" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="662" y="206" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <rect x="145" y="220" width="551" height="34" rx="4" fill="#e2f6ef"/>
+  <text x="22" y="244" text-anchor="start" font-size="19" font-weight="700" fill="#007563">Bit plane 3</text>
+  <text x="718" y="244" text-anchor="middle" font-size="22" font-weight="400" fill="#007563">…</text>
+  <text x="179" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="248" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="317" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="386" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="455" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="524" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="593" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="662" y="244" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <rect x="145" y="258" width="551" height="34" rx="4" fill="#e2f6ef"/>
+  <text x="22" y="282" text-anchor="start" font-size="19" font-weight="700" fill="#007563">Bit plane 4</text>
+  <text x="718" y="282" text-anchor="middle" font-size="22" font-weight="400" fill="#007563">…</text>
+  <text x="179" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="248" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="317" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="386" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="455" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="524" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">0</text>
+  <text x="593" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <text x="662" y="282" text-anchor="middle" font-size="22" font-weight="700" fill="#007563">1</text>
+  <rect x="145" y="296" width="551" height="34" rx="4" fill="#f1f3f6"/>
+  <text x="22" y="320" text-anchor="start" font-size="19" font-weight="400" fill="#49576c">Bit plane 5</text>
+  <text x="718" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">…</text>
+  <text x="179" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="248" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="317" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="386" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="455" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="524" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="593" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="662" y="320" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <rect x="145" y="334" width="551" height="34" rx="4" fill="#f1f3f6"/>
+  <text x="22" y="358" text-anchor="start" font-size="19" font-weight="400" fill="#49576c">Bit plane 6</text>
+  <text x="718" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">…</text>
+  <text x="179" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="248" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="317" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="386" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="455" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="524" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="593" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="662" y="358" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <rect x="145" y="372" width="551" height="34" rx="4" fill="#f1f3f6"/>
+  <text x="22" y="396" text-anchor="start" font-size="19" font-weight="400" fill="#49576c">Bit plane 7</text>
+  <text x="718" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">…</text>
+  <text x="179" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="248" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="317" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="386" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="455" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="524" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="593" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="662" y="396" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <rect x="145" y="410" width="551" height="34" rx="4" fill="#f1f3f6"/>
+  <text x="22" y="434" text-anchor="start" font-size="19" font-weight="400" fill="#49576c">Bit plane 8</text>
+  <text x="718" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">…</text>
+  <text x="179" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="248" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="317" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="386" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="455" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <text x="524" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="593" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">1</text>
+  <text x="662" y="434" text-anchor="middle" font-size="22" font-weight="400" fill="#49576c">0</text>
+  <path d="M741 145h9v145h-9" fill="none" stroke="#007563" stroke-width="2"/>
+  <text x="799" y="224" text-anchor="middle" font-size="21" font-weight="700" fill="#007563">Read</text>
+  <path d="M741 297h9v145h-9" fill="none" stroke="#49576c" stroke-width="2"/>
+  <text x="799" y="376" text-anchor="middle" font-size="21" font-weight="700" fill="#49576c">Skip</text>
+</svg>

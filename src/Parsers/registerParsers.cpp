@@ -16,6 +16,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserAlterNamedCollectionQuery.h>
 #include <Parsers/ParserAlterQuery.h>
+#include <Parsers/ParserBackupQuery.h>
 #include <Parsers/ParserCheckQuery.h>
 #include <Parsers/ParserCreateFunctionQuery.h>
 #include <Parsers/ParserCreateHandlerQuery.h>
@@ -43,6 +44,7 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserShowTablesQuery.h>
+#include <Parsers/ParserStreamSettings.h>
 #include <Parsers/ParserSystemQuery.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
@@ -64,6 +66,7 @@ void registerParsers()
 
     registry.registerParser<ParserAlterNamedCollectionQuery>();
     registry.registerParser<ParserAlterQuery>();
+    registry.registerParser<ParserBackupQuery>();
     registry.registerParser<ParserCheckGrantQuery>();
     registry.registerParser<ParserCheckQuery>();
     registry.registerParser<ParserColumnsTransformers>();
@@ -103,6 +106,7 @@ void registerParsers()
     registry.registerParser<ParserSetQuery>();
     registry.registerParser<ParserSetRoleQuery>();
     registry.registerParser<ParserShowTablesQuery>();
+    registry.registerParser<ParserStreamSettings>();
     registry.registerParser<ParserSystemQuery>();
     registry.registerParser<ParserTablePropertiesQuery>();
     registry.registerParser<ParserTablesInSelectQuery>();

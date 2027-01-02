@@ -220,9 +220,9 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
         PODArray<AggregateDataPtr> places(place_total);
         for (size_t j = 0; j < place_total; ++j)
         {
-            places[j] = arena->alignedAlloc(state_size, agg_func.alignOfData());
             try
             {
+                places[j] = arena->alignedAlloc(state_size, agg_func.alignOfData());
                 agg_func.create(places[j]);
             }
             catch (...)
@@ -241,7 +241,7 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
         const auto * true_func = &agg_func;
         /// Unnest consecutive trailing -State combinators
         while (const auto * func = typeid_cast<const AggregateFunctionState *>(true_func))
-            true_func = func->getNestedFunction().get();
+            true_func = func->getNestedFunctionPtr();
 
         /// Adds the rows [from, to) of the current array to one state, in order.
         auto add_rows = [&](AggregateDataPtr place, size_t from, size_t to)

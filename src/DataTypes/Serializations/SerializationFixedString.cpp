@@ -124,7 +124,10 @@ void SerializationFixedString::deserializeBinaryBulk(IColumn & column, ReadBuffe
             throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Deserializing FixedString will lead to overflow");
 
         data.resize(new_data_size);
-        const size_t read_bytes = istr.readBig(reinterpret_cast<char *>(&data[initial_size]), bytes_to_read);
+        const size_t read_bytes = istr.readBigWithPadding(
+            reinterpret_cast<char *>(&data[initial_size]),
+            bytes_to_read,
+            data.capacity() - data.size() + ColumnFixedString::Chars::pad_right);
 
         if (read_bytes % n != 0)
             throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read all data of type FixedString. "
@@ -249,7 +252,9 @@ void SerializationFixedString::serializeTextQuoted(const IColumn & column, size_
 {
     const char * pos = reinterpret_cast<const char *>(&assert_cast<const ColumnFixedString &>(column).getChars()[n * row_num]);
     const char * end = getEndWithOptionalTrim(pos, n, settings);
-    if (settings.values.escape_quote_with_quote)
+    if (settings.values.mysql_string_literals)
+        writeQuotedStringMySQL(std::string_view(pos, static_cast<size_t>(end - pos)), ostr);
+    else if (settings.values.escape_quote_with_quote)
     {
         writeChar('\'', ostr);
         writeAnyEscapedString<'\'', true, false>(pos, end, ostr);

@@ -1,0 +1,30 @@
+<!-- Converting a constant `String` to a full column writes the same value once per row: a short value and a
+     100-byte value. `materialize` keeps the value out of constant folding.
+     ARRAY JOIN with lazy replication off writes each 16-byte string of the table 100 times.
+     `arrayWithConstant` writes each 80-byte, 1000-byte or 2048-byte string of the table 16 times. -->
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE string_replicate_16b (s String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO string_replicate_16b SELECT leftPad(toString(number), 16, 'x') FROM numbers(2000000)</fill_query>
+    <create_query>CREATE TABLE string_replicate_80b (s String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO string_replicate_80b SELECT leftPad(toString(number), 80, 'x') FROM numbers(2500000)</fill_query>
+    <create_query>CREATE TABLE string_replicate_1000b (s String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO string_replicate_1000b SELECT leftPad(toString(number), 1000, 'x') FROM numbers(200000) SETTINGS max_block_size = 4096, min_insert_block_size_rows = 4096, min_insert_block_size_bytes = 0</fill_query>
+    <create_query>CREATE TABLE string_replicate_2048b (s String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO string_replicate_2048b SELECT leftPad(toString(number), 2048, 'x') FROM numbers(100000) SETTINGS max_block_size = 4096, min_insert_block_size_rows = 4096, min_insert_block_size_bytes = 0</fill_query>
+
+    <query>SELECT materialize('hello world') FROM numbers(200000000) FORMAT Null</query>
+    <query>SELECT materialize(repeat('a', 100)) FROM numbers(60000000) FORMAT Null</query>
+    <query>SELECT x, s FROM string_replicate_16b ARRAY JOIN range(100) AS x SETTINGS enable_lazy_columns_replication = 0 FORMAT Null</query>
+    <query>SELECT arrayWithConstant(16, s) FROM string_replicate_80b FORMAT Null</query>
+    <query>SELECT arrayWithConstant(16, s) FROM string_replicate_1000b FORMAT Null</query>
+    <query>SELECT arrayWithConstant(16, s) FROM string_replicate_2048b FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS string_replicate_16b</drop_query>
+    <drop_query>DROP TABLE IF EXISTS string_replicate_80b</drop_query>
+    <drop_query>DROP TABLE IF EXISTS string_replicate_1000b</drop_query>
+    <drop_query>DROP TABLE IF EXISTS string_replicate_2048b</drop_query>
+</test>
