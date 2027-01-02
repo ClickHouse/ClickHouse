@@ -240,6 +240,12 @@ def test_redis_storage_type_key_constraints(started_cluster):
         """
     )
     assert node.query("SELECT dictGet('test_redis_simple_single', 'value', tuple('k1'))") == "v1\n"
+    # Neither line breaks nor backslashes delimit fields in a Redis bulk string.
+    raw = b"a\nb\\tc\x00d"
+    redis_client.set("raw", raw)
+    assert node.query(
+        "SELECT hex(dictGet('test_redis_simple_single', 'value', tuple('raw')))"
+    ).strip() == raw.hex().upper()
     node.query("DROP DICTIONARY IF EXISTS test_redis_simple_single")
 
     redis_client2 = redis.Redis(
