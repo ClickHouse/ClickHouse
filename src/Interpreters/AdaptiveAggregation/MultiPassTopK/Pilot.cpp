@@ -154,28 +154,25 @@ private:
 /// `HAVING` prefilter on the `count` at position 0, which works on the buckets of two-level tables of the classic
 /// aggregator. A sample is small, so its tables are two-level from the start, and the merge of the adaptive aggregator
 /// would only add work.
-Aggregator::Params pilotParams(const MultiPassTopKTemplate & templ)
+std::unique_ptr<AggregatingStep> makePilotAggregation(const MultiPassTopKTemplate & templ, const SharedHeader & header)
 {
-    Aggregator::Params params = paramsOfOwnPass(*templ.aggregating);
     AggregateDescriptions aggregates;
     aggregates.push_back(makeAggregate("count", {}, {}, pilot_rows_column));
     if (!rankIsRows(templ))
     {
-        aggregates.push_back(params.aggregates[templ.rank_index]);
+        aggregates.push_back(templ.aggregates[templ.rank_index]);
         aggregates.back().column_name = pilot_rank_column;
     }
     aggregates.push_back(makeAggregate(
         "uniqUpTo", {std::make_shared<DataTypeUInt32>()}, {pilot_granule_hash_column}, pilot_spread_column,
         {Field(UInt64{max_spread_granules})}));
-    params.aggregates = std::move(aggregates);
-    params.aggregates_size = params.aggregates.size();
-    params.enable_adaptive_aggregator = false;
-    params.group_by_two_level_threshold = 1;
-    params.group_by_two_level_threshold_bytes = 0;
-    params.having_prefilter_op = Aggregator::Params::HavingPrefilterOp::GreaterOrEqual;
-    params.having_prefilter_threshold = min_candidate_rows;
-    params.having_prefilter_count_index = 0;
-    return params;
+    auto settings = templ.settings;
+    settings.enable_adaptive_aggregator = false;
+    settings.group_by_two_level_threshold = 1;
+    settings.group_by_two_level_threshold_bytes = 0;
+    auto step = makePassAggregation(templ, header, aggregates, std::move(settings));
+    step->enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp::GreaterOrEqual, min_candidate_rows, 0);
+    return step;
 }
 
 /// A context that reads with tasks of one granule with all the threads: the threads that finish early take the remaining
@@ -217,7 +214,7 @@ QueryPlan makePilotPlan(const MultiPassTopKTemplate & templ, const TopKPilotSamp
 
     QueryPlan plan = makeInputPlan(templ, std::move(read));
     plan.addStep(std::make_unique<TopKPilotGranuleStep>(plan.getCurrentHeader(), sample_size));
-    plan.addStep(templ.aggregating->cloneWithParams(plan.getCurrentHeader(), pilotParams(templ)));
+    plan.addStep(makePilotAggregation(templ, plan.getCurrentHeader()));
     return plan;
 }
 
@@ -302,7 +299,7 @@ public:
             return {.decline = "the candidates hold most rows of the sample"};
 
         Block keys;
-        for (size_t i = 0; i < templ->aggregating->getParams().keys_size; ++i)
+        for (size_t i = 0; i < templ->keys.size(); ++i)
         {
             const auto & key = sample.getByPosition(i);
             keys.insert({key.column->permute(candidate_order, num_candidates), key.type, key.name});

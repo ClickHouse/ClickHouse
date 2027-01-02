@@ -1,10 +1,9 @@
 #pragma once
 
 #include <Access/EnabledSettings.h>
-#include <Poco/LRUCache.h>
+#include <Common/CacheBase.h>
 #include <base/scope_guard.h>
 #include <map>
-#include <unordered_map>
 
 
 namespace DB
@@ -44,14 +43,14 @@ private:
 
     const AccessControl & access_control;
     std::map<UUID, SettingsProfilePtr> all_profiles;
-    std::unordered_map<String, UUID> profiles_by_name;
     bool all_profiles_read = false;
     /// Set while applying a batch of changes; the rebuild is coalesced to once per notification batch.
     bool need_merge_settings_and_constraints TSA_GUARDED_BY(mutex) = false;
     scope_guard subscription;
     std::map<EnabledSettings::Params, std::weak_ptr<EnabledSettings>> enabled_settings;
     std::optional<UUID> default_profile_id;
-    Poco::LRUCache<UUID, std::shared_ptr<const SettingsProfilesInfo>> profile_infos_cache;
+    CacheBase<UUID, const SettingsProfilesInfo> profile_infos_cache{std::make_unique<LRUCachePolicy<UUID, const SettingsProfilesInfo>>(
+        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
     mutable std::mutex mutex;
 };
 }

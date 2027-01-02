@@ -229,14 +229,16 @@ public:
         }
     }
 
-    PipelineUpdate updatePipeline() override
+    void updatePipeline(PipelineUpdate & update) override
     {
         inputs.emplace_back(new_output->getHeader(), this);
         connect(*new_output, inputs.back());
         current = &inputs.back();
         current->setNeeded();
         new_output = nullptr;
-        return PipelineUpdate{.to_add = std::move(new_processors), .to_remove = {}};
+        update.to_add = std::move(new_processors);
+        for (const auto & processor : update.to_add)
+            processor->inheritQueryPlanStepFromParent(*this, getQueryPlanStepGroup());
     }
 
 private:
@@ -358,35 +360,41 @@ private:
     }
 };
 
-MultiPassTopKTemplatePtr makeTemplate(std::unique_ptr<AggregatingStep> aggregating, MultiPassTopKInputPtr input)
+}
+
+MultiPassTopKTemplate::MultiPassTopKTemplate(const AggregatingStep & step, MultiPassTopKInputPtr input_, bool evenly_distributed_)
+    : input(std::move(input_))
+    , input_header(step.getInputHeaders().front())
+    , keys(step.getKeyNames())
+    , aggregates(step.getAggregateDescriptions())
+    , methods(step.getDescription().methods)
+    , settings(step.getSettings())
+    , hints(step.getHints().forAnotherInput())
+    , merge_threads(step.getMergeThreads())
+    , temporary_data_merge_threads(step.getTemporaryDataMergeThreads())
+    , evenly_distributed(evenly_distributed_)
+    , top(input->top)
+    , rank_index(input->rank_index)
 {
-    auto templ = std::make_shared<MultiPassTopKTemplate>();
-    const auto & params = aggregating->getParams();
-    templ->top = input->top;
-    templ->rank_index = input->rank_index;
-    for (size_t i = 0; i < params.aggregates.size(); ++i)
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
-        const auto & aggregate = params.aggregates[i];
+        const auto & aggregate = aggregates[i];
         if (aggregate.function->getName() == "count" && aggregate.argument_names.empty() && aggregate.parameters.empty())
         {
-            templ->rows_index = i;
+            rows_index = i;
             break;
         }
     }
-    templ->input = std::move(input);
-    templ->aggregating = std::move(aggregating);
-    return templ;
-}
-
 }
 
 }
 
 using namespace MultiPassTopKImpl;
 
-void addMultiPassTopK(QueryPipelineBuilder & pipeline, std::unique_ptr<AggregatingStep> aggregating, MultiPassTopKInputPtr input)
+void addMultiPassTopK(
+    QueryPipelineBuilder & pipeline, const AggregatingStep & aggregating, MultiPassTopKInputPtr input, bool evenly_distributed)
 {
-    const auto templ = makeTemplate(std::move(aggregating), std::move(input));
+    const auto templ = std::make_shared<const MultiPassTopKTemplate>(aggregating, std::move(input), evenly_distributed);
 
     /// A query for which an earlier run chose the original aggregation keeps its pipeline intact. Another memo chooses
     /// the mode that the run starts with, and a run without one starts with the pilot.

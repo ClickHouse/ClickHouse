@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block_fwd.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/Names.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK_fwd.h>
 #include <Common/PODArray.h>
@@ -101,7 +102,7 @@ class TopKCandidateStream
 {
 public:
     /// The keys `keys`, and the columns of a rank that counts distinct values, are columns of `header`.
-    TopKCandidateStream(TopKCandidatesPtr candidates_, const Block & header, const Names & keys);
+    TopKCandidateStream(TopKCandidatesPtr candidates_, const Block & header, const ColumnNumbers & keys);
 
     /// Counts the rows of a chunk in their cells, and keeps in `columns` only the rows of the cells that hold a
     /// candidate. Returns false when no row is kept.
@@ -123,7 +124,7 @@ private:
     void markRepeats(const Columns & columns, size_t num_rows);
 
     const TopKCandidatesPtr candidates;
-    std::vector<size_t> key_positions;
+    ColumnNumbers key_positions;
     std::vector<size_t> value_positions;
     std::optional<size_t> condition_position;
 

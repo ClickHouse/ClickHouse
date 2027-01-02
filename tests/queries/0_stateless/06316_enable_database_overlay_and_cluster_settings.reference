@@ -1,0 +1,10 @@
+enable_database_cluster	1	Production
+enable_database_overlay	1	Production
+Overlay	1
+Overlay, disabled	1
+Overlay after ATTACH	1
+0
+Cluster	1
+Cluster, disabled	1
+Cluster after ATTACH	1
+0

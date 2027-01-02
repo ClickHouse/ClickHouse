@@ -200,7 +200,7 @@ bool canFilterByKey(const MultiPassTopKInput & input, const TopKBoundingKey & ke
 
 std::optional<TopKBoundingKey> findBoundingKey(const AggregatingStep & aggregating, const MultiPassTopKInput & input)
 {
-    const auto & params = aggregating.getParams();
+    const auto keys = aggregating.getKeyNames();
     const auto & input_header = *aggregating.getInputHeaders().front();
     const auto & read = *input.read;
 
@@ -213,8 +213,8 @@ std::optional<TopKBoundingKey> findBoundingKey(const AggregatingStep & aggregati
         expressions.push_back(expressionOfInputStep(**it));
     }
 
-    if (params.keys_size < 2
-        || std::ranges::all_of(params.keys, [&](const String & key) { return isNarrow(input_header.getByName(key).type); })
+    if (keys.size() < 2
+        || std::ranges::all_of(keys, [&](const String & key) { return isNarrow(input_header.getByName(key).type); })
         || !filtersReadNarrowColumns(steps, expressions, read))
         return {};
 
@@ -226,7 +226,7 @@ std::optional<TopKBoundingKey> findBoundingKey(const AggregatingStep & aggregati
     const auto & row_level_filter = read.getRowLevelFilter();
 
     std::optional<TopKBoundingKey> result;
-    for (const auto & key : params.keys)
+    for (const auto & key : keys)
     {
         const auto & type = input_header.getByName(key).type;
         const WhichDataType which(type);

@@ -3,6 +3,7 @@
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/Logger.h>
+#include <Interpreters/Cache/IQueryConditionCacheSink.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Common/SharedMutex.h>
 
@@ -10,6 +11,7 @@ namespace DB
 {
 
 struct Settings;
+class Context;
 class ColumnsDescription;
 class ColumnMapper;
 struct FormatSettings;
@@ -25,6 +27,10 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings);
 /// cache key has to use it, or a verdict written by one query is never found by the next one.
 UInt64 queryConditionCacheHash(UInt64 condition_dag_hash, UInt64 settings_salt);
 
+/// Turns the cache off in a context derived for a part of a query (a nested `SETTINGS` clause, a `SQL SECURITY` body) whose salt
+/// differs from the one of the context it is derived from: the filters in and around it are built with other settings than its key names.
+void disableQueryConditionCacheIfSaltChanged(Context & context, UInt64 outer_salt, bool outer_uses_cache);
+
 
 /// An implementation of predicate caching a la https://doi.org/10.1145/3626246.3653395
 ///
@@ -38,7 +44,7 @@ UInt64 queryConditionCacheHash(UInt64 condition_dag_hash, UInt64 settings_salt);
 /// But it is equally correct for the cache to store this.
 ///     000001111111110000000000000
 /// It is just less efficient for pruning (false positives).
-class QueryConditionCache
+class QueryConditionCache : public IQueryConditionCacheSink
 {
 public:
     /// False means none of the rows in the mark match the predicate. We can skip such marks.
@@ -131,7 +137,7 @@ public:
     /// Add an entry to the cache. The passed marks represent ranges of the column with matches of the predicate.
     void write(
         const UUID & table_id, const String & part_name, UInt64 condition_hash, const String & condition,
-        const MarkRanges & mark_ranges, size_t marks_count, bool has_final_mark);
+        const MarkRanges & mark_ranges, size_t marks_count, bool has_final_mark) override;
 
     /// Check the cache if it contains an entry for the given table + part id and predicate hash.
     /// A single logical consultation may probe more than one key (e.g. the bare condition hash and

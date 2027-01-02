@@ -32,7 +32,7 @@ CassandraSource::CassandraSource(
     const String & query_,
     const SharedHeader & sample_block,
     size_t max_block_size_)
-    : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
+    : ISource(sample_block)
     , pool(std::move(pool_))
     , query(query_)
     , max_block_size(max_block_size_)
@@ -159,6 +159,7 @@ void CassandraSource::insertValue(IColumn & column, ValueType type, std::string_
 
 void CassandraSource::checkColumns(const Cassandra::ResultPage & page) const
 {
+    /// The loop below reads the sample block by the position of a result column, so check the number of columns first.
     if (page.columns() != description.sample_block.columns())
         throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
             "The query to Cassandra returned {} columns, expected {}", page.columns(), description.sample_block.columns());

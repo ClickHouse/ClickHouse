@@ -1,4 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <base/arithmeticOverflow.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -17,6 +18,7 @@
 #include <type_traits>
 #include <limits>
 #include <memory>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -85,6 +87,7 @@ constexpr std::string_view regrKindName(RegrKind kind)
 /// the whole of their range - UInt64 spans up to 2^64 - and wrapping it would not merely lose
 /// precision, it would flip the sign of the slope.
 template <typename T>
+NO_SANITIZE_UNSIGNED_OVERFLOW
 Float64 exactDelta(T value, T shift)
 {
     if constexpr (is_integer<T>)
@@ -187,13 +190,13 @@ struct RegrMoments
             addShifted(exactDelta(x_ptr[i], x0), exactDelta(y_ptr[i], y0));
     }
 
-    template <bool add_if_zero>
-    void addManyConditional(
+    void NO_INLINE addManyConditional(
         const TX * __restrict x_ptr,
         const TY * __restrict y_ptr,
         const UInt8 * __restrict condition_map,
         size_t row_begin,
-        size_t row_end)
+        size_t row_end,
+        bool add_if_zero)
     {
         if (count == 0)
         {
@@ -271,7 +274,7 @@ struct RegrMoments
         sxy += rhs.sxy + dx * rhs.sy + dy * rhs.sx + rhs_count * dx * dy;
         sx += rhs.sx + rhs_count * dx;
         sy += rhs.sy + rhs_count * dy;
-        count += rhs.count;
+        count = common::addIgnoreOverflow(count, rhs.count);
     }
 
     void write(WriteBuffer & buf) const
@@ -339,7 +342,7 @@ struct RegrResult
     {
     }
 
-    Float64 get(RegrKind kind) const
+    [[nodiscard]] Float64 get(RegrKind kind) const
     {
         static constexpr auto nan = std::numeric_limits<Float64>::quiet_NaN();
 
@@ -400,14 +403,14 @@ public:
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionRegr<TY, TX>>;
 
     explicit AggregateFunctionRegr(const DataTypes & argument_types_, RegrKind kind_)
-        : Base(argument_types_, {}, std::make_shared<DataTypeNumber<ResultType>>())
+        : Base(argument_types_, {}, make_intrusive<DataTypeNumber<ResultType>>())
         , kind(kind_)
     {
     }
 
-    String getName() const override { return String(regrKindName(kind)); }
+    [[nodiscard]] String getName() const override { return String(regrKindName(kind)); }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -432,7 +435,7 @@ public:
         if (if_argument_pos >= 0)
         {
             const auto * flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
-            data.template addManyConditional<false>(x_ptr, y_ptr, flags, row_begin, row_end);
+            data.addManyConditional(x_ptr, y_ptr, flags, row_begin, row_end, /*add_if_zero=*/false);
         }
         else
         {
@@ -459,15 +462,13 @@ public:
             /// than fusing both flags into the accumulation loop.
             const auto * if_flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
             const size_t span = row_end - row_begin;
-            auto final_flags = std::make_unique_for_overwrite<UInt8[]>(span);
-            for (size_t i = row_begin; i < row_end; ++i)
-                final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+            auto final_flags = mergeIfAndNullFlags(null_map, if_flags, row_begin, row_end);
 
-            data.template addManyConditional<false>(x_ptr + row_begin, y_ptr + row_begin, final_flags.get(), 0, span);
+            data.addManyConditional(x_ptr + row_begin, y_ptr + row_begin, final_flags.get(), 0, span, /*add_if_zero=*/false);
         }
         else
         {
-            data.template addManyConditional<true>(x_ptr, y_ptr, null_map, row_begin, row_end);
+            data.addManyConditional(x_ptr, y_ptr, null_map, row_begin, row_end, /*add_if_zero=*/true);
         }
     }
 
@@ -516,7 +517,7 @@ class AggregateFunctionRegrCount final
 public:
     explicit AggregateFunctionRegrCount(const DataTypes & argument_types_)
         : IAggregateFunctionDataHelper<AggregateFunctionRegrCountData, AggregateFunctionRegrCount>(
-              argument_types_, {}, std::make_shared<DataTypeUInt64>())
+              argument_types_, {}, make_intrusive<DataTypeUInt64>())
     {
     }
 
@@ -570,7 +571,8 @@ public:
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        data(place).count += data(rhs).count;
+        /// The count is a modular `UInt64` sum, e.g. for a state multiplied by a large number with repeated merges.
+        data(place).count = common::addIgnoreOverflow(data(place).count, data(rhs).count);
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t>) const override

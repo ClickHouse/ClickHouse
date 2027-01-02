@@ -1,12 +1,15 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Settings.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/aggregationTopK.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/typeid_cast.h>
@@ -24,6 +27,19 @@ namespace QueryPlanOptimizations
 
 namespace
 {
+
+bool isRowBoundedCount(const PositionalAggregateDescription & aggregate)
+{
+    /// Any lone `count`: `count()`, and `count(x)` in both of its forms (the plain one for a non-nullable argument,
+    /// `AggregateFunctionCountNotNullUnary` for a nullable one), or the exact distinct count `uniqExact`, also as
+    /// `uniqExactIf` over the rows its condition admits (the analyzer makes it of `uniqExact(if(...))`). No parameters:
+    /// a parametric `count` is another function. An approximate `uniq` estimate could exceed the rows, and so could a
+    /// combinator that takes several values from a row, like `-Array`.
+    const auto & function = *aggregate.function;
+    const String name = function.getName();
+    return (name == "count" || name == "uniqExact" || name == "uniqExactIf") && aggregate.parameters.empty()
+        && WhichDataType(function.getResultType()).isUInt64();
+}
 
 /// Whether every evaluation of the expressions gives the same values: a pass evaluates them again over other
 /// granules and blocks. Of the sets of `IN`, also those in lambdas, only a set of literals is part of the expressions:
@@ -83,22 +99,24 @@ bool isPlainRead(const ReadFromMergeTree & read)
 
 void tryEnableMultiPassTopKAggregation(QueryPlan::Node & node)
 {
-    /// A top-K of the groups of a final aggregation by keys (see `findAggregationTopK`), by a lone `count`, `uniqExact`
-    /// or `uniqExactIf`, which never exceed the rows of a group (see `isRowBoundedCount`). The candidate pass needs the
-    /// descending order: only it lets the rows bound the other keys. In a merge of aggregate states a row stands for
-    /// several rows of the table.
+    /// The proof bounds the rank by the number of source rows. It accepts arbitrary ties at the cutoff,
+    /// so it cannot decide a secondary sort key. A row of a merge may represent several source rows.
     const auto top_k = findAggregationTopK(node);
-    if (!top_k || top_k->ascending)
+    if (!top_k || top_k->having)
         return;
-    auto & aggregating = *top_k->aggregating;
-    const auto & params = aggregating.getParams();
-    if (!isRowBoundedCount(params.aggregates[top_k->rank_index]) || params.only_merge)
+    const auto & order = top_k->sorting.getSortDescription();
+    if (order.size() != 1 || order.front().direction > 0 || order.front().collator)
+        return;
+
+    auto & aggregating = top_k->aggregating;
+    const auto & description = aggregating.getDescription();
+    if (description.only_merge || aggregating.isMergingSkipped() || !isRowBoundedCount(description.aggregates[top_k->rank_index]))
         return;
 
     /// Every pass reads the input again, so the input must be a read of a `MergeTree` table under expressions and
     /// filters that give the same rows every time.
     std::vector<const IQueryPlanStep *> input_steps;
-    QueryPlan::Node * child = top_k->aggregating_node->children.front();
+    QueryPlan::Node * child = top_k->aggregating_node.children.front();
     while (const auto * expression = expressionOfInputStep(*child->step))
     {
         if (!isRepeatable(*expression))
@@ -124,7 +142,7 @@ void tryEnableMultiPassTopKAggregation(QueryPlan::Node & node)
     if (!analysis->isUsable() || analysis->readFromProjection() || !readIsRepeatable(*read))
         return;
 
-    if (auto input = makeMultiPassTopKInput(aggregating, *read, input_steps, top_k->limit, top_k->rank_index))
+    if (auto input = makeMultiPassTopKInput(aggregating, *read, input_steps, top_k->sorting.getLimit(), top_k->rank_index))
         aggregating.enableMultiPassTopK(std::move(input));
 }
 

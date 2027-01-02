@@ -2,6 +2,7 @@
 
 #include "config.h"
 
+#include <Disks/DiskFromAST.h>
 #include <IO/WriteBuffer.h>
 #include <IO/VarInt.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLakeMetadataDeltaKernel.h>
@@ -16,6 +17,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
@@ -30,6 +34,7 @@
 
 #include <Common/ErrorCodes.h>
 #include <Common/filesystemHelpers.h>
+#include <base/pathToString.h>
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
@@ -58,16 +63,16 @@ namespace DataLakeStorageSetting
     extern const DataLakeStorageSettingsDatabaseDataLakeCatalogType storage_catalog_type;
     extern const DataLakeStorageSettingsString object_storage_endpoint;
     extern const DataLakeStorageSettingsString storage_aws_access_key_id;
-    extern const DataLakeStorageSettingsString storage_aws_secret_access_key;
+    extern const DataLakeStorageSettingsSecretString storage_aws_secret_access_key;
     extern const DataLakeStorageSettingsString storage_region;
     extern const DataLakeStorageSettingsString storage_aws_role_arn;
     extern const DataLakeStorageSettingsString storage_aws_role_session_name;
     extern const DataLakeStorageSettingsString storage_catalog_url;
     extern const DataLakeStorageSettingsString storage_warehouse;
-    extern const DataLakeStorageSettingsString storage_catalog_credential;
+    extern const DataLakeStorageSettingsSecretString storage_catalog_credential;
 
     extern const DataLakeStorageSettingsString storage_auth_scope;
-    extern const DataLakeStorageSettingsString storage_auth_header;
+    extern const DataLakeStorageSettingsSecretString storage_auth_header;
     extern const DataLakeStorageSettingsString storage_oauth_server_uri;
     extern const DataLakeStorageSettingsBool storage_oauth_server_use_request_body;
 }
@@ -90,6 +95,42 @@ public:
     {
 #if USE_AVRO
         return std::is_same_v<DataLakeMetadata, IcebergMetadata>;
+#else
+        return false;
+#endif
+    }
+
+    Strings getSupportedDataLakeFormats() const override
+    {
+#if USE_AVRO
+        if constexpr (std::is_same_v<DataLakeMetadata, IcebergMetadata>)
+        {
+            /// Iceberg records the format of every data file in its manifest and honours it on
+            /// read: the three data file formats of the Iceberg specification, plus `Vortex`.
+            return {"Parquet", "ORC", "Avro", "Vortex"};
+        }
+        if constexpr (std::is_same_v<DataLakeMetadata, PaimonMetadata>)
+        {
+            /// The data file formats of the Paimon specification.
+            return {"Parquet", "ORC", "Avro"};
+        }
+#endif
+        if constexpr (std::is_same_v<DataLakeMetadata, HudiMetadata>)
+        {
+            /// `format` selects the extension of the base files that are listed, and Hudi base
+            /// files are columnar.
+            return {"Parquet", "ORC"};
+        }
+        /// Delta Lake. Its log carries no per-file format, so the reader always falls back to the
+        /// configured one: writing anything but `Parquet` corrupts the table for every reader,
+        /// and reading with anything but `Parquet` silently returns garbage.
+        return {"Parquet"};
+    }
+
+    bool isDeltaLakeConfiguration() const override
+    {
+#if USE_PARQUET && USE_DELTA_KERNEL_RS
+        return std::is_same_v<DataLakeMetadata, DeltaLakeMetadataDeltaKernel>;
 #else
         return false;
 #endif
@@ -219,6 +260,11 @@ public:
         return getMetadata()->supportsDelete();
     }
 
+    bool supportsTruncate() const override
+    {
+        return DataLakeMetadata::supportsTruncate();
+    }
+
     bool supportsParallelInsert() const override
     {
         return getMetadata()->supportsParallelInsert();
@@ -275,11 +321,11 @@ public:
         getMetadata()->alter(params, context, storage_id, catalog);
     }
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageObjectStorageConfiguration::CredentialsConfigurationCallback refresh_credentials_callback) override
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override
     {
         if (ready_object_storage)
             return ready_object_storage;
-        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, refresh_credentials_callback);
+        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, credentials_provider);
     }
 
     void check(ContextPtr context) override
@@ -320,6 +366,12 @@ public:
     std::optional<size_t> totalBytes(ContextPtr local_context) override
     {
         return getMetadata()->totalBytes(local_context);
+    }
+
+    std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
+        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
+    {
+        return getMetadata()->getMinMaxCountStatistics(columns, local_context, state);
     }
 
     bool isDataSortedBySortingKey(StorageMetadataPtr metadata_snapshot, ContextPtr local_context) const override
@@ -410,6 +462,7 @@ public:
 
     SinkToStoragePtr write(
         SharedHeader sample_block,
+        StorageMetadataPtr metadata_snapshot,
         const StorageID & table_id,
         ObjectStoragePtr object_storage,
         const std::optional<FormatSettings> & format_settings,
@@ -424,6 +477,7 @@ public:
         /// external Iceberg readers such as Spark.
         return getMetadata()->write(
             sample_block,
+            metadata_snapshot,
             table_id,
             object_storage,
             shared_from_this(),
@@ -432,7 +486,29 @@ public:
             catalog);
     }
 
-    std::shared_ptr<DataLake::ICatalog> getCatalog([[maybe_unused]] ContextPtr context, [[maybe_unused]] const StorageID & table_id) const override
+    StorageWriteSessionPtr beginWrite(
+        SharedHeader sample_block,
+        StorageMetadataPtr metadata_snapshot,
+        const StorageID & table_id,
+        ObjectStoragePtr object_storage,
+        const std::optional<FormatSettings> & format_settings,
+        ContextPtr context,
+        std::shared_ptr<DataLake::ICatalog> catalog) override
+    {
+        lazyInitializeIfNeeded(object_storage, context);
+        /// The same format settings as in `write`.
+        return getMetadata()->beginWrite(
+            sample_block,
+            metadata_snapshot,
+            table_id,
+            object_storage,
+            shared_from_this(),
+            format_settings.has_value() ? *format_settings : getFormatSettings(context),
+            context,
+            catalog);
+    }
+
+    std::shared_ptr<DataLake::ICatalog> getCatalog(ContextPtr context, const StorageID & table_id) const override
     {
 #if USE_AVRO && USE_PARQUET
         const auto current_settings = getDataLakeSettings();
@@ -446,12 +522,13 @@ public:
             return nullptr;
         return datalake_database->getCatalog();
 #else
+        UNUSED(context, table_id);
         return nullptr;
 #endif
     }
 
     ASTs completeEngineArgsFromCatalog(
-        [[maybe_unused]] const StorageID & table_id, [[maybe_unused]] ContextPtr context) override
+        const StorageID & table_id, ContextPtr context) override
     {
 #if USE_AVRO && USE_PARQUET
         auto datalake_database = tryGetDataLakeDatabase(table_id, context);
@@ -461,6 +538,7 @@ public:
         datalake_database->applyCatalogSpecificConfiguration(*this);
         return args;
 #else
+        UNUSED(table_id, context);
         return {};
 #endif
     }
@@ -486,9 +564,14 @@ public:
         if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_name))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting `allowed_disks_for_table_engines`", disk_name);
 
+        auto disk = context->getDisk(disk_name);
+        /// The setting allows a disk by name, which may be a custom disk built for another session or against an older
+        /// `remote_url_allow_hosts`. A replayed definition uses the disk of its own stored definition, so it is exempt.
+        if (!this->is_replayed_definition)
+            DiskFromAST::ensureDiskIsAllowed(disk, context, /* check_remote_hosts */ true);
+
         BaseStorageConfiguration::fromDisk(disk_name, args, context, with_structure);
         this->source_disk_name = disk_name;
-        auto disk = context->getDisk(disk_name);
         /// The table works through a private copy of the disk's object storage: the decorators
         /// (e.g. `CachedObjectStorage`), connection settings and the disk's IO scheduling resources
         /// stay in effect for the table, while per-table setting updates (see `update`) cannot
@@ -549,12 +632,16 @@ private:
     {
         if (object_storage->getType() == ObjectStorageType::Local)
         {
+            /// Like the `file` table function, `clickhouse-local` reads any path: its local object storage is rooted at `/`.
+            if (local_context->getApplicationType() == Context::ApplicationType::LOCAL)
+                return;
+
             auto user_files_path = local_context->getUserFilesPath();
             /// A relative path is resolved the same way the local object storage resolves the keys of data files:
             /// relative to `user_files_path` in the server and to the current directory in `clickhouse-local`.
             String table_path = this->getPathForRead().path;
-            if (std::filesystem::path(table_path).is_relative())
-                table_path = resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix());
+            if (pathFromString(table_path).is_relative())
+                table_path = pathToString(resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix()));
             if (!fileOrSymlinkPathStartsWith(table_path, user_files_path) || !pathStartsWith(table_path, user_files_path))
                 throw Exception(
                     ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", table_path, user_files_path);
@@ -609,6 +696,13 @@ private:
 #    if USE_AWS_S3
 using StorageS3IcebergConfiguration = DataLakeConfiguration<StorageS3Configuration, IcebergMetadata>;
 using StorageS3PaimonConfiguration = DataLakeConfiguration<StorageS3Configuration, PaimonMetadata>;
+#endif
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+/// Iceberg on a native GCS backend. Reaching it requires a `gcs` disk, which can only be created with the
+/// experimental `use_native_gcs` setting, so the feature gate is the disk's. An Iceberg table on GCS remains
+/// reachable through `icebergS3` and the S3-compatibility API without the native backend.
+using StorageGCSIcebergConfiguration = DataLakeConfiguration<StorageGCSConfiguration, IcebergMetadata>;
 #endif
 
 #if USE_AZURE_BLOB_STORAGE

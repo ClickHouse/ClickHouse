@@ -1,11 +1,15 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
 node = cluster.add_instance(
     "node",
+    main_configs=[
+        "configs/config.d/system_log_flush.xml",
+    ],
     user_configs=[
         "configs/users.d/users.xml",
     ],
@@ -94,3 +98,79 @@ def test_user_overcommit():
     assert finished, f"all tasks are killed ({last_error})"
 
     node.query("DROP USER IF EXISTS A")
+
+
+# The test's own queries must not wait for the overcommit tracker, only the system log flushes may.
+NO_OVERCOMMIT = {"memory_usage_overcommit_max_wait_microseconds": 0}
+
+
+def set_max_server_memory_usage(value):
+    node.replace_config(
+        "/etc/clickhouse-server/config.d/max_server_memory_usage.xml",
+        f"<clickhouse><max_server_memory_usage>{value}</max_server_memory_usage></clickhouse>",
+    )
+    node.query_with_retry("SYSTEM RELOAD CONFIG", settings=NO_OVERCOMMIT)
+
+
+def overcommit_wait_time():
+    return int(
+        node.query(
+            "SELECT sum(value) FROM system.events WHERE event = 'MemoryOvercommitWaitTimeMicroseconds'"
+        )
+    )
+
+
+def test_system_log_flush_waits_for_memory_overcommit():
+    if node.is_built_with_sanitizer() or node.is_built_with_llvm_coverage():
+        pytest.skip("memory limits are too small for sanitizer and coverage builds")
+
+    node.query("SYSTEM FLUSH LOGS query_log", settings=NO_OVERCOMMIT)
+    # About 150 MB of `query_log` rows to flush, much more than the headroom below. The flush frees every row once it is copied
+    # to the block: `log_query_settings = 0` avoids a second copy of the comment in the row, which would offset the growth.
+    # One command line argument is limited to 128 KiB.
+    node.query("SELECT 1;" * 750, settings={"log_comment": "x" * 100_000, "log_query_settings": 0})
+
+    # The server limit applies to both the tracked and the resident memory. Release the memory retained by jemalloc
+    # and refresh `jemalloc.resident`, so that the test's own queries stay below the limit.
+    node.query("SYSTEM JEMALLOC PURGE", settings=NO_OVERCOMMIT)
+    # `MemoryTracking` counts the released memory until the next run of the memory worker. The current run may have read the
+    # memory usage before the purge, so wait for two.
+    runs = int(node.query("SELECT sum(value) FROM system.events WHERE event = 'MemoryWorkerRun'"))
+    assert_eq_with_retry(
+        node,
+        f"SELECT sum(value) >= {runs + 2} FROM system.events WHERE event = 'MemoryWorkerRun'",
+        "1",
+        retry_count=100,
+        sleep_time=0.1,
+    )
+    node.query("SYSTEM RELOAD ASYNCHRONOUS METRICS", settings=NO_OVERCOMMIT)
+    memory_usage = int(
+        node.query(
+            "SELECT greatest("
+            "(SELECT value FROM system.metrics WHERE metric = 'MemoryTracking'), "
+            "(SELECT toInt64(value) FROM system.asynchronous_metrics WHERE metric = 'jemalloc.resident'))"
+        )
+    )
+
+    wait_time_before = overcommit_wait_time()
+    set_max_server_memory_usage(memory_usage + 32 * 1024 * 1024)
+    try:
+        # The flush reaches the limit and waits for the overcommit tracker to stop a query. The candidate is this
+        # `SYSTEM FLUSH LOGS` query, which does not allocate memory while it waits for the flush.
+        node.query("SYSTEM FLUSH LOGS query_log", settings=NO_OVERCOMMIT, ignore_error=True)
+    finally:
+        set_max_server_memory_usage(0)
+
+    # Without overcommit, the flush fails right away and nothing waits.
+    assert overcommit_wait_time() > wait_time_before
+
+    # The flush is not profiled like a query: the profile of a `trace_log` flush would be written to `trace_log` itself.
+    # Server-wide profilers record the flush threads as well, so only look for the traces of the query memory profiler.
+    node.query("SYSTEM FLUSH LOGS trace_log", settings=NO_OVERCOMMIT)
+    assert (
+        node.query(
+            "SELECT count() FROM system.trace_log "
+            "WHERE thread_name = 'SystemLogFlush' AND trace_type = 'Memory' AND memory_context = 'Process'"
+        ).strip()
+        == "0"
+    )

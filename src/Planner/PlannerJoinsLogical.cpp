@@ -9,13 +9,18 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageDictionary.h>
+#include <Storages/StorageSnapshot.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
@@ -33,6 +38,7 @@
 
 #include <Dictionaries/IDictionary.h>
 #include <Interpreters/ArrayJoinAction.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DirectJoin.h>
 #include <Interpreters/FullSortingMergeJoin.h>
@@ -49,7 +55,10 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 
+#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
@@ -91,7 +100,7 @@ static const ActionsDAG::Node * appendExpression(
 {
     size_t input_count = dag.getInputs().size();
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor join_expression_visitor(planner_context, empty_correlated_columns_set);
     auto [join_expression_dag_node_raw_pointers, correlated_subtrees] = join_expression_visitor.visit(dag, expression);
     correlated_subtrees.assertEmpty("in join expression");
@@ -133,8 +142,8 @@ struct JoinOperatorBuildContext
         , planner_context(planner_context_)
         , left_table_expression_set(extractTableExpressionsSet(join_node.getLeftTableExpressionNodeTyped()))
         , right_table_expression_set(extractTableExpressionsSet(join_node.getRightTableExpressionNodeTyped()))
-        , left_header(left_header_)
-        , right_header(right_header_)
+        , left_header(std::move(left_header_))
+        , right_header(std::move(right_header_))
         , expression_actions(*left_header, *right_header)
         , join_operator(join_node.getKind(), join_node.getStrictness(), join_node.getLocality())
     {
@@ -194,6 +203,21 @@ struct JoinCondition
     }
 };
 
+/// Whether the default of `from` converted to `to` is the default of `to`, which is not the case for `0` and `Nullable`.
+static bool conversionKeepsDefault(const DataTypePtr & from, const DataTypePtr & to)
+{
+    return castColumn({from->createColumnConstWithDefaultValue(1), from, ""}, to)->isDefaultAt(0);
+}
+
+/// Whether a join fills a not-matched row with the column default; not so for an `Enum` whose smallest value is not 0.
+static bool fillIsColumnDefault(const DataTypePtr & type)
+{
+    const auto nested = removeLowCardinality(type);
+    auto column = nested->createColumn();
+    nested->insertDefaultInto(*column);
+    return column->isDefaultAt(0);
+}
+
 static UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>
 buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext & builder_context)
 {
@@ -245,6 +269,39 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             return arg;
         };
 
+        /// A default component under a non-default merged key is a lower FULL JOIN fill and must stay the default.
+        auto cast_filled_component = [&result_type, &changed_types, &builder_context](auto & dag, const auto & nodes)
+        {
+            const auto * component = nodes.at(0);
+            const auto * merged = nodes.at(1);
+            const auto & context = builder_context.planner_context->getQueryContext();
+            /// The column default, which `firstNonDefault` skips; the type default is not one for `Date32`.
+            auto add_default = [&dag](const DataTypePtr & type)
+            {
+                auto column = type->createColumn();
+                column->insertDefault();
+                const auto value = (*column)[0];
+                return &dag.addColumn(type->createColumnConst(0, value), type, calculateConstantActionNodeName(value, type));
+            };
+            auto add_function = [&dag, &context](const String & name, ActionsDAG::NodeRawConstPtrs children)
+            {
+                return &dag.addFunction(FunctionFactory::instance().get(name, context), std::move(children), {});
+            };
+
+            /// `firstNonDefault` tells a default by `isDefaultAt`, which `equals` does not do for `-0.0`.
+            auto is_default = [&](const ActionsDAG::Node * key)
+            {
+                return add_function("isNull", {add_function("firstNonDefault", {key, add_default(makeNullable(removeSimpleAggregateFunction(removeLowCardinality(key->result_type))))})});
+            };
+            const auto * is_fill = add_function("and", {is_default(component), add_function("not", {is_default(merged)})});
+            const auto * value = add_function("if", {is_fill, add_default(result_type), &dag.addCast(*component, result_type, {}, context)});
+            if (!value->result_type->equals(*result_type))
+                value = &dag.addCast(*value, result_type, {}, context);
+            changed_types[component->result_name] = &dag.addAlias(*value, component->result_name);
+            return component;
+        };
+
+        std::vector<size_t> args_to_cast;
         for (size_t inner_column_index = 0; inner_column_index < inner_columns.size(); ++inner_column_index)
         {
             const auto & inner_column = inner_columns[inner_column_index];
@@ -254,19 +311,30 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             const bool keep_original_type = preserved_side == inner_column_side;
 
             auto & arg = args.emplace_back(builder_context.addExpression(inner_column));
-            if (!arg.getType()->equals(*result_type) && !keep_original_type)
-            {
-                arg = JoinActionRef::transform({arg}, cast_to_super);
-            }
-
             if (arg.fromNone())
                 arg.setSourceRelations(BitSet().set(0));
+
+            if (!arg.getType()->equals(*result_type) && !keep_original_type)
+                args_to_cast.push_back(inner_column_index);
         }
 
         auto rhs = args.back();
-        args.pop_back();
+        VectorWithMemoryTracking<JoinActionRef> left_args(args.begin(), std::prev(args.end()));
+        auto lhs = left_args.size() == 1 ? left_args.front() : JoinActionRef::transform(left_args, using_concat_function);
 
-        auto lhs = args.size() == 1 ? args.front() : JoinActionRef::transform(args, using_concat_function);
+        for (size_t index : args_to_cast)
+        {
+            const auto & arg = args[index];
+            const auto & arg_type = arg.getType();
+            const bool is_merged_key_component = left_args.size() > 1 && index < left_args.size();
+            if (is_merged_key_component
+                && removeLowCardinality(arg_type)->canBeInsideNullable() && removeLowCardinality(lhs.getType())->canBeInsideNullable()
+                && fillIsColumnDefault(arg_type) && fillIsColumnDefault(lhs.getType())
+                && !conversionKeepsDefault(arg_type, result_type))
+                JoinActionRef::transform({arg, lhs}, cast_filled_component);
+            else
+                JoinActionRef::transform({arg}, cast_to_super);
+        }
 
         /// For ASOF join, the last column in USING list is the ASOF column
         if (join_operator.strictness == JoinStrictness::Asof && i == num_nodes - 1)
@@ -286,7 +354,7 @@ static void buildJoinCondition(const QueryTreeNodePtr & node, JoinOperatorBuildC
     if (function_node)
     {
         function_name = function_node->getFunctionName();
-        if (!function_node->isOrdinaryFunction())
+        if (!function_node->isOrdinaryCall())
         {
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
                 "Unexpected function '{}' in JOIN ON section, only ordinary functions are supported, in expression: {}",
@@ -541,8 +609,8 @@ static void buildDisjunctiveJoinConditionsGeneral(
         join_expression, builder_context, /* inner_join_keeps_or_as_single_clause= */ true, or_kept_as_single_clause_in_inner_join);
     /// Within one of several clauses such an `OR` is evaluated during matching, which only `hash` and `grace_hash` support.
     if (join_conditions.size() > 1 && or_kept_as_single_clause_in_inner_join
-        && !TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::HASH)
-        && !TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::GRACE_HASH))
+        && !isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)
+        && !isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::GRACE_HASH))
         join_conditions = buildJoinConditionsGeneral(
             join_expression, builder_context, /* inner_join_keeps_or_as_single_clause= */ false, or_kept_as_single_clause_in_inner_join);
     addConditionsToJoinOperator(builder_context, std::move(join_conditions));
@@ -616,11 +684,11 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     {
         if (join_expression_node->getNodeType() != QueryTreeNodeType::FUNCTION)
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                "JOIN {} join expression expected function",
+                "{} join expression expected function",
                 join_node.formatASTForErrorMessage());
 
-        bool use_general_join_planning = (TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::HASH)
-            || TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::AUTO)) && query_settings[Setting::allow_general_join_planning];
+        bool use_general_join_planning = (isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)
+            || isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::AUTO)) && query_settings[Setting::allow_general_join_planning];
 
         if (use_general_join_planning)
             buildDisjunctiveJoinConditionsGeneral(join_expression_node, build_context, join_algorithms);
@@ -633,10 +701,9 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
         if (!join_expression_value)
         {
             auto actions_dag = build_context.expression_actions.getActionsDAG();
-            auto nothing_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+            auto nothing_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
             auto null_column = nothing_type->createColumnConstWithDefaultValue(0);
             JoinActionRef null_action(&actions_dag->addColumn(std::move(null_column), nothing_type, "NULL"), build_context.expression_actions);
-            null_action.setSourceRelations(BitSet());
             build_context.join_operator.expression.push_back(null_action);
         }
     }
@@ -671,7 +738,37 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     return join_step;
 }
 
-PreparedJoinStorage tryGetStorageInTableJoin(const QueryTreeNodePtr & table_expression, const PlannerContextPtr & planner_context)
+static std::shared_ptr<const IKeyValueEntity> getEntityForLookup(const std::shared_ptr<const IDictionary> & dictionary)
+{
+    /// A lookup by a special key does not find the rows with an equal key, which a JOIN needs.
+    if (dictionary->getSpecialKeyType() != DictionarySpecialKeyType::None)
+        return nullptr;
+    /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
+    return std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);
+}
+
+/// The read of an `Alias` has resolved the target and checked the access. The lookup replaces the plan,
+/// so there must be nothing but the renaming of the columns above the read.
+static std::shared_ptr<const IKeyValueEntity> tryGetKeyValueStorageOfRead(const QueryPlan & plan)
+{
+    const auto * root = plan.getRootNode();
+    if (!root || !typeid_cast<const ExpressionStep *>(root->step.get()) || root->children.size() != 1)
+        return nullptr;
+
+    const auto * read_step = root->children.front()->step.get();
+    if (const auto * read_dictionary = typeid_cast<const ReadFromDictionaryStep *>(read_step))
+        return getEntityForLookup(read_dictionary->getDictionary());
+    if (const auto * read_storage = dynamic_cast<const SourceStepWithFilter *>(read_step))
+    {
+        /// The storage of a snapshot is a proxy if the table is loaded lazily.
+        const auto storage = std::const_pointer_cast<IStorage>(read_storage->getStorageSnapshot()->storage.shared_from_this());
+        return castStorage<const IKeyValueEntity>(storage, DeferredTable::Load);
+    }
+    return nullptr;
+}
+
+PreparedJoinStorage tryGetStorageInTableJoin(
+    const QueryTreeNodePtr & table_expression, const QueryPlan & plan, const PlannerContextPtr & planner_context)
 {
     StoragePtr storage;
 
@@ -693,15 +790,17 @@ PreparedJoinStorage tryGetStorageInTableJoin(const QueryTreeNodePtr & table_expr
     if (result.storage_join)
         return result;
 
-    auto storage_dictionary = std::dynamic_pointer_cast<StorageDictionary>(storage);
-    if (storage_dictionary && storage_dictionary->getDictionary()->getSpecialKeyType() != DictionarySpecialKeyType::Range)
+    if (auto storage_dictionary = std::dynamic_pointer_cast<StorageDictionary>(storage))
     {
-        /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
-        result.storage_key_value = std::dynamic_pointer_cast<const IKeyValueEntity>(storage_dictionary->getDictionary());
-        return result;
+        /// This runs even if the right table is not read, e.g. for `CREATE VIEW`, so the access must be checked here.
+        result.storage_key_value = getEntityForLookup(storage_dictionary->getDictionary(planner_context->getQueryContext()));
+        if (result.storage_key_value)
+            return result;
     }
 
     result.storage_key_value = castStorage<IKeyValueEntity>(storage, DeferredTable::Load);
+    if (!result.storage_key_value && castStorage<StorageAlias>(storage, DeferredTable::Load))
+        result.storage_key_value = tryGetKeyValueStorageOfRead(plan);
     if (result.storage_key_value)
         return result;
 

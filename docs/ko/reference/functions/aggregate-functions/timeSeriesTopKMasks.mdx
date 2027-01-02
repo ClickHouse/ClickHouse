@@ -16,7 +16,7 @@ doc_type: 'reference'
 각 입력 행은 하나의 시계열입니다. `key`는 시계열을 식별하고, `values`에는 공통 시간 그리드에 맞춰 정렬된 해당 시계열의 값이 들어 있습니다.
 따라서 모든 행의 `values` 배열은 크기가 같아야 합니다. 각 시간 간격에서는 해당 간격의 NULL이 아닌 값이 가장 큰 k개의
 시계열이 선택됩니다(NaN은 다른 어떤 값보다도 작은 것으로 간주됩니다). 값이 같으면 `key`가 더 작은 시계열이
-우선 선택됩니다.
+우선 선택됩니다(UInt64가 아닌 타입의 키는 `ORDER BY`와 같은 방식으로 비교됩니다).
 
 이 함수는 PromQL의 `topk()` 집계 연산자를 구현하며, 시간 간격마다 크기가 `k`로 제한된 힙을 하나만 유지하므로
 상태(state) 크기가 집계 대상 시계열의 개수와 무관합니다.
@@ -34,12 +34,12 @@ timeSeriesTopKMasks(k, key, values)
 **인수**
 
 * `k` — 각 시간 간격마다 선택할 시계열의 개수입니다. 모든 시간 간격에 공통으로 적용되는 단일 값이나, 시간 간격마다 값을 하나씩 지정하는 배열을 사용할 수 있습니다. 모든 행에서 동일해야 합니다. [`UInt*`](/ko/reference/data-types/int-uint) 또는 [`Array(UInt*)`](/ko/reference/data-types/array)
-* `key` — 시계열의 식별자입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `key` — 시계열의 식별자입니다. UInt64 값 또는 비교 가능한 다른 타입의 값(예: 태그 배열)을 사용할 수 있습니다. 다른 타입의 키는 `ORDER BY`와 같은 방식으로 비교됩니다. [`UInt64`](/ko/reference/data-types/int-uint) 또는 [`Any`](/ko/reference/data-types/index)
 * `values` — 시간 그리드에 맞춰 정렬된 시계열 값으로, 시간 간격마다 원소가 하나씩 있습니다. [`Array(Nullable(Float32))`](/ko/reference/data-types/array) 또는 [`Array(Nullable(Float64))`](/ko/reference/data-types/array) 또는 [`Array(Float32)`](/ko/reference/data-types/array) 또는 [`Array(Float64)`](/ko/reference/data-types/array)
 
 **반환 값**
 
-선택된 시계열을 `key` 오름차순으로 반환하며, 각 시계열에는 간격별 마스크가 함께 포함됩니다. 시계열이 시간 간격 `t`에서 선택되면 `steps_mask[t] = 1`입니다. 어떤 시간 간격에서도 선택되지 않은 시계열은 반환되지 않습니다. [`Array(Tuple(key UInt64, steps_mask Array(UInt8)))`](/ko/reference/data-types/array)
+선택된 시계열을 `key` 오름차순으로 반환하며, 각 시계열에는 간격별 마스크가 함께 포함됩니다. 시계열이 시간 간격 `t`에서 선택되면 `steps_mask[t] = 1`입니다. 어떤 시간 간격에서도 선택되지 않은 시계열은 반환되지 않습니다. 다른 집계 함수와 마찬가지로 `T`는 `key` 인수의 타입에서 `Nullable`과 `LowCardinality`를 제거한 타입입니다(`key`가 NULL인 행은 건너뜁니다). [`Array(Tuple(key T, steps_mask Array(UInt8)))`](/ko/reference/data-types/array)
 
 **예시**
 

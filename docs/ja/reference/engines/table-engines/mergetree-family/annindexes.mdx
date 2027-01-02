@@ -149,8 +149,8 @@ ORDER BY [...]
 次のHNSW固有のパラメーターを使用できます。
 
 * `<quantization>` は、近傍グラフ内のベクトルの量子化を制御します。設定可能な値は `f64`、`f32`、`f16`、`bf16`、`i8`、`b1` です。デフォルト値は `bf16` です。なお、このパラメーターは、基になるカラム内でのベクトル表現には影響しません。
-* `<hnsw_max_connections_per_layer>` は、グラフの各ノードの近傍数 (HNSW ハイパーパラメーター `M` とも呼ばれます) を制御します。デフォルト値は `32` です。値 `0` はデフォルト値を使用することを意味します。
-* `<hnsw_candidate_list_size_for_construction>` は、HNSW グラフの構築時に使用される動的候補リストのサイズ (HNSW ハイパーパラメーター `ef_construction` とも呼ばれます) を制御します。デフォルト値は `128` です。値 `0` はデフォルト値を使用することを意味します。
+* `<hnsw_max_connections_per_layer>` は、グラフの各ノードの近傍数 (HNSW ハイパーパラメーター `M` とも呼ばれます) を制御します。デフォルト値は `32` です。値 `0` はデフォルト値を使用することを意味します。最大値は `512` です。
+* `<hnsw_candidate_list_size_for_construction>` は、HNSW グラフの構築時に使用される動的候補リストのサイズ (HNSW ハイパーパラメーター `ef_construction` とも呼ばれます) を制御します。デフォルト値は `128` です。値 `0` はデフォルト値を使用することを意味します。最大値は `3200` です。
 
 HNSW 固有パラメーターのデフォルト値は、ほとんどのユースケースで十分良好に機能します。
 そのため、HNSW 固有パラメーターをカスタマイズすることは推奨していません。
@@ -162,20 +162,21 @@ HNSW 固有パラメーターのデフォルト値は、ほとんどのユース
 * ベクトル類似度索引は計算式 (例: `INDEX index_name arraySort(vectors) TYPE vector_similarity([...])`) に対して作成することもできますが、そのような索引は後で近似近傍探索には使用できません。
 * ベクトル類似度索引では、基になるカラム内のすべての配列が `<dimension>` 個の要素を持っている必要があります。これは索引作成時に検査されます。この要件への違反をできるだけ早く検出するために、ユーザーはベクトルカラムに [制約](/ja/reference/statements/create/table#constraints) を追加できます。たとえば `CONSTRAINT same_length CHECK length(vectors) = 256` です。
 * 同様に、基になるカラム内の配列値は空 (`[]`) であってはならず、デフォルト値 (これも `[]`) であってもなりません。
+* ベクトル類似度索引は、エンジンが `MergeTree` または `ReplicatedMergeTree` のテーブルにのみ作成できます。同じファミリーの他のエンジン (例: `ReplacingMergeTree` や `CollapsingMergeTree`) では、索引を使用すると `SELECT ... FINAL` が誤った結果を返す可能性があるため、作成は拒否されます。ただし、MergeTree 設定 `allow_vector_similarity_index_in_specialized_merge_tree` を有効にすると作成できます。
 
 **ストレージ使用量とメモリ使用量の見積もり**
 
 一般的な AI モデル (例: Large Language Model、[LLMs](https://en.wikipedia.org/wiki/Large_language_model)) で使用するために生成されるベクトルは、数百から数千の浮動小数点値で構成されます。
 そのため、1 つのベクトル値であっても、複数キロバイトのメモリを消費することがあります。
-テーブル内の基になるベクトルカラムに必要なストレージ量と、ベクトル類似度索引に必要なメインメモリ量を見積もりたい場合は、以下の 2 つの式を使用できます。
+テーブル内の基になるベクトルカラムに必要なストレージ量と、ベクトル類似度索引に必要な主記憶量を見積もりたい場合は、以下の 2 つの式を使用できます。
 
 テーブル内のベクトルカラムのストレージ使用量 (非圧縮) :
 
 ```text
-ストレージ消費量 = ベクトル数 * 次元数 * カラムデータ型のサイズ
+Storage consumption = Number of vectors * Dimension * Size of column data type
 ```
 
-[dbpedia データセット](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M)の例：
+[dbpedia データセット](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M)の例:
 
 ```text
 Storage consumption = 1 million * 1536 * 4 (for Float32) = 6.1 GB
@@ -187,19 +188,19 @@ Storage consumption = 1 million * 1536 * 4 (for Float32) = 6.1 GB
 ベクトル索引の読み込みに必要なメモリ使用量:
 
 ```text
-インデックス内のベクトルのメモリ (mv) = ベクトル数 * 次元数 * 量子化データ型のサイズ
-インメモリグラフのメモリ (mg) = ベクトル数 * hnsw_max_connections_per_layer * Bytes_per_node_id (= 4) * Layer_node_repetition_factor (= 2)
+Memory for vectors in the index (mv) = Number of vectors * Dimension * Size of quantized data type
+Memory for in-memory graph (mg) = Number of vectors * hnsw_max_connections_per_layer * Bytes_per_node_id (= 4) * Layer_node_repetition_factor (= 2)
 
-メモリ消費量: mv + mg
+Memory consumption: mv + mg
 ```
 
 [dbpedia データセット](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M)の例:
 
 ```text
-インデックス内のベクトルのメモリ (mv) = 100万 * 1536 * 2 (BFloat16の場合) = 3072 MB
-インメモリグラフのメモリ (mg) = 100万 * 64 * 2 * 4 = 512 MB
+Memory for vectors in the index (mv) = 1 million * 1536 * 2 (for BFloat16) = 3072 MB
+Memory for in-memory graph (mg) = 1 million * 64 * 2 * 4 = 512 MB
 
-メモリ消費量 = 3072 + 512 = 3584 MB
+Memory consumption = 3072 + 512 = 3584 MB
 ```
 
 上記の式では、事前割り当てバッファやcacheなどの実行時データ構造をベクトル類似度索引が確保するために必要な追加メモリは考慮されていません。
@@ -276,13 +277,13 @@ LIMIT 10;
 スキップできるグラニュールが多いほど、索引の使用効率が向上します。
 
 <Tip>
-  索引の使用を強制するには、設定 [force&#95;data&#95;skipping&#95;indices](/ja/reference/settings/session-settings/force#force_data_skipping_indices) を指定して SELECT クエリを実行できます (設定値として索引名を指定します) 。
+  索引の使用を強制するには、設定 [force&#95;data&#95;skipping&#95;indices](/ja/reference/settings/session-settings/force#force_data_skipping_indexes) を指定して SELECT クエリを実行できます (設定値として索引名を指定します) 。
 </Tip>
 
-**ポストフィルタリングとプレフィルタリング**
+**ポストフィルタリングと事前フィルタリング**
 
 ユーザーはオプションで、SELECT クエリに追加のフィルタ条件を含む `WHERE` 句を指定できます。
-ClickHouse はこれらのフィルタ条件を、ポストフィルタリングまたはプリフィルタリングの戦略で評価します。
+ClickHouse はこれらのフィルタ条件を、ポストフィルタリングまたは事前フィルタリングの戦略で評価します。
 どちらの戦略も、フィルタが評価される順序を決定するものです。
 
 * ポストフィルタリングとは、まずベクトル類似度索引を評価し、その後で ClickHouse が `WHERE` 句で指定された追加のフィルタを評価することを意味します。
@@ -444,11 +445,11 @@ ENGINE = MergeTree ORDER BY id;
 
 まず、索引作成は並列化できます。
 索引作成スレッドの最大数は、サーバー設定[max&#95;build&#95;vector&#95;similarity&#95;index&#95;thread&#95;pool&#95;size](/ja/reference/settings/server-settings/settings/max#max_build_vector_similarity_index_thread_pool_size)で設定できます。
-最適な性能を得るには、この設定値を CPU コア数に合わせて設定してください。
+最適なパフォーマンスを得るには、この設定値を CPU コア数に合わせて設定してください。
 
 次に、INSERT ステートメントを高速化するために、ユーザーはセッション設定[materialize&#95;skip&#95;indexes&#95;on&#95;insert](/ja/reference/settings/session-settings/materialize#materialize_skip_indexes_on_insert)を使用して、新たに挿入されたパーツでのスキップ索引の作成を無効にできます。
 そのようなパーツに対する SELECT クエリは、厳密検索にフォールバックします。
-挿入されたパーツはテーブル全体のサイズと比べて小さい傾向があるため、性能への影響はごくわずかであると見込まれます。
+挿入されたパーツはテーブル全体のサイズと比べて小さい傾向があるため、パフォーマンスへの影響はごくわずかであると見込まれます。
 
 3 つ目に、マージを高速化するために、ユーザーはセッション設定[materialize&#95;skip&#95;indexes&#95;on&#95;merge](/ja/reference/settings/merge-tree-settings/materialize#materialize_skip_indexes_on_merge)を使用して、マージ後のパーツでのスキップ索引の作成を無効にできます。
 これにより、ステートメント[ALTER TABLE [...] MATERIALIZE INDEX [...]](/ja/reference/statements/alter/skipping-index#materialize-index)と組み合わせて、ベクトル類似度索引のライフサイクルを明示的に制御できます。
@@ -460,7 +461,11 @@ SELECT クエリでベクトル類似度索引を使用するには、それを�
 同じベクトル類似度索引がメインメモリに繰り返し読み込まれるのを防ぐため、ClickHouse はこの種の索引専用のインメモリ cache を提供しています。
 この cache が大きいほど、不要な読み込みは少なくなります。
 キャッシュサイズの最大サイズは、サーバー設定[vector&#95;similarity&#95;index&#95;cache&#95;size](/ja/reference/settings/server-settings/settings/vector-similarity#vector_similarity_index_cache_size)で設定できます。
-デフォルトでは、cache は最大 5 GB まで拡張できます。
+ClickHouse OSS では、デフォルトで cache は最大 5 GB まで拡張できます。
+
+ClickHouse Cloud では、キャッシュサイズの最大値は Pod のサイズによって異なります。
+正確なサイズは [system.server&#95;settings](/ja/reference/system-tables/server_settings) で確認できます。
+サーバー設定は SQL やコンソールから変更できないため、より大きなサイズを設定するにはサポートに問い合わせてください。
 
 次のログメッセージ (`system.text_log`) は、ベクトル類似度索引が読み込まれていることを示します。
 異なるベクトル検索クエリに対してこのようなメッセージが繰り返し表示される場合は、キャッシュサイズが小さすぎることを示しています。
@@ -474,14 +479,14 @@ SELECT クエリでベクトル類似度索引を使用するには、それを�
 ```
 
 <Note>
-  ベクトル類似度索引キャッシュには、ベクトル索引のインデックスグラニュールが格納されます。
-  個々のベクトル索引のインデックスグラニュールがキャッシュサイズより大きい場合は、キャッシュされません。
-  したがって、ベクトル索引のサイズ (「ストレージとメモリ消費量の見積もり」の式、または [system.data&#95;skipping&#95;indices](/ja/reference/system-tables/data_skipping_indices) に基づく) を必ず計算し、それに応じてキャッシュサイズを設定してください。
+  ベクトル類似度索引キャッシュには、ベクトル索引のグラニュールが格納されます。
+  個々のベクトル索引グラニュールがキャッシュサイズより大きい場合、それらはキャッシュされません。
+  そのため、ベクトル索引のサイズを (「ストレージとメモリの使用量の見積もり」の計算式、または [system.data&#95;skipping&#95;indices](/ja/reference/system-tables/data_skipping_indices) に基づいて) 算出し、それに応じてキャッシュサイズを設定してください。
 </Note>
 
-*ベクトル検索クエリが遅い場合は、まずベクトル索引キャッシュを確認し、必要に応じて増やすことが最初のステップであることを、改めて強調しておきます。*
+*繰り返しになりますが、低速なベクトル検索クエリを調査する際は、まずベクトルインデックスキャッシュのサイズを確認し、必要に応じて拡張してください。*
 
-現在のベクトル類似度索引キャッシュのサイズは、[system.metrics](/ja/reference/system-tables/metrics) に表示されます。
+ベクトル類似度索引キャッシュの現在のサイズは、[system.metrics](/ja/reference/system-tables/metrics) で確認できます。
 
 ```sql
 SELECT metric, value
@@ -498,6 +503,13 @@ SELECT ProfileEvents['VectorSimilarityIndexCacheHits'], ProfileEvents['VectorSim
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_id = '<...>'
 ORDER BY event_time_microseconds;
+```
+
+[`SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE`](/ja/reference/statements/system#drop-vector-similarity-index-cache) ステートメントは、cache からすべてのベクトル類似度索引を削除します。
+特定のテーブルの索引のみを cache から削除するには、`FOR TABLE` 句を追加します。
+
+```sql
+SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE FOR TABLE tab;
 ```
 
 本番環境でのユースケースでは、すべてのベクトル索引が常時メモリ上に保持されるよう、cache のサイズを十分に大きくすることを推奨します。
@@ -688,7 +700,7 @@ LIMIT 3;
 
 #### コーデックの適用 {#quantized-codecs-declaring}
 
-`Array(Float32)` (または `Array(Float64)` / `Array(BFloat16)`) カラムに `Quantized(...)` コーデックを指定します。
+`Array(Float32)` (または `Array(Float64)` / `Array(BFloat16)` / `Array(Int8)` / `Array(UInt8)`) カラムに `Quantized(...)` コーデックを指定します。
 
 ```sql
 SET enable_quantized_codec = 1;
@@ -704,17 +716,22 @@ ORDER BY ...;
 
 コーデックは後から `ALTER TABLE` で追加または変更することはできません。
 
-#### 量子化方式 {#quantized-codecs-methods}
+#### 量子化メソッド {#quantized-codecs-methods}
 
-各量子化方式には、サイズと精度の間で異なるトレードオフがあります。`dimensions` 引数はベクトル長です。
+各量子化メソッドには、サイズと精度の間で異なるトレードオフがあります。
+`dimensions` 引数はベクトル長です。
 
-* `Quantized('rabitq', dimensions)` — 各座標に 1 ビットの符号ビットと、バイアスのないコサイン補正係数 (`dimensions/8 + 4` バイト) を持ちます。小さく、`popcount` での計算負荷が低い、強力なデフォルトです。`cosineDistance` のみ対応。
-* `Quantized('turboquant', dimensions)` — 各座標に 2 ビット (1 ビットの MSE コードと 1 ビットの残差コード) を使い、より高忠実度な候補を実現します (`dimensions/4 + 4` バイト) 。`cosineDistance` のみ対応。
+* `Quantized('rabitq', dimensions)` — 各座標に 1 ビットの符号ビットと、バイアスのないコサイン補正係数 (`dimensions/8 + 4` バイト) を持ちます。小さく、`popcount` での計算負荷が低い、強力なデフォルトです。推定できるのはコサイン距離のみです。`L2Distance` については後述を参照してください。
+* `Quantized('turboquant', dimensions)` — 各座標に 2 ビットを使います。ランダムに回転させた各座標の 2 ビットの Lloyd-Max コードに加え、バイアスのないコサイン補正係数を持ちます (`dimensions/4 + 4` バイト) 。サイズは `rabitq` の 2 倍ですが、再現率はより高くなります。推定できるのはコサイン距離のみです。`L2Distance` については後述を参照してください。
 * `Quantized('int8', dimensions)` — 各座標に 1 つの `Int8` コードとベクトルノルムを持ちます (`dimensions + 4` バイト) 。サイズは最大ですが、最も忠実なフラットコードです。`L2Distance` と `cosineDistance` に対応します。
 * `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka: 先頭の `leading_dimensions` 個の座標だけを、`Int8` (ベクトルごとの scale 付き) または `BFloat16` として保持します。Matryoshka Representation Learning で学習した埋め込み向けの非常に小さなコードです。`L2Distance` と `cosineDistance` に対応します。
 * `Quantized('product', dimensions, nbits, m)` — Product Quantization: パーツごとのコードブックを k-means で学習し、各ベクトルを `nbits` ビットの `m` 個のコードに変換します (そのため `dimensions` は `m` の倍数である必要があります) 。最もコンパクトな選択肢で、1 バイトあたりの再現率も最も高い一方、insert 時に学習ステップが必要です。`L2Distance` と `cosineDistance` に対応します。
 
 `rabitq` と `turboquant` では、`dimensions` は 8 の倍数である必要があります。
+
+`Array(Int8)` および `Array(UInt8)` カラムでは、`int8` メソッドと、フォーマット `int8` を指定した `prefix` メソッドはサポートされていません。これらのコードは元のベクトルより小さくならないためです。
+`UInt8` の埋め込みは、通常、符号付きの値を 128 だけシフトしたものです。`rabitq` と `turboquant` メソッドは原点の周囲に分布するベクトルを前提としているため、`Array(UInt8)` カラムでは、エンコード前に保存済みベクトルと参照ベクトルの各要素から 128 を減算します。
+そのため、候補リストはシフト後のベクトルのコサイン距離で順位付けされますが、最終結果は元のベクトルに対する厳密な `cosineDistance` で再スコアリングされます。
 
 #### コーデック の使用 {#quantized-codecs-searching}
 
@@ -732,11 +749,23 @@ SETTINGS vector_search_use_quantized_codes = 1;
 `vector_search_use_quantized_codes = 1` を設定すると、オプティマイザはクエリを2フェーズのスキャンに書き換えます。
 この設定はデフォルトで無効です。
 この設定を使用しない場合、同じクエリは元のベクトルに対する通常の完全スキャンとして実行されます。
-すべての手法で距離関数 `cosineDistance` がサポートされます。手法 `int8`、`prefix`、`product` では、距離関数として `L2Distance` もサポートされます。
+すべての手法で距離関数 `cosineDistance` と `L2Distance` がサポートされます。
+手法 `int8`、`prefix`、`product` は、両方の距離を推定します。
+手法 `rabitq` と `turboquant` はベクトルノルムを保存しないため、コサイン距離のみを推定します。`L2Distance` の場合は、候補リストをコサイン距離で順位付けし、結果を正確な `L2Distance` で再スコアリングします。
+返される距離は正確ですが、再現率はベクトルノルムのばらつきの大きさに左右されます。正規化されたベクトルであれば、どちらの順位付けも同じになります。
 
-`vector_search_index_fetch_multiplier` の設定では、クエリの `LIMIT` に対してショートリストに含める候補数を指定します。
+`vector_search_index_fetch_multiplier` の設定では、クエリの `LIMIT` に対して候補リストに含める候補数を指定します。
 乗数を大きくすると、再スコアリングが増える代わりに再現率が向上します。
 デフォルトは `1` (オーバーサンプリングなし) です。良好な再現率を得るには、通常これを (たとえば `10` に) 増やす必要があります。
+
+`vector_search_quantized_codes_with_rescoring = 0` を設定すると、再スコアリングがスキップされます。
+この場合、行はコードから求めた近似距離で順位付けされます。
+クエリが他の用途で元のベクトルを使用しない限り、元のベクトルは読み込まれません。
+SELECT 句で指定した `L2Distance` または `cosineDistance` は近似距離を返します。
+手法 `prefix` の場合、これは保存済みの先頭の次元に対する距離です。
+`vector_search_index_fetch_multiplier` の設定は効果はありません。
+手法 `rabitq` と `turboquant` は、`L2Distance` も、`Array(UInt8)` カラムに対する `cosineDistance` も推定できません。
+このようなクエリは再スコアリングに切り替わらず、例外をスローします。
 
 ### 量子化ビット (QBit) {#approximate-nearest-neighbor-search-qbit}
 

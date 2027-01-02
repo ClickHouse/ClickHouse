@@ -132,10 +132,10 @@ public:
 protected:
     [[noreturn]] CachePriorityGuard & getPriorityGuard() const override;
 
-    void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate) override
+    void setMaintenance(const Maintenance & maintenance_) override
     {
-        getPriority(SegmentType::Data).setInvalidateNotifier(threshold, on_invalidate);
-        getPriority(SegmentType::System).setInvalidateNotifier(threshold, on_invalidate);
+        getPriority(SegmentType::Data).setMaintenance(maintenance_);
+        getPriority(SegmentType::System).setMaintenance(maintenance_);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override
@@ -177,7 +177,7 @@ public:
         IteratorPtr iterator_,
         FileSegmentKeyType type);
 
-    EntryPtr getEntry() const override;
+    [[nodiscard]] EntryPtr getEntry() const override;
 
     void remove(const CachePriorityGuard::WriteLock &) override;
     void remove() override;
@@ -190,17 +190,17 @@ public:
 
     void decrementSize(size_t size) override;
 
-    QueueEntryType getType() const override
+    [[nodiscard]] QueueEntryType getType() const override
     {
         return type == FileSegmentKeyType::Data
             ? QueueEntryType::SplitCache_Data
             : QueueEntryType::SplitCache_System;
     }
 
-    const Iterator * getNestedOrThis() const override { return iterator->getNestedOrThis(); }
+    [[nodiscard]] const Iterator * getNestedOrThis() const override { return iterator->getNestedOrThis(); }
     Iterator * getNestedOrThis() override { return iterator->getNestedOrThis(); }
 
-    CachePriorityGuard & getPriorityGuard() const override { return iterator->getPriorityGuard(); }
+    [[nodiscard]] CachePriorityGuard & getPriorityGuard() const override { return iterator->getPriorityGuard(); }
 
     const FileSegmentKeyType type;
 

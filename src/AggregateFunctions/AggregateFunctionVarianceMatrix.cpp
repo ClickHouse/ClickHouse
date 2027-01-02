@@ -109,7 +109,7 @@ public:
         : IAggregateFunctionDataHelper<Data, AggregateFunctionVarianceMatrix<Data>>(argument_types_, {}, createResultType())
     {}
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         switch (Data::kind)
         {
@@ -126,10 +126,10 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()));
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -171,7 +171,7 @@ AggregateFunctionPtr createAggregateFunctionVarianceMatrix(
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Aggregate function {} requires at least one argument", name);
     for (const auto & argument_type : argument_types)
-        if (!isNativeNumber(argument_type))
+        if (!isNumber(argument_type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} only supports numerical types", name);
 
     return std::make_shared<FunctionTemplate>(argument_types);
@@ -272,7 +272,7 @@ Computes the correlation matrix over N variables.
     )";
     FunctionDocumentation::Syntax corrMatrix_syntax = "corrMatrix(x1[, x2, ...])";
     FunctionDocumentation::Arguments corrMatrix_arguments = {
-        {"x1[, x2, ...]", "One or more parameters for which to compute the correlation matrix over.", {"(U)Int8/16/32/64", "Float*"}}
+        {"x1[, x2, ...]", "One or more parameters for which to compute the correlation matrix over.", {"(U)Int*", "Float*", "Decimal"}}
     };
     FunctionDocumentation::Parameters corrMatrix_parameters = {};
     FunctionDocumentation::ReturnedValue corrMatrix_returned_value = {"Returns the correlation matrix.", {"Array(Array(Float64))"}};

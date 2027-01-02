@@ -1,0 +1,123 @@
+---
+title: 'حل أخطاء UNKNOWN_DATABASE أو UNKNOWN_TABLE في الاستعلامات الفرعية وعمليات الربط باستخدام remote وremoteSecure'
+sidebarTitle: 'UNKNOWN_TABLE في الاستعلامات الفرعية باستخدام remote'
+slug: /resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote
+description: 'يُنفَّذ الاستعلام الفرعي أو JOIN الوارد في استعلام يقرأ من remote أو remoteSecure على الخادم البعيد، حيث لا وجود لجدولك المحلي. أما GLOBAL IN وGLOBAL JOIN فترسلان البيانات المحلية مع الاستعلام.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting']
+keywords: ['remote', 'remoteSecure', 'UNKNOWN_TABLE', 'UNKNOWN_DATABASE', 'GLOBAL IN', 'GLOBAL JOIN', 'distributed subqueries', 'prefer_global_in_and_join']
+---
+
+عندما تقرأ عبارة `FROM` في استعلام من دالة الجدول [`remote` أو `remoteSecure`](/ar/reference/functions/table-functions/remote)، يرسل ClickHouse الاستعلام إلى الخادم البعيد مع استعلامات `IN` الفرعية والجداول المربوطة فيه، ويتولى الخادم البعيد تنفيذها. ولأن الجدول الموجود على الخادم الذي تُطلق منه الاستعلام فقط لا يعرفه الخادم البعيد، يفشل الاستعلام بالخطأ `UNKNOWN_DATABASE` أو `UNKNOWN_TABLE`. استخدم `GLOBAL IN` أو `GLOBAL JOIN` بدلًا من ذلك، وحينها يُنفِّذ الخادم المحلي الاستعلام الفرعي بنفسه ويرسل نتيجته إلى الخادم البعيد مع الاستعلام.
+
+## مثال {#example}
+
+يحتوي الخادم البعيد على جدول للطلبات:
+
+```sql
+CREATE DATABASE shop;
+
+CREATE TABLE shop.orders
+(
+    order_id UInt64,
+    customer_id UInt32,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO shop.orders VALUES (1, 10, 25.00), (2, 20, 13.50), (3, 10, 8.75), (4, 30, 99.99);
+```
+
+يحتوي الخادم المحلي، الذي تُشغِّل عليه الاستعلامات، على قائمة عملاء لا يملكها الخادم البعيد:
+
+```sql
+CREATE DATABASE crm;
+
+CREATE TABLE crm.vip_customers
+(
+    customer_id UInt32,
+    name String
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+INSERT INTO crm.vip_customers VALUES (10, 'Alice'), (30, 'Bob');
+```
+
+تفشل تصفية الجدول البعيد استنادًا إلى الجدول المحلي:
+
+```sql
+SELECT order_id, customer_id, amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password')
+WHERE customer_id IN (SELECT customer_id FROM crm.vip_customers)
+ORDER BY order_id;
+```
+
+```text
+Code: 81. DB::Exception: Received from remote.example.com:9440. DB::Exception: Database crm does not exist. (UNKNOWN_DATABASE)
+```
+
+يُظهر `Received from` أن الخادم البعيد هو الذي أثار الخطأ: فقد استلم الاستعلام الفرعي ضمن الاستعلام، ولا توجد لديه قاعدة بيانات باسم `crm`. أما إذا كانت لدى الخادم البعيد قاعدة بيانات بهذا الاسم من دون الجدول، فسيكون الخطأ `UNKNOWN_TABLE` (`Unknown table expression identifier 'crm.vip_customers'`). وتفشل عملية `JOIN` عادية مع `crm.vip_customers` بالطريقة نفسها.
+
+## استخدام `GLOBAL IN` {#use-global-in}
+
+```sql
+SELECT order_id, customer_id, amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password')
+WHERE customer_id GLOBAL IN (SELECT customer_id FROM crm.vip_customers)
+ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─amount─┐
+1. │        1 │          10 │     25 │
+2. │        3 │          10 │   8.75 │
+3. │        4 │          30 │  99.99 │
+   └──────────┴─────────────┴────────┘
+```
+
+## استخدام `GLOBAL JOIN` {#use-global-join}
+
+```sql
+SELECT o.order_id, v.name, o.amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password') AS o
+GLOBAL INNER JOIN crm.vip_customers AS v ON o.customer_id = v.customer_id
+ORDER BY o.order_id;
+```
+
+```text
+   ┌─order_id─┬─name──┬─amount─┐
+1. │        1 │ Alice │     25 │
+2. │        3 │ Alice │   8.75 │
+3. │        4 │ Bob   │  99.99 │
+   └──────────┴───────┴────────┘
+```
+
+ضع الجدول المحلي في الجانب الأيمن من عملية ربط `INNER` أو `LEFT`، إذ إن الجانب الأيمن في هذين النوعين من الربط هو الذي يحسبه الخادم المحلي ويرسله.
+
+## كيف يعمل `GLOBAL` وما تكلفته {#how-global-works-and-what-it-costs}
+
+عند استخدام `GLOBAL IN` أو `GLOBAL JOIN`، يشغّل الخادم الذي استقبل الاستعلام الاستعلامَ الفرعي أولًا (أو يقرأ الجدول المربوط)، ثم يضع النتيجة في جدول مؤقت في الذاكرة، ويرسل هذا الجدول المؤقت إلى الخادم البعيد مع الاستعلام. ويستخدم الخادم البعيد البيانات المُرسلة بدلًا من الجدول غير الموجود لديه.
+
+تنتقل هذه البيانات عبر الشبكة مع كل استعلام، لذا احرص على أن يبقى حجمها صغيرًا:
+
+* اختر الأعمدة التي تحتاجها فقط، وطبّق عامل تصفية على الصفوف داخل الاستعلام الفرعي.
+* لا تُزال التكرارات من النتيجة. أضف `DISTINCT` إلى الاستعلام الفرعي في `GLOBAL IN` عندما يحتوي العمود على قيم متكررة كثيرة.
+* يحدّ الإعدادان [`max_rows_in_set`](/ar/reference/settings/session-settings/max-rows#max_rows_in_set) و[`max_bytes_in_set`](/ar/reference/settings/session-settings/max-bytes#max_bytes_in_set) من حجم البيانات التي يمكن أن ينتجها الاستعلام الفرعي في `GLOBAL IN`.
+
+إذا كان الجدول كبيرًا وتحتاج إليه كثيرًا، فأنشئ نسخة منه على الخادم البعيد واستخدم `IN` أو `JOIN` العادي.
+
+## الإعدادات ذات الصلة {#related-settings}
+
+* عند ضبط [`prefer_global_in_and_join`](/ar/reference/settings/session-settings/prefer#prefer_global_in_and_join) على `1`، يُستبدَل `IN` و`JOIN` بـ `GLOBAL IN` و`GLOBAL JOIN` في مثل هذه الاستعلامات. استخدم هذا الإعداد إذا تعذّر عليك تعديل نص الاستعلام.
+* لا يفيد [`distributed_product_mode`](/ar/reference/settings/session-settings/distributed#distributed_product_mode) في هذه الحالة، إذ يتحكّم في الاستعلامات الفرعية التي تقرأ من جداول `Distributed`، ولا يُستخدم مع دالة الجدول `remote`.
+
+تنطبق القواعد نفسها على الاستعلامات التي تقرأ من جدول [`Distributed`](/ar/reference/engines/table-engines/special/distributed)؛ إذ يجب أن يكون الجدول المستخدم في استعلام فرعي عادي بصيغة `IN` أو في `JOIN` موجودًا على كل مقطع.
+
+## صفحات ذات صلة {#related-pages}
+
+* [الاستعلامات الفرعية الموزعة](/ar/reference/statements/in#distributed-subqueries)
+* [`JOIN` الموزّع](/ar/reference/statements/select/join#distributed-join)
+* [دالات الجداول `remote` و`remoteSecure`](/ar/reference/functions/table-functions/remote)

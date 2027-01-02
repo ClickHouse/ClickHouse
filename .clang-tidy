@@ -21,8 +21,7 @@ Checks: [
 
   '-boost-use-ranges',
 
-  '-bugprone-assignment-in-if-condition', # alias of `bugprone-assignment-in-selection-statement`
-  '-bugprone-assignment-in-selection-statement',
+  '-bugprone-assignment-in-if-condition', # stricter than `bugprone-assignment-in-selection-statement` (which is enabled): also flags `if ((x = f()) != 0)`
   '-bugprone-branch-clone',
   '-bugprone-derived-method-shadowing-base-method',
   '-bugprone-easily-swappable-parameters',
@@ -45,6 +44,44 @@ Checks: [
   '-cert-arr39-c', # alias of bugprone-sizeof-expression
   '-cert-err58-cpp',
   '-cert-exp45-c', # alias of `bugprone-assignment-in-selection-statement`
+  # Aliases of checks that are enabled under their own names. clang-tidy runs an enabled alias as one more check,
+  # and a `NOLINT` has to name it too. `cert-err33-c` and `cert-oop54-cpp` stay: they report cases that the originals skip.
+  '-cert-con36-c', # alias of `bugprone-spuriously-wake-up-functions`
+  '-cert-con54-cpp', # alias of `bugprone-spuriously-wake-up-functions`
+  '-cert-ctr56-cpp', # alias of `bugprone-pointer-arithmetic-on-polymorphic-object`
+  '-cert-dcl03-c', # alias of `misc-static-assert`
+  '-cert-dcl37-c', # alias of `bugprone-reserved-identifier`
+  '-cert-dcl50-cpp', # alias of `modernize-avoid-variadic-functions`
+  '-cert-dcl51-cpp', # alias of `bugprone-reserved-identifier`
+  '-cert-dcl54-cpp', # alias of `misc-new-delete-overloads`
+  '-cert-dcl58-cpp', # alias of `bugprone-std-namespace-modification`
+  '-cert-dcl59-cpp', # alias of `misc-anonymous-namespace-in-header`
+  '-cert-env33-c', # alias of `bugprone-command-processor`
+  '-cert-err09-cpp', # alias of `misc-throw-by-value-catch-by-reference`
+  '-cert-err34-c', # alias of `bugprone-unchecked-string-to-number-conversion`
+  '-cert-err52-cpp', # alias of `modernize-avoid-setjmp-longjmp`
+  '-cert-err60-cpp', # alias of `bugprone-exception-copy-constructor-throws`
+  '-cert-err61-cpp', # alias of `misc-throw-by-value-catch-by-reference`
+  '-cert-exp42-c', # alias of `bugprone-suspicious-memory-comparison`
+  '-cert-fio38-c', # alias of `misc-non-copyable-objects`
+  '-cert-flp30-c', # alias of `bugprone-float-loop-counter`
+  '-cert-flp37-c', # alias of `bugprone-suspicious-memory-comparison`
+  '-cert-int09-c', # alias of `readability-enum-initial-value`
+  '-cert-mem57-cpp', # alias of `bugprone-default-operator-new-on-overaligned-type`
+  '-cert-msc24-c', # alias of `bugprone-unsafe-functions`
+  '-cert-msc30-c', # alias of `misc-predictable-rand`
+  '-cert-msc32-c', # alias of `bugprone-random-generator-seed`
+  '-cert-msc33-c', # alias of `bugprone-unsafe-functions`
+  '-cert-msc50-cpp', # alias of `misc-predictable-rand`
+  '-cert-msc51-cpp', # alias of `bugprone-random-generator-seed`
+  '-cert-msc54-cpp', # alias of `bugprone-signal-handler`
+  '-cert-oop11-cpp', # alias of `performance-move-constructor-init`
+  '-cert-oop57-cpp', # alias of `bugprone-raw-memory-call-on-non-trivial-type`
+  '-cert-oop58-cpp', # alias of `bugprone-copy-constructor-mutates-argument`
+  '-cert-pos44-c', # alias of `bugprone-bad-signal-to-kill-thread`
+  '-cert-pos47-c', # alias of `concurrency-thread-canceltype-asynchronous`
+  '-cert-sig30-c', # alias of `bugprone-signal-handler`
+  '-cert-str34-c', # alias of `bugprone-signed-char-misuse`
 
   '-clang-analyzer-core.BitwiseShift', # false positive on boost::dynamic_bitset::to_ulong
 
@@ -57,6 +94,15 @@ Checks: [
   '-clang-analyzer-cplusplus.NewDelete', # false positive on boost::split/is_any_of, reported inside the header so NOLINT at the call site cannot suppress it
   '-clang-analyzer-cplusplus.NewDeleteLeaks', # false positives, slow
   '-clang-analyzer-unix.Malloc', # fixme, false positive in contrib somehow
+  # Checkers for Apple frameworks and Objective-C, WebKit's reference-counted types, Fuchsia handles and MPI,
+  # which ClickHouse does not use. They are slow: the analyzer runs them along every path it explores.
+  '-clang-analyzer-osx.*',
+  '-clang-analyzer-optin.osx.*',
+  '-clang-analyzer-webkit.*',
+  '-clang-analyzer-fuchsia.*',
+  '-clang-analyzer-optin.mpi.*',
+  '-clang-analyzer-optin.performance.GCDAntipattern',
+  '-clang-analyzer-security.insecureAPI.decodeValueOfObjCType',
 
   # cppcoreguidelines-* checks are mostly impractical in a codebase as large as ClickHouse, also slow.
   # Listed explicitly (instead of wildcard '-cppcoreguidelines-*') so newly added checks in future
@@ -111,6 +157,7 @@ Checks: [
 
   '-fuchsia-*',
 
+  '-google-build-namespaces', # alias of `misc-anonymous-namespace-in-header`
   '-google-build-using-namespace',
   '-google-readability-braces-around-statements',
   '-google-readability-casting',
@@ -161,12 +208,12 @@ Checks: [
   '-modernize-use-auto',
   '-modernize-use-default-member-init',
   '-modernize-use-emplace',
-  '-modernize-use-nodiscard',
   '-modernize-use-ranges',
   '-modernize-use-trailing-return-type',
   '-modernize-use-designated-initializers',
   '-modernize-use-scoped-lock',
   '-modernize-use-integer-sign-comparison',
+  '-modernize-use-std-bit', # new in clang-tidy 23
   '-modernize-use-string-view', # too noisy
   '-modernize-use-structured-binding', # controversial, e.g. suggests structured bindings instead of `std::tie` into existing variables
 
@@ -225,6 +272,49 @@ Checks: [
 ]
 
 WarningsAsErrors: '*'
+
+# Checks defined by AST matchers in the syntax of clang-query. They are named `custom-<Name>`, enabled by '*' above,
+# and run only when clang-tidy is started with `--experimental-custom-checks` (see cmake/clang_tidy.cmake).
+CustomChecks:
+  # The result of `++` and `--` must not be used: an increment or decrement is a statement of its own
+  # (or a part of the `for` header), so that a statement has one visible effect.
+  # Bad: `x = a[i++];`, `while (n--)`, `return ++count;`. Good: `x = a[i]; ++i;`.
+  # `std::atomic` is exempt, because there the operator is a single atomic operation that cannot be split.
+  # The temporaries and cleanups that the compiler adds around a discarded result are looked through.
+  - Name: inc-dec-in-expression
+    Query: |
+      let incDec expr(anyOf(
+        unaryOperator(hasAnyOperatorName("++", "--")),
+        cxxOperatorCallExpr(
+          hasAnyOverloadedOperatorName("++", "--"),
+          unless(hasArgument(0, hasType(hasUnqualifiedDesugaredType(recordType(hasDeclaration(cxxRecordDecl(hasName("::std::atomic")))))))))
+      ))
+      let valueIsUsed anyOf(
+        hasParent(expr(unless(anyOf(binaryOperator(hasOperatorName(",")), cxxBindTemporaryExpr(), materializeTemporaryExpr(), exprWithCleanups())))),
+        hasParent(decl()),
+        hasParent(returnStmt()),
+        hasParent(coreturnStmt()),
+        hasParent(ifStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(whileStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(doStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(forStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(switchStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(cxxForRangeStmt(hasRangeInit(expr(equalsBoundNode("e"))))),
+        hasAncestor(cxxConstructorDecl(hasAnyConstructorInitializer(withInitializer(expr(equalsBoundNode("e"))))))
+      )
+      let cleanups exprWithCleanups(expr().bind("e"), valueIsUsed)
+      let materialized materializeTemporaryExpr(expr().bind("e"), anyOf(valueIsUsed, hasParent(cleanups)))
+      let temporary cxxBindTemporaryExpr(expr().bind("e"), anyOf(valueIsUsed, hasParent(cleanups), hasParent(materialized)))
+      match expr(
+        incDec,
+        expr().bind("e"),
+        anyOf(valueIsUsed, hasParent(cleanups), hasParent(materialized), hasParent(temporary)),
+        expr().bind("op")
+      )
+    Diagnostic:
+      - BindName: op
+        Message: "the result of an increment or decrement is used; make the increment or decrement a separate statement"
+        Level: Warning
 
 ExtraArgs:
 # clang-tidy 17 started to complain (for unknown reasons) that various pragmas are unknown ("clang-diagnostic-unknown-pragmas").

@@ -44,7 +44,7 @@ TopKMemoCache & topKMemoCache()
 /// statistics are disabled.
 UInt64 cacheKeyOf(const MultiPassTopKTemplate & templ)
 {
-    const UInt64 statistics_key = templ.aggregating->getParams().stats_collecting_params.key;
+    const UInt64 statistics_key = templ.settings.stats_collecting_params.key;
     if (!statistics_key)
         return 0;
     SipHash hash;
@@ -77,9 +77,9 @@ TopKMemoPtr memoForRun(const MultiPassTopKTemplate & templ)
         {
             if (!settingCachesCandidates(templ))
                 return nullptr;
-            const auto & input = *templ.aggregating->getInputHeaders().front();
+            const auto & input = *templ.input_header;
             Block keys;
-            for (const auto & name : templ.aggregating->getParams().keys)
+            for (const auto & name : templ.keys)
                 keys.insert(input.getByName(name).cloneEmpty());
             return isCompatibleHeader(keys, memo->candidate_keys) ? memo : nullptr;
         }

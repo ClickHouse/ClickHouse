@@ -7,6 +7,7 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sleep.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
@@ -76,29 +77,29 @@ public:
             name, variant, context->getSettingsRef()[Setting::function_sleep_max_microseconds_per_block]);
     }
 
-    String getName() const override { return function_name; }
-    bool isSuitableForConstantFolding() const override { return false; } /// Do not sleep during query analysis.
+    [[nodiscard]] String getName() const override { return function_name; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; } /// Do not sleep during query analysis.
     /// What the function does is observable outside of its return value - it spends time, it can throw
     /// `TOO_SLOW`, and it accounts `SleepFunctionCalls` / `SleepFunctionMicroseconds` - and how much of
     /// that happens depends on how many times and on how many rows it is evaluated.
-    bool hasObservableSideEffects() const override { return true; }
-    size_t getNumberOfArguments() const override { return 1; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool hasObservableSideEffects() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    String getSignatureString() const override { return "(Float | NativeUInt) -> UInt8"; }
-    ColumnPtr
+    [[nodiscard]] String getSignatureString() const override { return "(Float | NativeUInt) -> UInt8"; }
+    [[nodiscard]] ColumnPtr
     executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
     {
         return execute(arguments, result_type, true);
     }
 
-    ColumnPtr
+    [[nodiscard]] ColumnPtr
     executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
     {
         return execute(arguments, result_type, false);
     }
 
-    ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, bool dry_run) const
+    [[nodiscard]] ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, bool dry_run) const
     {
         /// Resolved from the executing thread rather than captured: this instance can be stored in table
         /// metadata and then run by any later query.
@@ -135,7 +136,12 @@ public:
             if (!dry_run)
             {
                 UInt64 count = (variant == FunctionSleepVariant::PerBlock ? 1 : size);
-                microseconds *= count;
+                if (common::mulOverflow(microseconds, count, microseconds))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot sleep for {} seconds for each of {} rows: the total sleep time is too large",
+                        seconds,
+                        size);
 
                 if (max_microseconds && microseconds > max_microseconds)
                     throw Exception(

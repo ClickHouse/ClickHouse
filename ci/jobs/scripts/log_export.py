@@ -15,7 +15,10 @@ performance comparison runs two servers side by side), and a job that runs more
 than one server tells them apart with `check_name_suffix`.
 """
 
+import json
+import math
 import os
+import time
 from pathlib import Path
 
 from ci.jobs.scripts.log_cluster import LogCluster
@@ -61,32 +64,57 @@ SENDER_TABLES_QUERY = (
     f"WHERE database = '{LOG_EXPORT_DATABASE}' AND endsWith(name, '_sender') AND engine = 'Distributed'"
 )
 
+# The drop of the export database in a `stop` with a deadline gets at least this long. One file send
+# in progress per `_sender` table holds it, for at most the send timeouts of the `ci_logs_sender` profile.
+EXPORT_DROP_SEC = 60
+
+# Where the `fetch_ci_logs_credentials` pre-hook drops the credentials it reads
+# on the host, so a job whose container has no AWS access reads them from here
+# instead of calling SSM. Under the checkout, which is mounted into the container.
+CREDENTIALS_FILE = "ci/tmp/ci_logs_credentials.json"
+
 _credentials = None
 
 
-def get_credentials():
-    """The host and the password of the CI Logs cluster, from AWS SSM.
+def fetch_credentials_from_aws():
+    """The host and the password of the CI Logs cluster, from AWS SSM. Needs AWS
+    access, so it runs on the host (locally or in the pre-hook), not in a job
+    container that has none."""
+    return (
+        Secret.Config(
+            name="clickhouse_ci_logs_host",
+            type=Secret.Type.AWS_SSM_PARAMETER,
+            region="us-east-1",
+        )
+        .join_with(
+            Secret.Config(
+                name="clickhouse_ci_logs_password",
+                type=Secret.Type.AWS_SSM_PARAMETER,
+                region="us-east-1",
+            )
+        )
+        .get_value()
+    )
 
-    Fetched once per process: every server of the job exports to the same
+
+def get_credentials():
+    """The host and the password of the CI Logs cluster, read from the file the
+    `fetch_ci_logs_credentials` pre-hook writes on the host, so the job container
+    needs no AWS access of its own. Raises `SecretFetchFailed` when the file is
+    absent - the pre-hook did not run or could not reach SSM - so callers skip the
+    export. Fetched once per process: every server of the job exports to the same
     cluster.
     """
     global _credentials
     if _credentials is None:
-        _credentials = (
-            Secret.Config(
-                name="clickhouse_ci_logs_host",
-                type=Secret.Type.AWS_SSM_PARAMETER,
-                region="us-east-1",
+        creds_file = Path(CREDENTIALS_FILE)
+        if not creds_file.exists():
+            raise SecretFetchFailed(
+                f"No CI Logs credentials file [{CREDENTIALS_FILE}] - the "
+                "fetch_ci_logs_credentials pre-hook did not run or failed"
             )
-            .join_with(
-                Secret.Config(
-                    name="clickhouse_ci_logs_password",
-                    type=Secret.Type.AWS_SSM_PARAMETER,
-                    region="us-east-1",
-                )
-            )
-            .get_value()
-        )
+        print(f"Reading CI Logs credentials from [{CREDENTIALS_FILE}]")
+        _credentials = tuple(json.loads(creds_file.read_text()))
     return _credentials
 
 
@@ -131,6 +159,36 @@ def configure(config_dir, users_dir=""):
     return host, password
 
 
+# The values for the extra columns of the destination tables. They have to come
+# in exactly the EXTRA_COLUMNS order (LogCluster.META_COLUMNS): the local
+# `_sender` table is created as `SELECT {expression}, *`, so its header follows
+# the expression while the destination table follows EXTRA_COLUMNS, and a
+# `Distributed` table with a different header converts every batch by name and
+# logs a structure-mismatch warning for each of them - which `system.text_log`
+# then exports as well.
+#
+# `test_name` and `node_name` sit in the middle of that order. A job that
+# exports the logs of one server has nothing to put there, while the integration
+# tests fill them in per server, so they also need the expression in two parts
+# (see `tests/integration/helpers/ci_logs_export.py`).
+
+
+def extra_columns_expression_head(
+    check_start_time, check_name_suffix="", commit_sha=""
+):
+    """The part of the expression before `test_name`."""
+    return LogCluster.extra_columns_expression_head(
+        Utils.timestamp_to_str(check_start_time),
+        check_name=Info().job_name + check_name_suffix,
+        commit_sha=commit_sha,
+    )
+
+
+def extra_columns_expression_tail():
+    """The part of the expression after `node_name`."""
+    return LogCluster.extra_columns_expression_tail()
+
+
 def _set_server_port(port):
     if port:
         os.environ[SERVER_PORT_ENV] = str(port)
@@ -172,7 +230,7 @@ def start(
     )
 
 
-def stop(port=None):
+def stop(port=None, deadline=None):
     """Flush everything that is still local and drop the views.
 
     The last system log records are flushed into the log tables first, and the
@@ -180,9 +238,15 @@ def stop(port=None):
     (the `ci_logs_sender` profile), so that queue is flushed as well - whatever
     is still in it when the `_sender` tables below are flushed and dropped is
     lost.
+
+    With a `deadline` (a `time.monotonic()` value), the same statements run
+    without `setup_log_cluster.sh`, each bounded by the time left: a flush that
+    has no time left is skipped, and the export database is dropped in any case.
     """
     print(f"Stop log export{f' of the server on port {port}' if port else ''}")
     port_arg = _set_server_port(port)
+    if deadline is not None:
+        return _stop_by(port_arg, deadline)
     Shell.check(
         f'clickhouse-client {port_arg} --query "SYSTEM FLUSH LOGS"',
         verbose=True,
@@ -193,6 +257,38 @@ def stop(port=None):
     )
     return Shell.check(
         f"{SETUP_SCRIPT} --stop-log-replication",
+        verbose=True,
+    )
+
+
+def _bounded(seconds):
+    """A `timeout` prefix. It signals its own process group, so the command and
+    everything the command started end within `seconds + 5`."""
+    return f"timeout --verbose -k 5 {max(1, math.ceil(seconds))}"
+
+
+def _stop_by(port_arg, deadline):
+    client = f"clickhouse-client {port_arg}"
+    flush_end = deadline - EXPORT_DROP_SEC
+    tables = None
+    # The sends stay stopped: `SYSTEM FLUSH DISTRIBUTED` sends the held files anyway.
+    for query in ("SYSTEM FLUSH LOGS", "SYSTEM FLUSH ASYNC INSERT QUEUE", SENDER_TABLES_QUERY, "SYSTEM FLUSH DISTRIBUTED {}"):
+        seconds = flush_end - time.monotonic()
+        if seconds <= 0:
+            print("WARNING: no time left to send the system logs of this server, the export is dropped without them")
+            break
+        if query == SENDER_TABLES_QUERY:
+            tables = Shell.get_output(f'{_bounded(seconds)} {client} --query "{query}"', verbose=True)
+            if not tables:
+                break
+        elif tables:
+            command = f'xargs -n1 -P10 -r -i {client} --query "{query}"'
+            Shell.check(f"{_bounded(min(300, seconds))} {command}", verbose=True, stdin_str=tables)
+        else:
+            Shell.check(f'{_bounded(seconds)} {client} --query "{query}"', verbose=True)
+    return Shell.check(
+        f"{_bounded(max(EXPORT_DROP_SEC, deadline - time.monotonic()))} {client} "
+        f'--query "DROP DATABASE IF EXISTS {LOG_EXPORT_DATABASE}"',
         verbose=True,
     )
 

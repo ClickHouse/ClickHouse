@@ -27,14 +27,15 @@ public:
 
     void close();
 
-    std::string getFileName() const;
+    [[nodiscard]] std::string getFileName() const;
 
 private:
     std::string file_name;
 
     CurrentMetrics::Increment metric_increment{CurrentMetrics::OpenFileForRead};
 
-    void open();
+    /// Opens the file. The public constructors delegate to it, so the destructor closes the file if they throw.
+    explicit MMappedFile(const std::string & file_name_);
 };
 
 }

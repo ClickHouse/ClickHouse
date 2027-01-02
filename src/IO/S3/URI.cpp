@@ -10,6 +10,7 @@
 #include <Common/re2.h>
 #include <Common/RemoteHostFilter.h>
 #include <IO/Archives/ArchiveUtils.h>
+#include <IO/parseURI.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
@@ -25,7 +26,7 @@ struct URIConverter
     static void modifyURI(Poco::URI & uri, NameToNameMap mapper)
     {
         Macros macros({{"bucket", uri.getHost()}});
-        uri = macros.expand(mapper[uri.getScheme()]).empty() ? uri : Poco::URI(macros.expand(mapper[uri.getScheme()]) + uri.getPathAndQuery());
+        uri = macros.expand(mapper[uri.getScheme()]).empty() ? uri : parseURI(macros.expand(mapper[uri.getScheme()]) + uri.getPathAndQuery());
     }
 };
 
@@ -40,6 +41,32 @@ namespace S3
 namespace
 {
 
+/// The `url_scheme_mappers` of the server configuration, or the built-in ones. Empty without a global context.
+NameToNameMap getSchemeMapper()
+{
+    NameToNameMap mapper;
+    auto context = Context::getGlobalContextInstance();
+    if (!context)
+        return mapper;
+
+    const auto & config = context->getConfigRefSlow();
+    if (config.has("url_scheme_mappers"))
+    {
+        Strings config_keys;
+        config.keys("url_scheme_mappers", config_keys);
+        for (const std::string & config_key : config_keys)
+            mapper[config_key] = config.getString("url_scheme_mappers." + config_key + ".to");
+    }
+    else
+    {
+        mapper["s3"] = "https://{bucket}.s3.amazonaws.com";
+        mapper["gs"] = "https://storage.googleapis.com/{bucket}";
+        mapper["gcs"] = "https://storage.googleapis.com/{bucket}";
+        mapper["oss"] = "https://{bucket}.oss.aliyuncs.com";
+    }
+    return mapper;
+}
+
 /// `Poco::URI::toString` renders the userinfo (`user:password@`) and the query parameters of a presigned
 /// URL verbatim. Exception messages reach `system.query_log` and the server log, which, unlike the query
 /// text, are not masked, so a URI must not be put into them as is.
@@ -48,27 +75,35 @@ String maskedURIString(const Poco::URI & uri)
     String result = uri.toString();
     maskURIUserinfo(result);
     /// With `compatibility_s3_presigned_url_query_in_path` the constructor folds the query of a presigned URL
-    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskPresignedURLParameters`
+    /// into the path by percent-encoding its '?', which `toString` renders as `%3F`, so `maskURICredentials`
     /// would not see the parameters. Put the '?' back: `toString` encodes '%' itself as `%25`, so a `%3F` can only
     /// come from a '?'. Only then put the '%' back, so a percent-encoded parameter name reads as written. Only the
     /// path is encoded: `toString` appends a raw query as is, and a folded query leaves none.
     boost::replace_all(result, "%3F", "?");
     if (uri.getRawQuery().empty())
         boost::replace_all(result, "%25", "%");
-    maskPresignedURLParameters(result);
+    maskURICredentials(result);
     return result;
 }
 
 /// With `compatibility_s3_presigned_url_query_in_path` the query of a presigned URL ends up in the bucket or the key.
 String maskedQuotedString(String value)
 {
-    maskPresignedURLParameters(value);
+    maskURICredentials(value);
     return quoteString(value);
 }
 
+/// `Poco::URI` gives an empty user information for `http://@host` and `http://user@@host`, but the authority has '@'.
+bool authorityHasAt(std::string_view url)
+{
+    const size_t begin = findURIAuthority(url);
+    return begin != std::string_view::npos && url.substr(begin, url.find_first_of(URI_AUTHORITY_TERMINATORS, begin) - begin).contains('@');
 }
 
-URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_presigned_query_parameters, S3UriStyle uri_style)
+}
+
+URI::URI(
+    std::string_view uri_, bool allow_archive_path_syntax, bool keep_presigned_query_parameters, S3UriStyle uri_style, bool validate_bucket_name)
 {
     /// Case when AWS Private Link Interface is being used
     /// E.g. (bucket.vpce-07a1cd78f1bd55c5f-j3a3vg6w.s3.us-east-1.vpce.amazonaws.com/bucket-name/key)
@@ -80,11 +115,13 @@ URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_pre
     else
         uri_str = uri_;
 
-    uri = Poco::URI(uri_str);
+    uri = parseURI(String(uri_str));
     /// Keep a copy of how Poco parsed the original string before any mapping
-    Poco::URI original_uri(uri_str);
+    Poco::URI original_uri{String(uri_str)};
+    /// Examined again below, after the encoding of '?'.
+    bool has_user_info = !original_uri.getUserInfo().empty() || authorityHasAt(uri_str);
     bool looks_like_presigned = false;
-    for (const auto & [qk, qv] : original_uri.getQueryParameters())
+    for (const auto & [qk, qv] : getURIQueryParameters(original_uri))
     {
         if (qk == "versionId" || isPresignedURLParameterName(qk))
         {
@@ -99,29 +136,9 @@ URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_pre
     if (!keep_presigned_query_parameters && looks_like_presigned)
         looks_like_presigned = false;
 
-    NameToNameMap mapper;
-    auto context = Context::getGlobalContextInstance();
-    if (context)
-    {
-        const auto *config = &context->getConfigRef();
-        if (config->has("url_scheme_mappers"))
-        {
-            Strings config_keys;
-            config->keys("url_scheme_mappers", config_keys);
-            for (const std::string & config_key : config_keys)
-                mapper[config_key] = config->getString("url_scheme_mappers." + config_key + ".to");
-        }
-        else
-        {
-            mapper["s3"] = "https://{bucket}.s3.amazonaws.com";
-            mapper["gs"] = "https://storage.googleapis.com/{bucket}";
-            mapper["gcs"] = "https://storage.googleapis.com/{bucket}";
-            mapper["oss"] = "https://{bucket}.oss.aliyuncs.com";
-        }
-
-        if (!mapper.empty())
-            URIConverter::modifyURI(uri, mapper);
-    }
+    const NameToNameMap mapper = getSchemeMapper();
+    if (!mapper.empty())
+        URIConverter::modifyURI(uri, mapper);
 
     storage_name = "S3";
 
@@ -130,7 +147,7 @@ URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_pre
 
     /// Extract object version ID from query string.
     bool has_version_id = false;
-    for (const auto & [query_key, query_value] : uri.getQueryParameters())
+    for (const auto & [query_key, query_value] : getURIQueryParameters(uri))
     {
         if (query_key == "versionId")
         {
@@ -142,9 +159,19 @@ URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_pre
     {
         String uri_with_question_mark_encode;
         Poco::URI::encode(uri_, "?", uri_with_question_mark_encode);
-        uri = Poco::URI(uri_with_question_mark_encode);
+        uri = parseURI(uri_with_question_mark_encode);
+        has_user_info = has_user_info || !uri.getUserInfo().empty() || authorityHasAt(uri_with_question_mark_encode);
         if (!mapper.empty())
             URIConverter::modifyURI(uri, mapper);
+    }
+
+    has_user_info = has_user_info || !uri.getUserInfo().empty();
+    if (has_user_info)
+    {
+        uri.setUserInfo("");
+        /// A new parse of `uri_str` must give the same endpoint, bucket and key as `uri`.
+        uri_str = uri.toString();
+        user_info_ignored = true;
     }
 
     /// Defer handling of non-versionId, non-presigned queries until after style detection.
@@ -161,7 +188,7 @@ URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_pre
             storage_name = "S3";
             bucket = "default";
             is_virtual_hosted_style = false;
-            endpoint = uri.getScheme() + "://" + uri.getAuthority();
+            endpoint = makeEndpoint(uri);
             if (!uri.getPath().empty())
                 key = uri.getPath().substr(1);
         }
@@ -181,8 +208,56 @@ URI::URI(const std::string & uri_, bool allow_archive_path_syntax, bool keep_pre
     }
     }
 
-    validateBucket(bucket, uri);
+    if (validate_bucket_name)
+        validateBucket(bucket, uri);
     validateKey(key, uri);
+}
+
+void URI::checkNoUserInfo() const
+{
+    /// Do not put the URL into the message, because it contained a secret.
+    if (user_info_ignored)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+}
+
+bool URI::removeUserInfo(std::string & url)
+{
+    const size_t begin = findURIAuthority(url);
+    if (begin == std::string::npos)
+        return false;
+    const size_t at = std::string_view(url).substr(begin, url.find_first_of(URI_AUTHORITY_TERMINATORS, begin) - begin).rfind('@');
+    if (at == std::string_view::npos)
+        return false;
+    url.erase(begin, at + 1);
+    return true;
+}
+
+std::string URI::applySchemeMapper(const std::string & url)
+{
+    const size_t scheme_end = url.find("://");
+    if (scheme_end == std::string::npos)
+        return url;
+
+    const size_t path_begin = std::min(url.find_first_of("/?#", scheme_end + 3), url.size());
+    const Poco::URI origin(url.substr(0, path_begin));
+
+    NameToNameMap mapper = getSchemeMapper();
+    const auto it = mapper.find(origin.getScheme());
+    if (it == mapper.end())
+        return url;
+
+    Macros macros({{"bucket", origin.getHost()}});
+    const String mapped_origin = macros.expand(it->second);
+    if (mapped_origin.empty())
+        return url;
+    return mapped_origin + url.substr(path_begin);
+}
+
+std::string URI::makeEndpoint(const Poco::URI & uri)
+{
+    Poco::URI origin = uri;
+    origin.setUserInfo("");
+    return origin.getScheme() + "://" + origin.getAuthority();
 }
 
 bool URI::tryInitPathStyle()
@@ -196,7 +271,7 @@ bool URI::tryInitPathStyle()
         return false;
 
     is_virtual_hosted_style = false;
-    endpoint = uri.getScheme() + "://" + uri.getAuthority();
+    endpoint = makeEndpoint(uri);
     return true;
 }
 
@@ -251,10 +326,16 @@ bool URI::checkRemoteHostFilter(const RemoteHostFilter & filter, bool throw_on_e
     return filter.checkURL(uri, throw_on_error);
 }
 
-void URI::addRegionToURI(const std::string &region)
+void URI::addRegionToURI(std::string_view region)
 {
     if (auto pos = endpoint.find(".amazonaws.com"); pos != std::string::npos)
-        endpoint = endpoint.substr(0, pos) + "." + region + endpoint.substr(pos);
+    {
+        endpoint.insert(pos, fmt::format(".{}", region));
+
+        auto authority = uri.getAuthority();
+        authority.insert(authority.find(".amazonaws.com"), fmt::format(".{}", region));
+        uri.setAuthority(authority);
+    }
 }
 
 void URI::validateBucket(const String & bucket, const Poco::URI & uri)
@@ -265,6 +346,27 @@ void URI::validateBucket(const String & bucket, const Poco::URI & uri)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Bucket name length is out of bounds in virtual hosted style S3 URI: {}{}",
+            maskedQuotedString(bucket),
+            !uri.empty() ? " (" + maskedURIString(uri) + ")" : "");
+}
+
+void URI::validateGCSBucket(const String & bucket, const Poco::URI & uri)
+{
+    /// https://cloud.google.com/storage/docs/buckets#naming
+    bool valid = bucket.length() >= 3 && bucket.length() <= 222 && (bucket.length() <= 63 || bucket.contains('.'));
+    for (size_t begin = 0; valid && begin <= bucket.length();)
+    {
+        size_t end = bucket.find('.', begin);
+        if (end == String::npos)
+            end = bucket.length();
+        valid = end - begin <= 63;
+        begin = end + 1;
+    }
+
+    if (!valid)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Bucket name length is out of bounds in GCS URI: {}{}",
             maskedQuotedString(bucket),
             !uri.empty() ? " (" + maskedURIString(uri) + ")" : "");
 }
@@ -308,7 +410,7 @@ std::string expandRegionToAmazonPath(const std::string & region)
     if (outcome.IsSuccess())
     {
         auto uri = outcome.GetResult().GetURI();
-        return uri.GetURIString();
+        return String(uri.GetURIString());
     }
     return "https://s3." + region + ".amazonaws.com";
 }

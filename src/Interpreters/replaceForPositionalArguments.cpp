@@ -50,7 +50,8 @@ bool replaceForPositionalArguments(ASTPtr & argument, const ASTSelectQuery * sel
                     "Negative positional argument number {} is out of bounds. Expected in range [-{}, -1]",
                     value,
                     columns.size());
-            pos = columns.size() + value + 1;
+            /// `value` is in `[-columns.size(), 0]` here, so negating it cannot overflow and the subtraction cannot wrap.
+            pos = columns.size() - static_cast<UInt64>(-value) + 1;
         }
     }
     else
@@ -61,7 +62,8 @@ bool replaceForPositionalArguments(ASTPtr & argument, const ASTSelectQuery * sel
     if (!pos || pos > columns.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Positional argument out of bounds: {} (expected in range [1, {}]", pos, columns.size());
 
-    const auto & column = columns[--pos];
+    --pos;
+    const auto & column = columns[pos];
     if (typeid_cast<const ASTIdentifier *>(column.get()) || typeid_cast<const ASTLiteral *>(column.get()))
     {
         argument = column->clone();

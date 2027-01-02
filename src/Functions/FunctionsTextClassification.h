@@ -11,7 +11,7 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_nlp_functions;
+    extern const SettingsBool allow_nlp_functions;
 }
 
 /// Functions for text classification
@@ -30,28 +30,28 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
-        if (!context->getSettingsRef()[Setting::allow_experimental_nlp_functions])
+        if (!context->getSettingsRef()[Setting::allow_nlp_functions])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Natural language processing function '{}' is experimental. "
-                            "Set `allow_experimental_nlp_functions` setting to enable it", name);
+                            "Natural language processing function '{}' is in Beta. "
+                            "Set `allow_nlp_functions` setting to enable it", name);
 
         return std::make_shared<FunctionTextClassificationString>();
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(String) -> String";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         const ColumnPtr & column = arguments[0].column;
         const ColumnString * col = checkAndGetColumn<ColumnString>(column.get());

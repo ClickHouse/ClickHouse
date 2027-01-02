@@ -23,7 +23,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/typeid_cast.h>
 
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <fmt/ranges.h>
@@ -310,7 +310,7 @@ void InterpreterSelectWithUnionQuery::buildQueryPlan(QueryPlan & query_plan)
             headers[i] = plans[i]->getCurrentHeader();
         }
 
-        auto max_threads = getEffectiveMaxThreads(settings);
+        auto max_threads = getEffectiveMaxThreads(*context);
         auto union_step = std::make_unique<UnionStep>(std::move(headers), max_threads, /* allow_narrowing = */ true);
 
         query_plan.unitePlans(std::move(union_step), std::move(plans));
@@ -362,12 +362,6 @@ BlockIO InterpreterSelectWithUnionQuery::execute()
     res.pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     setQuota(res.pipeline);
     return res;
-}
-
-void InterpreterSelectWithUnionQuery::ignoreWithTotals()
-{
-    for (auto & interpreter : nested_interpreters)
-        interpreter->ignoreWithTotals();
 }
 
 void registerInterpreterSelectWithUnionQuery(InterpreterFactory & factory);

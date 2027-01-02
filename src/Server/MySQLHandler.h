@@ -15,12 +15,9 @@
 #include <Server/IServer.h>
 
 #include <base/types.h>
-#include "config.h"
 
-#if USE_SSL
-#    include <Poco/Net/SecureStreamSocket.h>
-#    include <Common/Crypto/KeyPair.h>
-#endif
+#include <Poco/Net/SecureStreamSocket.h>
+#include <Common/Crypto/KeyPair.h>
 
 #include <memory>
 #include <mutex>
@@ -82,7 +79,7 @@ protected:
     void comStmtReset(ReadBuffer & payload);
 
     /// Returns the query to execute instead of `query`, if `query` is a MySQL-specific statement that ClickHouse emulates.
-    std::optional<String> getReplacementQuery(const String & query) const;
+    [[nodiscard]] std::optional<String> getReplacementQuery(const String & query) const;
 
     /// Analyzes the prepared statement without executing it and returns the header of its result
     /// (empty if the statement does not return a result set) and the origins of the result columns.
@@ -94,8 +91,8 @@ protected:
     std::optional<ReadBufferFromString> getPreparedStatement(UInt32 statement_id);
     void erasePreparedStatement(UInt32 statement_id);
 
-    virtual void authPluginSSL();
-    virtual void finishHandshakeSSL(size_t packet_size, char * buf, size_t pos, std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet);
+    virtual void authPluginSSL() = 0;
+    virtual void finishHandshakeSSL(size_t packet_size, char * buf, size_t pos, std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet) = 0;
 
 
     IServer & server;
@@ -136,7 +133,8 @@ protected:
     ProfileEvents::Event write_event;
 };
 
-#if USE_SSL
+class MySQLKeyPairHolder;
+
 class MySQLHandlerSSL : public MySQLHandler
 {
 public:
@@ -148,7 +146,7 @@ public:
         bool secure_required_,
         uint32_t connection_id_,
         std::optional<String> default_session_user_,
-        KeyPair & private_key_,
+        MySQLKeyPairHolder & private_key_,
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end());
 
@@ -159,9 +157,8 @@ private:
         size_t packet_size, char * buf, size_t pos,
         std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet) override;
 
-    KeyPair & private_key;
+    MySQLKeyPairHolder & private_key;
     std::shared_ptr<Poco::Net::SecureStreamSocket> ss;
 };
-#endif
 
 }

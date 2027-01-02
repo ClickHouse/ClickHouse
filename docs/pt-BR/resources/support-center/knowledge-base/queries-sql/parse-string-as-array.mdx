@@ -1,0 +1,127 @@
+---
+title: 'Como interpretar uma string que contém um array como uma coluna Array'
+sidebarTitle: 'Interpretar uma string como array'
+slug: /resources/support-center/knowledge-base/queries-sql/parse-string-as-array
+description: 'Como converter uma String que contém um array no estilo JSON em Array(String) com JSONExtract, por que um CAST simples falha nesse caso e como os valores NULL são tratados.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Data Formats']
+keywords: ['Array', 'String to Array', 'JSONExtract', 'CAST', 'CANNOT_PARSE_QUOTED_STRING', 'parse array', 'Nullable']
+---
+
+Se uma coluna `String` contém um array escrito no estilo JSON, como `["0x0000000a","0x0000000b"]`, converta-o com [`JSONExtract`](/pt-BR/reference/functions/regular-functions/json-functions#JSONExtract): `JSONExtract(s, 'Array(String)')`. Um `CAST(s AS Array(String))` simples falha com essa entrada porque o `CAST` espera elementos do tipo string entre aspas simples.
+
+## Exemplo {#example}
+
+```sql
+CREATE TABLE raw_events
+(
+    id UInt32,
+    tags Nullable(String)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO raw_events VALUES
+    (1, '["0x0000000a","0x0000000b","0x0000000c"]'),
+    (2, '["it\'s"]'),
+    (3, '[]'),
+    (4, NULL);
+```
+
+```sql
+SELECT
+    id,
+    JSONExtract(tags, 'Array(String)') AS tags_array,
+    toTypeName(tags_array) AS type
+FROM raw_events
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┬─type──────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │ Array(String) │
+2. │  2 │ ['it\'s']                                │ Array(String) │
+3. │  3 │ []                                       │ Array(String) │
+4. │  4 │ []                                       │ Array(String) │
+   └────┴──────────────────────────────────────────┴───────────────┘
+```
+
+`JSONExtract` retorna um array vazio para `NULL`, para uma string vazia e para uma string que não seja um array JSON válido; portanto, não é necessário envolver o argumento com `ifNull`. Se precisar distinguir essas linhas de arrays realmente vazios, verifique a string com `JSONType(tags) = 'Array'`.
+
+O segundo argumento é o tipo de retorno, portanto a mesma função analisa sintaticamente arrays de outros tipos:
+
+```sql
+SELECT
+    JSONExtract('[1, 2, 3]', 'Array(UInt32)') AS numbers,
+    JSONExtract('["a", null, "b"]', 'Array(Nullable(String))') AS nullable_strings,
+    JSONExtract('[1, "a", null, 2.5]', 'Array(String)') AS mixed;
+```
+
+```text
+   ┌─numbers─┬─nullable_strings─┬─mixed──────────────┐
+1. │ [1,2,3] │ ['a',NULL,'b']   │ ['1','a','','2.5'] │
+   └─────────┴──────────────────┴────────────────────┘
+```
+
+Para manter o array interpretado na tabela, adicione uma coluna calculada a partir da string:
+
+```sql
+ALTER TABLE raw_events
+    ADD COLUMN tags_array Array(String) MATERIALIZED JSONExtract(tags, 'Array(String)');
+```
+
+## Por que o CAST não funciona {#why-cast-does-not-work}
+
+[`CAST`](/pt-BR/reference/functions/regular-functions/type-conversion-functions#CAST) de `String` para `Array` analisa sintaticamente a representação textual que o próprio ClickHouse usa para arrays, na qual as strings ficam entre aspas simples: `['a','b']`. Aspas duplas não são aceitas:
+
+```sql
+SELECT CAST('["0x0000000a","0x0000000b"]' AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse quoted string: expected opening quote ''', got '"': In scope SELECT CAST('["0x0000000a","0x0000000b"]', 'Array(String)') AS tags_array. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+`CAST` também não aceita `NULL` quando o tipo de destino não é `Nullable`. Diante de um valor `NULL`, ele falha com o erro `Cannot convert NULL value to non-Nullable type` (`CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`).
+
+Arrays de números não têm aspas, por isso `CAST('[1, 2, 3]' AS Array(UInt32))` funciona.
+
+## A solução alternativa com replaceAll e suas limitações {#the-replaceall-workaround-and-its-limits}
+
+Você pode tornar a string aceitável para `CAST` substituindo as aspas duplas por aspas simples e `NULL` por um array vazio:
+
+```sql
+SELECT
+    id,
+    CAST(replaceAll(ifNull(tags, '[]'), '"', '\'') AS Array(String)) AS tags_array
+FROM raw_events
+WHERE id != 2
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │
+2. │  3 │ []                                       │
+3. │  4 │ []                                       │
+   └────┴──────────────────────────────────────────┘
+```
+
+Isso só funciona enquanto os próprios valores não contiverem aspas. A linha com `id = 2` foi excluída acima porque seu valor contém um apóstrofo, que encerra a string antes do previsto após a substituição:
+
+```sql
+SELECT CAST(replaceAll('["it\'s"]', '"', '\'') AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 130. DB::Exception: Cannot read array from text, expected comma or end of array, found 's': In scope SELECT CAST(replaceAll('["it\'s"]', '"', '\''), 'Array(String)') AS tags_array. (CANNOT_READ_ARRAY_FROM_TEXT)
+```
+
+`JSONExtract` analisa sintaticamente a string como JSON, incluindo caracteres escapados; por isso, prefira essa função à substituição de texto.
+
+## Páginas relacionadas {#related-pages}
+
+* [Funções JSON](/pt-BR/reference/functions/regular-functions/json-functions)
+* [Tipo de dado `Array(T)`](/pt-BR/reference/data-types/array)
+* [Funções de conversão de tipo](/pt-BR/reference/functions/regular-functions/type-conversion-functions)

@@ -49,12 +49,22 @@ struct MultiPassTopKInput
 namespace MultiPassTopKImpl
 {
 
-/// What the passes of a multi-pass top-K aggregation plan from: the input, which every pass reads again, and a copy of
-/// the original aggregation, which every pass clones with parameters of its own.
+/// A pass can change the columns and their order, so it binds the keys and aggregate arguments to its
+/// own input header by name. Only passes with the original aggregates can reuse the top-K hints.
 struct MultiPassTopKTemplate
 {
+    MultiPassTopKTemplate(const AggregatingStep & step, MultiPassTopKInputPtr input_, bool evenly_distributed_);
+
     MultiPassTopKInputPtr input;
-    std::unique_ptr<AggregatingStep> aggregating;
+    SharedHeader input_header;
+    Names keys;
+    AggregateDescriptions aggregates;
+    AggregationMethods methods;
+    AggregationSettings settings;
+    AggregationHints hints;
+    size_t merge_threads;
+    size_t temporary_data_merge_threads;
+    bool evenly_distributed;
 
     /// The number of the best groups the query takes: `LIMIT` plus `OFFSET`.
     size_t top = 0;

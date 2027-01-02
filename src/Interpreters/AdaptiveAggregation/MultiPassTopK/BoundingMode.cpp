@@ -186,14 +186,14 @@ QueryPlan makeHotFineCellsPlan(
     /// buckets of every table. Single-level tables merge in parallel by partitions instead. States that grow, as those
     /// of `uniqExact` do, keep the threshold of bytes, so that their tables may become two-level and spill as in the
     /// original aggregation.
-    Aggregator::Params params = paramsOfSubsetPass(*templ.aggregating);
-    if (hot_rows / std::max<size_t>(1, params.max_threads) < params.group_by_two_level_threshold)
+    auto settings = templ.settings;
+    if (hot_rows / std::max<size_t>(1, settings.max_threads) < settings.group_by_two_level_threshold)
     {
-        params.group_by_two_level_threshold = 0;
-        if (hasFixedSizeStates(params))
-            params.group_by_two_level_threshold_bytes = 0;
+        settings.group_by_two_level_threshold = 0;
+        if (hasFixedSizeStates(templ.aggregates))
+            settings.group_by_two_level_threshold_bytes = 0;
     }
-    plan.addStep(templ.aggregating->cloneWithParams(plan.getCurrentHeader(), std::move(params)));
+    plan.addStep(makePassAggregation(templ, plan.getCurrentHeader(), templ.aggregates, std::move(settings), templ.hints));
     filterByMinRank(plan, templ, min_rank);
     /// Its groups compete for the places of the top with the groups of the first restricted pass.
     keepBestGroups(plan, templ, templ.top);
@@ -211,7 +211,7 @@ QueryPlan makeRestrictedPlan(const MultiPassTopKTemplate & templ, ColumnPtr valu
 
     QueryPlan plan = makeInputPlan(templ, std::move(read));
     plan.addStep(std::make_unique<TopKValueRowsStep>(plan.getCurrentHeader(), key.name, value_rows));
-    plan.addStep(templ.aggregating->cloneWithParams(plan.getCurrentHeader(), paramsOfSubsetPass(*templ.aggregating)));
+    plan.addStep(makePassAggregation(templ, plan.getCurrentHeader(), templ.aggregates, templ.settings, templ.hints));
     /// The top takes at most `top` groups of the pass, and the mode reads the n-th best rank of these (see
     /// `afterFirstRestricted`).
     keepBestGroups(plan, templ, templ.top);

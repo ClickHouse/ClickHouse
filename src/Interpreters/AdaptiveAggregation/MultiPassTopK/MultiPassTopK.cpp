@@ -52,16 +52,16 @@ bool sizeLimitHoldsForPasses(const SizeLimits & limits, size_t rows, std::option
 }
 
 /// Whether the limits of the query hold for the passes as well, which read the input `read` of an aggregation with
-/// `params` several times. The passes count fewer groups than the original aggregation, so a limit of the groups must
+/// `settings` several times. The passes count fewer groups than the original aggregation, so a limit of the groups must
 /// never apply: a group holds at least one row, so the groups never reach a limit of at least the rows of the read. A
 /// timeout that breaks the read would cut a pass short. A minimum speed keeps the strategy off as well: the passes read
 /// at other speeds than the original read, which the minimum was chosen for. A maximum speed throttles the passes as it
 /// throttles the original aggregation, and the estimated execution time takes the rows that every pass reports to read.
 /// A quota of the reads keeps the strategy off, as what it leaves is not known in advance.
-bool limitsHoldForPasses(const ReadFromMergeTree & read, const Aggregator::Params & params)
+bool limitsHoldForPasses(const ReadFromMergeTree & read, const AggregationSettings & settings)
 {
     const size_t rows = read.getAnalyzedResult()->selected_rows;
-    if (params.max_rows_to_group_by && params.max_rows_to_group_by < rows)
+    if (settings.max_rows_to_group_by && settings.max_rows_to_group_by < rows)
         return false;
     if (const auto & storage_limits = read.getQueryInfo().storage_limits)
     {
@@ -113,7 +113,7 @@ MultiPassTopKInputPtr makeMultiPassTopKInput(
     /// The candidate pass proves the n-th best of its candidates, so they must hold the top.
     if (top > max_candidates || read.getAnalyzedResult()->selected_marks < min_selected_granules)
         return nullptr;
-    if (!pilotCanIdentifyGranules(read) || !limitsHoldForPasses(read, aggregating.getParams()))
+    if (!pilotCanIdentifyGranules(read) || !limitsHoldForPasses(read, aggregating.getSettings()))
         return nullptr;
 
     auto input = std::make_shared<MultiPassTopKInput>();

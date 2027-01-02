@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/System/StorageSystemRemoteDataPaths.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Columns/ColumnArray.h>
@@ -12,6 +13,7 @@
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Cached/CachedObjectStorage.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/Context.h>
@@ -21,6 +23,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Common/typeid_cast.h>
 
 namespace fs = std::filesystem;
 
@@ -47,7 +50,7 @@ public:
         SharedHeader header_,
         UInt64 max_block_size_,
         ContextPtr context_)
-        : ISource(header_)
+        : ISource(std::move(header_))
         , max_block_size(max_block_size_)
         , context(std::move(context_))
     {
@@ -154,7 +157,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromSystemRemoteDataPaths"; }
+    [[nodiscard]] String getName() const override { return "ReadFromSystemRemoteDataPaths"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
@@ -173,16 +176,16 @@ StorageSystemRemoteDataPaths::StorageSystemRemoteDataPaths(const StorageID & tab
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
     {
-        {"disk_name", std::make_shared<DataTypeString>(), "Disk name."},
-        {"path", std::make_shared<DataTypeString>(), "Disk path."},
-        {"metadata_type", std::make_shared<DataTypeString>(), "Metadata storage type of the disk (e.g. `Local`, `PlainRewritable`)."},
-        {"cache_base_path", std::make_shared<DataTypeString>(), "Base directory of cache files."},
-        {"local_path", std::make_shared<DataTypeString>(), "Path of ClickHouse file, also used as metadata path."},
-        {"remote_path", std::make_shared<DataTypeString>(), "Blob path in object storage, with which ClickHouse file is associated with."},
-        {"size", std::make_shared<DataTypeUInt64>(), "Size of the file (compressed)."},
-        {"common_prefix_for_blobs", std::make_shared<DataTypeString>(), "Common prefix for blobs in object storage."},
-        {"cache_paths", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Cache files for corresponding blob."},
-        {"last_modified", std::make_shared<DataTypeDateTime>(), "Last modification time of the file's metadata. Zero for a metadata storage that records none."},
+        {"disk_name", make_intrusive<DataTypeString>(), "Disk name."},
+        {"path", make_intrusive<DataTypeString>(), "Disk path."},
+        {"metadata_type", make_intrusive<DataTypeString>(), "Metadata storage type of the disk (e.g. `Local`, `PlainRewritable`)."},
+        {"cache_base_path", make_intrusive<DataTypeString>(), "Base directory of cache files."},
+        {"local_path", make_intrusive<DataTypeString>(), "Path of ClickHouse file, also used as metadata path."},
+        {"remote_path", make_intrusive<DataTypeString>(), "Blob path in object storage, with which ClickHouse file is associated with."},
+        {"size", make_intrusive<DataTypeUInt64>(), "Size of the file (compressed)."},
+        {"common_prefix_for_blobs", make_intrusive<DataTypeString>(), "Common prefix for blobs in object storage."},
+        {"cache_paths", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Cache files for corresponding blob."},
+        {"last_modified", make_intrusive<DataTypeDateTime>(), "Last modification time of the file's metadata. Zero for a metadata storage that records none."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -191,8 +194,8 @@ StorageSystemRemoteDataPaths::StorageSystemRemoteDataPaths(const StorageID & tab
 VirtualColumnsDescription StorageSystemRemoteDataPaths::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -239,7 +242,7 @@ void ReadFromSystemRemoteDataPaths::applyFilters(ActionDAGNodes added_filter_nod
     for (const auto & [disk_name, _] : disks)
         disk_name_column->insertData(disk_name.data(), disk_name.size());
 
-    Block block{ColumnWithTypeAndName(std::move(disk_name_column), std::make_shared<DataTypeString>(), "disk_name")};
+    Block block{ColumnWithTypeAndName(std::move(disk_name_column), make_intrusive<DataTypeString>(), "disk_name")};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
 
     /// A predicate that says nothing about `disk_name` leaves every row in place.
@@ -280,7 +283,8 @@ bool SystemRemoteDataPathsSource::nextDisk()
         current_metadata_type_name = String{magic_enum::enum_name(metadata_type)};
 
         const auto metadata_storage = disk->getMetadataStorage();
-        current_disk_reports_last_modified = !metadata_storage->isReadOnly() && !metadata_storage->isWriteOnce();
+        /// `plain_rewritable` keeps real modification times in its loaded metadata even when the disk is read-only.
+        current_disk_reports_last_modified = !metadata_storage->isWriteOnce() && (metadata_storage->isPlain() || !metadata_storage->isReadOnly());
 
         auto & current = paths_stack.emplace_back();
 
@@ -338,16 +342,16 @@ bool SystemRemoteDataPathsSource::nextFile()
             const auto & disk = disks[current_disk].second;
 
             /// Stop if current path is a file
-            if (disk->existsFile(current_path))
+            if (disk->existsFile(pathToGenericString(current_path)))
                 return true;
 
             /// Files or directories can disappear due to concurrent operations
-            if (!disk->existsFileOrDirectory(current_path))
+            if (!disk->existsFileOrDirectory(pathToGenericString(current_path)))
                 continue;
 
             /// If current path is a directory list its contents and step into it
             std::vector<std::string> children;
-            disk->listFiles(current_path, children);
+            disk->listFiles(pathToGenericString(current_path), children);
 
             /// Use current predicate for all children
             const auto & skip_predicate = getCurrentSkipPredicate();
@@ -435,7 +439,7 @@ Chunk SystemRemoteDataPathsSource::generate()
             cache = FileCacheFactory::instance().getByName(disk->getCacheName())->cache;
 
         const auto metadata_storage = disk->getMetadataStorage();
-        const std::string local_path = getCurrentPath();
+        const std::string local_path = pathToGenericString(getCurrentPath());
 
         const auto & skip_predicate = getCurrentSkipPredicate();
         if (skip_predicate && skip_predicate(local_path))
@@ -495,7 +499,9 @@ Chunk SystemRemoteDataPathsSource::generate()
 
             if (cache)
             {
-                auto cache_paths = cache->tryGetCachePaths(FileCacheKey::fromPath(object.remote_path));
+                const auto object_storage = disk->getObjectStorage();
+                const auto cache_key = typeid_cast<const CachedObjectStorage &>(*object_storage).getCacheKey(object.remote_path);
+                auto cache_paths = cache->tryGetCachePaths(cache_key);
                 col_cache_paths->insert(Array(cache_paths.begin(), cache_paths.end()));
             }
             else

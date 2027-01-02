@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/phdr_cache.h>
 #include <base/scope_guard.h>
 #include <base/defines.h>
@@ -12,6 +13,7 @@
 #include <Common/getHashOfLoadedBinary.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
 #include <Common/ThreadStatus.h>
+#include <Fuzzers/LogicalErrorReporter.h>
 
 #include <boost/algorithm/string/split.hpp>
 
@@ -93,7 +95,7 @@ static int clickhouseMain(int argc_, char ** argv_)
 
     /// This is used for testing. For example,
     /// clickhouse-local should be able to run a simple query without throw/catch.
-    if (getenv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION")) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION"))
         DB::terminate_on_any_exception = true;
 
     /// Reset new handler to default (that throws std::bad_alloc)
@@ -129,6 +131,21 @@ enum class FuzzerState
 };
 std::atomic<FuzzerState> state{FuzzerState::NONE};
 String query;
+
+/// A fuzzer built from this file together with another source can override these: the queries an input
+/// runs, made while the runner waits, and the queries run once before the first input.
+String makeFuzzerQuery(const uint8_t * data, size_t size);
+String makeFuzzerSetupQuery();
+
+__attribute__((weak)) String makeFuzzerQuery(const uint8_t * data, size_t size)
+{
+    return {reinterpret_cast<const char *>(data), size};
+}
+
+__attribute__((weak)) String makeFuzzerSetupQuery()
+{
+    return {};
+}
 
 std::optional<std::thread> runner;
 pthread_t runner_thread_id{};
@@ -258,7 +275,8 @@ static void fuzzerSigalrmHandler(int sig, siginfo_t * info, void * ctx)
                 int tmp = rc;
                 do
                 {
-                    err_buf[--pos] = '0' + (tmp % 10);
+                    --pos;
+                    err_buf[pos] = '0' + (tmp % 10);
                     tmp /= 10;
                 } while (tmp > 0 && pos > 0);
                 signalSafeWrite(err_buf + pos);
@@ -308,6 +326,8 @@ int LLVMFuzzerInitialize(const int *argc, char ***argv)
     // Initialize as a main thread
     DB::MainThreadStatus::getInstance();
 
+    DB::LogicalErrorReporter::install();
+
     // Collect clickhouse arguments and pick up libfuzzer's `-timeout=N` so
     // the SIGALRM wrapper can match libfuzzer's own timeout condition exactly.
     bool ignore = false;
@@ -337,26 +357,46 @@ int LLVMFuzzerInitialize(const int *argc, char ***argv)
             abort();
     }
 
-    int ret = std::atexit([]()
+    return 0;
+}
+
+/// `--wrap=exit` and `--wrap=main` send the calls of `exit` and `main`, also the ones in libFuzzer, here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wreserved-identifier"
+extern "C" [[noreturn]] void __real_exit(int status);
+extern "C" [[noreturn]] void __wrap_exit(int status);
+extern "C" int __real_main(int argc, char ** argv);
+extern "C" int __wrap_main(int argc, char ** argv);
+#pragma clang diagnostic pop
+
+/// Shut the server down before `exit` starts to destroy the static objects. An `atexit` handler is too late:
+/// the static objects created after its registration are destroyed first, and the server still uses them.
+extern "C" [[noreturn]] void __wrap_exit(int status)
+{
+    if (runner.has_value())
     {
         {
             std::lock_guard lock(mutex);
             state = FuzzerState::FINISHED;
         }
         cv.notify_one();
-        if (runner.has_value())
-            runner->join();
-    });
+        runner->join();
+    }
 
-    if (ret != 0)
-        abort();
+    __real_exit(status);
+}
 
-    return 0;
+/// libFuzzer returns from `main` in some modes (`-help=1`, `-jobs=N`). The call of `exit` that follows is inside
+/// the C library, and `--wrap` does not apply to it if the library is linked dynamically.
+extern "C" int __wrap_main(int argc, char ** argv)
+{
+    __wrap_exit(__real_main(argc, argv));
 }
 
 extern "C"
 int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {
+    DB::LogicalErrorReporter::setInput(data, size);
     iteration_start_ns.store(realtimeNs(), std::memory_order_release);
     dump_started.store(false, std::memory_order_release);
 
@@ -391,7 +431,7 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         /// this handler runs, so none of them can nest and clobber that state.
         sigemptyset(&usr1.sa_mask);
         sigaddset(&usr1.sa_mask, SIGUSR2);
-        sigaddset(&usr1.sa_mask, DB::STACK_TRACE_SERVICE_SIGNAL);
+        sigaddset(&usr1.sa_mask, STACK_TRACE_SERVICE_SIGNAL);
         sigaddset(&usr1.sa_mask, SIGTSTP);
         sigaction(SIGUSR1, &usr1, &original_sigusr1_action);
 #pragma clang diagnostic pop
@@ -401,7 +441,7 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     {
         std::unique_lock lock(mutex);
         cv.wait(lock, []{ return state == FuzzerState::WAITING_FOR_INPUT; });
-        query = {reinterpret_cast<const char *>(data), size};
+        query = makeFuzzerQuery(data, size);
         state = FuzzerState::DATA_READY;
         cv.notify_one();
 
@@ -431,6 +471,17 @@ void DB::ClientBase::runLibFuzzer()
         sigemptyset(&set);
         sigaddset(&set, SIGALRM);
         (void)pthread_sigmask(SIG_BLOCK, &set, nullptr);
+    }
+
+    /// Every input relies on the setup, so a failed one stops the fuzzer.
+    if (String setup = makeFuzzerSetupQuery(); !setup.empty())
+    {
+        processQueryText(setup);
+        if (have_error)
+        {
+            signalSafeWrite("[fuzzer] The setup queries failed\n");
+            abort();
+        }
     }
 
     {

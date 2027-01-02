@@ -3,7 +3,6 @@
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 
-#include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/IColumn.h>
@@ -11,25 +10,37 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
+#include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BroadcastReceiveStep.h>
+#include <Processors/QueryPlan/BroadcastSendStep.h>
+#include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/GatherReceiveStep.h>
+#include <Processors/QueryPlan/GatherSendStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/OffsetStep.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/ShuffleReceiveStep.h>
+#include <Processors/QueryPlan/ShuffleSendStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
 
 #include <algorithm>
 #include <optional>
-#include <unordered_set>
 #include <utility>
-#include <vector>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::ErrorCodes
 {
@@ -93,7 +104,7 @@ FilterResult getFilterResult(const ColumnWithTypeAndName & column)
 
 bool canProduceTotals(QueryPlan::Node & root)
 {
-    std::vector<QueryPlan::Node *> stack{&root};
+    VectorWithMemoryTracking<QueryPlan::Node *> stack{&root};
     while (!stack.empty())
     {
         auto * node = stack.back();
@@ -123,6 +134,30 @@ bool canProduceTotals(QueryPlan::Node & root)
                 stack.push_back(child_plan->getRootNode());
     }
     return false;
+}
+
+bool readsExchange(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+        if (typeid_cast<const GatherReceiveStep *>(step) || typeid_cast<const ShuffleReceiveStep *>(step)
+            || typeid_cast<const BroadcastReceiveStep *>(step))
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+    return false;
+}
+
+bool isExchangeEndpointStep(const IQueryPlanStep & step)
+{
+    return typeid_cast<const ShuffleSendStep *>(&step) || typeid_cast<const GatherSendStep *>(&step)
+        || typeid_cast<const BroadcastSendStep *>(&step) || typeid_cast<const ShuffleReceiveStep *>(&step)
+        || typeid_cast<const GatherReceiveStep *>(&step) || typeid_cast<const BroadcastReceiveStep *>(&step);
 }
 
 static bool isNotReadySetColumn(const ActionsDAG::Node & node)
@@ -163,98 +198,6 @@ bool canHoistGatherThroughStep(const IQueryPlanStep & step)
     return !(dag && dagContainsNonDeterministicFunction(*dag));
 }
 
-namespace
-{
-
-/// Traces an output column of a pass-through expression to the input column it forwards:
-/// aliases are unwrapped, anything computed disqualifies.
-const String * traceThroughExpression(const ExpressionStep & expression, const String & name)
-{
-    const auto * node = expression.getExpression().tryFindInOutputs(name);
-    if (!node)
-        return nullptr;
-    while (node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.front();
-    if (node->type != ActionsDAG::ActionType::INPUT)
-        return nullptr;
-    return &node->result_name;
-}
-
-}
-
-std::optional<AggregationTopK> findAggregationTopK(QueryPlan::Node & limit_node)
-{
-    /// An optimization that drops the other groups cannot serve `LIMIT WITH TIES`, whose output size is not known in
-    /// advance, or an exact `rows_before_limit_at_least` (`alwaysReadTillEnd`), whose counter runs downstream of the
-    /// aggregation and would report the kept groups instead of all of them.
-    const auto * limit = typeid_cast<LimitStep *>(limit_node.step.get());
-    if (!limit || limit_node.children.size() != 1 || limit->withTies() || limit->alwaysReadTillEnd())
-        return {};
-
-    QueryPlan::Node * sorting_node = limit_node.children.front();
-    const auto * sorting = typeid_cast<SortingStep *>(sorting_node->step.get());
-    if (!sorting || sorting_node->children.size() != 1 || sorting->getLimit() == 0)
-        return {};
-
-    const auto & description = sorting->getSortDescription();
-    if (description.size() != 1 || description.front().with_fill)
-        return {};
-
-    String column = description.front().column_name;
-    QueryPlan::Node * node = sorting_node->children.front();
-    while (const auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
-    {
-        /// An `arrayJoin` between the aggregation and the sort changes the rows of a group, and over an empty array
-        /// produces none, so the best n groups are no longer the rows the limit needs: the groups that an optimization
-        /// drops can be precisely the ones that would have survived. The gates of `optimizeGroupByTopK` and of the
-        /// planner reject the same shape.
-        if (expression->getExpression().hasArrayJoin())
-            return {};
-
-        const String * traced = traceThroughExpression(*expression, column);
-        if (!traced || node->children.size() != 1)
-            return {};
-        column = *traced;
-        node = node->children.front();
-    }
-
-    auto * aggregating = typeid_cast<AggregatingStep *>(node->step.get());
-    if (!aggregating)
-        return {};
-    const auto & params = aggregating->getParams();
-    if (!aggregating->isFinal() || aggregating->inOrder() || aggregating->isGroupingSets() || params.overflow_row
-        || params.keys_size == 0)
-        return {};
-
-    for (size_t i = 0; i < params.aggregates.size(); ++i)
-    {
-        if (params.aggregates[i].column_name == column)
-            return AggregationTopK{
-                .aggregating_node = node,
-                .aggregating = aggregating,
-                .limit = sorting->getLimit(),
-                .rank_index = i,
-                .ascending = description.front().direction > 0,
-                .has_collator = description.front().collator != nullptr};
-    }
-    return {};
-}
-
-bool isRowBoundedCount(const AggregateDescription & aggregate)
-{
-    /// Any lone `count`: `count()`, and `count(x)` in both of its forms (the plain one for a non-nullable argument,
-    /// `AggregateFunctionCountNotNullUnary` for a nullable one), or the exact distinct count `uniqExact`, also as
-    /// `uniqExactIf` over the rows its condition admits (the analyzer makes it of `uniqExact(if(...))`). No parameters:
-    /// a parametric `count` is another function. An approximate `uniq` estimate could exceed the rows, and so could a
-    /// combinator that takes several values from a row, like `-Array`.
-    const auto & function = *aggregate.function;
-    const String name = function.getName();
-    if (name == "count")
-        return aggregate.parameters.empty();
-    return (name == "uniqExact" || name == "uniqExactIf") && aggregate.parameters.empty()
-        && WhichDataType(function.getResultType()).isUInt64();
-}
-
 bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)
 {
     /// We are interested in functions that are non-deterministic *within* a single query --
@@ -272,6 +215,32 @@ bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)
         if (!allNodeFunctions(node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); }))
             return true;
     return false;
+}
+
+bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag)
+{
+    /// A folded constant is a COLUMN node, and the plan carries its value. The value of `__getScalar` goes with the plan too.
+    /// A runtime filter can pass other rows on each server, but only rows that the join above drops.
+    const auto has_same_values = [](const IFunctionBase & function)
+    {
+        const auto name = function.getName();
+        return function.isDeterministic() || name == "__getScalar" || name == "__applyFilter";
+    };
+    return !dagContainsNonDeterministicFunction(dag)
+        && std::ranges::all_of(dag.getNodes(), [&](const auto & node) { return allNodeFunctions(node, has_same_values); });
+}
+
+bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
+{
+    const auto * merge_tree_read = typeid_cast<const ReadFromMergeTree *>(&read);
+    if (merge_tree_read && merge_tree_read->computesColumnsNonDeterministically())
+        return false;
+
+    const auto prewhere = read.getPrewhereInfo();
+    if (prewhere && !dagGivesSameValuesOnEachServer(prewhere->prewhere_actions))
+        return false;
+    const auto row_level_filter = read.getRowLevelFilter();
+    return !row_level_filter || dagGivesSameValuesOnEachServer(row_level_filter->actions);
 }
 
 namespace
@@ -304,8 +273,8 @@ bool valueUnderNullMapIsNotRead(const IFunctionBase & function)
 
 bool nodeReadsUnspecifiedValueUnderNull(const ActionsDAG::Node * root)
 {
-    std::unordered_set<const ActionsDAG::Node *> visited;
-    std::vector<const ActionsDAG::Node *> stack{root};
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{root};
     while (!stack.empty())
     {
         const auto * node = stack.back();
@@ -317,6 +286,11 @@ bool nodeReadsUnspecifiedValueUnderNull(const ActionsDAG::Node * root)
         stack.insert(stack.end(), node->children.begin(), node->children.end());
     }
     return false;
+}
+
+bool nodeFunctionReadsUnspecifiedValueUnderNull(const ActionsDAG::Node & node)
+{
+    return !allNodeFunctions(node, valueUnderNullMapIsNotRead);
 }
 
 bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag)
@@ -349,14 +323,6 @@ bool isSensitiveToEvaluationCount(const ActionsDAG & dag)
     return false;
 }
 
-bool hasResultNameClash(const ActionsDAG & dag, const ActionsDAG::Node * node)
-{
-    for (const auto & other : dag.getNodes())
-        if (&other != node && other.result_name == node->result_name)
-            return true;
-    return false;
-}
-
 namespace
 {
 
@@ -364,8 +330,8 @@ namespace
 template <typename IsMarkedInput>
 NameSet outputsReadingMarkedInputs(const ActionsDAG & dag, IsMarkedInput && is_marked_input)
 {
-    std::unordered_map<const ActionsDAG::Node *, bool> marked;
-    std::vector<std::pair<const ActionsDAG::Node *, bool>> stack;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> marked;
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack;
     for (const auto * output : dag.getOutputs())
         stack.emplace_back(output, false);
 
@@ -414,8 +380,8 @@ ConstantColumns collectConstantColumns(const QueryPlan::Node & root)
         return it == result.end() ? no_columns : it->second;
     };
 
-    std::unordered_set<const QueryPlan::Node *> visited;
-    std::vector<std::pair<const QueryPlan::Node *, bool>> stack{{&root, false}};
+    UnorderedSetWithMemoryTracking<const QueryPlan::Node *> visited;
+    VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, bool>> stack{{&root, false}};
     while (!stack.empty())
     {
         auto [node, expanded] = stack.back();
@@ -667,6 +633,143 @@ const ReadFromMergeTree * findMergeTreeRead(const QueryPlan::Node * node)
     return nullptr;
 }
 
+bool isPreparedJoinStorage(const QueryPlan::Node & side_node)
+{
+    /// Earlier passes, such as filter push-down, can put single-child steps above the lookup.
+    for (const auto * node = &side_node;; node = node->children.front())
+    {
+        if (auto * lookup = typeid_cast<JoinStepLogicalLookup *>(node->step.get()))
+            return static_cast<bool>(lookup->getPreparedJoinStorage());
+        if (node->children.size() != 1)
+            return false;
+    }
+}
+
+/// Adds the inputs that the value of `node` determines: those it is an alias or an injective function of.
+static void collectDeterminedInputs(const ActionsDAG::Node * node, NameSet & inputs)
+{
+    ActionsDAG::NodeRawConstPtrs stack{node};
+    while (!stack.empty())
+    {
+        node = stack.back();
+        stack.pop_back();
+
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            inputs.insert(node->result_name);
+        else if (node->type == ActionsDAG::ActionType::ALIAS
+            || (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->isInjective(getFunctionArgumentColumns(*node))))
+            stack.insert(stack.end(), node->children.begin(), node->children.end());
+    }
+}
+
+bool isUniqueByColumns(
+    const QueryPlan::Node & root, NameSet columns,
+    const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, bool> * at_most_one_row)
+{
+    const auto has_all = [&](const Names & names)
+    {
+        return std::ranges::all_of(names, [&](const auto & name) { return columns.contains(name); });
+    };
+
+    for (const auto * node = &root;; node = node->children.front())
+    {
+        if (at_most_one_row && columns.empty())
+            if (const auto it = at_most_one_row->find(node); it != at_most_one_row->end())
+                return it->second;
+
+        const auto * step = node->step.get();
+
+        /// An aggregation outputs one row per value of its keys, unless it is to be finished by another step:
+        /// by the initiator of a distributed query, or by `ROLLUP`, `CUBE` and `WITH TOTALS`.
+        if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
+            return aggregating->isFinal() && !aggregating->isGroupingSets() && has_all(aggregating->getKeyNames());
+
+        /// The other steps looked through only drop or reorder rows, some leaving them unique on the way.
+        const ActionsDAG * expression = nullptr;
+        if (const auto * distinct = typeid_cast<const DistinctStep *>(step))
+        {
+            if (!distinct->isPreliminary() && has_all(distinct->getColumnNames()))
+                return true;
+        }
+        else if (const auto * limit_by = typeid_cast<const LimitByStep *>(step))
+        {
+            if (limit_by->getGroupLength() <= 1 && has_all(limit_by->getColumns()))
+                return true;
+        }
+        else if (const auto * limit = typeid_cast<const LimitStep *>(step))
+        {
+            if (limit->getLimit() <= 1 && !limit->withTies())
+                return true;
+        }
+        else if (const auto * expression_step = typeid_cast<const ExpressionStep *>(step))
+            expression = &expression_step->getExpression();
+        else if (const auto * filter_step = typeid_cast<const FilterStep *>(step))
+            expression = &filter_step->getExpression();
+        else if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(step))
+        {
+            /// The rows that a read of a table with `UNIQUE KEY` outputs are unique by the key within each partition.
+            const auto & metadata = reading->getStorageMetadata();
+            return metadata->hasUniqueKey() && !metadata->hasPartitionKey() && has_all(metadata->getUniqueKeyColumns())
+                && !reading->getMergeTreeData().hasEnabledMaskingPolicies(reading->getContext());
+        }
+        else if (!typeid_cast<const SortingStep *>(step) && !typeid_cast<const OffsetStep *>(step))
+            return false;
+
+        if (!expression)
+            continue;
+
+        if (expression->hasArrayJoin())
+            return false;
+
+        /// Rows that differ in the inputs determined by `columns` differ in `columns`. A column that is not
+        /// an output of the expression passes through it.
+        NameSet determined_inputs;
+        for (const auto * output : expression->getOutputs())
+            if (columns.erase(output->result_name))
+                collectDeterminedInputs(output, determined_inputs);
+        determined_inputs.merge(columns);
+        columns = std::move(determined_inputs);
+    }
+}
+
+bool matchesAtMostOneRow(const JoinStepLogical & join, const QueryPlan::Node & side_node, JoinTableSide side)
+{
+    const auto is_from = [](const JoinActionRef & operand, JoinTableSide operand_side)
+    {
+        return operand_side == JoinTableSide::Left ? operand.fromLeft() : operand.fromRight();
+    };
+    const auto other_side = side == JoinTableSide::Left ? JoinTableSide::Right : JoinTableSide::Left;
+
+    /// Any other condition only rejects a match.
+    NameSet key_columns;
+    for (const auto & predicate : join.getJoinOperator().expression)
+    {
+        auto [op, lhs, rhs] = predicate.asBinaryPredicate();
+        if (op != JoinConditionOperator::Equals && op != JoinConditionOperator::NullSafeEquals)
+            continue;
+
+        if (is_from(rhs, side))
+            std::swap(lhs, rhs);
+        if (!is_from(lhs, side) || !is_from(rhs, other_side))
+            continue;
+
+        /// A key that the join does not compare exactly, such as a `FixedString` with a `String`, matches
+        /// several values that the side tells apart (`'a'` and `'a\0\0'`).
+        if (JoinCommon::isExactJoinKeyEquality(lhs.getType(), rhs.getType()))
+            collectDeterminedInputs(lhs.getNode(), key_columns);
+    }
+
+    return isUniqueByColumns(side_node, std::move(key_columns));
+}
+
+bool hasResultNameClash(const ActionsDAG & dag, const ActionsDAG::Node * node)
+{
+    for (const auto & other : dag.getNodes())
+        if (&other != node && other.result_name == node->result_name)
+            return true;
+    return false;
+}
+
 bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & description, size_t max_peel)
 {
     for (size_t peeled = 0; peeled < max_peel; ++peeled)
@@ -703,13 +806,18 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
     return true;
 }
 
+bool hasDuplicatedNames(const Block & header)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> seen;
+    for (const auto & column : header)
+        if (!seen.insert(column.name).second)
+            return true;
+
+    return false;
+}
+
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
 {
-    /// A STREAM read selects its parts and ranges during execution, so the range set captured
-    /// here is not the one that will be read.
-    if (reading->getQueryInfo().isStream())
-        return false;
-
     /// Allow FINAL only for ReplacingMergeTree.
     if (reading->isQueryWithFinal()
         && reading->getMergeTreeData().merging_params.mode != MergeTreeData::MergingParams::Replacing)

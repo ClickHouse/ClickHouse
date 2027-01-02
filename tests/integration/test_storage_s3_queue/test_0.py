@@ -86,6 +86,16 @@ def started_cluster():
             stay_alive=True,
         )
 
+        cluster.add_instance(
+            "instance_old",
+            with_zookeeper=True,
+            image="clickhouse/clickhouse-server",
+            # A release that is no longer supported, so it never gets the source hash in a backport.
+            tag="26.7",
+            with_installed_binary=True,
+            stay_alive=True,
+        )
+
         logging.info("Starting cluster...")
         cluster.start()
         logging.info("Cluster started")
@@ -937,8 +947,8 @@ def test_streaming_query_id_propagation(started_cluster, mode):
 
     node.query("SYSTEM FLUSH LOGS")
 
-    # The streaming task runs in the BackgroundSchedulePool, which assigns a
-    # query_id of the form `BgSchPool::<uuid>` to the task thread. This id is
+    # The streaming task runs in the MessageBrokerSchedulePool, which assigns a
+    # query_id of the form `BgMBSchPool::<uuid>` to the task thread. This id is
     # propagated to the insert into dependent tables, so the parts written for
     # the destination table must carry it in system.part_log. Before the
     # propagation the query_id of these parts was empty.
@@ -956,7 +966,7 @@ def test_streaming_query_id_propagation(started_cluster, mode):
 
     assert len(query_ids) > 0
     for query_id in query_ids:
-        assert query_id.startswith("BgSchPool::"), query_id
+        assert query_id.startswith("BgMBSchPool::"), query_id
 
 
 @pytest.mark.parametrize("mode", AVAILABLE_MODES)
@@ -1180,6 +1190,43 @@ def test_multiple_tables_meta_mismatch(started_cluster):
             "keeper_path": keeper_path,
         },
     )
+
+
+def test_source_hash_after_upgrade(started_cluster):
+    """A queue that an older version created gets the hash of its source in Keeper after the upgrade."""
+    node = started_cluster.instances["instance_old"]
+    keeper_path = f"/clickhouse/test_upgrade_{generate_random_string()}"
+
+    def create_queue(name, bucket):
+        return f"""
+            CREATE TABLE {name} (x String)
+            ENGINE = S3Queue('http://localhost:11111/{bucket}/upgrade/*', NOSIGN, 'CSV')
+            SETTINGS mode = 'unordered', keeper_path = '{keeper_path}'
+            """
+
+    def get_source_hash():
+        return node.query(
+            f"SELECT JSONExtractString(value, 'source_hash') FROM system.zookeeper "
+            f"WHERE path = '{keeper_path}' AND name = 'metadata'"
+        ).strip()
+
+    try:
+        node.query(create_queue("queue", "test"))
+        assert get_source_hash() == ""
+
+        node.restart_with_latest_version()
+        # Tables are loaded in the background, and a query to a table waits until it is loaded.
+        node.query("DESCRIBE TABLE queue")
+        assert get_source_hash() != ""
+
+        # Now the source is checked: a queue of another bucket cannot use this `keeper_path`.
+        error = node.query_and_get_error(create_queue("other", "other"))
+        assert "differs in source" in error
+        node.query(create_queue("same", "test"))
+    finally:
+        node.query("DROP TABLE IF EXISTS queue SYNC")
+        node.query("DROP TABLE IF EXISTS same SYNC")
+        node.restart_with_original_version()
 
 
 def test_virtual_columns(started_cluster):

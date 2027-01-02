@@ -36,8 +36,8 @@ public:
 
     BlockIO execute() override;
 
-    bool ignoreLimits() const override { return options.ignore_limits; }
-    bool ignoreQuota() const override { return options.ignore_quota; }
+    [[nodiscard]] bool ignoreLimits() const override { return options.ignore_limits; }
+    [[nodiscard]] bool ignoreQuota() const override { return options.ignore_quota; }
 
     static SharedHeader getSampleBlock(
         const ASTPtr & query_ptr_,
@@ -45,9 +45,8 @@ public:
         bool is_subquery = false,
         bool is_create_parameterized_view = false);
 
-    void ignoreWithTotals() override;
 
-    bool supportsTransactions() const override { return true; }
+    [[nodiscard]] bool supportsTransactions() const override { return true; }
 
 private:
     std::vector<std::unique_ptr<IInterpreterUnionOrSelectQuery>> nested_interpreters;

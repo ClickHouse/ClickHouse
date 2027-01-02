@@ -1,10 +1,11 @@
 #include <Processors/Formats/Impl/ORC/Compression.h>
 
+#include <base/sanitizer_defs.h>
 #include <Common/Exception.h>
+#include <IO/Deflate/Deflate.h>
 
 #include <lz4.h>
 #include <snappy.h>
-#include <zlib.h>
 /// For `ZSTD_decompressBound`, which is not in the stable ABI of zstd. It is safe, as zstd is linked statically from contrib.
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
@@ -47,7 +48,9 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
     {
         if (input >= input_end)
             throwMalformedLzo(offset());
-        return *input++;
+        const UInt8 byte = *input;
+        ++input;
+        return byte;
     };
 
     /// A run of zero bytes extends a length by 255 each, then the next byte is added.
@@ -72,8 +75,6 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
         while (true)
         {
             UInt32 command = read_byte();
-            if (command == 0x11)
-                break;
 
             size_t match_length = 0;
             size_t match_offset = 0;
@@ -91,21 +92,21 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
                 }
                 else if (last_literal_length <= 3)
                 {
+                    match_length = 2;
+                    match_offset = (command & 0xC) >> 2;
+                    match_offset |= read_byte() << 2;
+                    literal_length = command & 0x3;
+                }
+                else
+                {
                     match_length = 3;
                     match_offset = (command & 0xC) >> 2;
                     match_offset |= read_byte() << 2;
                     match_offset |= 0x800;
                     literal_length = command & 0x3;
                 }
-                else
-                {
-                    match_length = 2;
-                    match_offset = (command & 0xC) >> 2;
-                    match_offset |= read_byte() << 2;
-                    literal_length = command & 0x3;
-                }
             }
-            else if (first_command)
+            else if (first_command && command > 17)
             {
                 literal_length = command - 17;
             }
@@ -117,6 +118,13 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
                 match_length += 2;
                 UInt32 trailer = read_byte();
                 trailer |= read_byte() << 8;
+                /// The end-of-stream marker is 0x11 0x00 0x00, a match at distance 16384.
+                if ((command & 0x8) == 0 && (trailer >> 2) == 0)
+                {
+                    if (command != 0x11 || trailer != 0)
+                        throwMalformedLzo(offset());
+                    break;
+                }
                 match_offset = trailer >> 2;
                 match_offset |= (command & 0x8) ? 0x8000 : 0x4000;
                 --match_offset;
@@ -165,39 +173,27 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
             input += literal_length;
             last_literal_length = literal_length;
         }
-
-        /// The end-of-stream marker is 0x11 0x00 0x00.
-        if (input_end - input < 2 || input[0] != 0 || input[1] != 0)
-            throwMalformedLzo(offset());
-        input += 2;
     }
 
     return output - dst;
 }
 
+/// "zlib" in ORC is a raw DEFLATE stream, without the header and the checksum of zlib.
 size_t decompressZlib(const char * src, size_t src_size, char * dst, size_t dst_capacity)
 {
-    z_stream stream{};
-    if (inflateInit2(&stream, -15) != Z_OK)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot initialize zlib decompression for ORC file");
-
-    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(src));
-    stream.avail_in = static_cast<uInt>(src_size);
-    stream.next_out = reinterpret_cast<Bytef *>(dst);
-    stream.avail_out = static_cast<uInt>(dst_capacity);
-
-    int ret = inflate(&stream, Z_FINISH);
-    size_t result = dst_capacity - stream.avail_out;
-    inflateEnd(&stream);
-
-    if (ret != Z_STREAM_END)
+    Deflate::Decompressor decompressor;
+    size_t src_used = 0;
+    size_t result = 0;
+    switch (Deflate::decompress(decompressor, Deflate::Format::Raw, src, src_size, dst, dst_capacity, &src_used, &result))
     {
-        if (ret == Z_BUF_ERROR && stream.avail_out == 0)
+        case Deflate::Result::Success:
+            return result;
+        case Deflate::Result::InsufficientSpace:
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "A zlib-compressed chunk of ORC file decompresses to more than the {} bytes allowed for the chunk", dst_capacity);
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed zlib-compressed data in ORC file (zlib error {})", ret);
+        default:
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed zlib-compressed data in ORC file");
     }
-    return result;
 }
 
 size_t decompressSnappy(const char * src, size_t src_size, char * dst, size_t dst_capacity)
@@ -240,43 +236,31 @@ class ZlibCompressor final : public Compressor
 {
 public:
     ZlibCompressor()
+        /// The level is the same as in the C++ ORC library with its default compression strategy, "speed":
+        /// the level 2 of zlib.
+        : compressor(Deflate::Compressor::optionsForZlibLevel(2))
     {
-        /// The level and the parameters are the same as in the C++ ORC library with its default
-        /// compression strategy, "speed".
-        if (deflateInit2(&stream, Z_BEST_SPEED + 1, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+        if (!compressor.isValid())
             throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot initialize zlib compression for ORC");
     }
 
-    ~ZlibCompressor() override { deflateEnd(&stream); }
-
     size_t compress(const char * src, size_t src_size, std::string & out) override
     {
-        if (deflateReset(&stream) != Z_OK)
-            throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot reset zlib compression for ORC");
-
         size_t old_size = out.size();
         /// Allow only the output smaller than the input.
         out.resize(old_size + src_size);
-        stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(src));
-        stream.avail_in = static_cast<uInt>(src_size);
-        stream.next_out = reinterpret_cast<Bytef *>(out.data() + old_size);
-        stream.avail_out = static_cast<uInt>(src_size);
-
-        int ret = deflate(&stream, Z_FINISH);
-        if (ret == Z_STREAM_END && stream.avail_out > 0)
+        const size_t compressed = compressor.compress(src, src_size, out.data() + old_size, src_size);
+        if (compressed && compressed < src_size)
         {
-            size_t compressed = src_size - stream.avail_out;
             out.resize(old_size + compressed);
             return compressed;
         }
         out.resize(old_size);
-        if (ret != Z_STREAM_END && ret != Z_OK && ret != Z_BUF_ERROR)
-            throw Exception(ErrorCodes::CANNOT_COMPRESS, "zlib compression failed with error {}", ret);
         return 0;
     }
 
 private:
-    z_stream stream{};
+    Deflate::Compressor compressor;
 };
 
 class SnappyCompressor final : public Compressor
@@ -348,6 +332,8 @@ private:
 }
 
 
+/// `ZSTD_CONTENTSIZE_ERROR` is defined as `(0ULL - 2)`, which wraps around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW
 size_t maxDecompressedSize(CompressionKind kind, const char * src, size_t src_size)
 {
     /// The ratios are the theoretical maximums of the formats, rounded up, so that valid chunks are never rejected.

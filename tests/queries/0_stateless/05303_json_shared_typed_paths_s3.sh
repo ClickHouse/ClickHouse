@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest, no-distributed-cache
+# Tags: long, no-fasttest, no-distributed-cache, no-msan
 # long: many statements and S3 round trips; over the time limit of the flaky check under the thread fuzzer.
 # no-fasttest: needs the S3 disks.
 # no-distributed-cache: the cache counters the test checks are zero when the distributed cache serves the reads.
+# no-msan: about 270 s under MSan (up to 480 s) against 9 s in a debug build, spent in its ~150 statements and ~20
+# client calls; the test still runs under ASan, UBSan and TSan.
 
 # Object storage: the SHARED type read from S3 without and with the filesystem cache under both remote read methods and
 # the prefetched read pool, the requests and bytes a path read and a whole-column read issue, a merge, a one-row patch
@@ -11,6 +13,9 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+# Disable force_primary_key_reverse_order: the request counts depend on the granules a key range selects in the file
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 
 SHARED="JSON(SHARED a UInt64, SHARED b String, SHARED c Array(UInt8), SHARED d.x UInt64, SHARED d.y String)"
 PLAIN="JSON(a UInt64, b String, c Array(UInt8), d.x UInt64, d.y String)"

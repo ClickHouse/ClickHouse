@@ -7,10 +7,13 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/TypeTree.h>
+#include <Common/ByteMatchMask.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/isValidUTF8.h>
 #include <Common/typeid_cast.h>
@@ -21,6 +24,8 @@
 #include <base/scope_guard.h>
 
 #include <Common/logger_useful.h>
+
+#include <bit>
 
 namespace DB
 {
@@ -40,7 +45,9 @@ namespace JSONUtils
         skipWhitespaceIfAny(in);
 
         char * pos = in.position();
-        size_t balance = 0;
+        /// Signed: a stray closing bracket in malformed input takes the depth below zero, and the
+        /// `balance == 0` test below then behaves as it did when this wrapped.
+        Int64 balance = 0;
         bool quotes = false;
         size_t number_of_rows = 0;
         bool need_more_data = true;
@@ -136,13 +143,87 @@ namespace JSONUtils
         return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size);
     }
 
+    /// Requires `balance` > 0. Returns true if the row ends in these blocks, with `in` right after its end.
+    template <const char opening_bracket, const char closing_bracket>
+    static bool skipBlocksOfRow(ReadBuffer & in, bool & quotes, Int64 & balance)
+    {
+        char * pos = in.position();
+        const char * const end = in.buffer().end();
+        UInt64 starts_in_string = quotes ? ~UInt64{0} : 0;
+        UInt64 prev_escaped = 0;
+
+        for (; end - pos >= 64; pos += 64)
+        {
+            const UInt64 backslashes = byteMatchMask64(pos, '\\');
+            const UInt64 quote_bytes = byteMatchMask64(pos, '"');
+            const bool whole_block_in_string = starts_in_string && !(backslashes | quote_bytes);
+            UInt64 openings = whole_block_in_string ? 0 : byteMatchMask64(pos, opening_bracket);
+            UInt64 closings = whole_block_in_string ? 0 : byteMatchMask64(pos, closing_bracket);
+
+            if (!(backslashes | quote_bytes | openings | closings))
+            {
+                /// `find_first_symbols` in the caller passes a long run without special symbols faster.
+                pos += 64;
+                prev_escaped = 0;
+                break;
+            }
+
+            const UInt64 escaped = escapedBytesMask(backslashes, prev_escaped);
+            const UInt64 in_string = prefixXor(quote_bytes & ~escaped) ^ starts_in_string;
+            openings &= ~(in_string | escaped);
+            closings &= ~(in_string | escaped);
+
+            if (balance > std::popcount(closings))
+            {
+                balance += std::popcount(openings) - std::popcount(closings);
+            }
+            else
+            {
+                for (UInt64 brackets = openings | closings; brackets; brackets &= brackets - 1)
+                {
+                    const int i = std::countr_zero(brackets);
+                    balance += ((openings >> i) & 1) ? 1 : -1;
+                    if (balance == 0)
+                    {
+                        in.position() = pos + i + 1;
+                        quotes = false;
+                        return true;
+                    }
+                }
+            }
+
+            starts_in_string = static_cast<UInt64>(static_cast<Int64>(in_string) >> 63);
+        }
+
+        /// A trailing backslash is left to the caller: the byte it escapes can be in the next buffer.
+        in.position() = pos - prev_escaped;
+        quotes = starts_in_string != 0;
+        return false;
+    }
+
     template <const char opening_bracket, const char closing_bracket>
     void skipRowForJSONEachRowImpl(ReadBuffer & in)
     {
-        size_t balance = 0;
+        static constexpr size_t min_row_bytes_for_blocks = 16;
+
+        /// Signed: a stray closing bracket in malformed input takes the depth below zero, and the
+        /// `balance == 0` test below then behaves as it did when this wrapped.
+        Int64 balance = 0;
         bool quotes = false;
+        const size_t row_start = in.count();
+
+        if (!in.eof() && *in.position() == opening_bracket)
+        {
+            ++in.position();
+            balance = 1;
+        }
+
         while (!in.eof())
         {
+            if (quotes && balance > 0 && in.count() - row_start >= min_row_bytes_for_blocks
+                && skipBlocksOfRow<opening_bracket, closing_bracket>(in, quotes, balance))
+                return;
+
             if (quotes)
             {
                 auto * pos = find_first_symbols<'\\', '"'>(in.position(), in.buffer().end());
@@ -216,13 +297,17 @@ namespace JSONUtils
         skipRowForJSONEachRowImpl<'[', ']'>(in);
     }
 
-    NamesAndTypesList readRowAndGetNamesAndDataTypesForJSONEachRow(ReadBuffer & in, const FormatSettings & settings, JSONInferenceInfo * inference_info)
+    NamesAndTypesList readRowAndGetNamesAndDataTypesForJSONEachRow(
+        ReadBuffer & in, const FormatSettings & settings, JSONInferenceInfo * inference_info, const String & name_read_before)
     {
         skipWhitespaceIfAny(in);
         assertChar('{', in);
         skipWhitespaceIfAny(in);
         bool first = true;
         NamesAndTypesList names_and_types;
+        NameSet row_field_names;
+        const String name_read_before_key
+            = settings.skip_duplicated_fields ? getColumnMatchingKeyForSchemaInference(name_read_before, settings) : String{};
         const size_t row_start_bytes = in.count();
         while (!in.eof() && *in.position() != '}')
         {
@@ -232,8 +317,20 @@ namespace JSONUtils
                 first = false;
 
             auto name = readFieldName(in, settings.json);
-            auto type = tryInferDataTypeForSingleJSONField(in, settings, inference_info);
-            names_and_types.emplace_back(name, type);
+            const String key = settings.skip_duplicated_fields ? getColumnMatchingKeyForSchemaInference(name, settings) : String{};
+            if (settings.skip_duplicated_fields && !row_field_names.insert(key).second)
+            {
+                skipJSONField(in, name, settings.json);
+            }
+            else if (settings.skip_duplicated_fields && !name_read_before.empty() && key == name_read_before_key)
+            {
+                skipJSONField(in, name, settings.json);
+                names_and_types.emplace_back(name, nullptr);
+            }
+            else
+            {
+                names_and_types.emplace_back(name, tryInferDataTypeForSingleJSONField(in, settings, inference_info));
+            }
             skipWhitespaceIfAny(in);
 
             if (settings.json.max_row_size_for_json_each_row
@@ -299,6 +396,97 @@ namespace JSONUtils
         return buf.eof() || *buf.position() == '[';
     }
 
+    template <typename ReturnType, bool default_column_return_value, typename NestedDeserializeFunc>
+    ReturnType deserializeEmpyStringAsDefaultOrNestedImpl(IColumn & column, ReadBuffer & istr, NestedDeserializeFunc && deserialize_nested, const IDataType * type)
+    {
+        static constexpr auto throw_exception = std::is_same_v<ReturnType, void>;
+
+        static constexpr auto EMPTY_STRING = "\"\"";
+        static constexpr auto EMPTY_STRING_LENGTH = std::string_view(EMPTY_STRING).length();
+
+        if (istr.eof() || *istr.position() != EMPTY_STRING[0])
+            return deserialize_nested(column, istr);
+
+        auto do_deserialize = [type](IColumn & column_, ReadBuffer & buf, auto && check_for_empty_string, auto && deserialize) -> ReturnType
+        {
+            if (check_for_empty_string(buf))
+            {
+                if (type && !type->isDefaultInsertTrivial())
+                    type->insertDefaultInto(column_);
+                else
+                    column_.insertDefault();
+                return ReturnType(default_column_return_value);
+            }
+            return deserialize(column_, buf);
+        };
+
+        if (istr.available() >= EMPTY_STRING_LENGTH)
+        {
+            /// We have enough data in buffer to check if we have an empty string.
+            auto check_for_empty_string = [](ReadBuffer & buf) -> bool
+            {
+                auto * pos = buf.position();
+                if (checkString(EMPTY_STRING, buf))
+                    return true;
+                buf.position() = pos;
+                return false;
+            };
+
+            return do_deserialize(column, istr, check_for_empty_string, deserialize_nested);
+        }
+
+        /// We don't have enough data in buffer to check if we have an empty string.
+        /// Use PeekableReadBuffer to make a checkpoint before checking for an
+        /// empty string and rollback if check was failed.
+
+        auto check_for_empty_string = [](ReadBuffer & buf) -> bool
+        {
+            auto & peekable_buf = assert_cast<PeekableReadBuffer &>(buf);
+            peekable_buf.setCheckpoint();
+            SCOPE_EXIT(peekable_buf.dropCheckpoint());
+            if (checkString(EMPTY_STRING, peekable_buf))
+                return true;
+            peekable_buf.rollbackToCheckpoint();
+            return false;
+        };
+
+        auto deserialize_nested_with_check = [&deserialize_nested](IColumn & column_, ReadBuffer & buf) -> ReturnType
+        {
+            auto & peekable_buf = assert_cast<PeekableReadBuffer &>(buf);
+            if constexpr (throw_exception)
+                deserialize_nested(column_, peekable_buf);
+            else if (!deserialize_nested(column_, peekable_buf))
+                return ReturnType(false);
+
+            if (unlikely(peekable_buf.hasUnreadData()))
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Incorrect state while parsing JSON: PeekableReadBuffer has unread data in own memory: {}", String(peekable_buf.position(), peekable_buf.available()));
+
+            return ReturnType(true);
+        };
+
+        PeekableReadBuffer peekable_buf(istr);
+        return do_deserialize(column, peekable_buf, check_for_empty_string, deserialize_nested_with_check);
+    }
+
+    static bool tryInsertText(IColumn & column, const DataTypePtr & type, const String & text)
+    {
+        auto nested_type = removeNullable(type);
+
+        if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(nested_type.get()))
+        {
+            Int8 value = 0;
+            return enum8->tryGetValue(value, text) && column.tryInsert(value);
+        }
+
+        if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(nested_type.get()))
+        {
+            Int16 value = 0;
+            return enum16->tryGetValue(value, text) && column.tryInsert(value);
+        }
+
+        return column.tryInsert(text);
+    }
+
     bool readField(
         ReadBuffer & in,
         IColumn & column,
@@ -310,10 +498,10 @@ namespace JSONUtils
     {
         try
         {
-            bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type);
-
             if (yield_strings)
             {
+                /// Dynamic has no null marker in whole text.
+                const bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type) && !isVariant(type);
                 String str;
                 readJSONString(str, in, format_settings.json);
 
@@ -326,6 +514,10 @@ namespace JSONUtils
                     return false;
                 }
 
+                /// The output formats write NULL as 'ᴺᵁᴸᴸ', so 'null' is a value in a column that can hold this text.
+                if (equalsCaseInsensitive(str, "null") && tryInsertText(column, type, str))
+                    return true;
+
                 ReadBufferFromString buf(str);
 
                 if (as_nullable)
@@ -335,6 +527,7 @@ namespace JSONUtils
                 return true;
             }
 
+            const bool as_nullable = format_settings.null_as_default && !canContainNull(*type);
             auto deserialize = [as_nullable, &format_settings, &serialization, &type](IColumn & column_, ReadBuffer & buf) -> bool
             {
                 if (as_nullable)
@@ -345,7 +538,7 @@ namespace JSONUtils
             };
 
             if (format_settings.json.empty_as_default)
-                return JSONUtils::deserializeEmpyStringAsDefaultOrNested<bool, false>(column, in, deserialize, type.get());
+                return deserializeEmpyStringAsDefaultOrNestedImpl<bool, false>(column, in, deserialize, type.get());
             return deserialize(column, in);
         }
         catch (Exception & e)
@@ -462,6 +655,12 @@ namespace JSONUtils
 
         if (yield_strings)
         {
+            if (column.isNullAt(row_num))
+            {
+                writeJSONString("ᴺᵁᴸᴸ", out, settings);
+                return;
+            }
+
             WriteBufferFromOwnString buf;
 
             serialization.serializeText(column, row_num, buf, settings);
@@ -851,9 +1050,9 @@ namespace JSONUtils
 
         NameAndTypePair name_and_type;
         if (first_field_name == "name" && second_field_name == "type")
-            name_and_type = {first_field_value, DataTypeFactory::instance().get(second_field_value)};
+            name_and_type = {first_field_value, getStoredDataType(second_field_value)};
         else if (second_field_name == "name" && first_field_name == "type")
-            name_and_type = {second_field_value, DataTypeFactory::instance().get(first_field_value)};
+            name_and_type = {second_field_value, getStoredDataType(first_field_value)};
         else
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -882,14 +1081,14 @@ namespace JSONUtils
 
         if (first_field_and_value.first == "name" && second_field_and_value.first == "type")
         {
-            auto type = DataTypeFactory::instance().tryGet(second_field_and_value.second);
+            auto type = tryGetStoredDataType(second_field_and_value.second);
             if (!type)
                 return false;
             name_and_type = {first_field_and_value.second, type};
         }
         else if (second_field_and_value.first == "name" && first_field_and_value.first == "type")
         {
-            auto type = DataTypeFactory::instance().tryGet(first_field_and_value.second);
+            auto type = tryGetStoredDataType(first_field_and_value.second);
             if (!type)
                 return false;
             name_and_type = {second_field_and_value.second, type};
@@ -1000,80 +1199,13 @@ namespace JSONUtils
     }
 
     template <typename ReturnType, bool default_column_return_value>
-    ReturnType deserializeEmpyStringAsDefaultOrNested(IColumn & column, ReadBuffer & istr, const NestedDeserialize<ReturnType> & deserialize_nested, const IDataType * type)
+    ReturnType deserializeEmpyStringAsDefaultOrNested(IColumn & column, ReadBuffer & istr, NestedDeserialize<ReturnType> deserialize_nested, const IDataType * type)
     {
-        static constexpr auto throw_exception = std::is_same_v<ReturnType, void>;
-
-        static constexpr auto EMPTY_STRING = "\"\"";
-        static constexpr auto EMPTY_STRING_LENGTH = std::string_view(EMPTY_STRING).length();
-
-        if (istr.eof() || *istr.position() != EMPTY_STRING[0])
-            return deserialize_nested(column, istr);
-
-        auto do_deserialize = [type](IColumn & column_, ReadBuffer & buf, auto && check_for_empty_string, auto && deserialize) -> ReturnType
-        {
-            if (check_for_empty_string(buf))
-            {
-                if (type && !type->isDefaultInsertTrivial())
-                    type->insertDefaultInto(column_);
-                else
-                    column_.insertDefault();
-                return ReturnType(default_column_return_value);
-            }
-            return deserialize(column_, buf);
-        };
-
-        if (istr.available() >= EMPTY_STRING_LENGTH)
-        {
-            /// We have enough data in buffer to check if we have an empty string.
-            auto check_for_empty_string = [](ReadBuffer & buf) -> bool
-            {
-                auto * pos = buf.position();
-                if (checkString(EMPTY_STRING, buf))
-                    return true;
-                buf.position() = pos;
-                return false;
-            };
-
-            return do_deserialize(column, istr, check_for_empty_string, deserialize_nested);
-        }
-
-        /// We don't have enough data in buffer to check if we have an empty string.
-        /// Use PeekableReadBuffer to make a checkpoint before checking for an
-        /// empty string and rollback if check was failed.
-
-        auto check_for_empty_string = [](ReadBuffer & buf) -> bool
-        {
-            auto & peekable_buf = assert_cast<PeekableReadBuffer &>(buf);
-            peekable_buf.setCheckpoint();
-            SCOPE_EXIT(peekable_buf.dropCheckpoint());
-            if (checkString(EMPTY_STRING, peekable_buf))
-                return true;
-            peekable_buf.rollbackToCheckpoint();
-            return false;
-        };
-
-        auto deserialize_nested_with_check = [&deserialize_nested](IColumn & column_, ReadBuffer & buf) -> ReturnType
-        {
-            auto & peekable_buf = assert_cast<PeekableReadBuffer &>(buf);
-            if constexpr (throw_exception)
-                deserialize_nested(column_, peekable_buf);
-            else if (!deserialize_nested(column_, peekable_buf))
-                return ReturnType(false);
-
-            if (unlikely(peekable_buf.hasUnreadData()))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Incorrect state while parsing JSON: PeekableReadBuffer has unread data in own memory: {}", String(peekable_buf.position(), peekable_buf.available()));
-
-            return ReturnType(true);
-        };
-
-        PeekableReadBuffer peekable_buf(istr);
-        return do_deserialize(column, peekable_buf, check_for_empty_string, deserialize_nested_with_check);
+        return deserializeEmpyStringAsDefaultOrNestedImpl<ReturnType, default_column_return_value>(column, istr, deserialize_nested, type);
     }
 
-    template void deserializeEmpyStringAsDefaultOrNested<void, true>(IColumn & column, ReadBuffer & istr, const NestedDeserialize<void> & deserialize_nested, const IDataType * type);
-    template bool deserializeEmpyStringAsDefaultOrNested<bool, true>(IColumn & column, ReadBuffer & istr, const NestedDeserialize<bool> & deserialize_nested, const IDataType * type);
-    template bool deserializeEmpyStringAsDefaultOrNested<bool, false>(IColumn & column, ReadBuffer & istr, const NestedDeserialize<bool> & deserialize_nested, const IDataType * type);
+    template void deserializeEmpyStringAsDefaultOrNested<void, true>(IColumn & column, ReadBuffer & istr, NestedDeserialize<void> deserialize_nested, const IDataType * type);
+    template bool deserializeEmpyStringAsDefaultOrNested<bool, true>(IColumn & column, ReadBuffer & istr, NestedDeserialize<bool> deserialize_nested, const IDataType * type);
 }
 
 }

@@ -6,6 +6,7 @@
 #include <GPU/GPUMemory.h>
 #include <GPU/GPUTypeMapping.h>
 
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
@@ -38,6 +39,18 @@ GPUElementType columnTypeOrThrow(const IDataType & type)
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());
 }
 
+GPUElementType uploadTypeOrThrow(const IDataType & type)
+{
+    if (isString(type))
+        return GPUElementType::String;
+    if (const auto element_type = keyElementTypeOf(type))
+        return *element_type;
+    if (const auto element_type = filterElementTypeOf(type))
+        return *element_type;
+
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());
+}
+
 namespace
 {
 
@@ -51,6 +64,16 @@ void fillFixed(IColumn & column, GPUElementType element_type, size_t rows, std::
 {
     if (values.size() != rows * sizeOf(element_type))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "{} bytes of {} values of {} bytes", values.size(), rows, sizeOf(element_type));
+
+    if (auto * fixed_string = typeid_cast<ColumnFixedString *>(&column))
+    {
+        if (fixed_string->getN() != sizeOf(element_type) || !fixed_string->empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot put {}-byte values from the device into a column of {}", sizeOf(element_type), column.getName());
+        auto & chars = fixed_string->getChars();
+        chars.resize(values.size());
+        memcpy(chars.data(), values.data(), values.size());
+        return;
+    }
 
     const HostColumnView to = resizeForElementType(column, rows, element_type);
     memcpy(to.data, values.data(), values.size());
@@ -73,7 +96,8 @@ void fillVariable(IColumn & column, size_t rows, std::string_view offsets, std::
         throw Exception(ErrorCodes::LOGICAL_ERROR, "{} bytes of offsets for {} strings", offsets.size(), rows);
 
     const auto * from = reinterpret_cast<const UInt64 *>(offsets.data());
-    if (from[0] != 0 || from[rows] != chars.size())
+    /// The bytes may go on after the last string.
+    if (from[0] != 0 || from[rows] > chars.size())
         throw Exception(
             ErrorCodes::LOGICAL_ERROR, "Strings from the device run from {} to {} over {} bytes", from[0], from[rows], chars.size());
 
@@ -83,8 +107,8 @@ void fillVariable(IColumn & column, size_t rows, std::string_view offsets, std::
                 ErrorCodes::LOGICAL_ERROR, "String {} from the device ends at {}, before it starts at {}", row, from[row + 1], from[row]);
 
     auto & column_chars = strings->getChars();
-    column_chars.resize(chars.size());
-    memcpy(column_chars.data(), chars.data(), chars.size());
+    column_chars.resize(from[rows]);
+    memcpy(column_chars.data(), chars.data(), from[rows]);
 
     auto & column_offsets = strings->getOffsets();
     column_offsets.resize(rows);

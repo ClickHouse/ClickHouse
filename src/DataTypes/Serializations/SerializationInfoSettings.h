@@ -42,9 +42,9 @@ struct SerializationInfoSettings
     /// Downgrade `version` to BASIC when all type-level serialization versions are still at their defaults.
     void tryDowngradeToBasic();
 
-    bool isAlwaysDefault() const { return ratio_of_defaults_for_sparse >= 1.0; }
+    [[nodiscard]] bool isAlwaysDefault() const { return ratio_of_defaults_for_sparse >= 1.0; }
 
-    bool canUseSparseSerialization(const IDataType & type) const;
+    [[nodiscard]] bool canUseSparseSerialization(const IDataType & type) const;
 
     void updateHash(SipHash & hash) const;
 
@@ -53,7 +53,8 @@ struct SerializationInfoSettings
     /// Additional serialization versions can be added here in the future.
     /// `with_string_size_stream` also enables the size-stream String layout (including nested Strings); it is
     /// not self-describing on the wire, so enable it only when the peer protocol revision supports it.
-    static SerializationInfoSettings enableAllSupportedSerializations(bool with_string_size_stream = false);
+    /// `with_compact_null_map` enables the compact null map of Nullable (including nested Nullable), the same applies.
+    static SerializationInfoSettings enableAllSupportedSerializations(bool with_string_size_stream = false, bool with_compact_null_map = false);
 };
 
 }

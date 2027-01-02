@@ -31,7 +31,7 @@ constexpr auto candidate_rows_column = "__top_k_candidate_rows";
 /// The column of the rows of a group in the output of the candidate pass.
 String rowsColumnOf(const MultiPassTopKTemplate & templ)
 {
-    return templ.rows_index ? templ.aggregating->getParams().aggregates[*templ.rows_index].column_name : candidate_rows_column;
+    return templ.rows_index ? templ.aggregates[*templ.rows_index].column_name : candidate_rows_column;
 }
 
 std::vector<size_t> keyPositions(const Block & header, const Names & keys)
@@ -121,28 +121,27 @@ private:
 /// fixed size, the tables stay that small, so they stay single-level and in memory: the threshold of bytes, which the
 /// memory of a thread can reach first, and the external aggregation do not apply. States that grow, as those of
 /// `uniqExact` do, keep them as in the original aggregation, so that their tables may spill.
-Aggregator::Params candidatePassParams(const MultiPassTopKTemplate & templ)
+std::unique_ptr<AggregatingStep> makeCandidateAggregation(const MultiPassTopKTemplate & templ, const SharedHeader & header)
 {
-    Aggregator::Params params = paramsOfOwnPass(*templ.aggregating);
+    auto aggregates = templ.aggregates;
     if (!templ.rows_index)
+        aggregates.push_back(makeAggregate("count", {}, {}, candidate_rows_column));
+
+    auto settings = templ.settings;
+    settings.group_by_two_level_threshold = 0;
+    if (hasFixedSizeStates(aggregates))
     {
-        params.aggregates.push_back(makeAggregate("count", {}, {}, candidate_rows_column));
-        params.aggregates_size = params.aggregates.size();
+        settings.group_by_two_level_threshold_bytes = 0;
+        settings.max_bytes_before_external_group_by = 0;
+        settings.min_bytes_before_external_group_by = 0;
     }
-    params.group_by_two_level_threshold = 0;
-    if (hasFixedSizeStates(params))
-    {
-        params.group_by_two_level_threshold_bytes = 0;
-        params.max_bytes_before_external_group_by = 0;
-        params.min_bytes_before_external_group_by = 0;
-    }
-    return params;
+    return makePassAggregation(templ, header, aggregates, std::move(settings));
 }
 
 /// The values that the rank counts when it counts distinct values (see `TopKDistinctRank`).
 std::optional<TopKDistinctRank> distinctRankOf(const MultiPassTopKTemplate & templ)
 {
-    const auto & rank = templ.aggregating->getParams().aggregates[templ.rank_index];
+    const auto & rank = templ.aggregates[templ.rank_index];
     const String name = rank.function->getName();
     if (name == "uniqExact")
         return TopKDistinctRank{.values = rank.argument_names, .condition = {}};
@@ -152,7 +151,7 @@ std::optional<TopKDistinctRank> distinctRankOf(const MultiPassTopKTemplate & tem
     /// A condition of another type than `UInt8`, such as a `Nullable` one, stays among the values: a row then
     /// starts a run when its condition changes, which loosens the bound but keeps it.
     TopKDistinctRank distinct{.values = rank.argument_names, .condition = {}};
-    if (WhichDataType(templ.aggregating->getInputHeaders().front()->getByName(distinct.values.back()).type).isUInt8())
+    if (WhichDataType(templ.input_header->getByName(distinct.values.back()).type).isUInt8())
     {
         distinct.condition = distinct.values.back();
         distinct.values.pop_back();
@@ -160,13 +159,12 @@ std::optional<TopKDistinctRank> distinctRankOf(const MultiPassTopKTemplate & tem
     return distinct;
 }
 
-/// The candidates of the keys `keys`, whose first columns are the keys.
-TopKCandidatesPtr makeCandidates(const MultiPassTopKTemplate & templ, const Block & keys)
+/// The seed has the grouping keys followed by empty states for the aggregates of the candidate pass.
+TopKCandidatesPtr makeCandidates(const MultiPassTopKTemplate & templ, const Block & keys, const AggregationDescription & description)
 {
     const size_t num_candidates = keys.rows();
-    const Aggregator::Params params = candidatePassParams(templ);
-    const size_t keys_size = params.keys_size;
-    const Block mergeable = params.getHeader(*templ.aggregating->getInputHeaders().front(), /*final=*/false);
+    const size_t keys_size = description.keys.size();
+    const Block mergeable = description.getStatesHeader();
     MutableColumns seed = mergeable.cloneEmptyColumns();
     for (size_t i = 0; i < keys_size; ++i)
         seed[i]->insertRangeFrom(*keys.getByPosition(i).column, 0, num_candidates);
@@ -177,23 +175,13 @@ TopKCandidatesPtr makeCandidates(const MultiPassTopKTemplate & templ, const Bloc
         std::make_shared<const Block>(mergeable.cloneWithColumns(std::move(seed))), keys_size, distinctRankOf(templ));
 }
 
-/// The candidate pass with `candidates`.
-QueryPlan makeCandidatePlan(const MultiPassTopKTemplate & templ, const TopKCandidatesPtr & candidates)
-{
-    QueryPlan plan = makeInputPlan(templ, cloneRead(templ, templ.input->context));
-    auto aggregating = templ.aggregating->cloneWithParams(plan.getCurrentHeader(), candidatePassParams(templ));
-    aggregating->setTopKCandidates(candidates);
-    plan.addStep(std::move(aggregating));
-    return plan;
-}
-
 /// The fallback: the original aggregation of the rows whose keys fall into `hot_cells` (see `TopKCandidates`), of which
 /// the mode reads the groups of the `best_groups` best ranks.
 QueryPlan makeFallbackPlan(const MultiPassTopKTemplate & templ, std::shared_ptr<const TopKCellSet> hot_cells, size_t best_groups)
 {
     QueryPlan plan = makeInputPlan(templ, cloneRead(templ, templ.input->context));
-    plan.addStep(std::make_unique<TopKHotCellsStep>(plan.getCurrentHeader(), templ.aggregating->getParams().keys, std::move(hot_cells)));
-    plan.addStep(templ.aggregating->cloneWithParams(plan.getCurrentHeader(), paramsOfSubsetPass(*templ.aggregating)));
+    plan.addStep(std::make_unique<TopKHotCellsStep>(plan.getCurrentHeader(), templ.keys, std::move(hot_cells)));
+    plan.addStep(makePassAggregation(templ, plan.getCurrentHeader(), templ.aggregates, templ.settings, templ.hints));
     keepBestGroups(plan, templ, best_groups);
     return plan;
 }
@@ -211,8 +199,12 @@ public:
     QueryPlan firstPass() override
     {
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationMultiPassTopKCandidatePasses);
-        candidates = makeCandidates(*templ, candidate_keys);
-        return makeCandidatePlan(*templ, candidates);
+        QueryPlan plan = makeInputPlan(*templ, cloneRead(*templ, templ->input->context));
+        auto aggregating = makeCandidateAggregation(*templ, plan.getCurrentHeader());
+        candidates = makeCandidates(*templ, candidate_keys, aggregating->getDescription());
+        aggregating->setTopKCandidates(candidates);
+        plan.addStep(std::move(aggregating));
+        return plan;
     }
 
     TopKNext afterPass(Block output) override
@@ -271,7 +263,7 @@ private:
         const UInt64 nth_rank = nthBest(countsOf(result, rankColumnOf(*templ)), templ->top);
 
         ColumnRawPtrs keys;
-        for (size_t i = 0; i < templ->aggregating->getParams().keys_size; ++i)
+        for (size_t i = 0; i < templ->keys.size(); ++i)
             keys.push_back(result.getByPosition(i).column.get());
         auto proof = candidates->prove(keys, rows, nth_rank);
 
@@ -348,7 +340,7 @@ private:
                 ranks.push_back(fallback_ranks[i]);
 
         Block keys;
-        for (size_t i = 0; i < templ->aggregating->getParams().keys_size; ++i)
+        for (size_t i = 0; i < templ->keys.size(); ++i)
         {
             const auto & proven_key = proven.getByPosition(i);
             auto column = proven_key.column->cloneEmpty();

@@ -13,6 +13,26 @@ import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/Versio
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são autogeradas a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## automatic_parallel_replicas_ignore_thresholds {#automatic_parallel_replicas_ignore_thresholds}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração: para testes, ignora o limite de threads de leitura do modelo de custo de réplicas paralelas automáticas, para que leituras pequenas sejam decididas pela comparação em vez de serem resolvidas em curto-circuito pelo limite."}]}]} />
+
+Para testes do modelo de custo de réplicas paralelas automáticas — ignora os dois limiares que decidem uma leitura pequena antes que os dois planos sejam comparados. Um deles é o limite de quantas threads uma leitura pode ocupar de forma útil (derivado de `merge_tree_min_bytes_per_task_for_remote_reading`), que restringe ambos os lados da comparação ao mesmo valor quando a leitura é pequena demais para ocupar `max_threads`. O outro é o valor automático de `automatic_parallel_replicas_min_bytes_per_replica`; um valor definido explicitamente continua sendo aplicado. Sem isso, uma consulta sobre uma tabela pequena nunca é distribuída, independentemente do resultado da comparação entre os dois planos.
+
+Esta configuração não altera o dimensionamento das tarefas de leitura nem suprime a nova coleta de estatísticas que sofreram divergência.
+
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "Nova configuração."}]}]} />
+
+O número de intervalos de blocos comprimidos que as réplicas paralelas automáticas mantêm para medir os bytes lidos por uma consulta durante
+a coleta de suas estatísticas. Quando esse limite é excedido, os bytes dos intervalos mantidos são contabilizados, os intervalos são liberados e a
+contagem é reiniciada; assim, um bloco lido tanto antes quanto depois é contabilizado duas vezes. 0 significa sem limite.
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />
@@ -31,12 +51,20 @@ Defina como 1 para aceitar qualquer quantidade de leitura duplicada, o que resta
 
 ## automatic_parallel_replicas_min_bytes_per_replica {#automatic_parallel_replicas_min_bytes_per_replica}
 
-<SettingsInfoBlock type="UInt64" default_value="1048576" />
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1048576"},{"label": "Valor padrão aprimorado com base nos resultados dos testes"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "0"},{"label": "Nova configuração"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "Por padrão, o limiar é escolhido automaticamente, de forma proporcional a `max_threads`"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "1048576"},{"label": "Valor default aprimorado com base nos resultados de testes"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "0"},{"label": "Nova configuração"}]}]} />
 
-Limite de bytes a serem lidos por réplica para habilitar automaticamente réplicas paralelas (aplica-se somente quando `automatic_parallel_replicas_mode`=1). 0 significa que não há limite.
+Limiar de bytes a serem lidos por réplica para aplicar a otimização de réplicas paralelas automáticas (aplica-se somente quando `automatic_parallel_replicas_mode`=1). `auto` significa que o limiar é `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB por padrão) para cada uma das `max_threads` threads, de modo que ele aumenta conforme o tamanho das réplicas. 0 significa que não há limiar.
 O número total de bytes a serem lidos é estimado com base nas estatísticas coletadas.
+
+## automatic_parallel_replicas_min_bytes_per_replica_thread {#automatic_parallel_replicas_min_bytes_per_replica_thread}
+
+<SettingsInfoBlock type="UInt64" default_value="16777216" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16777216"},{"label": "Nova configuração"}]}]} />
+
+O limiar automático de bytes a serem lidos por réplica (`automatic_parallel_replicas_min_bytes_per_replica` = `auto`) equivale a esta quantidade de bytes para cada uma das `max_threads` threads: abaixo de aproximadamente esse volume por thread de uma réplica, distribuir uma leitura pode custar mais do que economiza. 0 desativa o limiar automático. Não tem efeito quando `automatic_parallel_replicas_min_bytes_per_replica` está definida com um valor numérico.
 
 ## automatic_parallel_replicas_mode {#automatic_parallel_replicas_mode}
 
@@ -44,7 +72,7 @@ O número total de bytes a serem lidos é estimado com base nas estatísticas co
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.12"},{"label": "0"},{"label": "Nova configuração"}]}]} />
 
-Habilita a alternância automática para a execução com réplicas paralelas com base nas estatísticas coletadas. Requer `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1` e que `cluster_for_parallel_replicas` seja fornecido. Com `enable_parallel_replicas = 2`, o uso de réplicas paralelas é forçado e o modo automático não é aplicado.
+Habilita a alternância automática para a execução com réplicas paralelas com base nas estatísticas coletadas. Requer `enable_parallel_replicas = 1`, `parallel_replicas_local_plan = 1`, `enable_shared_storage_snapshot_in_query = 1` e que `cluster_for_parallel_replicas` seja fornecido. Com `enable_parallel_replicas = 2`, o uso de réplicas paralelas é forçado e o modo automático não é aplicado.
 0 - desabilitado, 1 - habilitado, 2 - somente a coleta de estatísticas fica habilitada (a alternância para a execução com réplicas paralelas fica desabilitada).
 
 ## automatic_parallel_replicas_remember_boundary {#automatic_parallel_replicas_remember_boundary}
@@ -57,6 +85,34 @@ Permite que o recurso de réplicas paralelas automáticas memorize, por plano de
 consulta repetida cujas estatísticas descartam o uso de réplicas paralelas seja decidida sem construir o plano com réplicas
 paralelas.
 
-Desative esta configuração para que cada consulta arque com o custo total da decisão, por exemplo, ao fazer benchmarking desse custo.
+Desabilita as fronteiras memorizadas. Para fazer benchmarking do custo de construir o plano com réplicas paralelas, defina também
+`automatic_parallel_replicas_undecided_retry_after_executions = 0`: os planos cuja última construção terminou sem uma
+decisão são ignorados independentemente desta configuração.
+
+## automatic_parallel_replicas_statistics_drift_ratio {#automatic_parallel_replicas_statistics_drift_ratio}
+
+<SettingsInfoBlock type="Float" default_value="1.5" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1.5"},{"label": "Nova configuração. A razão era 2 e não podia ser alterada; agora as estatísticas são coletadas novamente mais cedo à medida que os dados mudam."}]}]} />
+
+Quanto as linhas selecionadas por uma leitura podem diferir das linhas que ela selecionou quando as réplicas paralelas automáticas coletaram suas
+estatísticas, expresso como a razão entre o maior e o menor valor, antes que as estatísticas sejam consideradas inativas e coletadas novamente
+em vez de serem usadas para a decisão.
+
+As linhas consideradas são aquelas selecionadas pela análise de índice do iniciador; portanto, a poda feita apenas pelas réplicas durante a leitura (por
+exemplo, por meio de seus próprios caches de condições de consulta) não é levada em conta. Uma razão menor faz com que as estatísticas sejam coletadas novamente mais cedo à medida que a tabela
+muda. Deve ser maior que 1.
+
+## automatic_parallel_replicas_undecided_retry_after_executions {#automatic_parallel_replicas_undecided_retry_after_executions}
+
+<SettingsInfoBlock type="UInt64" default_value="10" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "10"},{"label": "Nova configuração. O recurso de réplicas paralelas automáticas agora deixa de construir o plano com réplicas paralelas durante um certo número de execuções de um plano de consulta cuja última construção terminou sem decisão; antes, toda execução o construía."}]}]} />
+
+Número de execuções de um plano de consulta que deixam de construir o plano com réplicas paralelas depois que sua última construção terminou sem decisão nas réplicas paralelas automáticas: os dois planos não puderam ser comparados, o planejador não usou réplicas paralelas
+no plano construído com elas, um passo do plano não consegue coletar as estatísticas ou a coleta não mediu nada. Execuções concorrentes se revezam: uma a cada `automatic_parallel_replicas_undecided_retry_after_executions + 1` constrói o plano novamente.
+Após o primeiro resultado desse tipo para um plano de consulta, a execução seguinte constrói o plano novamente de imediato, para o caso de a primeira execução ter populado outros caches de estatísticas e as decisões de planejamento mudarem.
+
+0 desabilita o adiamento após resultados indecisos. Esta configuração é independente de `automatic_parallel_replicas_remember_boundary`, que evita a construção para planos decididos com base em estatísticas.
 
 {/*AUTOGENERATED_END*/}

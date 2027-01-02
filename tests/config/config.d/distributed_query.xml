@@ -8,8 +8,18 @@
 
     <stateless_worker_client>
         <enabled>1</enabled>
+        <alias>S</alias>
         <!-- Distributed reads require a single-shard worker cluster (replicas hold the same data). -->
         <cluster>test_cluster_one_shard_two_replicas</cluster>
+        <clusters>
+            <m_cluster>
+                <alias>M</alias>
+                <cluster>test_cluster_one_shard_three_replicas_localhost</cluster>
+            </m_cluster>
+            <plain_cluster>
+                <cluster>test_cluster_one_shard_three_replicas_localhost</cluster>
+            </plain_cluster>
+        </clusters>
     </stateless_worker_client>
 
     <distributed_query>

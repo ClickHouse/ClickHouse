@@ -8,6 +8,15 @@
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
+#include <base/defines.h>
+
+#include <compare>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <tuple>
+#include <utility>
 
 
 namespace DB::Iceberg
@@ -89,9 +98,12 @@ private:
     std::unordered_map<Int32, DB::KeyCondition> nan_relaxed_min_max_key_conditions;
     std::unordered_map<Int32, DB::NameAndTypePair> row_lineage_columns;
     std::unordered_map<Int32, DB::DataTypePtr> min_max_column_types;
+    /// Field ids whose manifest bounds, null counts and partition values may not describe the values a read returns.
+    std::unordered_set<Int32> columns_with_unreliable_statistics;
 
 public:
     /// `partition_key_` may be nullptr and must outlive the pruner.
+    /// `name_mapping` is the table property `schema.name-mapping.default`, nullptr when absent.
     /// `require_ready_sets` makes `IN` conditions whose sets are not built yet unknown instead of building them.
     ManifestFilesPruner(
         const IcebergSchemaProcessor & schema_processor_,
@@ -100,12 +112,54 @@ public:
         const DB::ActionsDAG * filter_dag,
         const DB::KeyDescription * partition_key_,
         const PartitionSpecification & partition_specification,
+        const DB::IcebergNameMapping * name_mapping,
         DB::ContextPtr context,
         bool require_ready_sets = false);
 
-    PruningReturnStatus canBePruned(const ProcessedManifestFileEntryPtr & entry, const std::unordered_map<Int32, DB::Range> & entry_hyperrectangles) const;
+    [[nodiscard]] PruningReturnStatus canBePruned(const ProcessedManifestFileEntryPtr & entry, const std::unordered_map<Int32, DB::Range> & entry_hyperrectangles) const;
 
-    const std::unordered_map<Int32, DB::DataTypePtr> & getMinMaxColumnTypes() const { return min_max_column_types; }
+    [[nodiscard]] const std::unordered_map<Int32, DB::DataTypePtr> & getMinMaxColumnTypes() const { return min_max_column_types; }
+};
+
+/// Identifies the manifest's partition specification and schema metadata.
+struct ManifestPrunerCacheKey
+{
+    Int32 partition_spec_id;
+    String partition_specification_header;
+    Int32 manifest_schema_id;
+    String schema_header;
+
+    auto operator<=>(const ManifestPrunerCacheKey & other) const
+    {
+        return std::tie(partition_spec_id, partition_specification_header, manifest_schema_id, schema_header)
+            <=> std::tie(other.partition_spec_id, other.partition_specification_header, other.manifest_schema_id, other.schema_header);
+    }
+};
+
+/// Pruners shared by the manifest iterators of one scan walk.
+/// The cache is scoped to one IcebergIterator, so its filter, schema processor and table schema are common.
+/// Pruners are never erased; returned pointers remain valid for the lifetime of this cache.
+class SharedManifestFilesPruners
+{
+public:
+    using Factory = std::function<std::unique_ptr<ManifestFilesPruner>(const DB::KeyDescription * partition_key)>;
+
+    const ManifestFilesPruner * getOrCreate(
+        const ManifestPrunerCacheKey & key,
+        Int32 resolved_schema_id,
+        const std::shared_ptr<const DB::KeyDescription> & partition_key,
+        const Factory & factory);
+
+private:
+    struct Entry
+    {
+        /// The pruner stores a raw pointer to this description, so it must outlive the pruner.
+        std::shared_ptr<const DB::KeyDescription> partition_key;
+        std::unique_ptr<ManifestFilesPruner> pruner;
+    };
+
+    std::mutex mutex;
+    std::map<std::pair<ManifestPrunerCacheKey, Int32>, Entry> pruners TSA_GUARDED_BY(mutex);
 };
 
 }

@@ -22,7 +22,6 @@
 #include <Interpreters/Context.h>
 #include <Common/Macros.h>
 
-#include <aws/core/auth/AWSCredentials.h>
 #include <aws/s3/S3Errors.h>
 
 namespace DB
@@ -37,9 +36,9 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString role_arn;
     extern const S3AuthSettingsString role_session_name;
     extern const S3AuthSettingsString external_id;
-    extern const S3AuthSettingsString secret_access_key;
-    extern const S3AuthSettingsString server_side_encryption_customer_key_base64;
-    extern const S3AuthSettingsString session_token;
+    extern const S3AuthSettingsSecretString secret_access_key;
+    extern const S3AuthSettingsSecretString server_side_encryption_customer_key_base64;
+    extern const S3AuthSettingsSecretString session_token;
     extern const S3AuthSettingsBool use_environment_credentials;
     extern const S3AuthSettingsBool use_insecure_imds_request;
 }
@@ -99,7 +98,14 @@ void KeeperSnapshotManagerS3::updateS3Configuration(const Poco::Util::AbstractCo
 
         LOG_INFO(log, "S3 configuration was updated");
 
-        auto credentials = Aws::Auth::AWSCredentials(auth_settings[S3AuthSetting::access_key_id], auth_settings[S3AuthSetting::secret_access_key], auth_settings[S3AuthSetting::session_token]);
+        /// The messages below do not have `endpoint` as written, because the user information is a secret.
+        if (new_uri.user_info_ignored)
+            LOG_WARNING(
+                log,
+                "The endpoint in `{}` has user information. User information is not supported in an S3 URL, so it is ignored. "
+                "Remove it from the server config.",
+                config_prefix);
+
         auto headers = auth_settings.headers;
 
         static constexpr size_t s3_max_redirects = 10;
@@ -111,12 +117,12 @@ void KeeperSnapshotManagerS3::updateS3Configuration(const Poco::Util::AbstractCo
 
         if (!new_uri.key.empty())
         {
-            LOG_ERROR(log, "Invalid endpoint defined for S3, it shouldn't contain key, endpoint: {}", endpoint);
+            LOG_ERROR(log, "Invalid endpoint defined for S3, it shouldn't contain key, endpoint: {}", new_uri.uri.toString());
             return;
         }
 
         S3::PocoHTTPClientConfiguration client_configuration = S3::ClientFactory::instance().createClientConfiguration(
-            auth_settings[S3AuthSetting::region],
+            auth_settings[S3AuthSetting::region].value,
             remote_host_filter,
             s3_max_redirects,
             S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = s3_retry_attempts},
@@ -141,9 +147,9 @@ void KeeperSnapshotManagerS3::updateS3Configuration(const Poco::Util::AbstractCo
         auto client = S3::ClientFactory::instance().create(
             client_configuration,
             client_settings,
-            credentials.GetAWSAccessKeyId(),
-            credentials.GetAWSSecretKey(),
-            auth_settings[S3AuthSetting::server_side_encryption_customer_key_base64],
+            auth_settings[S3AuthSetting::access_key_id].value,
+            auth_settings[S3AuthSetting::secret_access_key].value,
+            auth_settings[S3AuthSetting::server_side_encryption_customer_key_base64].value,
             auth_settings.server_side_encryption_kms_config,
             std::move(headers),
             S3::CredentialsConfiguration
@@ -160,7 +166,7 @@ void KeeperSnapshotManagerS3::updateS3Configuration(const Poco::Util::AbstractCo
                 /// Keeper snapshot upload is a server-internal operation; it uses the server's own credentials.
                 /*forbid_implicit_credentials=*/false
             },
-            credentials.GetSessionToken(),
+            auth_settings[S3AuthSetting::session_token].value,
             shared_cache);
 
         auto new_client = std::make_shared<KeeperSnapshotManagerS3::S3Configuration>(std::move(new_uri), std::move(auth_settings), std::move(client));

@@ -156,11 +156,10 @@ TopKCandidateProof TopKCandidates::prove(const ColumnRawPtrs & keys, const Padde
     return proof;
 }
 
-TopKCandidateStream::TopKCandidateStream(TopKCandidatesPtr candidates_, const Block & header, const Names & keys)
+TopKCandidateStream::TopKCandidateStream(TopKCandidatesPtr candidates_, const Block & header, const ColumnNumbers & keys)
     : candidates(std::move(candidates_))
+    , key_positions(keys)
 {
-    for (const auto & key : keys)
-        key_positions.push_back(header.getPositionByName(key));
     if (const auto & distinct_rank = candidates->distinct_rank)
     {
         for (const auto & value : distinct_rank->values)

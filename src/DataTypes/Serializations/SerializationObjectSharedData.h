@@ -209,7 +209,7 @@ private:
             return std::make_shared<DeserializeBinaryBulkStateObjectSharedDataStructure>(*this);
         }
 
-        bool checkIfPathMatchesAnyRequestedPrefix(const String & path) const
+        [[nodiscard]] bool checkIfPathMatchesAnyRequestedPrefix(const String & path) const
         {
             return std::ranges::any_of(requested_paths_prefixes, [&](const auto & prefix) { return path.starts_with(prefix); });
         }
@@ -232,6 +232,9 @@ private:
         ReadBuffer & buf,
         ChunkStructure & chunk_structure,
         const DeserializeBinaryBulkStateObjectSharedDataStructure & structure_state);
+
+    static std::shared_ptr<ChunkStructures> deserializeCompactGranuleStructurePrefix(
+        ReadBuffer & buf, size_t limit, const DeserializeBinaryBulkStateObjectSharedDataStructure & structure_state);
 
     /// Deserialize suffix of the chunk in ObjectSharedDataStructure(Suffix) stream.
     static void deserializeChunkStructureSuffix(ReadBuffer & buf, ChunkStructure & chunk_structure);

@@ -83,8 +83,8 @@ std::optional<String> boundingKeyOf(const MultiPassTopKInput & input);
 /// bounding key aggregated most rows. Every run proves its own result, so what an earlier run found never changes the
 /// result.
 ///
-/// Adds the passes to `pipeline`, the pipeline of the original aggregation. `aggregating` is a copy of its step, as
-/// the plan left it, which the passes clone with parameters of their own.
-void addMultiPassTopK(QueryPipelineBuilder & pipeline, std::unique_ptr<AggregatingStep> aggregating, MultiPassTopKInputPtr input);
+/// Adds the passes to the pipeline of the original aggregation.
+void addMultiPassTopK(
+    QueryPipelineBuilder & pipeline, const AggregatingStep & aggregating, MultiPassTopKInputPtr input, bool evenly_distributed);
 
 }

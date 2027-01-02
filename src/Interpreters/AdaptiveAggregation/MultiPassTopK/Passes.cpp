@@ -97,7 +97,7 @@ bool rankIsRows(const MultiPassTopKTemplate & templ)
 
 const String & rankColumnOf(const MultiPassTopKTemplate & templ)
 {
-    return templ.aggregating->getParams().aggregates[templ.rank_index].column_name;
+    return templ.aggregates[templ.rank_index].column_name;
 }
 
 AggregateDescription makeAggregate(
@@ -112,27 +112,34 @@ AggregateDescription makeAggregate(
     return description;
 }
 
-Aggregator::Params paramsOfOwnPass(const AggregatingStep & aggregating)
+std::unique_ptr<AggregatingStep> makePassAggregation(
+    const MultiPassTopKTemplate & templ,
+    const SharedHeader & header,
+    const AggregateDescriptions & aggregates,
+    AggregationSettings settings,
+    AggregationHints hints)
 {
-    Aggregator::Params params = aggregating.getParams();
-    params.bucket_top_k = 0;
-    params.threshold_top_k.reset();
-    params.top_k.reset();
-    params.having_prefilter_op = Aggregator::Params::HavingPrefilterOp::Disabled;
-    params.stats_collecting_params.disable();
-    return params;
+    /// The size of a table over a subset of the rows would mislead the next run of the original query.
+    settings.stats_collecting_params.disable();
+    AggregationDescription description(header, templ.keys, aggregates, {}, {.final = true}, templ.methods);
+    return std::make_unique<AggregatingStep>(
+        std::move(description),
+        std::move(settings),
+        /*aggregation_in_order_max_block_bytes_=*/ 0,
+        templ.merge_threads,
+        templ.temporary_data_merge_threads,
+        templ.evenly_distributed,
+        SortDescription{},
+        SortDescription{},
+        /*should_produce_results_in_order_of_bucket_number_=*/ false,
+        /*memory_bound_merging_of_aggregation_results_enabled_=*/ false,
+        /*explicit_sorting_required_for_aggregation_in_order_=*/ false,
+        std::move(hints));
 }
 
-Aggregator::Params paramsOfSubsetPass(const AggregatingStep & aggregating)
+bool hasFixedSizeStates(const AggregateDescriptions & aggregates)
 {
-    Aggregator::Params params = aggregating.getParams();
-    params.stats_collecting_params.disable();
-    return params;
-}
-
-bool hasFixedSizeStates(const Aggregator::Params & params)
-{
-    return std::ranges::all_of(params.aggregates, [](const AggregateDescription & aggregate)
+    return std::ranges::all_of(aggregates, [](const AggregateDescription & aggregate)
         { return aggregate.function->hasTrivialDestructor() && !aggregate.function->allocatesMemoryInArena(); });
 }
 

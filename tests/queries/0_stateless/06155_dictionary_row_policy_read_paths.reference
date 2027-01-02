@@ -1,0 +1,27 @@
+-- the policy is applied to the table of the dictionary
+1	A	visible
+-- other reads are refused
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+-- dictGet applies no row policy, also with optimize_inverse_dictionary_lookup, locally and remotely
+1
+1
+0
+0
+1
+1
+1
+1
+1
+1
+-- a user the policy does not restrict reads as before
+2
+2
+-- the access check comes first
+1
+0

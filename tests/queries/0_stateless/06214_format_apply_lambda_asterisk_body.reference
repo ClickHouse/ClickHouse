@@ -1,0 +1,5 @@
+SELECT * APPLY (x -> t.*) REPLACE (a AS a) FROM t
+SELECT * APPLY (x -> COLUMNS('a')) EXCEPT a FROM t
+SELECT * APPLY (x -> COLUMNS(a, b)) APPLY toString FROM t
+SELECT * APPLY x -> (x + 1) REPLACE (a AS a) FROM t
+INSERT INTO t (* APPLY (x -> t.*) REPLACE (a AS a)) FORMAT Values

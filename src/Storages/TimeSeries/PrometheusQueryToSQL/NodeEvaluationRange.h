@@ -12,7 +12,7 @@ namespace DB::PrometheusQueryToSQL
 ///
 /// The query `http_requests_total[1h:10m]` is evaluated as
 /// last_over_time(http_requests_total[5m])[1h:10m]
-/// (because `instant_selector_window` is `5m` by default)
+/// (because `lookback_delta` is `5m` by default)
 ///
 /// So
 /// start_time = now - 1h
@@ -36,7 +36,7 @@ struct NodeEvaluationRange
     Decimal64 step;
     Decimal64 window;
 
-    bool empty() const { return start_time > end_time; }  /// If `start_time == end_time` it's one point
+    [[nodiscard]] bool empty() const { return start_time > end_time; }  /// If `start_time == end_time` it's one point
 };
 
 }

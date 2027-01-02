@@ -25,9 +25,11 @@ public:
     static bool isElementSubcolumn(const SubstreamPath & path, const String & element_name);
     size_t allocatedBytes() const override;
     bool supportsPooling() const override;
+    /// Whether every element is an empty tuple or a tuple of them, so that a value is serialized as no bytes.
+    bool elementsAreEmptyTuples() const { return elems_are_empty_tuples; }
 
-    /// Wrap each tuple element into the layout its serialization deserializes into (e.g. a sparse element).
-    MutableColumnPtr wrapColumnForDeserialization(MutableColumnPtr column) const override;
+    /// Create each tuple element in the layout its serialization deserializes into (e.g. a sparse element).
+    MutableColumnPtr createColumnForDeserialization(const IDataType & type) const override;
 
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const override;
@@ -86,9 +88,28 @@ public:
 
     const ElementSerializations & getElementsSerializations() const { return elems; }
 
-    static void readElementsSafe(IColumn & column, std::function<void()> && read_func);
+    /// Calls `read_func`, which appends one value to each element of the tuple `column`, and removes what it appended
+    /// if it throws or if it did not append to all the elements.
+    template <typename ReadFunc>
+    static void readElementsSafe(IColumn & column, ReadFunc && read_func)
+    {
+        const size_t old_size = column.size();
+        try
+        {
+            read_func();
+        }
+        catch (...)
+        {
+            restoreElementsAfterFailedRead(column, old_size);
+            throw;
+        }
+        finishElementsRead(column, old_size);
+    }
 
 private:
+    static void restoreElementsAfterFailedRead(IColumn & column, size_t old_size);
+    static void finishElementsRead(IColumn & column, size_t old_size);
+
     ElementSerializations elems;
     /// Used only for the defaults of missing elements. Not part of the pool key: the key of each element
     /// serialization already determines the default of its type.
@@ -96,6 +117,7 @@ private:
     bool has_explicit_names;
     /// Cached result of `supportsPooling` of all elements, see `SerializationArray`.
     bool elems_support_pooling;
+    bool elems_are_empty_tuples;
 
     size_t getPositionByName(const String & name) const;
 

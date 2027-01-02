@@ -14,6 +14,7 @@
 #include <IO/ReadHelpers.h>
 #include <algorithm>
 #include <numeric>
+#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -21,6 +22,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
@@ -36,6 +38,18 @@ void reserveOrThrowTooMany(Container & container, size_t count, const char * wha
     if (count > container.max_size())
         throw Exception(ErrorCodes::INCORRECT_DATA, "JSON/Object column has too many {}: {}", what, count);
     container.reserve(std::min(count, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS));
+}
+
+/// The chunks and the sizes stream describe the same rows. A mismatch is a short read, as in SerializationArray.
+void checkChunksMatchOffsets(const std::vector<size_t> & chunks_num_rows, size_t num_offsets_rows)
+{
+    size_t num_chunks_rows = std::accumulate(chunks_num_rows.begin(), chunks_num_rows.end(), size_t(0));
+    if (num_chunks_rows != num_offsets_rows)
+        throw Exception(
+            ErrorCodes::CANNOT_READ_ALL_DATA,
+            "Chunks of Object shared data contain {} rows, but {} rows were read from the sizes stream",
+            num_chunks_rows,
+            num_offsets_rows);
 }
 
 }
@@ -254,11 +268,13 @@ struct ChunkBucketSerializationMetadata
 };
 
 /// Decompose a shared data column (Array(Tuple(String, String))) into its parts.
-struct SharedDataColumns
+/// It is an aggregate with references and a span, so it cannot be created without its members,
+/// while the check proposes to initialize the span with `{}`.
+struct SharedDataColumns /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 {
     const IColumn & keys_column;
     const IColumn & values_column;
-    const ColumnArray::Offsets & offsets;
+    ColumnArray::OffsetsView offsets;
     const IColumn & offsets_column;
 };
 
@@ -594,8 +610,8 @@ void writeChunkCopySection(
     SerializationArray::serializeOffsetsBinaryBulk(cols.offsets_column, offset, limit, settings);
     settings.path.pop_back();
 
-    size_t nested_offset = offset ? cols.offsets[offset - 1] : 0;
-    size_t nested_end = cols.offsets[end - 1];
+    size_t nested_offset = offset ? cols.offsets[static_cast<ssize_t>(offset) - 1] : 0;
+    size_t nested_end = cols.offsets[static_cast<ssize_t>(end) - 1];
     size_t nested_limit = nested_end - nested_offset;
 
     auto & copy_indexes_stream = getCopyPathsIndexesStream(settings);
@@ -890,8 +906,8 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
             for (size_t chunk_idx = 0; chunk_idx < num_chunks; ++chunk_idx)
             {
                 auto [chunk_start, chunk_end] = get_chunk_range(chunk_idx);
-                size_t nested_offset = chunk_start ? cols.offsets[chunk_start - 1] : 0;
-                size_t nested_end = cols.offsets[chunk_end - 1];
+                size_t nested_offset = chunk_start ? cols.offsets[static_cast<ssize_t>(chunk_start) - 1] : 0;
+                size_t nested_end = cols.offsets[static_cast<ssize_t>(chunk_end) - 1];
                 writeCopyIndexesForChunk(chunk_bucket_path_names[chunk_idx], cols.keys_column, nested_offset, nested_end, copy_indexes_stream);
             }
             settings.path.pop_back();
@@ -901,8 +917,8 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
             for (size_t chunk_idx = 0; chunk_idx < num_chunks; ++chunk_idx)
             {
                 auto [chunk_start, chunk_end] = get_chunk_range(chunk_idx);
-                size_t nested_offset = chunk_start ? cols.offsets[chunk_start - 1] : 0;
-                size_t nested_end = cols.offsets[chunk_end - 1];
+                size_t nested_offset = chunk_start ? cols.offsets[static_cast<ssize_t>(chunk_start) - 1] : 0;
+                size_t nested_end = cols.offsets[static_cast<ssize_t>(chunk_end) - 1];
                 size_t nested_limit = nested_end - nested_offset;
                 if (nested_limit)
                     SerializationString::create()->serializeBinaryBulk(cols.values_column, copy_values_stream, nested_offset, nested_limit);
@@ -1078,7 +1094,7 @@ void SerializationObjectSharedData::checkChunksMatchFirstBucket(
 {
     if (chunks.size() != first_bucket_chunks.size())
         throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
+            ErrorCodes::CORRUPTED_DATA,
             "Bucket {} of Object shared data has {} chunks, but bucket 0 has {} chunks",
             bucket,
             chunks.size(),
@@ -1088,7 +1104,7 @@ void SerializationObjectSharedData::checkChunksMatchFirstBucket(
     {
         if (chunks[chunk].limit != first_bucket_chunks[chunk].limit || chunks[chunk].offset != first_bucket_chunks[chunk].offset)
             throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
+                ErrorCodes::CORRUPTED_DATA,
                 "Chunk {} of bucket {} of Object shared data has {} rows at offset {}, but the same chunk of bucket 0 has {} rows at offset {}",
                 chunk,
                 bucket,
@@ -1097,6 +1113,32 @@ void SerializationObjectSharedData::checkChunksMatchFirstBucket(
                 first_bucket_chunks[chunk].limit,
                 first_bucket_chunks[chunk].offset);
     }
+}
+
+std::shared_ptr<SerializationObjectSharedData::ChunkStructures> SerializationObjectSharedData::deserializeCompactGranuleStructurePrefix(
+    ReadBuffer & buf, size_t limit, const DeserializeBinaryBulkStateObjectSharedDataStructure & structure_state)
+{
+    auto chunks = std::make_shared<ChunkStructures>();
+    size_t rows_left = limit;
+    /// A Compact granule is always read fully, and even an empty (0-row) one contains a chunk whose bytes must be consumed.
+    do
+    {
+        auto & chunk = chunks->emplace_back();
+        deserializeChunkStructurePrefix(buf, chunk, structure_state);
+        if (chunk.num_rows > rows_left)
+            throw Exception(
+                ErrorCodes::CORRUPTED_DATA,
+                "Chunk {} of Object shared data has {} rows, but only {} of {} rows are left in the granule of the Compact part",
+                chunks->size() - 1,
+                chunk.num_rows,
+                rows_left,
+                limit);
+
+        chunk.limit = chunk.num_rows;
+        rows_left -= chunk.num_rows;
+    } while (rows_left != 0);
+
+    return chunks;
 }
 
 std::shared_ptr<SerializationObjectSharedData::ChunkStructures> SerializationObjectSharedData::deserializeStructure(
@@ -1128,22 +1170,8 @@ std::shared_ptr<SerializationObjectSharedData::ChunkStructures> SerializationObj
         if (!structure_prefix_stream)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty structure prefix stream for object shared data data");
 
-        /// A Compact granule always contains at least one chunk, and an empty (0-row) granule still
-        /// writes one empty chunk. Read at least one chunk so its structure bytes are always consumed.
-        size_t total_chunk_rows = 0;
-        do
-        {
-            ChunkStructure chunk_structure;
-            deserializeChunkStructurePrefix(*structure_prefix_stream, chunk_structure, structure_state);
-            total_chunk_rows += chunk_structure.num_rows;
-            result->push_back(std::move(chunk_structure));
-        } while (total_chunk_rows < limit);
+        result = deserializeCompactGranuleStructurePrefix(*structure_prefix_stream, limit, structure_state);
         settings.path.pop_back();
-
-        if (total_chunk_rows != limit)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Expected total chunk rows {} to equal requested rows {} in Compact part",
-                total_chunk_rows, limit);
 
         /// Read all chunk suffixes from StructureSuffix stream.
         settings.path.push_back(Substream::ObjectSharedDataStructureSuffix);
@@ -1152,12 +1180,7 @@ std::shared_ptr<SerializationObjectSharedData::ChunkStructures> SerializationObj
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty structure suffix stream for object shared data");
 
         for (auto & chunk : *result)
-        {
             deserializeChunkStructureSuffix(*structure_suffix_stream, chunk);
-            /// All chunks of a Compact granule are read fully.
-            chunk.offset = 0;
-            chunk.limit = chunk.num_rows;
-        }
         settings.path.pop_back();
     }
     /// In Wide part we can read multiple chunks together and read only part of last chunk.
@@ -1406,7 +1429,7 @@ std::shared_ptr<SerializationObjectSharedData::PathsDataChunks> SerializationObj
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot read paths from object shared data with ADVANCED serialization version because seek_stream_to_mark_callback is not initialized");
 
     DeserializeBinaryBulkSettings deserialization_settings;
-    deserialization_settings.read_statistics = false;
+    deserialization_settings.read_statistics = DeserializeBinaryBulkSettings::StatisticsMode::NONE;
     deserialization_settings.position_independent_encoding = true;
     deserialization_settings.use_specialized_prefixes_and_suffixes_substreams = true;
     deserialization_settings.data_part_type = MergeTreeDataPartType::Compact;
@@ -1455,7 +1478,7 @@ std::shared_ptr<SerializationObjectSharedData::PathsDataChunks> SerializationObj
 
                     auto it = path_info.substream_to_mark.find(stream_name);
                     if (it == path_info.substream_to_mark.end())
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Substream {} for path {} is requested but not found in substreams list", stream_name, requested_path);
+                        throw Exception(ErrorCodes::CORRUPTED_DATA, "Substream {} for path {} is requested but not found in substreams list", stream_name, requested_path);
 
                     /// Seek to the requested substream in the data stream.
                     settings.seek_stream_to_mark_callback(settings.path, it->second);
@@ -1497,7 +1520,7 @@ std::shared_ptr<SerializationObjectSharedData::PathsDataChunks> SerializationObj
                     /// would be read out of bounds.
                     if (subcolumn->size() != chunk_structure.num_rows)
                         throw Exception(
-                            ErrorCodes::LOGICAL_ERROR,
+                            ErrorCodes::CORRUPTED_DATA,
                             "Unexpected size of subcolumn {} of path {} in Object shared data: {}. Expected size {}",
                             subcolumns_infos[pos].name,
                             requested_path,
@@ -1518,7 +1541,7 @@ std::shared_ptr<SerializationObjectSharedData::PathsDataChunks> SerializationObj
                 dynamic_serialization->deserializeBinaryBulkWithMultipleStreams(*dynamic_column, chunk_structure.num_rows, deserialization_settings, path_state, nullptr);
                 if (dynamic_column->size() != chunk_structure.num_rows)
                     throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
+                        ErrorCodes::CORRUPTED_DATA,
                         "Unexpected size of path {} in Object shared data: {}. Expected size {}",
                         requested_path,
                         dynamic_column->size(),
@@ -1588,6 +1611,7 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             std::vector<VectorWithMemoryTracking<String>> chunks_paths;
             /// Number of rows in each chunk (same across all buckets).
             std::vector<size_t> chunks_num_rows;
+            std::shared_ptr<ChunkStructures> first_bucket_chunk_structures;
 
             /// Collect paths per chunk from all buckets.
             for (size_t bucket = 0; bucket != buckets; ++bucket)
@@ -1610,32 +1634,22 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
 
                 auto * structure_state = checkAndGetState<DeserializeBinaryBulkStateObjectSharedDataStructure>(shared_data_state->bucket_structure_states[bucket]);
 
-                /// A Compact granule always contains at least one chunk, and an empty (0-row) granule
-                /// still writes one empty chunk, so read at least one chunk to always consume its bytes.
-                std::vector<ChunkStructure> chunk_structures;
-                size_t total_chunk_rows = 0;
-                do
-                {
-                    ChunkStructure chunk_structure;
-                    deserializeChunkStructurePrefix(*structure_prefix_stream, chunk_structure, *structure_state);
-                    total_chunk_rows += chunk_structure.num_rows;
-                    chunk_structures.push_back(std::move(chunk_structure));
-                } while (total_chunk_rows < limit);
-
-                if (total_chunk_rows != limit)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "Expected total chunk rows {} to equal requested rows {} in Compact part in bucket {}",
-                        total_chunk_rows, limit, bucket);
-
+                auto chunk_structures_ptr = deserializeCompactGranuleStructurePrefix(*structure_prefix_stream, limit, *structure_state);
+                auto & chunk_structures = *chunk_structures_ptr;
                 settings.path.pop_back();
 
                 /// Initialize per-chunk structures on first bucket.
                 if (bucket == 0)
                 {
+                    first_bucket_chunk_structures = chunk_structures_ptr;
                     chunks_paths.resize(chunk_structures.size());
                     chunks_num_rows.reserve(chunk_structures.size());
                     for (const auto & chunk_structure : chunk_structures)
                         chunks_num_rows.push_back(chunk_structure.num_rows);
+                }
+                else
+                {
+                    checkChunksMatchFirstBucket(chunk_structures, *first_bucket_chunk_structures, bucket);
                 }
 
                 /// Collect paths per chunk.
@@ -1658,7 +1672,7 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for object shared data data");
 
                 DeserializeBinaryBulkSettings deserialization_settings;
-                deserialization_settings.read_statistics = false;
+                deserialization_settings.read_statistics = DeserializeBinaryBulkSettings::StatisticsMode::NONE;
                 deserialization_settings.position_independent_encoding = true;
                 deserialization_settings.use_specialized_prefixes_and_suffixes_substreams = true;
                 deserialization_settings.data_part_type = MergeTreeDataPartType::Compact;
@@ -1768,13 +1782,15 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for shared data copy indexes");
 
             auto & offsets = shared_data_array_column.getOffsets();
+            checkChunksMatchOffsets(chunks_num_rows, offsets.size() - prev_offset_size);
+
             size_t offsets_current_chunk_start = prev_offset_size;
             for (size_t chunk_idx = 0; chunk_idx < chunks_paths.size(); ++chunk_idx)
             {
                 /// All chunks of a Compact granule are read fully.
                 size_t chunk_nested_limit
-                    = offsets[offsets_current_chunk_start + chunks_num_rows[chunk_idx] - ssize_t(1)]
-                    - offsets[offsets_current_chunk_start - ssize_t(1)];
+                    = offsets[static_cast<ssize_t>(offsets_current_chunk_start + chunks_num_rows[chunk_idx]) - 1]
+                    - offsets[static_cast<ssize_t>(offsets_current_chunk_start) - 1];
                 /// Read indexes and collect paths into paths_column.
                 deserializeIndexesAndCollectPaths(paths_column, *indexes_stream, std::move(chunks_paths[chunk_idx]), chunk_nested_limit);
                 offsets_current_chunk_start += chunks_num_rows[chunk_idx];
@@ -1794,7 +1810,7 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             /// The number of values comes from the offsets, so a shorter column would be read out of bounds.
             if (values_column.size() != values_size_before + nested_limit)
                 throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
+                    ErrorCodes::CORRUPTED_DATA,
                     "Unexpected number of values in Object shared data: {}. Expected {}",
                     values_column.size() - values_size_before,
                     nested_limit);
@@ -1872,25 +1888,14 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             /// Each chunk has its own set of indexes, we should deserialize them chunk by chunk.
             size_t offsets_current_chunk_start = prev_offset_size;
             auto & offsets = shared_data_array_column.getOffsets();
-
-            /// The chunks and the sizes stream describe the same rows: covering more would index the
-            /// offsets out of bounds, fewer would leave the paths short. Reported as a short read, like
-            /// a truncated elements stream in SerializationArray.
-            size_t num_chunks_rows = std::accumulate(chunks_limits.begin(), chunks_limits.end(), size_t(0));
-            size_t num_offsets_rows = offsets.size() - prev_offset_size;
-            if (num_chunks_rows != num_offsets_rows)
-                throw Exception(
-                    ErrorCodes::CANNOT_READ_ALL_DATA,
-                    "Chunks of Object shared data contain {} rows, but {} rows were read from the sizes stream",
-                    num_chunks_rows,
-                    num_offsets_rows);
+            checkChunksMatchOffsets(chunks_limits, offsets.size() - prev_offset_size);
 
             for (size_t chunk_idx = 0; chunk_idx != chunks_paths.size(); ++chunk_idx)
             {
                 /// Calculate how many index entries should be read for this chunk.
                 size_t chunk_nested_limit
-                    = offsets[offsets_current_chunk_start + chunks_limits[chunk_idx] - ssize_t(1)]
-                    - offsets[offsets_current_chunk_start - ssize_t(1)];
+                    = offsets[static_cast<ssize_t>(offsets_current_chunk_start + chunks_limits[chunk_idx]) - 1]
+                    - offsets[static_cast<ssize_t>(offsets_current_chunk_start) - 1];
                 /// Read indexes and collect paths into paths_column.
                 deserializeIndexesAndCollectPaths(paths_column, *indexes_stream, std::move(chunks_paths[chunk_idx]), chunk_nested_limit);
                 offsets_current_chunk_start += chunks_limits[chunk_idx];
@@ -1912,7 +1917,7 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             /// The number of values comes from the offsets, so a shorter column would be read out of bounds.
             if (values_column.size() != values_size_before + nested_limit)
                 throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
+                    ErrorCodes::CORRUPTED_DATA,
                     "Unexpected number of values in Object shared data: {}. Expected {}",
                     values_column.size() - values_size_before,
                     nested_limit);

@@ -24,19 +24,17 @@ const String & rankColumnOf(const MultiPassTopKTemplate & templ);
 AggregateDescription makeAggregate(
     const String & function_name, const DataTypes & argument_types, Names argument_names, String column_name, Array parameters = {});
 
-/// The parameters of a pass with an aggregation of its own, the pilot or the candidate pass: those of the original
-/// aggregation without the optimizations that the plan derived for it, and without the hash table statistics, whose
-/// sizes from a pass would mislead the next run of the query.
-Aggregator::Params paramsOfOwnPass(const AggregatingStep & aggregating);
+/// Binds a pass to its own input. A pilot or candidate pass has its own aggregates, so it takes no hints
+/// from the original plan. A restricted pass keeps the original aggregates and the hints for their top-K.
+std::unique_ptr<AggregatingStep> makePassAggregation(
+    const MultiPassTopKTemplate & templ,
+    const SharedHeader & header,
+    const AggregateDescriptions & aggregates,
+    AggregationSettings settings,
+    AggregationHints hints = {});
 
-/// The parameters of a pass that runs the original aggregation over some of the rows, the fallback or a restricted
-/// pass: those of the original aggregation without the hash table statistics, as for `paramsOfOwnPass`. Its
-/// optimizations for the top stay valid: the best groups of the rows include every group of them that the top takes.
-Aggregator::Params paramsOfSubsetPass(const AggregatingStep & aggregating);
-
-/// Whether every aggregate of `params` keeps its state in place, in a fixed size: no state needs a destructor or
-/// allocates in the arena. The tables of a pass then grow only with their keys.
-bool hasFixedSizeStates(const Aggregator::Params & params);
+/// Whether the table grows only when a new key arrives.
+bool hasFixedSizeStates(const AggregateDescriptions & aggregates);
 
 /// A copy of the read of the template for a pass, reading with the settings of `context`. The copy takes the
 /// filters the ranges of the analysis were selected by, which the reader applies as well: the skip indexes that

@@ -1,15 +1,10 @@
-#include "config.h"
-
-#if USE_ULID
-
 #include <Columns/ColumnFixedString.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-
-#include <ulid.h>
+#include <Common/ULID.h>
 
 
 namespace DB
@@ -23,7 +18,7 @@ namespace ErrorCodes
 class FunctionGenerateULID final : public IFunction
 {
 public:
-    static constexpr size_t ULID_LENGTH = 26;
+    static constexpr size_t ULID_LENGTH = ULID::TEXT_LENGTH;
 
     static constexpr auto name = "generateULID";
 
@@ -32,24 +27,24 @@ public:
         return std::make_shared<FunctionGenerateULID>();
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool isVariadic() const override { return true; }
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return false; }
-    bool useDefaultImplementationForNothing() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "([Any]) -> FixedString(26)";
     }
 
     /// The function accepted at most one (ignored) argument and reported anything beyond that as
     /// `TOO_MANY_ARGUMENTS_FOR_FUNCTION` before it adopted the declarative signature; tests pin that code.
-    int getWrongNumberOfArgumentsErrorCode(size_t /*number_of_arguments*/) const override
+    [[nodiscard]] int getWrongNumberOfArgumentsErrorCode(size_t /*number_of_arguments*/) const override
     {
         return ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION;
     }
@@ -60,20 +55,15 @@ public:
     ///
     /// The argument is ignored, so it does not take part in null propagation either: `generateULID(NULL)`
     /// generates an identifier, the way `generateUUIDv4(NULL)` and `generateSnowflakeID(NULL)` do.
-    bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto col_res = ColumnFixedString::create(ULID_LENGTH);
-        auto & vec_res = col_res->getChars();
+        col_res->resize(input_rows_count);
 
-        vec_res.resize(input_rows_count * ULID_LENGTH);
-
-        ulid_generator generator{};
-        ulid_generator_init(&generator, 0);
-
-        for (size_t offset = 0, size = vec_res.size(); offset < size; offset += ULID_LENGTH)
-            ulid_generate(&generator, reinterpret_cast<char *>(&vec_res[offset]));
+        ULID::Generator generator;
+        generator.generate(col_res->getChars());
 
         return col_res;
     }
@@ -123,5 +113,3 @@ SELECT generateULID(1), generateULID(2)
 }
 
 }
-
-#endif

@@ -24,6 +24,7 @@ public:
     bool supportsSampling() const override { return true; }
     bool supportsFinal() const override { return true; }
     bool supportsPrewhere() const override { return true; }
+    bool supportsStreaming() const override;
 
     std::optional<NameSet> supportedPrewhereColumns() const override
     {
@@ -81,21 +82,23 @@ public:
         const ContextPtr & context_,
         const StorageDummy & storage_);
 
-    const StorageDummy & getStorage() const
+    [[nodiscard]] const StorageDummy & getStorage() const
     {
         return storage;
     }
 
-    const Names & getColumnNames() const
+    [[nodiscard]] const Names & getColumnNames() const
     {
         return column_names;
     }
 
-    String getName() const override { return "ReadFromDummy"; }
+    [[nodiscard]] String getName() const override { return "ReadFromDummy"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
-    QueryPlanStepPtr clone() const override
+    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
+
+    [[nodiscard]] QueryPlanStepPtr clone() const override
     {
         return std::make_unique<ReadFromDummy>(column_names, query_info, storage_snapshot, context, storage);
     }

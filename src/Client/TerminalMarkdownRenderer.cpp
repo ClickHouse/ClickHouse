@@ -401,7 +401,7 @@ bool isMdxAdmonitionComponent(std::string_view name)
 bool isMdxLayoutComponent(std::string_view name)
 {
     return name == "Tabs" || name == "Tab" || name == "TabItem" || name == "Card" || name == "CardGroup"
-        || name == "VerticalStepper" || name == "Image";
+        || name == "VerticalStepper" || name == "Image" || name == "Accordion" || name == "Frame";
 }
 
 std::optional<std::vector<String>> mdxStringArrayAttribute(std::string_view attrs, std::string_view name)
@@ -437,10 +437,11 @@ std::optional<std::vector<String>> mdxStringArrayAttribute(std::string_view attr
                 rest.remove_prefix(1);
             if (rest.empty() || rest.front() == ']')
                 return result;
-            if (rest.front() != '"')
+            const char quote = rest.front();
+            if (quote != '"' && quote != '\'')
                 return std::nullopt;
             rest.remove_prefix(1);
-            const size_t close = rest.find('"');
+            const size_t close = rest.find(quote);
             if (close == std::string_view::npos)
                 return std::nullopt;
             result.emplace_back(rest.substr(0, close));
@@ -453,7 +454,7 @@ std::optional<std::vector<String>> mdxStringArrayAttribute(std::string_view attr
 String cloudOnlyBadgeLabel(std::string_view attributes)
 {
     std::vector<String> supported = {"cloud", "private", "BYOC"};
-    if (auto attribute = mdxStringArrayAttribute(attributes, "supported"))
+    if (auto attribute = mdxStringArrayAttribute(attributes, "supported"); attribute && !attribute->empty())
         supported = std::move(*attribute);
 
     for (auto & platform : supported)
@@ -636,7 +637,7 @@ private:
     const bool ansi;
     String out;
 
-    std::string_view horizontalRule() const { return "─"; }
+    [[nodiscard]] std::string_view horizontalRule() const { return "─"; }
 
     void appendRepeated(std::string_view unit, size_t count)
     {
@@ -666,7 +667,7 @@ private:
         return result;
     }
 
-    String sgr(Style style) const
+    [[nodiscard]] String sgr(Style style) const
     {
         if (!ansi)
             return {};
@@ -686,7 +687,7 @@ private:
     }
 
     /// Splits a Markdown string into inline tokens, applying inline styling on top of `base`.
-    std::vector<Token> renderInline(std::string_view text, Style base = {}) const
+    [[nodiscard]] std::vector<Token> renderInline(std::string_view text, Style base = {}) const
     {
         std::vector<Token> tokens;
 
@@ -956,7 +957,7 @@ private:
     }
 
     /// Joins tokens into a single line (no wrapping), returning the rendered string and its visible width.
-    std::pair<String, size_t> inlineLine(std::string_view text, Style base = {}) const
+    [[nodiscard]] std::pair<String, size_t> inlineLine(std::string_view text, Style base = {}) const
     {
         auto tokens = renderInline(text, base);
         String result;
@@ -1311,7 +1312,7 @@ private:
         }
     }
 
-    bool startsNewBlock(std::string_view line) const
+    [[nodiscard]] bool startsNewBlock(std::string_view line) const
     {
         std::string_view s = stripCR(line);
         if (isBlank(s))

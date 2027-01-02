@@ -1,14 +1,13 @@
 #pragma once
 
-#include <Interpreters/HashJoin/ScatteredBlock.h>
-#include <Common/Arena.h>
+#include <Interpreters/HashJoin/HashJoin.h>
 #include <Common/CacheLine.h>
 #include <Common/HashTable/BucketPartitionedTable.h>
 
 #include <absl/functional/function_ref.h>
 
 #include <algorithm>
-#include <memory>
+#include <bit>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -17,9 +16,10 @@
 namespace DB
 {
 
-/// The slots that the build threads of a hash join insert through. Slot `s` holds bucket `b` of every
-/// map of the join when `b % size() == s`. Its lock guards those buckets and the slot's arena, so
-/// threads that insert into different slots do not wait for each other. `StorageJoin` clones share
+/// The slots that the build threads of a hash join insert through. Slot `s` holds bucket `b` of the
+/// map when `b % size() == s`. Its lock guards those buckets, so
+/// threads that insert into different slots do not wait for each other. With one slot, `HashJoinTable::insertTyped`
+/// inserts without the lock, and `HashJoin::openRound` runs one worker. `StorageJoin` clones share
 /// the slots of the join they read, but never insert.
 class BuildSlots
 {
@@ -27,91 +27,78 @@ public:
     explicit BuildSlots(size_t num_slots)
         : slots(num_slots)
     {
+        /// `HashJoinTable::scatterBySlot` takes `bucket % num_slots` as `bucket & (num_slots - 1)`.
+        chassert(std::has_single_bit(num_slots));
     }
 
-    size_t size() const { return slots.size(); }
+    [[nodiscard]] size_t size() const { return slots.size(); }
 
-    Arena & arena(size_t slot) { return *slots[slot].arena; }
+    /// 256 cells, the initial size of a `TwoLevelHashTableGrower<>` bucket.
+    static constexpr size_t min_keys_per_bucket = 128;
 
-    /// The bytes of the arena of `slot` and of its buckets of `map`. Only this slot's buffers: the others are
-    /// growing under their own locks.
-    template <typename Map>
-    size_t slotBytes(const Map & map, size_t slot) const
+    /// Each slot applies the initial size and growth limit at its first insert. Call while no insert runs.
+    void setRoundBucketSize(size_t initial_cells, size_t max_fill_percent, bool robin_hood, size_t max_cells)
     {
-        size_t res = slots[slot].arena->allocatedBytes();
-        /// A `PartitionedFixedHashTable` has one buffer, allocated when the table is created. Slot 0 counts it.
-        if constexpr (is_partitioned_fixed_table<Map>)
-            res += slot == 0 ? map.getBufferSizeInBytes() : 0;
-        else
-            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                res += map.impls[bucket].getBufferSizeInBytes();
-        return res;
-    }
-
-    size_t arenaBytes() const
-    {
-        size_t res = 0;
-        for (const auto & slot : slots)
-            if (slot.arena)
-                res += slot.arena->allocatedBytes();
-        return res;
-    }
-
-    /// Moves out the arenas that hold memory. They are freed when the caller drops the result.
-    std::vector<std::unique_ptr<Arena>> releaseArenas()
-    {
-        std::vector<std::unique_ptr<Arena>> arenas;
+        round_cells = initial_cells;
+        round_max_fill = max_fill_percent;
+        round_robin_hood = robin_hood;
         for (auto & slot : slots)
-            if (arenaHoldsMemory(slot))
-                arenas.push_back(std::move(slot.arena));
-        return arenas;
-    }
-
-    /// Reserving every bucket up front would be serial work before the build. So each slot reserves its
-    /// share of `reserve_keys_` keys in a map at its first insert into that map, under its own lock.
-    void setReserve(size_t num_maps, size_t reserve_keys_)
-    {
-        reserve_keys = reserve_keys_;
-        reserved.assign(num_maps, std::vector<char>(slots.size(), 0));
-    }
-
-    /// Call under the lock of `slot`; `map` is map `map_idx`. On the first insert of `slot` into it, reserves the
-    /// slot's share of `reserve_keys` over the slot's buckets. Returns that share, or 0 when nothing was reserved.
-    /// The caller uses the returned share only for `HashJoinPreallocatedElementsInHashTables`.
-    template <typename Map>
-    size_t reserveOnFirstInsert(Map & map, size_t map_idx, size_t slot)
-    {
-        /// A `PartitionedFixedHashTable` has all its cells from the start.
-        if constexpr (is_partitioned_fixed_table<Map>)
-            return 0;
-        else
         {
-            if (!reserve_keys || reserved[map_idx][slot])
-                return 0;
-            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                map.impls[bucket].reserve(reserve_keys / Map::NUM_BUCKETS);
-            reserved[map_idx][slot] = 1;
-            return reserve_keys / slots.size();
+            slot.growth_stop = {.max_cells = max_cells};
+            slot.needs_round_size = true;
         }
     }
 
-    /// Calls `insert_slot(slot)` under the lock of every slot that `per_slot` gives rows to. Slots are taken in
-    /// whatever order they come free.
-    void insert(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<void(size_t)> insert_slot)
+    /// Use under the lock of `slot`.
+    [[nodiscard]] const JoinGrowthStop & growthStop(size_t slot) const { return slots[slot].growth_stop; }
+
+    /// Call under the slot lock. At the first insert of a round, sizes the buckets of `slot` and returns the bytes their
+    /// buffers grew by. An unsized round reserves `min_keys_per_bucket` keys per bucket, or `max_cells / 2` if smaller,
+    /// once over the lifetime of the slot.
+    template <typename Map>
+    size_t prepareSlot(Map & map, size_t slot)
+    {
+        size_t growth = 0;
+        if constexpr (!is_partitioned_fixed_table<Map>)
+        {
+            if (!slots[slot].needs_round_size)
+                return 0;
+            auto & stop = slots[slot].growth_stop;
+            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+            {
+                auto & impl = map.impls[bucket];
+                const size_t before = impl.getBufferSizeInBytes();
+                if (round_cells)
+                    impl.resizeWithMaxFill(round_cells, round_max_fill, round_robin_hood);
+                else if (!impl.getGrower().growth_stop)
+                    impl.reserve(stop.max_cells ? std::min(min_keys_per_bucket, stop.max_cells / 2) : min_keys_per_bucket);
+                growth += impl.getBufferSizeInBytes() - before;
+                impl.getGrower().growth_stop = &stop;
+            }
+            slots[slot].needs_round_size = false;
+        }
+        return growth;
+    }
+
+    /// Calls `insert_slot(slot)` under the lock of every slot that `per_slot` gives rows to, until it returns false. Slots are
+    /// taken in whatever order they come free, and the span of each inserted slot is cleared. Returns false if `insert_slot` did.
+    bool insert(std::span<std::span<const UInt32>> per_slot, absl::FunctionRef<bool(size_t)> insert_slot)
     {
         const size_t num_slots = slots.size();
-        std::vector<char> pending(num_slots);
-        for (size_t slot = 0; slot < num_slots; ++slot)
-            pending[slot] = per_slot[slot].size() != 0;
-        size_t slots_left = std::ranges::count(pending, 1);
+        size_t slots_left = std::ranges::count_if(per_slot, [](auto rows) { return !rows.empty(); });
+
+        /// Where to look for a slot to wait for. It differs between the threads, so that they do not queue
+        /// for the same slot while the other slots become free.
+        size_t wait_from = std::hash<std::thread::id>()(std::this_thread::get_id()) % num_slots;
 
         while (slots_left > 0)
         {
             bool made_progress = false;
 
+            /// Take the slots that are free at the moment.
             for (size_t slot = 0; slot < num_slots; ++slot)
             {
-                if (!pending[slot])
+                if (per_slot[slot].empty())
                     continue;
 
                 std::unique_lock lock(slots[slot].mutex, std::try_to_lock);
@@ -119,35 +106,47 @@ public:
                     continue;
 
                 made_progress = true;
-                insert_slot(slot);
-                pending[slot] = 0;
+                if (!insert_slot(slot))
+                    return false;
+                per_slot[slot] = {};
                 --slots_left;
+                wait_from = (slot + 1) % num_slots;
             }
 
-            /// Yielding beats blocking: another slot of this block is probably free.
-            if (!made_progress)
-                std::this_thread::yield();
+            if (made_progress)
+                continue;
+
+            /// Every slot that is left is taken by another thread, so wait for one of them on its mutex.
+            /// Do not try again in a loop, not even with a yield in between: a thread that does it
+            /// takes the CPU time from the threads that insert.
+            size_t slot = wait_from;
+            while (per_slot[slot].empty())
+                slot = (slot + 1) % num_slots;
+
+            std::lock_guard lock(slots[slot].mutex);
+            if (!insert_slot(slot))
+                return false;
+            per_slot[slot] = {};
+            --slots_left;
+            wait_from = (slot + 1) % num_slots;
         }
+        return true;
     }
 
 private:
     struct alignas(CH_CACHE_LINE_SIZE) Slot
     {
         std::mutex mutex;
-        /// Strings for string keys, and continuation nodes of single-linked lists of row refs. One arena
-        /// per slot, because `Arena` is unsynchronized. Splitting is sound because neither allocation
-        /// kind needs contiguity or rollback. Behind a pointer, so it can be moved out and freed alone.
-        std::unique_ptr<Arena> arena = std::make_unique<Arena>();
+        /// The growers of the buckets of the slot point to it after `prepareSlot`.
+        JoinGrowthStop growth_stop;
+        bool needs_round_size = false;
     };
-
-    /// An arena allocates its first chunk on its first use, so the arena of a slot that never inserted holds nothing.
-    static bool arenaHoldsMemory(const Slot & slot) { return slot.arena && slot.arena->allocatedBytes() != 0; }
 
     std::vector<Slot> slots;
 
-    size_t reserve_keys = 0;
-    /// Per map, per slot. A slot's flags are used only under its lock.
-    std::vector<std::vector<char>> reserved;
+    size_t round_cells = 0;
+    size_t round_max_fill = 0;
+    bool round_robin_hood = false;
 };
 
 }

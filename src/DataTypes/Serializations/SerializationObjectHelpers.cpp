@@ -7,12 +7,15 @@
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 
+#include <optional>
+
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -31,8 +34,8 @@ std::vector<std::pair<std::string_view, ColumnPtr>> flattenSharedDataPathsForBuc
     const auto [shared_data_paths, shared_data_values, shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(shared_data_column);
     for (size_t i = start; i != end; ++i)
     {
-        size_t offset_start = (*shared_data_offsets)[ssize_t(i) - 1];
-        size_t offset_end = (*shared_data_offsets)[ssize_t(i)];
+        size_t offset_start = shared_data_offsets[ssize_t(i) - 1];
+        size_t offset_end = shared_data_offsets[ssize_t(i)];
         size_t row = i - start;
         for (size_t j = offset_start; j != offset_end; ++j)
         {
@@ -82,8 +85,8 @@ std::vector<std::string_view> scanPathNamesForBucket(
     const auto [shared_data_paths, shared_data_values, shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(shared_data_column);
     for (size_t i = start; i != end; ++i)
     {
-        size_t offset_start = (*shared_data_offsets)[ssize_t(i) - 1];
-        size_t offset_end = (*shared_data_offsets)[ssize_t(i)];
+        size_t offset_start = shared_data_offsets[ssize_t(i) - 1];
+        size_t offset_end = shared_data_offsets[ssize_t(i)];
         for (size_t j = offset_start; j != offset_end; ++j)
         {
             std::string_view path = shared_data_paths->getDataAt(j);
@@ -166,11 +169,11 @@ SharedDataBucketsSplitter::SharedDataBucketsSplitter(const IColumn & shared_data
 
     /// Compute the bucket for every path once and accumulate per-bucket sizes, so `extractBucket` can
     /// pre-allocate each bucket exactly and does not recompute the path hashes.
-    path_buckets.reserve((*shared_data_offsets)[ssize_t(end) - 1] - (*shared_data_offsets)[ssize_t(start) - 1]);
+    path_buckets.reserve(shared_data_offsets[ssize_t(end) - 1] - shared_data_offsets[ssize_t(start) - 1]);
     for (size_t i = start; i != end; ++i)
     {
-        size_t offset_start = (*shared_data_offsets)[ssize_t(i) - 1];
-        size_t offset_end = (*shared_data_offsets)[ssize_t(i)];
+        size_t offset_start = shared_data_offsets[ssize_t(i) - 1];
+        size_t offset_end = shared_data_offsets[ssize_t(i)];
         for (size_t j = offset_start; j != offset_end; ++j)
         {
             size_t bucket = getSharedDataPathBucket(shared_data_paths->getDataAt(j), num_buckets);
@@ -201,8 +204,8 @@ ColumnPtr SharedDataBucketsSplitter::extractBucket(size_t bucket) const
     size_t path_index = 0;
     for (size_t i = start; i != end; ++i)
     {
-        size_t offset_start = (*shared_data_offsets)[ssize_t(i) - 1];
-        size_t offset_end = (*shared_data_offsets)[ssize_t(i)];
+        size_t offset_start = shared_data_offsets[ssize_t(i) - 1];
+        size_t offset_end = shared_data_offsets[ssize_t(i)];
         for (size_t j = offset_start; j != offset_end; ++j, ++path_index)
         {
             if (path_buckets[path_index] == bucket)
@@ -232,8 +235,8 @@ std::vector<std::pair<std::string_view, ColumnPtr>> SharedDataBucketsSplitter::f
     size_t path_index = 0;
     for (size_t i = start; i != end; ++i)
     {
-        size_t offset_start = (*shared_data_offsets)[ssize_t(i) - 1];
-        size_t offset_end = (*shared_data_offsets)[ssize_t(i)];
+        size_t offset_start = shared_data_offsets[ssize_t(i) - 1];
+        size_t offset_end = shared_data_offsets[ssize_t(i)];
         size_t row = i - start;
         for (size_t j = offset_start; j != offset_end; ++j, ++path_index)
         {
@@ -277,7 +280,7 @@ void collectSharedDataFromBuckets(const Columns & shared_data_buckets, IColumn &
     const auto [shared_data_paths, shared_data_values, shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(shared_data_column);
     std::vector<const ColumnString *> shared_data_paths_buckets(shared_data_buckets.size());
     std::vector<const ColumnString *> shared_data_values_buckets(shared_data_buckets.size());
-    std::vector<const ColumnArray::Offsets *> shared_data_offsets_buckets(shared_data_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> shared_data_offsets_buckets(shared_data_buckets.size());
     for (size_t i = 0; i != shared_data_buckets.size(); ++i)
         std::tie(shared_data_paths_buckets[i], shared_data_values_buckets[i], shared_data_offsets_buckets[i]) = ColumnObject::getSharedDataPathsValuesAndOffsets(*shared_data_buckets[i]);
 
@@ -287,7 +290,7 @@ void collectSharedDataFromBuckets(const Columns & shared_data_buckets, IColumn &
     {
         if (shared_data_buckets[bucket]->size() != num_rows)
             throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
+                ErrorCodes::CORRUPTED_DATA,
                 "Bucket {} of Object shared data has {} rows, but bucket 0 has {} rows",
                 bucket,
                 shared_data_buckets[bucket]->size(),
@@ -372,7 +375,7 @@ void deserializeIndexesAndCollectPathsImpl(ColumnString & paths_column, ReadBuff
         readBinaryLittleEndian(index, istr);
 
         if (index >= paths.size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Object path index is out of range: {} >= {}", static_cast<UInt64>(index), paths.size());
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Object path index is out of range: {} >= {}", static_cast<UInt64>(index), paths.size());
 
         const String & path = paths[index];
         offset += path.size();
@@ -470,6 +473,8 @@ ISerialization::SerializeBinaryBulkSettings getObjectPathDataSerializationSettin
     path_settings.object_shared_data_serialization_version = nested_shared_data_version;
     path_settings.object_shared_data_target_chunk_rows = settings.object_shared_data_target_chunk_rows;
     path_settings.object_typed_shared_data_serialization_version = settings.object_typed_shared_data_serialization_version;
+    path_settings.max_shared_typed_paths_to_store_separately_in_compact_parts
+        = settings.max_shared_typed_paths_to_store_separately_in_compact_parts;
     path_settings.write_statistics = ISerialization::SerializeBinaryBulkSettings::StatisticsMode::NONE;
     path_settings.min_compress_block_size = settings.min_compress_block_size;
     return path_settings;
