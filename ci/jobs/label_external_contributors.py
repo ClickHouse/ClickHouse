@@ -60,7 +60,7 @@ COMPANY_SCHEMA = {
     "additionalProperties": False,
 }
 
-INTERNAL_BOTS = {"groeneai", "oranjeai", "clickgapai", "actueleai", "snelheidai"}
+INTERNAL_BOTS = {"groeneai", "oranjeai", "clickgapai", "actueleai", "snelheidai", "countdocula"}
 
 
 def _member_logins(path: str) -> set:
