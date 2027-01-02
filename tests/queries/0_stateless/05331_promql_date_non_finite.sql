@@ -17,27 +17,27 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('up', {'job': 'nan'}, [(toDateTime64(0, 3, 'UTC'), nan)]);
 
 SELECT '-- Finite values';
-SELECT value FROM prometheusQuery(ts, 'hour(vector(0))', 0);
-SELECT value FROM prometheusQuery(ts, 'hour(vector(3600))', 0);
-SELECT value FROM prometheusQuery(ts, 'year(vector(0))', 0);
-SELECT value FROM prometheusQuery(ts, 'hour()', 7200);
-SELECT tags, value FROM prometheusQuery(ts, 'hour(up{job="j"})', 3600);
+SELECT value FROM prometheusQuery(ts, 'hour(vector(0))', time = 0);
+SELECT value FROM prometheusQuery(ts, 'hour(vector(3600))', time = 0);
+SELECT value FROM prometheusQuery(ts, 'year(vector(0))', time = 0);
+SELECT value FROM prometheusQuery(ts, 'hour()', time = 7200);
+SELECT tags, value FROM prometheusQuery(ts, 'hour(up{job="j"})', time = 3600);
 
 SELECT '-- NaN and infinite values';
-SELECT value FROM prometheusQuery(ts, 'hour(vector(NaN))', 0);
-SELECT value FROM prometheusQuery(ts, 'hour(vector(Inf))', 0);
-SELECT value FROM prometheusQuery(ts, 'hour(vector(-Inf))', 0);
-SELECT value FROM prometheusQuery(ts, 'year(vector(NaN))', 0);
-SELECT value FROM prometheusQuery(ts, 'day_of_week(vector(Inf))', 0);
-SELECT tags, value FROM prometheusQuery(ts, 'hour(up{job="nan"})', 0);
+SELECT value FROM prometheusQuery(ts, 'hour(vector(NaN))', time = 0);
+SELECT value FROM prometheusQuery(ts, 'hour(vector(Inf))', time = 0);
+SELECT value FROM prometheusQuery(ts, 'hour(vector(-Inf))', time = 0);
+SELECT value FROM prometheusQuery(ts, 'year(vector(NaN))', time = 0);
+SELECT value FROM prometheusQuery(ts, 'day_of_week(vector(Inf))', time = 0);
+SELECT tags, value FROM prometheusQuery(ts, 'hour(up{job="nan"})', time = 0);
 
 SELECT '-- Time steps without a value stay NULL';
-SELECT tags, samples FROM prometheusQueryRange(ts, 'hour(up{job="j"})', 0, 3600, 1800);
-SELECT tags, samples FROM prometheusQueryRange(ts, 'year(up)', 0, 3600, 1800) ORDER BY tags;
+SELECT tags, samples FROM prometheusQuery(ts, 'hour(up{job="j"})', start_time = 0, end_time = 3600, step = 1800);
+SELECT tags, samples FROM prometheusQuery(ts, 'year(up)', start_time = 0, end_time = 3600, step = 1800) ORDER BY tags;
 
 SELECT '-- Without short-circuit evaluation';
 SET short_circuit_function_evaluation = 'disable';
-SELECT tags, value FROM prometheusQuery(ts, 'hour(up)', 0) ORDER BY tags;
-SELECT tags, samples FROM prometheusQueryRange(ts, 'year(up)', 0, 3600, 1800) ORDER BY tags;
+SELECT tags, value FROM prometheusQuery(ts, 'hour(up)', time = 0) ORDER BY tags;
+SELECT tags, samples FROM prometheusQuery(ts, 'year(up)', start_time = 0, end_time = 3600, step = 1800) ORDER BY tags;
 
 DROP TABLE ts;
