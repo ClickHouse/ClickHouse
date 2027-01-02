@@ -1737,12 +1737,19 @@ ReturnType readDateTimeTextFallback(
                 return false;
         }
 
+        /// The digits are checked in both modes: otherwise a malformed value like `2021-0:-12` would be silently read
+        /// as a different date.
+        if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[2]) || !isNumericASCII(s[3])
+            || !isNumericASCII(s[5]) || !isNumericASCII(s[6]) || !isNumericASCII(s[8]) || !isNumericASCII(s[9]))
+        {
+            if constexpr (throw_exception)
+                throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse DateTime {}", std::string_view(s, date_broken_down_length));
+            else
+                return false;
+        }
+
         if constexpr (!throw_exception)
         {
-            if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[2]) || !isNumericASCII(s[3])
-                || !isNumericASCII(s[5]) || !isNumericASCII(s[6]) || !isNumericASCII(s[8]) || !isNumericASCII(s[9]))
-                return false;
-
             if (!isSymbolIn(s[4], allowed_date_delimiters) || !isSymbolIn(s[7], allowed_date_delimiters))
                 return false;
         }
@@ -1755,7 +1762,26 @@ ReturnType readDateTimeTextFallback(
         UInt8 minute = 0;
         UInt8 second = 0;
 
-        if (!buf.eof() && (*buf.position() == ' ' || *buf.position() == 'T'))
+        /// A separator that is not followed by the digits of `hh:mm:ss` is not the beginning of the time of day, but the
+        /// end of a date-only value followed by the next field, like in the optimistic path. The separator is left in
+        /// the buffer then. Only the characters available in the buffer can be checked without consuming the separator:
+        /// if all of them match the shape of the time, the time is read (and a truncated time is reported as an error).
+        bool has_time = !buf.eof() && (*buf.position() == ' ' || *buf.position() == 'T');
+        if (has_time)
+        {
+            const char * time_begin = buf.position() + 1;
+            const size_t available = std::min<size_t>(buf.buffer().end() - time_begin, time_broken_down_length);
+            for (size_t i = 0; i < available; ++i)
+            {
+                if (i != 2 && i != 5 && !isNumericASCII(time_begin[i]))
+                {
+                    has_time = false;
+                    break;
+                }
+            }
+        }
+
+        if (has_time)
         {
             ++buf.position();
             size = buf.read(s, time_broken_down_length);
@@ -1768,12 +1794,17 @@ ReturnType readDateTimeTextFallback(
                     return false;
             }
 
+            if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[3]) || !isNumericASCII(s[4])
+                || !isNumericASCII(s[6]) || !isNumericASCII(s[7]))
+            {
+                if constexpr (throw_exception)
+                    throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse time component of DateTime {}", std::string_view(s, time_broken_down_length));
+                else
+                    return false;
+            }
+
             if constexpr (!throw_exception)
             {
-                if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[3]) || !isNumericASCII(s[4])
-                    || !isNumericASCII(s[6]) || !isNumericASCII(s[7]))
-                    return false;
-
                 if (!isSymbolIn(s[2], allowed_time_delimiters) || !isSymbolIn(s[5], allowed_time_delimiters))
                     return false;
             }
