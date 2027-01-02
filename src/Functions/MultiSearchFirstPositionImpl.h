@@ -114,6 +114,12 @@ struct MultiSearchFirstPositionImpl
             for (size_t j = prev_needles_offset; j < needles_offsets[i]; ++j)
                 needles.emplace_back(needles_data_string.getDataAt(j));
 
+            /// The searcher keeps the number of a needle in one byte, see `vectorConstant`.
+            if (needles.size() > std::numeric_limits<UInt8>::max())
+                throw Exception(ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION,
+                    "Number of arguments for function {} doesn't match: passed {}, should be at most {}",
+                    name, needles.size(), std::to_string(std::numeric_limits<UInt8>::max()));
+
             auto searcher = Impl::createMultiSearcherInBigHaystack(needles); // sub-optimal
 
             const auto * const haystack = &haystack_data[prev_haystack_offset];
