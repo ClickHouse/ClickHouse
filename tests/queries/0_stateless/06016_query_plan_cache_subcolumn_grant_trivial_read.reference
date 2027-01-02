@@ -1,0 +1,8 @@
+-- miss (only the subcolumn t.a is granted):
+2
+-- hits: 0
+-- hit must be allowed with the same grant:
+2
+-- hits: 1
+-- with the subcolumn grant revoked the hit must be denied:
+ACCESS_DENIED

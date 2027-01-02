@@ -37,6 +37,10 @@ public:
 
     std::string getName() const override { return "SQLite"; }
 
+    /// `read` builds the query for the external database from the query tree in `SelectQueryInfo`
+    /// (see `transformQueryForExternalDatabase`).
+    bool readRequiresAnalyzedQuery() const override { return true; }
+
     static VirtualColumnsDescription createVirtuals();
 
     using StorageWithCommonVirtualColumns::read;

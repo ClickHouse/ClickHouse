@@ -89,6 +89,8 @@ namespace QueryPlanSerializationSetting
 namespace Setting
 {
     extern const SettingsUInt64 min_bytes_before_external_group_by;
+    extern const SettingsString temporary_files_codec;
+    extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
 }
 
 namespace ErrorCodes
@@ -1882,6 +1884,16 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats],
         ctx.settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation]);
 
+    /// Spill into the temporary-data scope of the query that executes the plan, as the planner does
+    /// (`Planner.cpp`), so the per-query and per-user temporary-disk limits installed by `ProcessList`
+    /// apply. The global scope would bypass them. `Context::getTempDataOnDisk` falls back to the global
+    /// scope itself when the context has no query scope.
+    const auto & context_settings = ctx.context->getSettingsRef();
+    auto tmp_data_scope = ctx.context->getTempDataOnDisk();
+    if (tmp_data_scope)
+        tmp_data_scope = tmp_data_scope->childScope(
+            /* metrics */ {}, context_settings[Setting::temporary_files_buffer_size], context_settings[Setting::temporary_files_codec]);
+
     size_t group_by_two_level_threshold = ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold];
     size_t group_by_two_level_threshold_bytes = ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes];
 
@@ -1939,7 +1951,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         .adaptive_aggregator_disable_thaw = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         .adaptive_aggregator_combine_rows = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
         .use_aggregation_memory_tracker = ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
-        .tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk(),
+        .tmp_data_scope = tmp_data_scope,
     };
 
     return std::make_unique<AggregatingStep>(
