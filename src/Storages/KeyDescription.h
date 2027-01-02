@@ -48,9 +48,31 @@ struct KeyDescription
     /// but added to expression_list_ast and all its derivatives.
     NamesAndTypesList additional_columns;
 
-    /// ID of this specific order by key, make sense for engines which allow to change sorting key
-    /// for example Iceberg.
-    std::optional<Int32> sort_order_id;
+private:
+    /// Keep the presence flag next to the compatibility flag. A separate optional
+    /// adds padding to every key in table and projection metadata.
+    Int32 sort_order_id = 0;
+    bool has_sort_order_id = false;
+
+public:
+    bool use_pre_26_9_modulo = false;
+
+    /// ID of this ordering for engines that can change their sorting key, e.g. Iceberg.
+    [[nodiscard]] std::optional<Int32> getSortOrderID() const
+    {
+        if (has_sort_order_id)
+            return sort_order_id;
+        return std::nullopt;
+    }
+
+    void setSortOrderID(Int32 id)
+    {
+        sort_order_id = id;
+        has_sort_order_id = true;
+    }
+
+    /// Build an executable AST with pre-26.9 modulo behavior. Return the input if nothing changes.
+    static ASTPtr rewritePre2609Modulo(const ASTPtr & ast);
 
     /// Parse key structure from key definition. Requires all columns available
     /// in storage. Can contain additional columns defined by storage type (like
@@ -66,7 +88,8 @@ struct KeyDescription
         const VirtualColumnsDescription & virtuals,
         const ContextPtr & context,
         const NamesAndTypesList & additional_columns = {},
-        const std::optional<Names> & hint_columns = {});
+        const std::optional<Names> & hint_columns = {},
+        bool use_pre_26_9_modulo = false);
 
     /// Build a primary key description from an explicit PRIMARY KEY. The PRIMARY KEY names a
     /// prefix of the sorting key but cannot express per-column directions (`DESC`); the physical

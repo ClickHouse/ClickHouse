@@ -11,6 +11,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/queryNormalization.h>
@@ -332,10 +333,23 @@ StorageMaterializedView::StorageMaterializedView(
     }
 
     if (to_table_engine && to_table_engine->primary_key)
-        storage_metadata.primary_key = KeyDescription::getKeyFromAST(to_table_engine->primary_key->ptr(),
-                                                                     storage_metadata.columns,
-                                                                     {},
-                                                                     local_context->getGlobalContext());
+    {
+        /// A pre-26.9 view has no record of the modulo mode pinned by ALTER on its inner
+        /// table. That table may load after the view, so take its analyzed key from the
+        /// target snapshot instead of rebuilding it with the current server default.
+        const auto primary_key = to_table_engine->primary_key->ptr();
+        use_inner_primary_key = has_inner_table && expectsExistingState(mode)
+            && MergeTreeSettings::supportsPre2609ModuloForStoredKey(*to_table_engine)
+            && !MergeTreeSettings::getExplicitPre2609ModuloForSortingKey(*to_table_engine).has_value()
+            && KeyDescription::rewritePre2609Modulo(primary_key) != primary_key;
+        if (!use_inner_primary_key)
+        {
+            const auto global_context = local_context->getGlobalContext();
+            const bool use_pre_26_9_modulo = MergeTreeSettings::usePre2609ModuloForStoredKey(*to_table_engine, global_context);
+            storage_metadata.primary_key = KeyDescription::getKeyFromAST(
+                primary_key, storage_metadata.columns, {}, global_context, {}, {}, use_pre_26_9_modulo);
+        }
+    }
     /// Use the database where the materialized view is created to resolve nested views
     ContextMutablePtr mv_db_context = Context::createCopy(local_context);
     mv_db_context->setCurrentDatabase(table_id_.database_name);
@@ -589,7 +603,10 @@ StorageMetadataHandle StorageMaterializedView::getInMemoryMetadataPtr(ContextPtr
         virtuals_desc.add(std::move(desc));
     }
 
-    return std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals_desc)));
+    auto view_metadata = std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals_desc)));
+    if (use_inner_primary_key)
+        view_metadata->primary_key = target_metadata->primary_key;
+    return view_metadata;
 }
 
 void StorageMaterializedView::readImpl(
@@ -1114,6 +1131,9 @@ void StorageMaterializedView::alter(
     ContextMutablePtr mv_db_context = Context::createCopy(local_context);
     mv_db_context->setCurrentDatabase(table_id.database_name);
 
+    /// ALTER reconstructs the primary key using the sorting key's mode. A view has
+    /// no sorting key of its own, so preserve the mode of its explicit primary key.
+    new_metadata.sorting_key.use_pre_26_9_modulo = new_metadata.primary_key.use_pre_26_9_modulo;
     params.apply(new_metadata, mv_db_context);
 
     const auto & new_select = new_metadata.select;
@@ -1504,6 +1524,31 @@ bool StorageMaterializedView::supportsQuantizedCodec() const
 {
     auto target_table = tryGetTargetTable();
     return target_table ? target_table->supportsQuantizedCodec() : true;
+}
+
+void StorageMaterializedView::applyMetadataChangesToCreateQueryForBackup(const ASTPtr & create_query) const
+{
+    /// RESTORE creates the inner table from the backed-up view definition.
+    /// Include the mode pinned in the separate inner table metadata.
+    auto * engine = create_query->as<ASTCreateQuery &>().getTargetInnerEngine(ViewTarget::To);
+    if (!has_inner_table || !engine || !MergeTreeSettings::supportsPre2609ModuloForStoredKey(*engine)
+        || MergeTreeSettings::getExplicitPre2609ModuloForSortingKey(*engine).has_value())
+        return;
+
+    auto table = tryGetTargetTable();
+    if (!table)
+        return;
+    const auto target = table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ true);
+    const auto & key = target->sorting_key;
+    if (KeyDescription::rewritePre2609Modulo(key.definition_ast) == key.definition_ast)
+        return;
+    if (!engine->settings)
+    {
+        auto settings = make_intrusive<ASTSetQuery>();
+        settings->is_standalone = false;
+        engine->set(engine->settings, settings);
+    }
+    engine->settings->changes.setSetting("use_pre_26_9_modulo_for_sorting_key", key.use_pre_26_9_modulo);
 }
 
 void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
