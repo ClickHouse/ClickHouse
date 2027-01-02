@@ -1368,12 +1368,13 @@ ValueWriter::ValueWriter(
         scale_multiplier = POWERS_OF_TEN[scale];
         input_type = make_intrusive<DataTypeTime64>(scale);
     }
-    else if (which.isUUID())
+    else if (which.isUUID() || which.isUUID2())
     {
         bulk_type.id = TypeId::GUID;
         bulk_type.size = 16;
         kind = Kind::UUID;
-        input_type = type;
+        /// A `UUID2` value is converted to the layout of `UUID` by the cast to the input type.
+        input_type = which.isUUID() ? type : make_intrusive<DataTypeUUID>();
     }
     else if (which.isString() || which.isFixedString() || which.isEnum() || which.isIPv4() || which.isIPv6()
         || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256() || isDecimal(type))

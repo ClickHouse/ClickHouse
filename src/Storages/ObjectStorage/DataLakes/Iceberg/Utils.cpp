@@ -1359,6 +1359,9 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         case TypeIndex::String:
             return {"string", true};
         case TypeIndex::UUID:
+        case TypeIndex::UUID2:
+            /// Both map to the Iceberg `uuid` logical type; the 16 canonical big-endian bytes are
+            /// emitted by the Parquet/Arrow writer (which converts `UUID2` at the column boundary).
             return {"uuid", true};
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
@@ -1462,6 +1465,7 @@ bool canGetAvroType(const DataTypePtr & type)
         case TypeIndex::Float64:
         case TypeIndex::String:
         case TypeIndex::UUID:
+        case TypeIndex::UUID2:
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
@@ -1552,6 +1556,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id, bool is_binary)
         case TypeIndex::String:
             return is_binary ? "bytes" : "string";
         case TypeIndex::UUID:
+        case TypeIndex::UUID2:
         {
             Poco::JSON::Object::Ptr uuid_type = new Poco::JSON::Object;
             uuid_type->set("type", "fixed");
@@ -3039,7 +3044,8 @@ Field normalizePartitionValue(const Field & value, const DataTypePtr & type)
     if (value.getType() == Field::Types::String && WhichDataType(value_type).isDecimal())
         return decodePartitionDecimalByType(value.safeGet<String>(), *value_type);
 
-    if (value.getType() == Field::Types::String && WhichDataType(value_type).isUUID())
+    /// Both `UUID` and `UUID2` hold the logical UUID value in a `Field`, so the same decoding applies.
+    if (value.getType() == Field::Types::String && (WhichDataType(value_type).isUUID() || WhichDataType(value_type).isUUID2()))
     {
         if (auto uuid = deserializeUUIDFromBinaryRepr(value.safeGet<String>()))
             return *uuid;

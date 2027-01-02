@@ -526,13 +526,19 @@ void RecordBatchEncoder::encodeValues(
         }
         case TypeIndex::Interval: appendFixedWidth<ColumnVector<Int64>>(*this, column, begin, end); return;
         case TypeIndex::UUID:
+        case TypeIndex::UUID2:
         {
             /// fixed_size_binary(16) in the order of the text form, matching the library writer.
+            /// UUID2 stores the two 64-bit halves in the opposite order, so swap them first to emit the same
+            /// canonical bytes as UUID for the same textual value.
+            const bool is_uuid2 = which.idx == TypeIndex::UUID2;
             const auto & data = assert_cast<const ColumnVector<UUID> &>(column).getData();
             PODArray<char> out(num_rows * 16);
             for (size_t i = 0; i < num_rows; ++i)
             {
-                const UUID & value = data[begin + i];
+                UUID value = data[begin + i];
+                if (is_uuid2)
+                    value = UUIDHelpers::swapHalves(value);
                 char * dst = out.data() + i * 16;
                 unalignedStoreBigEndian<UInt64>(dst, UUIDHelpers::getHighBytes(value));
                 unalignedStoreBigEndian<UInt64>(dst + 8, UUIDHelpers::getLowBytes(value));

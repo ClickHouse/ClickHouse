@@ -435,7 +435,7 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
                 n, to_no_null->getName(), width);
     };
 
-    if (which.isUUID())
+    if (which.isUUID() || which.isUUID2())
     {
         require(16);
         auto out = ColumnVector<UUID>::create(rows);
@@ -445,6 +445,9 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
             UUID & value = out->getData()[i];
             UUIDHelpers::getHighBytes(value) = unalignedLoadBigEndian<UInt64>(src);
             UUIDHelpers::getLowBytes(value) = unalignedLoadBigEndian<UInt64>(src + 8);
+            /// The `UUID2` in-memory layout keeps the two halves in canonical order (swapped relative to `UUID`).
+            if (which.isUUID2())
+                value = UUIDHelpers::swapHalves(value);
         }
         return out;
     }
@@ -1396,6 +1399,9 @@ ColumnPtr RecordBatchDecoder::decodeInner(
             if (isUUIDField(field))
             {
                 /// 16 bytes per value, in the order of the text form (matches the writer).
+                /// A field flagged as the correctly-sorting `UUID2` decodes into the `UUID2` in-memory
+                /// layout, which keeps the two halves in canonical order (swapped relative to `UUID`).
+                const bool is_uuid2 = isUUID2Field(field);
                 auto & data = assert_cast<ColumnVector<UUID> &>(*column).getData();
                 data.resize(rows);
                 for (size_t i = 0; i < rows; ++i)
@@ -1411,6 +1417,8 @@ ColumnPtr RecordBatchDecoder::decodeInner(
                     const char * src = values.ptr + i * 16;
                     UUIDHelpers::getHighBytes(data[i]) = unalignedLoadBigEndian<UInt64>(src);
                     UUIDHelpers::getLowBytes(data[i]) = unalignedLoadBigEndian<UInt64>(src + 8);
+                    if (is_uuid2)
+                        data[i] = UUIDHelpers::swapHalves(data[i]);
                 }
                 break;
             }

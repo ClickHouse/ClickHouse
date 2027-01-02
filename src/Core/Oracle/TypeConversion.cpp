@@ -1080,7 +1080,7 @@ void fillBindColumn(
         return;
     }
 
-    if (which.isUUID() || which.isIPv4() || which.isIPv6() || which.isEnum())
+    if (which.isUUID() || which.isUUID2() || which.isIPv4() || which.isIPv6() || which.isEnum())
     {
         const auto serialization = nested_type->getDefaultSerialization();
         const FormatSettings format_settings;

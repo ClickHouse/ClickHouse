@@ -41,8 +41,8 @@
 #include <Storages/StorageDummy.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
-#include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTDataType.h>
+#include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -319,7 +319,7 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
 
 }
 
-std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, bool stored_definition)
+std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, UInt64 uuid_type_version, bool stored_definition)
 {
     const auto get_data_type = [&](const ASTPtr & type_ast)
     {
@@ -338,7 +338,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.column_name = ast_col_decl.name;
         if (ast_col_decl.getType())
         {
-            command.data_type = get_data_type(ast_col_decl.getType());
+            command.data_type = get_data_type(applyUUIDTypeVersion(ast_col_decl.getType(), uuid_type_version));
             applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// A stored column has to spell its state version out in the metadata the same way
             /// `CREATE TABLE` does (see `InterpreterCreateQuery::getColumnType`): an unversioned
@@ -348,7 +348,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         if (ast_col_decl.getDefaultExpression())
         {
             command.default_kind = toColumnDefaultKind(ast_col_decl.default_specifier);
-            command.default_expression = ast_col_decl.getDefaultExpression();
+            command.default_expression = applyUUIDTypeVersion(ast_col_decl.getDefaultExpression(), uuid_type_version);
         }
 
         if (ast_col_decl.getComment())
@@ -408,7 +408,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
 
         if (ast_col_decl.getType())
         {
-            command.data_type = get_data_type(ast_col_decl.getType());
+            command.data_type = get_data_type(applyUUIDTypeVersion(ast_col_decl.getType(), uuid_type_version));
             applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// Deliberately NOT pinning the current state version here, unlike ADD COLUMN above.
             /// `DataTypeAggregateFunction::equals` ignores the state version, so a version change is
@@ -424,7 +424,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         if (ast_col_decl.getDefaultExpression())
         {
             command.default_kind = toColumnDefaultKind(ast_col_decl.default_specifier);
-            command.default_expression = ast_col_decl.getDefaultExpression();
+            command.default_expression = applyUUIDTypeVersion(ast_col_decl.getDefaultExpression(), uuid_type_version);
             command.ephemeral_default = ast_col_decl.ephemeral_default;
         }
 

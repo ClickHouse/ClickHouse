@@ -1,0 +1,8 @@
+-- Arrow nested
+Array(UUID2)	Map(UUID2, UUID)	Tuple(\n    a UUID2,\n    b UUID)	Array(Nullable(UUID2))	Array(Tuple(\n    a UUID2,\n    b UUID))	61f0c404-5cb3-11e7-907b-a6006ad3dba0	61f0c404-5cb3-11e7-907b-a6006ad3dba0	61f0c404-5cb3-11e7-907b-a6006ad3dba0
+-- Arrow LowCardinality (plain values)
+UUID2	61f0c404-5cb3-11e7-907b-a6006ad3dba0
+-- Arrow LowCardinality(UUID2) (dictionary-encoded)
+LowCardinality(UUID2)	61f0c404-5cb3-11e7-907b-a6006ad3dba0
+-- Arrow LowCardinality(UUID) (dictionary-encoded)
+LowCardinality(UUID)	61f0c404-5cb3-11e7-907b-a6006ad3dba0

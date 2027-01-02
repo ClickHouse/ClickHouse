@@ -88,7 +88,11 @@ public:
     }
 
     static DataTypePtr getColumnType(
-        const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version, bool stored_definition = false);
+        const ASTColumnDeclaration & col_decl,
+        bool make_columns_nullable,
+        bool pin_current_state_version,
+        UInt64 uuid_type_version = 1,
+        bool stored_definition = false);
 
     /// Obtain information about columns, their types, default values and column comments,
     ///  for case when columns in CREATE query is specified explicitly.
@@ -97,6 +101,9 @@ public:
     /// (ordinary views and external-target materialized views).
     /// Pass `reject_always_failing_defaults = true` only for a definition the user writes now, unless
     /// `allow_default_expressions_that_always_fail` is set.
+    /// materialize_uuid_type_version = false keeps the `uuid_type_version` setting out of the resolution of a bare
+    /// `UUID`; pass false when the columns list does not come from a user-issued `CREATE` but from an already
+    /// persisted definition, so that such a definition cannot change its types when the setting changes.
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
     static ColumnsDescription getColumnsDescription(
         const ASTColumns & columns_list,
@@ -104,7 +111,8 @@ public:
         LoadingStrictnessLevel mode,
         bool is_restore_from_backup = false,
         bool check_defaults_over_virtual_columns = true,
-        bool reject_always_failing_defaults = false);
+        bool reject_always_failing_defaults = false,
+        bool materialize_uuid_type_version = true);
     static ConstraintsDescription
     getConstraintsDescription(
         const ASTExpressionList * constraints,

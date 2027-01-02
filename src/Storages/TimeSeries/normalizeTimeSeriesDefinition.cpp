@@ -3,6 +3,8 @@
 #include <Access/Common/AccessFlags.h>
 #include <Core/Settings.h>
 #include <Databases/IDatabase.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -16,6 +18,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsUUIDTypeVersion uuid_type_version;
+}
 
 namespace ErrorCodes
 {
@@ -94,6 +101,20 @@ void normalizeTimeSeriesDefinition(ASTCreateQuery & create_query, const ContextP
                             targets.push_back(time_series->getTargetTable(kind, context));
                 InterpreterCreateQuery::checkAccessToCopyMaskedDefinition(context, as_database, create_query.as_table, targets);
             };
+        }
+
+        /// Only a primary, user-issued CREATE materializes the `uuid_type_version` setting into the stored types of the
+        /// inner columns - never a secondary CREATE (a replica or a DDL worker replaying an already-normalized query),
+        /// an ATTACH or a restore from a backup: those must keep the types exactly as they are stored.
+        /// Mirrors the gate of `InterpreterCreateQuery::getColumnsDescription`.
+        const bool normalize_on_create = (mode == LoadingStrictnessLevel::CREATE)
+            && !context->isDDLOrOnClusterInternal()
+            && !is_restore_from_backup;
+        if (normalize_on_create)
+        {
+            params.uuid_type_version = context->getSettingsRef()[Setting::uuid_type_version];
+            if (!UserDefinedSQLFunctionFactory::instance().empty())
+                params.expand_user_defined_functions = [&context](ASTPtr & ast) { UserDefinedSQLFunctionVisitor::visit(ast, context); };
         }
     }
 

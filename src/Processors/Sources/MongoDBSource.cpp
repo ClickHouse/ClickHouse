@@ -12,6 +12,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -473,6 +474,11 @@ void MongoDBSource::insertValue(IColumn & column, const DataTypePtr & type, cons
         }
         case TypeIndex::UUID:
             assert_cast<ColumnUUID &>(column).insertValue(elementAsUUID(value, name));
+            break;
+        case TypeIndex::UUID2:
+            /// The bytes are the same 16 canonical big-endian bytes as for `UUID`; `UUID2` stores the two
+            /// 64-bit halves swapped relative to `UUID`, so convert to the `UUID2` layout before inserting.
+            assert_cast<ColumnUUID &>(column).insertValue(UUIDHelpers::swapHalves(elementAsUUID(value, name)));
             break;
         case TypeIndex::String:
             assert_cast<ColumnString &>(column).insert(elementAsString(value, json_format_settings));

@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeDate.h>
+#include <DataTypes/DataTypeUUID2.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 
@@ -234,6 +235,29 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
                 return get_nothing_or_throw(" because some of them are String/FixedString and some of them are not");
 
             return fixed_string_type ? fixed_string_type : make_intrusive<DataTypeString>();
+        }
+    }
+
+    /// `UUID` and `UUID2` hold the same logical values in different layouts, and `CAST` between them is lossless.
+    /// The common type of a mix of them is `UUID2`, the same as in `getLeastSupertype`.
+    {
+        bool have_uuid = false;
+        bool all_uuid = true;
+
+        for (const auto & type : types)
+        {
+            if (isUUID(type) || isUUID2(type))
+                have_uuid = true;
+            else
+                all_uuid = false;
+        }
+
+        if (have_uuid)
+        {
+            if (!all_uuid)
+                return get_nothing_or_throw(" because some of them are UUID/UUID2 and some of them are not");
+
+            return make_intrusive<DataTypeUUID2>();
         }
     }
 
