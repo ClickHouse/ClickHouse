@@ -724,11 +724,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
             if (object.bytes_size != StoredObject::UnknownSize && object.bytes_size != 0)
                 file_size = object.bytes_size;
 
-            /// The known size is forwarded only for the reader's EOF guard (the O_DIRECT read
-            /// past EOF issue). Reader selection (mmap / Direct I/O) must keep the previous
-            /// behavior: it is driven by the caller's read_hint, and a missing hint must not
-            /// turn file_size into the estimate - otherwise no-hint reads would start using
-            /// different readers and caches, which is a separate behavior change.
+            /// `file_size` is a hint: the file can be replaced before it is opened. Only the caller's
+            /// read_hint selects the reader (mmap / Direct I/O), `file_size` must not stand in for it.
             const auto selection_hint = s.read_hint.value_or(0);
             return createReadBufferFromFileBase(
                 s.path, settings, selection_hint, file_size);

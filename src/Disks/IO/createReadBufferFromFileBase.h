@@ -14,7 +14,7 @@ using PageCachePtr = std::shared_ptr<PageCache>;
 /** Create an object to read data from a file.
   *
   * @param read_hint - the number of bytes to read hint
-  * @param file_size - size of file
+  * @param file_size - size of the file if known. Only a hint: the file can be replaced before it is opened.
   */
 std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
     const std::string & filename,

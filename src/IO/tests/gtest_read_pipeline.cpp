@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Core/ServerUUID.h>
+#include <Disks/DiskLocal.h>
 #include <IO/ReadPipeline.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
@@ -16,7 +17,10 @@
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Common/PageCache.h>
+#include <Common/tests/gtest_global_context.h>
 #include <base/scope_guard.h>
+
+#include <fmt/format.h>
 
 #include <chrono>
 #include <cstring>
@@ -46,6 +50,8 @@ namespace ProfileEvents
 {
     extern const Event CreatedReadBufferDirectIO;
     extern const Event CreatedReadBufferDirectIOFailed;
+    extern const Event ReadBufferFromFileDescriptorRead;
+    extern const Event ThreadPoolReaderPageCacheMiss;
 }
 
 namespace
@@ -228,20 +234,160 @@ catch (...)
 }
 
 
-/// -- Local source: preserve the known size and its EOF guard --
+/// -- Local source: the reported size is a hint, the opened file has the real one --
 
-TEST(ReadPipeline, LocalFileSourceKnownSizeBoundsEOF)
+TEST(ReadPipeline, LocalFileSourceReportedSizeDoesNotBoundEOF)
 {
     auto tmp_file = createLocalFileWithContent("hello");
-
-    /// The file is 5 bytes, but the reported size is 3. Using the real size would
-    /// make the fixed and unfixed paths indistinguishable on modern kernels, where
-    /// a read at EOF returns 0 instead of EINVAL.
     auto buf = buildLocalPipeline(tmp_file->path(), 3);
     ASSERT_NE(buf, nullptr);
 
     buf->seek(3, SEEK_SET);
-    EXPECT_TRUE(buf->eof());
+    EXPECT_FALSE(buf->eof());
+}
+
+/// `DiskLocal::prepareRead` takes the size by path, and `ReadPipeline::build` opens the path later.
+TEST(ReadPipeline, LocalFileReplacedBetweenPrepareAndOpen)
+try
+{
+    const fs::path dir = fs::current_path() / "read_pipeline_replaced_file";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    SCOPE_EXIT({ fs::remove_all(dir); });
+
+    /// `pread_threadpool` takes its thread pool from the global context.
+    getContext();
+
+    DiskLocal disk("test_disk", dir.string() + "/");
+
+    auto write_file = [&](const String & name, const String & content)
+    {
+        WriteBufferFromFile out((dir / name).string());
+        writeString(content, out);
+        out.finalize();
+    };
+
+    struct Reader
+    {
+        String name;
+        LocalFSReadMethod method;
+        size_t mmap_threshold;
+        size_t direct_io_threshold;
+        bool use_read_hint;
+    };
+
+    const std::vector<Reader> readers
+    {
+        {"read", LocalFSReadMethod::read, 0, 0, false},
+        {"pread", LocalFSReadMethod::pread, 0, 0, false},
+        {"pread_threadpool", LocalFSReadMethod::pread_threadpool, 0, 0, false},
+        {"mmap", LocalFSReadMethod::mmap, 1, 0, true},
+        {"pread with O_DIRECT", LocalFSReadMethod::pread, 0, 1, true},
+        {"pread_threadpool with O_DIRECT", LocalFSReadMethod::pread_threadpool, 0, 1, true},
+    };
+
+    /// Reading past the end of a mapped file within its last page returns zeros, further on it raises SIGBUS.
+    const std::vector<std::pair<String, String>> replacements
+    {
+        {String(3, 'a'), String(5000, 'b')},
+        {String(100, 'a'), String(50, 'b')},
+    };
+
+    for (const auto & reader : readers)
+    {
+        for (const auto & [old_content, new_content] : replacements)
+        {
+            SCOPED_TRACE(fmt::format("{}: {} -> {} bytes", reader.name, old_content.size(), new_content.size()));
+
+            MMappedFileCache mmap_cache(1024);
+
+            ReadSettings settings;
+            settings.reader_executor.enabled = false;
+            settings.use_page_cache_for_local_disks = false;
+            settings.local_fs_settings.method = reader.method;
+            settings.local_fs_settings.buffer_size = 4096;
+            settings.local_fs_settings.mmap_threshold = reader.mmap_threshold;
+            settings.local_fs_settings.mmap_cache = &mmap_cache;
+            settings.local_fs_settings.direct_io_threshold = reader.direct_io_threshold;
+
+            write_file("a", old_content);
+            write_file("a.tmp", new_content);
+
+            ReadPipeline pipeline;
+            disk.prepareRead(
+                "a", settings, reader.use_read_hint ? std::optional<size_t>(old_content.size()) : std::nullopt, pipeline);
+            disk.replaceFile("a.tmp", "a");
+
+            auto buf = pipeline.build();
+            ASSERT_NE(buf, nullptr);
+            EXPECT_EQ(dynamic_cast<MMapReadBufferFromFileWithCache *>(buf.get()) != nullptr, reader.mmap_threshold != 0);
+
+            String result;
+            readStringUntilEOF(result, *buf);
+            EXPECT_EQ(result.size(), new_content.size());
+            EXPECT_TRUE(result == new_content);
+        }
+    }
+}
+catch (...)
+{
+    FAIL() << getCurrentExceptionMessage(true);
+}
+
+TEST(ReadPipeline, LocalFileSourceDirectIOStopsAtFileSize)
+try
+{
+#if defined(OS_LINUX) || defined(OS_FREEBSD)
+    /// `pread_threadpool` takes its thread pool from the global context.
+    getContext();
+
+    const String content(5000, 'x');
+    auto tmp_file = createLocalFileWithContent(content);
+
+    /// The first event counts the reads of `pread`, the second one the O_DIRECT reads of `pread_threadpool`.
+    auto get_reads = []
+    {
+        return ProfileEvents::global_counters[ProfileEvents::ReadBufferFromFileDescriptorRead]
+            + ProfileEvents::global_counters[ProfileEvents::ThreadPoolReaderPageCacheMiss];
+    };
+
+    for (const auto method : {LocalFSReadMethod::pread, LocalFSReadMethod::pread_threadpool})
+    {
+        SCOPED_TRACE(method == LocalFSReadMethod::pread ? "pread" : "pread_threadpool");
+
+        ReadSettings settings;
+        settings.reader_executor.enabled = false;
+        settings.local_fs_settings.method = method;
+        settings.local_fs_settings.buffer_size = 16384;
+        settings.local_fs_settings.mmap_threshold = 0;
+        settings.local_fs_settings.direct_io_threshold = 1;
+
+        const auto direct_io_before = ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferDirectIO];
+
+        ReadPipeline pipeline;
+        pipeline.setLocalFileSource(
+            tmp_file->path(), StoredObjects{testObject(tmp_file->path(), 3)}, settings, /*read_hint=*/ 3);
+        auto buf = pipeline.build();
+        ASSERT_NE(buf, nullptr);
+
+        if (ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferDirectIO] == direct_io_before)
+            GTEST_SKIP() << "The file system does not support O_DIRECT";
+
+        const auto reads_before = get_reads();
+
+        String result;
+        readStringUntilEOF(result, *buf);
+        EXPECT_TRUE(result == content);
+        EXPECT_TRUE(buf->eof());
+
+        /// A second O_DIRECT read, at EOF, would fail with EINVAL on some kernels.
+        EXPECT_EQ(get_reads(), reads_before + 1);
+    }
+#endif
+}
+catch (...)
+{
+    FAIL() << getCurrentExceptionMessage(true);
 }
 
 TEST(ReadPipeline, LocalFileSourceUnknownSizeDoesNotBoundEOF)
@@ -268,7 +414,6 @@ TEST(ReadPipeline, LocalFileSourceZeroSizeStillOpensPath)
     EXPECT_THROW(buildLocalPipeline(path, 0), DB::Exception);
 }
 
-/// The known size is forwarded for the EOF guard only. It must not change reader selection.
 TEST(ReadPipeline, LocalFileSourceKeepsReaderSelection)
 try
 {
