@@ -17,6 +17,7 @@
 #include <Processors/Formats/Impl/CSVRowInputFormat.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
@@ -377,6 +378,19 @@ bool CSVFormatReader::parseRowEndWithDiagnosticInfo(WriteBuffer & out)
     return true;
 }
 
+/// A flattened Tuple() writes an empty cell. Follow the first element through nested tuples.
+static bool startsWithEmptyTuple(const IDataType & type)
+{
+    const auto * current = &type;
+    while (const auto * tuple = typeid_cast<const DataTypeTuple *>(current))
+    {
+        if (tuple->getElements().empty())
+            return true;
+        current = tuple->getElements().front().get();
+    }
+    return false;
+}
+
 void CSVFormatReader::setDataTypes(const DataTypes & types)
 {
     skip_whitespaces_before_field.resize(types.size());
@@ -417,24 +431,14 @@ ALWAYS_INLINE bool CSVFormatReader::readFieldFrom(
         || *istr.position() == '\n'
         || (*istr.position() == '\r' && (format_settings.csv.allow_cr_end_of_line || isCRAtEndOfRow(istr)));
 
-    /// Note: Tuples are serialized in CSV as separate columns, but with empty_as_default or null_as_default
-    /// only one empty or NULL column will be expected
     if (format_settings.csv.empty_as_default && is_empty_field)
     {
-        /// Treat empty unquoted column value as default value, if
-        /// specified in the settings. Tuple columns might seem
-        /// problematic, because they are never quoted but still contain
-        /// commas, which might be also used as delimiters. However,
-        /// they do not contain empty unquoted fields, so this check
-        /// works for tuples as well (a Nullable(Tuple) is written as a
-        /// single quoted field, so an empty field means the default).
-        ///
-        /// Exception: with `input_format_csv_missing_nullable_as_empty_string`, a missing value of
-        /// `Nullable(String)` (including its low-cardinality form `LowCardinality(Nullable(String))`)
-        /// should be read as an empty string instead of NULL, so it must fall through to normal
-        /// deserialization.
+        /// A missing Nullable(String) can represent an empty string. An empty first cell of a
+        /// flattened tuple can also be a value, in which case we must read the remaining cells.
         chassert(column_index < keep_empty_value_for_field.size());
-        bool keep_empty_value = keep_empty_value_for_field[column_index];
+        const bool keep_empty_value = keep_empty_value_for_field[column_index]
+            || (!istr.eof() && *istr.position() == format_settings.csv.delimiter
+                && isCSVSeparateColumnsTuple(type, format_settings) && startsWithEmptyTuple(*type));
 
         if (!keep_empty_value)
         {
