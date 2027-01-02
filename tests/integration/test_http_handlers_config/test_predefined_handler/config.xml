@@ -148,5 +148,31 @@
                 <query>INSERT INTO test_table_input SELECT x FROM input('x UInt64') FORMAT TSV</query>
             </handler>
         </rule>
+        <rule>
+            <methods>GET,POST</methods>
+            <url>/test_predefined_handler_fixed_user</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <user>without_password</user>
+                <query>SELECT marker FROM test_handler_data WHERE id = {id:UInt32}</query>
+            </handler>
+        </rule>
+        <rule>
+            <methods>GET,POST</methods>
+            <url>/test_predefined_handler_no_user</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>SELECT marker FROM test_handler_data WHERE id = {id:UInt32}</query>
+            </handler>
+        </rule>
+        <rule>
+            <methods>GET</methods>
+            <url>/test_predefined_handler_fixed_user_settings_param</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <user>without_password</user>
+                <query>SELECT getSetting('max_threads') SETTINGS max_threads = {threads:UInt64}</query>
+            </handler>
+        </rule>
     </http_handlers>
 </clickhouse>

@@ -316,7 +316,8 @@ void HTTPHandler::processQuery(
         return; // '401 Unauthorized' response with 'Negotiate' has been sent at this point.
 
     const bool runs_with_sql_security = runsWithSQLSecurity();
-    if (runs_with_sql_security && params.has("session_id"))
+    const bool restricts_request_input = restrictsRequestInput();
+    if (restricts_request_input && params.has("session_id"))
         rejectRequestInput("session_id");
 
     /// The user could specify session identifier and session timeout.
@@ -461,7 +462,7 @@ void HTTPHandler::processQuery(
     /// `http_x_clickhouse_format_overrides_output_format`.
     const String format_header_value = request.get("X-ClickHouse-Format", "");
 
-    if (runs_with_sql_security)
+    if (restricts_request_input)
     {
         for (const auto & change : settings_changes)
             if (change.name != "default_format" && change.name != "output_format")
@@ -472,7 +473,10 @@ void HTTPHandler::processQuery(
             rejectRequestInput(deferred_unrecognized_params.front().first);
         if (params.has("role"))
             rejectRequestInput("role");
-        /// The query runs as the definer: these would choose its running query to replace and its quota key.
+        /// It sets the revision of all `Native` data that the query writes, for example to a file.
+        if (params.has("client_protocol_version"))
+            rejectRequestInput("client_protocol_version");
+        /// The query runs as the definer or as the user of the rule: these would choose its running query to replace and its quota key.
         for (const auto * name : {"query_id", "quota_key"})
             if (params.has(name))
                 rejectRequestInput(name);
@@ -1724,11 +1728,15 @@ void HTTPHandler::processQuery(
 
 void HTTPHandler::rejectRequestInput(const String & input) const
 {
+    /// The reader may be unauthenticated, so the name of the configured user is not in the message.
+    const String subject = runsWithSQLSecurity()
+        ? fmt::format("Handler `{}` with SQL SECURITY {}", introspection_handler_name, magic_enum::enum_name(*sql_security_type))
+        : "This HTTP handler runs its query as the `user` from its configuration and";
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Handler `{}` with SQL SECURITY {} does not accept `{}` in a request: its query does not run as the "
+        "{} does not accept `{}` in a request: its query does not run as the "
         "requesting user, so a request can choose only the output format (`default_format`, `output_format` or the "
         "`X-ClickHouse-Format` header) and query parameters",
-        introspection_handler_name, magic_enum::enum_name(*sql_security_type), input);
+        subject, input);
 }
 
 ContextMutablePtr HTTPHandler::makeSQLSecurityQueryContext(const ContextPtr & caller_context) const
@@ -2298,7 +2306,7 @@ std::string PredefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLFo
         /// Support for "external data for query processing".
         ExternalTablesHandler external_tables_handler(context, params);
         RejectingPartHandler rejecting_handler([this](const String & name) { rejectRequestInput(name); });
-        HTMLForm::PartHandler & handler = runsWithSQLSecurity()
+        HTMLForm::PartHandler & handler = restrictsRequestInput()
             ? static_cast<HTMLForm::PartHandler &>(rejecting_handler) : external_tables_handler;
         if (wants_request_body)
         {

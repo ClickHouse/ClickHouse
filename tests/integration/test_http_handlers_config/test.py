@@ -122,6 +122,13 @@ def test_dynamic_query_handler():
             .decode()
             == "without_password"
         )
+        # The request owns the query of this handler, so it can also choose its settings.
+        assert (
+            cluster.instance.http_request(
+                "test_dynamic_handler_auth_without_password?query=select+getSetting('max_threads')&max_threads=3"
+            ).text
+            == "3\n"
+        )
 
         # The 404 for an unknown path suggests the closest configured rule URL, but never the requested
         # path itself, and never the URL of a rule that also needs a header.
@@ -472,6 +479,103 @@ def test_predefined_query_handler():
         assert response.status_code == 200, response.content
         assert cluster.instance.query("SELECT x FROM test_table_input ORDER BY x") == "1\n2\n"
         cluster.instance.query("DROP TABLE test_table_input")
+
+
+def test_predefined_query_handler_fixed_user():
+    with contextlib.closing(
+        SimpleCluster(
+            ClickHouseCluster(__file__, "test_predefined_query_handler_fixed_user"),
+            "predefined_handler_fixed_user",
+            "test_predefined_handler",
+        )
+    ) as cluster:
+        node = cluster.instance
+        node.query("CREATE TABLE test_handler_data (id UInt32, marker String) ENGINE = Memory")
+        node.query("INSERT INTO test_handler_data VALUES (1, 'stored')")
+        node.query("CREATE TABLE test_handler_secret (s String) ENGINE = Memory")
+        node.query("INSERT INTO test_handler_secret VALUES ('TOP-SECRET')")
+        node.query("CREATE DATABASE test_handler_other")
+        node.query("CREATE TABLE test_handler_other.test_handler_data (id UInt32, marker String) ENGINE = Memory")
+        node.query("INSERT INTO test_handler_other.test_handler_data VALUES (1, 'other')")
+
+        def request(handler, params=None, **kwargs):
+            method = "POST" if "files" in kwargs else "GET"
+            return node.http_request(
+                f"test_predefined_handler_{handler}", method=method, params=params, **kwargs
+            )
+
+        secret = "(SELECT any(s) FROM test_handler_secret)"
+        no_match = "(SELECT count() FROM test_handler_secret WHERE s LIKE 'NOPE%') > 0"
+
+        # The rejected input, the request that has it, and the response of the same rule without `user`,
+        # which shows that the input is valid and what it does. None: the input is an error there as well.
+        cases = [
+            ("select", {"params": {"select": secret}}, "TOP-SECRET\n"),
+            ("filter", {"params": {"filter": no_match}}, ""),
+            ("order", {"params": {"order": secret}}, "stored\n"),
+            ("sort", {"params": {"sort": "marker"}}, "stored\n"),
+            ("additional_result_filter", {"params": {"additional_result_filter": no_match}}, ""),
+            (
+                "additional_table_filters",
+                {"params": {"additional_table_filters": "{'test_handler_data': 'id != 1'}"}},
+                "",
+            ),
+            ("max_execution_time", {"params": {"max_execution_time": "10"}}, "stored\n"),
+            ("profile", {"params": {"profile": "default"}}, "stored\n"),
+            ("database", {"params": {"database": "test_handler_other"}}, "other\n"),
+            ("database", {"headers": {"X-ClickHouse-Database": "test_handler_other"}}, "other\n"),
+            ("session_id", {"params": {"session_id": "fixed_user_session"}}, "stored\n"),
+            ("query_id", {"params": {"query_id": "fixed_user_query_1"}}, "stored\n"),
+            ("X-ClickHouse-Query-Id", {"headers": {"X-ClickHouse-Query-Id": "fixed_user_query_2"}}, "stored\n"),
+            ("quota_key", {"params": {"quota_key": "key"}}, "stored\n"),
+            ("X-ClickHouse-Quota", {"headers": {"X-ClickHouse-Quota": "key"}}, "stored\n"),
+            ("client_protocol_version", {"params": {"client_protocol_version": "54492"}}, "stored\n"),
+            ("role", {"params": {"role": "some_role"}}, None),
+            ("foo", {"params": {"foo": "1"}}, None),
+            # A file part is an external table, which hides the table of the stored query.
+            (
+                "test_handler_data",
+                {
+                    "params": {"test_handler_data_structure": "id UInt32, marker String"},
+                    "files": {"test_handler_data": ("data.tsv", "1\tuploaded\n")},
+                },
+                "uploaded\n",
+            ),
+        ]
+        for name, kwargs, response_without_user in cases:
+            kwargs = {**kwargs, "params": {"id": "1", **kwargs.get("params", {})}}
+
+            response = request("fixed_user", **kwargs)
+            assert response.status_code == 400, (name, response.text)
+            assert f"does not accept `{name}`" in response.text
+            assert "BAD_ARGUMENTS" in response.text
+            assert "TOP-SECRET" not in response.text
+            # The request is not authenticated, so the error does not tell the name of the user.
+            assert "without_password" not in response.text
+
+            response = request("no_user", **kwargs)
+            if response_without_user is None:
+                assert response.status_code != 200, (name, response.text)
+                assert "does not accept" not in response.text
+            else:
+                assert response.status_code == 200, (name, response.text)
+                assert response.text == response_without_user, name
+
+        # A request can still bind the parameters of the query and choose the output format.
+        for kwargs, expected in [
+            ({"params": {"id": "1"}}, "stored\n"),
+            ({"params": {"param_id": "1"}}, "stored\n"),
+            ({"files": {"id": (None, "1")}}, "stored\n"),
+            ({"params": {"id": "1", "default_format": "JSONEachRow"}}, '{"marker":"stored"}\n'),
+            ({"params": {"id": "1", "output_format": "JSONEachRow"}}, '{"marker":"stored"}\n'),
+            ({"params": {"id": "1"}, "headers": {"X-ClickHouse-Format": "JSONEachRow"}}, '{"marker":"stored"}\n'),
+        ]:
+            response = request("fixed_user", **kwargs)
+            assert response.status_code == 200, (kwargs, response.text)
+            assert response.text == expected, kwargs
+
+        # The stored query can expose a setting with a query parameter.
+        assert request("fixed_user_settings_param", {"threads": "5"}).text == "5\n"
 
 
 def test_predefined_handler_absent_header():

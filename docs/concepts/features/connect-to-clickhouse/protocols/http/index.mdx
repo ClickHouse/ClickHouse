@@ -295,7 +295,7 @@ The construction settings are not limited to path requests: they also shape a qu
 SELECT * FROM (SELECT a, b FROM hits) WHERE a > 0 ORDER BY b DESC LIMIT 10
 ```
 
-This is useful for paging through, sorting, or narrowing the result of a query that is fixed elsewhere — in a saved dashboard query, a `predefined_query_handler`, or a client that only lets you append URL parameters:
+This is useful for paging through, sorting, or narrowing the result of a query that is fixed elsewhere — in a saved dashboard query, a `predefined_query_handler` without a configured `user`, or a client that only lets you append URL parameters:
 
 ```bash
 # Page through the result of an arbitrary query without editing the query text
@@ -1180,6 +1180,7 @@ Each of these are discussed below:
     from the file or configuration sends to client.
   - `user` - user to execute the query from (default user is `default`).
     **Note**, you don't need to specify password for this user.
+    With `predefined_query_handler`, it also [limits what a request can change](#predefined-query-handler-user).
 
 The configuration methods for different `type`s are discussed next.
 
@@ -1192,6 +1193,34 @@ The configuration methods for different `type`s are discussed next.
 The request body is appended to the query only as the data of an `INSERT` (or of the `input` table function). It never extends any other configured query.
 
 The body of an `INSERT` query is its data verbatim. Leading whitespace in the body, such as a space or a newline, is part of the data and is not skipped.
+
+#### Handlers with a configured `user` {#predefined-query-handler-user}
+
+If the rule has a `user`, the query runs with the rights of that user, and the request needs no credentials.
+Since version 27.1, a request can affect such a query only in these ways:
+
+- bind the query parameters that the query declares;
+- choose the output format with `default_format`, `output_format` or the `X-ClickHouse-Format` header;
+- send the data of an `INSERT` in the request body, as described above.
+
+The following is rejected with an exception:
+
+- all other settings, including `select`, `filter`, `order`, `sort`, `database` and `profile`;
+- `role`, `session_id`, `query_id`, `quota_key`, `client_protocol_version`, `wait_end_of_query` and `buffer_size`;
+- the `X-ClickHouse-Database`, `X-ClickHouse-Query-Id` and `X-ClickHouse-Quota` headers;
+- external tables;
+- unknown URL parameters.
+
+A `param_<name>` that the query does not declare is ignored.
+
+To change the settings of the query, set them in the profile of the user or in the `SETTINGS` clause of the query.
+A value in the `SETTINGS` clause can be a query parameter, so a request can choose it:
+
+```sql
+SELECT count() FROM hits SETTINGS max_threads = {threads:UInt64}
+```
+
+#### Example {#predefined-query-handler-example}
 
 The following example defines the values of [`max_threads`](/reference/settings/session-settings/max-threads#max_threads) and [`max_final_threads`](/reference/settings/session-settings/max#max_final_threads) settings, then queries the system table to check whether these settings were set successfully.
 
