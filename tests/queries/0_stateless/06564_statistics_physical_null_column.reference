@@ -1,0 +1,14 @@
+EXPLAIN WHATIF: 90% of the values of `s.null` are not 0, 10% of the values of `s` are NULL
+source:           statistical
+row_selectivity:  90.0%
+source:           statistical
+row_selectivity:  10.0%
+PREWHERE: `json.null` is a path of the JSON, which has no statistics
+1
+One of two parts does not have `d.null`: merged statistics per loaded part
+333
+1.5
+Part pruning: `a.b.null` is a path of the JSON `a`, not the null map of the column `a.b`
+0
+1
+1

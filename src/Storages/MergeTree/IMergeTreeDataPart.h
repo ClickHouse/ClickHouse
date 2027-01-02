@@ -1118,6 +1118,8 @@ private:
     void loadDefaultCompressionCodec();
     void loadPatchPartIndex();
 
+    std::optional<String> tryGetNullMapParent(const String & column_name) const;
+
     /// The statistics files that `loadStatistics(required_columns)` reads, with the columns they belong to.
     std::vector<std::pair<String, const ColumnDescription *>> getStatisticsFilesToLoad(
         const NameSet & required_columns, const PackedFilesReader * packed_reader) const;

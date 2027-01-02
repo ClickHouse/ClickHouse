@@ -1,0 +1,6 @@
+small read, nothing in the cache
+0
+large read, loads the statistics
+1
+small read, the statistics are in the cache
+1

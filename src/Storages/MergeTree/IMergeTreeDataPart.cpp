@@ -61,6 +61,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <base/JSON.h>
 #include <base/getThreadId.h>
@@ -1670,6 +1671,20 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     }
 }
 
+std::optional<String> IMergeTreeDataPart::tryGetNullMapParent(const String & column_name) const
+{
+    if (!column_name.ends_with(".null"))
+        return {};
+
+    /// The columns of a projection never change, so for its parts the columns of the part are enough.
+    if (isProjectionPart())
+        return tryResolveNullMapParent(getColumnsDescription(), column_name);
+
+    /// The part may lack a column that the table has, so its own columns cannot tell a NULL map from a column.
+    const auto metadata_snapshot = storage.getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    return tryResolveNullMapParent(metadata_snapshot->getColumns(), column_name);
+}
+
 std::vector<std::pair<String, const ColumnDescription *>> IMergeTreeDataPart::getStatisticsFilesToLoad(
     const NameSet & required_columns, const PackedFilesReader * packed_reader) const
 {
@@ -1699,8 +1714,8 @@ std::vector<std::pair<String, const ColumnDescription *>> IMergeTreeDataPart::ge
             probe(required_column);
             /// `<col>.null` subcolumn may appear in required_columns when
             /// `optimize_functions_to_subcolumns=1`, keep stats for the parent column in that case.
-            if (required_column.ends_with(".null"))
-                probe(required_column.substr(0, required_column.size() - std::string_view(".null").size()));
+            if (auto parent_column = tryGetNullMapParent(required_column))
+                probe(*parent_column);
         }
     }
     else
@@ -1916,8 +1931,7 @@ bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, c
         if (!is_cached(column_name))
             return false;
         /// `loadStatistics` also loads the statistics of the parent column of a `.null` subcolumn.
-        if (column_name.ends_with(".null")
-            && !is_cached(column_name.substr(0, column_name.size() - std::string_view(".null").size())))
+        if (auto parent_column = tryGetNullMapParent(column_name); parent_column && !is_cached(*parent_column))
             return false;
     }
 
