@@ -132,6 +132,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTFunction.h>
@@ -7489,28 +7490,62 @@ size_t getNumberOfLambdaParameters(const ASTPtr & lambda)
 }
 
 /// The names that an expression could take from the aliases of another one. Only the analyzer knows whether it does.
-NameSet getNamesOfPossibleAliases(const ASTPtr & ast)
+/// The stored expression names a SQL UDF that is passed to a higher-order function, as in `arrayMap(f, [id])`, but does not have
+/// its body, which can use such an alias too: the names of the body are returned with it, except for the parameters of the UDF.
+NameSet getNamesOfPossibleAliases(const ASTPtr & expression)
 {
-    NameSet names;
-    std::vector<const IAST *> to_visit{ast.get()};
-    while (!to_visit.empty())
+    NameSet result;
+    /// The bodies of the SQL UDFs are appended while the list is walked, each once.
+    ASTs expressions{expression};
+    NameSet added_functions;
+    for (size_t i = 0; i < expressions.size(); ++i)
     {
-        const auto * node = to_visit.back();
-        to_visit.pop_back();
-        if (const auto * identifier = node->as<ASTIdentifier>())
+        const ASTPtr ast = expressions[i];
+        NameSet names;
+        VectorWithMemoryTracking<const IAST *> to_visit{ast.get()};
+        auto add_name = [&](const String & name)
         {
-            names.insert(identifier->name());
-            /// `t.2` is an element of the alias `t`.
-            names.insert(identifier->name_parts.front());
-        }
-        else if (const auto * function = node->as<ASTFunction>())
+            if (!names.insert(name).second || added_functions.contains(name))
+                return;
+            const auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+            const auto * function_query = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
+            if (function_query && isLambda(function_query->function_core))
+            {
+                added_functions.insert(name);
+                expressions.push_back(function_query->function_core);
+            }
+        };
+
+        while (!to_visit.empty())
         {
-            names.insert(function->name);
+            const auto * node = to_visit.back();
+            to_visit.pop_back();
+            if (const auto * identifier = node->as<ASTIdentifier>())
+            {
+                add_name(identifier->name());
+                /// `t.2` is an element of the alias `t`.
+                add_name(identifier->name_parts.front());
+            }
+            else if (const auto * function = node->as<ASTFunction>())
+            {
+                add_name(function->name);
+            }
+            for (const auto & child : node->children)
+                to_visit.push_back(child.get());
         }
-        for (const auto & child : node->children)
-            to_visit.push_back(child.get());
+
+        /// The first expression is the default, the others are the SQL UDFs.
+        if (i > 0)
+        {
+            const auto & parameters = ast->as<ASTFunction &>().arguments->children[0];
+            const auto * tuple = parameters->as<ASTFunction>();
+            for (const auto & parameter : tuple && tuple->arguments ? tuple->arguments->children : ASTs{parameters})
+                if (const auto * identifier = parameter->as<ASTIdentifier>())
+                    names.erase(identifier->name());
+        }
+        result.insert(names.begin(), names.end());
     }
-    return names;
+    return result;
 }
 
 constexpr std::string_view SHARED_ALIAS_MARKER = "__shared_alias_of_column ";
