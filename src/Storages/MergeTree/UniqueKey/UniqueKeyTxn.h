@@ -5,6 +5,7 @@
 #include <Interpreters/MergeTreeTransactionHolder.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/Logger.h>
+#include <base/scope_guard.h>
 
 #include <functional>
 #include <unordered_map>
@@ -37,7 +38,7 @@ class PartitionWriteGuard;
 ///      committing transaction, so this precedes the commit;
 ///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
 ///      may be live.
-/// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write. A write that staged nothing, or
+/// Then wait for the watermark to reach the csn, so the writer reads its own write. A write that staged nothing, or
 /// that `abort` refused, waits for the newest committed part instead, so it reads the rows it lost to.
 /// A throw at any step rolls the transaction back. `UniqueKeyTxnManager` drives the steps; the implementation supplies
 /// `stage` and `publish`, and optionally `prepare`.
@@ -48,6 +49,8 @@ public:
     {
         /// The parts a staged bitmap was written for
         std::vector<MergeTreePartInfo> targets;
+        /// Whether a bitmap was staged for the part of this write itself
+        bool kills_own_rows = false;
         /// The bitmaps this write carried from its sources (`DeleteBitmapStore::selectCarriedBitmaps`)
         std::vector<DeleteBitmapStore::BitmapLink> carried;
 
@@ -83,6 +86,12 @@ public:
         const PartitionWriteGuard & guard, const MergeTreeTransactionPtr & txn, const StagedWrite & staged) = 0;
 };
 
+/// The creation csn of `part`, as stamped or from the transaction log.
+CSN tryGetCreationCSN(const IMergeTreeDataPart & part);
+
+/// Waits until a new read on this server sees `csn`, or throws `ABORTED`.
+void waitForWatermarkOrThrow(const MergeTreeData & data, CSN csn, const ContextPtr & query_context);
+
 /// Throws SUPPORT_IS_DISABLED if `current` is set: a unique-key write commits under its own transaction.
 void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
 
@@ -105,6 +114,8 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(const MergeTreeTransactionP
 class PartitionLock
 {
 public:
+    virtual ~PartitionLock() = default;
+
     [[nodiscard]] std::unique_lock<std::mutex> lock() { return std::unique_lock(locked); }
 
     [[nodiscard]] std::unique_lock<std::mutex> lock(const std::function<void()> & while_pending)
@@ -114,6 +125,10 @@ public:
         return std::unique_lock(locked);
     }
 
+    /// Excludes the writers of other replicas until the returned `scope_guard` is destroyed, and loads what they committed.
+    /// Call it while holding `lock`.
+    [[nodiscard]] virtual scope_guard lockReplicas(const MergeTreeTransactionPtr & /*txn*/, const ContextPtr & /*context*/) { return {}; }
+
 private:
     std::mutex locked;
     std::mutex pending;
@@ -122,7 +137,7 @@ private:
 class UniqueKeyTxnManager
 {
 public:
-    UniqueKeyTxnManager(const MergeTreeData & data_, DeleteBitmapStorePtr delete_bitmap_store_);
+    UniqueKeyTxnManager(MergeTreeData & data_, DeleteBitmapStorePtr delete_bitmap_store_);
 
     DeleteBitmapStore & deleteBitmapStore() { return *delete_bitmap_store; }
 
@@ -134,26 +149,31 @@ public:
     /// Commit wait involve:
     /// - commits in flight: writers holding the partition guard;
     /// - a lost commit reply: the outcome of the writer's own transaction is unknown;
-    /// - csn loaded: `latest_snapshot` has reached a csn.
+    /// - watermark: the snapshot that a read gets here has reached a csn.
+    /// @context is the query's, or the background context for a merge or mutation.
     void commitTransaction(
-        MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit);
+        MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit, const ContextPtr & context);
 
 private:
     /// Throws ABORTED if an Active part in @partition_id is unresolved
     void throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const;
 
-    /// Waits until the committed Active parts are visible. Their csn is read under the guard, as a merge in flight could hide
-    /// the winner's part afterwards; the wait is outside it, so it blocks no other writer.
-    void waitForCommittedPartsVisible(const String & partition_id, std::optional<PartitionWriteGuard> & write_guard) const;
+    /// Waits until a new snapshot on this server reads @csn. Logs a warning if that takes too long.
+    void waitForCSNVisible(CSN csn, const String & partition_id, const ContextPtr & context) const;
+
+    /// Waits until the committed Active parts are visible. They are listed under the guard, as a merge in flight could hide
+    /// the winner's part afterwards; their csns are read and waited for outside it, so it blocks no other writer.
+    void waitForCommittedPartsVisible(
+        const String & partition_id, const ContextPtr & context, std::optional<PartitionWriteGuard> & write_guard) const;
 
     /// The pessimistic write lock for a partition
     PartitionLock & partitionLock(const String & partition_id);
 
-    /// Created on demand, never evicted. Node-based, so a reference survives a rehash.
+    /// Created on demand, never evicted.
     std::mutex partition_locks_mutex;
-    std::unordered_map<String, PartitionLock> partition_locks;
+    std::unordered_map<String, std::unique_ptr<PartitionLock>> partition_locks;
 
-    const MergeTreeData & data;
+    MergeTreeData & data;
     DeleteBitmapStorePtr delete_bitmap_store;
 
     LoggerPtr log;

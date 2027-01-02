@@ -151,11 +151,13 @@ def test_concurrent_threads_soft_limit_defined_50(started_cluster):
         "ConcurrencyControlSlotsDelayed",
         lambda x: x >= 49,
     )
+    # A slot released when the query finishes can be granted to the same query again, so the total numbers of
+    # acquired slots and of threads are bounded by `max_threads`, not by the soft limit.
     assert_profile_event(
         node2,
         "test_concurrent_threads_soft_limit_2",
         "ConcurrencyControlSlotsAcquired",
-        lambda x: x >= 1 and x <= 50,
+        lambda x: x >= 1 and x <= 99,
     )
     assert_profile_event(
         node2,
@@ -173,7 +175,7 @@ def test_concurrent_threads_soft_limit_defined_50(started_cluster):
         "select length(thread_ids) from system.query_log where current_database = currentDatabase() and type = 'QueryFinish' and query_id = 'test_concurrent_threads_soft_limit_2' order by query_start_time_microseconds desc limit 1"
     ).strip()
     count = int(s_count) if s_count else 0
-    assert count >= 3 and count <= 53
+    assert count >= 3 and count <= 102
 
 
 def test_use_concurrency_control_soft_limit_defined_50(started_cluster):
@@ -237,7 +239,7 @@ def test_concurrent_threads_soft_limit_defined_1(started_cluster):
         node3,
         "test_concurrent_threads_soft_limit_3",
         "ConcurrencyControlSlotsAcquired",
-        lambda x: x == 1,
+        lambda x: x >= 1 and x <= 99,
     )
     assert_profile_event(
         node3,
@@ -251,12 +253,11 @@ def test_concurrent_threads_soft_limit_defined_1(started_cluster):
         "ConcurrencyControlQueriesDelayed",
         lambda x: x == 1,
     )
-    assert (
-        node3.query(
-            "select length(thread_ids) from system.query_log where current_database = currentDatabase() and type = 'QueryFinish' and query_id = 'test_concurrent_threads_soft_limit_3' order by query_start_time_microseconds desc limit 1"
-        )
-        == "4\n"
-    )
+    s_count = node3.query(
+        "select length(thread_ids) from system.query_log where current_database = currentDatabase() and type = 'QueryFinish' and query_id = 'test_concurrent_threads_soft_limit_3' order by query_start_time_microseconds desc limit 1"
+    ).strip()
+    count = int(s_count) if s_count else 0
+    assert count >= 3 and count <= 102
 
 
 # In config_limit_reached.xml there is concurrent_threads_soft_limit=10

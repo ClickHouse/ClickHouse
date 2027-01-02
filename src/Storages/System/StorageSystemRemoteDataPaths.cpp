@@ -283,7 +283,8 @@ bool SystemRemoteDataPathsSource::nextDisk()
         current_metadata_type_name = String{magic_enum::enum_name(metadata_type)};
 
         const auto metadata_storage = disk->getMetadataStorage();
-        current_disk_reports_last_modified = !metadata_storage->isReadOnly() && !metadata_storage->isWriteOnce();
+        /// `plain_rewritable` keeps real modification times in its loaded metadata even when the disk is read-only.
+        current_disk_reports_last_modified = !metadata_storage->isWriteOnce() && (metadata_storage->isPlain() || !metadata_storage->isReadOnly());
 
         auto & current = paths_stack.emplace_back();
 
