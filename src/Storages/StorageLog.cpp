@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Storages/StorageLog.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageLogSettings.h>
@@ -9,9 +8,7 @@
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
-#include <Common/quoteString.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 
@@ -23,7 +20,6 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
-#include <Compression/CompressionInfo.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
@@ -34,6 +30,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/TypeTree.h>
 
 #include <Interpreters/Context.h>
@@ -43,7 +40,6 @@
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
-#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromMemory.h>
@@ -58,7 +54,7 @@
 #include <algorithm>
 #include <chrono>
 
-#include <ranges>
+#include <boost/range/adaptor/map.hpp>
 
 
 #define DBMS_STORAGE_LOG_DATA_FILE_EXTENSION ".bin"
@@ -76,7 +72,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int TIMEOUT_EXCEEDED;
     extern const int LOGICAL_ERROR;
     extern const int DUPLICATE_COLUMN;
@@ -133,13 +128,15 @@ protected:
     Chunk generate() override;
 
 private:
+    NameAndTypePair getColumnOnDisk(const NameAndTypePair & column) const;
+
     /// Returns the cache key for the SubstreamsCache and DeserializeStatesCache.
     /// All columns from the same Nested group must share the same cache
     /// so that shared substreams (like Nested array offsets) are read only once
     /// from the underlying file stream.
     String getCacheKey(const NameAndTypePair & name_and_type_on_disk) const;
     void fillPhysicalColumns(Columns & result_columns, size_t max_rows_to_read);
-    void fillVirtualColumns() const;
+    void fillVirtualColumns(Columns & result_columns, UInt64 num_rows) const;
 
     const NamesAndTypesList physical_columns;
     const NamesAndTypesList virtual_columns;
@@ -155,7 +152,7 @@ private:
 
     struct Stream
     {
-        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, const ReadSettings & read_settings_)
+        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, ReadSettings read_settings_)
         {
             plain = disk->readFile(data_path, read_settings_.adjustBufferSize(file_size));
 
@@ -198,6 +195,23 @@ private:
     bool isFinished();
 };
 
+NameAndTypePair LogSource::getColumnOnDisk(const NameAndTypePair & column) const
+{
+    const auto & storage_columns = storage->columns_with_collected_nested;
+
+    /// A special case when we read subcolumn of shared offsets of Nested.
+    /// E.g. instead of requested column "n.arr1.size0" we must read column "n.size0" from disk.
+    auto name_in_storage = column.getNameInStorage();
+    if (column.getSubcolumnName() == "size0" && Nested::isSubcolumnOfNested(name_in_storage, storage_columns))
+    {
+        auto nested_name_in_storage = Nested::splitName(name_in_storage).first;
+        auto new_name = Nested::concatenateName(nested_name_in_storage, column.getSubcolumnName());
+        return storage_columns.getColumnOrSubcolumn(GetColumnsOptions::All, new_name);
+    }
+
+    return column;
+}
+
 String LogSource::getCacheKey(const NameAndTypePair & name_and_type_on_disk) const
 {
     auto name_in_storage = name_and_type_on_disk.getNameInStorage();
@@ -214,7 +228,6 @@ String LogSource::getCacheKey(const NameAndTypePair & name_and_type_on_disk) con
 
 Chunk LogSource::generate()
 {
-    auto component_guard = Coordination::setCurrentComponent("LogSource::generate");
     if (isFinished())
     {
         /// Close the files (before destroying the object).
@@ -232,7 +245,7 @@ Chunk LogSource::generate()
 
     UInt64 num_rows = result_columns.empty() ? 0 : result_columns.front()->size();
     if (!result_columns.empty())
-        fillVirtualColumns();
+        fillVirtualColumns(result_columns, num_rows);
 
     if (num_rows)
         rows_read += num_rows;
@@ -255,27 +268,28 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
     std::unordered_map<String, ISerialization::SubstreamsCache> caches;
     std::unordered_map<String, ISerialization::SubstreamsDeserializeStatesCache> deserialize_states_caches;
 
-    /// First, read prefixes for all physical columns/subcolumns. The sizes of a Nested member are its group's shared
-    /// offsets already: every member writes them to the same stream.
+    /// First, read prefixes for all physical columns/subcolumns.
     for (const auto & name_and_type : physical_columns)
     {
-        auto cache_key = getCacheKey(name_and_type);
-        readPrefix(name_and_type, caches[cache_key], deserialize_states_caches[cache_key]);
+        auto name_and_type_on_disk = getColumnOnDisk(name_and_type);
+        auto cache_key = getCacheKey(name_and_type_on_disk);
+        readPrefix(name_and_type_on_disk, caches[cache_key], deserialize_states_caches[cache_key]);
     }
 
     /// Second, read the data of all physical columns/subcolumns.
     for (const auto & name_type : physical_columns)
     {
         MutableColumnPtr column;
+        auto name_type_on_disk = getColumnOnDisk(name_type);
 
         try
         {
-            column = name_type.type->createColumn(*IDataType::getSerialization(name_type));
-            readData(name_type, column, max_rows_to_read, caches[getCacheKey(name_type)]);
+            column = name_type_on_disk.type->createColumn(*IDataType::getSerialization(name_type_on_disk));
+            readData(name_type_on_disk, column, max_rows_to_read, caches[getCacheKey(name_type_on_disk)]);
         }
         catch (Exception & e)
         {
-            e.addMessage("while reading column " + name_type.name + " at " + fullPath(storage->disk, storage->table_path));
+            e.addMessage("while reading column " + name_type_on_disk.name + " at " + fullPath(storage->disk, storage->table_path));
             throw;
         }
 
@@ -284,7 +298,7 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
     }
 }
 
-void LogSource::fillVirtualColumns() const
+void LogSource::fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
 {
     if (!virtual_columns.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());
@@ -438,7 +452,6 @@ public:
 
     ~LogSink() override
     {
-        auto component_guard = Coordination::setCurrentComponent("LogSink::~LogSink");
         try
         {
             if (!done)
@@ -529,11 +542,10 @@ private:
 
 void LogSink::consume(Chunk & chunk)
 {
-    auto component_guard = Coordination::setCurrentComponent("LogSink::consume");
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.written = false;
 
     for (size_t i = 0; i < block.columns(); ++i)
@@ -546,11 +558,10 @@ void LogSink::consume(Chunk & chunk)
 
 void LogSink::onFinish()
 {
-    auto component_guard = Coordination::setCurrentComponent("LogSink::onFinish");
     if (done)
         return;
 
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.written = false;
 
     ISerialization::SerializeBinaryBulkSettings settings;
@@ -566,7 +577,7 @@ void LogSink::onFinish()
     }
 
     /// Finish write.
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.finalize();
     streams.clear();
 
@@ -766,8 +777,7 @@ StorageLog::StorageLog(
     , use_marks_file(engine_name == "Log")
     , marks_file_path(table_path + DBMS_STORAGE_LOG_MARKS_FILE_NAME)
     , file_checker(disk, table_path + "sizes.json")
-    /// It also sizes the file write buffer, so it is limited like the compressed block (see `CompressedWriteBuffer`).
-    , max_compress_block_size(std::min<size_t>(context_->getSettingsRef()[Setting::max_compress_block_size], DBMS_MAX_DECOMPRESSED_SIZE))
+    , max_compress_block_size(context_->getSettingsRef()[Setting::max_compress_block_size])
 {
     checkSupportedDataTypes(columns_, getName());
     StorageInMemoryMetadata storage_metadata;
@@ -782,7 +792,7 @@ StorageLog::StorageLog(
 
     /// Enumerate data files.
     for (const auto & column : storage_metadata.getColumns().getAllPhysical())
-        addDataFiles(column, mode);
+        addDataFiles(column);
 
     /// Ensure the file checker is initialized.
     if (file_checker.empty())
@@ -793,7 +803,7 @@ StorageLog::StorageLog(
             file_checker.setEmpty(marks_file_path);
     }
 
-    if (!expectsExistingState(mode))
+    if (mode < LoadingStrictnessLevel::ATTACH)
     {
         /// create directories if they do not exist
         disk->createDirectories(table_path);
@@ -817,12 +827,12 @@ StorageLog::StorageLog(
 VirtualColumnsDescription StorageLog::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
-void StorageLog::addDataFiles(const NameAndTypePair & column, LoadingStrictnessLevel mode)
+void StorageLog::addDataFiles(const NameAndTypePair & column)
 {
     if (data_files_by_names.contains(column.name))
         throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Duplicate column with name {} in constructor of StorageLog.",
@@ -831,21 +841,12 @@ void StorageLog::addDataFiles(const NameAndTypePair & column, LoadingStrictnessL
     ISerialization::StreamCallback stream_callback = [&] (const ISerialization::SubstreamPath & substream_path)
     {
         String data_file_name = ISerialization::getFileNameForStream(column, substream_path, {});
-
-        /// The value of `NAME_MAX`, which MinGW does not define.
-        static constexpr size_t max_file_name_length = 255;
-        String full_name = data_file_name + DBMS_STORAGE_LOG_DATA_FILE_EXTENSION;
-        if (mode == LoadingStrictnessLevel::CREATE && full_name.size() > max_file_name_length)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The max length of a file name is {}, but the file {} of column {} has length {}",
-                max_file_name_length, full_name, backQuote(column.name), full_name.size());
-
         if (!data_files_by_names.contains(data_file_name))
         {
             DataFile & data_file = data_files.emplace_back();
             data_file.name = data_file_name;
             data_file.path = table_path + data_file_name + DBMS_STORAGE_LOG_DATA_FILE_EXTENSION;
-            data_file.index = num_data_files;
-            ++num_data_files;
+            data_file.index = num_data_files++;
             data_files_by_names.emplace(data_file_name, nullptr);
         }
     };
@@ -1016,7 +1017,6 @@ static std::chrono::seconds getLockTimeout(ContextPtr context)
 
 size_t StorageLog::getMaxReadStreams(size_t num_streams, ContextPtr local_context)
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::getMaxReadStreams");
     if (!use_marks_file)
         return 1;
 
@@ -1033,13 +1033,11 @@ size_t StorageLog::getMaxReadStreams(size_t num_streams, ContextPtr local_contex
 
 void StorageLog::drop()
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::drop");
     disk->removeRecursive(table_path);
 }
 
 void StorageLog::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::truncate");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1080,7 +1078,6 @@ Pipe StorageLog::createReadingPipe(
     size_t num_streams
 )
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::createReadingPipe");
     auto lock_timeout = getLockTimeout(local_context);
     loadMarks(lock_timeout);
 
@@ -1169,7 +1166,6 @@ void StorageLog::readImpl(
 
 SinkToStoragePtr StorageLog::write(const ASTPtr & /*query*/, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::write");
     WriteLock lock{rwlock, getLockTimeout(local_context)};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1192,7 +1188,6 @@ IStorage::DataValidationTasksPtr StorageLog::getCheckTaskList(
 
 std::optional<CheckResult> StorageLog::checkDataNext(DataValidationTasksPtr & check_task_list)
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::checkDataNext");
     return file_checker.checkNextEntry(assert_cast<DataValidationTasks *>(check_task_list.get())->file_checker_tasks);
 }
 
@@ -1273,7 +1268,6 @@ std::optional<UInt64> StorageLog::totalBytes(ContextPtr) const
 
 void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & /* partitions */)
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::backupData");
     auto lock_timeout = getLockTimeout(backup_entries_collector.getContext());
 
     loadMarks(lock_timeout);
@@ -1285,9 +1279,10 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     if (hasNothingToBackUp())
         return;
 
+    fs::path data_path_in_backup_fs = data_path_in_backup;
     auto temp_dir_owner = std::make_shared<TemporaryFileOnDisk>(disk, "tmp/");
     fs::path temp_dir = temp_dir_owner->getRelativePath();
-    disk->createDirectories(pathToGenericString(temp_dir));
+    disk->createDirectories(temp_dir);
 
     const auto & read_settings = backup_entries_collector.getReadSettings();
     const auto & backup_settings = backup_entries_collector.getBackupSettings();
@@ -1299,12 +1294,12 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     {
         /// We make a copy of the data file because it can be changed later in write() or in truncate().
         String data_file_name = fileName(data_file.path);
-        String hardlink_file_path = pathToGenericString(temp_dir / data_file_name);
+        String hardlink_file_path = temp_dir / data_file_name;
         disk->createHardLink(data_file.path, hardlink_file_path);
         BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromAppendOnlyFile>(
             disk, hardlink_file_path, copy_encrypted, file_checker.getFileSize(data_file.path), allow_checksums_from_remote_paths);
         backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-        backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, data_file_name), std::move(backup_entry));
+        backup_entries_collector.addBackupEntry(data_path_in_backup_fs / data_file_name, std::move(backup_entry));
     }
 
     /// __marks.mrk
@@ -1312,23 +1307,23 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     {
         /// We make a copy of the data file because it can be changed later in write() or in truncate().
         String marks_file_name = fileName(marks_file_path);
-        String hardlink_file_path = pathToGenericString(temp_dir / marks_file_name);
+        String hardlink_file_path = temp_dir / marks_file_name;
         disk->createHardLink(marks_file_path, hardlink_file_path);
         BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromAppendOnlyFile>(
             disk, hardlink_file_path, copy_encrypted, file_checker.getFileSize(marks_file_path), allow_checksums_from_remote_paths);
         backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-        backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, marks_file_name), std::move(backup_entry));
+        backup_entries_collector.addBackupEntry(data_path_in_backup_fs / marks_file_name, std::move(backup_entry));
     }
 
     /// sizes.json
     String files_info_path = file_checker.getPath();
     backup_entries_collector.addBackupEntry(
-        joinBackupPath(data_path_in_backup, fileName(files_info_path)), std::make_unique<BackupEntryFromSmallFile>(disk, files_info_path, read_settings, copy_encrypted));
+        data_path_in_backup_fs / fileName(files_info_path), std::make_unique<BackupEntryFromSmallFile>(disk, files_info_path, read_settings, copy_encrypted));
 
     /// columns.txt
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
     backup_entries_collector.addBackupEntry(
-        joinBackupPath(data_path_in_backup, "columns.txt"),
+        data_path_in_backup_fs / "columns.txt",
         std::make_unique<BackupEntryFromMemory>(metadata_snapshot->getColumns().getAllPhysical().toString()));
 
     /// count.txt
@@ -1336,7 +1331,7 @@ void StorageLog::backupData(BackupEntriesCollector & backup_entries_collector, c
     {
         size_t num_rows = data_files[INDEX_WITH_REAL_ROW_COUNT].marks.empty() ? 0 : data_files[INDEX_WITH_REAL_ROW_COUNT].marks.back().rows;
         backup_entries_collector.addBackupEntry(
-            joinBackupPath(data_path_in_backup, "count.txt"), std::make_unique<BackupEntryFromMemory>(toString(num_rows)));
+            data_path_in_backup_fs / "count.txt", std::make_unique<BackupEntryFromMemory>(toString(num_rows)));
     }
 }
 
@@ -1360,7 +1355,6 @@ void StorageLog::restoreDataFromBackup(RestorerFromBackup & restorer, const Stri
 
 void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
 {
-    auto component_guard = Coordination::setCurrentComponent("StorageLog::restoreDataImpl");
     WriteLock lock{rwlock, lock_timeout};
     if (!lock)
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
@@ -1373,11 +1367,12 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
 
     try
     {
+        fs::path data_path_in_backup_fs = data_path_in_backup;
 
         /// Append data files.
         for (const auto & data_file : data_files)
         {
-            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(data_file.path));
+            String file_path_in_backup = data_path_in_backup_fs / fileName(data_file.path);
             if (!backup->fileExists(file_path_in_backup))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
 
@@ -1388,7 +1383,7 @@ void StorageLog::restoreDataImpl(const BackupPtr & backup, const String & data_p
         {
             /// Append marks.
             size_t num_extra_marks = 0;
-            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(marks_file_path));
+            String file_path_in_backup = data_path_in_backup_fs / fileName(marks_file_path);
             if (!backup->fileExists(file_path_in_backup))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
 
@@ -1471,14 +1466,14 @@ void registerStorageLog(StorageFactory & factory)
         .supports_settings = true,
         .has_builtin_setting_fn = StorageLogSettings::hasBuiltin,
         .stores_data_on_disk = true,
-        .applies_column_codecs = true,
         .supports_temporary = true,
     };
 
     auto create_fn = [](const StorageFactory::Arguments & args)
     {
-        auto component_guard = Coordination::setCurrentComponent("registerStorageLog");
         checkStorageSettingNames(args);
+        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+            checkNoQuantizedCodec(args.columns.getAll(), args.engine_name);
 
         if (!args.engine_args.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",

@@ -6,11 +6,10 @@ Maybe it's not possible to deserialize field 0 as CSV
 Suffix does not match
 Trying to parse next row
 Using format string (from format_schema_rows)
---- default resultset and row delimiter
+--- missing row delimiter
 CANNOT_PARSE_INPUT_ASSERTION_FAILED
-ERROR: text "x,Bob<LINE FEED>" is not like UInt64
-Maybe it's not possible to deserialize field 0 as CSV
 Suffix does not match
+There is no delimiter between rows: expected "<LINE FEED>"
 There is some data after suffix
 Trying to parse next row
 Using format string (from format_schema_rows)

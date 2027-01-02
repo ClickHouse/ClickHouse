@@ -4,7 +4,6 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Common/PODArray.h>
-#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -14,7 +13,7 @@ namespace DB
 /// If inverted is true, we will work with inverted mask. This function is used in implementations of
 /// expand() method in IColumn interface.
 template <typename T>
-void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bool inverted, T default_value = T());
+void expandDataByMask(PaddedPODArray<T> & data, const PaddedPODArray<UInt8> & mask, bool inverted, T default_value = T());
 
 struct MaskInfo
 {
@@ -63,7 +62,7 @@ void inverseMask(PaddedPODArray<UInt8> & mask, MaskInfo & mask_info);
 /// in general case this info is not used and we can skip it.
 void maskedExecute(
     ColumnWithTypeAndName & column,
-    PaddedSpan<const UInt8> mask,
+    const PaddedPODArray<UInt8> & mask,
     const MaskInfo & mask_info = {true, true});
 
 /// Evaluate a logical argument only on active rows and merge its result into the mask.
@@ -85,6 +84,6 @@ void executeColumnIfNeeded(ColumnWithTypeAndName & column, bool empty = false);
 /// otherwise return -1.
 int checkShortCircuitArguments(const ColumnsWithTypeAndName & arguments);
 
-void copyMask(PaddedSpan<const UInt8> from, PaddedPODArray<UInt8> & to);
+void copyMask(const PaddedPODArray<UInt8> & from, PaddedPODArray<UInt8> & to);
 
 }

@@ -13,8 +13,8 @@ public:
     /// limit - if not 0, allowed to return just first 'limit' rows in sorted order.
     FinishSortingTransform(
         SharedHeader header,
-        const PositionalSortDescription & description_sorted_,
-        const PositionalSortDescription & description_to_sort_,
+        const SortDescription & description_sorted_,
+        const SortDescription & description_to_sort_,
         size_t max_merged_block_size_,
         UInt64 limit_,
         bool increase_sort_description_compile_attempts);
@@ -26,7 +26,7 @@ protected:
     void generate() override;
 
 private:
-    PositionalSortDescription sorted_prefix;
+    SortDescriptionWithPositions description_with_positions;
 
     Chunk tail_chunk;
 };

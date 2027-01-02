@@ -36,7 +36,4 @@ void checkObjectStorageQueueS3MoveDestinationHost(const String & move_uri, const
 void checkObjectStorageQueueAzureMoveDestinationHost(
     const String & move_connection_string, const String & move_container, const RemoteHostFilter & filter);
 
-/// Whether `move_uri` has user information. It is ignored (see `S3::URI`), so a new definition with it must be rejected. Does not throw.
-bool objectStorageQueueS3MoveDestinationHasUserInfo(const String & move_uri);
-
 }

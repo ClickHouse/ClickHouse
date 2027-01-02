@@ -9,8 +9,6 @@
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 
-#include <ranges>
-
 namespace CurrentMetrics
 {
     extern const Metric FilesystemCacheSize;
@@ -39,14 +37,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
-
-#ifndef NDEBUG
-namespace
-{
-/// The search for a duplicate holds the exclusive priority lock, so it covers only the most recent entries of a long queue.
-constexpr size_t max_entries_to_search_for_duplicate = 1000;
-}
-#endif
 
 void LRUFileCachePriority::State::add(uint64_t size_, uint64_t elements_, const CacheStateGuard::Lock &)
 {
@@ -170,7 +160,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::add(
     }
 
 #ifndef NDEBUG
-    for (const auto & queue_entry : queue | std::views::reverse | std::views::take(max_entries_to_search_for_duplicate))
+    for (const auto & queue_entry : queue)
     {
         if (queue_entry->getState() == Entry::State::Active
             && queue_entry->key == entry->key && queue_entry->offset == entry->offset)
@@ -243,11 +233,11 @@ void LRUFileCachePriority::addInvalidatedRef(std::weak_ptr<Entry> entry, LRUQueu
         prev = invalidated_count.fetch_add(1, std::memory_order_relaxed);
     }
 
-    /// `wake` is called outside `invalidated_mutex`, because it can take the lock of the schedule pool task.
-    /// It is called once, when the count reaches the threshold: the run which it starts sees the later entries too.
-    if (maintenance
-        && prev + 1 == maintenance->settings.invalidated_entries_cleanup_threshold.load(std::memory_order_relaxed))
-        maintenance->invalidated_entries_cleanup_job.wake();
+    /// `invalidate_notifier` is set once on startup and never changed, so it needs no lock.
+    /// Notify outside `invalidated_mutex` to avoid calling into the schedule pool under it.
+    const size_t threshold = invalidated_threshold.load(std::memory_order_relaxed);
+    if (invalidate_notifier && threshold && prev + 1 == threshold)
+        invalidate_notifier();
 }
 
 LRUFileCachePriority::LRUIterator::LRUIterator(
@@ -401,7 +391,7 @@ LRUFileCachePriority::iterateImpl(
                 }
                 case Entry::State::Invalidated:
                 {
-                    /// Skip invalidated entries; the background maintenance task removes them.
+                    /// Skip invalidated entries; the background cleanup task removes them.
                     stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::Invalidated);
                     return false;
                 }
@@ -743,7 +733,7 @@ LRUFileCachePriority::LRUIterator LRUFileCachePriority::move(
             "(key: {}, offset: {})", entry.key, entry.offset);
     }
 #ifndef NDEBUG
-    for (const auto & queue_entry : queue | std::views::reverse | std::views::take(max_entries_to_search_for_duplicate))
+    for (const auto & queue_entry : queue)
     {
         /// entry.size == 0 means entry was invalidated.
         if (queue_entry->size != 0 && queue_entry->key == entry.key && queue_entry->offset == entry.offset)
@@ -873,7 +863,7 @@ void LRUFileCachePriority::LRUIterator::invalidate() noexcept
 {
     invalidateImpl();
 
-    /// Only the `Main` priority drains `invalidated_refs` via the background maintenance task.
+    /// Only the `Main` priority drains `invalidated_refs` via the background cleanup task.
     if (cache_priority->getQueueType() == QueueType::Main)
         cache_priority->addInvalidatedRef(entry, iterator);
 }

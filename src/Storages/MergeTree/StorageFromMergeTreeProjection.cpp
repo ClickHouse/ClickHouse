@@ -26,7 +26,7 @@ namespace ErrorCodes
 
 StorageFromMergeTreeProjection::StorageFromMergeTreeProjection(
     StorageID storage_id_, StoragePtr parent_storage_, StorageMetadataPtr parent_metadata_, ProjectionDescriptionRawPtr projection_)
-    : IStorage(std::move(storage_id_))
+    : IStorage(storage_id_)
     , parent_storage(std::move(parent_storage_))
     /// NOLINT(storage-cast): the table function resolves the source table before building this.
     , merge_tree(dynamic_cast<const MergeTreeData &>(*parent_storage))
@@ -73,22 +73,12 @@ void StorageFromMergeTreeProjection::read(
             if (context->hasQueryContext())
                 context->getQueryContext()->addUsedRowPolicy(policy->getFullName().toString());
 
-        auto policy_context = makeContextForRowPolicyFilter(query_info.planner_context->getQueryContext());
-        query_plan.addInterpreterContext(policy_context);
-
         FilterDAGInfo filter_info;
         try
         {
             /// resolve against the projection's own columns; anything it can't provide throws below
-            /// a row policy is a stored definition: read table names in it as written
-            auto filter_query_tree = buildFilterQueryTree(
-                row_policy_filter->expression->clone(),
-                query_info.table_expression,
-                policy_context,
-                query_info.planner_context->isViewSourceInSubqueries(),
-                /*check_access_rights=*/ false,
-                /*allow_compound_table_identifier_qualification=*/ false);
-            filter_info = buildFilterInfo(std::move(filter_query_tree), query_info.table_expression, query_info.planner_context);
+            filter_info = buildFilterInfo(
+                row_policy_filter->expression->clone(), query_info.table_expression, query_info.planner_context);
         }
         catch (const Exception & e)
         {
@@ -183,7 +173,7 @@ void StorageFromMergeTreeProjection::read(
     }
     else
     {
-        auto read_nothing = ReadNothingStep::create(std::make_shared<const Block>(projection->sample_block));
+        auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(projection->sample_block));
         read_nothing->setStepDescription("Read from NullSource (Projection)");
         query_plan.addStep(std::move(read_nothing));
     }

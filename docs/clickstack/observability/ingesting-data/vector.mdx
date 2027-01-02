@@ -1,158 +1,33 @@
 ---
-description: 'Send logs, metrics, and traces from Vector to ClickHouse Observability.'
+slug: /clickstack/observability/ingesting-data/vector
+description: 'Send data to self-managed ClickHouse Observability using the Vector ClickHouse sink.'
 title: 'Ingesting with Vector'
 toc_max_heading_level: 2
 doc_type: 'guide'
-keywords: ['clickstack', 'vector', 'OTLP', 'OpenTelemetry sink', 'ClickHouse sink', 'logs', 'metrics', 'traces', 'observability', 'telemetry']
+keywords: ['clickstack', 'vector', 'traces', 'observability', 'telemetry']
 sidebarTitle: 'Vector'
 ---
 
-import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
-
-import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
-
-import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
 import InstallingVector from '/snippets/_installing_vector.mdx';
 import VectorSampleData from '/snippets/_vector_sample_data.mdx';
 
 <Tabs>
-<Tab title="Fully managed" id="fully-managed">
-
-<BetaBadge label="Beta offering" />
-
-<ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
-
-Vector's `opentelemetry` sink sends logs, metrics, and traces over OTLP. Add it to the Vector you already run. Your sources, transforms, and other sinks stay as they are.
-
-## Prerequisites {#prerequisites-managed}
-
-- **Version:** Vector 0.64.0 or later. Earlier versions can't turn the logs that Vector collects into OpenTelemetry logs. Run `vector --version` to check.
-- **Status:** Vector labels the `opentelemetry` sink as beta.
-- **Tested with:** Vector 0.64.0, December 2026.
-
-## Connection details {#connection-details-managed}
-
-<ManagedTelemetryCredentials />
-
-## Add the sinks {#add-sinks-managed}
-
-Each signal has its own URL, so add one sink for each signal you want to send. In `inputs`, list the sources or transforms that the data comes from:
-
-```yaml
-sinks:
-  clickhouse_logs:
-    type: opentelemetry
-    inputs:
-      - my_logs
-    protocol: http
-    uri: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
-    encoding:
-      codec: otlp
-    auth:
-      strategy: bearer
-      token: YOUR_API_KEY
-
-  clickhouse_metrics:
-    type: opentelemetry
-    inputs:
-      - my_metrics
-    protocol: http
-    uri: https://YOUR_OTEL_ENDPOINT:4318/v1/metrics
-    encoding:
-      codec: otlp
-    auth:
-      strategy: bearer
-      token: YOUR_API_KEY
-```
-
-The `otlp` codec does the conversion. A log's `message` becomes the body, its `timestamp` the time, and its other fields become log attributes. Metrics keep their names, for example `host.load1` from the `host_metrics` source.
-
-Vector doesn't read environment variables in its configuration unless you allow it. To keep the key out of the file, use one of Vector's [secret backends](https://vector.dev/docs/reference/configuration/global-options/#secret), and write `token: SECRET[backend.key]`.
-
-With the [Vector Helm chart](https://github.com/vectordotdev/helm-charts), the configuration goes under `customConfig`. It replaces the chart's default configuration, so include your sources too. If none of your sources listens on a port, also set `service.enabled` to `false`, or the installation fails.
-
-## Set the service name and severity {#service-name-managed}
-
-Logs from sources such as `file` or `kubernetes_logs` have no service name or severity that OpenTelemetry would recognize. Set them with a transform in front of the sink:
-
-```yaml
-transforms:
-  clickhouse_fields:
-    type: remap
-    inputs:
-      - my_logs
-    source: |
-      .resources."service.name" = "my-service"
-      if exists(.level) { .severity_text = del(.level) }
-```
-
-Then use `clickhouse_fields` in place of `my_logs` in the sink. Fields under `.resources` become resource attributes. On Kubernetes, you can take the name from the pod, for example `.resources."service.name" = .kubernetes.container_name`.
-
-## Forward traces {#traces-managed}
-
-Vector can forward the traces that your applications send it over OTLP. Keep them in OTLP form in the source, and add a sink with the `/v1/traces` path:
-
-```yaml
-sources:
-  otlp:
-    type: opentelemetry
-    grpc:
-      address: 0.0.0.0:4317
-    http:
-      address: 0.0.0.0:4318
-    decoding:
-      codec: otlp
-      signal_types: [traces]
-
-sinks:
-  clickhouse_traces:
-    type: opentelemetry
-    inputs:
-      - otlp.traces
-    protocol: http
-    uri: https://YOUR_OTEL_ENDPOINT:4318/v1/traces
-    encoding:
-      codec: otlp
-    auth:
-      strategy: bearer
-      token: YOUR_API_KEY
-```
-
-Logs and metrics that applications send to the same source arrive as `otlp.logs` and `otlp.metrics`. Add those to the `inputs` of the logs and metrics sinks. They keep the service name that the application set.
-
-## Verify {#verify-managed}
-
-Restart Vector, then open **Search** and select your logs or traces source. For metrics, open **Chart Explorer** and select your metrics source. Vector sends data within a few seconds.
-
-## Troubleshooting {#troubleshooting-managed}
-
-- **Vector logs `Log event does not contain OTLP top-level fields`, or stops with `Configuration error` at `protocol`.** You run a version before 0.64.0. Upgrade Vector.
-- **Vector logs `Default retry strategy: Unauthorized`.** Check that `token` holds only your API key, without `Bearer`. If you wrote it as `${VARIABLE}`, Vector sent those characters as they are.
-- **Vector logs `Default retry strategy: Not Found`.** Check that `uri` ends in the path for its signal: `/v1/logs`, `/v1/metrics`, or `/v1/traces`.
-- **Vector logs `Default retry strategy: Bad Request`.** Check that `uri` starts with `https://`.
-
-</Tab>
 <Tab title="Self-managed" id="self-managed">
+
+<Note>
+This guide applies only to **self-managed ClickHouse Observability**. Vector's ClickHouse sink writes directly to tables that you manage. Fully managed ClickHouse Observability requires OTLP ingestion; see [Ingesting with OpenTelemetry](/clickstack/observability/ingesting-data/opentelemetry#fully-managed) for endpoint and authentication settings.
+</Note>
 
 [Vector](https://vector.dev) is a high-performance, vendor-neutral observability data pipeline. It is commonly used to collect, transform, and route logs and metrics from a wide range of sources, and is especially popular for log ingestion due to its flexibility and low resource footprint.
 
-Vector can send data to self-managed ClickHouse Observability in two ways:
-
-- **Straight into ClickHouse tables**, with Vector's ClickHouse sink. You don't need a collector, and you define the schema. See [Write to your own tables](#sending-data-with-vector-self-configured).
-- **Through your ClickStack collector**, over OTLP. The collector creates the tables for logs, metrics, and traces. See [Send through your collector](#send-through-collector-self-configured).
-
-<Note>
-Fully managed ClickHouse Observability takes data over OTLP only. For that, use the **Fully managed** tab.
-</Note>
-
-## Write to your own tables {#sending-data-with-vector-self-configured}
-
-With the ClickHouse sink, users are responsible for defining their own schemas. These schemas may follow OpenTelemetry conventions, but they can also be entirely custom, representing user-defined event structures. In practice, Vector ingestion is most commonly used for **logs**, where users want full control over parsing and enrichment before data is written to ClickHouse.
+When using Vector with Self-managed ClickHouse Observability, users are responsible for defining their own schemas. These schemas may follow OpenTelemetry conventions, but they can also be entirely custom, representing user-defined event structures. In practice, Vector ingestion is most commonly used for **logs**, where users want full control over parsing and enrichment before data is written to ClickHouse.
 
 This guide focuses on onboarding data into Self-managed ClickHouse Observability using Vector. For simplicity, it doesn't cover Vector sources or pipeline configuration in depth. Instead, it focuses on configuring the **sink** that writes data into ClickHouse and ensuring the resulting schema is compatible with Self-managed ClickHouse Observability.
 
 The only strict requirement for the service is that the data includes a **timestamp column** (or equivalent time field), which can be declared when configuring the data source in the observability UI.
 
+## Sending data with Vector {#sending-data-with-vector-self-configured}
+<br/>
 The following guide assumes you have already created a Self-managed ClickHouse Observability service and recorded your service credentials. If you haven't, follow the [Getting Started](/clickstack/self-configured/getting-started/managed) guide for Self-managed ClickHouse Observability until prompted to configure Vector.
 
 <Steps>
@@ -231,8 +106,17 @@ The example above uses the default user for Self-managed ClickHouse Observabilit
 </Step>
 <Step title="Navigate to the observability UI" id="navigate-to-clickstack-ui-self-configured">
 
-Navigate to your Self-managed ClickHouse Observability service, click the grid icon next to the ClickHouse logo, and select "Observability". If your console shows "ClickStack" in the left-hand menu instead, select that. This opens the observability UI for that service, and you will be automatically authenticated.
+Navigate to your Self-managed ClickHouse Observability service and select "ClickStack" from the left-hand menu. If you’ve already completed the onboarding, this will launch the observability UI in a new tab, and you will be automatically authenticated. If not, you can proceed through the onboarding and select “Launch ClickStack” once you’ve selected Vector as your input source.
 
+<div className="ch-image-lg">
+
+<Frame>
+
+![Launch ClickStack for vector](/images/clickstack/launch-clickstack-vector.webp)
+
+</Frame>
+
+</div>
 </Step>
 <Step title="Create a datasource" id="create-a-datasource-managed-self-configured">
 
@@ -382,8 +266,17 @@ vector --config nginx.yaml
 </Step>
 <Step title="Navigate to the observability UI" id="navigate-to-clickstack-ui-nginx-managed-self-configured">
 
-Navigate to your Self-managed ClickHouse Observability service, click the grid icon next to the ClickHouse logo, and select "Observability". If your console shows "ClickStack" in the left-hand menu instead, select that. This opens the observability UI for that service, and you will be automatically authenticated.
+Navigate to your Self-managed ClickHouse Observability service and select "ClickStack" from the left-hand menu. If you’ve already completed the onboarding, this will launch the observability UI in a new tab, and you will be automatically authenticated. If not, you can proceed through the onboarding and select “Launch ClickStack” once you’ve selected Vector as your input source.
 
+<div className="ch-image-lg">
+
+<Frame>
+
+![Launch ClickStack for vector](/images/clickstack/launch-clickstack-vector.webp)
+
+</Frame>
+
+</div>
 </Step>
 <Step title="Create a datasource" id="create-a-datasource-nginx-managed-self-configured">
 
@@ -409,7 +302,7 @@ In the example above, a `Body` column doesn't exist in the data. Instead, it is 
 concat(
   remote_addr, ' ',
   remote_user, ' ',
-  '[', formatDateTime(time_local, '%d/%b/%Y:%H:%i:%S %z'), '] ',
+  '[', formatDateTime(time_local, '%d/%b/%Y:%H:%M:%S %z'), '] ',
   '"', request, '" ',
   toString(status), ' ',
   toString(body_bytes_sent), ' ',
@@ -441,32 +334,6 @@ Navigate to the search view for `October 20th, 2025` to explore the data and beg
 </div>
 </Step>
 </Steps>
-
-## Send through your collector {#send-through-collector-self-configured}
-
-If you run the [ClickStack collector](/clickstack/self-configured/ingesting-data/collector), Vector 0.64.0 or later can send to it with the `opentelemetry` sink. The collector stores the data in its standard tables, such as `otel_logs`, so you don't create any:
-
-```yaml
-sinks:
-  clickhouse_logs:
-    type: opentelemetry
-    inputs:
-      - my_logs
-    protocol: http
-    uri: http://YOUR_COLLECTOR_HOST:4318/v1/logs
-    encoding:
-      codec: otlp
-```
-
-If you secured the collector with `OTLP_AUTH_TOKEN`, add the token to the sink, without a `Bearer` prefix:
-
-```yaml
-    request:
-      headers:
-        Authorization: YOUR_TOKEN
-```
-
-To send metrics and traces too, and to set the service name, follow the steps in the **Fully managed** tab with your collector's address. Leave out `auth` there, or use the `request` block above in its place.
 
 </Tab>
 </Tabs>

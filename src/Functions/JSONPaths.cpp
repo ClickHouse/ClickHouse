@@ -107,8 +107,6 @@ public:
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    /// Filtering rows before a cast to `JSON` can change which paths fit in `max_dynamic_paths`.
-    [[nodiscard]] bool isBlockDependent(const DataTypes & /*arguments*/) const override { return Impl::paths_mode != PathsMode::ALL_PATHS; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] String getSignatureString() const override

@@ -5,10 +5,10 @@
 #include <DataTypes/NestedUtils.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
-#include <Common/iota.h>
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 
 namespace ProfileEvents
 {
@@ -71,6 +71,7 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
     /// Use cache to avoid reading the column with the same name twice.
     /// It may happen if there are empty array Nested in the part.
     std::unordered_map<String, ColumnPtr> columns_cache;
+    std::unordered_map<String, ISerialization::SubstreamsDeserializeStatesCache> deserialize_states_caches;
 
     /// If we don't have substream marks and we need to read multiple subcolumns from a single column in storage,
     /// we will read the whole column only once and then reuse to extract all subcolumns.
@@ -91,7 +92,8 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
         stream->seekToMarkAndColumn(mark, has_substream_marks ? columns_substreams.getFirstSubstreamPosition(*column_positions[pos]) : *column_positions[pos]);
 
         auto * cache_for_subcolumns = columns_for_offsets[pos] ? nullptr : &columns_cache_for_subcolumns;
-        readPrefix(pos, mark, *stream, nullptr);
+        auto & deserialize_states_cache = deserialize_states_caches[columns_to_read[pos].getNameInStorage()];
+        readPrefix(pos, mark, *stream, &deserialize_states_cache);
         readData(pos, *res_columns[pos], rows_to_read, mark, res_columns[pos]->size(), *stream, columns_cache, cache_for_subcolumns, nullptr);
     }
 
@@ -126,7 +128,7 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
 void MergeTreeReaderCompactSingleBuffer::fillReadOrder()
 {
     read_order.resize(columns_to_read.size());
-    iota(read_order.data(), read_order.size(), size_t{0});
+    std::iota(read_order.begin(), read_order.end(), 0);
 
     /// Stable, since the columns with the same position share the caches of a granule.
     std::ranges::stable_sort(read_order, {}, [&](size_t pos)

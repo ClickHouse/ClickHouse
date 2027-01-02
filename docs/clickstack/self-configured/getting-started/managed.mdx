@@ -1,4 +1,5 @@
 ---
+slug: /clickstack/self-configured/getting-started/managed
 title: 'Getting started with Self-managed ClickHouse Observability'
 sidebarTitle: 'Getting started'
 description: 'Getting started with Self-managed ClickHouse Observability'
@@ -210,7 +211,7 @@ The result should include the test event with the `clickstack-docs-test` service
 
 ### Prepare your ingestion environment {#prepare-your-ingestion-environment-vector}
 
-Start with an [existing Vector pipeline](/clickstack/observability/ingesting-data/vector#self-managed) that can send data to ClickHouse.
+Start with an [existing Vector pipeline](/clickstack/observability/ingesting-data/vector) that can send data to ClickHouse.
 
 ## Set up Self-managed ClickHouse Observability {#set-up-managed-clickstack-vector}
 
@@ -328,7 +329,7 @@ Replace `default` with `clickstack-ingest` in the Vector sink and set `password`
 
 Save the updated configuration, then reload or restart Vector using your existing deployment process.
 
-For more examples of ingesting data with Vector, see [Ingesting with Vector](/clickstack/observability/ingesting-data/vector#self-managed) or the [Vector ClickHouse sink documentation](https://vector.dev/docs/reference/configuration/sinks/clickhouse/) for advanced options.
+For more examples of ingesting data with Vector, see [Ingesting with Vector](/clickstack/observability/ingesting-data/vector) or the [Vector ClickHouse sink documentation](https://vector.dev/docs/reference/configuration/sinks/clickhouse/) for advanced options.
 
 #### Create a data source {#create-a-vector-data-source}
 
@@ -380,7 +381,7 @@ For other source settings, see the [configuration reference](/clickstack/self-co
 <Step title="Send test data" id="send-test-data-vector">
 Send a representative event through the input of your existing Vector pipeline.
 
-For more Vector source and transformation examples, see [Ingesting with Vector](/clickstack/observability/ingesting-data/vector#self-managed).
+For more Vector source and transformation examples, see [Ingesting with Vector](/clickstack/observability/ingesting-data/vector).
 
 </Step>
 

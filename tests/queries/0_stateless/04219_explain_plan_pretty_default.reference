@@ -12,8 +12,6 @@ Limit (preliminary LIMIT)
          │  Keys: b
          │  Aggregates: sum(c), count(), avg(c)
          │  Skip merging: 0
-         │  Bucket top-K by result: 5 descending
-         │  Top-K HAVING bound: exclusive
          └──Filter ((WHERE + Change column names to column identifiers))
             │  Filter column: a > 10 AND c < 100
             └──ReadFromMergeTree (default.t_explain_default)

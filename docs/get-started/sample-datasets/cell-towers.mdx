@@ -65,12 +65,10 @@ For this tutorial, you'll need:
 
     <Step title="Run basic queries">
 
-        Run the first two queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) or remove `datasets.` to use your own `cell_towers` table.
-
         Run the following query to view the number of cell towers by type:
 
         ```sql
-        SELECT radio, count() AS c FROM datasets.cell_towers GROUP BY radio ORDER BY c DESC
+        SELECT radio, count() AS c FROM cell_towers GROUP BY radio ORDER BY c DESC
         ```
         ```response
         ┌─radio─┬────────c─┐
@@ -85,7 +83,7 @@ For this tutorial, you'll need:
         Next, check the number of cell towers by [Mobile Country Code (MCC)](https://en.wikipedia.org/wiki/Mobile_country_code):
 
         ```sql
-        SELECT mcc, count() FROM datasets.cell_towers GROUP BY mcc ORDER BY count() DESC LIMIT 10
+        SELECT mcc, count() FROM cell_towers GROUP BY mcc ORDER BY count() DESC LIMIT 10
         ```
         ```response
         ┌─mcc─┬─count()─┐

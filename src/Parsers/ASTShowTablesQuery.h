@@ -19,9 +19,6 @@ public:
     bool clusters = false;
     bool cluster = false;
     bool dictionaries = false;
-    /// `SHOW [MATERIALIZED] VIEWS`: `materialized` lists only the materialized views.
-    bool views = false;
-    bool materialized = false;
     bool m_settings = false;
     bool merges = false;
     bool changed = false;
@@ -51,11 +48,10 @@ public:
 
     String getFrom() const;
 
-protected:
-    /// `from`, `where_expression` and `limit_length` are separate pointers to nodes that `children`
-    /// holds too, so a visitor that replaces a child has to be able to repair them.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
 
+protected:
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     void formatLike(WriteBuffer & ostr, const FormatSettings & settings) const;

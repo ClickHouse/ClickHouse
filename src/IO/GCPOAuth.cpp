@@ -1,6 +1,9 @@
 #include <IO/GCPOAuth.h>
 
+#include "config.h"
+
 #include <chrono>
+#include <sstream>
 #include <fmt/format.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPRequest.h>
@@ -10,12 +13,13 @@
 #include <Poco/URI.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <IO/HTTPCommon.h>
 
-#include <Common/Crypto/KeyPair.h>
-#include <Common/OpenSSLHelpers.h>
+#if USE_SSL
+#    include <Common/Crypto/KeyPair.h>
+#    include <Common/OpenSSLHelpers.h>
+#endif
 
 namespace DB
 {
@@ -25,6 +29,7 @@ namespace ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -98,9 +103,8 @@ GCPOAuthToken postTokenRequest(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token response: missing 'access_token' or 'token_type'");
 
-    /// RFC 6749, section 5.1: the value of `token_type` is case insensitive.
     auto token_type = object->getValue<String>("token_type");
-    if (!equalsCaseInsensitive(token_type, "Bearer"))
+    if (token_type != "Bearer")
         throw Exception(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token type: expected 'Bearer', got '{}'",
@@ -163,7 +167,7 @@ GCPOAuthToken fetchGCPOAuthTokenWithJWTAssertion(
 
 GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     std::string_view service_account_key,
-    const std::string & scope,
+    [[maybe_unused]] const std::string & scope, /// Unused without SSL.
     const std::string & token_endpoint_override)
 {
     Poco::JSON::Object::Ptr key_object;
@@ -191,6 +195,7 @@ GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     if (!token_endpoint_override.empty())
         token_endpoint = token_endpoint_override;
 
+#if USE_SSL
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
     /// The claim set of a service account JWT, as specified in
@@ -204,17 +209,25 @@ GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     claims.set("iat", now);
     claims.set("exp", now + 3600);
 
+    std::ostringstream claims_stream;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    claims.stringify(claims_stream);
+
     static constexpr auto header = R"({"alg":"RS256","typ":"JWT"})";
     String to_sign = fmt::format(
         "{}.{}",
         base64Encode(header, /*url_encoding*/ true, /*no_padding*/ true),
-        base64Encode(claims.stringify(), /*url_encoding*/ true, /*no_padding*/ true));
+        base64Encode(claims_stream.str(), /*url_encoding*/ true, /*no_padding*/ true));
 
     auto key_pair = KeyPair::fromPEMString(private_key);
     String signature = rsaSHA256Sign(static_cast<EVP_PKEY *>(key_pair), to_sign);
 
     String assertion = fmt::format("{}.{}", to_sign, base64Encode(signature, /*url_encoding*/ true, /*no_padding*/ true));
     return {std::move(assertion), std::move(token_endpoint)};
+#else
+    throw Exception(
+        ErrorCodes::SUPPORT_IS_DISABLED,
+        "Authentication with a Google service account key requires ClickHouse to be built with SSL support");
+#endif
 }
 
 }

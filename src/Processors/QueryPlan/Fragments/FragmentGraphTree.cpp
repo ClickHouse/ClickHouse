@@ -6,7 +6,6 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
-#include <Common/SensitiveDataMasker.h>
 #include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
@@ -183,9 +182,8 @@ private:
 
     VectorWithMemoryTracking<StepBox> boxes;
     VectorWithMemoryTracking<FragmentFrame> frames;
-    /// (fragment index, exchange name) -> the receive step boxes of that exchange.
-    /// A fragment can read the result of a common subplan in several places, so an exchange can end at several boxes.
-    MapWithMemoryTracking<std::pair<size_t, String>, VectorWithMemoryTracking<size_t>> receive_boxes;
+    /// (fragment index, exchange name) -> the receive step box of that exchange.
+    MapWithMemoryTracking<std::pair<size_t, String>, size_t> receive_boxes;
 
     [[nodiscard]] size_t fragmentIndex(UInt32 id) const
     {
@@ -221,12 +219,8 @@ private:
         String description(step.getStepDescription());
         if (options.pretty)
             description = QueryPlanFormat::trimColumnIdentifier(description);
-        if (max_step_description_length && description.size() > max_step_description_length)
-        {
-            maskBeforeCut(description);
-            if (description.size() > max_step_description_length)
-                description.resize(max_step_description_length);
-        }
+        if (max_step_description_length)
+            description = description.substr(0, max_step_description_length);
         if (options.description && !description.empty())
             text += fmt::format(" ({})", description);
 
@@ -242,13 +236,6 @@ private:
         if (!ids.empty())
             text += fmt::format(" ← {}", fmt::join(ids, ", "));
         return text;
-    }
-
-    /// Masks `text` that is cut or wrapped next, as the masking of the whole output does not find a cut secret.
-    void maskBeforeCut(String & text) const
-    {
-        if (options.mask_secrets)
-            maskExplainText(text);
     }
 
     /// The lines plain `EXPLAIN` prints under the step with the same options, each cut to `max_detail_width`.
@@ -267,9 +254,7 @@ private:
         explainStepDetails(step, settings, options);
 
         VectorWithMemoryTracking<String> details;
-        String all_details = out.str();
-        maskBeforeCut(all_details);
-        std::string_view text = all_details;
+        std::string_view text = out.str();
         while (!text.empty())
         {
             size_t end = text.find('\n');
@@ -287,7 +272,6 @@ private:
     {
         StepBox step_box;
         step_box.details = std::move(details);
-        maskBeforeCut(text);
         step_box.setText(std::move(text));
         step_box.fragment = fragment;
         boxes.push_back(std::move(step_box));
@@ -308,7 +292,7 @@ private:
         const auto & node = skipExpressions(plan_node);
         size_t index = addBox(stepText(*node.step), stepDetails(*node.step, names), fragment);
         if (const auto * exchange_id = PreparedFragmentGraph::tryGetReceiveExchangeId(*node.step))
-            receive_boxes[{fragment, *exchange_id}].push_back(index);
+            receive_boxes[{fragment, *exchange_id}] = index;
         for (const auto * child : node.children)
         {
             size_t child_index = addPlanBoxes(*child, fragment, names);
@@ -351,8 +335,8 @@ private:
         return depth;
     }
 
-    /// The boxes of `consumer` that an exchange ends at: the receive steps of the exchange.
-    [[nodiscard]] const VectorWithMemoryTracking<size_t> & findReceiveBoxes(size_t consumer, const FragmentExchange & exchange) const
+    /// The box of `consumer` that an exchange ends at: the receive step of the exchange.
+    [[nodiscard]] size_t findReceiveBox(size_t consumer, const FragmentExchange & exchange) const
     {
         auto it = receive_boxes.find({consumer, exchange.name});
         if (it == receive_boxes.end())
@@ -390,24 +374,19 @@ private:
             const auto & exchange = graph.exchanges[i];
             size_t producer = fragmentIndex(exchange.from);
             size_t consumer = fragmentIndex(exchange.to);
-            const auto & receive_boxes_of_exchange = findReceiveBoxes(consumer, exchange);
+            const size_t receive_box = findReceiveBox(consumer, exchange);
 
-            /// The producer is drawn once, under the first receive step of its primary consumer. The other
-            /// receive steps get a note.
-            for (size_t box_index = 0; box_index < receive_boxes_of_exchange.size(); ++box_index)
+            if (primary_exchange[producer] == i)
             {
-                const size_t receive_box = receive_boxes_of_exchange[box_index];
-                if (primary_exchange[producer] == i && box_index == 0)
-                {
-                    boxes[receive_box].children.push_back(frames[producer].root_box);
-                    boxes[frames[producer].root_box].incoming_exchange = i;
-                    continue;
-                }
+                boxes[receive_box].children.push_back(frames[producer].root_box);
+                boxes[frames[producer].root_box].incoming_exchange = i;
+            }
+            else
+            {
                 auto & step_box = boxes[receive_box];
                 step_box.setText(fmt::format("{} ← F{}", step_box.text, exchange.from));
-            }
-            if (primary_exchange[producer] != i)
                 frames[producer].title += fmt::format(" · also read by F{}", exchange.to);
+            }
         }
     }
 
@@ -417,9 +396,8 @@ private:
     {
         const auto & exchange = graph.exchanges[exchange_index];
         VectorWithMemoryTracking<String> lines;
-        String label = fmt::format("{} · {}", exchange.name, prepared.formatExchangeKind(exchange));
-        maskBeforeCut(label);
-        lines.push_back(TextCanvas::cutToWidth(label, max_label_width));
+        lines.push_back(TextCanvas::cutToWidth(
+            fmt::format("{} · {}", exchange.name, prepared.formatExchangeKind(exchange)), max_label_width));
         String mode(PreparedFragmentGraph::formatExchangeMode(exchange.mode));
         /// A persisted exchange is written to storage before its consumer starts: `⛁` marks it next to the mode, which
         /// still says it in words, so a terminal without the glyph loses nothing but the mark.

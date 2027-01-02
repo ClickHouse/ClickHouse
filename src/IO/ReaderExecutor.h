@@ -22,7 +22,10 @@
 #include <memory>
 #include <optional>
 
+#include "config.h"
+#if USE_SSL
 #include <IO/ReaderExecutorDecryptor.h>
+#endif
 
 namespace DB
 {
@@ -86,10 +89,6 @@ public:
     /// that holds the position, and holes shorter than `min_bytes_for_seek` do not break a run.
     void setRequestMap(ByteRangeSet ranges);
 
-    /// The logical range [left, right) the caller stays within; forwarded to the cache tiers in physical coordinates so
-    /// they keep the segments of a narrow read within it. Set before any read.
-    void setReadBounds(size_t left, size_t right);
-
     [[nodiscard]] size_t getPosition() const { return position; }
 
     /// Logical file size (physical size minus the encryption headers), saturating to 0.
@@ -100,7 +99,7 @@ public:
 
     using KeyFinderFunc = std::function<SecretString(UInt128 key_fingerprint, const String & path_for_logs)>;
 
-    /// Add a decryption layer (callable multiple times for layered encryption).
+    /// Add a decryption layer (callable multiple times for layered encryption); no-op without SSL.
     void addDecryptionLayer(String path, KeyFinderFunc key_finder);
 
     /// Read the encryption headers and resolve keys. Must run before any read; no-op without layers.
@@ -276,8 +275,10 @@ private:
     /// Also owns the executor-local memory hold for fetched bytes no tier accepted.
     ReadPlan read_plan;
 
-    /// Immutable per-layer decryption config, parsed once by `initDecryption`.
+#if USE_SSL
+    /// Immutable per-layer decryption config, parsed once by `initDecryption`. SSL builds only.
     ReaderExecutorDecryptor decryptor;
+#endif
     /// Byte offset of the first plaintext byte in the physical stream (0 without encryption).
     size_t data_start_offset = 0;
 

@@ -214,12 +214,10 @@ public:
     /// Note: we expect it will return a non-nullptr even if the size is zero.
     char * alloc(size_t size)
     {
-        /// Counted only once the memory is there: `addMemoryChunk` throws for a size it cannot
-        /// serve, and a count bumped before that would stay wrong for the life of the arena.
+        used_bytes += size;
         if (unlikely(head.empty() || size > head.remaining()))
             addMemoryChunk(size);
 
-        used_bytes += size;
         char * res = head.pos;
         head.pos += size;
         ASAN_UNPOISON_MEMORY_REGION(res, size + pad_right);
@@ -229,6 +227,7 @@ public:
     /// Get piece of memory with alignment
     char * alignedAlloc(size_t size, size_t alignment)
     {
+        used_bytes += size;
         if (unlikely(head.empty() || size > head.remaining()))
             addMemoryChunk(size, alignment);
 
@@ -242,23 +241,12 @@ public:
             {
                 head.pos = static_cast<char *>(head_pos);
                 head.pos += size;
-                used_bytes += size;
                 ASAN_UNPOISON_MEMORY_REGION(res, size + pad_right);
                 return res;
             }
 
             addMemoryChunk(size, alignment);
         } while (true);
-    }
-
-    /// How much `allocatedBytes` would grow on the next `alloc` or `alignedAlloc`.
-    [[nodiscard]] size_t allocationGrowth(size_t size, size_t alignment = 0) const
-    {
-        void * pos = head.pos;
-        size_t space = head.remaining();
-        if (!head.empty() && size <= space && (!alignment || std::align(alignment, size, pos, space)))
-            return 0;
-        return nextSize(size + alignment + pad_right);
     }
 
     template <typename T>
@@ -320,7 +308,7 @@ public:
         chassert(range_start >= head.begin);
         chassert(range_start < head.end);
 
-        if (additional_bytes <= head.remaining())
+        if (head.pos + additional_bytes <= head.end)
         {
             // The new size fits into the last MemoryChunk, so just alloc the
             // additional size. We can alloc without alignment here, because it
@@ -338,9 +326,7 @@ public:
         // approach to memory management for aggregate function states, so that
         // we can provide a proper realloc().
         const size_t existing_bytes = head.pos - range_start;
-        size_t new_bytes = 0;
-        if (common::addOverflow(existing_bytes, additional_bytes, new_bytes))
-            throwTooLargeAllocation(additional_bytes);
+        const size_t new_bytes = existing_bytes + additional_bytes;
         const char * old_range = range_start;
 
         char * new_range = start_alignment

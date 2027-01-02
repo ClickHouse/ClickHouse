@@ -74,7 +74,7 @@ public:
         SharedHeader header_,
         const SizeLimits & set_size_limits_,
         UInt64 limit_hint_,
-        const ColumnNumbers & columns_,
+        const Names & columns_,
         bool allow_abandoning_ = false,
         bool skip_null_keys_ = false,
         UInt64 max_bytes_before_pass_through_ = 0,

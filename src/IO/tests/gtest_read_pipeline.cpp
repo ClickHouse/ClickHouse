@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <Core/ServerUUID.h>
 #include <IO/ReadPipeline.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
@@ -408,15 +407,9 @@ public:
         return promise.get_future();
     }
 
-    /// A synchronous read is served by the same code as `submit`, but is also recorded separately,
-    /// so that the tests can check whether a read was done synchronously or through the future.
-    Result execute(Request request) override
+    Result execute(Request) override
     {
-        {
-            std::lock_guard lock(mutex);
-            execute_offsets.push_back(request.offset);
-        }
-        return submit(request).get();
+        throw std::runtime_error("execute is not supported by the test reader");
     }
 
     void wait() override {}
@@ -426,7 +419,6 @@ public:
     std::mutex mutex;
     std::vector<size_t> request_offsets;
     std::vector<size_t> request_ignores;
-    std::vector<size_t> execute_offsets;
 };
 
 std::unique_ptr<AsynchronousReadBufferFromFileDescriptor> makeAsyncBuffer(
@@ -469,10 +461,6 @@ try
     ASSERT_EQ(reader.request_offsets.size(), 1u);
     EXPECT_EQ(reader.request_offsets.front(), 0u);
 
-    /// Without a prefetch, the read is done synchronously with `execute`.
-    ASSERT_EQ(reader.execute_offsets.size(), 1u);
-    EXPECT_EQ(reader.execute_offsets.front(), 0u);
-
     /// Prefetch must also stay silent at a known EOF.
     buf->prefetch(Priority{});
     EXPECT_EQ(reader.request_offsets.size(), 1u);
@@ -503,9 +491,6 @@ try
 
     EXPECT_EQ(result, data);
     EXPECT_EQ(reader.request_offsets.size(), 1u);
-
-    /// The pending prefetch is consumed, so nothing is read synchronously.
-    EXPECT_TRUE(reader.execute_offsets.empty());
 }
 catch (...)
 {
@@ -916,7 +901,7 @@ TEST(ReadPipeline, DescribeMultipleStages)
 {
     ReadPipeline pipeline;
     pipeline.setSource(memoryCreator(""), StoredObjects{testObject()}, ReadSettings{});
-    pipeline.needFilesystemCache(nullptr, "test", FilesystemCacheSettings{});
+    pipeline.needFilesystemCache(nullptr, FilesystemCacheSettings{});
     pipeline.needGather();
     EXPECT_EQ(pipeline.describe(), "Source(Custom) -> FilesystemCache -> Gather");
 }
@@ -926,13 +911,6 @@ TEST(ReadPipeline, FilesystemCacheSkipsUnknownSizeObject)
 try
 {
     const String data = "unknown size data";
-
-    /// `FileCache` uses the server UUID as the default cache user.
-    auto previous_uuid = ServerUUID::tryGet();
-    if (previous_uuid == UUIDHelpers::Nil)
-        ServerUUID::setRandomForUnitTests();
-    SCOPE_EXIT({ ServerUUID::set(previous_uuid); });
-
     const String cache_name = "read_pipeline_unknown_size";
     auto cache = createTestFileCache(cache_name);
     SCOPE_EXIT({
@@ -942,7 +920,7 @@ try
 
     ReadPipeline pipeline;
     pipeline.setSource(memoryCreator(data), StoredObjects{testObject(StoredObject::UnknownSize)}, ReadSettings{});
-    pipeline.needFilesystemCache(cache, "test", FilesystemCacheSettings{});
+    pipeline.needFilesystemCache(cache, FilesystemCacheSettings{});
 
     auto buf = pipeline.build();
     ASSERT_TRUE(buf != nullptr);

@@ -1,4 +1,5 @@
 -- Dynamic NULL markers in CSV and TSV.
+SET enable_dynamic_type = 1;
 SET input_format_parallel_parsing = 0;
 SET input_format_csv_detect_header = 0;
 SET input_format_tsv_detect_header = 0;
@@ -77,7 +78,7 @@ ORDER BY id;
 SET format_csv_null_representation = '\\N';
 SET format_tsv_null_representation = '\\N';
 
--- An explicit NULL marker stays NULL in a column with a DEFAULT.
+-- Preserve the missing-value marker used to evaluate a column DEFAULT.
 SELECT 'CSV: DEFAULT 99, null_as_default=0';
 SELECT id, isNull(d), dynamicType(d) = 'None' AS has_null_type, dynamicType(d) = 'String' AS is_string,
     concat('0x', hex(ifNull(d::Nullable(String), '<NULL>'))) AS value_hex
@@ -163,7 +164,7 @@ ORDER BY id;
 SET format_csv_null_representation = '\\N';
 SET format_tsv_null_representation = '\\N';
 
--- An explicit NULL marker stays NULL in a column with a DEFAULT.
+-- Preserve the missing-value marker used to evaluate a column DEFAULT.
 SELECT 'CSV: DEFAULT 99, null_as_default=1';
 SELECT id, isNull(d), dynamicType(d) = 'None' AS has_null_type, dynamicType(d) = 'String' AS is_string,
     concat('0x', hex(ifNull(d::Nullable(String), '<NULL>'))) AS value_hex

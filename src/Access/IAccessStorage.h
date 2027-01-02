@@ -96,10 +96,6 @@ public:
     /// Makes this storage to reload and update access entities right now.
     virtual void reload(ReloadMode /* reload_mode */) {}
 
-    /// Estimate the number of users and roles without enumerating them. Return zero if unavailable.
-    /// Used to decide when to look up names directly or prefilter grants by name.
-    [[nodiscard]] virtual size_t getGranteeCountHint() const { return 0; }
-
     /// Returns the identifiers of all the entities of a specified type contained in the storage.
     std::vector<UUID> findAll(AccessEntityType type) const;
 
@@ -232,15 +228,8 @@ public:
     /// methods disabled by `allow_no_password` / `allow_plaintext_password` are ignored, and the login expires at the earliest
     /// `VALID UNTIL` of all methods that accept the empty password. If the login succeeds, `valid_until` (unless null) receives
     /// that time, or 0 if the login does not expire. Methods verified by an external system are not probed and do not count.
-    /// If `skip_bcrypt`, `bcrypt_password` methods do not count either, unlike in `authenticate`: probing one costs a full
-    /// verification of its hash.
     static bool acceptsEmptyPassword(
-        const User & user,
-        bool allow_no_password,
-        bool allow_plaintext_password,
-        time_t now,
-        time_t * valid_until = nullptr,
-        bool skip_bcrypt = false);
+        const User & user, bool allow_no_password, bool allow_plaintext_password, time_t now, time_t * valid_until = nullptr);
 
     /// Returns true if this storage can be stored to or restored from a backup.
     virtual bool isBackupAllowed() const { return false; }
@@ -381,5 +370,7 @@ std::vector<std::pair<UUID, std::shared_ptr<const EntityClassT>>> IAccessStorage
     }
     return entities;
 }
+
+bool parseAccessStorageName(IParser::Pos & pos, Expected & expected, String & storage_name);
 
 }

@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsAES.h>
 
@@ -90,3 +94,5 @@ SELECT comment, hex(secret) FROM encryption_test WHERE comment LIKE '%gcm%';
 }
 
 }
+
+#endif

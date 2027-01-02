@@ -1,5 +1,8 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_SSL
 #include <Common/SecretString.h>
 #include <Core/Types.h>
 #include <openssl/evp.h>
@@ -148,3 +151,5 @@ UInt128 calculateV1KeyFingerprint(const SecretString & key, UInt64 key_id);
 
 }
 }
+
+#endif

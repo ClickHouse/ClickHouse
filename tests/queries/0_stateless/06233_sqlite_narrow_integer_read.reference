@@ -1,8 +1,0 @@
-inferred types of the four INTEGER columns
-u16	Int64
-u32	Int64
-i8	Int64
-i16	Int64
-declared narrow integer columns round-trip exactly
-0	0	127	32767
-65535	4294967295	-128	-32768

@@ -56,9 +56,7 @@ void UpdateDeduplicationInfoWithViewIDTransform::transform(Chunk & chunk)
 {
     auto info = chunk.getChunkInfos().getSafe<DeduplicationInfo>();
     info->setViewID(view_id);
-    const size_t current_block_number = block_number;
-    ++block_number;
-    info->setViewBlockNumber(current_block_number);
+    info->setViewBlockNumber(block_number++);
 }
 
 
@@ -144,9 +142,7 @@ void AddDeduplicationInfoTransform::transform(Chunk & chunk)
     if (info->getVisitedViews().empty())
     {
         info->setRootViewID(root_view_id);
-        const size_t current_block_number = block_number;
-        ++block_number;
-        info->setSourceBlockNumber(current_block_number);
+        info->setSourceBlockNumber(block_number++);
     }
     info->updateOriginalBlock(chunk, getInputPort().getSharedHeader());
 }

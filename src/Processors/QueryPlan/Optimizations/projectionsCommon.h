@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/ActionsDAG.h>
-#include <Parsers/IAST_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -28,10 +27,6 @@ namespace DB::QueryPlanOptimizations
 /// Common checks that projection can be used for this step.
 std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTree * reading);
 
-/// A projection read beats the read of the base table with fewer marks, or with as many marks when the base table
-/// reads none or `wins_tie` holds.
-bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie);
-
 /// Keeps only the projection named `preferred_name` when it is in the list, otherwise leaves the list as is.
 void filterProjectionCandidates(VectorWithMemoryTracking<const ProjectionDescription *> & projections, const String & preferred_name);
 
@@ -45,20 +40,8 @@ void rejectProjections(
 /// Max blocks for sequential consistency reading from replicated table.
 PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading);
 
-/// Each conjunct of the projection's `WHERE` must match a conjunct of the query filter, including its types.
-bool doesQueryFilterImplyProjectionWhere(
-    const ActionsDAG::Node * query_filter_node,
-    const ASTPtr & projection_where,
-    const ASTPtr & projection_query_ast,
-    const ContextPtr & context);
-
-/// Remove conjuncts covered by the projection's `WHERE`, preserving the written order of the rest.
-/// Returns `nullptr` if no filter remains. A new conjunction, if needed, belongs to `dag`.
-const ActionsDAG::Node * buildResidualFilterNode(
-    const ActionsDAG::Node * query_filter_node,
-    const ASTPtr & projection_where,
-    ActionsDAG & dag,
-    const ContextPtr & context);
+/// Whether `node` of a query filter is the constant that the literal `literal` of a projection `WHERE` gives.
+bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal);
 
 /// This is a common DAG which is a merge of DAGs from Filter and Expression steps chain.
 /// Additionally, for all the Filter steps, we collect filter conditions into filter_nodes.
@@ -69,15 +52,12 @@ struct QueryDAG
     /// The combined value of `optimize_constant_columns_after_filter` of the collected filters,
     /// to be set on a `FilterStep` that replaces them.
     std::optional<bool> optimize_constant_columns_after_filter;
-    /// The descriptions of the collected steps, combined as merging the steps combines them, for a step that replaces them.
-    String description;
 
     bool build(QueryPlan::Node & node);
 
 private:
     bool buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & filter_nodes);
     void appendExpression(const ActionsDAG & expression);
-    void appendDescription(const IQueryPlanStep & step);
 };
 
 struct ProjectionCandidate

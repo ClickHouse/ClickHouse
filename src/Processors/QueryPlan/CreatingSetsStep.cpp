@@ -13,6 +13,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Common/CurrentMetrics.h>
@@ -42,6 +43,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
@@ -88,7 +90,10 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// The transform applies these settings only when it builds the set itself.
     /// A set on disk is shared through the prepared sets cache like one in memory.
     SetSpillSettings spill_settings;
-    const bool scheduler_spilling = set_settings.allow_spilling && build_settings.isSchedulerSpillingEnabled();
+    const auto & query_status = build_settings.process_list_element;
+    const bool scheduler_spilling = set_settings.allow_spilling && query_status && build_settings.temp_data_on_disk
+        && (query_status->getMemoryReservation()
+            || query_status->getContext()->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]);
     if (max_bytes_before_external_set || scheduler_spilling)
     {
         if (!build_settings.temp_data_on_disk)
@@ -138,7 +143,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                 /// mostly-unique input the transform may abandon and pass rows through. It also frees its
                 /// table and passes rows through under the spill threshold of the set.
                 return std::make_shared<DistinctTransform>(
-                    header, SizeLimits{}, 0, ColumnNumbers{}, /*allow_abandoning_=*/true, skip_null_keys,
+                    header, SizeLimits{}, 0, Names{}, /*allow_abandoning_=*/true, skip_null_keys,
                     max_bytes_before_external_set, /*shared_set_bytes_=*/ nullptr, /*coalesce_rows_=*/ 0,
                     /*allow_spilling_=*/ true);
             });
@@ -237,7 +242,7 @@ void CreatingSetsStep::describePipeline(FormatSettings & settings) const
     IQueryPlanStep::describePipeline(processors, settings);
 }
 
-void addCreatingSetsStep(QueryPlan & query_plan, const PreparedSets::Subqueries & subqueries, ContextPtr context)
+void addCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subqueries, ContextPtr context)
 {
     SharedHeaders input_headers;
     input_headers.emplace_back(query_plan.getCurrentHeader());
@@ -249,7 +254,7 @@ void addCreatingSetsStep(QueryPlan & query_plan, const PreparedSets::Subqueries 
     const auto & settings = context->getSettingsRef();
     SizeLimits network_transfer_limits(settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], settings[Setting::transfer_overflow_mode]);
     auto prepared_sets_cache = context->getPreparedSetsCache();
-    for (const auto & future_set : subqueries)
+    for (auto & future_set : subqueries)
     {
         if (future_set->get())
             continue;
@@ -321,10 +326,31 @@ VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::ma
         if (!plan)
             continue;
 
-        /// Strip the CTEs that an enclosing plan materializes (the safety nets list them), so that
-        /// its `MaterializingCTEsStep` gates every reader in this plan. A plan built on its own
-        /// (`view()`, `prometheusQuery()`) keeps the writer of its own CTEs.
-        removeSafetyNetDelayedMaterializingCTEsSteps(*plan);
+        /// The set's plan was built by the Planner under
+        /// `forceMaterializeCTE`, which plants a safety-net
+        /// `DelayedMaterializingCTEsStep` per dependency level on the
+        /// source plan so that `buildSetInplace` / `buildOrderedSetInplace`
+        /// can materialize the referenced CTEs synchronously if that path
+        /// fires first. Here we are attaching the plan for *runtime* set
+        /// construction; for the runtime path, we want the outer plan's
+        /// `MaterializingCTEsStep` to be the single canonical writer site
+        /// so its `DelayedPortsProcessor` lazily gates every reader,
+        /// including readers that sit on the "main" (always-eventually-pulled)
+        /// side of an inner `CreatingSets` gate. The outer plan can only
+        /// win that role if no surviving `DelayedMaterializingCTEsStep`
+        /// inside this sub-plan claims `is_materialization_planned` first
+        /// via the recursive `plan->optimize(...)` below — that includes
+        /// per-branch safety-nets planted by `buildPlanForQueryNode` below
+        /// each `UnionStep` / `IntersectOrExceptStep` branch, which sit
+        /// *below* the union-level safety-net.
+        ///
+        /// So strip every `DelayedMaterializingCTEsStep` in this sub-plan
+        /// tree, not just the top contiguous chain. Nested
+        /// `DelayedCreatingSetsStep` source plans (held in
+        /// `subqueries`, not as children of any node in this tree) are
+        /// untouched — they keep their safety-nets for their own
+        /// `buildSetInplace` / `buildOrderedSetInplace` consumers.
+        removeAllDelayedMaterializingCTEsStep(*plan);
 
         plan->optimize(optimization_settings);
         plans.emplace_back(std::move(plan));
@@ -338,11 +364,7 @@ void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSetsPtr prepared
     if (!prepared_sets)
         return;
 
-    addDelayedCreatingSetsStep(query_plan, prepared_sets->getSubqueries(), std::move(context));
-}
-
-void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subqueries, ContextPtr context)
-{
+    auto subqueries = prepared_sets->getSubqueries();
     if (subqueries.empty())
         return;
 

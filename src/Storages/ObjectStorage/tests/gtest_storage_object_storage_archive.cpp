@@ -41,7 +41,6 @@ public:
     [[nodiscard]] DB::ObjectStorageType getType() const override { return DB::ObjectStorageType::Web; }
     [[nodiscard]] std::string getCommonKeyPrefix() const override { return ""; }
     [[nodiscard]] std::string getDescription() const override { return "unknown size test storage"; }
-    [[nodiscard]] std::string getDataLocation() const override { return "unknown size test storage"; }
     [[nodiscard]] bool exists(const DB::StoredObject &) const override { return true; }
 
     [[nodiscard]] DB::ObjectMetadata getObjectMetadata(const std::string &, bool) const override { return makeMetadata(); }

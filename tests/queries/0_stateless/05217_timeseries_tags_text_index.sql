@@ -36,9 +36,9 @@ WHERE explain LIKE '%__text_index_tags_idx_equals%';
 
 SELECT 'PromQL selector uses the index';
 -- The tags subquery is evaluated while building the `IN` set and is absent from `EXPLAIN`.
-SELECT arrayJoin(samples).2 AS value FROM timeSeriesSelector(ts_text, 'test_metric{job="worker"}', min_time = 999, max_time = 1000, return_columns = 'id_samples')
+SELECT arrayJoin(samples).2 AS value FROM timeSeriesSelector(ts_text, 'test_metric{job="worker"}', 999, 1000, 'samples')
 SETTINGS log_comment = 'timeseries_tags_text_index_selector';
-SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="worker"}', time = 1000)
+SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="worker"}', 1000)
 SETTINGS log_comment = 'timeseries_tags_text_index_promql';
 SYSTEM FLUSH LOGS query_log;
 SELECT count() = 2 AND min(ProfileEvents['TextIndexUsedEmbeddedPostings'] + ProfileEvents['TextIndexReadPostings'] > 0)
@@ -47,17 +47,17 @@ WHERE type = 'QueryFinish' AND current_database = currentDatabase()
     AND log_comment IN ('timeseries_tags_text_index_selector', 'timeseries_tags_text_index_promql');
 
 SELECT 'exact PromQL match with and without the index';
-SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="api"}', time = 1000) ORDER BY value;
-SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="api"}', time = 1000) ORDER BY value SETTINGS use_skip_indexes = 0;
+SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="api"}', 1000) ORDER BY value;
+SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="api"}', 1000) ORDER BY value SETTINGS use_skip_indexes = 0;
 
 SELECT 'multiple labels';
-SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="api",zone="west"}', time = 1000);
+SELECT value FROM prometheusQuery(ts_text, 'test_metric{job="api",zone="west"}', 1000);
 
 SELECT 'missing and empty labels';
-SELECT value FROM prometheusQuery(ts_text, 'test_metric{job=""}', time = 1000) ORDER BY value;
-SELECT count() FROM prometheusQuery(ts_text, 'test_metric{missing="api"}', time = 1000);
-SELECT value FROM prometheusQuery(ts_text, 'test_metric{job!="api"}', time = 1000) ORDER BY value;
-SELECT value FROM prometheusQuery(ts_text, 'test_metric{job=~"api|worker"}', time = 1000) ORDER BY value;
+SELECT value FROM prometheusQuery(ts_text, 'test_metric{job=""}', 1000) ORDER BY value;
+SELECT count() FROM prometheusQuery(ts_text, 'test_metric{missing="api"}', 1000);
+SELECT value FROM prometheusQuery(ts_text, 'test_metric{job!="api"}', 1000) ORDER BY value;
+SELECT value FROM prometheusQuery(ts_text, 'test_metric{job=~"api|worker"}', 1000) ORDER BY value;
 
 SELECT 'copy and reattach';
 CREATE TABLE ts_text_copy AS ts_text;
@@ -86,7 +86,7 @@ SELECT count() FROM system.data_skipping_indices
 WHERE database = currentDatabase() AND table =
     (SELECT concat('.inner_id.tags.', toString(uuid)) FROM system.tables WHERE database = currentDatabase() AND name = 'ts_text_old');
 INSERT INTO ts_text_old (metric_name, tags, samples) VALUES ('test_metric', {'job':'api'}, [(1000, 1.)]);
-SELECT value FROM prometheusQuery(ts_text_old, 'test_metric{job="api"}', time = 1000);
+SELECT value FROM prometheusQuery(ts_text_old, 'test_metric{job="api"}', 1000);
 DROP TABLE ts_text_old;
 
 SELECT 'non-MergeTree tags target';

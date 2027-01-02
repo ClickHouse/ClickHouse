@@ -124,12 +124,13 @@ public:
         return children[column_transformers_child_index];
     }
 
-    /// Returns true if matcher match column, false otherwise.
-    /// A regexp is compared with `column_name`, names written in the query are compared with `name_key`.
-    bool isMatchingColumn(const std::string & column_name, const std::string & name_key);
+    /// Returns true if matcher match column name, false otherwise
+    bool isMatchingColumn(const std::string & column_name);
 
-    /// Returns true if `EXCEPT` removes the column or `REPLACE` substitutes it (an `APPLY` before them uses the column)
-    [[nodiscard]] bool isColumnDiscardedByTransformers(const std::string & column_name, const std::string & name_key) const;
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::MATCHER;
+    }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 

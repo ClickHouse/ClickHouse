@@ -29,14 +29,10 @@ class ConditionSelectivityEstimator : public WithContext
     {
         Float64 true_sel;
         Float64 null_sel;
-        /// A default factor stood in for statistics somewhere in this selectivity.
-        bool uses_default = false;
 
         Selectivity() : true_sel(0), null_sel(0) {}
         explicit Selectivity(Float64 true_sel_) : true_sel(true_sel_), null_sel(0) {}
-        Selectivity(Float64 true_sel_, Float64 null_sel_, bool uses_default_ = false)
-            : true_sel(true_sel_), null_sel(null_sel_), uses_default(uses_default_) {}
-        [[nodiscard]] static Selectivity fromDefaultFactor(Float64 true_sel_) { return {true_sel_, 0, true}; }
+        Selectivity(Float64 true_sel_, Float64 null_sel_) : true_sel(true_sel_), null_sel(null_sel_) {}
         [[nodiscard]] Selectivity applyNot() const;
         [[nodiscard]] Selectivity applyOr(const Selectivity & other) const;
         [[nodiscard]] Selectivity applyAnd(const Selectivity & other) const;
@@ -157,11 +153,6 @@ private:
     [[nodiscard]] Selectivity estimateSelectivityFromSetSize(
         const StorageMetadataPtr & metadata, const String & column_name, const IColumn & set_elements,
         const DataTypePtr & set_type, bool negative) const;
-
-    /// Decides an atom over an expression of one column other than `compared_name` from the column's bounds:
-    /// sets `out` to the whole or an empty range of the column when every row or no row matches.
-    bool decideByColumnBounds(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const;
-
     [[nodiscard]] UInt64 estimateSelectivity(const RPNBuilderTreeNode & node) const;
 
     /// Selectivity of an equality with any of `num_values` values of `type` when no statistics can estimate it.

@@ -1,4 +1,5 @@
 ---
+slug: /best-practices/minimize-optimize-joins
 sidebarTitle: 'Minimize and optimize JOINs'
 title: 'Minimize and optimize JOINs'
 description: 'Document describing best practices for using JOINs in ClickHouse'
@@ -46,7 +47,7 @@ Follow these best practices to improve JOIN performance:
 ## Choosing the optimal JOIN algorithm {#choosing-the-optimal-join-algorithm}
 
 ClickHouse supports several JOIN algorithms that trade off between speed and memory.
-The default value of [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm) is `direct,hash,inequality`, and ClickHouse selects the first applicable algorithm for the JOIN type, strictness, condition, and table engine. Consider changing it only after reducing both inputs and when measurements on representative data show that a different memory or execution strategy is needed. For algorithm execution details and supported JOIN types, see [JOIN algorithms](/concepts/features/operations/select/join-algorithms).
+The default value of [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm) is `direct,hash,ie_join`, and ClickHouse selects the first applicable algorithm for the JOIN type, strictness, condition, and table engine. Consider changing it only after reducing both inputs and when measurements on representative data show that a different memory or execution strategy is needed. For algorithm execution details and supported JOIN types, see [JOIN algorithms](/concepts/features/operations/select/join-algorithms).
 
 If your key optimization metric is performance and you're looking to execute the join as fast as possible, then you can use the following decision tree for choosing the right join algorithm:
 
@@ -169,8 +170,6 @@ If you want to optimize a join for the lowest memory usage instead of the fastes
 
 ## JOIN optimization examples {#join-optimization-examples}
 
-Run the examples on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). The timings below come from the original benchmark and will vary on Play.
-
 The following examples use the [Stack Overflow dataset](/getting-started/example-datasets/stackoverflow) and apply the recommendations progressively.
 The measurements below are medians from five runs on a ClickHouse Cloud service running ClickHouse 26.8.1 with `max_threads = 4`. Each query was warmed once, the query order was alternated, and `use_query_cache` and `use_query_condition_cache` were disabled.
 
@@ -181,8 +180,8 @@ This query counts posts that do not mention ClickHouse but have at least one com
 
 ```sql
 SELECT count()
-FROM datasets.stackoverflow_posts AS p
-ANY INNER JOIN datasets.stackoverflow_comments AS c ON p.Id = c.PostId
+FROM stackoverflow.posts AS p
+ANY INNER JOIN stackoverflow.comments AS c ON p.Id = c.PostId
 WHERE
     p.Title != ''
     AND p.Title NOT ILIKE '%clickhouse%'
@@ -196,7 +195,7 @@ The query needs only the existence of a matching comment. An `IN` subquery avoid
 
 ```sql
 SELECT count()
-FROM datasets.stackoverflow_posts
+FROM stackoverflow.posts
 WHERE
     Title != ''
     AND Title NOT ILIKE '%clickhouse%'
@@ -204,7 +203,7 @@ WHERE
     AND Id IN
     (
         SELECT PostId
-        FROM datasets.stackoverflow_comments
+        FROM stackoverflow.comments
         WHERE Text ILIKE '%clickhouse%'
     )
 ```
@@ -220,8 +219,8 @@ This query counts up-votes for Java-related posts created since 2020. The date c
 
 ```sql
 SELECT countIf(v.VoteTypeId = 2) AS upvotes
-FROM datasets.stackoverflow_posts AS p
-INNER JOIN datasets.stackoverflow_votes AS v ON p.Id = v.PostId
+FROM stackoverflow.posts AS p
+INNER JOIN stackoverflow.votes AS v ON p.Id = v.PostId
 WHERE
     p.CreationDate >= '2020-01-01'
     AND v.CreationDate >= '2020-01-01'
@@ -234,14 +233,14 @@ Only the existence of a matching post is required for each vote, so the JOIN can
 
 ```sql
 SELECT count() AS upvotes
-FROM datasets.stackoverflow_votes
+FROM stackoverflow.votes
 WHERE
     VoteTypeId = 2
     AND CreationDate >= '2020-01-01'
     AND PostId IN
     (
         SELECT Id
-        FROM datasets.stackoverflow_posts
+        FROM stackoverflow.posts
         WHERE
             CreationDate >= '2020-01-01'
             AND has(arrayFilter(t -> t != '', splitByChar('|', Tags)), 'java')

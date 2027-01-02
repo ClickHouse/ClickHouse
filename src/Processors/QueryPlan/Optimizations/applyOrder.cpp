@@ -2,10 +2,8 @@
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 #include <Processors/QueryPlan/AggregatingStep.h>
-#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -19,7 +17,7 @@
 
 #include <Functions/IFunction.h>
 #include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/JoinSpec.h>
+#include <Interpreters/TableJoin.h>
 
 
 namespace DB
@@ -68,40 +66,70 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
     if (merge_join->isParallel())
         return {};
 
-    const auto & join_spec = merge_join->getJoinSpec();
-    const auto kind = join_spec.kind;
+    const auto & table_join = merge_join->getTableJoin();
+    const auto kind = table_join.kind();
     if (!isInner(kind) && !isLeft(kind) && !isRight(kind))
         return {};
 
-    const size_t ordered_child = isRight(kind) ? 1 : 0;
-    const auto & clause = join_spec.getOnlyClause();
-    const auto key_names = join_spec.getKeyNames(clause, isRight(kind) ? JoinTableSide::Right : JoinTableSide::Left);
+    /// With `swap_streams` the plan's right child feeds the algorithm's left input and vice versa.
+    const size_t algorithm_left_child = join_step.swap_streams ? 1 : 0;
+    const size_t ordered_child = isRight(kind) ? 1 - algorithm_left_child : algorithm_left_child;
+    const auto & clause = table_join.getOnlyClause();
+    const Names & key_names = isRight(kind) ? clause.key_names_right : clause.key_names_left;
 
     const auto & ordered_input_header = *join_step.getInputHeaders()[ordered_child];
     auto sort_description
         = getCollationAwareSortPrefixInColumns(children_properties[ordered_child].sort_description, key_names, ordered_input_header);
 
-    /// Keep the key columns that reach the output under their own, unambiguous name:
-    /// a name that both inputs carry does not say which of the two columns the output has.
+    /// Keep the key columns that reach the output under their own, unambiguous name. The legacy planner lets
+    /// both inputs carry a column of the same name - `JOIN ... USING (k)` is the common shape - and renames
+    /// the copy of the right side out of the way (`TableJoin::renamedRightColumnName`), so a name carried by
+    /// both inputs denotes the column of the left side in the output. That is the ordered column itself when
+    /// the left side is the ordered one, and a different column when the right side is: there the ordered key
+    /// reaches the output under its renamed name, which is not the name we are sorted by.
+    const bool ordered_side_is_left = ordered_child == algorithm_left_child;
     const auto & output_header = *join_step.getOutputHeader();
     const auto & other_input_header = *join_step.getInputHeaders()[1 - ordered_child];
+
+    /// A name carried by both inputs does denote the ordered column of the right side in one case: when the
+    /// renamed copy of the right key is not selected, the legacy planner merges the two key columns of a
+    /// `USING` clause into the single output column of the left side, and `MergeJoinAlgorithm` fills it from
+    /// the right key for the rows that have no match on the left (`TableJoin::leftToRightKeyRemap`). For a
+    /// RIGHT join the left key column then holds the value of the right key on every row, so the ordered key
+    /// does reach the output - only under the name of the left key, while the renamed right copy is the
+    /// column that carries defaults there.
+    NameToNameMap right_key_to_merged_output;
+    if (isRight(kind))
+    {
+        for (const auto & [left_key, right_key] : table_join.leftToRightKeyRemap())
+            right_key_to_merged_output.emplace(right_key, left_key);
+    }
 
     /// Every row of an INNER join has equal keys on both sides, so a key of the other side carries the same
     /// order as the ordered key it is compared with. That matters when the ordered key itself is not needed
     /// above the join and only the other one is kept, as in `a JOIN b ON a.id = b.id JOIN c ON b.id = c.id`.
     /// It does not hold for the last key of an ASOF join, which is not compared for equality.
     NameToNameMap ordered_key_to_equal_key;
-    if (isInner(kind) && join_spec.strictness != JoinStrictness::Asof)
+    if (isInner(kind) && table_join.strictness() != JoinStrictness::Asof)
     {
-        for (const auto & key : clause.keys)
-            ordered_key_to_equal_key.emplace(
-                join_spec.left_header->getByPosition(key.left).name, join_spec.right_header->getByPosition(key.right).name);
+        for (size_t i = 0; i < clause.key_names_left.size(); ++i)
+            ordered_key_to_equal_key.emplace(clause.key_names_left[i], clause.key_names_right[i]);
     }
 
     size_t num_columns_in_output = 0;
     for (; num_columns_in_output < sort_description.size(); ++num_columns_in_output)
     {
         auto & name = sort_description[num_columns_in_output].column_name;
+
+        if (auto it = right_key_to_merged_output.find(name); it != right_key_to_merged_output.end())
+        {
+            /// The merged column is the ordered one under the name of the other side, so the check for a key
+            /// shadowed by that side does not apply to it.
+            if (!output_header.has(it->second))
+                break;
+            name = it->second;
+            continue;
+        }
 
         if (!output_header.has(name))
         {
@@ -112,7 +140,7 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
             name = it->second;
             continue;
         }
-        if (other_input_header.has(name))
+        if (other_input_header.has(name) && (!ordered_side_is_left || table_join.renamedRightColumnName(name) == name))
             break;
     }
     sort_description.resize(num_columns_in_output);
@@ -201,21 +229,6 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         return std::move(*properties);
     }
 
-    if (const auto * array_join_step = typeid_cast<const ArrayJoinStep *>(parent->step.get()))
-    {
-        /// replicated rows keep their order, an expanded column does not
-        const auto & header = *array_join_step->getOutputHeader();
-        const auto & joined_columns = array_join_step->getColumns();
-        auto & description = properties->sort_description;
-        description.erase(
-            std::ranges::find_if(description, [&](const SortColumnDescription & column)
-            {
-                return !header.has(column.column_name) || std::ranges::contains(joined_columns, column.column_name);
-            }),
-            description.end());
-        return std::move(*properties);
-    }
-
     if (auto * sorting_step = typeid_cast<SortingStep *>(parent->step.get()))
     {
         if (optimization_settings.optimize_sorting_by_input_stream_properties
@@ -247,16 +260,8 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, limit_by_step->getColumns(), *limit_by_step->getInputHeaders().front());
-        if (prefix.size() == limit_by_step->getColumnPositions().size())
+        if (prefix.size() == limit_by_step->getColumns().size())
             limit_by_step->applyOrder(prefix);
-
-        /// `LIMIT BY` never breaks global order: the steps above may rely on it, so a spilling `LIMIT BY` has to
-        /// restore the order after the spill (see `LimitByStep::preserveInputOrder`). An empty description
-        /// carries no order to preserve. An order that the planner recorded for the `ORDER BY` of the query
-        /// is kept: this description lacks the columns that the steps below drop, so restoring by it alone
-        /// could break the requested order, while restoring the recorded order also keeps this one.
-        if (!properties->sort_description.empty() && !limit_by_step->preservesInputOrder())
-            limit_by_step->preserveInputOrder(properties->sort_description);
 
         return std::move(*properties);
     }
@@ -268,7 +273,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, negative_limit_by_step->getColumns(), *negative_limit_by_step->getInputHeaders().front());
-        if (prefix.size() == negative_limit_by_step->getColumnPositions().size())
+        if (prefix.size() == negative_limit_by_step->getColumns().size())
             negative_limit_by_step->applyOrder(prefix);
 
         return std::move(*properties);
@@ -291,25 +296,6 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
     {
         if (transforming->getDataStreamTraits().preserves_sorting)
             return std::move(*properties);
-
-        /// Propagate the leading keys that `FillingStep` keeps sorted. Collated keys stay in: consumers that need
-        /// equal values to be adjacent (`DISTINCT`, `LIMIT BY`) drop them themselves.
-        if (const auto * filling_step = typeid_cast<const FillingStep *>(transforming))
-        {
-            const auto & filling_description = filling_step->getSortDescription();
-            const size_t preserved = std::min(filling_step->getPreservedSortPrefixSize(), properties->sort_description.size());
-
-            SortDescription prefix;
-            for (size_t i = 0; i < preserved; ++i)
-            {
-                if (properties->sort_description[i].column_name != filling_description[i].column_name)
-                    break;
-                prefix.push_back(properties->sort_description[i]);
-            }
-
-            if (!prefix.empty())
-                return {std::move(prefix), properties->sort_scope};
-        }
     }
 
     if (auto * union_step = typeid_cast<UnionStep *>(parent->step.get()))

@@ -104,17 +104,12 @@ void ReadPipeline::needGather()
     gather = true;
 }
 
-void ReadPipeline::needFilesystemCache(
-    FileCachePtr cache,
-    String storage_hash,
-    FilesystemCacheSettings cache_settings,
-    std::shared_ptr<FilesystemCacheLog> cache_log)
+void ReadPipeline::needFilesystemCache(FileCachePtr cache, FilesystemCacheSettings cache_settings, std::shared_ptr<FilesystemCacheLog> cache_log)
 {
     filesystem_caches.push_back(FilesystemCacheStage{
         .cache = std::move(cache),
         .cache_log = std::move(cache_log),
         .cache_settings = std::move(cache_settings),
-        .storage_hash = std::move(storage_hash),
         .custom_cache_key = std::nullopt,
         .custom_origin = std::nullopt});
 }
@@ -130,7 +125,6 @@ void ReadPipeline::needFilesystemCache(
         .cache = std::move(cache),
         .cache_log = std::move(cache_log),
         .cache_settings = std::move(cache_settings),
-        .storage_hash = {},
         .custom_cache_key = std::move(cache_key),
         .custom_origin = std::move(origin)});
 }
@@ -330,7 +324,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         chassert(it->cache);
         cache_chain.push_back(std::make_shared<DiskCacheProvider>(
             it->cache, it->cache_settings, settings.local_throttler,
-            it->storage_hash, it->custom_cache_key, it->custom_origin));
+            it->custom_cache_key, it->custom_origin));
     }
 
     auto executor = std::make_unique<ReaderExecutor>(
@@ -414,7 +408,6 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
              cache_io_scheduling,
              cache = dc.cache,
              cache_log = dc.cache_log,
-             storage_hash = dc.storage_hash,
              custom_key = dc.custom_cache_key,
              custom_origin = dc.custom_origin,
              query_id](
@@ -424,7 +417,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
             if (!canUseFilesystemCache(object))
                 return prev_creator(restricted_seek, object);
 
-            auto cache_key = custom_key.value_or(FileCacheKey::fromObject(storage_hash, object.remote_path));
+            auto cache_key = custom_key.value_or(FileCacheKey::fromPath(object.remote_path));
             auto origin = custom_origin.value_or(cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
             /// Copy, not move: gather_creator may be called multiple times (once per object).
@@ -650,7 +643,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
         {
             const auto & dc = filesystem_caches[i];
             auto fs_cache_settings = dc.cache_settings;
-            auto cache_key = dc.custom_cache_key.value_or(FileCacheKey::fromObject(dc.storage_hash, object.remote_path));
+            auto cache_key = dc.custom_cache_key.value_or(FileCacheKey::fromPath(object.remote_path));
             auto origin = dc.custom_origin.value_or(dc.cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
             impl_creator = [
@@ -688,7 +681,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
         /// The impl_creator now produces the full inner cache chain.
         const auto & outermost = filesystem_caches.back();
         auto fs_cache_settings = outermost.cache_settings;
-        auto cache_key = outermost.custom_cache_key.value_or(FileCacheKey::fromObject(outermost.storage_hash, object.remote_path));
+        auto cache_key = outermost.custom_cache_key.value_or(FileCacheKey::fromPath(object.remote_path));
         auto origin = outermost.custom_origin.value_or(outermost.cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
         return std::make_unique<CachedOnDiskReadBufferFromFile>(
@@ -841,27 +834,12 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapAsyncPrefetch(std::uni
 std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique_ptr<ReadBufferFromFileBase> impl) const
 {
     /// -- Stage 6: Decryption (may have multiple layers for double encryption) --
+#if USE_SSL
     const size_t layers = std::ranges::count_if(decryption_stages, [](const auto & dec) { return dec.key_finder != nullptr; });
 
     /// Bound the source before reading the headers. Every encryption layer adds a header in front of the data it wraps.
-    /// Bounding the header reads to the headers keeps a filesystem cache below from creating a segment for the header
-    /// read that spans the caller's range (it aligns segments outward to its boundary). Without such a cache the bound
-    /// would only change which bytes a request covers, not the caching, and a view's reads of one file share no stream:
-    /// a per-read header bound would make each read start at the file's beginning. So split the header read off only
-    /// when a filesystem cache is below; without one, leave the header read as the plain case does.
-    const bool cache_below = !filesystem_caches.empty();
-    ReadBufferFromFileBase * bounded_source = nullptr;
-    if (layers && bound_encryption_header_read && cache_below)
-    {
-        const size_t headers_size = layers * FileEncryption::Header::kSize;
-        impl->setReadUntilPosition(headers_size);
-        impl->setReadBounds(0, headers_size);
-        bounded_source = impl.get();
-    }
-    else if (layers && initial_read_until_position)
-    {
+    if (initial_read_until_position && layers)
         impl->setReadUntilPosition(*initial_read_until_position + layers * FileEncryption::Header::kSize);
-    }
 
     /// The header of a file never changes: the cache is only set for disks where every write creates a new blob, so it is
     /// keyed by the blob path. With a cached header the source is not read here, and `ReadBufferFromEncryptedFile` moves it
@@ -915,11 +893,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             key,
             header);
     }
-
-    /// The header bounds would otherwise stay for the buffer's lifetime and cut the cache's segments of later reads at
-    /// their ends. Bounds of the whole file act as none, and a caller sets its own later.
-    if (bounded_source)
-        bounded_source->setReadBounds(0, bounded_source->getFileSize());
+#endif
     return impl;
 }
 

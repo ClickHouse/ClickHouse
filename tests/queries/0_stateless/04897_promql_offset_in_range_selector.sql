@@ -20,19 +20,19 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
 
 -- The failing case: offset in a range selector, instant query (default timestamps are DateTime64(3)).
 SELECT 'rate with offset, instant:';
-SELECT tags, timestamp, value FROM prometheusQuery(ts, 'rate(m[2m] offset 5m)', time = 1000420) ORDER BY ALL;
+SELECT tags, timestamp, value FROM prometheusQuery(ts, 'rate(m[2m] offset 5m)', 1000420) ORDER BY ALL;
 
 -- `rate(m[2m] offset 5m)` evaluated at T must equal `rate(m[2m])` evaluated at T - 300.
 SELECT 'offset is equivalent to shifting the evaluation time:';
-SELECT (SELECT groupArray(value) FROM prometheusQuery(ts, 'rate(m[2m] offset 5m)', time = 1000420))
-     = (SELECT groupArray(value) FROM prometheusQuery(ts, 'rate(m[2m])', time = 1000120));
+SELECT (SELECT groupArray(value) FROM prometheusQuery(ts, 'rate(m[2m] offset 5m)', 1000420))
+     = (SELECT groupArray(value) FROM prometheusQuery(ts, 'rate(m[2m])', 1000120));
 
 SELECT 'increase with offset, range:';
-SELECT tags, samples FROM prometheusQuery(ts, 'increase(m[2m] offset 1m)', start_time = 1000180, end_time = 1000300, step = 60) ORDER BY ALL;
+SELECT tags, samples FROM prometheusQueryRange(ts, 'increase(m[2m] offset 1m)', 1000180, 1000300, 60) ORDER BY ALL;
 
 -- Instant-vector offset took a different code path and worked before; keep it covered.
 SELECT 'plain vector offset, range:';
-SELECT tags, samples FROM prometheusQuery(ts, 'm offset 5m', start_time = 1000300, end_time = 1000400, step = 100) ORDER BY ALL;
+SELECT tags, samples FROM prometheusQueryRange(ts, 'm offset 5m', 1000300, 1000400, 100) ORDER BY ALL;
 
 DROP TABLE ts;
 
@@ -46,6 +46,6 @@ INSERT INTO ts_ns (metric_name, tags, samples) VALUES
     ('n', map(), [(toDateTime64('1970-01-12 13:46:40.000000001', 9, 'UTC'), 10.0), (toDateTime64('1970-01-12 13:47:40.000000001', 9, 'UTC'), 20.0)]);
 
 SELECT 'nanosecond timestamps, sub-second offset:';
-SELECT tags, timestamp, value FROM prometheusQuery(ts_ns, 'last_over_time(n[2m] offset 500ms)', time = 1000160.5) ORDER BY ALL;
+SELECT tags, timestamp, value FROM prometheusQuery(ts_ns, 'last_over_time(n[2m] offset 500ms)', 1000160.5) ORDER BY ALL;
 
 DROP TABLE ts_ns;

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Core/UUID.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 
 #include <memory>
 #include <mutex>

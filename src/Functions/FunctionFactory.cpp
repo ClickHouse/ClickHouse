@@ -50,8 +50,6 @@ void FunctionFactory::registerFunction(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the function name '{}' is already registered as alias",
                         name);
 
-    registerNameIgnoringCase(name);
-
     if (case_sensitiveness == Case::Insensitive)
     {
         if (!case_insensitive_functions.emplace(function_name_lowercase, FunctionFactoryData{creator, documentation}).second)
@@ -92,21 +90,18 @@ FunctionOverloadResolverPtr FunctionFactory::getImpl(
 {
     auto res = tryGetImpl(name, context);
     if (!res)
-        throwUnknownFunction(name);
+    {
+        String extra_info;
+        if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
+            extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
+
+        auto hints = this->getHints(name);
+        if (!hints.empty())
+            throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
+        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
+    }
 
     return res;
-}
-
-void FunctionFactory::throwUnknownFunction(const std::string & name) const
-{
-    String extra_info;
-    if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
-        extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
-
-    auto hints = this->getHints(name);
-    if (!hints.empty())
-        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
-    throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
 }
 
 Strings FunctionFactory::getAllNames() const
@@ -195,17 +190,10 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
 
 FunctionOverloadResolverPtr FunctionFactory::tryGet(
     const std::string & name,
-    ContextPtr context,
-    Case case_sensitiveness) const
+    ContextPtr context) const
 {
-    if (auto impl = tryGetImpl(name, context))
-        return impl;
-
-    if (case_sensitiveness == Case::Insensitive)
-        if (auto registered_name = tryGetNameIgnoringCase(name))
-            return tryGetImpl(*registered_name, context);
-
-    return nullptr;
+    auto impl = tryGetImpl(name, context);
+    return impl ? std::move(impl) : nullptr;
 }
 
 FunctionFactory & FunctionFactory::instance()

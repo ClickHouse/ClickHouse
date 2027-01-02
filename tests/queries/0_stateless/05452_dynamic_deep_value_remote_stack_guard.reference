@@ -6,8 +6,4 @@ send 2000: ok
 receive 2000: ok
 send 4000: ok
 receive 4000: ok
-type name below 0 levels: ok
-type name below 140 levels: ok
-type name below 160 levels: ok
-type name below 210 levels: ok
 1

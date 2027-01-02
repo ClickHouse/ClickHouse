@@ -3,7 +3,6 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Access/Common/RowPolicyDefs.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -39,7 +38,7 @@ protected:
 class ASTRowPolicyNames : public IAST, public ASTQueryWithOnCluster
 {
 public:
-    VectorWithMemoryTracking<RowPolicyName> full_names;
+    std::vector<RowPolicyName> full_names;
     Strings toStrings() const;
 
     String getID(char) const override { return "RowPolicyNames"; }

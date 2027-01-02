@@ -9,7 +9,7 @@ Sorting (Sorting for ORDER BY)
       Parts: 2 | Granules: 48
       Output: _partition_id, _block_number, _block_offset, a
       Prewhere filter
-      Prewhere filter column: _partition_id = \'all\' AND _block_number <= 6 AND (_block_number > 3 OR _block_number = 3 AND _block_offset > 15)
+      Prewhere filter column:  _partition_id = \'all\' AND _block_number <= 6 AND (_block_number > 3 OR _block_number = 3 AND _block_offset > 15)
       Indexes:
         Min-Max
           Keys:
@@ -42,7 +42,7 @@ Sorting (Sorting for ORDER BY)
    │        Parts: 3 | Granules: 80
    │        Output: _partition_id, _block_number, _block_offset, a
    │        Prewhere filter
-   │        Prewhere filter column: (_block_number > 3 OR _block_number = 3 AND _block_offset > 15) AND _block_number <= 8 AND _partition_id = \'all\'
+   │        Prewhere filter column:  (_block_number > 3 OR _block_number = 3 AND _block_offset > 15) AND _block_number <= 8 AND _partition_id = \'all\'
    │        Indexes:
    │          Min-Max
    │            Keys:
@@ -56,15 +56,15 @@ Sorting (Sorting for ORDER BY)
    │            Parts: 3/3
    │            Granules: 80/80
    │          Skip
-   │            Name: auto_minmax_index__block_number
-   │            Description: minmax GRANULARITY 1
-   │            Condition: and(or((_block_number in [3, 3]), (_block_number in [4, +Inf))), (_block_number in (-Inf, 8]))
-   │            Parts: 3/3
-   │            Granules: 80/80
-   │          Skip
    │            Name: auto_minmax_index__block_offset
    │            Description: minmax GRANULARITY 1
    │            Condition: true
+   │            Parts: 3/3
+   │            Granules: 80/80
+   │          Skip
+   │            Name: auto_minmax_index__block_number
+   │            Description: minmax GRANULARITY 1
+   │            Condition: and(or((_block_number in [3, 3]), (_block_number in [4, +Inf))), (_block_number in (-Inf, 8]))
    │            Parts: 3/3
    │            Granules: 80/80
    │          Skip
@@ -88,7 +88,7 @@ Sorting (Sorting for ORDER BY)
          Parts: 2 | Granules: 64
          Output: _partition_id, _block_number, _block_offset, a
          Prewhere filter
-         Prewhere filter column: _partition_id = \'all\' AND _block_number <= 8 AND (_block_number > 3 OR _block_number = 3 AND _block_offset > 15)
+         Prewhere filter column:  _partition_id = \'all\' AND _block_number <= 8 AND (_block_number > 3 OR _block_number = 3 AND _block_offset > 15)
          Indexes:
            Min-Max
              Keys:

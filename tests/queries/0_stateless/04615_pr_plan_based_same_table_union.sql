@@ -1,7 +1,9 @@
 -- Tags: no-parallel-replicas
--- Plan-based parallel replicas over a UNION ALL whose branches read the same table: the union ships as one fragment,
--- and each read of the table is coordinated as its own stream. Results must match non-parallel execution
--- (UNION ALL counts the rows twice).
+-- Regression test for plan-based parallel replicas over a UNION ALL whose branches read the SAME table.
+-- Such a union must not be combined into one distributed fragment: the parallel-replicas coordinator
+-- drives every read of a fragment and cannot distinguish duplicate announcements for one table (mirrors
+-- StorageView's duplicate-table guard). applyParallelReplicas leaves it local instead. Results must match
+-- non-parallel execution (UNION ALL counts the rows twice). See PR #111063 review.
 
 DROP TABLE IF EXISTS t_pr_stu;
 DROP VIEW IF EXISTS v_pr_stu;
@@ -23,7 +25,7 @@ SET automatic_parallel_replicas_mode = 0;
 SELECT count(), sum(a) FROM (SELECT a FROM t_pr_stu UNION ALL SELECT a FROM t_pr_stu);
 SELECT count(), sum(a) FROM v_pr_stu;
 
--- Plan shape: the same-table union is shipped as a distributed fragment.
+-- Plan shape: the same-table union is NOT shipped as a distributed fragment (no remote read).
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') > 0 AS has_remote_read
 FROM (EXPLAIN optimize = 1, description = 0 SELECT a FROM t_pr_stu UNION ALL SELECT a FROM t_pr_stu);
 

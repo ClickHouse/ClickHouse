@@ -3,9 +3,6 @@
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
 
-#include <atomic>
-#include <limits>
-
 namespace DB
 {
 
@@ -29,8 +26,8 @@ public:
     /// Requests to increase the size of a running allocation by `increase_size`.
     /// The request is processed by the scheduler thread.
     /// On approval `ResourceAllocation::increaseApproved` will be called.
-    /// `increase_size` must be positive. A `non_evicting` increase may be refused instead, see `IncreaseRequest::non_evicting`.
-    virtual void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size, bool non_evicting) = 0;
+    /// `increase_size` must be positive.
+    virtual void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size) = 0;
 
     /// Requests to decrease the size of a running allocation by `decrease_size`.
     /// The request is processed by the scheduler thread.
@@ -65,27 +62,10 @@ public:
     /// On completion `ResourceAllocation::decreaseApproved` (with `removing_allocation=true`) will be called.
     virtual void removeAllocation(ResourceAllocation & allocation) = 0;
 
-    /// Requests to cancel an allocation only if it is still pending (e.g. on an admission timeout).
-    /// If it is pending, it is removed asynchronously by the scheduler thread, which calls
-    /// `ResourceAllocation::allocationFailed` unless the allocation is admitted first.
-    /// An admitted allocation is kept: `ResourceAllocation::increaseApproved` has been or will be called.
-    /// Either way, exactly one of these two callbacks tells the owner the outcome.
-    virtual void cancelPendingAllocation(ResourceAllocation & allocation) = 0;
-
     /// Kills all the resource allocations in the queue, fails all pending requests
     /// and marks the queue as unusable. Any further calls will throw an exception.
     /// Can only be called from the scheduler thread.
     virtual void purgeQueue() = 0;
-
-    /// Called by a limit on the scheduler thread, see `IncreaseRequest::non_evicting`.
-    void refuseIncrease(IncreaseRequest & request)
-    {
-        request.refused = true;
-        scheduleActivation();
-    }
-
-    /// `min_max_allocated`, the lowest `max_memory` of the workloads above, for readers that do not lock the queue.
-    std::atomic<ResourceCost> published_hard_limit{std::numeric_limits<ResourceCost>::max()};
 };
 
 }

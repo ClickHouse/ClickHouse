@@ -56,8 +56,8 @@ public:
     /// Term if the index
     uint64_t term_at(uint64_t index) override;
 
-    /// Serialize entries in interval [index, index + cnt). Throws if the log does not have all of them.
-    nuraft::ptr<nuraft::buffer> pack(uint64_t index, int32_t cnt) override TSA_NO_THREAD_SAFETY_ANALYSIS;
+    /// Serialize entries in interval [index, index + cnt)
+    nuraft::ptr<nuraft::buffer> pack(uint64_t index, int32_t cnt) override;
 
     /// Apply serialized entries starting from index
     void apply_pack(uint64_t index, nuraft::buffer & pack) override;
@@ -81,9 +81,6 @@ public:
     uint64_t size() const;
 
     uint64_t last_durable_index() override;
-
-    /// Wait until all appended logs are durable, without requesting a flush (see `end_of_append_batch`)
-    void waitAllLogsDurable();
 
     /// Flush batch of appended entries
     void end_of_append_batch(uint64_t start_index, uint64_t count) override;

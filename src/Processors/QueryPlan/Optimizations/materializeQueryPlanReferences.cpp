@@ -119,20 +119,20 @@ void materializeQueryPlanReferences(
 
 void optimizeUnusedCommonSubplans(QueryPlan::Node & node)
 {
-    /// Decorrelation can wrap the same plan several times, and the node is visited once, so the whole chain is removed.
-    while (typeid_cast<CommonSubplanStep *>(node.step.get()))
-    {
-        if (node.children.size() != 1)
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Expected CommonSubplanStep to have exactly one child, but got {}",
-                node.children.size());
+    auto * common_subplan = typeid_cast<CommonSubplanStep *>(node.step.get());
+    if (!common_subplan)
+        return;
 
-        auto * child = node.children[0];
+    if (node.children.size() != 1)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Expected CommonSubplanStep to have exactly one child, but got {}",
+            node.children.size());
 
-        node.step = std::move(child->step);
-        node.children = std::move(child->children);
-    }
+    auto * child = node.children[0];
+
+    node.step = std::move(child->step);
+    node.children = std::move(child->children);
 }
 
 }

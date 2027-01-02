@@ -1,6 +1,7 @@
 ---
 description: 'Documentation for ARRAY JOIN Clause'
 sidebarTitle: 'ARRAY JOIN'
+slug: /sql-reference/statements/select/array-join
 title: 'ARRAY JOIN'
 doc_type: 'reference'
 ---
@@ -99,11 +100,11 @@ This function is normally used with `ARRAY JOIN`. It allows counting something j
 SELECT
     count() AS Reaches,
     countIf(num = 1) AS Hits
-FROM datasets.metrica_hits
+FROM test.hits
 ARRAY JOIN
     GoalsReached,
     arrayEnumerate(GoalsReached) AS num
-WHERE CounterID = 170282
+WHERE CounterID = 160656
 LIMIT 10
 ```
 
@@ -119,8 +120,8 @@ In this example, Reaches is the number of conversions (the strings received afte
 SELECT
     sum(length(GoalsReached)) AS Reaches,
     count() AS Hits
-FROM datasets.metrica_hits
-WHERE (CounterID = 170282) AND notEmpty(GoalsReached)
+FROM test.hits
+WHERE (CounterID = 160656) AND notEmpty(GoalsReached)
 ```
 
 ```text
@@ -140,28 +141,28 @@ SELECT
     Goals.ID AS GoalID,
     sum(Sign) AS Reaches,
     sumIf(Sign, num = 1) AS Visits
-FROM datasets.metrica_visits
+FROM test.visits
 ARRAY JOIN
     Goals,
     arrayEnumerateUniq(Goals.ID) AS num
-WHERE CounterID = 235712
+WHERE CounterID = 160656
 GROUP BY GoalID
-ORDER BY Reaches DESC, Visits DESC
+ORDER BY Reaches DESC
 LIMIT 10
 ```
 
 ```text
 ┌──GoalID─┬─Reaches─┬─Visits─┐
-│   41937 │    3214 │   1097 │
-│ 3302195 │    3188 │   1097 │
-│   52272 │    2803 │    488 │
-│ 2067254 │    2401 │    365 │
-│ 3718198 │    2396 │    910 │
-│ 1682752 │    2372 │    373 │
-│ 3356218 │    2262 │    812 │
-│ 1808465 │    2262 │    345 │
-│   64754 │    2260 │    799 │
-│ 3275897 │    2256 │    812 │
+│   53225 │    3214 │   1097 │
+│ 2825062 │    3188 │   1097 │
+│   56600 │    2803 │    488 │
+│ 1989037 │    2401 │    365 │
+│ 2830064 │    2396 │    910 │
+│ 1113562 │    2372 │    373 │
+│ 3270895 │    2262 │    812 │
+│ 1084657 │    2262 │    345 │
+│   56599 │    2260 │    799 │
+│ 3271094 │    2256 │    812 │
 └─────────┴─────────┴────────┘
 ```
 

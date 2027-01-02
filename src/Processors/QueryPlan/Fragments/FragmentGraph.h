@@ -99,13 +99,12 @@ struct FragmentGraph
 {
     /// Sorted by id; the fragments of the query precede those of its sets, which get ids after the main fragment of the query.
     VectorWithMemoryTracking<QueryFragment> fragments;
-    /// One edge per exchange and reader fragment, sorted by id and then by reader. Only the result of a common subplan
-    /// has several readers.
+    /// Sorted by id.
     VectorWithMemoryTracking<FragmentExchange> exchanges;
 
     /// Throws `LOGICAL_ERROR` when absent.
     [[nodiscard]] const QueryFragment & getFragment(UInt32 id) const;
-    /// The first edge of the exchange. Throws `LOGICAL_ERROR` when absent.
+    /// Throws `LOGICAL_ERROR` when absent.
     [[nodiscard]] const FragmentExchange & getExchange(UInt32 id) const;
 };
 

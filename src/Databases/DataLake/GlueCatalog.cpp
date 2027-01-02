@@ -45,11 +45,9 @@
 
 
 #include <Databases/DataLake/Common.h>
-#include <Databases/DataLake/StorageCredentialsArguments.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <IO/parseURI.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3Settings.h>
@@ -135,7 +133,6 @@ GlueCatalog::GlueCatalog(
     DB::ContextPtr context_,
     const CatalogSettings & settings_,
     const DB::SecretString & table_engine_definition_,
-    DB::LoadingStrictnessLevel table_definition_mode_,
     bool allow_server_credentials_in_user_queries_)
     : ICatalog("")
     , DB::WithContext(context_)
@@ -143,7 +140,6 @@ GlueCatalog::GlueCatalog(
     , region(settings_.region)
     , settings(settings_)
     , table_engine_definition(table_engine_definition_)
-    , table_definition_mode(table_definition_mode_)
 {
     DB::S3::CredentialsConfiguration creds_config;
     creds_config.use_environment_credentials = true;
@@ -208,7 +204,7 @@ GlueCatalog::GlueCatalog(
             credentials.SetAWSSecretKey("testing");
         }
 
-        Poco::URI uri = DB::parseURI(endpoint);
+        Poco::URI uri(endpoint);
         if (uri.getScheme() == "http")
             poco_config.scheme = Aws::Http::Scheme::HTTP;
     }
@@ -527,17 +523,37 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
 
     if (storage_type == StorageType::S3)
     {
-        /// The credentials of the chain (instance profile, STS assume-role, web-identity, etc.) are temporary, and these are
-        /// only a copy of the current ones. So when they expire in a long query, the same chain is asked for new ones.
-        metadata.setStorageCredentials(
-            DB::S3::toStorageCredentials(credentials_provider->GetAWSCredentials()),
-            std::make_shared<DB::S3::AWSCredentialsSource>(credentials_provider));
+        auto credentials = credentials_provider->GetAWSCredentials();
+        auto s3_creds = std::make_shared<S3Credentials>(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken());
+        metadata.setStorageCredentials(s3_creds);
     }
     else
     {
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Glue catalog support S3 backend for data storage only");
     }
+}
+
+ICatalog::CredentialsRefreshCallback GlueCatalog::getCredentialsConfigurationCallback(
+    const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
+{
+    /// The AWS SDK credentials provider chain (instance profile, STS assume-role,
+    /// web-identity, etc.) refreshes its cached credentials internally before
+    /// expiry. The bug we are fixing is that `setCredentials` captures the result
+    /// of `GetAWSCredentials` once at table-load time and embeds the access key,
+    /// secret, and session token as static literals in the storage args, so the
+    /// S3 client is pinned to a snapshot that goes stale on long reads. This
+    /// callback re-asks the same provider for current credentials each time
+    /// `ReadBufferFromS3` reports an `ExpiredToken`, letting the read recover.
+    return [this, storage_id]() -> std::shared_ptr<IStorageCredentials>
+    {
+        LOG_DEBUG(log, "Refreshing AWS credentials for {} after expired token", storage_id.getNameForLogs());
+        auto credentials = credentials_provider->GetAWSCredentials();
+        return std::make_shared<S3Credentials>(
+            credentials.GetAWSAccessKeyId(),
+            credentials.GetAWSSecretKey(),
+            credentials.GetSessionToken());
+    };
 }
 
 bool GlueCatalog::empty() const
@@ -558,7 +574,6 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     DB::ASTs args;
     if (storage->engine->arguments)
         args = storage->engine->arguments->children;
-    DataLake::rewriteS3CredentialArguments(args);
 
     String storage_endpoint = !settings.storage_endpoint.empty() ? settings.storage_endpoint : encodeLocationForURI(s3_location);
     if (args.empty())
@@ -569,19 +584,20 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     if (args.size() == 1)
     {
         if (table_metadata.hasStorageCredentials())
-            addCredentialsToEngineArgs(args, *table_metadata.getStorageCredentials());
+        {
+            table_metadata.getStorageCredentials()->addCredentialsToEngineArgs(args);
+        }
         else
-            addCredentialsToEngineArgs(args, DB::S3::toStorageCredentials(credentials_provider->GetAWSCredentials()));
+        {
+            auto credentials = credentials_provider->GetAWSCredentials();
+            DataLake::S3Credentials(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken()).addCredentialsToEngineArgs(args);
+        }
     }
 
     auto storage_settings = std::make_shared<DB::DataLakeStorageSettings>();
     storage_settings->loadFromSettingsChanges(settings.allChanged());
     auto configuration = std::make_shared<DB::StorageS3IcebergConfiguration>(storage_settings);
-    /// The engine arguments are the `CREATE DATABASE` arguments passed through verbatim, so the
-    /// fresh-definition validations apply only when the user supplied the database definition
-    /// in this server run (see `DatabaseDataLake::table_definition_mode`).
-    DB::StorageObjectStorageConfiguration::initialize(
-        *configuration, args, getContext(), /* with_table_structure */ false, /* table_id */ nullptr, table_definition_mode);
+    DB::StorageObjectStorageConfiguration::initialize(*configuration, args, getContext(), false);
 
     auto object_storage = configuration->createObjectStorage(getContext(), true, {});
 
@@ -759,7 +775,7 @@ Poco::JSON::Object::Ptr GlueCatalog::getCurrentSchema(const Poco::JSON::Object::
 
     /// Format version 1 metadata may carry a single top-level `schema` instead.
     if (metadata_object->has(DB::Iceberg::f_schema))
-        return DB::Iceberg::parseTableSchemaV1Method(metadata_object).first;
+        return metadata_object->getObject(DB::Iceberg::f_schema);
 
     return nullptr;
 }
@@ -927,12 +943,8 @@ bool GlueCatalog::commitTableUpdate(
         request.SetDatabaseName(namespace_name);
         request.SetTableInput(buildUpdatedTableInput(existing, new_metadata_path, new_schema, new_metadata));
         /// Without it, a delayed retry could move the pointer back and drop the columns of a newer commit.
-        if (!existing.VersionIdHasBeenSet())
-            throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-                "Glue did not return the version of table {}.{}, so the commit of {} cannot be conditional",
-                namespace_name, table_name, new_metadata_path);
-        request.SetVersionId(existing.GetVersionId());
+        if (existing.VersionIdHasBeenSet())
+            request.SetVersionId(existing.GetVersionId());
         bool request_retried = false;
         request.SetRequestRetryHandler([&request_retried](const Aws::AmazonWebServiceRequest &) { request_retried = true; });
 

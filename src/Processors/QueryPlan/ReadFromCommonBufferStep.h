@@ -1,34 +1,29 @@
 #pragma once
 
-#include <Core/UUID.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 
 namespace DB
 {
 
-/** Reads the rows that the `SaveSubqueryResultToBufferStep` with the same buffer id saves to a buffer.
-  * The buffer itself is made when the pipeline is built.
+struct ChunkBuffer;
+using ChunkBufferPtr = std::shared_ptr<ChunkBuffer>;
+
+/** Read data from ChunkBuffer filled by SaveSubqueryResultToBufferStep's.
   * Used to implement result buffering for common subplan.
-  * A distributed plan replaces both steps with an exchange, so it makes no buffer.
   */
 class ReadFromCommonBufferStep : public ISourceStep
 {
 public:
     ReadFromCommonBufferStep(
         const SharedHeader & header_,
-        UUID buffer_id_,
+        ChunkBufferPtr chunk_buffer_,
         size_t max_streams_);
 
     [[nodiscard]] String getName() const override { return "ReadFromCommonBuffer"; }
 
-    [[nodiscard]] QueryPlanStepPtr clone() const override { return std::make_unique<ReadFromCommonBufferStep>(*this); }
-
-    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
-
-    [[nodiscard]] const UUID & getBufferId() const { return buffer_id; }
-
+    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 private:
-    UUID buffer_id;
+    ChunkBufferPtr chunk_buffer;
     size_t max_streams;
 };
 

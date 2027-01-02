@@ -38,11 +38,6 @@ struct IDistinctStrategy : IImplementationStrategy
     [[nodiscard]] virtual Cost estimateOperatorCost(const CostInputs & inputs) const = 0;
 };
 
-struct ICommonBufferStrategy : IImplementationStrategy
-{
-    [[nodiscard]] virtual Cost estimateOperatorCost(const CostInputs & inputs) const = 0;
-};
-
 /// --- Join strategies ---
 
 struct LocalJoinStrategy final : IJoinStrategy
@@ -151,16 +146,6 @@ struct ParallelReadStrategy final : IReadStrategy
 struct ReplicatedReadStrategy final : IReadStrategy
 {
     [[nodiscard]] String getName() const override { return "ReplicatedRead"; }
-    [[nodiscard]] Cost estimateOperatorCost(const CostInputs & inputs) const override;
-};
-
-/// --- Common buffer strategy ---
-
-/// The result of a common subplan goes through temporary files: a `Persisted` exchange that the writer fills once
-/// and each consumer reads in full. The writer and the reader of one buffer must use the same strategy.
-struct TemporaryFilesCommonBufferStrategy final : ICommonBufferStrategy
-{
-    [[nodiscard]] String getName() const override { return "TemporaryFiles"; }
     [[nodiscard]] Cost estimateOperatorCost(const CostInputs & inputs) const override;
 };
 

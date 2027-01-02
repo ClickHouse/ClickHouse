@@ -18,10 +18,6 @@ merge join
 merge join
 -- a chain of four, in whatever tree shape: every input of every merge join is already sorted
 3	6	6
--- the large table alone joins cheaper with a hash join, but merging it keeps the result sorted for the other joins: only merge joins
-3	0
--- no distinct counts, so a join keeps the rows of its larger input: the largest table is joined last
-no_ndv_c
 -- two large sorted tables and a tiny one: joining the tiny one first beats merging the large ones, no merge join
 2	0
 -- build keys in a narrow range: a hash join, whose runtime filter skips most of the sorted probe side

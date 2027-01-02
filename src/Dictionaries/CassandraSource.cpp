@@ -32,7 +32,7 @@ CassandraSource::CassandraSource(
     const String & query_,
     const SharedHeader & sample_block,
     size_t max_block_size_)
-    : ISource(sample_block)
+    : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
     , pool(std::move(pool_))
     , query(query_)
     , max_block_size(max_block_size_)

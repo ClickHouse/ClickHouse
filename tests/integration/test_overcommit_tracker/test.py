@@ -1,7 +1,6 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -125,24 +124,13 @@ def test_system_log_flush_waits_for_memory_overcommit():
         pytest.skip("memory limits are too small for sanitizer and coverage builds")
 
     node.query("SYSTEM FLUSH LOGS query_log", settings=NO_OVERCOMMIT)
-    # About 150 MB of `query_log` rows to flush, much more than the headroom below. The flush frees every row once it is copied
-    # to the block: `log_query_settings = 0` avoids a second copy of the comment in the row, which would offset the growth.
+    # About 100 MB of `query_log` rows to flush, much more than the headroom below.
     # One command line argument is limited to 128 KiB.
-    node.query("SELECT 1;" * 750, settings={"log_comment": "x" * 100_000, "log_query_settings": 0})
+    node.query("SELECT 1;" * 500, settings={"log_comment": "x" * 100_000})
 
     # The server limit applies to both the tracked and the resident memory. Release the memory retained by jemalloc
     # and refresh `jemalloc.resident`, so that the test's own queries stay below the limit.
     node.query("SYSTEM JEMALLOC PURGE", settings=NO_OVERCOMMIT)
-    # `MemoryTracking` counts the released memory until the next run of the memory worker. The current run may have read the
-    # memory usage before the purge, so wait for two.
-    runs = int(node.query("SELECT sum(value) FROM system.events WHERE event = 'MemoryWorkerRun'"))
-    assert_eq_with_retry(
-        node,
-        f"SELECT sum(value) >= {runs + 2} FROM system.events WHERE event = 'MemoryWorkerRun'",
-        "1",
-        retry_count=100,
-        sleep_time=0.1,
-    )
     node.query("SYSTEM RELOAD ASYNCHRONOUS METRICS", settings=NO_OVERCOMMIT)
     memory_usage = int(
         node.query(

@@ -35,6 +35,6 @@ SELECT 'id is calculated from the stored columns:';
 SELECT countIf(id = tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))), count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:String}, 'ts');
 
 SELECT 'prometheusQuery:';
-SELECT tags, value FROM prometheusQuery(ts, 'http_requests', time = 1080) ORDER BY tags;
+SELECT tags, value FROM prometheusQuery(ts, 'http_requests', 1080) ORDER BY tags;
 
 DROP TABLE ts;

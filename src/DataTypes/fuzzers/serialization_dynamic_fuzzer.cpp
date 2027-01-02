@@ -1,5 +1,3 @@
-#include <array>
-
 #include <base/types.h>
 #include <Formats/FormatSettings.h>
 
@@ -16,10 +14,6 @@
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 
-#include <Functions/FunctionFactory.h>
-#include <Functions/TypeMismatchStrictness.h>
-#include <Functions/registerFunctions.h>
-
 #include <Interpreters/Context.h>
 
 #include <AggregateFunctions/registerAggregateFunctions.h>
@@ -32,7 +26,7 @@
 
 using namespace DB;
 
-static ContextMutablePtr context;
+ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -49,17 +43,14 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 
     /// Dynamic type can hold AggregateFunction values, so register them.
     registerAggregateFunctions();
-    registerFunctions();
 
     return 0;
 }
 
 /// Auxiliary header at the start of the fuzz input:
-///   [0]    max_types_selector: chooses max_dynamic_types (1, 4, 16, ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
+///   [0]    max_types_selector: chooses max_dynamic_types (1, 4, 16, 255)
 ///   [1]    flags: bit 3 = decode_types_in_binary_format, bit 4 = limit_binary_type_complexity
-///   [2]    function_selector: chooses the function to run on the column
-///   [3..7] padding
-///   [8..15] rows: uint64_t LE, capped at 65536
+///   [2..9] rows: uint64_t LE, capped at 65536
 ///
 /// SerializationDynamic binary layout (simplified):
 ///   Prefix stream: [structure_version: VarUInt][num_dynamic_types: VarUInt]
@@ -69,20 +60,12 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 ///
 /// The structure_version controls which serialization path is taken
 /// (FLATTENED vs standard), making this fuzzer exercise both branches.
-namespace
-{
 struct AuxiliaryRandomData
 {
     uint8_t max_types_selector;
     uint8_t flags;
-    uint8_t function_selector;
     uint64_t rows;
 };
-
-/// Functions that accept values of many types.
-constexpr std::array function_names
-    = {"arrayCompact", "arrayDistinct", "arrayFlatten", "arrayReverse", "arraySort", "cityHash64", "length", "toJSONString", "toString"};
-}
 
 static size_t selectMaxTypes(uint8_t selector)
 {
@@ -92,7 +75,7 @@ static size_t selectMaxTypes(uint8_t selector)
         case 1:  return 4;
         case 2:  return 16;
         case 3:
-        default: return ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT;
+        default: return 255;
     }
 }
 
@@ -116,7 +99,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const bool limit_binary_type_complexity = (aux->flags & 16) != 0;
         const size_t max_dynamic_types = selectMaxTypes(aux->max_types_selector);
 
-        auto dynamic_type = DB::make_intrusive<DataTypeDynamic>(max_dynamic_types);
+        auto dynamic_type = std::make_shared<DataTypeDynamic>(max_dynamic_types);
         auto serialization = dynamic_type->getDefaultSerialization();
 
         size -= sizeof(AuxiliaryRandomData);
@@ -142,14 +125,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 
         MutableColumnPtr column = dynamic_type->createColumn();
         serialization->deserializeBinaryBulkWithMultipleStreams(*column, rows, settings, state, nullptr);
-
-        /// Run a function on the values that were read. A value of an unsuitable type gives NULL, so the others are still processed.
-        TypeMismatchStrictnessOverride strictness(/*variant_throw_on_type_mismatch=*/ false, /*dynamic_throw_on_type_mismatch=*/ false);
-        const size_t num_rows = column->size();
-        const ColumnsWithTypeAndName arguments{{std::move(column), dynamic_type, "value"}};
-        const auto function
-            = FunctionFactory::instance().get(function_names[aux->function_selector % function_names.size()], context)->build(arguments);
-        function->execute(arguments, function->getResultType(), num_rows, /*dry_run=*/ false);
     }
     catch (...)
     {

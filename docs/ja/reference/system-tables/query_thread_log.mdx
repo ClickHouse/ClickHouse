@@ -69,7 +69,6 @@ ClickHouse はテーブルからデータを自動では削除しません。詳
 * `authenticated_user` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — セッション内で認証されたユーザー名。
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/ja/reference/data-types/enum)) — クライアントから報告された、クエリの開始元となったインターフェイス。報告されたインターフェイスがこのサーバーで認識できないものである場合は `Unknown` になります。
 * `is_secure` ([UInt8](/ja/reference/data-types/int-uint)) — 接続がセキュアかどうかを示すフラグ。
-* `tls_sni` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — TLS ハンドシェイクの Server Name Indication (SNI) 拡張でクライアントが要求したサーバー名。クライアントがサーバーへの接続にどのホスト名を使用したかを示します。分散クエリの場合は、初期クエリの値になります。接続がセキュアでなかった場合、またはクライアントが SNI を送信しなかった場合は空です。
 * `os_user` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — `clickhouse-client` を実行する OS ユーザー名。
 * `client_hostname` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — `clickhouse-client` または別の TCP クライアントを実行しているクライアントマシンのホスト名。
 * `client_name` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — `clickhouse-client` またはその他の TCP クライアントの名前。
@@ -81,14 +80,13 @@ ClickHouse はテーブルからデータを自動では削除しません。詳
 * `script_query_number` ([UInt32](/ja/reference/data-types/int-uint)) — 複数クエリからなるスクリプトにおける連番のクエリ番号。
 * `script_line_number` ([UInt32](/ja/reference/data-types/int-uint)) — 複数クエリを含むスクリプト内で、現在のクエリが開始される行番号。
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/ja/reference/data-types/enum)) — クエリの開始に使用された HTTP メソッド。クエリが HTTP 経由で到着しなかった場合、または報告されたメソッドがこのサーバーで認識できないものである場合は `UNKNOWN` になります。
-* `http_host` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — HTTP クエリで渡された HTTP ヘッダー `Host`。クライアントがサーバーへのアクセスに使用したホスト名 (および場合によってはポート) を示します。クエリが HTTP 経由で到着しなかった場合は空になります。
-* `http_user_agent` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — HTTPリクエストで渡された UserAgent ヘッダー。
-* `http_referer` ([String](/ja/reference/data-types/string)) — HTTP クエリで渡された HTTP ヘッダー `Referer` (クエリを発行したページの絶対アドレスまたは部分アドレスを含みます)。
-* `forwarded_for` ([String](/ja/reference/data-types/string)) — HTTP クエリで渡された HTTP ヘッダー `X-Forwarded-For`。
-* `quota_key` ([String](/ja/reference/data-types/string)) — クォータ設定で指定された「クォータキー」。
-* `distributed_depth` ([UInt64](/ja/reference/data-types/int-uint)) — クエリがサーバー間で転送された回数。
-* `revision` ([UInt32](/ja/reference/data-types/int-uint)) — ClickHouse のリビジョン。
-* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ja/reference/data-types/map)) — このスレッドのさまざまなメトリクスを計測する ProfileEvents。各イベントの説明は system.events テーブルで確認できます。
+* `http_user_agent` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — HTTPリクエストで渡されるUser-Agentヘッダー。
+* `http_referer` ([String](/ja/reference/data-types/string)) — HTTPクエリで送信される HTTP ヘッダー `Referer` (クエリを実行したページの絶対アドレスまたは部分的なアドレスを含みます) 。
+* `forwarded_for` ([String](/ja/reference/data-types/string)) — HTTPクエリに含まれるHTTPヘッダー `X-Forwarded-For`。
+* `quota_key` ([String](/ja/reference/data-types/string)) — quotas 設定で指定する&#39;quota key&#39;。
+* `distributed_depth` ([UInt64](/ja/reference/data-types/int-uint)) — サーバー間でクエリが転送された回数。
+* `revision` ([UInt32](/ja/reference/data-types/int-uint)) — ClickHouse のリビジョン番号。
+* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ja/reference/data-types/map)) — このスレッドのさまざまなメトリクスを計測する `ProfileEvents` です。各イベントの説明は `system.events` テーブルにあります。
 
 **別名:**
 

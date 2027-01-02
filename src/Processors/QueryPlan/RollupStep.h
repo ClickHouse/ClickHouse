@@ -1,23 +1,25 @@
 #pragma once
-#include <Processors/QueryPlan/AggregationDescription.h>
+#include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 
 namespace DB
 {
 
+struct AggregatingTransformParams;
+using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
+
 /// WITH ROLLUP. See RollupTransform.
 class RollupStep : public ITransformingStep
 {
 public:
-    RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_);
+    RollupStep(const SharedHeader & input_header_, Aggregator::Params params_, bool final_, bool use_nulls_);
 
     [[nodiscard]] String getName() const override { return "Rollup"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
-    /// The input has the keys and then the states of the aggregates.
-    [[nodiscard]] const AggregationDescription & getDescription() const { return description; }
+    [[nodiscard]] const Aggregator::Params & getParams() const { return params; }
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
@@ -29,10 +31,10 @@ public:
 private:
     void updateOutputHeader() override;
 
-    [[nodiscard]] SharedHeader makeOutputHeader() const;
-
-    AggregationDescription description;
-    AggregationSettings aggregation_settings;
+    Aggregator::Params params;
+    size_t keys_size;
+    bool final;
+    bool use_nulls;
 };
 
 }

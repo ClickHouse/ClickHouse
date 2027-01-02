@@ -36,6 +36,7 @@ MergeListElement::MergeListElement(
     , thread_id{getThreadId()}
     , merge_type{future_part->merge_type}
     , merge_algorithm{MergeAlgorithm::Undecided}
+    , num_parts_metric_increment(CurrentMetrics::MergeParts, num_parts)
 {
     auto format_version = MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING;
     if (result_part_name != result_part_info.getPartNameV1())
@@ -102,9 +103,7 @@ MergeInfo MergeListElement::getInfo() const
     res.rows_written = rows_written.load(std::memory_order_relaxed);
     res.columns_written = columns_written.load(std::memory_order_relaxed);
     res.memory_usage = getMemoryTracker().get();
-    res.thread_id = thread_id.load(std::memory_order_relaxed);
-    res.is_waiting_for_pool_slot = is_waiting_for_pool_slot.load(std::memory_order_relaxed);
-    res.is_execution_started = is_execution_started.load(std::memory_order_relaxed);
+    res.thread_id = thread_id;
     res.merge_type = toString(merge_type);
     res.merge_algorithm = toString(merge_algorithm.load(std::memory_order_relaxed));
 
@@ -129,25 +128,6 @@ MergeInfo MergeListElement::getInfo() const
     return res;
 }
 
-void MergeListElement::setWaitingForPoolSlot(bool waiting) noexcept
-{
-    thread_id.store(waiting ? 0 : getThreadId(), std::memory_order_relaxed);
-    is_waiting_for_pool_slot.store(waiting, std::memory_order_relaxed);
-}
-
-void MergeListElement::setAssigned() noexcept
-{
-    thread_id.store(0, std::memory_order_relaxed);
-    is_execution_started.store(false, std::memory_order_relaxed);
-}
-
-void MergeListElement::onExecutionStart() noexcept
-{
-    thread_id.store(getThreadId(), std::memory_order_relaxed);
-    watch.restart();
-    is_execution_started.store(true, std::memory_order_relaxed);
-}
-
 const MemoryTracker & MergeListElement::getMemoryTracker() const
 {
     return thread_group->memory_tracker;
@@ -158,16 +138,6 @@ MergeListElement::~MergeListElement()
     /// The part produced goes to the table; also marks the caller for an `OPTIMIZE` merging inline.
     thread_group->memory_tracker.setDriftExpected();
     setCurrentQueryMemoryDriftExpected();
-}
-
-void MergeList::onEntryCreate(const Entry & entry)
-{
-    CurrentMetrics::add(CurrentMetrics::MergeParts, entry->num_parts);
-}
-
-void MergeList::onEntryDestroy(const Entry & entry)
-{
-    CurrentMetrics::sub(CurrentMetrics::MergeParts, entry->num_parts);
 }
 
 }

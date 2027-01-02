@@ -199,8 +199,6 @@ Valor predeterminado: cadena vacía.
 
 URI del bucket de S3 al que se moverán los archivos procesados correctamente, si el destino es otro bucket de S3.
 
-Configurarlo implica el mismo flujo de datos que `INSERT INTO FUNCTION s3('<destination>') SELECT * FROM <table>`, por lo que requiere el permiso `WRITE` sobre la fuente `S3`. Un permiso restringido mediante un filtro de URL no es suficiente, ya que el movimiento escribe claves que se construyen a partir de `after_processing_move_prefix` y de las claves de origen, no a partir del URI. `ALTER TABLE ... MODIFY SETTING` también requiere `SELECT` sobre la table. El destino debe estar permitido en `remote_url_allow_hosts`. El movimiento siempre analiza el URI con detección automática del estilo, tal como lo hace la función de table `s3` con el valor predeterminado de `s3_uri_style`, por lo que ni el ajuste del servidor `uri_style` ni el ajuste de consulta `s3_uri_style` se aplican en este caso.
-
 Valores posibles:
 
 * String.
@@ -433,12 +431,10 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## Columnas virtuales {#virtual-columns}
 
-* `_path` (`LowCardinality(String)`) — Ruta del archivo.
-* `_file` (`LowCardinality(String)`) — Nombre del archivo.
-* `_size` (`Nullable(UInt64)`) — Tamaño del archivo.
-* `_time` (`Nullable(DateTime)`) — Hora de la última modificación del archivo.
-* `_etag` (`LowCardinality(String)`) — ETag del archivo, si está disponible en el almacenamiento de objetos.
-* `_tags` (`Map(String, String)`) — Etiquetas del archivo. Las etiquetas solo se recuperan del almacenamiento de objetos cuando se selecciona esta columna.
+* `_path` — Ruta del archivo.
+* `_file` — Nombre del archivo.
+* `_size` — Tamaño del archivo.
+* `_time` — Hora de creación del archivo.
 
 Para obtener más información sobre las columnas virtuales, consulte [aquí](/es/reference/engines/table-engines/index#table_engines-virtual_columns).
 

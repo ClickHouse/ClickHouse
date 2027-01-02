@@ -12,8 +12,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/parts.lib
 
 CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --apply_mutations_on_fly 0"
-# Async inserts inside transactions are not supported.
-TX_URL_SETTINGS="&async_insert=0"
 
 function reset_table()
 {

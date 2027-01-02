@@ -1,6 +1,5 @@
-#include <Databases/DataLake/StorageCredentialsArguments.h>
+#include <Databases/DataLake/StorageCredentials.h>
 #include <IO/HTTPHeaderEntries.h>
-#include <Parsers/ASTLiteral.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <gtest/gtest.h>
 
@@ -14,22 +13,28 @@ protected:
     void TearDown() override {}
 };
 
+TEST_F(GCSCredentialsTest, BasicTokenStorage)
+{
+    GCSCredentials creds("my-test-token");
+    EXPECT_EQ(creds.getToken(), "my-test-token");
+}
+
 TEST_F(GCSCredentialsTest, AddCredentialsToEngineArgs)
 {
-    const DB::StorageCredentials credentials{DB::BearerToken{DB::SecretString("my-test-token")}};
+    GCSCredentials creds("my-test-token");
     DB::ASTs engine_args;
     engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("gs://bucket/path"));
-    addCredentialsToEngineArgs(engine_args, credentials);
+    creds.addCredentialsToEngineArgs(engine_args);
     EXPECT_EQ(engine_args.size(), 3u);
 }
 
 TEST_F(GCSCredentialsTest, AddCredentialsDuplicateThrows)
 {
-    const DB::StorageCredentials credentials{DB::BearerToken{DB::SecretString("my-test-token")}};
+    GCSCredentials creds("my-test-token");
     DB::ASTs engine_args;
     engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("gs://bucket/path"));
     engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("extra"));
-    EXPECT_THROW(addCredentialsToEngineArgs(engine_args, credentials), DB::Exception);
+    EXPECT_THROW(creds.addCredentialsToEngineArgs(engine_args), DB::Exception);
 }
 
 TEST_F(GCSCredentialsTest, HeaderValidationRejectsNewline)

@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
-#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <boost/math/distributions/fisher_f.hpp>
@@ -12,8 +11,6 @@
 #include <boost/math/distributions/students_t.hpp>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <base/arithmeticOverflow.h>
-#include <base/sanitizer_defs.h>
 #include <Common/NaNUtils.h>
 
 namespace DB
@@ -23,31 +20,15 @@ struct Settings;
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
-}
-
-/// The moments are little-endian in the state of an aggregate function, on every platform:
-/// the state is stored in tables and sent to other servers.
-template <typename... Ts>
-void writeMoments(WriteBuffer & buf, const Ts &... moments)
-{
-    (writeBinaryLittleEndian(moments, buf), ...);
-}
-
-template <typename... Ts>
-void readMoments(ReadBuffer & buf, Ts &... moments)
-{
-    (readBinaryLittleEndian(moments, buf), ...);
 }
 
 /// Zeroes the value's bit pattern when the flag is not set. Unlike multiplying by the
 /// flag, this keeps NaN/Inf values in discarded rows from poisoning the accumulators.
 /// Unlike a branch or a ternary select, it is if-converted and vectorized.
 template <typename T>
-NO_SANITIZE_UNSIGNED_OVERFLOW
 inline T ALWAYS_INLINE maskFloatingPoint(T x, bool keep)
 {
     using EquivalentInteger = std::conditional_t<sizeof(T) == 4, UInt32, UInt64>;
@@ -186,14 +167,12 @@ struct VarMoments
 
     void write(WriteBuffer & buf) const
     {
-        for (const T & moment : m)
-            writeMoments(buf, moment);
+        writePODBinary(*this, buf);
     }
 
     void read(ReadBuffer & buf)
     {
-        for (T & moment : m)
-            readMoments(buf, moment);
+        readPODBinary(*this, buf);
     }
 
     [[nodiscard]] T get() const
@@ -402,12 +381,12 @@ struct CovarMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeMoments(buf, m0, x1, y1, xy);
+        writePODBinary(*this, buf);
     }
 
     void read(ReadBuffer & buf)
     {
-        readMoments(buf, m0, x1, y1, xy);
+        readPODBinary(*this, buf);
     }
 
     [[nodiscard]] T get() const
@@ -582,12 +561,12 @@ struct CorrMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeMoments(buf, m0, x1, y1, xy, x2, y2);
+        writePODBinary(*this, buf);
     }
 
     void read(ReadBuffer & buf)
     {
-        readMoments(buf, m0, x1, y1, xy, x2, y2);
+        readPODBinary(*this, buf);
     }
 
     [[nodiscard]] T NO_SANITIZE_UNDEFINED get() const
@@ -653,12 +632,12 @@ struct TTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeMoments(buf, nx, ny, x1, y1, x2, y2);
+        writePODBinary(*this, buf);
     }
 
     void read(ReadBuffer & buf)
     {
-        readMoments(buf, nx, ny, x1, y1, x2, y2);
+        readPODBinary(*this, buf);
     }
 
     [[nodiscard]] Float64 getMeanX() const
@@ -685,10 +664,11 @@ struct TTestMoments
         return std::sqrt(sx2 / nx + sy2 / ny);
     }
 
-    [[nodiscard]] std::pair<Float64, Float64> getConfidenceIntervals(Float64 confidence_level, Float64 degrees_of_freedom, Float64 se) const
+    [[nodiscard]] std::pair<Float64, Float64> getConfidenceIntervals(Float64 confidence_level, Float64 degrees_of_freedom) const
     {
         Float64 mean_x = getMeanX();
         Float64 mean_y = getMeanY();
+        Float64 se = getStandardError();
 
         boost::math::students_t dist(degrees_of_freedom);
         Float64 t = boost::math::quantile(boost::math::complement(dist, (1.0 - confidence_level) / 2.0));
@@ -743,12 +723,12 @@ struct OneSampleTTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeMoments(buf, n, x1, x2, population_mean);
+        writePODBinary(*this, buf);
     }
 
     void read(ReadBuffer & buf)
     {
-        readMoments(buf, n, x1, x2, population_mean);
+        readPODBinary(*this, buf);
     }
 
     [[nodiscard]] Float64 getMean() const
@@ -839,12 +819,12 @@ struct ZTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeMoments(buf, nx, ny, x1, y1);
+        writePODBinary(*this, buf);
     }
 
     void read(ReadBuffer & buf)
     {
-        readMoments(buf, nx, ny, x1, y1);
+        readPODBinary(*this, buf);
     }
 
     [[nodiscard]] Float64 getMeanX() const
@@ -917,34 +897,8 @@ struct AnalysisOfVarianceMoments
         ns[group] += 1;
     }
 
-    [[nodiscard]] size_t getTotalCount() const
-    {
-        size_t total = 0;
-        for (const size_t n : ns)
-        {
-            if (common::addOverflow(total, n, total))
-                throw Exception(
-                    ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "The total number of rows in a state of aggregate function analysisOfVariance does not fit into UInt64");
-        }
-        return total;
-    }
-
     void merge(const AnalysisOfVarianceMoments & rhs)
     {
-        for (size_t i = 0; i < rhs.ns.size(); ++i)
-        {
-            const size_t count = i < ns.size() ? ns[i] : 0;
-            size_t merged_count = 0;
-            if (common::addOverflow(count, rhs.ns[i], merged_count))
-                throw Exception(
-                    ErrorCodes::ARGUMENT_OUT_OF_BOUND,
-                    "Cannot merge states of aggregate function analysisOfVariance: the number of rows in group {} ({} + {}) does not fit into UInt64",
-                    i,
-                    count,
-                    rhs.ns[i]);
-        }
-
         resizeIfNeeded(rhs.xs1.size());
         for (size_t i = 0; i < rhs.xs1.size(); ++i)
         {
@@ -956,9 +910,9 @@ struct AnalysisOfVarianceMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeVectorLittleEndian(xs1, buf);
-        writeVectorLittleEndian(xs2, buf);
-        writeVectorLittleEndian(ns, buf);
+        writeVectorBinary(xs1, buf);
+        writeVectorBinary(xs2, buf);
+        writeVectorBinary(ns, buf);
     }
 
     void read(ReadBuffer & buf)
@@ -966,9 +920,9 @@ struct AnalysisOfVarianceMoments
         /// add and merge cap the group count at MAX_GROUPS_NUMBER via resizeIfNeeded, but read
         /// trusts the serialized lengths. Enforce the same bound here, before the vectors are
         /// resized, so a crafted state cannot exceed the aggregate's own invariant.
-        readVectorLittleEndian(xs1, buf, MAX_GROUPS_NUMBER);
-        readVectorLittleEndian(xs2, buf, MAX_GROUPS_NUMBER);
-        readVectorLittleEndian(ns, buf, MAX_GROUPS_NUMBER);
+        readVectorBinary(xs1, buf, MAX_GROUPS_NUMBER);
+        readVectorBinary(xs2, buf, MAX_GROUPS_NUMBER);
+        readVectorBinary(ns, buf, MAX_GROUPS_NUMBER);
 
         /// The three vectors hold one entry per group and must stay equal in length.
         /// The finalize path iterates up to xs1.size() and indexes xs2 and ns with the
@@ -984,7 +938,7 @@ struct AnalysisOfVarianceMoments
 
     [[nodiscard]] Float64 getMeanAll() const
     {
-        const auto n = getTotalCount();
+        const auto n = std::accumulate(ns.begin(), ns.end(), 0UL);
         if (n == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are no observations to calculate mean value");
 
@@ -1026,7 +980,7 @@ struct AnalysisOfVarianceMoments
     [[nodiscard]] Float64 getFStatistic() const
     {
         const auto k = xs1.size();
-        const auto n = getTotalCount();
+        const auto n = std::accumulate(ns.begin(), ns.end(), 0UL);
 
         if (k == 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "There should be more than one group to calculate f-statistics");
@@ -1043,7 +997,7 @@ struct AnalysisOfVarianceMoments
             return std::numeric_limits<Float64>::quiet_NaN();
 
         const auto k = xs1.size();
-        const auto n = getTotalCount();
+        const auto n = std::accumulate(ns.begin(), ns.end(), 0UL);
 
         if (k == 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "There should be more than one group to calculate f-statistics");

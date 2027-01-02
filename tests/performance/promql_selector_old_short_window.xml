@@ -26,11 +26,11 @@
     <fill_query>OPTIMIZE TABLE promql_old_window_ts FINAL</fill_query>
 
     <!-- one hour in the middle of the data: one or two granules per series -->
-    <query>SELECT * FROM prometheusQuery('promql_old_window_ts', 'rate(old_window_metric[5m])', start_time = 1302400, end_time = 1306000, step = 60) SETTINGS max_threads = 4 FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_old_window_ts', 'sum(count_over_time(old_window_metric[6h]))', time = 1306000) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_old_window_ts', 'rate(old_window_metric[5m])', 1302400, 1306000, 60) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_old_window_ts', 'sum(count_over_time(old_window_metric[6h]))', 1306000) SETTINGS max_threads = 4 FORMAT Null</query>
 
     <!-- all 7 days: every granule (control) -->
-    <query>SELECT * FROM prometheusQuery('promql_old_window_ts', 'sum by (job) (rate(old_window_metric[5m]))', start_time = 1000000, end_time = 1604800, step = 900) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_old_window_ts', 'sum by (job) (rate(old_window_metric[5m]))', 1000000, 1604800, 900) SETTINGS max_threads = 4 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_old_window_ts</drop_query>
 </test>

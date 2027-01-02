@@ -70,13 +70,6 @@ struct SelectQueryOptions
     /// only on remote pipes, so a `ColumnBLOB` would reach the parent pipeline as is.
     bool is_local_plan_for_distributed_query = false;
 
-    /// This plan (or an enclosing plan it is part of) is built while `make_distributed_plan`
-    /// is in effect, i.e. the resulting top-level plan may be split into fragments by
-    /// `QueryPlan::convertToDistributed`. Unlike the setting, this flag is sticky: the Planner
-    /// raises it from the query context and it propagates through `subquery()`, so a subquery
-    /// cannot escape it by locally clearing the setting in its own SETTINGS clause.
-    bool building_distributed_plan = false;
-
     /// IN and scalar subqueries read the view source instead of the source table. Set by `InterpreterSelectQueryAnalyzer`
     /// when it is given the view source as storage, and passed on to the replan of the query for a `Merge` child or for
     /// the blocks of a `Buffer`.
@@ -91,9 +84,6 @@ struct SelectQueryOptions
 
     /// The query as received from the initiator of a distributed read, not a subquery of it.
     bool is_secondary_query_root = false;
-
-    /// Overrides `Context::isCompoundTableIdentifierQualificationAllowed` for a query analyzed from an AST; unset keeps the context's value.
-    std::optional<bool> allow_compound_table_identifier_qualification;
 
     SelectQueryOptions( /// NOLINT(google-explicit-constructor)
         QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,
@@ -116,9 +106,6 @@ struct SelectQueryOptions
         out.is_local_shard_plan = false;
         out.is_local_plan_for_distributed_query = false;
         out.is_secondary_query_root = false;
-        /// `ignore_rename_columns` is about the header of the table read that `resolveStorages` rebuilds, not of the plans
-        /// nested in it: a subquery (e.g. the `IN` of a row policy) must keep the column identifiers its own actions expect.
-        out.ignore_rename_columns = false;
         ++out.subquery_depth;
         out.is_subquery = true;
         return out;
@@ -239,12 +226,6 @@ struct SelectQueryOptions
     SelectQueryOptions & secondaryQueryRoot(bool value = true)
     {
         is_secondary_query_root = value;
-        return *this;
-    }
-
-    SelectQueryOptions & allowCompoundTableIdentifierQualification(bool value = true)
-    {
-        allow_compound_table_identifier_qualification = value;
         return *this;
     }
 };

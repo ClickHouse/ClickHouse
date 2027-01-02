@@ -21,7 +21,7 @@ $CLICKHOUSE_CLIENT --promql_evaluation_time 1700000100 -q "SELECT getSetting('pr
 
 echo "-- ground truth: the table function evaluates at the requested instant"
 $CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 -q \
-    "SELECT timestamp, value FROM prometheusQuery(ts, 'up', time = 1700000100)"
+    "SELECT timestamp, value FROM prometheusQuery(ts, 'up', 1700000100)"
 
 echo "-- the dialect agrees with it instead of landing on the later sample"
 $CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --dialect promql \

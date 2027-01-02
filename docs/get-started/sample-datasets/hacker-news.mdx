@@ -1,6 +1,7 @@
 ---
 description: 'Dataset containing 28 million rows of hacker news data.'
 sidebarTitle: 'Hacker news'
+slug: /getting-started/example-datasets/hacker-news
 title: 'Hacker News dataset'
 doc_type: 'guide'
 keywords: ['example dataset', 'hacker news', 'sample data', 'text analysis', 'vector search']
@@ -141,8 +142,6 @@ You've successfully inserted 28 million rows into ClickHouse with a single comma
 </Step>
 <Step title="Explore the data" id="explore">
 
-The story and comment examples use the latest data on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets), so results can differ from the CSV snapshot. To query your own copy, remove the `datasets.` prefix.
-
 Sample the Hacker News stories and specific columns by running the following query:
 
 ```sql title="Query"
@@ -154,7 +153,7 @@ SELECT
     time,
     url,
     score
-FROM datasets.hackernews
+FROM hackernews
 WHERE type = 'story'
 LIMIT 3
 FORMAT Vertical
@@ -255,7 +254,7 @@ SELECT
     title,
     url,
     'https://news.ycombinator.com/item?id=' || toString(id) AS hn_url
-FROM datasets.hackernews
+FROM hackernews
 WHERE (type = 'story') AND (title ILIKE '%ClickHouse%')
 ORDER BY score DESC
 LIMIT 5 FORMAT Vertical
@@ -315,7 +314,7 @@ as a `DateTime` is shown, as using a proper data type allows you to use the `toY
 SELECT
    toYYYYMM(time) AS monthYear,
    bar(count(), 0, 120, 20)
-FROM datasets.hackernews
+FROM hackernews
 WHERE (type IN ('story', 'comment')) AND ((title ILIKE '%ClickHouse%') OR (text ILIKE '%ClickHouse%'))
 GROUP BY monthYear
 ORDER BY monthYear ASC
@@ -396,7 +395,7 @@ It looks like "ClickHouse" is growing in popularity with time.
 SELECT
    by,
    count() AS comments
-FROM datasets.hackernews
+FROM hackernews
 WHERE (type IN ('story', 'comment')) AND ((title ILIKE '%ClickHouse%') OR (text ILIKE '%ClickHouse%'))
 GROUP BY by
 ORDER BY comments DESC
@@ -420,7 +419,7 @@ SELECT
   by,
   sum(score) AS total_score,
   sum(length(kids)) AS total_sub_comments
-FROM datasets.hackernews
+FROM hackernews
 WHERE (type IN ('story', 'comment')) AND ((title ILIKE '%ClickHouse%') OR (text ILIKE '%ClickHouse%'))
 GROUP BY by
 ORDER BY total_score DESC
@@ -455,16 +454,16 @@ Type inference on a Parquet file will invariably lead to a slightly different sc
 Run the following query to read the same data in Parquet format, again using the `url` function to read the remote data:
 
 ```sql
-DROP TABLE IF EXISTS hackernews_parquet;
+DROP TABLE IF EXISTS hackernews;
 
-CREATE TABLE hackernews_parquet
+CREATE TABLE hackernews
 ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_nullable_key = 1 EMPTY AS
 SELECT *
 FROM url('https://datasets-documentation.s3.eu-west-3.amazonaws.com/hackernews/hacknernews.parquet', 'Parquet');
 
-INSERT INTO hackernews_parquet SELECT *
+INSERT INTO hackernews SELECT *
 FROM url('https://datasets-documentation.s3.eu-west-3.amazonaws.com/hackernews/hacknernews.parquet', 'Parquet');
 ```
 
@@ -478,7 +477,7 @@ no null IDs.
 Run the following command to view the inferred schema:
 
 ```sql title="Query"
-DESCRIBE TABLE hackernews_parquet;
+DESCRIBE TABLE hackernews;
 ```
 
 ```response title="Response"
@@ -505,9 +504,9 @@ The remaining steps use clearer column names such as `author` and `comment`, so 
 First drop the inferred table, then create the table and insert the data directly from the public S3 bucket:
 
 ```sql
-DROP TABLE IF EXISTS hackernews_parquet;
+DROP TABLE IF EXISTS hackernews;
 
-CREATE TABLE hackernews_parquet
+CREATE TABLE hackernews
 (
     `id` UInt64,
     `deleted` UInt8,
@@ -528,7 +527,7 @@ CREATE TABLE hackernews_parquet
 ENGINE = MergeTree
 ORDER BY (type, author);
 
-INSERT INTO hackernews_parquet
+INSERT INTO hackernews
 SELECT * FROM s3(
         'https://datasets-documentation.s3.eu-west-3.amazonaws.com/hackernews/hacknernews.parquet',
         NOSIGN,
@@ -556,7 +555,7 @@ To find out how many comments mention "ClickHouse", run the following query:
 
 ```sql title="Query"
 SELECT count(*)
-FROM hackernews_parquet
+FROM hackernews
 WHERE hasAnyTokens(lower(comment), 'clickhouse');
 ```
 
@@ -576,11 +575,11 @@ with lowercase search terms so matching is case-insensitive. The query expressio
 Run the following commands to create the index:
 
 ```sql
-ALTER TABLE hackernews_parquet
+ALTER TABLE hackernews
     ADD INDEX comment_idx lower(comment)
     TYPE text(tokenizer = splitByNonAlpha);
 
-ALTER TABLE hackernews_parquet
+ALTER TABLE hackernews
     MATERIALIZE INDEX comment_idx
     SETTINGS mutations_sync = 2;
 ```
@@ -592,7 +591,7 @@ Run the same query again once the index has been materialized:
 
 ```sql title="Query"
 SELECT count(*)
-FROM hackernews_parquet
+FROM hackernews
 WHERE hasAnyTokens(lower(comment), 'clickhouse');
 ```
 
@@ -611,7 +610,7 @@ Use [`EXPLAIN`](/reference/statements/explain) to confirm that ClickHouse plans 
 ```sql title="Query"
 EXPLAIN indexes = 1
 SELECT count(*)
-FROM hackernews_parquet
+FROM hackernews
 WHERE hasAnyTokens(lower(comment), 'clickhouse');
 ```
 
@@ -624,7 +623,7 @@ Aggregating
 │  Skip merging: 0
 └──Filter
    │  Filter column: __text_index_comment_idx_hasAnyTokens_7b9491bd22343c822f64c95a9bda20f9
-   └──ReadFromMergeTree (default.hackernews_parquet)
+   └──ReadFromMergeTree (default.hackernews)
          Read type: Default
          Parts: 4 | Granules: 547
          Output: __text_index_comment_idx_hasAnyTokens_7b9491bd22343c822f64c95a9bda20f9
@@ -646,19 +645,17 @@ The `comment_idx` entry shows that ClickHouse plans to apply the text index. In 
 granules, substantially reducing the amount of data examined.
 
 You can also search for any or all of multiple tokens. These functions match complete tokens produced by the index tokenizer.
-On Play, the text index on `datasets.hackernews` lowercases the `text` column. For the local snapshot, use `hackernews_parquet` and `lower(comment)` instead. Counts vary as new comments arrive.
-
 Use `hasAnyTokens` when at least one token must match:
 
 ```sql title="Query"
 SELECT count(*)
-FROM datasets.hackernews
-WHERE hasAnyTokens(text, 'oltp olap');
+FROM hackernews
+WHERE hasAnyTokens(lower(comment), 'oltp olap');
 ```
 
 ```response title="Response"
 ┌─count()─┐
-│    4126 │
+│    2020 │
 └─────────┘
 ```
 
@@ -666,13 +663,13 @@ Use `hasAllTokens` when every token must match, in any order:
 
 ```sql title="Query"
 SELECT count(*)
-FROM datasets.hackernews
-WHERE hasAllTokens(text, 'avx sve');
+FROM hackernews
+WHERE hasAllTokens(lower(comment), 'avx sve');
 ```
 
 ```response title="Response"
 ┌─count()─┐
-│     130 │
+│      22 │
 └─────────┘
 ```
 </Step>

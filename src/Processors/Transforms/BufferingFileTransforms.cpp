@@ -1,10 +1,14 @@
 #include <Processors/Transforms/BufferingFileTransforms.h>
 
 #include <Common/formatReadable.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 BufferingToFileSink::BufferingToFileSink(SharedHeader header, TemporaryBlockStreamHolder tmp_stream_, LoggerPtr log_)
     : ISink(std::move(header))
@@ -12,16 +16,11 @@ BufferingToFileSink::BufferingToFileSink(SharedHeader header, TemporaryBlockStre
     , log(log_)
 {
     outputs.emplace_back(Block(), this);
-    LOG_TRACE(log, "Writing part of data into temporary file {}", tmp_stream.getHolder()->describeFilePath());
+    LOG_INFO(log, "Writing part of data into temporary file {}", tmp_stream.getHolder()->describeFilePath());
 }
 
 IProcessor::Status BufferingToFileSink::prepare()
 {
-    if (getCompletionPort().isFinished())
-    {
-        getPort().close();
-        return Status::Finished;
-    }
     auto status = ISink::prepare();
     if (status == Status::Finished)
         getCompletionPort().finish();
@@ -37,47 +36,43 @@ void BufferingToFileSink::consume(Chunk chunk)
 void BufferingToFileSink::onFinish()
 {
     auto stat = tmp_stream.finishWriting();
-    LOG_TRACE(log, "Done writing part of data into temporary file {}, compressed {}, uncompressed {}",
+    LOG_INFO(log, "Done writing part of data into temporary file {}, compressed {}, uncompressed {}",
         tmp_stream.getHolder()->describeFilePath(),
         ReadableSize(static_cast<double>(stat.compressed_size)), ReadableSize(static_cast<double>(stat.uncompressed_size)));
 }
 
-BufferingFromFileSource::BufferingFromFileSource(TemporaryBlockStreamHolder tmp_stream_)
-    : ISource(std::make_shared<const Block>(tmp_stream_.getHeader()))
-    , tmp_stream(std::move(tmp_stream_))
+BufferingFromFileSource::BufferingFromFileSource(SharedHeader header, TemporaryBlockStreamHolder & tmp_stream_, LoggerPtr log_)
+    : ISource(std::move(header))
+    , tmp_stream(tmp_stream_)
+    , log(log_)
 {
-    outputs.emplace_back(Block(), this);
+    inputs.emplace_back(Block(), this);
+}
+
+BufferingFromFileSource::BufferingFromFileSource(SharedHeader header, TemporaryBlockStreamHolder && tmp_stream_, LoggerPtr log_)
+    : ISource(std::move(header))
+    , owned_stream(std::move(tmp_stream_))
+    , tmp_stream(*owned_stream)
+    , log(log_)
+{
 }
 
 IProcessor::Status BufferingFromFileSource::prepare()
 {
-    if (getCompletionPort().isFinished())
-        getPort().finish();
-    auto status = ISource::prepare();
+    if (owned_stream)
+        return ISource::prepare();
 
-    /// A downstream row limit can close the output before the reader reaches the end of the file.
-    /// Release the reader and any prefetched chunk in `work`, outside the executor's preparation lock,
-    /// before reporting completion so the next merge does not overlap these allocations.
-    if (status == Status::Finished)
+    auto & completion = getCompletionPort();
+    if (!completion.isFinished())
     {
-        finished = true;
-        if (tmp_read_stream || has_input)
-            return Status::Ready;
-        getCompletionPort().finish();
-    }
-    return status;
-}
+        if (completion.hasData())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The completion input of BufferingFromFileSource must not carry data");
 
-void BufferingFromFileSource::work()
-{
-    if (finished)
-    {
-        tmp_read_stream.reset();
-        current_chunk = {};
-        has_input = false;
+        completion.setNeeded();
+        return Status::NeedData;
     }
-    else
-        ISource::work();
+
+    return ISource::prepare();
 }
 
 void BufferingFromFileSource::cancel(CancelReason reason) noexcept
@@ -92,17 +87,17 @@ void BufferingFromFileSource::cancel(CancelReason reason) noexcept
 Chunk BufferingFromFileSource::generate()
 {
     if (!tmp_read_stream)
-        tmp_read_stream.emplace(tmp_stream.getReadStream());
-
-    Block block = (*tmp_read_stream)->read();
-    if (block.empty())
     {
-        tmp_read_stream.reset();
-        return {};
+        LOG_INFO(log, "Start reading part of data from temporary file");
+        tmp_read_stream = tmp_stream.getReadStream();
     }
 
-    const auto num_rows = block.rows();
-    return Chunk(block.detachColumns(), num_rows);
+    Block block = tmp_read_stream.value()->read();
+    if (block.empty())
+        return {};
+
+    UInt64 num_rows = block.rows();
+    return Chunk(block.getColumns(), num_rows);
 }
 
 }

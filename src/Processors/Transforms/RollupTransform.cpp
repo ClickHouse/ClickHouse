@@ -1,6 +1,5 @@
 #include <Processors/Transforms/RollupTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
-#include <Processors/Transforms/finalizeChunk.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Columns/ColumnNullable.h>
 
@@ -8,22 +7,21 @@ namespace DB
 {
 
 GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
-    : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys_size, use_nulls_)))
+    : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
     , params(std::move(params_))
     , use_nulls(use_nulls_)
-    , keys_size(params->params.keys_size)
     , finalized_header(params->getHeader())
-    , aggregates_mask(getAggregatesMask(keys_size, params->params.aggregates_size))
 {
+    keys.reserve(params->params.keys_size);
+    for (const auto & key : params->params.keys)
+        keys.emplace_back(input.getHeader().getPositionByName(key));
+
     intermediate_header = getOutputPort().getHeader();
     intermediate_header.erase(0);
 
     if (use_nulls)
     {
-        /// The states of the output have nullable keys.
         auto output_aggregator_params = params->params;
-        for (size_t key = 0; key < keys_size; ++key)
-            output_aggregator_params.states_header.getByPosition(key) = intermediate_header.getByPosition(key);
         output_aggregator = std::make_unique<Aggregator>(intermediate_header, output_aggregator_params);
     }
 }
@@ -44,7 +42,7 @@ void GroupByModifierTransform::mergeConsumed()
     auto columns = current_chunk.getColumns();
     if (use_nulls)
     {
-        for (size_t key = 0; key < keys_size; ++key)
+        for (auto key : keys)
             columns[key] = makeNullableOrLowCardinalityNullableSafe(columns[key]);
     }
     current_chunk = Chunk{ columns, rows };
@@ -73,13 +71,9 @@ MutableColumnPtr GroupByModifierTransform::getColumnWithDefaults(size_t key, siz
     return result_column;
 }
 
-void GroupByModifierTransform::finalize(Chunk & chunk) const
-{
-    finalizeChunk(chunk, aggregates_mask, finalized_header);
-}
-
 RollupTransform::RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
-    : GroupByModifierTransform(std::move(header), std::move(params_), use_nulls_)
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_)
+    , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {}
 
 Chunk RollupTransform::generate()
@@ -87,7 +81,7 @@ Chunk RollupTransform::generate()
     if (!consumed_chunks.empty())
     {
         mergeConsumed();
-        last_removed_key = keys_size;
+        last_removed_key = keys.size();
     }
 
     auto gen_chunk = std::move(current_chunk);
@@ -95,22 +89,20 @@ Chunk RollupTransform::generate()
     if (last_removed_key)
     {
         --last_removed_key;
+        auto key = keys[last_removed_key];
 
         auto num_rows = gen_chunk.getNumRows();
         auto columns = gen_chunk.getColumns();
-        columns[last_removed_key] = getColumnWithDefaults(last_removed_key, num_rows);
+        columns[key] = getColumnWithDefaults(key, num_rows);
 
         Chunks chunks;
         chunks.emplace_back(std::move(columns), num_rows);
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
 
-    finalize(gen_chunk);
+    finalizeChunk(gen_chunk, aggregates_mask, finalized_header);
     if (!gen_chunk.empty())
-    {
-        gen_chunk.addColumn(0, ColumnUInt64::create(gen_chunk.getNumRows(), set_counter));
-        ++set_counter;
-    }
+        gen_chunk.addColumn(0, ColumnUInt64::create(gen_chunk.getNumRows(), set_counter++));
     return gen_chunk;
 }
 

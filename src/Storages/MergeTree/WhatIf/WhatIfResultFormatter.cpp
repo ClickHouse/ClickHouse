@@ -55,9 +55,9 @@ void WhatIfResult::format(WriteBuffer & out) const
         /// a projection can read more than the base table, and a ratio reads better than a negative skip
         if (idx.kind == WhatIfCandidateResult::Projection)
         {
-            if (idx.estimated_marks && idx.parent_marks > 0)
+            if (idx.estimated_marks && baseline_marks > 0)
             {
-                const double read_ratio = static_cast<double>(*idx.estimated_marks) / static_cast<double>(idx.parent_marks);
+                const double read_ratio = static_cast<double>(*idx.estimated_marks) / static_cast<double>(baseline_marks);
                 writeString(fmt::format("  read_ratio:   {:.2f}x\n", read_ratio), out);
             }
         }
@@ -80,8 +80,6 @@ void WhatIfResult::format(WriteBuffer & out) const
             case WhatIfCandidateResult::ApplicabilityOnly: estimate_source_str = "applicability_only"; break;
         }
         writeString(fmt::format("  source:           {}\n", estimate_source_str), out);
-        if (idx.row_selectivity)
-            writeString(fmt::format("  row_selectivity:  {:.1f}%\n", *idx.row_selectivity * 100.0), out);
 
         String empirical_status_str;
         switch (idx.empirical_status)

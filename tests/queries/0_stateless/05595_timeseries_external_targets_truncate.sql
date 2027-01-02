@@ -47,7 +47,7 @@ INSERT INTO t_05595_ts (metric_name, tags, samples) VALUES
     ('m', map('env', 'c'), [(toDateTime64('2100-01-01 00:00:00', 3), 3.)]);
 
 SELECT count() FROM t_05595_samples;
-SELECT value FROM prometheusQuery(t_05595_ts, 'm', time = toDateTime64('2100-01-01 00:00:00', 3)) ORDER BY value;
+SELECT value FROM prometheusQuery(t_05595_ts, 'm', toDateTime64('2100-01-01 00:00:00', 3)) ORDER BY value;
 
 -- These operations must not touch only the inner auxiliary tables.
 TRUNCATE TABLE t_05595_ts; -- { serverError INCORRECT_QUERY }
@@ -55,7 +55,7 @@ OPTIMIZE TABLE t_05595_ts FINAL; -- { serverError INCORRECT_QUERY }
 
 -- Rejected TRUNCATE must leave external data and the recent-samples read path intact.
 SELECT count() FROM t_05595_samples;
-SELECT value FROM prometheusQuery(t_05595_ts, 'm', time = toDateTime64('2100-01-01 00:00:00', 3)) ORDER BY value;
+SELECT value FROM prometheusQuery(t_05595_ts, 'm', toDateTime64('2100-01-01 00:00:00', 3)) ORDER BY value;
 
 -- Fully owned TimeSeries tables can still be truncated.
 CREATE TABLE t_05595_owned ENGINE = TimeSeries;

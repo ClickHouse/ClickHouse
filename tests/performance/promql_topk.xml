@@ -20,10 +20,10 @@
         FROM numbers_mt(4000)
     </fill_query>
 
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'topk(5, last_over_time(load[10]))', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'bottomk(5, last_over_time(load[10]))', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'topk(3, last_over_time(load[10])) by (dc)', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_topk_ts', 'limitk(5, last_over_time(load[10]))', start_time = 100, end_time = 3090, step = 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'topk(5, last_over_time(load[10]))', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'bottomk(5, last_over_time(load[10]))', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'topk(3, last_over_time(load[10])) by (dc)', 100, 3090, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_topk_ts', 'limitk(5, last_over_time(load[10]))', 100, 3090, 10) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_topk_ts</drop_query>
 </test>

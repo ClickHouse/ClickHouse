@@ -36,11 +36,6 @@ public:
         return false;
     }
 
-    [[nodiscard]] bool isBlockDependent(const DataTypes & /*arguments*/) const override
-    {
-        return true;
-    }
-
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return false;

@@ -21,43 +21,43 @@ INSERT INTO prometheus (metric_name, tags, samples) VALUES
     ('n', map('host', 'h1', 'dc', 'a'), [(toDateTime64(100, 3), 7), (toDateTime64(110, 3), 8), (toDateTime64(120, 3), 9), (toDateTime64(130, 3), 10)]);
 
 SELECT '-- sum(m) - max(m), instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m) - max(m)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum(m) - max(m)', 130) ORDER BY tags;
 SELECT '-- sum(m) % max(m), instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m) % max(m)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum(m) % max(m)', 130) ORDER BY tags;
 
 SET prefer_column_name_to_alias = 1;
 SELECT '-- sum by (dc) (m) - min by (dc) (m), range';
-SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) - min by (dc) (m)', start_time = 100, end_time = 140, step = 10) ORDER BY tags;
+SELECT * FROM prometheusQueryRange('prometheus', 'sum by (dc) (m) - min by (dc) (m)', 100, 140, 10) ORDER BY tags;
 SELECT '-- max without (host) (m) - min without (host) (m), range';
-SELECT * FROM prometheusQuery('prometheus', 'max without (host) (m) - min without (host) (m)', start_time = 100, end_time = 140, step = 10) ORDER BY tags;
+SELECT * FROM prometheusQueryRange('prometheus', 'max without (host) (m) - min without (host) (m)', 100, 140, 10) ORDER BY tags;
 SET prefer_column_name_to_alias = 0;
 
 SELECT '-- the shared argument is a range function, range';
-SELECT * FROM prometheusQuery('prometheus', 'sum(last_over_time(m[20])) - max(last_over_time(m[20]))', start_time = 110, end_time = 140, step = 10) ORDER BY tags;
+SELECT * FROM prometheusQueryRange('prometheus', 'sum(last_over_time(m[20])) - max(last_over_time(m[20]))', 110, 140, 10) ORDER BY tags;
 
 SELECT '-- not shared: different arguments, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m) - max(n)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum(m) - max(n)', 130) ORDER BY tags;
 SELECT '-- not shared: different grouping, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) - max by (host) (m)', time = 130) ORDER BY tags;
-SELECT * FROM prometheusQuery('prometheus', 'sum without (host) (m) - max by (dc) (m)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) - max by (host) (m)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum without (host) (m) - max by (dc) (m)', 130) ORDER BY tags;
 SELECT '-- not shared: the arguments differ by an offset, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m) - max(m offset 10)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum(m) - max(m offset 10)', 130) ORDER BY tags;
 SELECT '-- not shared: bool modifier, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m) > bool max(m)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum(m) > bool max(m)', 130) ORDER BY tags;
 SELECT '-- not shared: logical operator, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m) unless max(m)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum(m) unless max(m)', 130) ORDER BY tags;
 SELECT '-- not shared: group_left, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) - on (dc) group_left () max by (dc) (m)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) - on (dc) group_left () max by (dc) (m)', 130) ORDER BY tags;
 SELECT '-- not shared: by (__name__) with multiple metrics must report duplicate series, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum by (__name__) ({__name__=~"m|n"}) - max by (__name__) ({__name__=~"m|n"})', time = 130) ORDER BY tags; -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'sum by (__name__) ({__name__=~"m|n"}) - max by (__name__) ({__name__=~"m|n"})', 130) ORDER BY tags; -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 SELECT '-- not shared: one side is not an aggregation, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m) - m', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'sum(m) - m', 130) ORDER BY tags;
 SELECT '-- not shared: quantile is not a one-argument aggregation, instant';
-SELECT * FROM prometheusQuery('prometheus', 'quantile(0.5, m) - max(m)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery('prometheus', 'quantile(0.5, m) - max(m)', 130) ORDER BY tags;
 
 SELECT '-- invalid: scalar argument is a user error, not a logical error, instant';
-SELECT * FROM prometheusQuery('prometheus', 'sum(1) - max(1)', time = 130) ORDER BY tags; -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery('prometheus', 'sum(1) - max(1)', 130) ORDER BY tags; -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 SELECT '-- invalid: range-vector argument is a user error, not a logical error, range';
-SELECT * FROM prometheusQuery('prometheus', 'sum(m[20]) - max(m[20])', start_time = 110, end_time = 140, step = 10) ORDER BY tags; -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange('prometheus', 'sum(m[20]) - max(m[20])', 110, 140, 10) ORDER BY tags; -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 DROP TABLE prometheus;

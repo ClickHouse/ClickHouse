@@ -7,7 +7,7 @@ namespace DB
 
 bool DataTypeDate::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this));
+    return typeid(rhs) == typeid(*this);
 }
 
 SerializationPtr DataTypeDate::doGetSerialization(const SerializationInfoSettings &) const
@@ -17,7 +17,7 @@ SerializationPtr DataTypeDate::doGetSerialization(const SerializationInfoSetting
 
 void registerDataTypeDate(DataTypeFactory & factory)
 {
-    factory.registerSimpleDataType("Date", [] { return DataTypePtr(make_intrusive<DataTypeDate>()); }, DataTypeFactory::Case::Insensitive,
+    factory.registerSimpleDataType("Date", [] { return DataTypePtr(std::make_shared<DataTypeDate>()); }, DataTypeFactory::Case::Insensitive,
         Documentation{
             .description = R"DOCS_MD(
 A date. Stored in two bytes as the number of days since 1970-01-01 (unsigned). Allows storing values from just after the beginning of the Unix Epoch to the upper threshold defined by a constant at the compilation stage (currently, this is until the year 2149, but the final fully-supported year is 2148).

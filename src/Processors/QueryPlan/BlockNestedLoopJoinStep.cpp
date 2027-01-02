@@ -1,12 +1,9 @@
 #include <Core/Block.h>
 #include <Formats/FormatSettings.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/QueryExecutionCounters.h>
 #include <IO/Operators.h>
 #include <Processors/DelayedPortsProcessor.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
-#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -31,10 +28,43 @@ bool BlockNestedLoopJoinStep::isSupportedJoinType(JoinKind kind, JoinStrictness 
     return BlockNestedLoopJoinRules::forJoin(kind, strictness).has_value();
 }
 
+/// Where every required column of the condition comes from, by name: the side and its position in
+/// that side's header. Resolved against the headers the columns are actually read from rather than
+/// once and for all, because a position taken from the plan's header says nothing about the header
+/// the pipeline is eventually built on.
+static VectorWithMemoryTracking<BlockNestedLoopPredicate::Source> resolvePredicateInputs(
+    const ExpressionActions & actions, const Block & left_header, const Block & right_header)
+{
+    VectorWithMemoryTracking<BlockNestedLoopPredicate::Source> inputs;
+    for (const auto & required_column : actions.getRequiredColumnsWithTypes())
+    {
+        const bool in_left = left_header.has(required_column.name);
+        const bool in_right = right_header.has(required_column.name);
+        if (in_left == in_right)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Block nested loop join condition input {} must come from exactly one input, found in {}",
+                required_column.name, in_left ? "both" : "neither");
+
+        const Block & header = in_left ? left_header : right_header;
+        /// A header may carry several columns of the same name, e.g. the right side of
+        /// `JOIN (SELECT 1 AS c, number AS b, c ...)`. The name binds to the first of them, as an
+        /// `ExpressionActions` input and the hash join's condition do.
+        const size_t position = header.getPositionByName(required_column.name);
+        /// The column is handed to the condition under the type the condition declares for it, so a
+        /// column of another type would be read as one it is not.
+        const auto & input_type = header.getByPosition(position).type;
+        if (!input_type->equals(*required_column.type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Block nested loop join condition input {} has type {}, expected {}",
+                required_column.name, input_type->getName(), required_column.type->getName());
+
+        inputs.push_back({.side = in_left ? 0UL : 1UL, .position = position});
+    }
+    return inputs;
+}
+
 BlockNestedLoopJoinStep::BlockNestedLoopJoinStep(
     const SharedHeader & left_header_,
     const SharedHeader & right_header_,
-    BoundJoinPredicate predicate_,
+    ExpressionActionsPtr predicate_,
     JoinKind kind_,
     JoinStrictness strictness_,
     const SizeLimits & size_limits_,
@@ -44,8 +74,7 @@ BlockNestedLoopJoinStep::BlockNestedLoopJoinStep(
     size_t min_input_block_size_,
     size_t min_input_block_bytes_,
     JoinAnalyzeMode analyze_mode_)
-    : predicate(std::move(predicate_))
-    , kind(kind_)
+    : kind(kind_)
     , strictness(strictness_)
     , size_limits(size_limits_)
     , store_settings(std::move(store_settings_))
@@ -59,14 +88,24 @@ BlockNestedLoopJoinStep::BlockNestedLoopJoinStep(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Block nested loop join does not support {} {} JOIN",
             toString(strictness), toString(kind));
 
-    if (!predicate.actions)
+    if (!predicate_)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Block nested loop join requires a join condition");
+
+    const auto & sample = predicate_->getSampleBlock();
+    if (sample.columns() != 1 || !sample.getByPosition(0).type->canBeUsedInBooleanContext())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Block nested loop join condition must have a single boolean output, got {}",
+            sample.dumpStructure());
 
     /// The condition is evaluated on a batch of candidate pairs and its result is used as a filter
     /// over that batch, so a condition that changes the row count says nothing about any pair.
-    if (predicate.actions->hasArrayJoin())
+    if (predicate_->hasArrayJoin())
         throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
             "arrayJoin is not supported in a JOIN ON expression that determines no join key");
+
+    predicate.actions = std::move(predicate_);
+    /// Only to reject a condition the operator cannot evaluate while the plan is still being built;
+    /// what the probe transform reads is resolved again in `updatePipeline`.
+    predicate.inputs = resolvePredicateInputs(*predicate.actions, *left_header_, *right_header_);
 
     updateInputHeaders({left_header_, right_header_});
 }
@@ -102,13 +141,11 @@ void BlockNestedLoopJoinStep::addUnmatchedBuildRowsStage(
         Processors new_processors;
         for (size_t i = 0; i < num_streams; ++i)
         {
-            connect(*probe_ports[i], *next_input);
-            ++next_input;
+            connect(*probe_ports[i], *next_input++);
 
             auto unmatched = std::make_shared<BlockNestedLoopUnmatchedBuildRowsTransform>(
                 output_header, data, max_block_size, max_block_bytes, i, num_streams);
-            connect(unmatched->getPort(), *next_input);
-            ++next_input;
+            connect(unmatched->getPort(), *next_input++);
             new_processors.push_back(std::move(unmatched));
         }
         new_processors.push_back(std::move(delayed));
@@ -122,9 +159,6 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
 {
     if (pipelines.size() != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "BlockNestedLoopJoinStep expects two input pipelines, got {}", pipelines.size());
-
-    /// The step never swaps its inputs, so the kind it executes is the one it was built with.
-    QueryExecutionCounters::addExecutedJoin(kind, strictness, "BLOCK_NESTED_LOOP");
 
     ///  (build) ┐                                     (probe) ─> Probe ────────╖
     ///          ╞> Resize ─> BlockNestedLoopBuild ─> Resize(1) ─╖   Unmatched ─╢
@@ -140,10 +174,6 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
 
     auto probe_pipeline = std::move(pipelines[0]);
     auto build_pipeline = std::move(pipelines[1]);
-
-    /// The condition reads the columns of the pipelines at the positions of the input headers of the step.
-    checkHeaderLayout(probe_pipeline->getHeader(), *input_headers[0], "the left pipeline before BlockNestedLoopJoinStep");
-    checkHeaderLayout(build_pipeline->getHeader(), *input_headers[1], "the right pipeline before BlockNestedLoopJoinStep");
 
     /// Extremes of an input say nothing about the join result; they are recomputed above the join.
     probe_pipeline->dropExtremes();
@@ -161,6 +191,13 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
 
     auto data = std::make_shared<BlockNestedLoopJoinData>(
         build_pipeline->getSharedHeader(), kind, strictness, size_limits, store_settings, num_build_streams);
+
+    /// The condition is evaluated on the columns of these two headers, so this is what its input
+    /// positions have to name - not the plan's input headers, which an equivalent header may have
+    /// replaced since the step was constructed.
+    BlockNestedLoopPredicate probe_predicate = predicate;
+    probe_predicate.inputs = resolvePredicateInputs(
+        *predicate.actions, *probe_pipeline->getSharedHeader(), *data->getHeader());
 
     {
         QueryPipelineProcessorsCollector collector(*build_pipeline, this);
@@ -197,9 +234,7 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
             size_t stream_index = 0;
             build_pipeline->addSimpleTransform([&](const SharedHeader & header)
             {
-                const size_t current_stream_index = stream_index;
-                ++stream_index;
-                return std::make_shared<BlockNestedLoopBuildTransform>(header, data, finish_counter, current_stream_index);
+                return std::make_shared<BlockNestedLoopBuildTransform>(header, data, finish_counter, stream_index++);
             });
         }
 
@@ -236,7 +271,7 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
             if (stream_type == QueryPipelineBuilder::StreamType::Totals)
                 return std::make_shared<BlockNestedLoopTotalsTransform>(header, output_header, data, probe_totals_are_default);
             return std::make_shared<BlockNestedLoopProbeTransform>(
-                header, output_header, data, predicate, max_block_size, max_block_bytes, analyze_mode,
+                header, output_header, data, probe_predicate, max_block_size, max_block_bytes, analyze_mode,
                 max_streams);
         });
 
@@ -252,7 +287,6 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
 
 void BlockNestedLoopJoinStep::updateOutputHeader()
 {
-    predicate.validate(*input_headers[0], *input_headers[1]);
     output_header = concatHeaders(input_headers);
 }
 
@@ -276,17 +310,11 @@ void BlockNestedLoopJoinStep::describeActions(FormatSettings & settings) const
         /// The condition is computed inside the operator, so its column name is not in the plan's
         /// pretty-name map; render the sub-DAG the way an `Expression` step's outputs are rendered.
         PrettySetNameMap subquery_set_names;
-        PrettyNodeCache cache;
-        auto check = makeCancellationCheck("EXPLAIN");
-        CancellationBudget budget(check);
         settings.out << QueryPlanFormat::formatNodePretty(
             predicate.actions->getActionsDAG().getOutputs().front(),
             settings.pretty_names,
             settings.runtime_filter_names,
-            subquery_set_names,
-            cache,
-            budget,
-            QueryPlanFormat::MAX_PRETTY_EXPRESSION_LENGTH);
+            subquery_set_names);
     }
     else
     {

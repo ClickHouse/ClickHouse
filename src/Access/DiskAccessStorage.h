@@ -31,8 +31,6 @@ public:
 
     void reload(ReloadMode reload_mode) override;
 
-    [[nodiscard]] size_t getGranteeCountHint() const override;
-
     bool exists(const UUID & id) const override;
 
     bool isBackupAllowed() const override { return backup_allowed; }
@@ -75,7 +73,7 @@ private:
     protected:
         [[nodiscard]] bool equal(const IAccessEntity & other) const override
         {
-            return IAccessEntity::equal(other) && typeidEquals(typeid(other), typeid(EntityOnDisk));
+            return IAccessEntity::equal(other) && typeid(other) == typeid(EntityOnDisk);
         }
 
         AccessEntityType type;

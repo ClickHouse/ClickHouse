@@ -46,11 +46,6 @@ static StreamDisjointnessProperty makeHashPartitionedProperty(const Block & head
 
 static bool partitionDeterminedByKeys(const StreamDisjointnessProperty & property, const Names & keys)
 {
-    /// Table partitions can separate `-0.` and `0.`, which are the same key. Hash partitioning replaces negative
-    /// zeros before hashing (see `ScatterByPartitionTransform`), so it keeps them together.
-    if (property.reading && partitionKeyCanDistinguishSignedZeros(property.partition_key_actions))
-        return false;
-
     return isPartitionKeyFunctionOfKeys(
         property.partition_key_actions, property.partition_key_actions.getOutputs(), property.column_actions, keys);
 }
@@ -280,9 +275,9 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// Aggregation without keys returns one row for every stream, even an empty one. A constant
         /// partition key, such as the scatter of a window `PARTITION BY 'c'`, is determined by no keys,
         /// so the empty key set must be rejected explicitly.
-        const Names keys = aggregating->getKeyNames();
+        const auto & keys = aggregating->getParams().keys;
         if (settings.aggregate_partitions_independently && !aggregating->isGroupingSets() && !keys.empty()
-            && aggregating->getSettings().max_rows_to_group_by == 0 && partitionDeterminedByKeys(*property, keys))
+            && aggregating->getParams().max_rows_to_group_by == 0 && partitionDeterminedByKeys(*property, keys))
         {
             aggregating->skipMerging();
         }

@@ -118,16 +118,17 @@ private:
 /// `AggregateFunction` state is an empty state that silently contributes nothing where the
 /// original plan counts rows - so push-left forbids `isRightOrFull` kinds and push-right
 /// forbids `isLeftOrFull` (`Full`, `Cross`, `Comma` and `Paste` never qualify).
-/// Per strictness:
+/// Per strictness (multiplicities verified against `processMatch` in `HashJoinMethodsImpl.h`):
 /// - `All`: a pushed row is emitted once per matching other-side row (or once default-extended
 ///   for an outer kind) - a function of its join-condition columns only, which are all partial
 ///   group keys, so groups are duplicated uniformly and the merge above restores the result.
 /// - `Any`/`Semi`/`Anti`: legal only when the strictness filters the pushed side itself
 ///   (kind == pushed side): each pushed row is then emitted at most once, kept or dropped by a
 ///   predicate on its join-condition columns only. `Inner` + `Any` is excluded: it emits at
-///   most one row per join *key*, so a group of `m` raw rows contributes one raw row originally
-///   but its whole `m`-row state when pushed. `RightAny` (deduplicate right keys) is excluded
-///   for the same per-key reason, and `Asof` resolves the closest match per individual row.
+///   most one row per join *key* (`setUsedOnce` claims the key for the first probe row), so a
+///   group of `m` raw rows contributes one raw row originally but its whole `m`-row state when
+///   pushed. `RightAny` (deduplicate right keys) is excluded for the same per-key reason, and
+///   `Asof` resolves the closest match per individual row.
 bool isPushdownAllowed(JoinKind kind, JoinStrictness strictness, JoinTableSide side)
 {
     const JoinKind pushed_side_kind = side == JoinTableSide::Left ? JoinKind::Left : JoinKind::Right;
@@ -169,10 +170,6 @@ void addJoinCandidate(VectorWithMemoryTracking<MatchedJoin> & result, GroupExpre
 
     const auto * join_step = typeid_cast<const JoinStepLogical *>(join_expression->getQueryPlanStep());
     if (!join_step || join_expression->inputs.size() != 2)
-        return;
-
-    /// Aggregating an arm before a set-operation join would aggregate the duplicate rows that the join removes.
-    if (join_step->getJoinOperator().set_operation != JoinSetOperation::None)
         return;
 
     MatchedJoin match;
@@ -254,19 +251,19 @@ bool AggregationPushdown::checkPattern(GroupExpressionPtr expression, const Expr
     if (!agg_step || expression->strategy != nullptr)
         return false;
 
-    const auto & description = agg_step->getDescription();
+    const auto & params = agg_step->getParams();
     if (!agg_step->getFinal() ||
         agg_step->isGroupingSets() ||           /// distributed merging of grouping-set states is not supported
-        description.overflow_row ||
-        agg_step->getSettings().max_rows_to_group_by != 0 ||     /// global row limit must be enforced by one aggregator
-        description.only_merge ||               /// don't split a merge step that's already from a prior split
+        params.overflow_row ||
+        params.max_rows_to_group_by != 0 ||     /// global row limit must be enforced by one aggregator
+        params.only_merge ||                    /// don't split a merge step that's already from a prior split
         agg_step->inOrder() ||
         agg_step->explicitSortingRequired())
         return false;
 
     /// Global aggregation is not safe: an empty join output yields one global row originally,
     /// but zero rows through partial + merge.
-    if (description.keys.empty())
+    if (params.keys.empty())
         return false;
 
     /// Coarse existence check: match iff any join alternative under the aggregation has a join
@@ -559,7 +556,7 @@ struct PushdownKeys
 /// Nullopt on any violation, or on a duplicate key - duplicates would break the positional
 /// layout the merge relies on (see `buildMergeStep`).
 std::optional<PushdownKeys> classifyPushdownKeys(
-    const Names & keys,
+    const Aggregator::Params & params,
     const Block & pushed_header,
     const Block & other_header,
     const NameSet & pushed_bindings,
@@ -568,7 +565,7 @@ std::optional<PushdownKeys> classifyPushdownKeys(
 {
     PushdownKeys result;
     NameSet other_key_set;
-    for (const auto & key : keys)
+    for (const auto & key : params.keys)
     {
         const bool in_pushed = pushed_header.has(key);
         const bool in_other = other_header.has(key);
@@ -596,40 +593,59 @@ std::optional<PushdownKeys> classifyPushdownKeys(
     return result;
 }
 
+/// The positional layout the `only_merge` reader expects on its input (see
+/// `calculateKeysPositions`): all `GROUP BY` keys in `params.keys` order, then the aggregate
+/// columns in `params.aggregates` order.
+bool headerIsKeysThenAggregates(const Block & header, const Aggregator::Params & params)
+{
+    if (header.columns() != params.keys.size() + params.aggregates.size())
+        return false;
+    for (size_t i = 0; i < params.keys.size(); ++i)
+        if (header.getByPosition(i).name != params.keys[i])
+            return false;
+    for (size_t i = 0; i < params.aggregates.size(); ++i)
+        if (header.getByPosition(params.keys.size() + i).name != params.aggregates[i].column_name)
+            return false;
+    return true;
+}
+
 /// Builds variant A's merge-only `AggregatingStep` over the rebuilt join's output. A merge-only
 /// `AggregatingStep` rather than a `MergingAggregatedStep`: its `only_merge` consume path
 /// (`mergeOnBlock`) reads keys and states positionally and never requires `AggregatedChunkInfo`
-/// on input, so the rebuilt join's output needs no chunk annotation. The copy of the settings
+/// on input, so the rebuilt join's output needs no chunk annotation. The full `Params` copy
 /// keeps the spill and two-level settings alive for the merge. Input-LAYOUT properties of the
 /// original aggregation (the sort descriptions, the evenly-distributed-read flag) describe the
 /// ORIGINAL input and must not be carried onto a merge over rebuilt join output; behavior
 /// toggles are copied from the original step.
 std::unique_ptr<AggregatingStep> buildMergeStep(const AggregatingStep & agg_step, const SharedHeader & input_header)
 {
-    AggregationDescription description = agg_step.getDescription();
-    /// The `only_merge` reader is positional: `rebindToStates` checks that the header has the keys and then the states
-    /// (the caller's `check_header` compares names and types, not positions).
-    description.rebindToStates(input_header);
-
-    AggregationSettings settings = agg_step.getSettings();
+    auto merge_params = agg_step.getParams();
+    merge_params.only_merge = true;
     /// Same reasoning as the partial step's `setStatsCacheKey(0)` in the caller: this merge
     /// consumes post-join states of a different shape than the original aggregation the key was
     /// stamped for, so a shared key would cross-contaminate `HashTablesStatistics`.
-    settings.stats_collecting_params.setKey(0);
+    merge_params.stats_collecting_params.setKey(0);
+
+    /// The `only_merge` reader is positional; only the caller's construction order guarantees
+    /// this layout (the caller's `check_header` compares names and types, not positions).
+    chassert(headerIsKeysThenAggregates(*input_header, merge_params));
 
     auto merge_step = std::make_unique<AggregatingStep>(
-        std::move(description),
-        std::move(settings),
+        input_header,
+        std::move(merge_params),
+        GroupingSetsParamsList{}, /// `checkPattern` bails on grouping sets
+        /*final_=*/true,
+        agg_step.getMaxBlockSize(),
         agg_step.getMaxBlockSizeForAggregationInOrder(),
         agg_step.getMergeThreads(),
         agg_step.getTemporaryDataMergeThreads(),
         /*storage_has_evenly_distributed_read_=*/false,
+        agg_step.isGroupByUseNulls(),
         SortDescription{},
         SortDescription{},
         agg_step.shouldProduceResultsInBucketOrder(),
         agg_step.usingMemoryBoundMerging(),
-        /*explicit_sorting_required_for_aggregation_in_order_=*/false,
-        agg_step.getHints().forAnotherInput());
+        /*explicit_sorting_required_for_aggregation_in_order_=*/false);
     merge_step->setStepDescription(fmt::format("Merge: {}", agg_step.getStepDescription()), 200);
     return merge_step;
 }
@@ -644,8 +660,7 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
 {
     const auto & agg_step = *typeid_cast<const AggregatingStep *>(source_expression->getQueryPlanStep());
     const auto & join_step = *match.join_step;
-    const Names group_by_keys = agg_step.getKeyNames();
-    const AggregateDescriptions aggregates = agg_step.getAggregateDescriptions();
+    const auto & params = agg_step.getParams();
 
     const size_t pushed_input_index = side == JoinTableSide::Left ? 0 : 1;
     const auto & pushed_header = *join_step.getInputHeaders()[pushed_input_index];
@@ -656,12 +671,12 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
 
     /// Every aggregate argument must come from the pushed side, and bind to a projected `INPUT`
     /// of that side in the join's own DAG.
-    for (const auto & aggregate : aggregates)
+    for (const auto & aggregate : params.aggregates)
         for (const auto & argument_name : aggregate.argument_names)
             if (!pushed_header.has(argument_name) || other_header.has(argument_name) || !pushed_bindings.contains(argument_name))
                 return nullptr;
 
-    const auto keys = classifyPushdownKeys(group_by_keys, pushed_header, other_header, pushed_bindings, other_bindings, pushed_condition_inputs);
+    const auto keys = classifyPushdownKeys(params, pushed_header, other_header, pushed_bindings, other_bindings, pushed_condition_inputs);
     if (!keys)
         return nullptr;
 
@@ -691,7 +706,7 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
     /// The rebuilt pushed-side header (keys + aggregate state columns) must have unique names
     /// disjoint from the other side's - `JoinExpressionActions` requires it.
     NameSet new_pushed_names = keys->pushed_key_set;
-    for (const auto & aggregate : aggregates)
+    for (const auto & aggregate : params.aggregates)
         if (!new_pushed_names.insert(aggregate.column_name).second)
             return nullptr;
     for (const auto & name : new_pushed_names)
@@ -717,12 +732,13 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
     /// above the join (variant A) still feeds the `ORDER BY ... LIMIT` directly and keeps them;
     /// when the plan is later split into partial aggregation and `MergingAggregatedStep`, that
     /// step drops the threshold merge itself.
+    partial_step->disableThresholdTopK();
     partial_step->disableBucketTopK();
     if (!full_pushdown)
         partial_step->setFinal(false);
-    /// Unlike in `TwoStageAggregationTransformation`, the merge requires no bucket order from this
-    /// step: bucket annotations do not survive the join anyway, and the merge treats the join
-    /// output as single-level data.
+    /// Unlike `TwoStageAggregationTransformation`, no bucket-order forcing under the
+    /// memory-efficient merge: bucket annotations do not survive the join anyway, and the merge
+    /// treats the join output as single-level data.
     partial_step->rebaseOntoInput(std::move(partial_input_header), keys->pushed_keys);
     partial_step->setStepDescription(
         fmt::format("{}: {}", full_pushdown ? "Pushed" : "Partial", agg_step.getStepDescription()), 200);
@@ -735,10 +751,10 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
             return nullptr;
 
     /// The rebuilt join projects exactly the positional layout the merge expects (see
-    /// `AggregationDescription::only_merge`), so this order is load-bearing for variant A; for
-    /// variant B (all columns from the pushed side) it equals the order of the output of the aggregation.
-    Names output_names = group_by_keys;
-    for (const auto & aggregate : aggregates)
+    /// `headerIsKeysThenAggregates`), so this order is load-bearing for variant A; for
+    /// variant B (all columns from the pushed side) it equals `params.getHeader` order.
+    Names output_names = params.keys;
+    for (const auto & aggregate : params.aggregates)
         output_names.push_back(aggregate.column_name);
 
     auto new_join_step = rebuildJoinWithNewInput(join_step, pushed_input_index, partial_step->getOutputHeader(), output_names);
@@ -806,8 +822,8 @@ GroupExpressions AggregationPushdown::applyImpl(GroupExpressionPtr expression, c
         /// drops the step. A computed column makes this candidate inapplicable.
         if (match.peeled_expression)
         {
-            Names needed_names = agg_step->getKeyNames();
-            for (const auto & aggregate : agg_step->getAggregateDescriptions())
+            Names needed_names = agg_step->getParams().keys;
+            for (const auto & aggregate : agg_step->getParams().aggregates)
                 needed_names.insert(needed_names.end(), aggregate.argument_names.begin(), aggregate.argument_names.end());
 
             const auto & peeled_dag = match.peeled_expression->getExpression();

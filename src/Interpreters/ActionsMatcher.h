@@ -62,6 +62,7 @@ struct ScopeStack : WithContext
 
     void addColumn(ColumnConstPtr column, DataTypePtr type, std::string name);
     void addAlias(const std::string & name, std::string alias);
+    void addArrayJoin(const std::string & source_name, std::string result_name);
     void addFunction(const FunctionOverloadResolverPtr & function, const Names & argument_names, std::string result_name);
 
     ActionsDAG popLevel();
@@ -127,6 +128,7 @@ public:
         size_t visit_depth;
         ScopeStack actions_stack;
         AggregationKeysInfo aggregation_keys_info;
+        bool build_expression_with_window_functions;
         bool is_create_parameterized_view;
 
         /*
@@ -147,6 +149,7 @@ public:
             bool no_makeset_,
             bool only_consts_,
             AggregationKeysInfo aggregation_keys_info_,
+            bool build_expression_with_window_functions_ = false,
             bool is_create_parameterized_view_ = false);
 
         /// Does result of the calculation already exists in the block.
@@ -161,6 +164,11 @@ public:
         void addAlias(const std::string & name, std::string alias)
         {
             actions_stack.addAlias(name, std::move(alias));
+        }
+
+        void addArrayJoin(const std::string & source_name, std::string result_name)
+        {
+            actions_stack.addArrayJoin(source_name, std::move(result_name));
         }
 
         void addFunction(const FunctionOverloadResolverPtr & function,

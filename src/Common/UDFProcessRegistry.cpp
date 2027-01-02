@@ -21,8 +21,7 @@ UInt64 UDFProcessRegistry::add(pid_t pid)
         return 0;
 
     std::lock_guard lock(mutex);
-    ++next_generation;
-    UInt64 generation = next_generation;
+    UInt64 generation = ++next_generation;
     pids[pid] = generation;
     return generation;
 }

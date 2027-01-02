@@ -33,6 +33,7 @@ public:
 
     SharedHeader getSampleBlock() { return result_header; }
 
+    void ignoreWithTotals() override;
 
 private:
     static String getName() { return "SelectIntersectExceptQuery"; }

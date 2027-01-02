@@ -41,7 +41,7 @@ public:
     {
         if (const ColumnArray * array = checkAndGetColumn<ColumnArray>(arguments[0].column.get()))
         {
-            ColumnArray::OffsetsView offsets = array->getOffsets();
+            const ColumnArray::Offsets & offsets = array->getOffsets();
 
             auto res_nested = ColumnUInt32::create();
 

@@ -12,7 +12,7 @@ extern const int LOGICAL_ERROR;
 }
 
 NegativeLimitTransform::NegativeLimitTransform(
-    SharedHeader header_, UInt64 limit_, UInt64 offset_, size_t num_streams, bool with_ties_, PositionalSortDescription description_)
+    SharedHeader header_, UInt64 limit_, UInt64 offset_, size_t num_streams, bool with_ties_, SortDescription description_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit(limit_)
     , offset(offset_)
@@ -42,7 +42,7 @@ NegativeLimitTransform::NegativeLimitTransform(
     }
 
     for (const auto & desc : description)
-        sort_column_positions.push_back(desc.column_number);
+        sort_column_positions.push_back(header_->getPositionByName(desc.column_name));
 }
 
 /// First, our goal is to pull all the data from input ports. Once we have reached the end,

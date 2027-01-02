@@ -21,15 +21,15 @@ doc_type: 'reference'
 
 ### Date/DateTime {#datedatetime}
 
-ClickHouse Go Client 支持 `Date`、`Date32`、`DateTime` 和 `DateTime64` 日期/日期时间类型。日期既可以以 `2006-01-02` 格式的字符串插入，也可以使用原生 Go 类型 `time.Time{}` 或 `sql.NullTime`。DateTime 同样支持后两种类型，但字符串必须采用 `2006-01-02 15:04:05` 格式，并可选择附带时区偏移，例如 `2006-01-02 15:04:05 +08:00`。读取时也支持 `time.Time{}` 和 `sql.NullTime`，以及任何实现了 `sql.Scanner` 接口的类型。
+ClickHouse Go client 支持 `Date`、`Date32`、`DateTime` 和 `DateTime64` 日期/日期时间类型。日期既可以以 `2006-01-02` 格式的字符串插入，也可以使用原生 Go 类型 `time.Time{}` 或 `sql.NullTime`。DateTime 同样支持后两种类型，但字符串必须采用 `2006-01-02 15:04:05` 格式，并可选择附带时区偏移，例如 `2006-01-02 15:04:05 +08:00`。读取时也支持 `time.Time{}` 和 `sql.NullTime`，以及任何实现了 `sql.Scanner` 接口的类型。
 
 时区信息的处理方式取决于 ClickHouse 类型，以及该值是被插入还是读取：
 
 * **DateTime/DateTime64**
-  * 在 **插入** 时，值会以 UNIX timestamp 格式发送到 ClickHouse。如果未提供时区，客户端会假定使用客户端本地时区。`time.Time{}` 或 `sql.NullTime` 也会据此转换为自 Unix 纪元起的时间戳。
-  * 在 **select** 时，返回 `time.Time` 值时，如果列设置了时区，则使用列的时区；否则使用服务端的时区。
+  * 在 **insert** 时，值会以 UNIX timestamp 格式发送到 ClickHouse。如果未提供时区，客户端会假定使用客户端本地时区。`time.Time{}` 或 `sql.NullTime` 也会据此转换为自 Unix 纪元起的时间戳。
+  * 在 **select** 时，返回 `time.Time` 值时，如果列设置了 timezone，则使用列的 timezone；否则使用 server 的 timezone。
 * **Date/Date32**
-  * 在 **插入** 时，将日期转换为 unix timestamp 时会考虑日期的时区；也就是说，在按日期存储之前，会先根据时区进行偏移，因为 ClickHouse 中的 Date 类型本身不包含时区信息。如果字符串值中未指定这一信息，则会使用本地时区。
+  * 在 **insert** 时，将日期转换为 unix timestamp 时会考虑日期的 timezone；也就是说，在按日期存储之前，会先根据 timezone 进行偏移，因为 ClickHouse 中的 Date 类型本身不包含时区信息。如果字符串值中未指定这一信息，则会使用本地 timezone。
   * 在 **select** 时，扫描到 `time.Time{}` 或 `sql.NullTime{}` 实例中的日期值，返回时将不包含时区信息。
 
 ### Time/Time64 类型 {#timetime64-types}
@@ -631,9 +631,9 @@ fmt.Printf("col1=%v, col2=%v, col3=%v, col4=%v, col5=%v\n", col1, col2, col3, co
 
 ### Nullable {#nullable}
 
-Go 中的 Nil 值表示 ClickHouse 的 NULL。如果某个字段声明为 Nullable，就可以使用它。在写入时，对于列的普通版本和 Nullable 版本，都可以传入 Nil。对于前者，会写入该类型的默认值，例如 字符串 类型的空字符串。对于 Nullable 版本，则会在 ClickHouse 中存储 NULL 值。
+Go 中的 Nil 值表示 ClickHouse 的 NULL。如果某个字段声明为 Nullable，就可以使用它。在写入时，对于列的普通版本和 Nullable 版本，都可以传入 Nil。对于前者，会写入该类型的默认值，例如 string 类型的空字符串。对于 Nullable 版本，则会在 ClickHouse 中存储 NULL 值。
 
-在扫描时，用户必须传入一个支持 nil 的类型指针，例如 *string，才能表示 Nullable 字段的 nil 值。在下面的示例中，col1 是 Nullable(String)，因此接收的是 **string。这样就可以表示 nil。如果将 NULL 扫描到无法表示 nil 的目标 (例如 *int64) 中，会返回 &quot;converting NULL to *int64 is unsupported&quot; 错误。实现了 `sql.Scanner` 的类型会通过其自身的 `Scan(nil)` 处理 NULL。
+在扫描时，用户必须传入一个支持 nil 的类型指针，例如 *string，才能表示 Nullable 字段的 nil 值。在下面的示例中，col1 是 Nullable(String)，因此接收的是 **string。这样就可以表示 nil。
 
 ```go
 if err = conn.Exec(ctx, `
@@ -785,12 +785,6 @@ fmt.Printf("Col1: %v, Col2: %v\n", col1, col2)
 ```
 
 [完整示例](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/bfloat16.go)
-
-### JSON 和 Dynamic {#json-dynamic}
-
-使用旧版 V1 Native 格式时，如果 `JSON` 路径数量超过 `max_dynamic_paths` 并使用共享存储，或者 `Dynamic` 值使用 `SharedVariant` 存储，驱动程序会返回解码错误。`JSON` 列中的 `Dynamic` 值同样如此。无论使用 Native 还是 HTTP 传输方式，都可能出现该错误。
-
-在 ClickHouse 25.6 及更高版本中，若要读取这些值，请在 `Options.Settings` 中或针对该查询设置 `output_format_native_use_flattened_dynamic_and_json_serialization=1`。对于 `readonly=1` 用户，管理员可以在该用户的设置配置文件中启用此设置。在更早版本的服务端上，请使用 `CAST(json_column AS String)` 将 `JSON` 读取为 Go `string`，或在查询中将 `Dynamic` 值转换为具体类型。此外，ClickHouse 24.10 及更高版本还支持对 `JSON` 列使用 `output_format_native_write_json_as_string=1`。
 
 ### QBit {#qbit}
 

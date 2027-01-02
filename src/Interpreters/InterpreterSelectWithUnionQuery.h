@@ -45,6 +45,7 @@ public:
         bool is_subquery = false,
         bool is_create_parameterized_view = false);
 
+    void ignoreWithTotals() override;
 
     [[nodiscard]] bool supportsTransactions() const override { return true; }
 

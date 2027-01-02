@@ -37,13 +37,4 @@ for depth in 5 1000 2000 4000; do
     check "receive $depth" "$expect" "SELECT CAST(unhex(materialize($(state $depth))), 'AggregateFunction(any, Dynamic)') FROM remote('127.0.0.2', system.one)"
 done
 
-# The name of a deep type is parsed on the same stack, below the levels of Dynamic that are already being read.
-# Array nested 149 times is the deepest type that release builds accept, debug and sanitizer builds refuse it.
-for depth in 0 140 160 210; do
-    value="unhex(concat(repeat('1E2B0801', $depth), repeat('1E', 149), '01', repeat('01', 149), '07'))"
-    out=$($CLICKHOUSE_CLIENT -q "SELECT d FROM remote('127.0.0.2', view(SELECT d FROM format(RowBinary, 'd Dynamic', $value))) FORMAT Null $settings" 2>&1)
-    [[ -z "$out" || "$out" == *TOO_DEEP_RECURSION* || "$out" == *TOO_DEEP_AST* ]] && out=ok
-    echo "type name below $depth levels: $out"
-done
-
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM remote('127.0.0.2', system.one)"

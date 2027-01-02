@@ -16,12 +16,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 class MergingAggregatedTransform final : public IAccumulatingTransform
 {
 public:
-    MergingAggregatedTransform(
-        SharedHeader header_,
-        const Aggregator::Params & params_,
-        bool final_,
-        const GroupingSetsKeys & grouping_sets_keys,
-        size_t output_streams_ = 1);
+    MergingAggregatedTransform(SharedHeader header_, Aggregator::Params params_, bool final_, GroupingSetsParamsList grouping_sets_params, size_t output_streams_ = 1);
 
     ~MergingAggregatedTransform() override;
 
@@ -39,17 +34,13 @@ private:
     struct GroupingSet
     {
         Aggregator::BucketToChunks bucket_to_chunks;
-        /// The columns of the input that this set reads: its keys and then the states. The input has the other keys too.
-        ColumnNumbers input_columns;
+        ExpressionActionsPtr reordering_key_columns_actions;
         ExpressionActionsPtr creating_missing_keys_actions;
         AggregatingTransformParamsPtr params;
-        bool has_nullable_keys = false;
     };
 
     using GroupingSets = VectorWithMemoryTracking<GroupingSet>;
     GroupingSets grouping_sets;
-    /// `__grouping_set` in the input. Only with grouping sets.
-    std::optional<size_t> grouping_column_position;
 
     UInt64 total_input_rows = 0;
     UInt64 total_input_blocks = 0;

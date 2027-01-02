@@ -17,8 +17,8 @@ INSERT INTO rx (metric_name, tags, samples) VALUES
     ('a_total', {'instance':'x'}, [(1000, 5.)]),
     ('a_total', {'job':'web'}, [(1000, 6.)]);
 
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api(-server|)"}', time = 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api(-server|)"}', time = 1000) ORDER BY value);
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(api|)(|-server)"}', time = 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"api(-server|)"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job!~"api(-server|)"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx, 'a_total{job=~"(api|)(|-server)"}', 1000) ORDER BY value);
 
 DROP TABLE rx;

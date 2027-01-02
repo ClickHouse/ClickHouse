@@ -1,6 +1,6 @@
 #include "config.h"
 
-#if USE_AVRO && USE_AWS_S3
+#if USE_AVRO && USE_SSL && USE_AWS_S3
 
 #include <Databases/DataLake/S3TablesCatalog.h>
 #include <Databases/DataLake/AWSV4Signer.h>
@@ -19,7 +19,6 @@
 #include <IO/S3/URI.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/parseURI.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
@@ -31,6 +30,7 @@
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
 
 #include <mutex>
+#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -144,13 +144,11 @@ CatalogTables S3TablesCatalog::getTables() const
 {
     auto namespaces = listChildNamespaces("");
 
-    /// Must outlive `runner`: its jobs capture them by reference.
-    DB::Names tables;
-    std::mutex mutex;
-
     auto & pool = getContext()->getIcebergCatalogThreadpool();
     DB::ThreadPoolCallbackRunnerLocal<void> runner(pool, DB::ThreadName::DATALAKE_REST_CATALOG);
-    runner.reserve(namespaces.size());
+
+    DB::Names tables;
+    std::mutex mutex;
     for (const auto & ns : namespaces)
     {
         runner.enqueueAndKeepTrack(
@@ -190,14 +188,22 @@ bool S3TablesCatalog::tryGetTableMetadata(
     /// does not cache the result), so credentials are effectively re-fetched on every use: the
     /// vended path below re-reads them from the catalog via `RestCatalog::tryGetTableMetadata`, and
     /// the IAM fallback calls `credentials_provider->GetAWSCredentials`, which the AWS SDK refreshes
-    /// on expiry. If they expire in the middle of a query, they are refreshed from where they came from.
-    if (!result.hasStorageCredentials() || isEmpty(*result.getStorageCredentials()))
+    /// on expiry.
+    bool need_credentials = true;
+    if (result.hasStorageCredentials())
+    {
+        auto creds = std::dynamic_pointer_cast<S3Credentials>(result.getStorageCredentials());
+        if (creds && !creds->isEmpty())
+            need_credentials = false;
+    }
+
+    if (need_credentials)
     {
         LOG_DEBUG(log, "S3 Tables: no vended credentials for {}.{}, injecting catalog IAM credentials", namespace_name, table_name);
+        auto aws_creds = credentials_provider->GetAWSCredentials();
         result.withStorageCredentials();
-        result.setStorageCredentials(
-            DB::S3::toStorageCredentials(credentials_provider->GetAWSCredentials()),
-            std::make_shared<DB::S3::AWSCredentialsSource>(credentials_provider));
+        result.setStorageCredentials(std::make_shared<S3Credentials>(
+            aws_creds.GetAWSAccessKeyId(), aws_creds.GetAWSSecretKey(), aws_creds.GetSessionToken()));
     }
 
     if (result.getEndpoint().empty())
@@ -238,7 +244,7 @@ void S3TablesCatalog::dropTable(const String & namespace_name, const String & ta
 
     const auto state_snapshot = state.get();
     const std::string endpoint
-        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
+        = (base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
         + "?purgeRequested=true";
 
     Poco::JSON::Object::Ptr request_body = nullptr;
@@ -287,8 +293,8 @@ DB::HTTPHeaderEntries extractSigV4AuthHeaders(DB::HTTPHeaderEntries && all_signe
 
 }
 
-std::unique_ptr<DB::ReadBuffer> S3TablesCatalog::createReadBuffer(
-    const CatalogState & catalog_state,
+DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
+    const CatalogState & /* catalog_state */,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
     const DB::HTTPHeaderEntries & headers,
@@ -297,7 +303,7 @@ std::unique_ptr<DB::ReadBuffer> S3TablesCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url(base_url / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -333,7 +339,10 @@ String S3TablesCatalog::sendRequest(
     bool ignore_result,
     bool allow_retries) const
 {
-    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
+    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    if (request_body)
+        request_body->stringify(oss);
+    const std::string body_str = DB::removeEscapedSlashes(oss.str());
 
     const auto & context = getContext();
 

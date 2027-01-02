@@ -1,25 +1,19 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
-#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/castColumn.h>
-#include <Interpreters/getColumnFromBlock.h>
 #include <Common/ProfileEvents.h>
-#include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
 #include <algorithm>
-#include <map>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -43,14 +37,12 @@ LoggerPtr getMergeTreeReadersChainLogger()
 }
 
 static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_readers);
-static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers);
 
 MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_)
     : range_readers(std::move(range_readers_))
     , patch_readers(std::move(patch_readers_))
     , patches_results(patch_readers.size())
     , columns_consumed_by_chain_actions(collectColumnsConsumedByChainActions(range_readers))
-    , columns_computed_by_mutation_steps(collectColumnsComputedByMutationSteps(range_readers))
     , is_initialized(true)
 {
     for (const auto & range_reader : range_readers)
@@ -72,10 +64,6 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         }
     }
 
-    /// Patch parts in Merge mode locate the rows they update by `_part_offset`.
-    if (!range_readers.empty() && std::ranges::any_of(patch_readers, [](const auto & patch_reader) { return patch_reader->getPatchPart().mode == PatchMode::Merge; }))
-        range_readers.front().setNeedPartOffsetsForPatches();
-
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
     /// predicate. A `Filter` step may instead be a row-level-security filter, a lightweight-delete mask, or
     /// an on-fly mutation filter, none of which is PREWHERE; `is_query_prewhere` marks the real one. A chain
@@ -92,13 +80,6 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             }
             last_query_prewhere_reader_index = i;
         }
-    }
-
-    if (!range_readers.empty())
-    {
-        const auto & reader_settings = range_readers.front().getReader()->getMergeTreeReaderSettings();
-        collect_prewhere_dropped_marks = reader_settings.use_query_condition_cache
-            && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere.has_value();
     }
 }
 
@@ -119,9 +100,7 @@ size_t MergeTreeReadersChain::numRowsInCurrentGranule() const
 
 size_t MergeTreeReadersChain::currentMark() const
 {
-    /// The first reader drives the reading of the chain: take its mark, as `numReadRowsInCurrentGranule` takes its offset.
-    /// The stream of a later reader may not move at all: a PREWHERE step that reads no columns stays at mark 0.
-    return range_readers.empty() ? 0 : range_readers.front().currentMark();
+    return range_readers.empty() ? 0 : range_readers.back().currentMark();
 }
 
 const Block & MergeTreeReadersChain::getSampleBlock() const
@@ -295,7 +274,7 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
         {
             /// `arrayJoin` is rejected for mutations in `MutationsInterpreter` (it changes the
             /// row count), so a mutation step's DAG never contains an ARRAY_JOIN node.
-            chassert(!node.isArrayJoin());
+            chassert(node.type != ActionsDAG::ActionType::ARRAY_JOIN);
 
             if (node.type != ActionsDAG::ActionType::FUNCTION)
                 continue;
@@ -330,30 +309,11 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
     return must_convert;
 }
 
-static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers)
-{
-    NameSet computed;
-    for (const auto & reader : range_readers)
-    {
-        const auto * prewhere_info = reader.getPrewhereInfo();
-        if (!prewhere_info || !prewhere_info->actions || !prewhere_info->is_mutation_step)
-            continue;
-
-        for (const auto * output : prewhere_info->actions->getActionsDAG().getOutputs())
-        {
-            if (output->type == ActionsDAG::ActionType::INPUT)
-                continue;
-            computed.insert(output->result_name);
-        }
-    }
-    return computed;
-}
-
 MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     size_t max_rows,
     MarkRanges & ranges,
     std::vector<MarkRanges> & patch_ranges,
-    size_t max_stripe_block_rows)
+    size_t max_block_size_rows)
 {
     if (max_rows == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected at least 1 row to read, got 0.");
@@ -365,9 +325,15 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
 
     auto & first_reader = range_readers.front();
 
+    size_t num_attributed_readers = 0;
+    if (first_reader.getReader()->getMergeTreeReaderSettings().use_query_condition_cache)
+        for (size_t i = 0; i < range_readers.size(); ++i)
+            if (const auto * step = range_readers[i].getPrewhereInfo(); step && step->query_condition_cache_attribution_boundary)
+                num_attributed_readers = i + 1;
+
     try
     {
-        read_result = first_reader.startReadingChain(max_rows, ranges, max_stripe_block_rows, columns_cache_readers);
+        read_result = first_reader.startReadingChain(max_rows, ranges, max_block_size_rows, columns_cache_readers);
         LOG_TEST(log, "First reader returned: {}, requested columns: {}", read_result.dumpInfo(), first_reader.getSampleBlock().dumpNames());
     }
     catch (Exception & e)
@@ -438,6 +404,9 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         addPatchVirtuals(read_result, first_reader.getSampleBlock());
 
         track_prewhere_granules(0);
+
+        if (num_attributed_readers != 0)
+            read_result.query_condition_cache_attributable_marks = read_result.computeUnmatchedMarkRanges();
     }
 
     for (size_t i = 1; i < range_readers.size(); ++i)
@@ -471,6 +440,9 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         executePrewhereActions(range_readers[i], read_result, previous_header, i + 1 == range_readers.size(), i < last_reader_evaluating_defaults);
 
         track_prewhere_granules(i);
+
+        if (i < num_attributed_readers)
+            read_result.query_condition_cache_attributable_marks = read_result.computeUnmatchedMarkRanges();
     }
 
     applyPatchesAfterReader(read_result, range_readers.size() - 1);
@@ -486,15 +458,8 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     /// but `contaminated` true): they carry the contamination to the mark without being counted as read, which
     /// matters when another fragment of the same granule was cleanly emptied by the user predicate. Feeding is
     /// in mark order; `feedPrewhereGranuleMark` OR-s the flags of a granule split across blocks.
-    /// A granule whose rest was skipped unread (see below) is `contaminated` too.
     if (prewhere_granule_stats_enabled)
     {
-        /// The rest of the pending granule was skipped unread (`canSkipMark`, e.g. by the top-K threshold), so the
-        /// user predicate did not reject the whole granule. This block may read no rows at all, so check it here.
-        if (prewhere_pending_mark && read_result.in_progress_start_mark == prewhere_pending_mark
-            && !read_result.raw_rows_per_granule.empty() && read_result.raw_rows_per_granule.front() == 0)
-            prewhere_pending_contaminated = true;
-
         /// Feed this block's granules only when tracking ran (it does whenever any row reached PREWHERE in this
         /// block). When it did not, the per-granule vectors are empty; a pending mark from an earlier block is
         /// still finalized below once the cursor passes it.
@@ -569,17 +534,7 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     /// it, rejected every surviving row, and no synthesized dynamic filter contaminated it (which would mean
     /// the user predicate alone cannot be shown to empty the granule).
     if (prewhere_pending_read && !prewhere_pending_survived && !prewhere_pending_contaminated)
-    {
         ProfileEvents::increment(ProfileEvents::GranulesSkippedByPrewhereReaders);
-        if (collect_prewhere_dropped_marks)
-        {
-            const size_t mark = *prewhere_pending_mark;
-            if (!prewhere_dropped_marks.empty() && prewhere_dropped_marks.back().end == mark)
-                ++prewhere_dropped_marks.back().end;
-            else
-                prewhere_dropped_marks.emplace_back(mark, mark + 1);
-        }
-    }
 
     prewhere_pending_mark.reset();
     prewhere_pending_read = false;
@@ -600,51 +555,13 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     merge_tree_reader->fillVirtualColumns(read_columns, num_read_rows);
 
-    /// A subcolumn's own stream in the part is stale when an on-fly mutation step recomputed its parent.
-    NameSet derived_from_mutation_result;
-    std::optional<NameSet> previous_step_columns_with_derived_parents;
-    if (!columns_computed_by_mutation_steps.empty() && !(previous_header.empty() && result.additional_columns.empty()))
-    {
-        const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
-        const auto & storage_snapshot = merge_tree_reader->getStorageSnapshot();
-        size_t pos = 0;
-        for (const auto & name_and_type : merge_tree_reader->getColumns())
-        {
-            auto column_in_storage = storage_snapshot->tryGetColumn(options, name_and_type.name);
-            if (column_in_storage && column_in_storage->isSubcolumn())
-            {
-                const auto & name_in_storage = column_in_storage->getNameInStorage();
-                const bool parent_available
-                    = previous_header.has(name_in_storage) || result.additional_columns.has(name_in_storage);
-
-                if (parent_available && columns_computed_by_mutation_steps.contains(name_in_storage))
-                {
-                    read_columns[pos] = nullptr;
-                    derived_from_mutation_result.insert(name_and_type.name);
-                    /// A parent projected out by a PREWHERE step is only in `result.additional_columns`, not in `previous_step_columns`.
-                    if (!previous_step_columns.contains(name_in_storage))
-                    {
-                        if (!previous_step_columns_with_derived_parents)
-                            previous_step_columns_with_derived_parents.emplace(previous_step_columns);
-                        previous_step_columns_with_derived_parents->insert(name_in_storage);
-                    }
-                }
-            }
-            ++pos;
-        }
-    }
-
     /// fillMissingColumns() must be called after reading but before any filterings because
     /// some columns (e.g. arrays) might be only partially filled and thus not be valid and
     /// fillMissingColumns() fixes this.
     /// Names of columns produced by earlier chain steps (advertised in `previous_header`), so a
     /// subcolumn whose parent is among them is deferred to evaluateMissingDefaults, not default-filled.
     bool should_evaluate_missing_defaults = false;
-    merge_tree_reader->fillMissingColumns(
-        read_columns,
-        should_evaluate_missing_defaults,
-        num_read_rows,
-        previous_step_columns_with_derived_parents ? *previous_step_columns_with_derived_parents : previous_step_columns);
+    merge_tree_reader->fillMissingColumns(read_columns, should_evaluate_missing_defaults, num_read_rows, previous_step_columns);
 
     if (result.total_rows_per_granule != num_read_rows)
     {
@@ -669,26 +586,9 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         MergeTreeRangeReader::filterColumns(read_columns, result.final_filter);
     }
 
-    if (result.part_offsets_for_patches)
-    {
-        Columns part_offsets{std::move(result.part_offsets_for_patches)};
-        result.part_offsets_for_patches = nullptr;
-
-        if (part_offsets.front()->size() != result.num_rows)
-            MergeTreeRangeReader::filterColumns(part_offsets, result.final_filter);
-
-        if (!result.columns_for_patches.has("_part_offset"))
-            result.columns_for_patches.insert({part_offsets.front(), make_intrusive<DataTypeUInt64>(), "_part_offset"});
-    }
-
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
     const auto & result_header = range_reader.getReadSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, read_columns, previous_step_columns);
-
-    /// A derived slot inherits the parent's patches, already applied in version order around the mutation step.
-    if (!derived_from_mutation_result.empty())
-        for (auto & columns_for_patch : columns_for_patches)
-            std::erase_if(columns_for_patch, [&](const ColumnForPatch & column) { return derived_from_mutation_result.contains(column.column_name); });
+    auto columns_for_patches = getColumnsForPatches(result_header, read_columns);
 
     auto apply_patches = [&](ColumnForPatch::Order order)
     {
@@ -782,17 +682,6 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
 
     apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
-
-    /// Every column of the step is filled here: a null is a bug of a step above, not a missing column.
-    size_t pos = 0;
-    for (const auto & column : merge_tree_reader->getColumns())
-    {
-        if (pos < read_columns.size() && !read_columns[pos])
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Column '{}' of part '{}' has no data after filling missing columns and evaluating defaults",
-                column.name, merge_tree_reader->data_part_info_for_read->getPartName());
-        ++pos;
-    }
 }
 
 void MergeTreeReadersChain::evaluateMissingDefaults(
@@ -810,7 +699,8 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     for (const auto & col : result.additional_columns)
         additional_columns.insert(col);
 
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
+    addDummyColumnWithRowCount(additional_columns, result.num_rows);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns);
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
@@ -918,8 +808,6 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
             auto columns_with_defaults = read_result.columns;
             evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults);
 
-            /// The block keeps the keys that patches are matched by. Evaluated after patches are applied,
-            /// they could get other values, and the rows would not be sorted by them.
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
                 if (is_missing_key_column(pos))
@@ -960,10 +848,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
             /// Key comparisons require the same column class on all sides.
             auto & key_column = main_block.getByName(name);
 
-            if (!key_column.column)
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Sorting key column '{}' of patch part '{}' has no data in part '{}'",
-                    name, patch.part->getPartName(), range_readers.front().getReader()->data_part_info_for_read->getPartName());
+            chassert(key_column.column);
             key_column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(key_column.column->convertToFullColumnIfConst()));
             key_column.type = recursiveRemoveLowCardinality(key_column.type);
 
@@ -998,8 +883,7 @@ void MergeTreeReadersChain::readPatches(const Block & result_header, std::vector
     }
 }
 
-ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
-    const Block & header, const Columns & columns, const NameSet & previous_step_columns) const
+ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & header, const Columns & columns) const
 {
     ColumnsForPatches res;
     if (patch_readers.empty())
@@ -1046,13 +930,7 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
                 continue;
 
             if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
-            {
-                /// A subcolumn patched through the patch's column, unless the part's read takes it from its column produced
-                /// by an earlier step, which has the patch applied.
-                auto subcolumn = patch_reader->tryGetSubcolumnToExtract(column.name);
-                if (!subcolumn || (!column.column && previous_step_columns.contains(subcolumn->getNameInStorage())))
-                    continue;
-            }
+                continue;
 
             /// Add requested column name, not the column name in patch, for correct applying patches.
             /// This column name is translated to the column name in patch in MergeTree reader.
@@ -1098,7 +976,7 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
     }
 
     const auto & result_header = current_reader.getSampleBlock();
-    auto columns_for_patches = getColumnsForPatches(result_header, result.columns, /*previous_step_columns=*/ {});
+    auto columns_for_patches = getColumnsForPatches(result_header, result.columns);
 
     using enum ColumnForPatch::Order;
     std::set<ColumnForPatch::Order> suitable_orders = {AfterConversions, AfterEvaluatingDefaults};
@@ -1112,72 +990,6 @@ void MergeTreeReadersChain::applyPatchesAfterReader(ReadResult & result, size_t 
         columns_for_patches,
         suitable_orders,
         result.columns_for_patches);
-}
-
-/// Computes `subcolumn` again for the rows whose column got a newer value from patches than the subcolumn has.
-static void updateSubcolumnFromPatchedColumn(
-    Block & block, Block & versions_block, const NameAndTypePair & subcolumn, UInt64 source_data_version)
-{
-    auto * result_subcolumn = block.findByName(subcolumn.name);
-    const auto * column = block.findByName(subcolumn.getNameInStorage());
-    String column_versions_name = PartDataVersionColumn::name + "_" + subcolumn.getNameInStorage();
-
-    if (!result_subcolumn || !result_subcolumn->column || !column || !column->column || !versions_block.has(column_versions_name))
-        return;
-
-    size_t num_rows = block.rows();
-    auto & subcolumn_versions = addDataVersionForColumn(versions_block, subcolumn.name, num_rows, source_data_version);
-    const auto & column_versions = getColumnUInt64Data(std::as_const(versions_block), column_versions_name);
-
-    IColumn::Filter filter(num_rows);
-    IColumn::Offsets updated_rows;
-    IColumn::Versions updated_versions;
-
-    for (size_t row = 0; row < num_rows; ++row)
-    {
-        filter[row] = column_versions[row] > subcolumn_versions[row];
-        if (filter[row])
-        {
-            updated_rows.push_back(row);
-            updated_versions.push_back(column_versions[row]);
-        }
-    }
-
-    if (updated_rows.empty())
-        return;
-
-    Block updated_block{{column->column->filter(filter, updated_rows.size()), column->type, column->name}};
-
-    /// Null if the subcolumn cannot be computed from the column in memory (`product` codes): it is then not patched.
-    auto updated_values = tryGetSubcolumnFromBlock(updated_block, subcolumn.getTypeInStorage(), subcolumn);
-    if (!updated_values)
-        return;
-
-    result_subcolumn->column = removeSpecialRepresentations(result_subcolumn->column->convertToFullColumnIfConst());
-    if (!result_subcolumn->column->structureEquals(*updated_values))
-        updated_values = castColumn({updated_values, subcolumn.type, ""}, result_subcolumn->type);
-
-    IColumn::Offsets source_rows(updated_rows.size());
-    iota(source_rows.data(), source_rows.size(), UInt64(0));
-
-    IColumn::Patch patch
-    {
-        .sources = {IColumn::Patch::Source{.column = *updated_values, .versions = updated_versions}},
-        .src_row_indices = source_rows,
-        .dst_row_indices = updated_rows,
-        .dst_versions = subcolumn_versions,
-    };
-
-    if (canApplyPatchInplace(*result_subcolumn->column))
-    {
-        auto mutable_column = IColumn::mutate(std::move(result_subcolumn->column));
-        mutable_column->updateInplaceFrom(patch);
-        result_subcolumn->column = std::move(mutable_column);
-    }
-    else
-    {
-        result_subcolumn->column = result_subcolumn->column->updateFrom(patch);
-    }
 }
 
 void MergeTreeReadersChain::applyPatches(
@@ -1202,9 +1014,6 @@ void MergeTreeReadersChain::applyPatches(
     UInt64 source_data_version = patch_readers.front()->getPatchPart().source_data_version;
     std::vector<PatchReadResultToApply> patch_read_results;
 
-    /// Subcolumns that a patch part does not store: the patches update their columns, and they are computed from these.
-    std::map<String, NameAndTypePair> subcolumns_from_columns;
-
     for (size_t i = 0; i < patch_readers.size(); ++i)
     {
         const auto & patch = patch_readers[i]->getPatchPart();
@@ -1226,24 +1035,13 @@ void MergeTreeReadersChain::applyPatches(
         Names updated_columns;
         for (const auto & columns_for_patch : columns_for_patches[i])
         {
-            if (!suitable_orders.contains(columns_for_patch.order))
-                continue;
-
-            if (auto subcolumn = patch_readers[i]->tryGetSubcolumnToExtract(columns_for_patch.column_name))
-            {
-                updated_columns.push_back(subcolumn->getNameInStorage());
-                subcolumns_from_columns.emplace(subcolumn->name, *subcolumn);
-            }
-            else
-            {
+            if (suitable_orders.contains(columns_for_patch.order))
                 updated_columns.push_back(columns_for_patch.column_name);
-            }
         }
 
         if (!updated_columns.empty())
         {
             std::sort(updated_columns.begin(), updated_columns.end());
-            updated_columns.erase(std::unique(updated_columns.begin(), updated_columns.end()), updated_columns.end());
 
             for (const auto & patch_result : patch_results)
                 patch_read_results.push_back(PatchReadResultToApply{patch, patch_result, updated_columns});
@@ -1254,52 +1052,7 @@ void MergeTreeReadersChain::applyPatches(
     if (min_version.has_value())
         source_data_version = std::max(source_data_version, *min_version);
 
-    /// A column that is not read is added with default values to be patched, and removed afterwards with its versions.
-    std::vector<String> added_columns;
-    for (const auto & [_, subcolumn] : subcolumns_from_columns)
-    {
-        auto column_name = subcolumn.getNameInStorage();
-        if (result_block.has(column_name))
-            continue;
-
-        auto type = subcolumn.getTypeInStorage();
-        result_block.insert({type->createColumnConstWithDefaultValue(result_block.rows())->convertToFullColumnIfConst(), type, column_name});
-        added_columns.push_back(column_name);
-    }
-
-    /// Versions of the column from an earlier step would keep the patches from updating its default values.
-    std::vector<ColumnWithTypeAndName> replaced_versions;
-    for (const auto & column_name : added_columns)
-    {
-        String versions_name = PartDataVersionColumn::name + "_" + column_name;
-        if (versions_block.has(versions_name))
-        {
-            replaced_versions.push_back(versions_block.getByName(versions_name));
-            versions_block.erase(versions_name);
-        }
-    }
-
-    applyPatchesToBlock(
-        result_block,
-        versions_block,
-        additional_columns,
-        patch_read_results,
-        source_data_version,
-        range_readers.front().getReader()->data_part_info_for_read->getPartName());
-
-    for (const auto & [_, subcolumn] : subcolumns_from_columns)
-        updateSubcolumnFromPatchedColumn(result_block, versions_block, subcolumn, source_data_version);
-
-    for (const auto & column_name : added_columns)
-    {
-        result_block.erase(column_name);
-        String versions_name = PartDataVersionColumn::name + "_" + column_name;
-        if (versions_block.has(versions_name))
-            versions_block.erase(versions_name);
-    }
-
-    for (auto & versions : replaced_versions)
-        versions_block.insert(std::move(versions));
+    applyPatchesToBlock(result_block, versions_block, additional_columns, patch_read_results, source_data_version);
 
     result_columns = result_block.getColumns();
     result_columns.resize(result_header.columns());

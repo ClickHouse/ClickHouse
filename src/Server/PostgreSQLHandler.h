@@ -6,8 +6,12 @@
 #include <Poco/Net/TCPServerConnection.h>
 #include <Server/IServer.h>
 
-#include <Poco/Net/SSLManager.h>
-#include <Poco/Net/SecureStreamSocket.h>
+#include "config.h"
+
+#if USE_SSL
+#    include <Poco/Net/SSLManager.h>
+#    include <Poco/Net/SecureStreamSocket.h>
+#endif
 
 namespace CurrentMetrics
 {
@@ -28,13 +32,15 @@ class PostgreSQLHandler : public Poco::Net::TCPServerConnection
 public:
     PostgreSQLHandler(
         const Poco::Net::StreamSocket & socket_,
+#if USE_SSL
         const String & prefix_,
+#endif
         IServer & server_,
         TCPServer & tcp_server_,
+        bool ssl_enabled_,
         bool secure_required_,
         Int32 connection_id_,
         std::optional<String> default_session_user_,
-        const String & forwarded_for_,
         VectorWithMemoryTracking<std::shared_ptr<PostgreSQLProtocol::PGAuthentication::AuthenticationMethod>> & auth_methods_,
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end());
@@ -44,19 +50,22 @@ public:
 private:
     LoggerPtr log = getLogger("PostgreSQLHandler");
 
+#if USE_SSL
     std::shared_ptr<Poco::Net::SecureStreamSocket> ss;
 
-    Poco::Net::Context::Params params;
-    Poco::Net::Context::Usage usage;
+    Poco::Net::Context::Params params [[maybe_unused]];
+    Poco::Net::Context::Usage usage [[maybe_unused]];
     int disabled_protocols = 0;
     bool extended_verification = false;
     bool prefer_server_ciphers = false;
-    const Poco::Util::LayeredConfiguration & config;
-    String prefix;
+    const Poco::Util::LayeredConfiguration & config [[maybe_unused]];
+    String prefix [[maybe_unused]];
+#endif
 
     IServer & server;
     TCPServer & tcp_server;
     std::unique_ptr<Session> session;
+    bool ssl_enabled = false;
     bool secure_required = false;
     Int32 connection_id = 0;
     UInt32 secret_key = 0;
@@ -68,9 +77,6 @@ private:
 
     /// If set, overrides the `default_session_user` server setting for this listener.
     std::optional<String> default_session_user;
-
-    /// The client address from the PROXY protocol header, if the endpoint is behind a `proxy1` layer.
-    String forwarded_for;
 
     /// Discard extended-query messages through the next `Sync`.
     bool ignore_until_sync = false;
@@ -96,9 +102,6 @@ private:
 
     bool startup();
 
-    /// The address to authenticate the client with: the forwarded one under `auth_use_forwarded_address`, as in `TCPHandler`.
-    Poco::Net::SocketAddress getClientAddress();
-
     void establishSecureConnection(Int32 & payload_size, Int32 & info);
 
     void makeSecureConnectionSSL();
@@ -121,8 +124,6 @@ private:
     bool processPrepareStatement(const String & query);
     bool processExecute(const String & query, ContextMutablePtr query_context);
     bool processDeallocate(const String & query);
-    /// Handles the commands that change only the state of this connection and are not ClickHouse SQL.
-    bool processSessionCommand(const String & query);
     enum class CopyQueryResult : uint8_t
     {
         NotCopy,

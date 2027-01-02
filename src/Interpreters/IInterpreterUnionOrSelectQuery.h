@@ -21,6 +21,8 @@ public:
     QueryPipelineBuilder buildQueryPipeline();
     QueryPipelineBuilder buildQueryPipeline(QueryPlan & query_plan);
 
+    virtual void ignoreWithTotals() = 0;
+
     ~IInterpreterUnionOrSelectQuery() override = default;
 
     SharedHeader getSampleBlock() { return result_header; }

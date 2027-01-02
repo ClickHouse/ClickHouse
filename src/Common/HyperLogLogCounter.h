@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 #include <Common/HyperLogLogBiasEstimator.h>
 #include <Common/CompactArray.h>
 #include <Common/Exception.h>
@@ -157,14 +157,15 @@ private:
 };
 
 /// Returns ∑ rank_count[i] * 2^-i, i < size, rounded once to T: the sum times 2^(size - 1) is an integer below 2^(32 + size).
+/// The UInt32 counts may be unaligned (`Denominator` is packed).
 template <typename T, size_t size>
-T sumRankCountsAsInteger(const UInt32 * rank_count)
+T sumRankCountsAsInteger(const void * rank_count)
 {
     static_assert(size - 1 < 64);
     using Sum = std::conditional_t<32 + size <= 64, UInt64, unsigned __int128>;
     Sum sum = 0;
     for (size_t i = 0; i < size; ++i)
-        sum = (sum << 1) + rank_count[i];
+        sum = (sum << 1) + unalignedLoad<UInt32>(static_cast<const char *>(rank_count) + i * sizeof(UInt32));
     static constexpr T scale = static_cast<T>(1.0 / static_cast<double>(1ULL << (size - 1)));
     return static_cast<T>(sum) * scale;
 }
@@ -172,10 +173,9 @@ T sumRankCountsAsInteger(const UInt32 * rank_count)
 /// Fully-functional version of expression's denominator for HyperLogLog algorithm.
 /// Spends more space that lightweight version. Estimates will always be stable.
 /// Used when rank storage is big.
-/// Must not be packed: on s390x under QEMU, each in-place update of a misaligned count stops all threads of the process.
 template <UInt8 precision, int max_rank, typename HashValueType, typename DenominatorType, DenominatorMode denominator_mode>
 requires (details::isBigRankStore(precision)) && (denominator_mode == DenominatorMode::StableIfBig)
-class Denominator<precision, max_rank, HashValueType, DenominatorType, denominator_mode>
+class __attribute__((__packed__)) Denominator<precision, max_rank, HashValueType, DenominatorType, denominator_mode>
 {
 public:
     Denominator(DenominatorType initial_value) /// NOLINT
@@ -183,8 +183,7 @@ public:
         rank_count[0] = static_cast<UInt32>(initial_value);
     }
 
-    /// The counts are modulo 2^32: a corrupted state can take one below zero.
-    NO_SANITIZE_UNSIGNED_OVERFLOW void update(UInt8 cur_rank, UInt8 new_rank)
+    void update(UInt8 cur_rank, UInt8 new_rank)
     {
         --rank_count[cur_rank];
         ++rank_count[new_rank];
@@ -201,7 +200,7 @@ public:
     }
 
     /// Adds deltas[i] to the count of rank i, modulo 2^32 like `update`.
-    NO_SANITIZE_UNSIGNED_OVERFLOW void addToRankCounts(const Int32 * deltas)
+    void addToRankCounts(const Int32 * deltas)
     {
         for (size_t i = 0; i < size; ++i)
             rank_count[i] += static_cast<UInt32>(deltas[i]);
@@ -291,9 +290,8 @@ struct RankWidth<UInt64>
 
 /// The maximum of two groups of 8 registers of `width` bits; bit i of `raised` is set when register i of rhs is above that of lhs.
 /// Even and odd registers are compared apart, so that every field has free bits above it for the borrow of the subtraction.
-/// The multiplication that gathers the flags overflows on purpose: only the bits it moves into one byte are kept.
 template <UInt8 width>
-NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 maxOfGroups(UInt64 lhs, UInt64 rhs, UInt64 & raised)
+UInt64 maxOfGroups(UInt64 lhs, UInt64 rhs, UInt64 & raised)
 {
     static_assert(width >= 5 && 8 * width <= 64);
     constexpr size_t slot = 2 * width;
@@ -560,9 +558,8 @@ private:
     /// Update maximum rank for current bucket.
     /// ALWAYS_INLINE is required to have better code layout for uniqCombined function
     /// A rank from another state is checked: a corrupted state can have ranks above `max_rank`, the last index of `rank_count`.
-    /// `zeros` is modulo 2^32, like the rank counts: a corrupted state can take it below zero.
     template <bool check_rank = false>
-    NO_SANITIZE_UNSIGNED_OVERFLOW void ALWAYS_INLINE update(HashValueType bucket, UInt8 rank)
+    void ALWAYS_INLINE update(HashValueType bucket, UInt8 rank)
     {
         UInt8 cur_rank = rank_store.get(bucket);
 

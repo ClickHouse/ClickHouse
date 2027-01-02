@@ -17,9 +17,6 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
-#if USE_AWS_S3 && USE_GOOGLE_CLOUD
-#include <Storages/ObjectStorage/GCS/Configuration.h>
-#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
@@ -34,7 +31,6 @@
 
 #include <Common/ErrorCodes.h>
 #include <Common/filesystemHelpers.h>
-#include <base/pathToString.h>
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
@@ -98,33 +94,6 @@ public:
 #else
         return false;
 #endif
-    }
-
-    Strings getSupportedDataLakeFormats() const override
-    {
-#if USE_AVRO
-        if constexpr (std::is_same_v<DataLakeMetadata, IcebergMetadata>)
-        {
-            /// Iceberg records the format of every data file in its manifest and honours it on
-            /// read: the three data file formats of the Iceberg specification, plus `Vortex`.
-            return {"Parquet", "ORC", "Avro", "Vortex"};
-        }
-        if constexpr (std::is_same_v<DataLakeMetadata, PaimonMetadata>)
-        {
-            /// The data file formats of the Paimon specification.
-            return {"Parquet", "ORC", "Avro"};
-        }
-#endif
-        if constexpr (std::is_same_v<DataLakeMetadata, HudiMetadata>)
-        {
-            /// `format` selects the extension of the base files that are listed, and Hudi base
-            /// files are columnar.
-            return {"Parquet", "ORC"};
-        }
-        /// Delta Lake. Its log carries no per-file format, so the reader always falls back to the
-        /// configured one: writing anything but `Parquet` corrupts the table for every reader,
-        /// and reading with anything but `Parquet` silently returns garbage.
-        return {"Parquet"};
     }
 
     bool isDeltaLakeConfiguration() const override
@@ -260,11 +229,6 @@ public:
         return getMetadata()->supportsDelete();
     }
 
-    bool supportsTruncate() const override
-    {
-        return DataLakeMetadata::supportsTruncate();
-    }
-
     bool supportsParallelInsert() const override
     {
         return getMetadata()->supportsParallelInsert();
@@ -321,11 +285,11 @@ public:
         getMetadata()->alter(params, context, storage_id, catalog);
     }
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageObjectStorageConfiguration::CredentialsConfigurationCallback refresh_credentials_callback) override
     {
         if (ready_object_storage)
             return ready_object_storage;
-        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, credentials_provider);
+        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, refresh_credentials_callback);
     }
 
     void check(ContextPtr context) override
@@ -366,12 +330,6 @@ public:
     std::optional<size_t> totalBytes(ContextPtr local_context) override
     {
         return getMetadata()->totalBytes(local_context);
-    }
-
-    std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
-        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
-    {
-        return getMetadata()->getMinMaxCountStatistics(columns, local_context, state);
     }
 
     bool isDataSortedBySortingKey(StorageMetadataPtr metadata_snapshot, ContextPtr local_context) const override
@@ -462,7 +420,6 @@ public:
 
     SinkToStoragePtr write(
         SharedHeader sample_block,
-        StorageMetadataPtr metadata_snapshot,
         const StorageID & table_id,
         ObjectStoragePtr object_storage,
         const std::optional<FormatSettings> & format_settings,
@@ -477,7 +434,6 @@ public:
         /// external Iceberg readers such as Spark.
         return getMetadata()->write(
             sample_block,
-            metadata_snapshot,
             table_id,
             object_storage,
             shared_from_this(),
@@ -486,29 +442,7 @@ public:
             catalog);
     }
 
-    StorageWriteSessionPtr beginWrite(
-        SharedHeader sample_block,
-        StorageMetadataPtr metadata_snapshot,
-        const StorageID & table_id,
-        ObjectStoragePtr object_storage,
-        const std::optional<FormatSettings> & format_settings,
-        ContextPtr context,
-        std::shared_ptr<DataLake::ICatalog> catalog) override
-    {
-        lazyInitializeIfNeeded(object_storage, context);
-        /// The same format settings as in `write`.
-        return getMetadata()->beginWrite(
-            sample_block,
-            metadata_snapshot,
-            table_id,
-            object_storage,
-            shared_from_this(),
-            format_settings.has_value() ? *format_settings : getFormatSettings(context),
-            context,
-            catalog);
-    }
-
-    std::shared_ptr<DataLake::ICatalog> getCatalog(ContextPtr context, const StorageID & table_id) const override
+    std::shared_ptr<DataLake::ICatalog> getCatalog([[maybe_unused]] ContextPtr context, [[maybe_unused]] const StorageID & table_id) const override
     {
 #if USE_AVRO && USE_PARQUET
         const auto current_settings = getDataLakeSettings();
@@ -522,13 +456,12 @@ public:
             return nullptr;
         return datalake_database->getCatalog();
 #else
-        UNUSED(context, table_id);
         return nullptr;
 #endif
     }
 
     ASTs completeEngineArgsFromCatalog(
-        const StorageID & table_id, ContextPtr context) override
+        [[maybe_unused]] const StorageID & table_id, [[maybe_unused]] ContextPtr context) override
     {
 #if USE_AVRO && USE_PARQUET
         auto datalake_database = tryGetDataLakeDatabase(table_id, context);
@@ -538,7 +471,6 @@ public:
         datalake_database->applyCatalogSpecificConfiguration(*this);
         return args;
 #else
-        UNUSED(table_id, context);
         return {};
 #endif
     }
@@ -632,16 +564,12 @@ private:
     {
         if (object_storage->getType() == ObjectStorageType::Local)
         {
-            /// Like the `file` table function, `clickhouse-local` reads any path: its local object storage is rooted at `/`.
-            if (local_context->getApplicationType() == Context::ApplicationType::LOCAL)
-                return;
-
             auto user_files_path = local_context->getUserFilesPath();
             /// A relative path is resolved the same way the local object storage resolves the keys of data files:
             /// relative to `user_files_path` in the server and to the current directory in `clickhouse-local`.
             String table_path = this->getPathForRead().path;
-            if (pathFromString(table_path).is_relative())
-                table_path = pathToString(resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix()));
+            if (std::filesystem::path(table_path).is_relative())
+                table_path = resolvePathRelativelyToBase(table_path, object_storage->getCommonKeyPrefix());
             if (!fileOrSymlinkPathStartsWith(table_path, user_files_path) || !pathStartsWith(table_path, user_files_path))
                 throw Exception(
                     ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", table_path, user_files_path);
@@ -696,13 +624,6 @@ private:
 #    if USE_AWS_S3
 using StorageS3IcebergConfiguration = DataLakeConfiguration<StorageS3Configuration, IcebergMetadata>;
 using StorageS3PaimonConfiguration = DataLakeConfiguration<StorageS3Configuration, PaimonMetadata>;
-#endif
-
-#if USE_AWS_S3 && USE_GOOGLE_CLOUD
-/// Iceberg on a native GCS backend. Reaching it requires a `gcs` disk, which can only be created with the
-/// experimental `use_native_gcs` setting, so the feature gate is the disk's. An Iceberg table on GCS remains
-/// reachable through `icebergS3` and the S3-compatibility API without the native backend.
-using StorageGCSIcebergConfiguration = DataLakeConfiguration<StorageGCSConfiguration, IcebergMetadata>;
 #endif
 
 #if USE_AZURE_BLOB_STORAGE

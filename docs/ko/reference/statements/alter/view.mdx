@@ -220,7 +220,7 @@ GRANT SET DEFINER ON bob TO alice;
 ALTER TABLE [db.]name MODIFY REFRESH EVERY|AFTER ... [RANDOMIZE FOR ...] [DEPENDS ON ...] [SETTINGS ...]
 ```
 
-일정(`EVERY` 또는 `AFTER`)은 필수입니다. 이 SQL 문은 모든 갱신 매개변수를 한 번에 대체합니다. 지정하지 않은 절(`RANDOMIZE FOR`, `DEPENDS ON`, `SETTINGS`)은 제거되거나 기본값으로 재설정됩니다. 갱신 설정만 변경하려면 현재 일정을 다시 지정하십시오.
+스케줄(`EVERY` 또는 `AFTER`)은 필수입니다. 이 구문은 모든 갱신 매개변수를 한 번에 대체합니다. 지정하지 않은 절(`RANDOMIZE FOR`, `DEPENDS ON`, `SETTINGS`)은 제거되거나 기본값으로 재설정됩니다. 갱신 설정만 변경하려면 현재 스케줄을 다시 지정하십시오.
 
 이 명령은 materialized view 또는 해당 대상 테이블을 다시 생성하거나, 기존 대상 데이터를 지우거나, 이미 실행 중인 갱신을 취소하지 않고 기존 뷰의 갱신 구성을 직접 업데이트합니다. 구성이 변경되는 동안에도 기존 대상 테이블에 대한 읽기는 계속됩니다.
 
@@ -241,16 +241,11 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
-
--- Do not refresh the view on any replica.
-ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
-
-이후 `SETTINGS allow_refresh = 0` 없이 `MODIFY REFRESH`를 실행하면 해당 설정이 기본값으로 재설정되므로, 모든 레플리카가 다시 뷰를 갱신합니다.
 
 제한 사항:
 
-* `ALTER TABLE ... MODIFY SETTING`은 materialized view에서 지원되지 않습니다. 단, ClickHouse Cloud의 [`MODIFY SETTING ... ON LOCAL GROUP`](/ko/reference/statements/alter/setting#on-local-group)은 예외입니다. 그 외에는 갱신 설정을 `MODIFY REFRESH`를 통해서만 변경할 수 있습니다.
+* `ALTER TABLE ... MODIFY SETTING`은 materialized view에서 지원되지 않으며, 갱신 설정은 `MODIFY REFRESH`를 통해서만 변경할 수 있습니다.
 * `APPEND`를 추가하거나 제거하는 작업은 지원되지 않습니다.
 * `all_replicas` 갱신 설정은 뷰를 생성한 후에는 변경할 수 없습니다.
 

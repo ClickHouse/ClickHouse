@@ -6,7 +6,6 @@
 #include <Core/Settings.h>
 #include <Parsers/IAST.h>
 #include <Formats/FormatFactory.h>
-#include <IO/parseURI.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>
 
 #include <Interpreters/Context.h>
@@ -42,9 +41,6 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-static constexpr std::array<std::string_view, 6> named_collection_keys
-    = {"url", "filename", "format", "compression_method", "compression", "structure"};
-
 SecretArgumentsSpec hdfsSecretArguments()
 {
     return {.destination_keys = {"url"}};
@@ -57,7 +53,7 @@ SecretArgumentsSpec StorageHDFSConfiguration::getSecretArgumentsSpec() const
 
 void StorageHDFSConfiguration::check(ContextPtr context)
 {
-    context->getRemoteHostFilter().checkURL(parseURI(url));
+    context->getRemoteHostFilter().checkURL(Poco::URI(url));
     checkHDFSURL(fs::path(url) / path.path.substr(1));
     StorageObjectStorageConfiguration::check(context);
 }
@@ -65,14 +61,14 @@ void StorageHDFSConfiguration::check(ContextPtr context)
 ObjectStoragePtr StorageHDFSConfiguration::createObjectStorage( /// NOLINT
     ContextPtr context,
     bool /* is_readonly */,
-    StorageCredentialsProviderPtr /*credentials_provider*/)
+    CredentialsConfigurationCallback /*refresh_credentials_callback*/)
 {
     assertInitialized();
     const auto & settings = context->getSettingsRef();
     auto hdfs_settings = std::make_unique<HDFSObjectStorageSettings>(settings[Setting::remote_read_min_bytes_for_seek], settings[Setting::hdfs_replication]);
     hdfs_settings->read_only = read_only;
     return std::make_shared<HDFSObjectStorage>(
-        url, std::move(hdfs_settings), context->getConfigRefSlow(), /* lazy_initialize */true);
+        url, std::move(hdfs_settings), context->getConfigRef(), /* lazy_initialize */true);
 }
 
 StorageObjectStorageQuerySettings StorageHDFSConfiguration::getQuerySettings(const ContextPtr & context) const
@@ -119,13 +115,11 @@ void HDFSStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool w
         if (args.size() > 3)
         {
             compression_method = checkAndGetLiteralArgument<String>(args[3], "compression_method");
-            compression_method_user_provided = true;
         }
     }
     else if (args.size() > 2)
     {
         compression_method = checkAndGetLiteralArgument<String>(args[2], "compression_method");
-        compression_method_user_provided = true;
     }
 }
 
@@ -138,12 +132,8 @@ void HDFSStorageParsedArguments::fromNamedCollection(const NamedCollection & col
         url_str = collection.get<String>("url");
 
     format = collection.getOrDefault<String>("format", "auto");
-    if (collection.hasAny({"compression_method", "compression"}))
-    {
-        compression_method = collection.getOrDefault<String>("compression_method",
-                                                             collection.getOrDefault<String>("compression", "auto"));
-        compression_method_user_provided = true;
-    }
+    compression_method = collection.getOrDefault<String>("compression_method",
+                                                         collection.getOrDefault<String>("compression", "auto"));
     structure = collection.getOrDefault<String>("structure", "auto");
 }
 
@@ -247,10 +237,6 @@ void StorageHDFSConfiguration::fromAST(ASTs & args, ContextPtr context, bool wit
 
 void StorageHDFSConfiguration::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    /// A stored definition keeps loading with the keys it was created with.
-    if (!is_replayed_definition && !arguments_from_stored_definition)
-        validateNamedCollectionOverrides(collection, named_collection_keys, context);
-
     HDFSStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);
     initializeFromParsedArguments(parsed_arguments);

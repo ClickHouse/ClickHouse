@@ -22,6 +22,6 @@ SELECT toTypeName(value), value
 FROM prometheusQuery(
     'promql_count_subquery',
     'sum_over_time(count(m)[10:5])',
-    time = toDateTime64('2025-11-30 10:30:10.250', 3, 'UTC'));
+    toDateTime64('2025-11-30 10:30:10.250', 3, 'UTC'));
 
 DROP TABLE promql_count_subquery;

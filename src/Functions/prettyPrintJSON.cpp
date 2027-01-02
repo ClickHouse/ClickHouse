@@ -61,11 +61,11 @@ public:
             {"json", &isString, nullptr, "String"}
         };
         FunctionArgumentDescriptors optional_args{
-            {"indent", &isNativeUInt, &isConstArgumentColumn, "const UInt*"}
+            {"indent", &isNativeUInt, isColumnConst, "const UInt*"}
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -145,21 +145,16 @@ Returns a pretty-printed version of a JSON string with newlines and indentation 
     FunctionDocumentation::Examples examples = {
         {
             "Simple object",
-            R"(SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;)",
+            R"(SELECT prettyPrintJSON('{"a":1,"b":"hello"}');)",
             R"(
-{
-    "a": 1,
-    "b": "hello"
-}
+{\n    "a": 1,\n    "b": "hello"\n}
             )"
         },
         {
             "Custom indent",
-            R"(SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;)",
+            R"(SELECT prettyPrintJSON('{"a":1}', 8);)",
             R"(
-{
-        "a": 1
-}
+{\n        "a": 1\n}
             )"
         }
     };

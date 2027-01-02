@@ -28,10 +28,6 @@ class FillingRow
     /// finds last value <= to
     Field doLongJump(const FillColumnDescription & descr, size_t column_ind, const Field & to);
 
-    /// Resets the keys after `pos` to FROM, or to `next_original_row` without FROM. Returns whether the row goes before it:
-    /// never if equal to it in all keys, or up to `pos` with a first differing later key (neither NULL nor NaN) that is not less.
-    [[nodiscard]] bool resetKeysAfter(size_t pos, const FillingRow & next_original_row);
-
     void checkGeneratedValueFitsColumnType(const Field & value, size_t column_ind) const;
     void checkFillingTowardsConstraintFitsColumnType(size_t column_ind);
 
@@ -78,8 +74,6 @@ public:
 private:
     Row row;
     Row constraints;
-    /// Whether the constraint of a column is a STALENESS border that does not advance the value it was derived from.
-    VectorWithMemoryTracking<bool> constraint_is_stalled_border;
     /// The value and the constraint of each column whose walk towards its constraint in `next` was last checked
     /// by `checkFillingTowardsConstraintFitsColumnType`, so that the check runs once per walk, not once per step.
     Row checked_walk_cursor;

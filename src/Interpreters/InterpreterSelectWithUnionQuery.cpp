@@ -23,7 +23,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/typeid_cast.h>
 
-#include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <fmt/ranges.h>
@@ -362,6 +362,12 @@ BlockIO InterpreterSelectWithUnionQuery::execute()
     res.pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     setQuota(res.pipeline);
     return res;
+}
+
+void InterpreterSelectWithUnionQuery::ignoreWithTotals()
+{
+    for (auto & interpreter : nested_interpreters)
+        interpreter->ignoreWithTotals();
 }
 
 void registerInterpreterSelectWithUnionQuery(InterpreterFactory & factory);

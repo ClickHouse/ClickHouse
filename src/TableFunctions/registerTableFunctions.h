@@ -26,12 +26,12 @@ void registerTableFunctionFilesystem(TableFunctionFactory & factory);
 #if USE_MONGODB
 void registerTableFunctionMongoDB(TableFunctionFactory & factory);
 #endif
-
+#if USE_YTSAURUS
 void registerTableFunctionYTsaurus(TableFunctionFactory & factory);
+#endif
 void registerTableFunctionRedis(TableFunctionFactory & factory);
 void registerTableFunctionBigQuery(TableFunctionFactory & factory);
 void registerTableFunctionElasticsearch(TableFunctionFactory & factory);
-void registerTableFunctionMSSQL(TableFunctionFactory & factory);
 
 #if USE_ARROWFLIGHT
 void registerTableFunctionArrowFlight(TableFunctionFactory & factory);
@@ -71,8 +71,6 @@ void registerTableFunctionPostgreSQL(TableFunctionFactory & factory);
 void registerTableFunctionSQLite(TableFunctionFactory & factory);
 #endif
 
-void registerTableFunctionOracle(TableFunctionFactory & factory);
-
 void registerTableFunctionDictionary(TableFunctionFactory & factory);
 
 void registerTableFunctionFormat(TableFunctionFactory & factory);
@@ -86,10 +84,7 @@ void registerTableFunctionObjectStorageCluster(TableFunctionFactory & factory);
 void registerDataLakeTableFunctions(TableFunctionFactory & factory);
 void registerDataLakeClusterTableFunctions(TableFunctionFactory & factory);
 
-void registerTableFunctionTimeSeriesTarget(TableFunctionFactory & factory);
-void registerTableFunctionTimeSeriesFindMetricFamilies(TableFunctionFactory & factory);
-void registerTableFunctionTimeSeriesSelector(TableFunctionFactory & factory);
-void registerTableFunctionPrometheusQuery(TableFunctionFactory & factory);
+void registerTableFunctionTimeSeries(TableFunctionFactory & factory);
 
 void registerTableFunctions();
 

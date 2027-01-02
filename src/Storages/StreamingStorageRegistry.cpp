@@ -172,12 +172,10 @@ void StreamingStorageRegistry::shutdown()
 
     for (const auto & storage : shutdown_storages)
     {
-        /// Capture an owned copy of the `StorageID`: the callback must not depend on the lifetime of the
-        /// `shutdown_storages` snapshot vector (it is a local of this function) nor on the loop variable.
-        runner.enqueueAndKeepTrack([id = storage]()
+        runner.enqueueAndKeepTrack([&]()
         {
             /// The StorageID may remain in `StreamingStorageRegistry::storages` while the table is gone from `DatabaseCatalog`.
-            if (auto table = DatabaseCatalog::instance().tryGetTable(id, Context::getGlobalContextInstance()))
+            if (auto table = DatabaseCatalog::instance().tryGetTable(storage, Context::getGlobalContextInstance()))
                 table->shutdown();
         });
     }

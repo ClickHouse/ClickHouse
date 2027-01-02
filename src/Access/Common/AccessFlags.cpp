@@ -214,10 +214,7 @@ namespace
             node->node_type = node_type;
             node->aliases = splitAliases(aliases);
             if (node_type != GROUP)
-            {
-                node->setFlag(next_flag);
-                ++next_flag;
-            }
+                node->setFlag(next_flag++);
 
             bool has_parent_group = (parent_group_name != std::string_view{"NONE"});
             if (!has_parent_group)
@@ -268,12 +265,6 @@ namespace
 
 #           undef MAKE_ACCESS_FLAGS_NODE
 
-            /// Every access type except the groups takes a flag.
-            static_assert(
-                std::ranges::count_if(node_descriptors, [](const auto & descriptor) { return descriptor.node_type != GROUP; })
-                    <= static_cast<ptrdiff_t>(AccessFlags::SIZE),
-                "Too many access types, increase `AccessFlags::SIZE`");
-
             for (const auto & descriptor : node_descriptors)
                 makeNode(
                     descriptor.access_type, descriptor.name, descriptor.aliases, descriptor.node_type,
@@ -309,13 +300,8 @@ namespace
             start_node->aliases.emplace_back(start_node->keyword);
             for (auto & alias : start_node->aliases)
             {
-                /// An access type declared without aliases has one empty alias.
-                if (alias.empty())
-                    continue;
                 toUpperASCII(alias);
-                auto [it, inserted] = keyword_to_flags_map.emplace(alias, start_node->flags);
-                if (!inserted && it->second != start_node->flags)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Alias '{}' is declared for two different access types", alias);
+                keyword_to_flags_map[alias] = start_node->flags;
             }
 
             for (auto & child : start_node->children)

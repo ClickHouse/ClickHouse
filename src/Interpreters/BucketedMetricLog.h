@@ -36,7 +36,7 @@ struct BucketedMetricLogElement
 
     static std::string name() { return "BucketedMetricLog"; }
     static ColumnsDescription getColumnsDescription();
-    static void addMetricColumns(ColumnsDescription & columns, ColumnDefaultKind kind);
+    static NamesAndAliases getNamesAndAliases();
     void appendToBlock(MutableColumns & columns) const;
 };
 

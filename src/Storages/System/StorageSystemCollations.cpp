@@ -13,8 +13,8 @@ ColumnsDescription StorageSystemCollations::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "Name of the collation."},
-        {"language", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The language."},
+        {"name", std::make_shared<DataTypeString>(), "Name of the collation."},
+        {"language", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The language."},
     };
 }
 

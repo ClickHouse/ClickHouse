@@ -13,7 +13,7 @@ $CLICKHOUSE_CLIENT --allow_experimental_time_series_table 1 --query "CREATE TABL
 for level in information debug trace; do
     echo "send_logs_level=$level"
     client=${CLICKHOUSE_CLIENT/"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"/"--send_logs_level=$level"}
-    $client --allow_experimental_time_series_table 1 --query "SELECT * FROM prometheusQuery(ts, 'up', time = 1000) FORMAT Null" 2>&1 |
+    $client --allow_experimental_time_series_table 1 --query "SELECT * FROM prometheusQuery(ts, 'up', 1000) FORMAT Null" 2>&1 |
         grep -oE '<[A-Za-z]+> StoragePrometheusQuery: (Building SQL to evaluate promql|Will execute query)' | sort -u
 done
 

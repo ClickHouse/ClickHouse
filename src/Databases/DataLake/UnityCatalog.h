@@ -1,5 +1,5 @@
 #pragma once
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include "config.h"
 
 #if USE_PARQUET
@@ -67,13 +67,6 @@ public:
         const String & table_location,
         Poco::JSON::Object::Ptr metadata_content) const override;
 
-    DB::StorageCredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & table_id) const override;
-
-    /// Asks the catalog for temporary credentials of a Delta table. `operation` is `READ` or `READ_WRITE`.
-    /// `std::nullopt` if the catalog gives none, or does not vend credentials for this storage.
-    std::optional<DB::StorageCredentials> requestTableCredentials(
-        const String & unity_table_id, StorageType storage_type, const String & operation) const;
-
 private:
     const std::filesystem::path base_url;
     const LoggerPtr log;
@@ -89,23 +82,26 @@ private:
     /// a misconfigured namespace stays an error instead of being reported as an absent table by `existsTable`.
     void checkNamespaceExists(const std::string & schema_name) const;
 
-    /// Whether the catalog `warehouse` has the schema `schema_name`; any error other than 404 propagates.
-    [[nodiscard]] bool schemaExists(const std::string & schema_name) const;
-
     [[nodiscard]] CatalogTables getTablesForSchema(const std::string & schema, size_t limit = 0) const;
-
-    /// Like `getTablesForSchema`, but a schema that does not exist (for example, dropped after it was
-    /// listed) has no tables instead of being an error.
-    [[nodiscard]] CatalogTables getTablesForSchemaIfExists(const std::string & schema, size_t limit = 0) const;
     [[nodiscard]] CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const override;
+    void getCredentials(const String & table_id, TableMetadata & metadata) const;
 
-    DB::CredentialsSourcePtr createTableCredentialsSource(
-        const String & unity_table_id, StorageType storage_type, const String & operation) const;
+    [[nodiscard]] Poco::JSON::Object::Ptr requestCredentials(const String & table_id, const String & operation) const;
+
+    [[nodiscard]] std::shared_ptr<IStorageCredentials> parseS3Credentials(const Poco::JSON::Object::Ptr & response) const;
+    [[nodiscard]] std::shared_ptr<IStorageCredentials> parseAzureCredentials(const Poco::JSON::Object::Ptr & response) const;
 
     bool getTableMetadataImpl(
         const std::string & namespace_name,
         const std::string & table_name,
         TableMetadata & result) const;
+
+    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
+        const DB::StorageID & table_id, const TableMetadata & table_metadata) override;
+
+    ICatalog::CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id) override;
+
+    ICatalog::CredentialsRefreshCallback getCredentialsCallbackForOperation(const String & unity_table_id, const String & operation);
 };
 
 }

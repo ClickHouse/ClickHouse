@@ -89,7 +89,7 @@ ObjectStorageLazyMaterializingRows::ObjectStorageLazyMaterializingRows(LazyObjec
 {
 }
 
-void ObjectStorageLazyMaterializingRows::filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes)
+void ObjectStorageLazyMaterializingRows::filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes)
 {
     rows_in_files.clear();
 

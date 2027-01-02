@@ -1,8 +1,8 @@
 #include <Processors/Transforms/MergingAggregatedTransform.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
-#include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/ExpressionActions.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -26,85 +26,94 @@ Block MergingAggregatedTransform::appendGroupingIfNeeded(const Block & in_header
     return out_header;
 }
 
-static Columns selectColumns(const Columns & columns, const ColumnNumbers & positions)
+/// We should keep the order for GROUPING SET keys.
+/// Initiator creates a separate Aggregator for every group, so should we do here.
+/// Otherwise, two-level aggregation will split the data into different buckets,
+/// and the result may have duplicating rows.
+static ActionsDAG makeReorderingActions(const Block & in_header, const GroupingSetsParams & params)
 {
-    Columns result;
-    result.reserve(positions.size());
-    for (const size_t position : positions)
-        result.push_back(columns[position]);
-    return result;
+    ActionsDAG reordering(in_header.getColumnsWithTypeAndName());
+    auto & outputs = reordering.getOutputs();
+    ActionsDAG::NodeRawConstPtrs new_outputs;
+    new_outputs.reserve(in_header.columns() + params.used_keys.size() - params.used_keys.size());
+
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> index;
+    for (size_t pos = 0; pos < outputs.size(); ++pos)
+        index.emplace(outputs[pos]->result_name, pos);
+
+    for (const auto & used_name : params.used_keys)
+    {
+        auto & idx = index[used_name];
+        new_outputs.push_back(outputs[idx]);
+    }
+
+    for (const auto & used_name : params.used_keys)
+        index[used_name] = outputs.size();
+    for (const auto & missing_name : params.missing_keys)
+        index[missing_name] = outputs.size();
+
+    for (const auto * output : outputs)
+    {
+        if (index[output->result_name] != outputs.size())
+            new_outputs.push_back(output);
+    }
+
+    outputs.swap(new_outputs);
+    return reordering;
 }
 
 MergingAggregatedTransform::~MergingAggregatedTransform() = default;
 
 MergingAggregatedTransform::MergingAggregatedTransform(
-    SharedHeader header_, const Aggregator::Params & params, bool final, const GroupingSetsKeys & grouping_sets_keys, size_t output_streams_)
-    : IAccumulatingTransform(header_, std::make_shared<const Block>(appendGroupingIfNeeded(*header_, params.getHeader(final))))
+    SharedHeader header_, Aggregator::Params params, bool final, GroupingSetsParamsList grouping_sets_params, size_t output_streams_)
+    : IAccumulatingTransform(header_, std::make_shared<const Block>(appendGroupingIfNeeded(*header_, params.getHeader(*header_, final))))
     , output_streams(output_streams_)
 {
-    if (!grouping_sets_keys.empty())
+    if (!grouping_sets_params.empty())
     {
         if (!header_->has("__grouping_set"))
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Cannot find __grouping_set column in header of MergingAggregatedTransform with grouping sets. "
                 "Header {}", header_->dumpStructure());
 
-        grouping_column_position = header_->getPositionByName("__grouping_set");
-        const auto out_header = params.getHeader(final);
+        auto in_header = *header_;
+        in_header.erase(header_->getPositionByName("__grouping_set"));
+        auto out_header = params.getHeader(*header_, final);
 
-        grouping_sets.reserve(grouping_sets_keys.size());
-        for (const auto & used_keys : grouping_sets_keys)
+        grouping_sets.reserve(grouping_sets_params.size());
+        for (const auto & grouping_set_params : grouping_sets_params)
         {
             size_t group = grouping_sets.size();
 
-            /// We should keep the order for GROUPING SET keys.
-            /// Initiator creates a separate Aggregator for every group, so should we do here.
-            /// Otherwise, two-level aggregation will split the data into different buckets,
-            /// and the result may have duplicating rows.
-            const auto params_of_input = params.forGroupingSet(used_keys);
-            ColumnNumbers input_columns = params_of_input.keys;
-            for (const auto & aggregate : params_of_input.aggregates)
-                input_columns.push_back(aggregate.arguments.at(0));
+            auto reordering = makeReorderingActions(in_header, grouping_set_params);
 
-            /// The positions in the chunk with only `input_columns`.
-            ColumnNumbers keys(used_keys.size());
-            iota(keys.data(), keys.size(), size_t(0));
-            BoundAggregates aggregates = params_of_input.aggregates;
-            for (size_t i = 0; i < aggregates.size(); ++i)
-                aggregates[i].arguments = {keys.size() + i};
-
-            Aggregator::Params set_params(
-                std::move(keys),
-                std::move(aggregates),
-                params_of_input.states_header,
+            Aggregator::Params set_params(grouping_set_params.used_keys,
+                params.aggregates,
                 params.overflow_row,
-                /*only_merge_=*/ true,
-                AggregationSettings{
-                    .max_block_size = params.settings.max_block_size,
-                    .min_hit_rate_to_use_consecutive_keys_optimization = params.settings.min_hit_rate_to_use_consecutive_keys_optimization,
-                    .max_threads = params.settings.max_threads},
-                params.methods);
+                params.max_threads,
+                params.max_block_size,
+                params.min_hit_rate_to_use_consecutive_keys_optimization,
+                params.serialize_string_with_zero_byte,
+                params.enable_packed_string_keys,
+                params.enable_fixed_and_packed_string_keys);
 
-            auto transform_params = std::make_shared<AggregatingTransformParams>(
-                std::make_shared<const Block>(params_of_input.states_header), std::move(set_params), final);
+            auto transform_params = std::make_shared<AggregatingTransformParams>(std::make_shared<const Block>(reordering.updateHeader(in_header)), std::move(set_params), final);
 
             auto creating = AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
-                transform_params->getHeader(), out_header, params.keys_size, grouping_sets_keys, group, false);
+                transform_params->getHeader(),
+                out_header,
+                grouping_sets_params, group, false);
 
-            auto & grouping_set = grouping_sets.emplace_back();
-            grouping_set.input_columns = std::move(input_columns);
-            grouping_set.creating_missing_keys_actions = std::make_shared<ExpressionActions>(std::move(creating));
-            grouping_set.has_nullable_keys = std::ranges::any_of(used_keys, [&](size_t key)
-            {
-                return isNullableOrLowCardinalityNullable(params.states_header.getByPosition(key).type);
-            });
-            grouping_set.params = std::move(transform_params);
+            auto & groupiung_set = grouping_sets.emplace_back();
+            groupiung_set.reordering_key_columns_actions = std::make_shared<ExpressionActions>(std::move(reordering));
+            groupiung_set.creating_missing_keys_actions = std::make_shared<ExpressionActions>(std::move(creating));
+            groupiung_set.params = std::move(transform_params);
         }
     }
     else
     {
-        auto & grouping_set = grouping_sets.emplace_back();
-        grouping_set.params = std::make_shared<AggregatingTransformParams>(header_, params, final);
+        auto & groupiung_set = grouping_sets.emplace_back();
+        groupiung_set.params = std::make_shared<AggregatingTransformParams>(header_, std::move(params), final);
     }
 }
 
@@ -112,14 +121,23 @@ void MergingAggregatedTransform::addChunk(Columns columns, size_t num_rows, Int3
 {
     if (grouping_sets.size() == 1)
     {
-        if (grouping_column_position)
-            columns = selectColumns(columns, grouping_sets[0].input_columns);
+        if (grouping_sets[0].reordering_key_columns_actions)
+        {
+            auto block = getInputPort().getHeader().cloneWithColumns(columns);
+            block.erase(block.getPositionByName("__grouping_set"));
+            grouping_sets[0].reordering_key_columns_actions->execute(block);
+            columns = block.getColumns();
+            num_rows = block.rows();
+        }
         grouping_sets[0].bucket_to_chunks[bucket_num].emplace_back(
             Chunk(std::move(columns), num_rows), bucket_num, is_overflows);
         return;
     }
 
-    const auto & grouping_column = columns[*grouping_column_position];
+    auto block = getInputPort().getHeader().cloneWithColumns(columns);
+    auto grouping_position = block.getPositionByName("__grouping_set");
+    auto grouping_column = block.getByPosition(grouping_position).column;
+    block.erase(grouping_position);
 
     /// Split a block by __grouping_set values.
 
@@ -157,8 +175,9 @@ void MergingAggregatedTransform::addChunk(Columns columns, size_t num_rows, Int3
     /// Optimization for single group.
     if (selector.empty())
     {
+        grouping_sets[last_group].reordering_key_columns_actions->execute(block);
         grouping_sets[last_group].bucket_to_chunks[bucket_num].emplace_back(
-            Chunk(selectColumns(columns, grouping_sets[last_group].input_columns), num_rows), bucket_num, is_overflows);
+            Chunk(block.getColumns(), block.rows()), bucket_num, is_overflows);
         return;
     }
 
@@ -166,26 +185,27 @@ void MergingAggregatedTransform::addChunk(Columns columns, size_t num_rows, Int3
     selector.resize_fill(num_rows, last_group);
 
     const size_t num_groups = max_group + 1;
-    VectorWithMemoryTracking<size_t> rows_of_group(num_groups);
-    for (const auto group : selector)
-        ++rows_of_group[group];
+    Blocks split_blocks(num_groups);
 
-    VectorWithMemoryTracking<Columns> columns_of_group(num_groups, Columns(columns.size()));
-    for (size_t i = 0; i < columns.size(); ++i)
+    for (size_t group_id = 0; group_id < num_groups; ++group_id)
+        split_blocks[group_id] = block.cloneEmpty();
+
+    size_t columns_in_block = block.columns();
+    for (size_t col_idx_in_block = 0; col_idx_in_block < columns_in_block; ++col_idx_in_block)
     {
-        if (i == *grouping_column_position)
-            continue;
-
-        auto split_columns = columns[i]->scatter(num_groups, selector);
-        for (size_t group = 0; group < num_groups; ++group)
-            columns_of_group[group][i] = std::move(split_columns[group]);
+        auto split_columns = block.getByPosition(col_idx_in_block).column->scatter(num_groups, selector);
+        for (size_t group_id = 0; group_id < num_groups; ++group_id)
+            split_blocks[group_id].getByPosition(col_idx_in_block).column = std::move(split_columns[group_id]);
     }
 
     for (size_t group = 0; group < num_groups; ++group)
+    {
+        auto & split_block = split_blocks[group];
+        split_block.info = block.info;
+        grouping_sets[group].reordering_key_columns_actions->execute(split_block);
         grouping_sets[group].bucket_to_chunks[bucket_num].emplace_back(
-            Chunk(selectColumns(columns_of_group[group], grouping_sets[group].input_columns), rows_of_group[group]),
-            bucket_num,
-            is_overflows);
+            Chunk(split_block.getColumns(), split_block.rows()), bucket_num, is_overflows);
+    }
 }
 
 void MergingAggregatedTransform::consume(Chunk chunk)
@@ -223,24 +243,6 @@ void MergingAggregatedTransform::consume(Chunk chunk)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunk should have AggregatedChunkInfo in MergingAggregatedTransform.");
 }
 
-static void mergeMixedLevelsAsSingleLevel(Aggregator::BucketToChunks & bucket_to_chunks)
-{
-    auto unknown_bucket = bucket_to_chunks.find(-1);
-    if (unknown_bucket == bucket_to_chunks.end() || bucket_to_chunks.rbegin()->first < 0)
-        return;
-
-    auto & single_level_chunks = unknown_bucket->second;
-    if (std::ranges::all_of(single_level_chunks, [](const auto & agg_chunk) { return agg_chunk.is_overflows; }))
-        return;
-
-    for (auto it = std::next(unknown_bucket); it != bucket_to_chunks.end(); it = bucket_to_chunks.erase(it))
-    {
-        for (auto & agg_chunk : it->second)
-            agg_chunk.bucket_num = -1;
-        single_level_chunks.splice(single_level_chunks.end(), it->second);
-    }
-}
-
 Chunk MergingAggregatedTransform::generate()
 {
     if (!generate_started)
@@ -257,11 +259,6 @@ Chunk MergingAggregatedTransform::generate()
             auto & bucket_to_chunks = grouping_set.bucket_to_chunks;
             AggregatedDataVariants data_variants;
 
-            /// With group_by_use_nulls, producers bucket a set by its keys before they become Nullable, so their
-            /// bucket numbers may not match this merge's hash; mixed with single-level chunks, equal keys would split.
-            if (grouping_set.has_nullable_keys)
-                mergeMixedLevelsAsSingleLevel(bucket_to_chunks);
-
             /// TODO: this operation can be made async. Add async for IAccumulatingTransform.
             params->aggregator.mergeBlocks(std::move(bucket_to_chunks), data_variants, is_cancelled);
             const size_t max_rows_per_block = Aggregator::singleLevelChunkRowsForFanOut(data_variants.sizeWithoutOverflowRow(), output_streams);
@@ -269,7 +266,7 @@ Chunk MergingAggregatedTransform::generate()
 
             if (grouping_set.creating_missing_keys_actions)
             {
-                auto res_header = params->getHeader();
+                auto res_header = params->params.getHeader(params->header, params->final);
                 for (auto & agg_chunk : merged_chunks)
                 {
                     size_t num_rows = agg_chunk.chunk.getNumRows();
@@ -288,16 +285,12 @@ Chunk MergingAggregatedTransform::generate()
     if (next_chunk == chunks.end())
         return {};
 
-    Chunk chunk = std::move(next_chunk->chunk);
+    auto info = std::make_shared<AggregatedChunkInfo>();
+    info->bucket_num = next_chunk->bucket_num;
+    info->is_overflows = next_chunk->is_overflows;
 
-    /// All grouping sets have the same `final` and `overflow_row`.
-    if (grouping_sets.front().params->resultNeedsAggregatedChunkInfo())
-    {
-        auto info = std::make_shared<AggregatedChunkInfo>();
-        info->bucket_num = next_chunk->bucket_num;
-        info->is_overflows = next_chunk->is_overflows;
-        chunk.getChunkInfos().add(std::move(info));
-    }
+    Chunk chunk = std::move(next_chunk->chunk);
+    chunk.getChunkInfos().add(std::move(info));
 
     ++next_chunk;
 

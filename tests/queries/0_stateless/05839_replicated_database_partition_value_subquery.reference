@@ -14,7 +14,7 @@ OK
 -- also in a lightweight DELETE and UPDATE
 is not a literal
 is not a literal
--- a typed literal, here of a partition of a source table with another partition key
+-- a typed literal
 ['a']
 -- an ALTER of the structure
 OK

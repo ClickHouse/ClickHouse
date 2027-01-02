@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
 #include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
 #include <base/types.h>
 
@@ -12,6 +11,7 @@
 namespace DB
 {
 
+class IProcessor;
 class ISpillable;
 class ReadProgressCallback;
 class StepProfiler;
@@ -29,8 +29,8 @@ private:
     std::mutex mutex;
     bool wake_flag = false;
 
-    /// The node of the currently processing processor.
-    ExecutingGraph::Node * node = nullptr;
+    /// Currently processing processor.
+    IProcessor * processor = nullptr;
 
     /// Exception from executing thread itself.
     std::exception_ptr exception;
@@ -59,10 +59,6 @@ public:
     /// if it was applied more than `max_scheduled_local_tasks` in a row.
     constexpr static size_t max_scheduled_local_tasks = 128;
     size_t num_scheduled_local_tasks = 0;
-    /// A single thread polls async tasks only when it takes a task from the queue, so while one is waiting
-    /// the optimization is also skipped once `max_ns_without_async_poll` passed since the last poll.
-    constexpr static UInt64 max_ns_without_async_poll = 10'000'000;
-    UInt64 last_async_poll_ns = 0;
 
     const size_t thread_number;
     const bool profile_processors;
@@ -73,10 +69,10 @@ public:
     void wakeUp();
 
     /// Methods to access/change currently executing task.
-    [[nodiscard]] bool hasTask() const { return node != nullptr; }
-    void setTask(ExecutingGraph::Node * task) { node = task; }
-    [[nodiscard]] ExecutingGraph::Node * getTask() const { return node; }
-    ExecutingGraph::Node * popTask() { return std::exchange(node, nullptr); }
+    [[nodiscard]] bool hasTask() const { return processor != nullptr; }
+    void setTask(IProcessor * task) { processor = task; }
+    [[nodiscard]] IProcessor * getTask() const { return processor; }
+    IProcessor * popTask() { return std::exchange(processor, nullptr); }
     bool executeTask(ISpillable * spill_target = nullptr);
 
     void setException(std::exception_ptr exception_);

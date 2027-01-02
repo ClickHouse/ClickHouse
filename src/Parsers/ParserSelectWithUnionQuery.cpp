@@ -3,7 +3,6 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTExpressionList.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -44,9 +43,9 @@ bool ParserSelectWithUnionQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserSelectWithUnionQuery::getDocumentation() const
+std::map<String, Documentation> ParserSelectWithUnionQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["UNION"] =
     {
@@ -59,13 +58,13 @@ You can use `UNION` to combine any number of `SELECT` queries by extending their
 
 ```sql title="Query"
 SELECT CounterID, 1 AS table, toInt64(count()) AS c
-    FROM datasets.metrica_hits
+    FROM test.hits
     GROUP BY CounterID
 
 UNION ALL
 
 SELECT CounterID, 2 AS table, sum(Sign) AS c
-    FROM datasets.metrica_visits
+    FROM test.visits
     GROUP BY CounterID
     HAVING c > 0
 ```

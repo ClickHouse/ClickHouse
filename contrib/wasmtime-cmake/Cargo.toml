@@ -1,5 +1,5 @@
 [package]
-workspace = ".."
+workspace = "../rust-contrib-workspace"
 name = "_ch_rust_wasmtime"
 version = "0.1.0"
 edition = "2021"

@@ -15,10 +15,7 @@ TimeIntervals collapseSortedIntervals(TimeIntervals sorted)
         if (write > 0 && sorted[read].start <= sorted[write - 1].end)
             sorted[write - 1].end = std::max(sorted[write - 1].end, sorted[read].end);
         else
-        {
-            sorted[write] = sorted[read];
-            ++write;
-        }
+            sorted[write++] = sorted[read];
     }
     sorted.resize(write);
     return sorted;
@@ -61,8 +58,7 @@ TimeIntervals mergeSortedIntervals(const VectorWithMemoryTracking<TimeIntervals>
         heads.pop();
         merged.push_back(sorted_sequences[current.sequence][current.position]);
 
-        ++current.position;
-        if (current.position < sorted_sequences[current.sequence].size())
+        if (++current.position < sorted_sequences[current.sequence].size())
             heads.push(current);
     }
 

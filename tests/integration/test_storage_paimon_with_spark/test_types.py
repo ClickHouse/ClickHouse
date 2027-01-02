@@ -101,37 +101,3 @@ def test_row_type(started_cluster_paimon_with_spark, storage_type):
         )
         == "a\t3\t10\n\\N\t\\N\t0\n"
     )
-
-
-@pytest.mark.parametrize("file_format", ["parquet", "orc"])
-def test_char_multibyte(started_cluster_paimon_with_spark, file_format):
-    """The length of a Paimon CHAR counts characters, so its UTF-8 value can be longer than that in bytes."""
-    started_cluster = started_cluster_paimon_with_spark
-    instance = started_cluster.instances["node1"]
-    spark = started_cluster.spark_session
-    table_name = "test_char_multibyte_" + file_format + "_" + get_uuid_str()
-
-    create_spark_paimon_table(
-        spark,
-        table_name,
-        "id INT NOT NULL, c CHAR(2), c_nn CHAR(2) NOT NULL",
-        tblproperties={"file.format": file_format},
-    )
-    spark.sql(
-        f"INSERT INTO {spark_table(table_name)} VALUES "
-        "(1, 'ab', 'ab'), (2, '中文', 'éé'), (3, NULL, '中文')"
-    )
-    upload_paimon_table(started_cluster, "s3", table_name)
-
-    table_expr = get_creation_expression(
-        "s3", table_name, started_cluster, table_function=True
-    )
-    table_expr = table_expr[:-1] + f", format = '{file_format.upper()}')"
-    schema, data = get_schema_and_data(instance, table_expr, order_by="id")
-    assert schema == [
-        ["id", "Int32"],
-        ["c", "Nullable(String)"],
-        ["c_nn", "String"],
-    ]
-    assert data == [["1", "ab", "ab"], ["2", "中文", "éé"], ["3", "\\N", "中文"]]
-    assert instance.query(f"SELECT id FROM {table_expr} WHERE c = '中文'") == "2\n"

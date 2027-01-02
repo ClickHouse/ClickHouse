@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#if USE_SSL
+
 namespace DB
 {
 
@@ -72,3 +74,5 @@ void WriteBufferFromEncryptedFile::nextImpl()
 }
 
 }
+
+#endif

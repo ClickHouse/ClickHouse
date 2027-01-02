@@ -1,7 +1,5 @@
 #pragma once
-#include <Core/ColumnNumbers.h>
 #include <Core/Defines.h>
-#include <Core/SortDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 
@@ -33,9 +31,8 @@ public:
         UInt64 max_bytes_before_external_distinct = 0;
         double max_bytes_ratio_before_external_distinct = 0.;
 
-        /// Internal steps serialize these settings even when spilling is disabled. Defaults match the
-        /// query settings, including the required nonzero buffer size.
-        size_t max_external_merge_fan_in = 64;
+        /// Internal steps serialize these settings through `updatePlanSettings` even when spilling is
+        /// disabled. Defaults match the query settings, including the required nonzero buffer size.
         size_t min_free_disk_space = 0;
         String temporary_files_codec = "LZ4";
         UInt64 temporary_files_buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
@@ -61,10 +58,7 @@ public:
         bool pre_distinct_);
 
     [[nodiscard]] String getName() const override { return "Distinct"; }
-
-    /// Positions of the `DISTINCT` columns in the input header, and their names there. Empty means all columns.
-    [[nodiscard]] const ColumnNumbers & getColumnPositions() const { return columns; }
-    [[nodiscard]] Names getColumnNames() const;
+    [[nodiscard]] const Names & getColumnNames() const { return columns; }
 
     [[nodiscard]] String getSerializationName() const override { return pre_distinct ? "PreDistinct" : "Distinct"; }
 
@@ -90,9 +84,8 @@ public:
 
     [[nodiscard]] const Settings & getSettings() const { return settings; }
 
-    void applyOrder(const SortDescription & sort_desc);
-    [[nodiscard]] SortDescription getSortDescription() const override;
-    [[nodiscard]] const PositionalSortDescription & getPositionalSortDescription() const { return distinct_sort_desc; }
+    void applyOrder(SortDescription sort_desc) { distinct_sort_desc = std::move(sort_desc); }
+    [[nodiscard]] const SortDescription & getSortDescription() const override { return distinct_sort_desc; }
 
     /// Each input stream contains a disjoint set of the DISTINCT key values (e.g. because each stream
     /// corresponds to a separate partition and the partition key is a function of the DISTINCT columns).
@@ -118,15 +111,8 @@ public:
     /// This affects only performance, so it is not serialized.
     void coalesceOutput() { coalesce_output = true; }
 
-    /// The input rows are already distinct, so the step only enforces the limit on rows, with the rows it passes as the
-    /// set.
-    void skipDeduplication() { skip_deduplication = true; }
-    [[nodiscard]] bool isDeduplicationSkipped() const { return skip_deduplication; }
-
-    /// The step removes the duplicates of the join that executes `EXCEPT DISTINCT`, over all of its columns. It is needed
-    /// only when the join stays LEFT ANTI after optimization.
-    void markDeduplicatesExceptJoin() { deduplicates_except_join = true; }
-    [[nodiscard]] bool deduplicatesExceptJoin() const { return deduplicates_except_join; }
+    /// Never spill to disk: deduplicate in memory only.
+    void disableExternalDistinct() { external_distinct_disabled = true; }
 
 private:
     void updateOutputHeader() override;
@@ -137,15 +123,14 @@ private:
 
     Settings settings;
     UInt64 limit_hint;
-    ColumnNumbers columns;
+    const Names columns;
     bool pre_distinct;
-    PositionalSortDescription distinct_sort_desc;
+    SortDescription distinct_sort_desc;
     bool skip_stream_merging = false;
     bool parallel_distinct = false;
     bool preserve_input_order = false;
     bool coalesce_output = false;
-    bool skip_deduplication = false;
-    bool deduplicates_except_join = false;
+    bool external_distinct_disabled = false;
 };
 
 }

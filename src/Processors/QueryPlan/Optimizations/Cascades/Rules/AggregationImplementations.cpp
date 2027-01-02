@@ -57,7 +57,7 @@ public:
         Memo & memo_,
         GroupExpressions & result_);
 
-    void addPartialAggregation(size_t node_count, bool in_bucket_order);
+    void addPartialAggregation(size_t node_count);
     void addLocalAggregation();
     void addShuffleAggregation(size_t node_count);
     void addSingleKeyShuffleAggregations(const VectorWithMemoryTracking<size_t> & candidate_node_counts);
@@ -65,13 +65,13 @@ public:
     /// See `addShuffleAggregation` for why each condition disables the shuffle strategy.
     [[nodiscard]] bool isShuffleApplicable() const
     {
-        return !agg_step.getDescription().keys.empty()
+        return !agg_step.getParams().keys.empty()
             && !agg_step.isGroupingSets()
-            && !agg_step.getDescription().overflow_row
-            && agg_step.getSettings().max_rows_to_group_by == 0;
+            && !agg_step.getParams().overflow_row
+            && agg_step.getParams().max_rows_to_group_by == 0;
     }
 
-    [[nodiscard]] bool hasMultipleKeys() const { return agg_step.getDescription().keys.size() >= 2; }
+    [[nodiscard]] bool hasMultipleKeys() const { return agg_step.getParams().keys.size() >= 2; }
 
     /// After this call the Shuffle strategy does not accept an exchange that makes the distribution of its input.
     void requireShuffleInputWithoutExchange() { shuffle_input_without_enforcer = true; }
@@ -79,13 +79,11 @@ public:
 private:
     /// Clones the aggregation step with the given description into a physical alternative
     /// with the given strategy and distributions and offers it to the memo.
-    /// With `in_bucket_order` the clone sends its result as one stream in the order of the two-level buckets.
     void addAlternative(
         ImplementationStrategyPtr strategy,
         const DistributionDescription & input_dist,
         const DistributionDescription & output_dist,
-        String description = {},
-        bool in_bucket_order = false);
+        String description = {});
 
     const AggregationImplementation & rule;
     GroupExpressionPtr expression;
@@ -173,12 +171,9 @@ void AggregationImplementation::StrategyEnumerator::addAlternative(
     ImplementationStrategyPtr strategy,
     const DistributionDescription & input_dist,
     const DistributionDescription & output_dist,
-    String description,
-    bool in_bucket_order)
+    String description)
 {
-    auto new_step = cloneStepAs(agg_step);
-    if (in_bucket_order)
-        new_step->setShouldProduceResultsInBucketOrder(true);
+    auto new_step = agg_step.clone();
     if (description.empty())
         new_step->setStepDescription(agg_step);
     else
@@ -191,19 +186,17 @@ void AggregationImplementation::StrategyEnumerator::addAlternative(
     if (alternative->strategy == strategySingleton<ShuffleAggregationStrategy>())
         alternative->inputs[0].required_properties.distribution.without_enforcer = shuffle_input_without_enforcer;
     alternative->properties.distribution = output_dist;
-    alternative->properties.aggregation_buckets_in_order = in_bucket_order;
 
     rule.addPhysicalToMemo(alternative, required_properties, memo, result);
 }
 
 /// Partial (non-final) aggregation at the given node count. The output distribution is
-/// `{node_count, []}` (no column guarantee). With `in_bucket_order`, for a consumer that requires the
-/// bucket order, every node sends its result as one stream in the order of the two-level buckets.
-void AggregationImplementation::StrategyEnumerator::addPartialAggregation(size_t node_count, bool in_bucket_order)
+/// `{node_count, []}` (no column guarantee).
+void AggregationImplementation::StrategyEnumerator::addPartialAggregation(size_t node_count)
 {
     DistributionDescription dist;
     dist.node_count = node_count;
-    addAlternative(strategySingleton<PartialAggregationStrategy>(), dist, dist, {}, in_bucket_order);
+    addAlternative(strategySingleton<PartialAggregationStrategy>(), dist, dist);
 }
 
 /// Local - gather all input to one node, aggregate there.
@@ -228,7 +221,7 @@ void AggregationImplementation::StrategyEnumerator::addShuffleAggregation(size_t
 {
     DistributionDescription by_keys;
     by_keys.node_count = node_count;
-    for (const auto & key : agg_step.getKeyNames())
+    for (const auto & key : agg_step.getParams().keys)
         by_keys.columns.push_back({key});
 
     addAlternative(strategySingleton<ShuffleAggregationStrategy>(), by_keys, by_keys,
@@ -241,7 +234,7 @@ void AggregationImplementation::StrategyEnumerator::addShuffleAggregation(size_t
 /// because all rows with the same `(A, B)` have the same `A`, hence the same node.
 void AggregationImplementation::StrategyEnumerator::addSingleKeyShuffleAggregations(const VectorWithMemoryTracking<size_t> & candidate_node_counts)
 {
-    for (const auto & single_key : agg_step.getKeyNames())
+    for (const auto & single_key : agg_step.getParams().keys)
     {
         for (size_t candidate_node_count : candidate_node_counts)
         {
@@ -285,15 +278,17 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
     /// are no multi-node candidates and no enforcer path to bridge the gap.
     if (!agg_step->getFinal())
     {
-        /// A step promises bucket order to a consumer that reads its whole output as one stream:
-        /// the initiator's memory-efficient merge reads a shard so. Only a single instance keeps
-        /// that promise. Several instances each order their own share, and the gather that brings
-        /// them to one node interleaves the sequences, so the consumer would receive a bucket twice
-        /// and reject the query. The distributed alternative for such a step is the split, see
+        /// A non-final aggregation that promises bucket order to a consumer outside this plan - the
+        /// initiator's memory-efficient merge, which reads this shard as one stream - keeps the
+        /// promise only as a single instance. Several instances each order their own share, and
+        /// the gather that brings them to one node interleaves the sequences, so the consumer
+        /// receives a bucket twice and rejects the query. The partial half of a two-stage split is
+        /// exempt: its merge is in this plan and reads the gathered inputs one stream per node.
+        /// The distributed alternative for such a step is the split itself, see
         /// `TwoStageAggregationTransformation`.
-        if (agg_step->shouldProduceResultsInBucketOrder())
+        if (agg_step->shouldProduceResultsInBucketOrder() && !expression->is_partial_of_two_stage_aggregation)
         {
-            strategies.addPartialAggregation(1, /*in_bucket_order=*/false);
+            strategies.addPartialAggregation(1);
             return result;
         }
 
@@ -301,11 +296,8 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
         if (partial_candidates.empty())
             partial_candidates.push_back(1);
 
-        /// The memory-efficient merge of a split reads the gathered inputs one stream per node, so it
-        /// requires the bucket order from each node, and any node count can deliver it. The match of
-        /// this requirement is exact, so only the alternatives that can answer it are added.
         for (size_t candidate_node_count : partial_candidates)
-            strategies.addPartialAggregation(candidate_node_count, required_properties.aggregation_buckets_in_order);
+            strategies.addPartialAggregation(candidate_node_count);
         return result;
     }
 
@@ -330,12 +322,12 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
     const auto & context = memo.getContext();
     const bool can_shuffle_partial_states = context.distributed_plan_partial_aggregation_before_shuffle
         && !context.distributed_plan_force_shuffle_aggregation
-        && !agg_step->getDescription().only_merge
+        && !agg_step->getParams().only_merge
         && !agg_step->shouldProduceResultsInBucketOrder()
         && !agg_step->inOrder()
         && !agg_step->explicitSortingRequired();
     const bool group_count_is_unknown
-        = isGroupCountUnknown(agg_step->getKeyNames(), *memo.getGroup(expression->inputs.front().group_id));
+        = isGroupCountUnknown(agg_step->getParams().keys, *memo.getGroup(expression->inputs.front().group_id));
 
     if (can_shuffle_partial_states && group_count_is_unknown)
         strategies.requireShuffleInputWithoutExchange();
@@ -363,14 +355,14 @@ bool TwoStageAggregationTransformation::checkPattern(GroupExpressionPtr expressi
 
     if (!agg_step->getFinal())
     {
-        /// A non-final aggregation is split only when it promises bucket order to a consumer that
-        /// reads one stream: `AggregationImplementation` restricts it to a single node then, and the split -
+        /// A non-final aggregation is split only when it promises bucket order to a consumer outside
+        /// this plan: `AggregationImplementation` restricts it to a single node then, and the split -
         /// a partial on every node, gathered one stream per node into a merge that restores the bucket
-        /// order - is its distributed alternative. The partial half of a split makes no such promise,
-        /// so it is not split again.
+        /// order - is its distributed alternative. The partial half of a split is never split again.
         /// An aggregation in order stays single-node: its consumer expects the stream sorted by the
         /// keys as well, and the merge does not restore that, the same as in the rule-based planner.
         const bool split_for_bucket_order = agg_step->shouldProduceResultsInBucketOrder()
+            && !expression->is_partial_of_two_stage_aggregation
             && !agg_step->inOrder()
             && !agg_step->explicitSortingRequired();
         if (!split_for_bucket_order)
@@ -381,13 +373,13 @@ bool TwoStageAggregationTransformation::checkPattern(GroupExpressionPtr expressi
     /// shuffle strategy is available: a final aggregation with group keys. A grouping-set
     /// aggregation has no shuffle strategy (see `isShuffleApplicable`), and neither has a non-final
     /// one, so the setting does not apply to them.
-    const bool shuffle_available = agg_step->getFinal() && !agg_step->getDescription().keys.empty() && !agg_step->isGroupingSets();
+    const bool shuffle_available = agg_step->getFinal() && !agg_step->getParams().keys.empty() && !agg_step->isGroupingSets();
     if (shuffle_available && memo.getContext().distributed_plan_force_shuffle_aggregation)
         return false;
 
-    return !agg_step->getDescription().overflow_row
-        && agg_step->getSettings().max_rows_to_group_by == 0  /// global row limit must be enforced by one aggregator
-        && !agg_step->getDescription().only_merge;    /// don't split a merge step that's already from a prior split
+    return !agg_step->getParams().overflow_row
+        && agg_step->getParams().max_rows_to_group_by == 0  /// global row limit must be enforced by one aggregator
+        && !agg_step->getParams().only_merge;    /// don't split a merge step that's already from a prior split
 }
 
 GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, Memo & memo) const
@@ -406,32 +398,35 @@ GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr
     auto partial_step_ptr = cloneStepAs(*agg_step);
     auto * partial_step = partial_step_ptr.get();
     partial_step->setFinal(false);
-    /// A promise of bucket order that the original step made is for its consumer, and the merge
-    /// below keeps it. The partial step itself makes no promise.
-    partial_step->setShouldProduceResultsInBucketOrder(false);
-    partial_step->setStepDescription(fmt::format("Partial: {}", agg_step->getStepDescription()), 200);
-
-    /// The memory-efficient merge expects every input stream to deliver two-level buckets in
-    /// ascending order, so it requires that from the partial step. Otherwise a parallel flush
-    /// would unite several bucket sequences into one exchange stream out of order, and the merge
-    /// would emit some groups twice.
+    /// The memory-efficient merge below expects every input to deliver two-level buckets in
+    /// ascending order. Force the partial step to emit them that way; otherwise a parallel
+    /// flush unites several bucket sequences into one exchange stream out of order and the
+    /// merge emits some groups twice. A promise the original step already made stays on the clone.
     /// The memory-efficient merge does not support the per-set states of grouping sets, so for
     /// them it stays off, the same as in the rule-based planner.
     const bool memory_efficient_merge
         = memo.getContext().distributed_aggregation_memory_efficient && !agg_step->isGroupingSets();
-    ExpressionProperties merge_input_required;
-    merge_input_required.aggregation_buckets_in_order = memory_efficient_merge;
+    if (memory_efficient_merge)
+        partial_step->setShouldProduceResultsInBucketOrder(true);
+    partial_step->setStepDescription(fmt::format("Partial: {}", agg_step->getStepDescription()), 200);
 
     /// Phase 2: merge aggregation - takes intermediate aggregate states from Phase 1, produces
     /// the results of the original step: final ones, or merged states when the original step was
     /// not final. Uses MergingAggregatedStep which natively expects intermediate state types
     /// (e.g. AggregateFunction(count)) in the input header, unlike AggregatingStep with
     /// requestOnlyMergeForAggregateProjection which adapts them to finalized types.
-    auto merge_step_ptr = MergingAggregatedStep::makeForPartialStates(
-        *agg_step,
+    auto merge_params = agg_step->getParams();
+    merge_params.only_merge = true;
+    auto merge_step_ptr = std::make_unique<MergingAggregatedStep>(
         partial_step->getOutputHeader(),
+        std::move(merge_params),
+        agg_step->getGroupingSetsParamsList(),
+        agg_step->getFinal(),
         memory_efficient_merge,
+        agg_step->getTemporaryDataMergeThreads(),
         agg_step->shouldProduceResultsInBucketOrder(),
+        agg_step->getMaxBlockSize(),
+        agg_step->getMaxBlockSizeForAggregationInOrder(),
         agg_step->usingMemoryBoundMerging());
     merge_step_ptr->setStepDescription(fmt::format("Merge: {}", agg_step->getStepDescription()), 200);
 
@@ -440,8 +435,8 @@ GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr
     /// distribution requirements (Local or Shuffle), causing the `DistributionEnforcer` to insert
     /// the appropriate exchange before the partial step.
     GroupExpressionPtr partial_expr = std::make_shared<GroupExpression>(std::move(partial_step_ptr));
-    auto merge_expr = addTwoStageSplit(
-        memo, expression, std::move(partial_expr), std::move(merge_step_ptr), std::move(merge_input_required));
+    partial_expr->is_partial_of_two_stage_aggregation = true;
+    auto merge_expr = addTwoStageSplit(memo, expression, std::move(partial_expr), std::move(merge_step_ptr), {});
 
     if (!merge_expr)
         return {};
@@ -451,8 +446,7 @@ GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr
 OptimizationRulePtr createTwoStageAggregationTransformation() { return std::make_shared<TwoStageAggregationTransformation>(); }
 
 
-/// Implementations of a merge of aggregation states: the merge half of a two-stage aggregation split,
-/// or a merge that the query plan already has.
+/// Implementations of the merge half of a two-stage aggregation split:
 ///   - Local: gather the partial states to one node and merge them there (always applicable)
 ///   - Shuffle: the partial states arrive shuffled by the group keys, so each node merges the
 ///     states of its own keys, and only the final groups leave the nodes
@@ -472,7 +466,7 @@ protected:
 private:
     /// Whether the merge may also run per bucket over states shuffled by the keys.
     /// When it may not, it runs on one node.
-    static bool isShuffleApplicable(const MergingAggregatedStep & merge_step, const Memo & memo)
+    static bool isShuffleApplicable(const GroupExpression & expression, const MergingAggregatedStep & merge_step, const Memo & memo)
     {
         const auto & context = memo.getContext();
         if (!context.distributed_plan_partial_aggregation_before_shuffle)
@@ -482,20 +476,26 @@ private:
         if (context.distributed_plan_force_shuffle_aggregation)
             return false;
 
+        /// Only the merge created by the two-stage split: its group has the statistics of the
+        /// original aggregation, which the cost model needs to compare the two plans.
+        const auto & partial_expressions = memo.getGroup(expression.inputs.front().group_id)->logical_expressions;
+        if (partial_expressions.empty() || !partial_expressions.front()->is_partial_of_two_stage_aggregation)
+            return false;
+
         /// A non-final merge, or one that must output buckets in order, feeds a consumer that reads
         /// a single ordered stream.
         if (!merge_step.isFinal() || merge_step.shouldProduceResultsInBucketOrder() || merge_step.memoryBoundMergingWillBeUsed())
             return false;
 
-        const auto & description = merge_step.getDescription();
+        const auto & params = merge_step.getParams();
 
         /// Without keys there is nothing to shuffle by. `GROUPING SETS` merge over subsets of the keys.
-        if (description.keys.empty() || merge_step.isGroupingSets())
+        if (params.keys.empty() || merge_step.isGroupingSets())
             return false;
 
         /// The overflow row and the `max_rows_to_group_by` limit are global: per bucket they would be
         /// made or checked once on every node.
-        return !description.overflow_row && merge_step.getSettings().max_rows_to_group_by == 0;
+        return !params.overflow_row && params.max_rows_to_group_by == 0;
     }
 };
 
@@ -524,26 +524,24 @@ GroupExpressions MergingAggregationImplementation::applyImpl(GroupExpressionPtr 
     local->strategy = strategySingleton<LocalMergeStrategy>();
     addPhysicalToMemo(local, required_properties, memo, result);
 
-    if (!isShuffleApplicable(*merge_step, memo))
+    if (!isShuffleApplicable(*expression, *merge_step, memo))
         return result;
 
     for (size_t candidate_node_count : getCandidateNodeCounts(memo.getContext().cluster_node_count))
     {
         DistributionDescription by_keys;
         by_keys.node_count = candidate_node_count;
-        for (const auto & key : merge_step->getKeyNames())
+        for (const auto & key : merge_step->getParams().keys)
             by_keys.columns.push_back({key});
 
         auto shuffle = std::make_shared<GroupExpression>(*expression);
         /// Each node receives the states of its keys from every sender in no particular bucket
-        /// order, which the memory-efficient merge cannot consume. So this merge is not
-        /// memory-efficient, and it does not require the bucket order from its input.
+        /// order, which the memory-efficient merge cannot consume.
         auto shuffle_step = merge_step->cloneWithoutMemoryEfficientAggregation();
         shuffle_step->setStepDescription(*merge_step);
         shuffle->plan_step = std::move(shuffle_step);
         shuffle->strategy = strategySingleton<ShuffleMergeStrategy>();
         shuffle->inputs[0].required_properties.distribution = by_keys;
-        shuffle->inputs[0].required_properties.aggregation_buckets_in_order = false;
         shuffle->properties.distribution = by_keys;
         addPhysicalToMemo(shuffle, required_properties, memo, result);
     }

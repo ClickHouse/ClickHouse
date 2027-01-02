@@ -17,13 +17,13 @@ CREATE TABLE ts_ns (samples Array(Tuple(DateTime64(9, 'UTC'), Float64))) ENGINE 
 
 -- A modern Unix timestamp (2024-01-01) on a `DateTime64(9)` table.
 -- Without the `toDecimal128` wrap this would throw `DECIMAL_OVERFLOW`.
-SELECT timestamp, value FROM prometheusQuery('ts_ns', '1 + 2', time = 1704067200);
+SELECT timestamp, value FROM prometheusQuery('ts_ns', '1 + 2', 1704067200);
 
 -- Far-future timestamp, well past `Decimal64` precision.
-SELECT timestamp, value FROM prometheusQuery('ts_ns', '10 * 5', time = 4102444800);
+SELECT timestamp, value FROM prometheusQuery('ts_ns', '10 * 5', 4102444800);
 
 -- Small timestamp still works (the path that needs decimal wrapping for the
 -- year-vs-seconds ambiguity).
-SELECT timestamp, value FROM prometheusQuery('ts_ns', '7', time = 1000);
+SELECT timestamp, value FROM prometheusQuery('ts_ns', '7', 1000);
 
 DROP TABLE ts_ns;

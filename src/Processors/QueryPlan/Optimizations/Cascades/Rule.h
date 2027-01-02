@@ -55,9 +55,7 @@ OptimizationRulePtr createDistinctImplementation();
 OptimizationRulePtr createTwoStageAggregationTransformation();
 OptimizationRulePtr createMergingAggregationImplementation();
 OptimizationRulePtr createAggregationPushdown();
-OptimizationRulePtr createDistinctAggregationSplit();
 OptimizationRulePtr createLocalReadImplementation();
-OptimizationRulePtr createCommonBufferImplementation();
 OptimizationRulePtr createParallelReadImplementation();
 OptimizationRulePtr createReplicatedReadImplementation();
 OptimizationRulePtr createReplicatedSubplanImplementation();
@@ -66,7 +64,6 @@ OptimizationRulePtr createTwoStageTopN();
 OptimizationRulePtr createWindowImplementation();
 OptimizationRulePtr createDefaultImplementation();
 OptimizationRulePtr createDistributionPassthrough();
-OptimizationRulePtr createUnionImplementation();
 OptimizationRulePtr createDistributionEnforcer();
 OptimizationRulePtr createSortingEnforcer();
 

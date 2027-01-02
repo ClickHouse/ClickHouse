@@ -24,7 +24,6 @@ public:
     bool supportsSampling() const override { return true; }
     bool supportsFinal() const override { return true; }
     bool supportsPrewhere() const override { return true; }
-    bool supportsStreaming() const override;
 
     std::optional<NameSet> supportedPrewhereColumns() const override
     {
@@ -95,8 +94,6 @@ public:
     [[nodiscard]] String getName() const override { return "ReadFromDummy"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
-
-    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     [[nodiscard]] QueryPlanStepPtr clone() const override
     {

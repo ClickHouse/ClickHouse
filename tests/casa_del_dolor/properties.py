@@ -9,13 +9,7 @@ import typing
 
 from environment import get_system_timezones
 from tests.integration.helpers.cluster import ClickHouseCluster
-from tests.integration.helpers.config_cluster import (
-    mongo_pass,
-    mysql_pass,
-    nats_pass,
-    nats_user,
-    pg_pass,
-)
+from tests.integration.helpers.config_cluster import mongo_pass, mysql_pass, pg_pass
 
 
 def generate_xml_safe_string(length: int = 10) -> str:
@@ -104,15 +98,6 @@ SERVER_STOP_WAIT_SECONDS = 30
 # How long `dolor.py` waits for a restarted server to answer before giving up on it.
 SERVER_START_WAIT_SECONDS = 180
 
-# A debug build checks every segment of each filesystem cache at startup, 3 minutes for 26k of
-# them, so `max_elements` is capped to keep a restart within `SERVER_START_WAIT_SECONDS`.
-MAX_CACHE_ELEMENTS = 10000
-
-# A server loads the dropped tables that it has not removed yet before it opens its ports, with about
-# 11 GET requests for each part on S3, so a lower limit keeps a healthy server down for longer than
-# `SERVER_START_WAIT_SECONDS`. This one allows for about 3000 parts.
-MIN_S3_GET_RPS = 200
-
 # The sleeps `dolor.py` takes between stopping and starting a server: one for the process to
 # settle before the binary may be swapped, one for the Keeper session to expire.
 SERVER_SETTLE_SLEEP_SECONDS = 1
@@ -124,17 +109,6 @@ NGINX_INTERNAL_PORT = 80
 REDIS_INTERNAL_PORT = 6379
 MONGO_INTERNAL_PORT = 27017
 KAFKA_INTERNAL_PORT = 19092
-NATS_INTERNAL_PORT = 4444
-RABBITMQ_INTERNAL_PORT = 5672
-# The broker's default user in `docker_compose_rabbitmq.yml`
-RABBITMQ_USER = "root"
-RABBITMQ_PASSWORD = "clickhouse"
-# The named collection of each broker in the server config, which BuzzHouse may use for the connection
-STREAMING_NAMED_COLLECTIONS = {
-    "kafka": "dolor_kafka",
-    "nats": "dolor_nats",
-    "rabbitmq": "dolor_rabbitmq",
-}
 
 
 rocksdb_properties = {
@@ -208,11 +182,8 @@ possible_properties = {
     "aggregate_function_group_array_max_element_size": threshold_generator(
         0.2, 0.2, 0, 10000
     ),
-    "ai_call_result_cache_size": threshold_generator(0.2, 0.2, 0, 104857600),
-    "ai_call_result_cache_ttl": threshold_generator(0.2, 0.2, 0, 3600),
     "allow_feature_tier": lambda: random.randint(0, 3),
     "allow_use_jemalloc_memory": true_false_lambda,
-    "apply_default_sql_security_to_streaming_tables": true_false_lambda,
     "async_insert_queue_flush_on_shutdown": true_false_lambda,
     "async_insert_threads": threads_lambda,
     "async_load_databases": true_false_lambda,
@@ -283,13 +254,13 @@ possible_properties = {
         0.2, 0.2, 500, 10000, allow_unlimited=False
     ),
     "cpu_slot_parking": true_false_lambda,
+    "cpu_slot_preemption": true_false_lambda,
     "cpu_slot_preemption_timeout_ms": threshold_generator(
         0.2, 0.2, 0, 5000, allow_unlimited=False
     ),
     "cpu_slot_quantum_ns": threshold_generator(
         0.2, 0.2, 0, 100000000, allow_unlimited=False
     ),
-    "create_table_as_table_function_with_engine": true_false_lambda,
     "database_atomic_delay_before_drop_table_sec": threshold_generator(
         0.2, 0.2, 0, 60, allow_unlimited=False
     ),
@@ -300,7 +271,6 @@ possible_properties = {
     "database_catalog_shutdown_table_concurrency": threads_lambda,
     "database_replicated_allow_detach_permanently": true_false_lambda,
     "database_replicated_drop_broken_tables": true_false_lambda,
-    "dictionaries_external_source_queries_select_only": true_false_lambda,
     "dictionaries_lazy_load": true_false_lambda,
     "dictionary_background_reconnect_interval": threshold_generator(
         0.2, 0.2, 100, 10000, allow_unlimited=False
@@ -313,6 +283,7 @@ possible_properties = {
     "disk_connections_soft_limit": threshold_generator(0.2, 0.2, 0, 10000),
     "disk_connections_store_limit": threshold_generator(0.2, 0.2, 0, 20000),
     "disk_connections_warn_limit": threshold_generator(0.2, 0.2, 0, 15000),
+    "disk_transaction_wait_for_blob_removal": true_false_lambda,
     "display_secrets_in_show_and_select": true_false_lambda,
     "distributed_cache_apply_throttling_settings_from_client": true_false_lambda,
     "distributed_cache_keep_up_free_connections_ratio": threshold_generator(
@@ -321,13 +292,6 @@ possible_properties = {
     # The other `distributed_ddl_*` server settings are read only under `distributed_ddl`, see
     # `DistributedDDLPropertiesGroup`: at the root the unknown-element check rejects them.
     "distributed_ddl_use_initial_user_and_roles": true_false_lambda,
-    # Few files and threads, so that queries often remove their temporary files themselves
-    "distributed_query_temporary_files_remover_max_pending_files": threshold_generator(
-        0.2, 0.2, 0, 1000
-    ),
-    "distributed_query_temporary_files_remover_threads": threshold_generator(
-        0.2, 0.2, 0, 8, 4
-    ),
     "dns_allow_resolve_names_to_ipv4": true_false_lambda,
     "dns_allow_resolve_names_to_ipv6": true_false_lambda,
     "dns_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
@@ -344,7 +308,6 @@ possible_properties = {
     "encryption_header_cache_size": threshold_generator(0.2, 0.2, 0, 104857600),
     "encryption_header_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "format_parsing_thread_pool_queue_size": threshold_generator(0.2, 0.2, 0, 1000),
-    "format_schema_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "global_profiler_cpu_time_period_ns": threshold_generator(
         0.2, 0.2, 0, 1000000000, allow_unlimited=False
     ),
@@ -361,10 +324,6 @@ possible_properties = {
     "http_connections_soft_limit": threshold_generator(0.2, 0.2, 0, 10000),
     "http_connections_store_limit": threshold_generator(0.2, 0.2, 0, 20000),
     "http_connections_warn_limit": threshold_generator(0.2, 0.2, 0, 15000),
-    # Not 0: idle connections would then hold the shutdown for the whole keep-alive timeout
-    "http_shutdown_poll_interval": threshold_generator(
-        0.2, 0.2, 1, 5, allow_unlimited=False
-    ),
     "iceberg_background_schedule_pool_size": threads_lambda,
     "iceberg_catalog_threadpool_pool_size": threads_lambda,
     "iceberg_catalog_threadpool_queue_size": threshold_generator(0.2, 0.2, 0, 1000),
@@ -379,8 +338,6 @@ possible_properties = {
         0.2, 0.2, 0, 1000
     ),
     "ignore_empty_sql_security_in_create_view_query": true_false_lambda,
-    "implicit_default_workload": true_false_lambda,
-    "index_analysis_thread_pool_queue_size": threshold_generator(0.2, 0.2, 0, 1000),
     "index_mark_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "index_mark_cache_prewarm_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "index_mark_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -417,10 +374,6 @@ possible_properties = {
     "local_disk_check_period_ms": threshold_generator(
         0.2, 0.2, 0, 60000, allow_unlimited=False
     ),
-    "logger": {
-        # Not lower: the health check looks for errors in `text_log`, and a cut message can lose them
-        "max_message_size": threshold_generator(0.2, 0.2, 64 * 1024, 4 * 1024 * 1024),
-    },
     "mark_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "mark_cache_prewarm_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "mark_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
@@ -431,7 +384,6 @@ possible_properties = {
     "max_backups_io_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_backups_io_thread_pool_size": threads_lambda,
     "max_build_vector_similarity_index_thread_pool_size": threads_lambda,
-    "max_cache_dictionary_update_thread_pool_size": no_zero_threads_lambda,
     "max_concurrent_insert_queries": threshold_generator(0.2, 0.2, 0, 50),
     "max_concurrent_queries": threshold_generator(0.2, 0.2, 0, 100),
     "max_concurrent_select_queries": threshold_generator(0.2, 0.2, 0, 50),
@@ -453,8 +405,6 @@ possible_properties = {
     "max_format_parsing_thread_pool_size": threads_lambda,
     "max_held_snapshots": threshold_generator(0.2, 0.2, 0, 10),
     "max_http_index_page_size": threshold_generator(0.2, 0.2, 0, 10 * 1024 * 1024),
-    "max_index_analysis_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
-    "max_index_analysis_thread_pool_size": threads_lambda,
     "max_io_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_io_thread_pool_size": threads_lambda,
     "max_local_read_bandwidth_for_server": threshold_generator(0.2, 0.2, 0, 100000),
@@ -481,7 +431,7 @@ possible_properties = {
     "max_prefixes_deserialization_thread_pool_free_size": threshold_generator(
         0.2, 0.2, 0, 1000
     ),
-    "max_prefixes_deserialization_thread_pool_size": no_zero_threads_lambda,
+    "max_prefixes_deserialization_thread_pool_size": threads_lambda,
     # 0 disables ReaderExecutor connection reuse
     "max_remote_read_connections": threshold_generator(0.2, 0.2, 0, 1000),
     "max_remote_read_network_bandwidth_for_server": threshold_generator(
@@ -497,12 +447,10 @@ possible_properties = {
         0.2, 0.2, 0, 1000
     ),
     "max_replicated_table_num_to_throw": threshold_generator(0.2, 0.2, 0, 10),
-    "max_replicated_table_num_to_warn": threshold_generator(0.2, 0.2, 1, 10, 4),
     # "max_server_memory_usage": threshold_generator(0.2, 0.2, 0, 10),
     # Not lower than a quarter: below that the server spends the whole run answering
     # MEMORY_LIMIT_EXCEEDED. 0 is left out on purpose, it only means "unlimited"
     "max_server_memory_usage_to_ram_ratio": threshold_generator(0.2, 0.2, 0.25, 1.0),
-    "max_shared_merge_tree_cache_hints_thread_pool_size": threads_lambda,
     "max_snapshot_commit_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_snapshot_commit_thread_pool_size": threads_lambda,
     "max_table_num_to_throw": threshold_generator(0.2, 0.2, 0, 10),
@@ -512,13 +460,6 @@ possible_properties = {
         [0, 0, 0, 0, 1024 * 1024, 50 * 1024 * 1024 * 1024]
     ),
     # "max_temporary_data_on_disk_size": threshold_generator(0.2, 0.2, 0, 1000), not worth to mess around
-    # What does not fit is spilled to the disk of the part, so low limits are safe
-    "max_temporary_data_on_disk_ratio_for_serialization_spills": threshold_generator(
-        0.2, 0.2, 0.0, 1.0
-    ),
-    "max_temporary_data_on_disk_size_for_serialization_spills": threshold_generator(
-        0.2, 0.2, 0, 10 * 1024 * 1024
-    ),
     "max_thread_pool_free_size": threshold_generator(0.2, 0.2, 0, 1000),
     "max_thread_pool_size": threshold_generator(0.2, 0.2, 700, 10000),
     "max_unexpected_parts_loading_thread_pool_size": threads_lambda,
@@ -634,9 +575,6 @@ possible_properties = {
     "primary_index_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "process_query_plan_packet": true_false_lambda,
     # `prometheus_keeper_metrics_only` is read only as `prometheus.keeper_metrics_only`
-    "public_macros": lambda: ",".join(
-        random.sample(["cluster", "instance", "replica", "shard"], random.randint(0, 4))
-    ),
     "query_cache": {
         "max_entries": threshold_generator(0.2, 0.2, 0, 1024),
         "max_entry_size_in_bytes": threshold_generator(0.2, 0.2, 0, 10 * 1024 * 1024),
@@ -647,7 +585,6 @@ possible_properties = {
     "query_condition_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "query_condition_cache_size": threshold_generator(0.2, 0.2, 0, 104857600),
     "query_condition_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
-    "query_slot_admission_uses_priority": true_false_lambda,
     # In [1, 100]; `modify_server_settings` orders them elevated <= high <= critical
     "reader_executor_memory_pressure_critical_level_pct": lambda: random.randint(1, 100),
     "reader_executor_memory_pressure_elevated_level_pct": lambda: random.randint(1, 100),
@@ -748,9 +685,6 @@ possible_properties = {
     "uncompressed_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "uncompressed_cache_size": threshold_generator(0.2, 0.2, 0, 2097152),
     "uncompressed_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
-    "unique_key_sst_reader_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
-    "unique_key_sst_reader_cache_size_bytes": threshold_generator(0.2, 0.2, 0, 1073741824),
-    "unique_key_sst_reader_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "unique_key_bitmap_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
     "unique_key_bitmap_cache_size_bytes": threshold_generator(0.2, 0.2, 0, 5368709120),
     "unique_key_bitmap_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
@@ -760,20 +694,12 @@ possible_properties = {
     "use_separate_cache_arena": true_false_lambda,
     "use_shared_merge_tree_log_pipeline": true_false_lambda,  # Cloud setting
     "user_profile_events_per_cpu": true_false_lambda,
+    "validate_tcp_client_information": true_false_lambda,
     "vector_similarity_index_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
     "vector_similarity_index_cache_policy": lambda: random.choice(["LRU", "SLRU", "SIEVE"]),
-    "vector_similarity_index_cache_prewarm_ratio": threshold_generator(
-        0.2, 0.2, 0.0, 1.0
-    ),
     "vector_similarity_index_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
     "vector_similarity_index_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
-    "vortex_metadata_cache_max_entries": threshold_generator(0.2, 0.2, 0, 1024),
-    "vortex_metadata_cache_size": threshold_generator(0.2, 0.2, 0, 5368709120),
     "wait_dictionaries_load_at_startup": true_false_lambda,
-    "workloads_respect_server_cpu_limit": true_false_lambda,
-    "workloads_respect_server_memory_limit": true_false_lambda,
-    # Used with `workloads_respect_server_memory_limit`
-    "workloads_server_memory_to_spill_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
     "zookeeper": zookeeper_client_properties,
     **rocksdb_properties,
 }
@@ -816,7 +742,7 @@ object_storages_properties = {
         "s3_check_objects_after_upload": true_false_lambda,
         "s3_enable_request_logging": true_false_lambda,
         "s3_max_get_burst": threshold_generator(0.2, 0.2, 0, 100),
-        "s3_max_get_rps": threshold_generator(0.2, 0.2, MIN_S3_GET_RPS, 1000),
+        "s3_max_get_rps": threshold_generator(0.2, 0.2, 0, 100),
         "s3_max_inflight_parts_for_one_file": threshold_generator(0.2, 0.2, 0, 16),
         # validateUploadSettings rejects 0
         "s3_max_part_number": threshold_generator(0.2, 0.2, 10, 10000, 14),
@@ -997,6 +923,7 @@ object_storage_disk_properties = {
         "threads_count": no_zero_threads_lambda,
     },
     "copy_object_thread_pool_size": no_zero_threads_lambda,
+    "wait_for_blob_removal": true_false_lambda,
 }
 
 
@@ -1017,10 +944,6 @@ cache_storage_properties = {
     "dynamic_resize_lock_wait_ms": threshold_generator(
         0.2, 0.2, 0, 5000, allow_unlimited=False
     ),
-    # `FileCacheSettings::validate` rejects more than a day, 0 disables the tracking
-    "efficiency_window_sec": threshold_generator(
-        0.2, 0.2, 0, 86400, allow_unlimited=False
-    ),
     "enable_bypass_cache_with_threshold": true_false_lambda,
     "expose_prometheus_eviction_metrics": true_false_lambda,
     "expose_prometheus_eviction_metrics_per_user": true_false_lambda,
@@ -1040,14 +963,9 @@ cache_storage_properties = {
     "keep_free_space_eviction_threads": no_zero_threads_lambda,
     "keep_free_space_remove_batch": threshold_generator(0.2, 0.2, 0, 10 * 1024 * 1024),
     "keep_free_space_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
-    "keep_free_space_state_lock_timeout_ms": threshold_generator(
-        0.2, 0.2, 0, 5000, allow_unlimited=False
-    ),
     "load_metadata_asynchronously": true_false_lambda,
     "load_metadata_threads": no_zero_threads_lambda,
-    "max_elements": threshold_generator(
-        0.2, 0.2, 1000, MAX_CACHE_ELEMENTS, allow_unlimited=False
-    ),
+    "max_elements": threshold_generator(0.2, 0.2, 10000, 10000000),
     "max_file_segment_size": threshold_generator(
         0.2, 0.2, 4 * 1024 * 1024, 32 * 1024 * 1024
     ),  # must be >= default boundary_alignment (4Mi)
@@ -1244,10 +1162,6 @@ def normalize_cache_properties(
     """`FileCacheSettings::validate` checks a cache without `cache_policy` with the default SLRU.
     `forced_policy` is what such a cache gets after `validate` (a distributed cache server forces
     `LRU_OVERCOMMIT`), so it only matters for the checks done later."""
-    # Also without the random settings: the server's default `max_elements` is 10 million.
-    max_elements = int(get_cache_setting(cache_element, "max_elements", "0"))
-    if not 0 < max_elements <= MAX_CACHE_ELEMENTS:
-        set_cache_setting(cache_element, "max_elements", str(MAX_CACHE_ELEMENTS))
     policy_is_set = get_cache_setting(cache_element, "cache_policy", "") != ""
     runtime_policy = get_cache_setting(
         cache_element, "cache_policy", forced_policy or "SLRU"
@@ -1275,24 +1189,13 @@ def normalize_cache_properties(
     if get_cache_setting(cache_element, "cache_policy", "SLRU") in ("SLRU", "SLRU_OVERCOMMIT"):
         # The same rounding as `std::lround` and `std::clamp` in `FileCacheSettings::validate`.
         get_ratio = lambda total, ratio: int(total * min(max(ratio, 0.0), 1.0) + 0.5)
-        ratio = float(get_cache_setting(cache_element, "slru_size_ratio", "0.6"))
-        use_split_cache = get_cache_setting(cache_element, "use_split_cache", "0") == "1"
-        system_ratio = float(get_cache_setting(cache_element, "split_cache_ratio", "0.1"))
-
-        def get_smallest_queue(total: int) -> int:
-            parts = [total]
-            if use_split_cache:
-                parts = [get_ratio(total, 1 - system_ratio), get_ratio(total, system_ratio)]
-            return min(min(get_ratio(part, ratio), get_ratio(part, 1 - ratio)) for part in parts)
-
-        # `SLRUFileCachePriority` also rejects a queue without elements.
-        max_elements = int(get_cache_setting(cache_element, "max_elements", "0"))
-        while get_smallest_queue(max_elements) == 0 and max_elements < MAX_CACHE_ELEMENTS:
-            max_elements += 1
-        set_cache_setting(cache_element, "max_elements", str(max_elements))
-
         max_size = parse_cache_size(get_cache_setting(cache_element, "max_size", "0"))
-        smallest_queue_size = get_smallest_queue(max_size)
+        ratio = float(get_cache_setting(cache_element, "slru_size_ratio", "0.6"))
+        parts = [max_size]
+        if get_cache_setting(cache_element, "use_split_cache", "0") == "1":
+            system_ratio = float(get_cache_setting(cache_element, "split_cache_ratio", "0.1"))
+            parts = [get_ratio(max_size, 1 - system_ratio), get_ratio(max_size, system_ratio)]
+        smallest_queue_size = min(min(get_ratio(part, ratio), get_ratio(part, 1 - ratio)) for part in parts)
 
         max_file_segment_size = parse_cache_size(
             get_cache_setting(cache_element, "max_file_segment_size", str(32 << 20))
@@ -1387,6 +1290,7 @@ class ClusterPropertiesGroup(PropertiesGroup):
         cluster: ClickHouseCluster,
         is_private_binary: bool,
     ):
+        # remote_server_config = ET.SubElement(root, "remote_servers")
         existing_nodes = [f"node{i}" for i in range(0, len(args.replica_values))]
 
         # Remove default clusters
@@ -1793,6 +1697,11 @@ class DiskPropertiesGroup(PropertiesGroup):
                     lma_xml = tmp_disk_xml.find("load_metadata_asynchronously")
                     if lma_xml is not None:
                         tmp_disk_xml.remove(lma_xml)
+            # elif number_policies > 0 and next_opt <= 70: the disks must be local
+            #    tmp_policy_xml = ET.SubElement(root, "tmp_policy")
+            #    tmp_policy_xml.text = (
+            #        f"policy{random.choice(range(0, number_policies))}"
+            #    )
             else:
                 tmp_path_xml = ET.SubElement(top_root, "tmp_path")
                 tmp_path_xml.text = "/var/lib/clickhouse/tmp/"
@@ -1848,6 +1757,7 @@ class CachePropertiesGroup(PropertiesGroup):
         cluster: ClickHouseCluster,
         is_private_binary: bool,
     ):
+        # filesystem_caches_config = ET.SubElement(root, "filesystem_caches")
         lower_bound, upper_bound = args.number_caches
         number_caches = random.randint(lower_bound, upper_bound)
         for i in range(0, number_caches):
@@ -2112,6 +2022,18 @@ class LogTablePropertiesGroup(PropertiesGroup):
             # Created only with this `schema_type`; the default ("bucketed") makes the section a no-op
             schema_type_xml = ET.SubElement(property_element, "schema_type")
             schema_type_xml.text = "transposed"
+        # Can't use this without the engine parameter?
+        # number_policies = 0
+        # storage_configuration_xml = top_root.find("storage_configuration")
+        # if storage_configuration_xml is not None:
+        #    policies_xml = storage_configuration_xml.find("policies")
+        #    if policies_xml is not None:
+        #        number_policies = len([c for c in policies_xml])
+        # if number_policies > 0 and random.randint(1, 100) <= 75:
+        #    policy_choices = [f"policy{i}" for i in range(0, number_policies)]
+        #    log_table_properties["storage_policy"] = lambda: random.choice(
+        #        policy_choices
+        #    )
         apply_properties_recursively(property_element, log_table_properties, 0)
         # max_size_rows (default 1048576) cannot be smaller than reserved_size_rows (default 8192)
         max_size_rows_xml = property_element.find("max_size_rows")
@@ -2724,40 +2646,6 @@ def generate_distributed_cache_config(args, node: int) -> tuple[str, int]:
     return config_path, nservers
 
 
-def generate_streaming_named_collections(args, cluster) -> typing.Optional[str]:
-    """A server config with the named collection of each enabled broker, None without brokers."""
-    collections = {}
-    if args.with_kafka:
-        collections["kafka"] = {
-            "kafka_broker_list": f"{cluster.kafka_host}:{KAFKA_INTERNAL_PORT}"
-        }
-    if args.with_nats:
-        collections["nats"] = {
-            "nats_url": f"{cluster.nats_host}:{NATS_INTERNAL_PORT}",
-            "nats_username": nats_user,
-            "nats_password": nats_pass,
-        }
-    if args.with_rabbitmq:
-        collections["rabbitmq"] = {
-            "rabbitmq_host_port": f"{cluster.rabbitmq_host}:{RABBITMQ_INTERNAL_PORT}",
-            "rabbitmq_username": RABBITMQ_USER,
-            "rabbitmq_password": RABBITMQ_PASSWORD,
-        }
-    if not collections:
-        return None
-    root = ET.Element("clickhouse")
-    named_collections = ET.SubElement(root, "named_collections")
-    for engine, keys in collections.items():
-        collection = ET.SubElement(named_collections, STREAMING_NAMED_COLLECTIONS[engine])
-        for key, value in keys.items():
-            ET.SubElement(collection, key).text = value
-    tree = ET.ElementTree(root)
-    ET.indent(tree, space="    ", level=0)
-    config_path = f"{args.tmp_files_dir}/streaming_named_collections.xml"
-    tree.write(config_path, encoding="utf-8", xml_declaration=True)
-    return config_path
-
-
 def modify_user_settings(
     args, input_config_path: str, cluster_names: list[str]
 ) -> tuple[bool, str]:
@@ -2788,24 +2676,6 @@ def modify_user_settings(
         # `allnodes`), only pick one when it is missing or names a dropped cluster.
         if (cluster_for_parallel_replicas_xml.text or "").strip() not in cluster_names:
             cluster_for_parallel_replicas_xml.text = random.choice(cluster_names)
-
-    # Allocation failures inside merges and mutations, whose thread groups take the `background` profile, built
-    # only at startup. Without that profile they use the default one, so a new profile inherits it.
-    if random.randint(1, 3) == 1:
-        modified = True
-        profiles_xml = root.find("profiles")
-        if profiles_xml is None:
-            profiles_xml = ET.SubElement(root, "profiles")
-        background_xml = profiles_xml.find("background")
-        if background_xml is None:
-            background_xml = ET.SubElement(profiles_xml, "background")
-            ET.SubElement(background_xml, "profile").text = "default"
-        fault_xml = background_xml.find("memory_tracker_fault_probability")
-        if fault_xml is None:
-            fault_xml = ET.SubElement(
-                background_xml, "memory_tracker_fault_probability"
-            )
-        fault_xml.text = "0.001"
 
     if modified:
         ET.indent(tree, space="    ", level=0)  # indent tree
@@ -2870,7 +2740,6 @@ keeper_settings = {
         "auto_forwarding": true_false_lambda,
         "block_cache_size": threshold_generator(0.2, 0.2, 0, 256 * 1024 * 1024),
         "block_cache_size_ratio": threshold_generator(0.2, 0.2, 0.0, 1.0),
-        "changelog_prefill_next_file": true_false_lambda,
         "check_node_acl_on_remove": true_false_lambda,
         "commit_logs_cache_entry_count_threshold": threshold_generator(
             0.2, 0.2, 0, 100000, 17
@@ -2887,9 +2756,6 @@ keeper_settings = {
         ),
         "compress_logs": true_false_lambda,
         "compress_snapshots_with_zstd_format": true_false_lambda,
-        "configuration_change_timeout_ms": threshold_generator(
-            0.2, 0.2, 0, 3600000, allow_unlimited=False
-        ),
         "configuration_change_tries_count": threshold_generator(0.2, 0.2, 0, 40),
         "dead_session_check_period_ms": threshold_generator(
             0.2, 0.2, 100, 5000, allow_unlimited=False
@@ -3008,8 +2874,6 @@ keeper_settings = {
             0.2, 0.2, 0, 60000, allow_unlimited=False
         ),
         "nuraft_streaming_mode": true_false_lambda,
-        # Keeper refuses to start above 256
-        "nuraft_thread_pool_size": lambda: random.choice([0, 2, 4, 8, 16, 32]),
         "nuraft_use_bg_thread_for_snapshot_io": true_false_lambda,
         "optimize_read_order": true_false_lambda,
         "parallel_read_chunk_size": threshold_generator(0.2, 0.2, 1, 1024),
@@ -3036,16 +2900,6 @@ keeper_settings = {
             0.2, 0.2, 0, 600000, allow_unlimited=False
         ),
         "snapshot_distance": threshold_generator(0.2, 0.2, 0, 100000),
-        # Keeper refuses to start above 64 chunks or 256 threads, or with 1 to 999 nodes
-        "snapshot_load_read_ahead_chunks": threshold_generator(
-            0.2, 0.2, 0, 8, allow_unlimited=False
-        ),
-        "snapshot_load_threads": threshold_generator(
-            0.2, 0.2, 0, 16, allow_unlimited=False
-        ),
-        "snapshot_nodes_per_chunk": lambda: random.choice(
-            [0, 1000, 5000, 20000, 100000]
-        ),
         "snapshot_transfer_chunk_size": threshold_generator(
             0.2, 0.2, 0, 16 * 1024 * 1024, allow_unlimited=False
         ),
@@ -3055,8 +2909,6 @@ keeper_settings = {
         "snapshot_zstd_compression_level": lambda: random.choice(
             [-5, -1, 1, 3, 9, 19, 22]
         ),
-        # Used with `compress_snapshots_with_zstd_format` and `snapshot_nodes_per_chunk`; 0 is the window of the level
-        "snapshot_zstd_window_log": lambda: random.choice([0, 10, 19, 21, 23, 25, 27]),
         "snapshots_to_keep": threshold_generator(0.2, 0.2, 0, 5),
         "sorted_file_uncompressed_size": threshold_generator(
             0.2, 0.2, 4 * 1024 * 1024, 128 * 1024 * 1024, 27
@@ -3087,6 +2939,7 @@ keeper_settings = {
             0.2, 0.2, 1024 * 1024, 64 * 1024 * 1024, 26
         ),
         "unflushed_memtables_soft_limit": threshold_generator(0.2, 0.2, 1, 16, 4),
+        "use_new_dispatcher": true_false_lambda,
         "storage_memory_only": true_false_lambda,
         "use_lsmt_storage": true_false_lambda,
         "use_xid_64": true_false_lambda,

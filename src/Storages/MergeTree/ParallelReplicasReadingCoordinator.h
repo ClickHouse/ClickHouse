@@ -1,9 +1,8 @@
 #pragma once
 
 #include <Storages/MergeTree/RequestResponse.h>
-#include <Common/OpenTelemetryTraceContext.h>
 #include <Common/SetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <Common/OpenTelemetryTraceContext.h>
 
 #include <memory>
 #include <mutex>
@@ -35,14 +34,8 @@ public:
     /// "pending" state waiting for the unavailable replica to send the announcement.
     void markReplicaAsUnavailable(size_t replica_number);
 
-    /// The same for a replica that has not been given ranges to read: its share is not lost. Returns false, and leaves
-    /// the replica as it is, if it has been given some, or if it is the last replica that could read: then the error of
-    /// the replica, not a lost connection, is why the query cannot run.
-    bool markReplicaAsUnavailableIfUnused(size_t replica_number);
-
-    /// Register each remote replica's callback before it announces any ranges.
-    /// Only the first announcement for a stream uses it to report the stream's total rows.
-    void setProgressCallback(size_t replica_number, ProgressCallback callback);
+    /// needed to report total rows to read
+    void setProgressCallback(ProgressCallback callback);
 
     std::optional<size_t> getSnapshotReplicaNum() const { return snapshot_replica_num; }
 
@@ -57,28 +50,18 @@ public:
 
     void setReadCompletedCallback(ReadCompletedCallback callback);
 
-    /// Sent to each replica along with the query, see `ParallelReplicasDataflowStatistics`.
-    void setDataflowStatistics(ParallelReplicasDataflowStatistics statistics);
-    std::optional<ParallelReplicasDataflowStatistics> getDataflowStatistics() const;
-
 private:
-    /// `markReplicaAsUnavailable` with `mutex` held.
-    void markReplicaAsUnavailableLocked(size_t replica_number);
-
     bool isReadingCompleted() const;
     std::shared_ptr<ImplInterface> getCoordinator(const String & stream_id) const;
     std::shared_ptr<ImplInterface> getOrCreateCoordinator(const String & stream_id, CoordinationMode mode);
 
-    mutable std::mutex mutex;
+    std::mutex mutex;
     const size_t replicas_count{0};
-    /// Indexed by replica number. The local replica reports its own total and leaves its slot empty.
-    VectorWithMemoryTracking<ProgressCallback> progress_callbacks;
+    ProgressCallback progress_callback; // store the callback only to bypass it to coordinator implementation
     SetWithMemoryTracking<size_t> replicas_used;
     std::optional<size_t> snapshot_replica_num;
     std::optional<ReadCompletedCallback> read_completed_callback;
     std::atomic_bool is_reading_completed{false};
-
-    std::optional<ParallelReplicasDataflowStatistics> dataflow_statistics;
 
     /// `markReplicaAsUnavailable` might be called before any coordinator is created.
     /// In this case we remember the unavailable replicas and apply when coordinators are created.

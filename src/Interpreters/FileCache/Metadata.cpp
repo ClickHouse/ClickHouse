@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileSegment.h>
@@ -16,9 +15,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <filesystem>
 #include <unordered_set>
-#include <unistd.h>
 #include <Interpreters/FileCache/FileSegmentInfo.h>
-#include <IO/PlatformFileIO.h>
 
 namespace fs = std::filesystem;
 
@@ -48,7 +45,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int FILECACHE_ACCESS_DENIED;
     extern const int CANNOT_RMDIR;
-    extern const int CANNOT_UNLINK;
     extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
@@ -65,21 +61,15 @@ namespace
 /// Returns false when the directory is missing or not empty.
 bool removeDirectoryIfEmpty(const fs::path & directory)
 {
-#if defined(_WIN32)
-    /// The native path is wide on Windows, and the narrow `rmdir` would take it in the ANSI code page.
-    if (0 == ::_wrmdir(directory.c_str()))
-        return true;
-#else
     if (0 == ::rmdir(directory.c_str()))
         return true;
-#endif
 
     /// Saved because building the exception message may change `errno`.
     const int rmdir_errno = errno;
     if (rmdir_errno == ENOENT || rmdir_errno == ENOTEMPTY || rmdir_errno == EEXIST)
         return false;
     ErrnoException::throwFromPathWithErrno(
-        ErrorCodes::CANNOT_RMDIR, pathToString(directory), rmdir_errno, "Cannot remove directory {}", pathToString(directory));
+        ErrorCodes::CANNOT_RMDIR, directory, rmdir_errno, "Cannot remove directory {}", directory.string());
 }
 
 /// What is needed to check the size of a file without the key lock.
@@ -142,7 +132,7 @@ KeyMetadata::KeyMetadata(
     if (!origin->weight.has_value())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create key metadata without user weight");
 
-    chassert(!created_base_directory || fs::exists(pathFromString(getPath())));
+    chassert(!created_base_directory || fs::exists(getPath()));
 }
 
 bool KeyMetadata::checkAccess(const UserID & user_id_) const
@@ -240,7 +230,7 @@ std::error_code KeyMetadata::createBaseDirectory()
         return {};
 
     std::error_code ec;
-    fs::create_directories(pathFromString(getPath()), ec);
+    fs::create_directories(getPath(), ec);
 
     if (!ec)
     {
@@ -273,64 +263,6 @@ std::string KeyMetadata::getFileSegmentPath(const FileSegment & file_segment) co
 std::string KeyMetadata::getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const
 {
     return cache_metadata->getFileSegmentPath(key, offset, segment_kind, *origin, size);
-}
-
-namespace
-{
-
-/// Returns 0 or the `errno` of the failed `unlink`.
-int unlinkWithTimer(const std::string & path)
-{
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheRemoveFileMicroseconds);
-    return 0 == platformUnlink(path) ? 0 : errno;
-}
-
-void removeFileOfFileSegmentImpl(const std::string & path, const FileSegment & file_segment, bool can_be_broken, const LoggerPtr & log)
-{
-    if (file_segment.getDownloadedSize() == 0)
-    {
-        chassert(!fs::exists(pathFromString(path)));
-        return;
-    }
-
-    const int unlink_errno = unlinkWithTimer(path);
-    if (unlink_errno == 0)
-    {
-        /// Readers open the file with these flags, with or without `O_DIRECT`:
-        /// drop both entries, so that nothing reads from the descriptor of a deleted file.
-        const int flags_for_local_read = file_segment.getFlagsForLocalRead();
-        OpenedFileCache::instance().remove(path, flags_for_local_read);
-        OpenedFileCache::instance().remove(path, flags_for_local_read | O_DIRECT);
-
-        LOG_TEST(log, "Removed file segment at path: {}", path);
-    }
-    else if (unlink_errno != ENOENT && unlink_errno != ENOTDIR)
-    {
-        ErrnoException::throwFromPathWithErrno(ErrorCodes::CANNOT_UNLINK, path, unlink_errno, "Cannot remove file {}", path);
-    }
-    else if (!can_be_broken)
-    {
-#ifdef DEBUG_OR_SANITIZER_BUILD
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected path {} to exist", path);
-#else
-        LOG_WARNING(log, "Expected path {} to exist", path);
-#endif
-    }
-}
-
-}
-
-void KeyMetadata::removeFileOfFileSegment(const FileSegment & file_segment, bool can_be_broken) const
-{
-    try
-    {
-        removeFileOfFileSegmentImpl(getFileSegmentPath(file_segment), file_segment, can_be_broken, logger());
-    }
-    catch (...)
-    {
-        tryLogCurrentException(logger());
-        chassert(false);
-    }
 }
 
 LoggerPtr KeyMetadata::logger() const
@@ -420,7 +352,7 @@ String CacheMetadata::getFileSegmentPath(
     const OriginInfo & origin,
     std::optional<size_t> size) const
 {
-    return pathToGenericString(pathFromString(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind, size));
+    return fs::path(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind, size);
 }
 
 String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) const
@@ -432,10 +364,10 @@ String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) con
         /// The id is a single path component: every carrier of a non-internal id rejects a NUL and
         /// a '/' up front via `DistributedCache::getClientIDRejectionReason`.
         chassert(!origin.user_id.contains('\0') && !origin.user_id.contains('/'));
-        return pathToGenericString(pathFromString(path) / key_type_prefix / fmt::format("{}.{}", origin.user_id, origin.weight.value()) / key_str.substr(0, 3) / key_str);
+        return fs::path(path) / key_type_prefix / fmt::format("{}.{}", origin.user_id, origin.weight.value()) / key_str.substr(0, 3) / key_str;
     }
 
-    return pathToGenericString(pathFromString(path) / key_type_prefix / key_str.substr(0, 3) / key_str);
+    return fs::path(path) / key_type_prefix / key_str.substr(0, 3) / key_str;
 }
 
 CacheMetadataGuard::Lock CacheMetadata::MetadataBucket::lock() const
@@ -802,7 +734,7 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
     /// Reset even if the removal fails, creating an existing directory is not an error.
     locked_key.getKeyMetadata()->created_base_directory = false;
 
-    const fs::path key_directory = pathFromString(getKeyPath(key, *locked_key.getKeyMetadata()->origin));
+    const fs::path key_directory = getKeyPath(key, *locked_key.getKeyMetadata()->origin);
     const fs::path key_prefix_directory = key_directory.parent_path();
 
     try
@@ -811,7 +743,7 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
         /// FIXME: Can we get rid of those leftovers?
         /// Anyway remove_all here is safe since Key level lock is held throughout.
         if (removeDirectoryIfEmpty(key_directory) || fs::remove_all(key_directory))
-            LOG_TEST(log, "Directory ({}) for key {} removed", pathToGenericString(key_directory), key);
+            LOG_TEST(log, "Directory ({}) for key {} removed", key_directory.string(), key);
     }
     catch (...)
     {
@@ -825,7 +757,7 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
         std::unique_lock mutex(key_prefix_directory_mutex);
         if (removeDirectoryIfEmpty(key_prefix_directory))
         {
-            LOG_TEST(log, "Prefix directory ({}) for key {} removed", pathToGenericString(key_prefix_directory), key);
+            LOG_TEST(log, "Prefix directory ({}) for key {} removed", key_prefix_directory.string(), key);
 
             /// Also drop the per-user-id directory once empty. Safe under the
             /// same mutex: createBaseDirectory takes it as a shared_lock, so
@@ -835,7 +767,7 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
             {
                 const fs::path user_directory = key_prefix_directory.parent_path();
                 if (removeDirectoryIfEmpty(user_directory))
-                    LOG_TEST(log, "User directory ({}) for key {} removed", pathToGenericString(user_directory), key);
+                    LOG_TEST(log, "User directory ({}) for key {} removed", user_directory.string(), key);
             }
         }
     }
@@ -848,14 +780,14 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
 
 void CacheMetadata::removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
 {
-    const auto key_directory = pathFromString(key_prefix_directory) / key.toString();
+    const auto key_directory = fs::path(key_prefix_directory) / key.toString();
     {
         auto & bucket = getMetadataBucket(key);
         auto lock = bucket.lock();
         if (bucket.contains(key) || !removeDirectoryIfEmpty(key_directory))
             return;
     }
-    LOG_DEBUG(log, "Removed empty key directory: {}", pathToGenericString(key_directory));
+    LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
 }
 
 struct CleanupTask
@@ -1306,7 +1238,8 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
         }
         catch (ErrnoException & e)
         {
-            if (isNoSpaceLeftOnDevice(e.getErrno()))
+            int code = e.getErrno();
+            if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
             {
                 LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
                 break;
@@ -1551,34 +1484,57 @@ KeyMetadata::iterator LockedKey::removeFileSegmentImpl(
     if (file_segment->queue_iterator && invalidate_queue_entry)
         file_segment->queue_iterator->invalidate();
 
-    detachFileSegment(*file_segment, segment_lock);
-    key_metadata->removeFileOfFileSegment(*file_segment, can_be_broken);
-
-    return key_metadata->erase(it);
-}
-
-void LockedKey::detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock & segment_lock) const
-{
     try
     {
-        file_segment.detach(segment_lock, *this);
+        file_segment->detach(segment_lock, *this);
     }
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
         chassert(false);
-        /// Do not rethrow, the caller must still erase the file segment.
+        /// Do not rethrow, we must delete the file below.
     }
-}
 
-void LockedKey::detachAndEraseFileSegment(const FileSegment & file_segment)
-{
-    auto it = key_metadata->find(file_segment.offset());
-    if (it == key_metadata->end() || it->second->file_segment.get() != &file_segment)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Key {} does not hold this file segment at offset {}", getKey(), file_segment.offset());
+    try
+    {
+        const auto path = key_metadata->getFileSegmentPath(*file_segment);
+        if (file_segment->downloaded_size == 0)
+        {
+            chassert(!fs::exists(path));
+        }
+        else if (fs::exists(path))
+        {
+            {
+                ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheRemoveFileMicroseconds);
+                fs::remove(path);
+            }
 
-    detachFileSegment(*it->second->file_segment, file_segment.lock());
-    key_metadata->erase(it);
+            /// Clear OpenedFileCache to avoid reading from incorrect file descriptor.
+            int flags = file_segment->getFlagsForLocalRead();
+            /// Files are created with flags from file_segment->getFlagsForLocalRead()
+            /// plus optionally O_DIRECT is added, depends on query setting, so remove both.
+            OpenedFileCache::instance().remove(path, flags);
+            OpenedFileCache::instance().remove(path, flags | O_DIRECT);
+
+            LOG_TEST(key_metadata->logger(), "Removed file segment at path: {}", path);
+        }
+        else if (!can_be_broken)
+        {
+#ifdef DEBUG_OR_SANITIZER_BUILD
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected path {} to exist", path);
+#else
+            LOG_WARNING(key_metadata->logger(), "Expected path {} to exist, while removing {}:{}",
+                        path, getKey(), file_segment->offset());
+#endif
+        }
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        chassert(false);
+    }
+
+    return key_metadata->erase(it);
 }
 
 bool LockedKey::addToDownloadQueue(size_t offset, const FileSegmentGuard::Lock &)

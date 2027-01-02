@@ -10,8 +10,8 @@ SET log_queries = 1;
 SELECT count() FROM s3('http://s3user:SECRET_bucket@127.0.0.1:9/b/k.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
 -- Key with consecutive slashes.
 SELECT count() FROM s3('http://ku:SECRET_key@my-bucket-name.s3.amazonaws.com//a//b.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
--- Not a virtual-hosted-style URI. Without the user information, `127.0.0.1:9` would be one (bucket `127`), so the host has no dot.
-SELECT count() FROM s3('http://vu:SECRET_virtual@localhost:9/bucketname/k.csv', 'CSV') SETTINGS s3_uri_style = 'virtual_hosted'; -- { serverError BAD_ARGUMENTS }
+-- Not a virtual-hosted-style URI.
+SELECT count() FROM s3('http://vu:SECRET_virtual@127.0.0.1:9/bucketname/k.csv', 'CSV') SETTINGS s3_uri_style = 'virtual_hosted'; -- { serverError BAD_ARGUMENTS }
 -- Not a path-style URI.
 SELECT count() FROM s3('http://pu:SECRET_path@127.0.0.1:9', 'CSV') SETTINGS s3_uri_style = 'path'; -- { serverError BAD_ARGUMENTS }
 -- The query parameters of a presigned URL.

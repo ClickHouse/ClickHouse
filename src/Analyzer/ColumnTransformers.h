@@ -87,6 +87,11 @@ public:
         return toString(getTransformerType());
     }
 
+    [[nodiscard]] QueryTreeNodeType getNodeType() const final
+    {
+        return QueryTreeNodeType::TRANSFORMER;
+    }
+
 protected:
     /// Construct column transformer node and resize children to children size
     explicit IColumnTransformerNode(size_t children_size);
@@ -197,9 +202,8 @@ public:
         return is_strict;
     }
 
-    /// Returns true if except transformer match column, false otherwise.
-    /// A regexp is compared with `column_name`, a column list is compared with `name_key`.
-    [[nodiscard]] bool isColumnMatching(const std::string & column_name, const std::string & name_key) const;
+    /// Returns true if except transformer match column name, false otherwise.
+    [[nodiscard]] bool isColumnMatching(const std::string & column_name) const;
 
     /** Get except column names.
       * Valid only for column list except transformer.

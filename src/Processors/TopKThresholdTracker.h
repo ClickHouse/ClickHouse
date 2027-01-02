@@ -13,14 +13,12 @@ class IDataType;
 class ITopKThresholdTracker
 {
 public:
-    ITopKThresholdTracker(const SortColumnOrder & sort_desc_, DataTypePtr data_type_)
+    ITopKThresholdTracker(const SortColumnDescription & sort_desc_, DataTypePtr data_type_)
         : sort_desc(sort_desc_), data_type(std::move(data_type_)) {}
     virtual ~ITopKThresholdTracker() = default;
 
     virtual void testAndSet(const Field & value) = 0;
     virtual bool isValueInsideThreshold(const Field & value) const = 0;
-    /// Like `isValueInsideThreshold`, but a value equal to the threshold is outside.
-    virtual bool isValueStrictlyInsideThreshold(const Field & value) const = 0;
     virtual Field getValue() const = 0;
     virtual bool isSet() const = 0;
 
@@ -30,11 +28,6 @@ public:
     /// The type of the sort column the published values are taken from.
     const DataTypePtr & getDataType() const { return data_type; }
 
-    /// Compares two rows as the sorting transforms do: negative if row `lhs_row` of `lhs` sorts first.
-    int compareRows(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
-    /// The first row of the non-empty `column` that sorts first.
-    size_t findBestRow(const IColumn & column) const;
-
     /// Changes every time a new threshold value is stored.
     UInt64 getVersion() const { return version.load(std::memory_order_relaxed); }
 
@@ -43,7 +36,7 @@ public:
     bool isSharedByPlanCopies() const { return shared_by_plan_copies.load(std::memory_order_relaxed); }
 
 protected:
-    SortColumnOrder sort_desc;
+    SortColumnDescription sort_desc;
     DataTypePtr data_type;
     std::atomic<UInt64> version{0};
     std::atomic<bool> shared_by_plan_copies{false};
@@ -55,11 +48,10 @@ template <typename T>
 class TopKThresholdTrackerNumeric : public ITopKThresholdTracker
 {
 public:
-    TopKThresholdTrackerNumeric(const SortColumnOrder & sort_desc_, DataTypePtr data_type_);
+    TopKThresholdTrackerNumeric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_);
 
     void testAndSet(const Field & value) override;
     bool isValueInsideThreshold(const Field & value) const override;
-    bool isValueStrictlyInsideThreshold(const Field & value) const override;
 
     /// Returns the sentinel if no value was published yet; callers must check `isSet` first.
     Field getValue() const override { return threshold.load(std::memory_order_relaxed);}
@@ -72,17 +64,16 @@ private:
 class TopKThresholdTrackerGeneric : public ITopKThresholdTracker
 {
 public:
-    TopKThresholdTrackerGeneric(const SortColumnOrder & sort_desc_, DataTypePtr data_type_);
+    TopKThresholdTrackerGeneric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_);
 
     void testAndSet(const Field & value) override;
     bool isValueInsideThreshold(const Field & value) const override;
-    bool isValueStrictlyInsideThreshold(const Field & value) const override;
     Field getValue() const override;
     bool isSet() const override { return is_set; }
 
 private:
     /// Compare two Field values in the order the sort puts them, at every nesting level
-    /// (NULL ordering and collation from the stored SortColumnOrder).
+    /// (NULL ordering and collation from the stored SortColumnDescription).
     int compareFields(const Field & lhs, const Field & rhs) const;
 
     /// Set when the `Field` order can differ from the sort's: a `Nullable` or a float anywhere in the type, or a collation.
@@ -94,6 +85,6 @@ private:
 };
 
 using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
-TopKThresholdTrackerPtr createTopKThresholdTracker(const SortColumnOrder & sort_desc, const IDataType & data_type);
+TopKThresholdTrackerPtr createTopKThresholdTracker(const SortColumnDescription & sort_desc, const IDataType & data_type);
 
 }

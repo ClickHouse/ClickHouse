@@ -31,12 +31,12 @@
     </fill_query>
 
     <!-- whole-metric selectors: all series ids of the metric -->
-    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'pkr_metric', time = 1003830) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'sum(pkr_metric{{dc=~".*"}})', time = 1003830) FORMAT Null</query>
-    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'sum(rate(pkr_metric[30m]))', time = 1003830) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'pkr_metric', 1003830) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'sum(pkr_metric{{dc=~".*"}})', 1003830) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'sum(rate(pkr_metric[30m]))', 1003830) FORMAT Null</query>
 
     <!-- label-filtered selector: a subset of the ids (regression control) -->
-    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'sum(pkr_metric{{dc="0"}})', time = 1003830) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_pk_range_ts', 'sum(pkr_metric{{dc="0"}})', 1003830) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS promql_pk_range_ts</drop_query>
 </test>
