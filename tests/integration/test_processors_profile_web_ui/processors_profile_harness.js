@@ -123,7 +123,13 @@ function makeSandbox(server, config, realViz) {
             setItem: (key, value) => storage.set(key, String(value)),
         },
         location,
+        /// The page strips the password out of the address bar with `history.replaceState`.
+        history: {
+            state: null,
+            replaceState(state, title, url) { this.state = state; location.href = new URL(url, location.href).href; },
+        },
         URL,
+        AbortController,
         Response,
         console,
         fetch: recordingFetch,
@@ -144,6 +150,9 @@ function makeSandbox(server, config, realViz) {
         innerHeight: 768,
     };
     sandbox.window = sandbox;
+    /// A top-level page: no opener and no embedding parent, so it waits for no connection handover.
+    sandbox.parent = sandbox;
+    sandbox.opener = null;
     return sandbox;
 }
 
