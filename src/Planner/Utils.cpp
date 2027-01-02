@@ -488,7 +488,7 @@ struct InjectedAliases
     bool contains(const IAST * argument) const { return functions.contains(argument); }
 
     /// Names with the same key can be one name for the receiver.
-    String getNameKey(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
+    [[nodiscard]] String getNameKey(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
 };
 
 /// A named `Tuple` is cast by element names if at least one of them matches, and the other elements get default values, so a
