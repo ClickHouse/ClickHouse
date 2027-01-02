@@ -865,7 +865,7 @@ void collectAppliedJoinRuntimeFilters(const Stack & stack)
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids)
 {
     Stack stack;
-    traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
+    traverseQueryPlan(stack, root, nullptr, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
 }
 
 void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node)

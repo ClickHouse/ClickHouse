@@ -3,6 +3,7 @@
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/Optimizations/OptimizationSnapshots.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
@@ -187,9 +188,15 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 /// A rewrite that finds its columns by names cannot tell two columns of one name apart.
 bool hasDuplicatedNames(const Block & header);
 
+/// Calls `on_enter` for each node before its children and `on_leave` after them. Calls `checkSnapshot` before the traversal
+/// and after each callback, so that one callback at one node is one optimization. A traversal that is only a part of one
+/// optimization passes `nullptr`.
 template <typename Func1, typename Func2 = NoOp>
-void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})
+void traverseQueryPlan(
+    Stack & stack, QueryPlan::Node & root, OptimizationSnapshots * optimization_snapshots, Func1 && on_enter, Func2 && on_leave = {})
 {
+    checkSnapshot(optimization_snapshots);
+
     stack.clear();
     stack.push_back({.node = &root});
 
@@ -202,6 +209,7 @@ void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter,
             if (frame.next_child == 0)
             {
                 on_enter(*frame.node);
+                checkSnapshot(optimization_snapshots);
             }
         }
 
@@ -217,6 +225,7 @@ void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter,
         if constexpr (!std::is_same_v<Func2, NoOp>)
         {
             on_leave(*frame.node);
+            checkSnapshot(optimization_snapshots);
         }
 
         stack.pop_back();

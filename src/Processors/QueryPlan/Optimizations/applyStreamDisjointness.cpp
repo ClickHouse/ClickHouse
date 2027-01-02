@@ -307,7 +307,7 @@ void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_
 
     Stack stack;
     /// Visit children first so a unary step receives the property computed for its input.
-    traverseQueryPlan(stack, root, NoOp{}, propagate);
+    traverseQueryPlan(stack, root, nullptr, NoOp{}, propagate);
 }
 
 }
