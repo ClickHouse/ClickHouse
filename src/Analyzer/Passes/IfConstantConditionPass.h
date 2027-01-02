@@ -8,7 +8,8 @@ namespace DB
 class QueryNode;
 
 /** Convert `if` with constant condition or `multiIf` with single constant condition into true condition argument value
-  * or false condition argument value.
+  * or false condition argument value (wrapped in `_CAST` when the chosen branch has a different type from the result
+  * and `_CAST` preserves `if` semantics).
   * Not done when the other argument contains an aggregate function or `arrayJoin`.
   *
   * Example: SELECT if(1, true_value, false_value);
