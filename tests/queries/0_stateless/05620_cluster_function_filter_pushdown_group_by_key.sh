@@ -19,5 +19,14 @@ ${CLICKHOUSE_CLIENT} --query "SELECT a AS b, t.b AS c, count() FROM ${CLUSTER_FN
 # Nor as a filter on a column whose name is the alias of another one.
 ${CLICKHOUSE_CLIENT} --query "SELECT t.b AS c, t.a AS b FROM ${CLUSTER_FN} AS t SETTINGS additional_result_filter = 'c = 2'"
 
+# The replica header puts the sort key first, even when both selected columns are plain identifiers.
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM (SELECT a, b FROM ${CLUSTER_FN} ORDER BY b) WHERE a = 2"
+# An unselected sort key can take the place of a constant or a repeated column in the header.
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM (SELECT b + 0 AS x, a, 'k' AS k FROM ${CLUSTER_FN} ORDER BY b) WHERE x = 2"
+${CLICKHOUSE_CLIENT} --query "SELECT b + 0 AS x, a AS y, a AS z FROM ${CLUSTER_FN} ORDER BY b SETTINGS additional_result_filter = 'x = 2'"
+
+# `LIMIT BY` can also put its key first without an `ORDER BY`.
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM (SELECT a, b FROM ${CLUSTER_FN} LIMIT 10 BY b) WHERE b = 2"
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}"
 rm -rf "${TABLE_PATH}"
