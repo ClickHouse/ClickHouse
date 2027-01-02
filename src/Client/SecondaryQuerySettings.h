@@ -21,7 +21,7 @@ struct Settings;
 /// - `dialect` is forced to ClickHouse SQL and, unlike the demotion, must stay changed so that it really
 ///   is serialized: the query text the sender ships has already been rewritten into ClickHouse SQL, while
 ///   the shard otherwise takes the parser from the effective `dialect` of the authenticated user, which
-///   its own profile may default to Kusto or PRQL. Sending a value the user already has is a no-op for
+///   its own profile may default to Kusto or PromQL. Sending a value the user already has is a no-op for
 ///   settings constraints, so this does not trip a profile that pins `dialect` as read-only.
 ///
 /// The demotion runs first, so the `dialect` override is marked changed afterwards.

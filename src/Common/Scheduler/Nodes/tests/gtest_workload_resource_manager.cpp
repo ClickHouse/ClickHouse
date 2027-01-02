@@ -2092,7 +2092,7 @@ public:
 
         // Called outside mutex to avoid lock-order-inversion with AllocationQueue::mutex.
         if (pending_increase > 0)
-            queue.increaseAllocation(*this, pending_increase);
+            queue.increaseAllocation(*this, pending_increase, /*non_evicting=*/false);
         else if (pending_decrease > 0)
             queue.decreaseAllocation(*this, pending_decrease);
     }
@@ -2127,7 +2127,7 @@ public:
             }
 
             if (pending_increase > 0)
-                queue.increaseAllocation(*this, pending_increase);
+                queue.increaseAllocation(*this, pending_increase, /*non_evicting=*/false);
             else if (pending_decrease > 0)
                 queue.decreaseAllocation(*this, pending_decrease);
         }
@@ -3416,6 +3416,51 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationSpillOnSoftLimit)
     a.waitSpilled();
     EXPECT_EQ(a.spillCount(), 1);
     EXPECT_EQ(a.lastSpillAtLeast(), 50); // need = allocated(150) - soft(100)
+}
+
+/// A spill that the soft limit asks for runs before `syncAndSpillBeforeSeal` returns: after it, nothing accepts a spill.
+TEST(SchedulerWorkloadResourceManager, MemoryReservationSpillsBeforeSeal)
+{
+    struct SpillableState
+    {
+        MemoryTracker & tracker;
+        size_t spills = 0;
+        SpillableAdapter<SpillableState> spillable{*this};
+
+        ProcessorMemoryStats getMemoryStats() const { return {.spillable_memory_bytes = tracker.get()}; }
+        size_t spill(size_t bytes)
+        {
+            ++spills;
+            tracker.adjustWithUntrackedMemory(-static_cast<Int64>(bytes));
+            return bytes;
+        }
+    };
+
+    ResourceTest t;
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_spill = 500");
+    auto classifier = t.manager->acquire("all");
+
+    for (size_t i = 0; i < 100; ++i)
+    {
+        MemoryTracker tracker;
+        SpillableState state{.tracker = tracker};
+        MemoryReservation reservation(classifier->get("memory"), "sealed", 0, 1);
+
+        tracker.adjustWithUntrackedMemory(400);
+        reservation.syncAndSpillBeforeSeal(&state.spillable, &tracker);
+        ASSERT_EQ(state.spills, 0);
+        ASSERT_EQ(reservation.getHardLimitRoom(tracker.get()), 600);
+
+        /// The memory given back here is still being released when the call starts, and no spill is asked for before that is done.
+        tracker.adjustWithUntrackedMemory(500);
+        reservation.syncWithMemoryTracker(&tracker);
+        tracker.adjustWithUntrackedMemory(-100);
+        reservation.syncAndSpillBeforeSeal(&state.spillable, &tracker);
+        ASSERT_EQ(state.spills, 1);
+        ASSERT_EQ(tracker.get(), 500);
+        tracker.adjustWithUntrackedMemory(-500);
+    }
 }
 
 TEST(SchedulerWorkloadResourceManager, MemoryReservationRetiresUnclaimedSpill)

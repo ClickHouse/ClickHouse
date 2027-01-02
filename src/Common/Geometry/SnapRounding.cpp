@@ -105,12 +105,6 @@ void release(T & container)
     T().swap(container);
 }
 
-void charge(CancellationBudget * cancellation, size_t units)
-{
-    if (cancellation)
-        cancellation->chargeUnits(units);
-}
-
 /// Sorts in parts, then merges them, with cancellation checks in between.
 template <typename T>
 void sortCancellable(Vector<T> & values, CancellationBudget * cancellation)
