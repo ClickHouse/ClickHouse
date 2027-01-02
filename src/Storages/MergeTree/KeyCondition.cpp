@@ -8,6 +8,7 @@
 #include <Core/PlainRanges.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeTime64.h>
@@ -4122,9 +4123,13 @@ bool deterministicTransformMapsFloatZerosAlike(
     return (*transformed_zeros_column)[0] == (*transformed_zeros_column)[1];
 }
 
-/// Whether an element of a set, converted to the input type of `dag`, holds a float zero of any sign at any depth.
+/// Whether an element of a set, converted to the input type of `dag`, holds a float that satisfies `predicate` at any depth.
 /// An element that cannot be converted answers `true`, so that the caller stays conservative.
-bool setElementsHaveFloatZero(const ColumnPtr & set_column, const DataTypePtr & set_element_type, const DeterministicKeyTransformDag & dag)
+bool setElementsHaveFloat(
+    const ColumnPtr & set_column,
+    const DataTypePtr & set_element_type,
+    const DeterministicKeyTransformDag & dag,
+    bool (*predicate)(const Field &))
 {
     if (!anyInTypeTree(*dag.input_type, [](const IDataType & type) { return isFloat(type); }))
         return false;
@@ -4136,7 +4141,7 @@ bool setElementsHaveFloatZero(const ColumnPtr & set_column, const DataTypePtr & 
         return true;
 
     for (size_t i = 0; i < input_column->size(); ++i)
-        if (anyFieldSatisfies((*input_column)[i], isFloatZeroField))
+        if (anyFieldSatisfies((*input_column)[i], predicate))
             return true;
     return false;
 }
@@ -4476,6 +4481,139 @@ static bool keyToSetCastParsesString(DataTypePtr key, DataTypePtr element)
     return false;
 }
 
+static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const DataTypePtr & set_element_type)
+{
+    auto key_unwrapped = removeLowCardinalityAndNullable(key_type);
+    auto set_unwrapped = removeLowCardinalityAndNullable(set_element_type);
+
+    auto key_which = WhichDataType(key_unwrapped);
+    auto set_which = WhichDataType(set_unwrapped);
+
+    /// `Set::execute` does not match a `Decimal` or `Time64` key that the cast into an integer, `Bool` included, or a `Decimal`
+    /// does not convert back unchanged.
+    if ((key_which.isDecimal() || key_which.isTime64()) && set_which.isIntegerOrDecimal())
+        return false;
+
+    /// `SimpleAggregateFunction(f, Bool)` is cast as a `Bool`.
+    const auto is_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
+
+    /// `Bool` takes every nonzero value to `true`, and `equals` does not tell it from `UInt8`.
+    if (is_bool(set_unwrapped) && !is_bool(key_unwrapped))
+        return true;
+
+    /// An all-NULL element names no value.
+    if (set_which.isNothing() || key_unwrapped->equals(*set_unwrapped))
+        return false;
+
+    /// The lookup cast ignores query settings: `Dynamic` keeps the value as is, a `Variant` only as one of its alternatives, else throws.
+    if (set_which.isDynamic())
+        return false;
+    if (set_which.isVariant())
+        return !assert_cast<const DataTypeVariant &>(*set_unwrapped).tryGetVariantDiscriminator(key_unwrapped->getName());
+
+    if (key_which.isArray() && set_which.isArray())
+        return keyToSetConversionMayCollapse(
+            assert_cast<const DataTypeArray &>(*key_unwrapped).getNestedType(),
+            assert_cast<const DataTypeArray &>(*set_unwrapped).getNestedType());
+
+    /// `CAST` turns an array of pairs into a `Map` pair by pair, by position, and keeps repeated keys.
+    if (key_which.isArray() && set_which.isMap())
+    {
+        const auto * pair = typeid_cast<const DataTypeTuple *>(assert_cast<const DataTypeArray &>(*key_unwrapped).getNestedType().get());
+        const auto & set_map = assert_cast<const DataTypeMap &>(*set_unwrapped);
+        return !pair || pair->getElements().size() != 2
+            || keyToSetConversionMayCollapse(pair->getElements()[0], set_map.getKeyType())
+            || keyToSetConversionMayCollapse(pair->getElements()[1], set_map.getValueType());
+    }
+
+    if (key_which.isTuple() && set_which.isTuple())
+    {
+        const auto & key_tuple = assert_cast<const DataTypeTuple &>(*key_unwrapped);
+        const auto & set_tuple = assert_cast<const DataTypeTuple &>(*set_unwrapped);
+        const auto & key_elements = key_tuple.getElements();
+        const auto & set_elements = set_tuple.getElements();
+
+        /// Named tuples sharing a name are cast by name; a key element without a counterpart is dropped, merging keys.
+        if (key_tuple.hasExplicitNames() && set_tuple.hasExplicitNames())
+        {
+            const auto & key_names = key_tuple.getElementNames();
+            if (std::ranges::any_of(key_names, [&](const String & name) { return set_tuple.tryGetPositionByName(name).has_value(); }))
+            {
+                for (size_t i = 0; i < key_elements.size(); ++i)
+                {
+                    auto set_position = set_tuple.tryGetPositionByName(key_names[i]);
+                    if (!set_position || keyToSetConversionMayCollapse(key_elements[i], set_elements[*set_position]))
+                        return true;
+                }
+
+                return false;
+            }
+        }
+
+        if (key_elements.size() != set_elements.size())
+            return false;
+
+        for (size_t i = 0; i < key_elements.size(); ++i)
+            if (keyToSetConversionMayCollapse(key_elements[i], set_elements[i]))
+                return true;
+
+        return false;
+    }
+
+    /// `FixedString` padding and the parse into any other type both merge distinct text keys.
+    if (key_which.isStringOrFixedString())
+        return !set_which.isString();
+
+    /// Integers and floats, except a NaN, are cast exactly or not at all, also a native one without a custom serialization into an `Enum`.
+    if ((key_which.isInteger() || key_which.isFloat())
+        && (set_which.isInteger() || set_which.isFloat()
+            || (set_which.isEnum() && (key_which.isNativeInteger() || key_which.isFloat()) && !key_unwrapped->getCustomSerialization())))
+        return false;
+
+    /// `IPv4` with `UInt32`, `UInt64` or `IPv6`, and `IPv6` with `UInt128`, are cast into each other exactly or not at all.
+    const auto is_exact_address_pair = [](const WhichDataType & ip, const WhichDataType & other)
+    { return (ip.isIPv4() && (other.isUInt32() || other.isUInt64() || other.isIPv6())) || (ip.isIPv6() && other.isUInt128()); };
+    if (is_exact_address_pair(key_which, set_which) || is_exact_address_pair(set_which, key_which))
+        return false;
+
+    /// A value has one spelling, except a local `DateTime` (clocks going back), an out-of-range `Date32`, `Time` or `Time64`
+    /// (saturated) and a number with a custom serialization: `Bool`, inherited by any `SimpleAggregateFunction` over it,
+    /// prints every nonzero byte as `true`.
+    if (set_which.isString())
+        return !((key_which.isNumber() && !key_unwrapped->getCustomSerialization()) || key_which.isEnum() || key_which.isDate()
+            || key_which.isUUID() || key_which.isIPv4() || key_which.isIPv6());
+
+    /// `Set::execute` does not match a `DateTime` or `DateTime64` key that the cast into such a type does not convert back unchanged.
+    if ((key_which.isDateTime64() && set_which.isIntegerOrDecimal())
+        || (key_which.isDateTimeOrDateTime64() && set_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()))
+        return false;
+
+    const auto key_scale = tryGetDecimalScale(*key_unwrapped);
+    const auto set_scale = tryGetDecimalScale(*set_unwrapped);
+
+    if (key_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+        && set_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+    {
+        /// Only widenings keep every key; a day is not its midnight, as a time zone can skip a day (`Pacific/Apia`, 2011-12-30).
+        if (key_which.isDate())
+            return !set_which.isDate32();
+        if (key_which.isTime())
+            return !set_which.isTime64();
+        return !(key_which.isTime64() && set_which.isTime64()) || *set_scale < *key_scale;
+    }
+
+    if (key_scale)
+    {
+        if (set_scale)
+            return *set_scale < *key_scale;
+        /// `floatValuesMissKeyValues` checks float elements value by value.
+        if (set_which.isFloat())
+            return false;
+    }
+
+    return !conversionPreservesOrder(*key_unwrapped, *set_unwrapped);
+}
+
 bool KeyCondition::tryPrepareSetColumnsForIndex(
     Columns & set_columns,
     DataTypes & set_types,
@@ -4571,13 +4709,23 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             && fixedStringElementsMatchOneString(set_column);
         if (membership_compares_carriers && !fixed_string_set_matches_string_key)
         {
-            const DataTypePtr predicate_column_type
-                = removeLowCardinalityAndNullable(mapping.set_transform ? mapping.set_transform->input_type : key_column_type);
+            const DataTypePtr predicate_input_type = mapping.set_transform ? mapping.set_transform->input_type : key_column_type;
+            const DataTypePtr predicate_column_type = removeLowCardinalityAndNullable(predicate_input_type);
             const DataTypePtr element_type = removeLowCardinalityAndNullable(set_element_type);
 
             if (keyToSetCastParsesString(predicate_column_type, element_type)
                 && !(!mapping.set_transform && isTextOfElementValues(mapping.index_mapping.functions, element_type)))
                 return false;
+
+            if (keyToSetConversionMayCollapse(predicate_column_type, element_type)
+                && !(!mapping.set_transform && isTextOfElementValues(mapping.index_mapping.functions, element_type)))
+                return false;
+
+            /// The index holds `-0` and `0` as one value while their text differs, so a `String` element names a superset.
+            if (!element_type->equals(*predicate_column_type)
+                && anyInTypeTree(*predicate_column_type, [](const IDataType & type) { return isFloat(type); })
+                && anyInTypeTree(*element_type, [](const IDataType & type) { return isString(type); }))
+                out_is_exact = false;
         }
 
         /// A float element over a `Decimal`, `DateTime64` or `Time64` input names a key point that misses matching values,
@@ -4599,8 +4747,13 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             /// A `Set` matches a float zero with the zero of the other sign. When the transform tells the two apart
             /// (`toString(-0.0)` is `'-0'`), the transformed element describes only one of them, and the index would
             /// prune the rows holding the other one, as for a constant in `transformConstantByDeterministicKeyFunctions`.
-            if (setElementsHaveFloatZero(set_column, set_element_type, set_transforming_dag)
+            if (setElementsHaveFloat(set_column, set_element_type, set_transforming_dag, isFloatZeroField)
                 && !deterministicTransformMapsFloatZerosAlike(set_transforming_dag, set_transforming_dag.input_type, set_transforming_dag.input_name))
+                return false;
+
+            /// A cast into another type merges NaNs with different bits, which a transform such as `cityHash64` tells apart.
+            if (!removeLowCardinalityAndNullable(set_element_type)->equals(*removeLowCardinalityAndNullable(set_transforming_dag.input_type))
+                && setElementsHaveFloat(set_column, set_element_type, set_transforming_dag, isNaNField))
                 return false;
 
             bool dag_cast_is_exact = true;
