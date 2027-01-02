@@ -2,6 +2,13 @@
     <remote_url_allow_hosts>
         <check_name_resolution>true</check_name_resolution>
     </remote_url_allow_hosts>
+    <!-- The proxy of the server configuration is not subject to `remote_url_allow_hosts`, although `node6` is not in
+         the list: the native GCS transport connects to it by itself. -->
+    <proxy>
+        <http>
+            <uri>http://node6:19182</uri>
+        </http>
+    </proxy>
     <remote_servers>
         <!-- 127.0.0.1 is not in `remote_url_allow_hosts` of node6, but a cluster of the configuration is not subject to it. -->
         <check_name_resolution_cluster>

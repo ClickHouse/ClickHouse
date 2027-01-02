@@ -761,12 +761,30 @@ def test_storage_engine_remote(start_cluster):
         node6.query("DROP TABLE test_remote_engine")
 
 
+# A minimal HTTP proxy that answers every request with an error the query reports.
+GCS_PROXY = """
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Proxy(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"error":{"code":403,"message":"reached-configured-proxy"}}'
+        self.send_response(403)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+HTTPServer(('0.0.0.0', 19182), Proxy).serve_forever()
+"""
+
+
 def test_check_name_resolution(start_cluster):
     config_path = "/etc/clickhouse-server/config.d/check_name_resolution.xml"
     node6.copy_file_to_container(
         os.path.join(SCRIPT_DIR, "configs/check_name_resolution.xml"), config_path
     )
     node6.query("SYSTEM RELOAD CONFIG")
+    node6.exec_in_container(
+        ["python3", "-c", GCS_PROXY], detach=True, user="root"
+    )
     try:
         # A cluster of the server configuration is not subject to `remote_url_allow_hosts`.
         assert (
@@ -793,9 +811,28 @@ def test_check_name_resolution(start_cluster):
             == "42\n"
         )
 
+        # The native GCS transport connects to the proxy of the server configuration by itself; the host name of
+        # the proxy is not in `remote_url_allow_hosts`, but it is resolved. The target is resolved by the proxy.
+        node6.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "until python3 -c \"import socket; socket.create_connection(('127.0.0.1', 19182))\" 2>/dev/null; "
+                "do sleep 0.1; done",
+            ],
+            user="root",
+        )
+        assert "reached-configured-proxy" in node6.query_and_get_error(
+            "SELECT * FROM gcs('http://example01-01-1:19183/bucket/data.tsv', 'NOSIGN', 'TSV', 'x UInt8') "
+            "SETTINGS use_native_gcs = 1, s3_retry_attempts = 1"
+        )
+
         # None of the connections of the server itself was rejected.
         assert not node6.contains_in_log("Resolution of the host name")
     finally:
+        node6.exec_in_container(
+            ["pkill", "-f", "reached-configured-proxy"], nothrow=True, user="root"
+        )
         node6.query("DROP DICTIONARY IF EXISTS check_name_resolution_dict")
         node6.exec_in_container(["rm", "-f", config_path], user="root")
         node6.query("SYSTEM RELOAD CONFIG")

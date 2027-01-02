@@ -29,6 +29,7 @@
 #include <Common/HTTPConnectionPool.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/Macros.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
 #include <Common/RemoteHostFilter.h>
@@ -795,6 +796,16 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
     const auto ssl_context_provider = [] { return Poco::Net::SSLManager::instance().defaultClientContext(); };
     options.set<::ClickHouse::PocoRestSslContextProviderOption>(ssl_context_provider);
 
+    /// The proxy comes from the server configuration (or the disk), so it is exempt from `check_name_resolution`,
+    /// as for the sessions of `HTTPConnectionPool`. The transport connects its sessions itself, so it resolves
+    /// the proxy inside this scope. The target of a request through a proxy is resolved by the proxy, and it is
+    /// checked against `remote_url_allow_hosts` before the request (`PocoRestUrlCheckOption`).
+    const ::ClickHouse::PocoRestProxyConnectScopeOption::Type proxy_connect_scope = []
+    {
+        return std::static_pointer_cast<void>(std::make_shared<NameResolutionFilter::InternalScope>());
+    };
+    options.set<::ClickHouse::PocoRestProxyConnectScopeOption>(proxy_connect_scope);
+
     /// The transport keeps its own sessions rather than borrowing them from `HTTPConnectionPools`, so it
     /// registers each of them in the connection group the S3 client of the same surface would use --
     /// `DISK` for a disk, `STORAGE` for a table function or a table engine -- and the server-wide
@@ -822,6 +833,7 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
     /// limits and socket buffer sizes as the storage requests, and the staleness check of pooled sessions.
     gc::Options token_request_options;
     token_request_options.set<::ClickHouse::PocoRestSslContextProviderOption>(ssl_context_provider);
+    token_request_options.set<::ClickHouse::PocoRestProxyConnectScopeOption>(proxy_connect_scope);
     token_request_options.set<::ClickHouse::PocoRestConnectTimeoutOption>(std::chrono::milliseconds(settings.connect_timeout_ms));
     token_request_options.set<gc::rest_internal::TransferStallTimeoutOption>(request_timeout);
     token_request_options.set<gc::rest_internal::DownloadStallTimeoutOption>(request_timeout);
