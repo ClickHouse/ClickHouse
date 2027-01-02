@@ -1318,10 +1318,15 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
     auto coordination = backup_entries_collector.getBackupCoordination();
     coordination->addKeeperMapTable(zk_root_path, table_unique_id, data_path_in_backup);
 
+    /// The task below reads the rows, so it has to lock and own the table: if this is the inner table of a materialized view, the backup
+    /// locks and owns only the view. If the backup has locked this table, this returns at once, because the query id is the same.
+    auto table_lock = lockForShare(
+        backup_entries_collector.getContext()->getInitialQueryId(),
+        backup_entries_collector.getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
+
     /// This task will be executed after all tables have registered their root zk path and the coordination is ready to
     /// assign each path to a single table only.
-    /// The backup owns only the view if this is the inner table of a materialized view, so the task has to own the table.
-    auto post_collecting_task = [coordination, &backup_entries_collector, my_data_path_in_backup = data_path_in_backup,
+    auto post_collecting_task = [coordination, &backup_entries_collector, my_data_path_in_backup = data_path_in_backup, table_lock,
                                  self = std::static_pointer_cast<StorageKeeperMap>(shared_from_this())]
     {
         auto local_component_guard = Coordination::setCurrentComponent("StorageKeeperMap::post_collecting_task");
@@ -1346,11 +1351,7 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
             BackupKeeperSettings(backup_entries_collector.getContext()),
             process_list_element);
 
-        /// Keeper has no snapshots, so the rows are read now, under the lock on the table. The backup does not hold this lock for the
-        /// inner table of a materialized view. If it does hold it, this returns at once, because the query id is the same.
-        auto table_lock = self->lockForShare(
-            backup_entries_collector.getContext()->getInitialQueryId(),
-            backup_entries_collector.getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
+        /// Keeper has no snapshots, so the rows are read now, while the table is locked.
         backup_entries_collector.addBackupEntry(
             joinBackupPath(path_with_data, backup_data_filename),
             readKeeperMapData(self->zk_data_path, tmp_data, with_retries, process_list_element));
