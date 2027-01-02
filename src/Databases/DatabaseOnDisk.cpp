@@ -154,8 +154,11 @@ std::pair<String, StoragePtr> createTableFromAST(
         /// with a stored definition that references a collection which no longer exists.
         if (const auto collection_name = table_function->getUsedNamedCollectionName(); !collection_name.empty())
             NamedCollectionFactory::instance().getAndAddDependency(collection_name, /*throw_unknown_collection=*/ true, storage->getStorageID());
-        if (const auto * table_function_node = table_function_ast->as<ASTFunction>())
-            addNestedTableFunctionNamedCollectionDependencies(table_function_node->arguments, storage->getStorageID());
+        /// The walk starts at the function itself, so that it can tell the arguments the function actually
+        /// resolves from the ones its named-collection form ignores (`remote(nc, url(nc_unused))`); the
+        /// collection of the function is registered already, and a duplicate dependency is ignored.
+        if (table_function_ast->as<ASTFunction>())
+            addNestedTableFunctionNamedCollectionDependencies(table_function_ast, storage->getStorageID());
 
         return {ast_create_query.getTable(), storage};
     }

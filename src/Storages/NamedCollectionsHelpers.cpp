@@ -591,12 +591,46 @@ std::optional<std::string> tryGetUsedNamedCollectionName(const String & engine_n
 namespace
 {
 
+void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<String> & collection_names, bool in_table_position = true);
+
+/// Whether the arguments of `remote` / `Remote`, whose first argument is the identifier `collection_name`,
+/// are resolved through the collection rather than positionally. The form is certain when the second
+/// argument is a `key = value` override (see `tryGetUsedNamedCollectionName`); otherwise
+/// `parseRemoteFunctionArguments` takes it exactly when the collection exists, so decide the same way.
+bool isRemoteNamedCollectionForm(const ASTs & args, const String & collection_name)
+{
+    ASTs positional_args;
+    for (const auto & arg : args)
+    {
+        if (!arg->as<ASTSetQuery>())
+            positional_args.push_back(arg);
+    }
+    const auto * second_arg = positional_args.size() >= 2 ? positional_args[1]->as<ASTFunction>() : nullptr;
+    if (second_arg && second_arg->name == "equals")
+        return true;
+    return NamedCollectionFactory::instance().existsInStorage(collection_name);
+}
+
+/// In the named-collection form of `remote`, the resolver of a collection (`tryGetNamedCollectionWithOverrides`)
+/// skips a non-`equals` function after the collection name, so such an argument is not a nested target:
+/// `remote(nc, url(nc_unused))` reads what `nc` names and never resolves `nc_unused`. Only the values of
+/// the `key = value` overrides can hold nested targets then.
+void collectRemoteOverrideNamedCollections(const ASTs & args, std::vector<String> & collection_names)
+{
+    for (const auto & arg : args)
+    {
+        const auto * arg_function = arg->as<ASTFunction>();
+        if (arg_function && arg_function->name == "equals")
+            collectNestedTableFunctionNamedCollections(arg, collection_names, /* in_table_position = */ true);
+    }
+}
+
 /// `in_table_position` tells whether `ast` stands where a table function can be: the root of the walk,
 /// an argument of a table function (a nested target such as `remote('addr', url(nc, ...))`), or the
 /// table expression of a `SELECT` (the `FROM` of `view(SELECT ...)`). Elsewhere a function with the name
 /// of a table function is an ordinary function call - e.g. `url(nc)` calling a lambda named `url` in
 /// the stored `SELECT` of `view` - and does not reference a collection.
-void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<String> & collection_names, bool in_table_position = true)
+void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<String> & collection_names, bool in_table_position)
 {
     if (!ast)
         return;
@@ -621,8 +655,23 @@ void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<
         /// time, so the collection must be protected as soon as it is created again.
         if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, nullptr))
         {
-            if (auto collection_name = table_function->getNamedCollectionReferencedByArguments(function->arguments->children))
+            const auto & args = function->arguments->children;
+            if (auto collection_name = table_function->getNamedCollectionReferencedByArguments(args))
+            {
+                /// In the named-collection form, a non-`equals` function argument is not a nested target, see
+                /// `collectRemoteOverrideNamedCollections`. In the positional form a function among the
+                /// arguments is the target, so it is walked - conservatively, as the collection is registered too.
+                const bool named_collection_form = (function->name == "remote" || function->name == "remoteSecure")
+                    && isRemoteNamedCollectionForm(args, *collection_name);
+
                 collection_names.push_back(std::move(*collection_name));
+
+                if (named_collection_form)
+                {
+                    collectRemoteOverrideNamedCollections(args, collection_names);
+                    return;
+                }
+            }
         }
     }
 
@@ -640,21 +689,38 @@ void addNestedTableFunctionNamedCollectionDependencies(const ASTPtr & ast, const
         NamedCollectionFactory::instance().addDependency(collection_name, dependent_table_id);
 }
 
+std::vector<String> getNamedCollectionsReferencedByEngine(const ASTFunction & engine)
+{
+    std::vector<String> collection_names;
+    if (!engine.arguments)
+        return collection_names;
+
+    const auto & engine_name = engine.name;
+    const auto & engine_args = engine.arguments->children;
+    const bool is_remote = engine_name == "Remote" || engine_name == "RemoteSecure";
+    bool named_collection_form = false;
+    if (auto collection_name = tryGetUsedNamedCollectionName(engine_name, engine_args))
+    {
+        named_collection_form = is_remote && isRemoteNamedCollectionForm(engine_args, *collection_name);
+        collection_names.push_back(std::move(*collection_name));
+    }
+
+    /// The table function target of a `Remote` table can reference collections of its own, see
+    /// `registerStorageRemote`.
+    if (named_collection_form)
+        collectRemoteOverrideNamedCollections(engine_args, collection_names);
+    else if (is_remote)
+        collectNestedTableFunctionNamedCollections(engine.arguments, collection_names);
+
+    return collection_names;
+}
+
 std::vector<String> getNamedCollectionsReferencedByTableDefinition(const ASTCreateQuery & create)
 {
     std::vector<String> collection_names;
 
     if (create.storage && create.storage->engine && create.storage->engine->arguments)
-    {
-        const auto & engine_name = create.storage->engine->name;
-        if (auto collection_name = tryGetUsedNamedCollectionName(engine_name, create.storage->engine->arguments->children))
-            collection_names.push_back(std::move(*collection_name));
-
-        /// The table function target of a `Remote` table can reference collections of its own, see
-        /// `registerStorageRemote`.
-        if (engine_name == "Remote" || engine_name == "RemoteSecure")
-            collectNestedTableFunctionNamedCollections(create.storage->engine->arguments, collection_names);
-    }
+        collection_names = getNamedCollectionsReferencedByEngine(*create.storage->engine);
 
     if (create.as_table_function)
         collectNestedTableFunctionNamedCollections(create.as_table_function->ptr(), collection_names);

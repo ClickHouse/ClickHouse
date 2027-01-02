@@ -20,6 +20,7 @@ namespace DB
 {
 
 class ASTCreateQuery;
+class ASTFunction;
 class ASTSetQuery;
 class IDatabase;
 
@@ -111,6 +112,9 @@ void addNestedTableFunctionNamedCollectionDependencies(const ASTPtr & ast, const
 /// dictionary. Decided from the AST alone, without building the storage and independently of whether
 /// the collections exist right now.
 std::vector<String> getNamedCollectionsReferencedByTableDefinition(const ASTCreateQuery & create);
+
+/// The part of `getNamedCollectionsReferencedByTableDefinition` that comes from the engine arguments.
+std::vector<String> getNamedCollectionsReferencedByEngine(const ASTFunction & engine);
 
 /// Helper function to get named collection for dictionary source.
 /// Dictionaries have the collection name as the `name` argument of their configuration.

@@ -4058,8 +4058,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             NamedCollectionFactory::instance().getAndAddDependency(collection_name, /*throw_unknown_collection=*/ true, res->getStorageID());
         /// A nested table function target, e.g. `remote('addr', url(nc, ...))`, is persisted along with
         /// the outer function and can reference collections of its own.
-        if (const auto * table_function_node = table_function_ast->as<ASTFunction>())
-            addNestedTableFunctionNamedCollectionDependencies(table_function_node->arguments, res->getStorageID());
+        /// The walk starts at the function itself, so that it can tell the arguments the function actually
+        /// resolves from the ones its named-collection form ignores (`remote(nc, url(nc_unused))`); the
+        /// collection of the function is registered already, and a duplicate dependency is ignored.
+        if (table_function_ast->as<ASTFunction>())
+            addNestedTableFunctionNamedCollectionDependencies(table_function_ast, res->getStorageID());
     }
     else
     {
