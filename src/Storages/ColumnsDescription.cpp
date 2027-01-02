@@ -492,17 +492,14 @@ void ColumnsDescription::addIfNotExists(ColumnDescription column)
 
 void ColumnsDescription::remove(const String & column_name)
 {
-    auto range = getNameRange(columns, column_name);
-    if (range.first == range.second)
+    auto it = columns.get<1>().find(column_name);
+    if (it == columns.get<1>().end())
     {
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "There is no column {} in table{}", column_name, getHintsMessage(column_name));
     }
 
-    for (auto list_it = range.first; list_it != range.second;)
-    {
-        removeSubcolumns(list_it->name);
-        list_it = columns.get<0>().erase(list_it);
-    }
+    removeSubcolumns(it->name);
+    columns.get<1>().erase(it);
     invalidateGetCache();
 }
 

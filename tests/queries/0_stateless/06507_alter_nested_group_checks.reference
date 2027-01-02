@@ -1,0 +1,71 @@
+keys
+[1]	2	[2]
+[1]	1	[3]
+a MATERIALIZED key reads a member
+Wide
+Compact
+0
+1	1	[7]	[100]	101
+2	50	[7]	[1]	51
+3	60	[7]	[2]	62
+4	3	[7]	[200]	203
+5	1	[7]	[100]	101
+6	50	[7]	[1]	51
+7	60	[7]	[2]	62
+8	3	[7]	[200]	203
+1	1	[]	101	[]
+2	50	[]	51	[]
+3	60	[]	62	[]
+4	3	[]	203	[]
+5	1	[]	101	[]
+6	50	[]	51	[]
+7	60	[]	62	[]
+8	3	[]	203	[]
+views
+skip index
+1	[1,2]	[3,4]	9	[5,6]
+unfinished mutation
+1	[1]	[2]
+Wide
+Compact
+1	[1]	[2]
+3	[3]	[4]
+x	n.s	c
+1	3	3
+a part that would lose all its columns
+n.z	n.b
+[0]	[2]
+n.a	gap	n.b
+[1]	0	[2]
+a DEFAULT outside the group
+['p']
+members that depend on each other
+1	[1,2]	[2,3]	[3,2]
+['p']
+columns to sum
+1	[]	[]
+no members
+share_nested_offsets = 0
+p	n.a	n.b
+1	[1]	[2,3]
+Alias
+p	n.a	n.b	x	n.c
+1	[]	[]	3	[]
+p	x	n.c
+1	3	[]
+p	x
+1	3
+Memory
+p	x
+1	3
+ReplicatedMergeTree
+p	n.a	n.b	x	n.c
+1	[]	[]	3	[]
+p	x
+1	3
+(CLEAR COLUMN `n.a`)
+(CLEAR COLUMN `n.b`)
+(CLEAR COLUMN `n.c`)
+(DROP COLUMN `n.a`)
+(DROP COLUMN `n.b`)
+(DROP COLUMN `n.c`)

@@ -271,6 +271,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
         return;
 
     /// The same sequence as `runCommandSegments`: `apply` relies on the checks before it.
+    commands.expandNestedGroups(table, context);
     commands.validate(table, context);
 
     bool share_nested = true;
@@ -675,6 +676,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             if (auto metadata_cache = context->getQueryMetadataCache())
                 metadata_cache->clear();
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+            alter_commands->expandNestedGroups(table, context);
             alter_commands->validate(table, context);
 
 #if CLICKHOUSE_CLOUD
@@ -691,7 +693,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
-            checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
+            checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context, share_nested);
             context->onQueryExecutionStarted();
             table->alter(*alter_commands, context, alter_lock, ddl_guard);
             /// The following segments must see the metadata this ALTER committed.

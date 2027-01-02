@@ -26,13 +26,13 @@ $CLICKHOUSE_CLIENT -q "
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS nested_group;
-    CREATE TABLE nested_group (\`n.a\` UInt64, \`n.b\` UInt64, x UInt64) ENGINE = MergeTree ORDER BY \`n.a\`;
+    CREATE TABLE nested_group (\`n.a\` Array(UInt64), \`n.b\` Array(UInt64), x UInt64) ENGINE = MergeTree ORDER BY \`n.a\`;
     ALTER TABLE nested_group DROP COLUMN n;
-" 2>&1 | grep -m1 -oF 'Trying to ALTER DROP whole Nested group n whose columns (`n.a`) are part of key expression'
+" 2>&1 | grep -m1 -oF 'Trying to ALTER DROP key `n.a` (a member of `n`) column which is a part of key expression'
 
 $CLICKHOUSE_CLIENT -q "
     ALTER TABLE nested_group CLEAR COLUMN n;
-" 2>&1 | grep -m1 -oF 'Trying to ALTER CLEAR whole Nested group n whose columns (`n.a`) are part of key expression'
+" 2>&1 | grep -m1 -oF 'Trying to ALTER CLEAR key `n.a` (a member of `n`) column which is a part of key expression'
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS sign_column;

@@ -653,6 +653,19 @@ Names getAllNestedColumnsForTable(const Block & block, const std::string & table
     return names;
 }
 
+Names getNestedGroupMembers(const ColumnsDescription & columns, const String & group)
+{
+    Names members;
+    if (columns.has(group))
+        return members;
+
+    const String prefix = group + ".";
+    for (const auto & column : columns)
+        if (column.name.size() > prefix.size() && column.name.starts_with(prefix) && isArray(column.type) && !isNested(column.type))
+            members.push_back(column.name);
+    return members;
+}
+
 bool isSubcolumnOfNested(const String & column_name, const ColumnsDescription & columns)
 {
     auto nested_subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);

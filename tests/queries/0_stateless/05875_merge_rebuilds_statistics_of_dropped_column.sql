@@ -26,7 +26,7 @@ CREATE TABLE t_chain (k UInt64, a UInt64, b UInt64 DEFAULT 0) ENGINE = MergeTree
 SETTINGS auto_statistics_types = 'basic', max_bytes_to_merge_at_max_space_in_pool = 1,
     min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, enable_vertical_merge_algorithm = 0;
 
--- `DROP COLUMN n` drops `n.x` as well.
+-- A column with a dot in its name.
 CREATE TABLE t_nested (k UInt64, `n.x` UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS auto_statistics_types = 'basic', max_bytes_to_merge_at_max_space_in_pool = 1,
     min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, enable_vertical_merge_algorithm = 0;
@@ -48,7 +48,7 @@ ALTER TABLE t_vertical ADD COLUMN c UInt64 DEFAULT 42, ADD COLUMN n Nullable(UIn
 ALTER TABLE t_horizontal DROP COLUMN c, DROP COLUMN n SETTINGS alter_sync = 0;
 ALTER TABLE t_horizontal ADD COLUMN c UInt64 DEFAULT 42, ADD COLUMN n Nullable(UInt32) DEFAULT 5;
 ALTER TABLE t_chain RENAME COLUMN b TO c, RENAME COLUMN a TO b SETTINGS alter_sync = 0;
-ALTER TABLE t_nested DROP COLUMN n SETTINGS alter_sync = 0;
+ALTER TABLE t_nested DROP COLUMN `n.x` SETTINGS alter_sync = 0;
 ALTER TABLE t_nested ADD COLUMN `n.x` UInt64 DEFAULT 42;
 
 OPTIMIZE TABLE t_vertical FINAL;

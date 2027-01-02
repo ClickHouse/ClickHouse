@@ -87,6 +87,14 @@ struct AlterCommand
 
     String column_name;
 
+    /// The flattened Nested structure that a DROP_COLUMN command was made from, shared by the commands of all its members.
+    struct NestedGroup
+    {
+        String name;
+        NameSet members;
+    };
+    std::shared_ptr<const NestedGroup> nested_group;
+
     /// For MODIFY_COLUMN of a subcolumn: its name relative to `column_name`, set by `prepare`. Empty for a column.
     String subcolumn_name;
 
@@ -201,6 +209,10 @@ struct AlterCommand
     /// resets and the changes of one command are applied in.
     std::optional<AlterCommand> extractSettingsResets();
 
+    [[nodiscard]] const String & getColumnNameInQuery() const { return nested_group ? nested_group->name : column_name; }
+
+    [[nodiscard]] String getColumnNameForMessage() const;
+
     /// share_nested_offsets mirrors prepare()/validate(): when true, `n` and `n.*` are treated as
     /// the same logical column for IF NOT EXISTS existence checks; when false they are independent.
     /// `columns_before_alter` are the columns of the table before the whole ALTER (of which this command
@@ -215,6 +227,9 @@ struct AlterCommand
         bool share_nested_offsets = true,
         const ColumnsDescription * columns_before_alter = nullptr,
         const MergeTreeSettings * settings_defaults = nullptr) const;
+
+    /// Applies the command only to the names, types and default kinds of `columns`. Checks nothing.
+    void applyToColumns(ColumnsDescription & columns, ContextPtr context, bool share_nested_offsets) const;
 
     /// Determines whether this command requires a mutation and identifies every setting
     /// that enables a matching lazy metadata conversion.
@@ -255,6 +270,10 @@ private:
     bool prepared = false;
 
 public:
+    /// Replaces DROP/CLEAR COLUMN of a flattened Nested structure by one command per member that the previous commands leave.
+    /// Call it before `validate`, under the ALTER lock. Commands expanded for an `Alias` of `table` are expanded again.
+    void expandNestedGroups(const StoragePtr & table, ContextPtr context);
+
     /// Validate that commands can be applied to metadata.
     /// Checks that all columns exist and dependencies between them.
     /// This check is lightweight and base only on metadata.

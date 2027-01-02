@@ -1,0 +1,69 @@
+a member added later, a scalar is the sorting key
+n.a	n.b	p	n.s	n.c
+[]	[]	1	5	[]
+[]	[]	2	6	[]
+[]	[]	2	7	[]
+(CLEAR COLUMN `n.a`)
+(CLEAR COLUMN `n.b`)
+(CLEAR COLUMN `n.c`)
+Compact
+Wide
+EPHEMERAL, MATERIALIZED and ALIAS members
+1	[2,3]	4	[2,3]	[3,2]
+2	[2,3]	4	[2,3]	[3,2]
+2	[5]	6	[5]	[5]
+1	[]	4	[]	[]
+2	[]	4	[]	[]
+2	[]	6	[]	[]
+['p','x']
+1	4
+2	4
+2	6
+an index, a projection and a MATERIALIZED column are rebuilt
+1	1	[1]	5	[9]	9
+2	1	[1]	6	[9]	9
+2	1	[1]	7	[9]	9
+1	2	[1,2]	5	[3,4]	7
+2	2	[7]	6	[8]	8
+2	2	[7]	7	[8]	8
+1	5	[3,4]
+1	5	[9]
+2	6	[8]
+2	6	[9]
+2	7	[8]
+2	7	[9]
+3
+1	1	[1]	5	[9]	9
+2	1	[1]	6	[9]	9
+2	1	[1]	7	[9]	9
+1	2	[1]	5	[9]	9
+2	2	[1]	6	[9]	9
+2	2	[1]	7	[9]	9
+1	5	[9]
+1	5	[9]
+2	6	[9]
+2	6	[9]
+2	7	[9]
+2	7	[9]
+6
+after RENAME in the same ALTER
+p	n.d	n.b	x
+1	[]	[]	3
+2	[4]	[5]	6
+2	[7]	[8]	9
+p	n.d	n.b	x
+1	[1]	[2]	3
+2	[]	[]	6
+2	[]	[]	9
+p	n.a	n.c	x
+1	[]	[]	3
+2	[]	[]	6
+2	[]	[]	9
+a projection is not read for a pending CLEAR
+1
+30
+30
+a part stays readable after CLEAR of another column and of the group
+0
+1	42	42	[42]	[0]
+2	102	102	[102]	[0]

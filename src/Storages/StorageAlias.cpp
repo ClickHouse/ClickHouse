@@ -554,6 +554,7 @@ void StorageAlias::forwardAlter(
             command.subcolumn_name.clear();
         }
     }
+    commands.expandNestedGroups(target_storage, local_context);
     commands.validate(target_storage, local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
     commands.prepare(*target_metadata);

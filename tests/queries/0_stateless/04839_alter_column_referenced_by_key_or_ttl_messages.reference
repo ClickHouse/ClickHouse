@@ -2,8 +2,8 @@ Trying to ALTER DROP key a column which is a part of key expression
 Trying to ALTER CLEAR key a column which is a part of key expression
 Trying to ALTER DROP column a whose subcolumns (`a.x`) are part of key expression
 Trying to ALTER CLEAR column a whose subcolumns (`a.x`) are part of key expression
-Trying to ALTER DROP whole Nested group n whose columns (`n.a`) are part of key expression
-Trying to ALTER CLEAR whole Nested group n whose columns (`n.a`) are part of key expression
+Trying to ALTER DROP key `n.a` (a member of `n`) column which is a part of key expression
+Trying to ALTER CLEAR key `n.a` (a member of `n`) column which is a part of key expression
 Trying to ALTER DROP sign (s) column
 Trying to ALTER DROP sign (s) column
 Trying to ALTER DROP sign (s) column

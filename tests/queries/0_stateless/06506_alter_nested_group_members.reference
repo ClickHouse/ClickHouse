@@ -1,0 +1,53 @@
+members apart and added later, scalars and `n.` are not members
+n.s	p	x	n.t
+3	1	7	eight
+3	2	7	nine
+4	2	8	ten
+Compact	['n.s','p','x','n.t']
+Wide	['n.s','p','x','n.t']
+p	n.	x
+1	[5,6,7]	9
+2	[5,6,7]	9
+2	[]	10
+the first member is an ALIAS, a scalar is the sorting key
+p	x	y	n.s
+1	9	8	17
+2	9	8	17
+2	10	8	18
+n.b added again has no old data
+p	x	y	n.s	n.b
+1	9	8	17	[]
+2	9	8	17	[]
+2	10	8	18	[]
+names of two levels
+p	a.e	a.b.s
+1	[3,4]	7
+2	[3,4]	7
+2	[4]	8
+p	a.b.s
+1	7
+2	7
+2	8
+IF EXISTS
+p	x
+1	9
+2	9
+2	10
+p	x
+1	9
+2	9
+2	10
+(DROP COLUMN IF EXISTS `n.a`)
+(DROP COLUMN IF EXISTS `n.b`)
+(DROP COLUMN IF EXISTS `n.c`)
+IF EXISTS without members changes nothing
+p	a.b	nMap.x
+1	7	8
+0
+a member added again has its new DEFAULT before and after the mutation of the DROP
+1	5	['New']
+2	6	['New']
+2	7	['New']
+1	5	['New']
+2	6	['New']
+2	7	['New']

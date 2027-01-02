@@ -1,0 +1,93 @@
+ADD COLUMN n.c Array(UInt8), DROP COLUMN n
+p	x
+1	9
+2	9
+2	9
+1
+RENAME COLUMN n.a TO n.z, DROP COLUMN n
+p	x
+1	9
+2	9
+2	9
+1
+ADD COLUMN n.c Array(UInt8), DROP COLUMN n, RENAME COLUMN IF EXISTS n.c TO n.a
+p	x
+1	9
+2	9
+2	9
+1
+ADD COLUMN n.c Array(UInt8), MODIFY COLUMN IF EXISTS n.c String, DROP COLUMN n
+p	x
+1	9
+2	9
+2	9
+1
+DROP COLUMN n, ADD COLUMN n.a Array(String), ADD COLUMN n.b Array(UInt8)
+p	x	n.a	n.b
+1	9	[]	[]
+2	9	[]	[]
+2	9	[]	[]
+1
+DROP COLUMN n, ADD COLUMN n Nested(b UInt64)
+p	x	n.b
+1	9	[]
+2	9	[]
+2	9	[]
+1
+DROP COLUMN n, ADD COLUMN n Nested(a UInt8), RENAME COLUMN n.a TO n.c
+p	x	n.c
+1	9	[]
+2	9	[]
+2	9	[]
+1
+DROP COLUMN n, ADD COLUMN n Nested(a String), RENAME COLUMN n.a TO n.b
+p	x	n.b
+1	9	[]
+2	9	[]
+2	9	[]
+1
+DROP COLUMN IF EXISTS n, ADD COLUMN IF NOT EXISTS n Nested(a UInt8, b String)
+p	x	n.a	n.b
+1	9	[]	[]
+2	9	[]	[]
+2	9	[]	[]
+1
+DROP COLUMN IF EXISTS n, ADD COLUMN IF NOT EXISTS n Nested(a Array(UInt8)) NOT NULL FIRST, RENAME COLUMN n.a TO n.c
+n.c	p	x
+[]	1	9
+[]	2	9
+[]	2	9
+1
+DROP COLUMN n, ADD COLUMN IF NOT EXISTS n.a Array(UInt8) DEFAULT [x], RENAME COLUMN n.a TO n.c
+p	x	n.c
+1	9	[9]
+2	9	[9]
+2	9	[9]
+1
+DROP COLUMN n, ADD COLUMN IF NOT EXISTS n UInt8
+p	x	n
+1	9	0
+2	9	0
+2	9	0
+1
+DROP COLUMN x, ADD COLUMN x String DEFAULT \'new\', RENAME COLUMN x TO y
+p	n.a	n.b	y
+1	[1,2]	[3,4]	new
+2	[1,2]	[3,4]	new
+2	[1,2]	[3,4]	new
+1
+an ALIAS member, DROP and ADD of the group
+p	n.b
+1	[]
+2	[]
+2	[]
+a member added again and renamed has no old data before and after the mutation of the DROP
+p	n.c
+1	[]
+2	[]
+2	[]
+p	n.c
+1	[]
+2	[]
+2	[]
+1

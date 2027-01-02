@@ -1,0 +1,51 @@
+-- `DROP COLUMN n` of a flattened `Nested` structure `n` together with other commands of the same ALTER.
+-- https://github.com/ClickHouse/ClickHouse/issues/146351
+
+SET flatten_nested = 1, mutations_sync = 2, alter_sync = 2;
+
+{# Partition 1 has one row in a Compact part, partition 2 has two rows in a Wide part. -#}
+{% set parts = 'PARTITION BY p SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 2' -%}
+
+{% for alter in [
+    'ADD COLUMN n.c Array(UInt8), DROP COLUMN n',
+    'RENAME COLUMN n.a TO n.z, DROP COLUMN n',
+    'ADD COLUMN n.c Array(UInt8), DROP COLUMN n, RENAME COLUMN IF EXISTS n.c TO n.a',
+    'ADD COLUMN n.c Array(UInt8), MODIFY COLUMN IF EXISTS n.c String, DROP COLUMN n',
+    'DROP COLUMN n, ADD COLUMN n.a Array(String), ADD COLUMN n.b Array(UInt8)',
+    'DROP COLUMN n, ADD COLUMN n Nested(b UInt64)',
+    'DROP COLUMN n, ADD COLUMN n Nested(a UInt8), RENAME COLUMN n.a TO n.c',
+    'DROP COLUMN n, ADD COLUMN n Nested(a String), RENAME COLUMN n.a TO n.b',
+    'DROP COLUMN IF EXISTS n, ADD COLUMN IF NOT EXISTS n Nested(a UInt8, b String)',
+    'DROP COLUMN IF EXISTS n, ADD COLUMN IF NOT EXISTS n Nested(a Array(UInt8)) NOT NULL FIRST, RENAME COLUMN n.a TO n.c',
+    'DROP COLUMN n, ADD COLUMN IF NOT EXISTS n.a Array(UInt8) DEFAULT [x], RENAME COLUMN n.a TO n.c',
+    'DROP COLUMN n, ADD COLUMN IF NOT EXISTS n UInt8',
+    'DROP COLUMN x, ADD COLUMN x String DEFAULT \'new\', RENAME COLUMN x TO y',
+] -%}
+SELECT '{{ alter | replace("'", "\\'") }}';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [1, 2], [3, 4], 9), (2, [1, 2], [3, 4], 9), (2, [1, 2], [3, 4], 9);
+ALTER TABLE t {{ alter }};
+SELECT * FROM t ORDER BY p FORMAT TSVWithNames;
+CHECK TABLE t SETTINGS check_query_single_value_result = 1;
+DROP TABLE t;
+
+{% endfor -%}
+
+SELECT 'an ALIAS member, DROP and ADD of the group';
+CREATE TABLE t (p UInt8, `n.a` Array(UInt8) ALIAS [p], `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [2]), (2, [2]), (2, [2]);
+ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(b UInt8);
+SELECT * FROM t ORDER BY p FORMAT TSVWithNames;
+DROP TABLE t;
+
+SELECT 'a member added again and renamed has no old data before and after the mutation of the DROP';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [1], [2]), (2, [3], [4]), (2, [5], [6]);
+SYSTEM STOP MERGES t;
+ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(a UInt8), RENAME COLUMN n.a TO n.c SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT * FROM t ORDER BY p FORMAT TSVWithNames;
+SYSTEM START MERGES t;
+ALTER TABLE t DELETE WHERE 0;
+SELECT * FROM t ORDER BY p FORMAT TSVWithNames;
+CHECK TABLE t SETTINGS check_query_single_value_result = 1;
+DROP TABLE t;

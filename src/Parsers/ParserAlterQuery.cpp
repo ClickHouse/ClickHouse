@@ -1526,6 +1526,8 @@ DROP COLUMN [IF EXISTS] name
 
 Deletes the column with the name `name`. If the `IF EXISTS` clause is specified, the query won't return an error if the column does not exist.
 
+If `name` is a [Nested](/reference/data-types/nested-data-structures/index) data structure that is stored as separate columns, the command deletes all its elements. These are the columns `name.*` of an `Array` type, at any position in the table. Since version 27.1, other columns `name.*` are kept. A MergeTree table supports this only if its setting `share_nested_offsets` is enabled, which is the default.
+
 Deletes data from the file system. Since this deletes entire files, the query is completed almost instantly.
 
 <Tip>
@@ -1563,6 +1565,8 @@ CLEAR COLUMN [IF EXISTS] name IN PARTITION partition_name
 Resets all data in a column for a specified partition. Read more about setting the partition name in the section [How to set the partition expression](/reference/statements/alter/partition#how-to-set-partition-expression).
 
 If the `IF EXISTS` clause is specified, the query won't return an error if the column does not exist.
+
+If `name` is a [Nested](/reference/data-types/nested-data-structures/index) data structure, the command clears the same columns that [`DROP COLUMN`](#drop-column) deletes.
 
 Example:
 
@@ -1833,7 +1837,7 @@ Separately, `ADD INDEX` only updates metadata: it does **not** immediately mater
 
 ## Limitations {#limitations}
 
-The `ALTER` query lets you create and delete separate elements (columns) in nested data structures, but not whole nested data structures. To add a nested data structure, you can add columns with a name like `name.nested_name` and the type `Array(T)`. A nested data structure is equivalent to multiple array columns with a name that has the same prefix before the dot.
+The `ALTER` query lets you create and delete separate elements (columns) in nested data structures. It can also delete or clear a whole nested data structure, but not rename it. To add a nested data structure, you can add columns with a name like `name.nested_name` and the type `Array(T)`. A nested data structure is equivalent to multiple array columns with a name that has the same prefix before the dot.
 
 Renaming columns with dots in their names is partially supported. Dots are reserved for [Nested](/reference/data-types/nested-data-structures/index) sub-column access, so the prefix (parent name) must remain the same. Only the suffix (sub-column name) can be changed. For example, `a.b` can be renamed to `a.c`, but renaming `a.b` to `b.d` is not allowed because it changes the Nested parent prefix.
 

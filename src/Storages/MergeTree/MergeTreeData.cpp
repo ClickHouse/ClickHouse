@@ -7474,6 +7474,19 @@ void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata &
 
 }
 
+NameSet MergeTreeData::getKeyStorageColumns(const StorageInMemoryMetadata & metadata) const
+{
+    NameSet key_storage_columns = metadata.getStorageColumnsRequiredForKeys();
+    for (const auto & name : {merging_params.sign_column, merging_params.version_column})
+    {
+        if (name.empty())
+            continue;
+        auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        key_storage_columns.insert(column ? column->getNameInStorage() : name);
+    }
+    return key_storage_columns;
+}
+
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
@@ -7809,6 +7822,15 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
 
+    /// `columns_to_sum` can name a flattened Nested structure.
+    auto check_columns_to_sum = [&](const AlterCommand & command)
+    {
+        const auto & columns_to_sum = merging_params.columns_to_sum;
+        if (!command.ignore
+            && (std::ranges::contains(columns_to_sum, command.column_name) || std::ranges::contains(columns_to_sum, command.getColumnNameInQuery())))
+            checkSpecialColumn("columns to sum", command.getColumnNameInQuery(), command, /* allow_clear = */ true);
+    };
+
     /// `ALTER CLEAR COLUMN` is a `DROP_COLUMN` with `clear` set, and it keeps the column in the metadata,
     /// so it could also be checked in the per-command loop below. It is rejected by the same rule, so both
     /// are handled here to keep the check in a single place.
@@ -7834,8 +7856,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         };
 
         check_special_columns_of(command.column_name);
-        if (std::ranges::contains(merging_params.columns_to_sum, command.column_name))
-            checkSpecialColumn("columns to sum", command.column_name, command, /* allow_clear = */ true);
+        check_columns_to_sum(command);
 
         if (columns_in_keys.contains(command.column_name))
         {
@@ -7843,7 +7864,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                 "Trying to ALTER {} key {} column which is a part of key expression",
                 verb,
-                backQuoteIfNeed(command.column_name));
+                command.getColumnNameForMessage());
         }
 
         if (auto it = column_to_subcolumns_used_in_keys.find(command.column_name); it != column_to_subcolumns_used_in_keys.end())
@@ -7852,31 +7873,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                 "Trying to ALTER {} column {} whose subcolumns ({}) are part of key expression",
                 verb,
-                backQuoteIfNeed(command.column_name),
+                command.getColumnNameForMessage(),
                 backQuotedList(it->second));
-        }
-
-        /// When shared nested offsets are enabled, a name that is not a column of the table denotes
-        /// the whole Nested group `<name>.*`, and the command affects every column of the group.
-        if (share_nested_offsets && old_columns.hasNested(command.column_name))
-        {
-            std::vector<String> key_columns_in_group;
-            for (const auto & nested_column : old_columns.getNested(command.column_name))
-            {
-                check_special_columns_of(nested_column.name);
-                if (columns_in_keys.contains(nested_column.name) || column_to_subcolumns_used_in_keys.contains(nested_column.name))
-                    key_columns_in_group.push_back(nested_column.name);
-            }
-
-            if (!key_columns_in_group.empty())
-            {
-                throw Exception(
-                    ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                    "Trying to ALTER {} whole Nested group {} whose columns ({}) are part of key expression",
-                    verb,
-                    backQuoteIfNeed(command.column_name),
-                    backQuotedList(key_columns_in_group));
-            }
         }
     }
 
@@ -7943,6 +7941,32 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         {
             if (command.isClearOfBlockColumns(old_metadata))
                 assertNoPatchesForClearOfBlockColumns(command, local_context);
+        }
+    }
+
+    /// A mutation must not change a key column of an existing part, so CLEAR must not recalculate a MATERIALIZED one.
+    const auto is_clear_column_command = [](const AlterCommand & command)
+    {
+        return command.type == AlterCommand::DROP_COLUMN && command.clear && !command.ignore;
+    };
+
+    if (is_initial_alter && std::ranges::any_of(commands, is_clear_column_command))
+    {
+        const NameSet key_columns = getKeyStorageColumns(new_metadata);
+        MaterializedColumnDependencies materialized_dependencies(new_metadata.getColumns(), local_context);
+
+        for (const AlterCommand & command : commands)
+        {
+            if (!is_clear_column_command(command))
+                continue;
+
+            for (const auto & key_column : key_columns)
+            {
+                if (!materialized_dependencies.findColumnsToRecalculate(key_column, {command.column_name}).empty())
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cleared column {} affects MATERIALIZED column {}, which is a key column. Cannot CLEAR it",
+                        backQuoteIfNeed(command.column_name), backQuoteIfNeed(key_column));
+            }
         }
     }
 
@@ -8649,6 +8673,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     NameSet dropped_columns;
+    /// A part has a column that this ALTER renames under its old name. One ALTER cannot rename a column twice.
+    std::unordered_map<String, String> renamed_from;
 
     std::map<String, const IDataType *> old_types;
     for (const auto & column : old_metadata.getColumns().getAllPhysical())
@@ -8697,8 +8723,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         if (belongs_to(sign_column, command.column_name))
             checkSpecialColumnWithDataType<DataTypeInt8>("sign", *sign_column, command);
 
-        if (std::ranges::contains(merging_params.columns_to_sum, command.column_name))
-            checkSpecialColumn("columns to sum", command.column_name, command, /* allow_clear = */ true);
+        check_columns_to_sum(command);
 
         if (command.type == AlterCommand::MODIFY_QUERY)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -8783,6 +8808,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     backQuoteIfNeed(command.column_name),
                     it->second);
             }
+
+            if (!command.ignore)
+                renamed_from[command.rename_to] = command.column_name;
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
         {
@@ -8799,7 +8827,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 {
                     throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                         "Trying to ALTER DROP column {} which is referenced by materialized view {}",
-                        backQuoteIfNeed(command.column_name), toString(deps_mv));
+                        command.getColumnNameForMessage(), toString(deps_mv));
                 }
             }
             else
@@ -8807,7 +8835,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 /// In the case of CLEAR we want to respect `alter_column_secondary_index_mode` and we will throw if the setting is
                 /// set to `THROW` or `COMPATIBILITY` (since before this would have failed in the mutation) and
                 /// we will clear the index files (as we do with the column files) in any other case
-                if (index_mode == AlterColumnSecondaryIndexMode::THROW || index_mode == AlterColumnSecondaryIndexMode::COMPATIBILITY)
+                if (is_initial_alter
+                    && (index_mode == AlterColumnSecondaryIndexMode::THROW || index_mode == AlterColumnSecondaryIndexMode::COMPATIBILITY))
                 {
                     if (auto it = columns_in_explicit_indices.find(command.column_name); it != columns_in_explicit_indices.end())
                     {
@@ -8815,22 +8844,16 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                             "The ALTER CLEAR of the column '{}' is forbidden because it is used by the index '{}'. Check the "
                             "MergeTree setting 'alter_column_secondary_index_mode' to change this behaviour",
-                            backQuoteIfNeed(command.column_name),
+                            command.getColumnNameForMessage(),
                             it->second);
                     }
                 }
             }
 
-            if (old_metadata.columns.has(command.column_name))
-            {
-                dropped_columns.emplace(command.column_name);
-            }
-            else
-            {
-                const auto & nested = old_metadata.columns.getNested(command.column_name);
-                for (const auto & nested_column : nested)
-                    dropped_columns.emplace(nested_column.name);
-            }
+            auto renamed = renamed_from.find(command.column_name);
+            const String & name_in_part = renamed != renamed_from.end() ? renamed->second : command.column_name;
+            if (old_metadata.columns.has(name_in_part))
+                dropped_columns.emplace(name_in_part);
         }
         else if (command.type == AlterCommand::RESET_SETTING)
         {

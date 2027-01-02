@@ -1,0 +1,20 @@
+row policies
+1	[1]	[1]	1
+1	0	[1]
+1	0	[1]
+2	0	[1]
+1	0	[2]
+2	0	[2]
+1	[1]
+0
+1	0
+1	[1]	2
+a row policy reads all arrays `n.*` as `n`
+2	[]	3
+2	[]
+2	[]
+2	[]	0	[]
+2	[]	0
+share_nested_offsets = 0
+id	n.y
+1	[]

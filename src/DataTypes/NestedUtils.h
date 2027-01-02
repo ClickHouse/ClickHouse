@@ -114,6 +114,10 @@ namespace Nested
     /// Extract all column names that are nested for specifying table.
     Names getAllNestedColumnsForTable(const Block & block, const std::string & table_name);
 
+    /// The columns `group.<rest>` of an `Array` type that is not `Nested`, at any position. Empty if `group` is a column itself.
+    /// With `share_nested_offsets = 0` such columns are independent: the caller checks that.
+    Names getNestedGroupMembers(const ColumnsDescription & columns, const String & group);
+
     /// Returns true if @column_name is a subcolumn (of Array type) of any Nested column in @columns.
     bool isSubcolumnOfNested(const String & column_name, const ColumnsDescription & columns);
 }

@@ -276,7 +276,7 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
                 break;
             }
         }
-        if (!chained)
+        if (!chained && !removed_columns.contains(command.column_name))
             rename_map.emplace_back(RenamePair{command.rename_to, command.column_name});
     }
     else if (command.type == DROP_COLUMN)
@@ -301,6 +301,8 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
 
         /// The reader returns the replacement column's defaults instead of the stored values.
         value_updated_columns.insert(dropped_column_name);
+        if (!command.clear)
+            removed_columns.insert(dropped_column_name);
         dropped_columns.emplace(std::move(dropped_column_name));
     }
     else if (command.type == READ_COLUMN)

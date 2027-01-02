@@ -1,0 +1,75 @@
+-- `DROP COLUMN n` of a flattened `Nested` structure `n` drops its members: the `Array` columns `n.*`, at any position.
+-- https://github.com/ClickHouse/ClickHouse/issues/146351
+
+SET flatten_nested = 1, mutations_sync = 2, alter_sync = 2;
+
+{# Partition 1 has one row in a Compact part, partition 2 has two rows in a Wide part. -#}
+{% set parts = 'PARTITION BY p SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 2' -%}
+
+SELECT 'members apart and added later, scalars and `n.` are not members';
+CREATE TABLE t (`n.a` Array(UInt8), `n.s` UInt8, p UInt8, `n.b` Array(UInt8), x UInt8, `n.t` String) ENGINE = MergeTree ORDER BY p {{ parts }};
+ALTER TABLE t ADD COLUMN n.c Array(UInt8);
+INSERT INTO t VALUES ([1, 2], 3, 1, [5, 6], 7, 'eight', [9, 10]), ([1, 2], 3, 2, [5, 6], 7, 'nine', [9, 10]), ([], 4, 2, [], 8, 'ten', []);
+ALTER TABLE t DROP COLUMN n;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
+SELECT part_type, groupArray(column) FROM (SELECT * FROM system.parts_columns WHERE database = currentDatabase() AND table = 't' AND active AND NOT startsWith(column, '_') ORDER BY column_position) GROUP BY part_type ORDER BY part_type;
+DROP TABLE t;
+
+CREATE TABLE t (p UInt8, `n.` Array(UInt8), x UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [5, 6, 7], 9, [1, 2], [3, 4]), (2, [5, 6, 7], 9, [1, 2], [3, 4]), (2, [], 10, [1], [2]);
+ALTER TABLE t DROP COLUMN n;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
+DROP TABLE t;
+
+SELECT 'the first member is an ALIAS, a scalar is the sorting key';
+CREATE TABLE t (p UInt8, `n.a` Array(UInt8) ALIAS [1], x UInt8, `n.b` Array(UInt8), y UInt8, `n.s` UInt32) ENGINE = MergeTree ORDER BY `n.s` {{ parts }};
+INSERT INTO t VALUES (1, 9, [5, 6], 8, 17), (2, 9, [5, 6], 8, 17), (2, 10, [7], 8, 18);
+ALTER TABLE t DROP COLUMN n;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
+SELECT 'n.b added again has no old data';
+ALTER TABLE t ADD COLUMN n.b Array(UInt8);
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
+DROP TABLE t;
+
+SELECT 'names of two levels';
+CREATE TABLE t (p UInt8, `a.b.c` Array(UInt8), `a.e` Array(UInt8), `a.b.d` Array(UInt8), `a.b.s` UInt8) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [1, 2], [3, 4], [5, 6], 7), (2, [1, 2], [3, 4], [5, 6], 7), (2, [3], [4], [5], 8);
+ALTER TABLE t DROP COLUMN a.b;
+SELECT * FROM t ORDER BY p, `a.b.s` FORMAT TSVWithNames;
+ALTER TABLE t DROP COLUMN a;
+SELECT * FROM t ORDER BY p, `a.b.s` FORMAT TSVWithNames;
+DROP TABLE t;
+
+SELECT 'IF EXISTS';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [1, 2], [3, 4], 9, [5, 6]), (2, [1, 2], [3, 4], 9, [5, 6]), (2, [], [], 10, []);
+ALTER TABLE t DROP COLUMN IF EXISTS n;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
+ALTER TABLE t DROP COLUMN IF EXISTS n;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
+SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 't' ORDER BY mutation_id, command;
+DROP TABLE t;
+
+SELECT 'IF EXISTS without members changes nothing';
+CREATE TABLE t (p UInt8, `a.b` UInt8, `nMap.x` UInt8) ENGINE = SummingMergeTree((nMap)) ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, 7, 8);
+ALTER TABLE t DROP COLUMN IF EXISTS a;
+ALTER TABLE t CLEAR COLUMN IF EXISTS a;
+ALTER TABLE t DROP COLUMN IF EXISTS nMap;
+ALTER TABLE t DROP COLUMN IF EXISTS unknown;
+SELECT * FROM t FORMAT TSVWithNames;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't';
+DROP TABLE t;
+
+SELECT 'a member added again has its new DEFAULT before and after the mutation of the DROP';
+CREATE TABLE t (p UInt8, `n.a` Array(String), `n.s` UInt8) ENGINE = MergeTree ORDER BY p
+{{ parts }}, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t (p, `n.s`) VALUES (1, 5), (2, 6), (2, 7);
+SYSTEM STOP MERGES t;
+ALTER TABLE t DROP COLUMN n SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE t ADD COLUMN `n.a` Array(String) DEFAULT ['New'] SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT * FROM t ORDER BY p, `n.s`;
+SYSTEM START MERGES t;
+ALTER TABLE t DELETE WHERE 0;
+SELECT * FROM t ORDER BY p, `n.s`;
+DROP TABLE t;
