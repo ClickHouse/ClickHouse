@@ -1528,6 +1528,15 @@ UInt64 StorageKeeperMap::keysLimit() const
     return keys_limit;
 }
 
+std::optional<UInt64> StorageKeeperMap::totalRows(ContextPtr) const
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::totalRows");
+    Coordination::Stat data_stat;
+    if (!getClient()->exists(zk_data_path, &data_stat))
+        return {};
+    return data_stat.numChildren;
+}
+
 StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr & local_context) const
 {
     std::lock_guard lock{init_mutex};
