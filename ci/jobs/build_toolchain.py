@@ -1601,7 +1601,8 @@ def main():
                 Result.from_commands_run(
                     name="Test clang-tidy",
                     command=(
-                        f"{clang_tidy_versioned} --config-file={REPO_PATH}/.clang-tidy --experimental-custom-checks"
+                        f"set -o pipefail; {clang_tidy_versioned} --config-file={REPO_PATH}/.clang-tidy"
+                        f" --warnings-as-errors='-*' --experimental-custom-checks"
                         f" {clang_tidy_test_source} -- | grep custom-inc-dec-in-expression"
                     ),
                 )
