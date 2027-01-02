@@ -19,6 +19,8 @@
 namespace DeltaLake
 {
 class NativeTableSnapshot;
+class TableSnapshot;
+using TableSnapshotPtr = std::shared_ptr<TableSnapshot>;
 }
 
 namespace DB
@@ -109,7 +111,9 @@ public:
         std::shared_ptr<DataLake::ICatalog> catalog) override;
 
 private:
-    using TableSnapshotCache = CacheBase<SnapshotVersion, DeltaLake::ITableSnapshot>;
+    /// The kernel cache holds `TableSnapshot`, whose load state `resolveLatestSnapshot` inspects.
+    using KernelTableSnapshotCache = CacheBase<SnapshotVersion, DeltaLake::TableSnapshot>;
+    using NativeTableSnapshotCache = CacheBase<SnapshotVersion, DeltaLake::ITableSnapshot>;
 
     const LoggerPtr log;
     const DeltaLake::KernelHelperPtr kernel_helper;
@@ -118,10 +122,24 @@ private:
 
     /// The snapshots which read the log with delta-kernel-rs, and the ones which read it natively
     /// (see `enable_delta_lake_native_metadata_reader`).
-    mutable TableSnapshotCache snapshots TSA_GUARDED_BY(snapshots_mutex);
-    mutable TableSnapshotCache native_snapshots TSA_GUARDED_BY(snapshots_mutex);
+    mutable KernelTableSnapshotCache snapshots TSA_GUARDED_BY(snapshots_mutex);
+    mutable NativeTableSnapshotCache native_snapshots TSA_GUARDED_BY(snapshots_mutex);
     mutable std::mutex snapshots_mutex;
     mutable std::optional<SnapshotVersion> latest_snapshot_version;
+    /// The Delta table identity of the published "latest" resolution; the cached snapshots belong to it.
+    mutable std::optional<std::string> latest_table_id TSA_GUARDED_BY(snapshots_mutex);
+    /// "Latest" resolutions are numbered in the order they start; only one which started after the
+    /// published one may publish (see `resolveLatestSnapshot`).
+    mutable UInt64 latest_resolutions_started TSA_GUARDED_BY(snapshots_mutex) = 0;
+    mutable UInt64 latest_published_resolution TSA_GUARDED_BY(snapshots_mutex) = 0;
+    /// The "latest" resolution in flight.
+    struct LatestSnapshotInFlight
+    {
+        DeltaLake::TableSnapshotPtr snapshot;
+        UInt64 resolution = 0;
+        size_t users = 0;
+    };
+    mutable std::optional<LatestSnapshotInFlight> latest_snapshot_in_flight TSA_GUARDED_BY(snapshots_mutex);
 
     void logMetadataFiles(ContextPtr context) const;
 
@@ -151,7 +169,16 @@ private:
     /// `context` is for reading the log natively, null for a snapshot which reads the log with delta-kernel-rs.
     [[nodiscard]] DeltaLake::ITableSnapshotPtr getTableSnapshotImpl(std::optional<SnapshotVersion> version, const ContextPtr & context) const;
 
-    std::string latestSnapshotVersionToStr() const TSA_REQUIRES(snapshots_mutex);
+    std::string latestSnapshotVersionToStr() const;
+
+    struct LatestSnapshot
+    {
+        DeltaLake::TableSnapshotPtr snapshot;
+        SnapshotVersion version;
+        bool created;
+    };
+    /// Loads outside `snapshots_mutex` so the wait stays killable.
+    LatestSnapshot resolveLatestSnapshot() const;
 };
 
 }
