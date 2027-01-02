@@ -1,0 +1,11 @@
+no_target_grants: error (ACCESS_DENIED), names a target table: 1
+no_target_grants: []
+some_target_grants: error (ACCESS_DENIED), names a target table: 1
+some_target_grants: []
+column_grants: ['by_column']
+table_grants: ['by_column','by_table']
+-- route of each query
+no_target_grants	ExceptionWhileProcessing	0
+some_target_grants	ExceptionWhileProcessing	0
+column_grants	QueryFinish	0
+table_grants	QueryFinish	1
