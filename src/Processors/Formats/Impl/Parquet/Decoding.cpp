@@ -6,6 +6,7 @@
 
 #include <base/arithmeticOverflow.h>
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 #include <bit>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
@@ -303,6 +304,24 @@ static void unpackBitPacked(const char * __restrict data, size_t pos, size_t n, 
         out[i] = static_cast<T>((load(data + (pos >> 3)) >> (pos & 7)) & mask);
 
     const char * block = data + (pos >> 3);
+
+    if constexpr (W == 1 && sizeof(T) == 1)
+    {
+        /// Explicit vector code: whether the compiler vectorizes the loop below for single bits depends on its version.
+        constexpr UInt8x32 bit_of_lane = {
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128,
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+        for (; i + 32 <= n; i += 32, block += 4)
+        {
+            UInt8VectorType<4> bytes;
+            SIMD::load(bytes, block);
+            const UInt8x32 byte_of_lane = __builtin_shufflevector(bytes, bytes,
+                0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+                2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+            SIMD::store(out + i, UInt8x32(__builtin_elementwise_min(UInt8x32(byte_of_lane & bit_of_lane), UInt8x32{} + 1)));
+        }
+    }
+
     for (; i + 8 <= n; i += 8, block += W)
     {
         [&]<size_t... J>(std::index_sequence<J...>)
@@ -787,29 +806,16 @@ struct PlainBooleanDecoder : public PageDecoder
             to = temp_buffer.data();
         }
 
-        size_t i = 0;
-        while (i < num_values)
+        /// `unpackBitPacked` reads 8 bytes at the byte of each value, and a page is not always followed by padding,
+        /// so the values in the last 7 bytes of the page are read one by one.
+        const size_t page_size = end - data;
+        const size_t end_of_wide_reads = page_size >= 8 ? (page_size - 7) * 8 : 0;
+        size_t i = bit_idx < end_of_wide_reads ? std::min(num_values, end_of_wide_reads - bit_idx) : 0;
+        unpackBitPacked<1>(data, bit_idx, i, to);
+        for (; i < num_values; ++i)
         {
             size_t bit_i = bit_idx + i;
-            if ((bit_i & 7) == 0 && bit_i + 8 <= num_values)
-            {
-                /// Unpack 8 bits at once. (I haven't checked whether this is faster.)
-                UInt64 x = UInt64(UInt8(data[bit_i / 8]));
-                /// x = 00000000 00000000 00000000 00000000 00000000 00000000 00000000 hgfedcba
-                x = (x | (x << 28)) & 0x0000000f0000000ful;
-                /// x = 00000000 00000000 00000000 0000hgfe 00000000 00000000 00000000 0000dcba
-                x = (x | (x << 14)) & 0x0003000300030003ul;
-                /// x = 00000000 000000hg 00000000 000000fe 00000000 000000dc 00000000 000000ba
-                x = (x | (x <<  7)) & 0x0101010101010101ul;
-                /// x = 0000000h 0000000g 0000000f 0000000e 0000000d 0000000c 0000000b 0000000a
-                unalignedStoreLittleEndian<UInt64>(to + i, x);
-                i += 8;
-            }
-            else
-            {
-                to[i] = (data[bit_i / 8] >> (bit_i & 7)) & 1;
-                i += 1;
-            }
+            to[i] = (data[bit_i / 8] >> (bit_i & 7)) & 1;
         }
         bit_idx = end_bit_idx;
 

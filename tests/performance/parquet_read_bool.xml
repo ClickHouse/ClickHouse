@@ -1,0 +1,15 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <!-- Decode in the query thread so unpacking contributes directly to elapsed time. -->
+        <max_parsing_threads>1</max_parsing_threads>
+    </settings>
+
+    <fill_query>
+        INSERT INTO FUNCTION file('test_parquet_read_bool.parquet', Parquet)
+        SELECT toBool(sipHash64(number) % 2) AS b FROM numbers(200000000)
+        SETTINGS engine_file_truncate_on_insert = 1
+    </fill_query>
+
+    <query>SELECT sum(b) FROM file('test_parquet_read_bool.parquet', Parquet)</query>
+</test>
