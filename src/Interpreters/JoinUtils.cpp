@@ -27,9 +27,9 @@
 #include <Common/CurrentThread.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/MemoryTracker.h>
+#include <Common/PODArray.h>
 #include <Common/typeid_cast.h>
 
-#include <base/FnTraits.h>
 #include <algorithm>
 #include <bit>
 #include <ranges>
@@ -488,51 +488,17 @@ static ColumnPtr materializeColumn(const ColumnPtr & column)
     return recursiveRemoveLowCardinality(removeSpecialRepresentations(column->convertToFullColumnIfConst()));
 }
 
-Columns materializeColumns(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions)
+ColumnPtr prepareJoinKey(const ColumnPtr & column, bool keep_low_cardinality)
 {
-    Columns materialized;
-    materialized.reserve(positions.size());
+    if (!keep_low_cardinality)
+        return replaceNegativeZeros(materializeColumn(column));
 
-    for (size_t position : positions)
-        materialized.emplace_back(materializeColumn(columns[position]));
-
-    return materialized;
-}
-
-Columns materializeColumnsKeepLowCardinality(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions)
-{
-    Columns materialized;
-    materialized.reserve(positions.size());
-
-    for (size_t position : positions)
-    {
-        const auto & column = columns[position];
-        ColumnPtr prepared = removeSpecialRepresentations(column->convertToFullColumnIfConst());
-
-
-        /// Keep the dictionary only for non-nullable LowCardinality. A LowCardinality(Nullable(T))
-        /// key must be materialized so the join extracts its null map and skips NULL keys:
-        /// extractNestedColumnsAndNullMap does not look inside LowCardinality, and the
-        /// dictionary-aware key getter has no null-key path (a NULL must never join).
-        if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(prepared.get());
-            low_cardinality && low_cardinality->nestedIsNullable())
-            prepared = prepared->convertToFullColumnIfLowCardinality();
-
-        materialized.emplace_back(std::move(prepared));
-    }
-
-    return materialized;
-}
-
-ColumnRawPtrs getRawPointers(const Columns & columns)
-{
-    ColumnRawPtrs ptrs;
-    ptrs.reserve(columns.size());
-
-    for (const auto & column : columns)
-        ptrs.push_back(column.get());
-
-    return ptrs;
+    /// The dictionary-aware getter needs the dictionary. Expand `LowCardinality(Nullable(T))`
+    /// so `extractNestedColumnsAndNullMap` can see its nulls.
+    auto key = removeSpecialRepresentations(column->convertToFullColumnIfConst());
+    if (const auto * dictionary = typeid_cast<const ColumnLowCardinality *>(key.get()); dictionary && dictionary->nestedIsNullable())
+        key = key->convertToFullColumnIfLowCardinality();
+    return replaceNegativeZeros(key);
 }
 
 ColumnRawPtrs extractKeysForJoin(const Columns & columns, const VectorWithMemoryTracking<size_t> & key_positions)
@@ -723,31 +689,57 @@ static PaddedPODArray<UInt32> hashKeysForScatter(const VectorWithMemoryTracking<
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
     for (size_t key_position : key_positions)
     {
+        /// `IColumn::computeHashInto` hashes every representation of a column like its full column.
         /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
-        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(chunk.getColumns()[key_position]));
+        const auto key_col = replaceNegativeZeros(chunk.getColumns()[key_position]);
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
     return hash;
 }
 
+static size_t scatterBucket(UInt32 hash, size_t buckets)
+{
+    return intHashCRC32(hash) & (buckets - 1);
+}
+
+/// The bucket among `std::bit_floor(max_buckets)` of every row that `selector` puts in `shard`, or of every row without
+/// `selector`, if it is the same for all of them.
+static std::optional<size_t>
+singleBucket(const PaddedPODArray<UInt32> & hashes, size_t max_buckets, const IColumn::Selector * selector, size_t shard)
+{
+    const size_t count = std::bit_floor(max_buckets);
+    std::optional<size_t> single;
+    for (size_t i = 0; i < hashes.size(); ++i)
+    {
+        if (selector && (*selector)[i] != shard)
+            continue;
+        const size_t bucket = scatterBucket(hashes[i], count);
+        if (!single)
+            single = bucket;
+        else if (bucket != *single)
+            return std::nullopt;
+    }
+    return single;
+}
+
 std::optional<size_t> singleScatterBucket(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t max_buckets)
 {
     chassert(chunk.hasRows());
-    const auto hash = hashKeysForScatter(key_positions, chunk);
-    const auto bucket_of = [mask = std::bit_floor(max_buckets) - 1](UInt32 value) { return intHashCRC32(value) & mask; };
-    const size_t bucket = bucket_of(hash[0]);
-    if (std::ranges::all_of(hash, [&](UInt32 value) { return bucket_of(value) == bucket; }))
-        return bucket;
-    return {};
+    return singleBucket(hashKeysForScatter(key_positions, chunk), max_buckets, nullptr, 0);
 }
 
-template <Fn<size_t(size_t)> Sharder>
-static Chunks scatterChunkByHashImpl(
-    const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t num_shards, Sharder sharder)
+Chunks scatterChunkByHash(
+    const VectorWithMemoryTracking<size_t> & key_positions, Chunk chunk, size_t num_shards, ShardDestination * destination)
 {
-    const auto & columns = chunk.getColumns();
-    const auto selector = hashToSelector(hashKeysForScatter(key_positions, chunk), sharder);
+    chassert(num_shards && isPowerOf2(num_shards));
+    const auto hashes = hashKeysForScatter(key_positions, chunk);
+    IColumn::Selector selector(hashes.size());
+    for (size_t i = 0; i < hashes.size(); ++i)
+        selector[i] = scatterBucket(hashes[i], num_shards);
+    if (destination)
+        destination->bucket = singleBucket(hashes, destination->max_buckets, &selector, destination->shard);
 
+    auto columns = chunk.detachColumns();
     Chunks result;
     result.reserve(num_shards);
     if (columns.empty())
@@ -761,9 +753,10 @@ static Chunks scatterChunkByHashImpl(
     for (auto & shard : shard_columns)
         shard.reserve(columns.size());
 
-    for (const auto & column : columns)
+    for (auto & column : columns)
     {
         auto scattered = column->scatter(num_shards, selector);
+        column.reset();
         chassert(scattered.size() == num_shards);
         for (size_t shard = 0; shard < num_shards; ++shard)
             shard_columns[shard].push_back(std::move(scattered[shard]));
@@ -775,17 +768,6 @@ static Chunks scatterChunkByHashImpl(
         result.emplace_back(std::move(shard), rows);
     }
     return result;
-}
-
-Chunks scatterChunkByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t num_shards)
-{
-    if (num_shards == 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Number of shards must be positive");
-    if (likely(isPowerOf2(num_shards)))
-        return scatterChunkByHashImpl(key_positions, chunk, num_shards, [mask = num_shards - 1](size_t hash) { return hash & mask; });
-    /// Use the "fastrange" method from Daniel Lemire:
-    return scatterChunkByHashImpl(key_positions, chunk, num_shards,
-        [num_shards](size_t hash) { return ((hash & 0xFFFFFFFF) * num_shards) >> 32; });
 }
 
 ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter, const DataTypePtr & default_type)

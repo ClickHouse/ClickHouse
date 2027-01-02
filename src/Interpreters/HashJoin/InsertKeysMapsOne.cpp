@@ -2,6 +2,5 @@
 
 namespace DB
 {
-template BuildResult
-HashJoinTable::insert<HashJoin::MapsOne>(const InsertSettings &, const InsertRows &, size_t, absl::FunctionRef<void(size_t)>);
+template bool HashJoinTable::insertImpl<HashJoin::MapsOne>(InsertContext &);
 }

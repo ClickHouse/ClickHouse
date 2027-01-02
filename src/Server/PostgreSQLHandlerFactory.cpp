@@ -41,10 +41,20 @@ PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
 
 Poco::Net::TCPServerConnection * PostgreSQLHandlerFactory::createConnectionImpl(const Poco::Net::StreamSocket & socket, TCPServer & tcp_server)
 {
+    return createHandler(socket, tcp_server, {});
+}
+
+Poco::Net::TCPServerConnection * PostgreSQLHandlerFactory::createConnectionImpl(const Poco::Net::StreamSocket & socket, TCPServer & tcp_server, TCPProtocolStackData & stack_data)
+{
+    return createHandler(socket, tcp_server, stack_data.forwarded_for);
+}
+
+Poco::Net::TCPServerConnection * PostgreSQLHandlerFactory::createHandler(const Poco::Net::StreamSocket & socket, TCPServer & tcp_server, const String & forwarded_for)
+{
     Int32 connection_id = last_connection_id++;
     LOG_TRACE(log, "PostgreSQL connection. Id: {}. Address: {}", connection_id, socket.peerAddress().toString());
 
-    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, secure_required, connection_id, default_session_user, auth_methods, read_event, write_event);
+    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, secure_required, connection_id, default_session_user, forwarded_for, auth_methods, read_event, write_event);
 }
 
 }
