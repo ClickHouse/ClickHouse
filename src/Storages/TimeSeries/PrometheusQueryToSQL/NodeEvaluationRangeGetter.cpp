@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
 
+#include <base/arithmeticOverflow.h>
 #include <Common/checkStackSize.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -21,7 +22,7 @@ namespace DB::PrometheusQueryToSQL
 namespace
 {
     /// By default the lookback period is 5 minutes.
-    constexpr const Int64 DEFAULT_INSTANT_SELECTOR_WINDOW_SECONDS = 5 * 60;
+    constexpr const Int64 DEFAULT_LOOKBACK_DELTA_SECONDS = 5 * 60;
 
     /// The default subquery step is 15 seconds.
     constexpr const Int64 DEFAULT_SUBQUERY_STEP_SECONDS = 15;
@@ -39,10 +40,10 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
     }
 
     /// By default the lookback period is 5 minutes.
-    if (settings_.instant_selector_window)
-        instant_selector_window = *settings_.instant_selector_window;
+    if (settings_.lookback_delta)
+        lookback_delta = *settings_.lookback_delta;
     else
-        instant_selector_window = DEFAULT_INSTANT_SELECTOR_WINDOW_SECONDS * DecimalUtils::scaleMultiplier<DurationType>(time_scale);
+        lookback_delta = DEFAULT_LOOKBACK_DELTA_SECONDS * DecimalUtils::scaleMultiplier<DurationType>(time_scale);
 
     /// The default subquery step is 15 seconds.
     if (settings_.default_subquery_step)
@@ -56,44 +57,31 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
 
     NodeEvaluationRange range{};
 
-    if (settings_.use_current_time)
+    if (settings_.start_time > settings_.end_time)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "start_time must not be greater than end_time");
+    const bool has_range = settings_.start_time < settings_.end_time;
+    const bool is_query_range = settings_.mode == PrometheusQueryEvaluationMode::QUERY_RANGE;
+    if (has_range || is_query_range)
     {
-        range.start_time = DecimalUtils::getCurrentDateTime64(time_scale);
-        range.end_time = range.start_time;
-        range.step = 0;
-    }
-    else
-    {
-        if (!settings_.start_time)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "start_time is not specified");
-        if (!settings_.end_time)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "end_time is not specified");
-        if (*settings_.start_time > *settings_.end_time)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "start_time must not be greater than end_time");
-        const bool has_range = *settings_.start_time < *settings_.end_time;
-        const bool is_query_range = settings_.mode == PrometheusQueryEvaluationMode::QUERY_RANGE;
-        if (has_range || is_query_range)
-        {
-            if (!settings_.step)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "step is not specified");
-            if (*settings_.step <= 0)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "step must be positive");
+        if (settings_.step <= 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "step must be positive");
 
-            if (is_query_range && settings_.max_points_per_series)
-            {
-                UInt64 num_steps = (static_cast<UInt64>(settings_.end_time->value) - static_cast<UInt64>(settings_.start_time->value))
-                    / static_cast<UInt64>(settings_.step->value);
-                if (num_steps > settings_.max_points_per_series)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                    "exceeded maximum resolution of {} points per timeseries. "
-                                    "Try decreasing the query resolution (?step=XX) or increasing the setting promql_max_points_per_series",
-                                    settings_.max_points_per_series);
-            }
+        if (is_query_range && settings_.max_points_per_series)
+        {
+            /// Exact in UInt64 because `start_time <= end_time`. It wraps around if only `start_time` is negative.
+            const UInt64 duration = common::subIgnoreOverflow(
+                static_cast<UInt64>(settings_.end_time.value), static_cast<UInt64>(settings_.start_time.value));
+            const UInt64 num_steps = duration / static_cast<UInt64>(settings_.step.value);
+            if (num_steps > settings_.max_points_per_series)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "exceeded maximum resolution of {} points per timeseries. "
+                                "Try increasing the step of the query or the setting promql_max_points_per_series",
+                                settings_.max_points_per_series);
         }
-        range.start_time = *settings_.start_time;
-        range.end_time = *settings_.end_time;
-        range.step = (has_range || is_query_range) ? *settings_.step : DurationType{0};
     }
+    range.start_time = settings_.start_time;
+    range.end_time = settings_.end_time;
+    range.step = (has_range || is_query_range) ? settings_.step : DurationType{0};
 
     query_range = range;
 
@@ -202,7 +190,7 @@ void NodeEvaluationRangeGetter::setWindows()
         {
             /// The following setting may be overwritten later if this instant selector node is a part of a range selector
             /// (see below).
-            node_range.window = instant_selector_window;
+            node_range.window = lookback_delta;
         }
         else
         {

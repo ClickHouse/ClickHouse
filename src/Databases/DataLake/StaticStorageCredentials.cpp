@@ -18,7 +18,8 @@ std::optional<DB::StorageCredentials> tryMakeStaticS3Credentials(const String & 
     if (access_key_id.empty() || secret_access_key.empty())
         return std::nullopt;
 
-    return DB::AWSKeys{.access_key_id = access_key_id, .secret_access_key = DB::SecretString(secret_access_key), .session_token = {}};
+    return DB::StorageCredentials{
+        DB::AWSKeys{.access_key_id = access_key_id, .secret_access_key = DB::SecretString(secret_access_key), .session_token = {}}};
 }
 }
 
