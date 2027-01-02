@@ -497,6 +497,27 @@ public:
                 continue;
             }
 
+            /// An `Array` or a `Map` is compared in all rows, and the results of the decided rows are ignored: filtering would
+            /// copy their nested values, e.g. long strings inside an array of tuples, and their comparison does not throw
+            /// (the elements of a NULL tuple are empty arrays or maps).
+            const bool compare_all_rows = (isArray(left_element_type) && isArray(right_element_type))
+                || (isMap(left_element_type) && isMap(right_element_type));
+            if (compare_all_rows)
+            {
+                ColumnPtr element_res = executeNotDistinctWithFixedString(
+                    {left_element, left_element_type, ""}, {right_element, right_element_type, ""}, input_rows_count);
+                const auto & element_data = assert_cast<const ColumnUInt8 &>(*element_res).getData();
+                for (size_t i = 0; i < input_rows_count; ++i)
+                {
+                    if (undecided[i] && !element_data[i])
+                    {
+                        res_data[i] = 0;
+                        undecided[i] = 0;
+                    }
+                }
+                continue;
+            }
+
             if (undecided_rows != input_rows_count)
             {
                 left_element = left_element->filter(undecided, undecided_rows);
