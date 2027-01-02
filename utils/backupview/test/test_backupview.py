@@ -7,6 +7,8 @@ import os.path
 import sys
 import tempfile
 
+import pytest
+
 
 script_dir = os.path.dirname(os.path.realpath(__file__))
 backupview_dir = os.path.abspath(os.path.join(script_dir, ".."))
@@ -33,6 +35,36 @@ def calculate_total_size(dir):
 
 ###########################################################################################
 # Actual tests
+
+
+@pytest.mark.parametrize(
+    "name, data_file",
+    [
+        ("../../escaped.txt", "file.txt"),
+        ("file.txt", "../../escaped.txt"),
+        ("file.txt", "/{tmp_path}/escaped.txt"),
+    ],
+)
+def test_reject_paths_outside_backup(tmp_path, name, data_file):
+    data_file = data_file.format(tmp_path=tmp_path)
+    backup_dir = tmp_path / "a" / "backup"
+    backup_dir.mkdir(parents=True)
+    out_dir = tmp_path / "a" / "out"
+    out_dir.mkdir()
+    (backup_dir / ".backup").write_text(
+        f"<backup><version>1</version><contents><file><name>{name}</name>"
+        f"<size>6</size><checksum>0</checksum><data_file>{data_file}</data_file>"
+        "</file></contents></backup>"
+    )
+    (backup_dir / "file.txt").write_bytes(b"inner\n")
+    (tmp_path / "escaped.txt").write_bytes(b"outer\n")
+
+    with pytest.raises(Exception, match="escaped.txt"):
+        with open_backup(str(backup_dir)) as backup:
+            backup.extract_all(out=str(out_dir))
+
+    assert (tmp_path / "escaped.txt").read_bytes() == b"outer\n"
+    assert not (out_dir / "file.txt").exists()
 
 
 def test_backupview_1():
