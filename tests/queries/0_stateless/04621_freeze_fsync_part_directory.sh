@@ -63,6 +63,16 @@ run_freeze() {
     $CLICKHOUSE_CLIENT -q "drop table freeze_fsync"
 }
 
+# The baseline FileSync below is the write of shadow/increment.txt, which a FREEZE WITH NAME
+# advances only when it exists (it does not create a missing counter). An unnamed FREEZE
+# creates it, and on an empty table it creates no snapshot directory.
+$CLICKHOUSE_CLIENT -m -q "
+    drop table if exists freeze_fsync_counter;
+    create table freeze_fsync_counter (id UInt64) engine=MergeTree order by id;
+    alter table freeze_fsync_counter freeze;
+    drop table freeze_fsync_counter;
+"
+
 # Two storage layouts, each with its own freeze override: Full (min_bytes = 0) and
 # Packed (min_bytes above the tiny part size). Both must behave identically for directories.
 for storage in "full 0" "packed 1000000000"; do
