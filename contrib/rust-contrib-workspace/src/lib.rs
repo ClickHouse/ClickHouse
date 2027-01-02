@@ -8,6 +8,8 @@ pub use _ch_rust_delta_kernel;
 pub use _ch_rust_dwarf;
 #[cfg(feature = "pco")]
 pub use _ch_rust_pco;
+#[cfg(feature = "pivco")]
+pub use _ch_rust_pivco;
 #[cfg(feature = "polyglot")]
 pub use _ch_rust_polyglot;
 #[cfg(feature = "vortex")]

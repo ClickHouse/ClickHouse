@@ -33,6 +33,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "_ch_rust_pivco"
+version = "0.1.0"
+dependencies = [
+ "pivco",
+]
+
+[[package]]
 name = "_ch_rust_polyglot"
 version = "0.1.0"
 dependencies = [
@@ -72,6 +79,7 @@ dependencies = [
  "_ch_rust_delta_kernel",
  "_ch_rust_dwarf",
  "_ch_rust_pco",
+ "_ch_rust_pivco",
  "_ch_rust_polyglot",
  "_ch_rust_vortex",
  "_ch_rust_wasmtime",
@@ -3557,6 +3565,13 @@ dependencies = [
  "atomic-waker",
  "fastrand",
  "futures-io",
+]
+
+[[package]]
+name = "pivco"
+version = "0.1.0-unstable.8"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]

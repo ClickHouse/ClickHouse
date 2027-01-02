@@ -38,6 +38,7 @@ const DB::Strings codecs
        "GDeflate",
        "MinLZ",
        "MISA77",
+       "PIVCO",
        "Delta",
        "DoubleDelta",
        "Gorilla",

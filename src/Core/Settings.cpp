@@ -12557,6 +12557,10 @@ Enables the `MinLZ` compression codec.
 Enables the `MISA77` compression codec.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `MISA77` compression codec."}) \
+    DECLARE(Bool, enable_pivco_codec, false, R"(
+Enables the `PIVCO` compression codec.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to enable the experimental `PIVCO` compression codec."}) \
     DECLARE(Bool, enable_zxc_codec, false, R"(
 Enables the `ZXC` compression codec.
 )", BETA, \

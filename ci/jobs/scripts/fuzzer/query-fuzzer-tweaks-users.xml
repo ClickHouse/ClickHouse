@@ -108,6 +108,7 @@
             <enable_order_by_all>1</enable_order_by_all>
             <enable_paimon_storage_engine>1</enable_paimon_storage_engine>
             <enable_pco_codec>1</enable_pco_codec>
+            <enable_pivco_codec>1</enable_pivco_codec>
             <enable_polyglot_dialect>1</enable_polyglot_dialect>
             <enable_positional_arguments>1</enable_positional_arguments>
             <enable_pulsar>1</enable_pulsar>

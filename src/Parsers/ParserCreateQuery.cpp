@@ -3104,6 +3104,40 @@ Compression allocates its working memory for every block. For a block of 1 MiB, 
 This codec is experimental and requires `SET enable_misa77_codec = 1` to use. The format of levels 1 to 5 is defined in ClickHouse, and other programs that use the `misa77` library do not read it. For the other levels, the `misa77` library does not promise a stable format of the compressed data before its version 1.0. The codec is not available in builds for big-endian platforms.
 </Note>
 
+### PIVCO {#pivco}
+
+<ExperimentalBadge/>
+
+`PIVCO[(level)]` — [PIVCO-Huffman compression algorithm](https://arxiv.org/abs/2606.05765), implemented by the library [`pivco`](https://github.com/spiraldb/pivco), with configurable `level`. Possible levels: \[1, 3\]. Default level: 2.
+
+`PIVCO` is an entropy coder: it gives short codes to the bytes that occur often. It does not search for repeated sequences, as `LZ4` and `ZSTD` do. The codes are stored in a layout that is made for decoding with vector instructions.
+
+- Level 1 is the fastest one to decompress.
+- Level 2 also compresses the bitmaps in which one of the two values is frequent.
+- Level 3 builds a separate code for every 32 KiB of data, and it is the slowest one to decompress.
+
+Use `PIVCO` for these columns:
+
+- Columns of one-byte values, some of which are much more frequent than others: `Enum8`, `UInt8`, `Int8`.
+- Columns of numbers after the `T64` or the `Delta` codec: `CODEC(T64, PIVCO)`, `CODEC(Delta, PIVCO)`.
+
+For other columns, and as one codec for a whole table, use `LZ4` or `ZSTD`. The geometric mean over samples of seven tables, with the speed in MB of uncompressed data per second on one core of an Intel Xeon Platinum 8124M (x86-64, AVX2):
+
+| Codec | Compression ratio | Compression speed | Decompression speed |
+|---|---:|---:|---:|
+| `LZ4` | 4.03 | 999 | 5067 |
+| `ZSTD(1)` | 6.16 | 554 | 1917 |
+| `MinLZ(5)` | 5.98 | 588 | 2833 |
+| `PIVCO(1)` | 2.60 | 805 | 4190 |
+| `PIVCO(2)` | 2.80 | 772 | 3709 |
+| `PIVCO(3)` | 2.86 | 790 | 2817 |
+
+The speed on aarch64 and on CPUs with AVX-512 VBMI2 is not measured. The library has separate code for them.
+
+<Note>
+This codec is experimental and requires `SET enable_pivco_codec = 1` to use. The `pivco` library does not promise a stable format of the compressed data yet.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge/>

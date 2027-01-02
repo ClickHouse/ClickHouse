@@ -3267,6 +3267,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "GDeflate",
            "MinLZ",
            "MISA77",
+           "PIVCO",
            "AES_128_GCM_SIV",
            "AES_256_GCM_SIV",
            "Delta",
@@ -3336,6 +3337,9 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
             const UInt64 level = fuzz_rand() % 9;
             return makeASTFunction("MISA77", make_intrusive<ASTLiteral>(level < 6 ? level + 1 : level + 5));
         }
+        else if (chosen == "PIVCO" && fuzz_rand() % 2 == 0)
+            /// Optional compression level, 1 (fastest to decompress) to 3 (densest); default is 2.
+            return makeASTFunction("PIVCO", make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 3 + 1)));
         else if ((chosen == "Delta" || chosen == "DoubleDelta" || chosen == "Gorilla") && fuzz_rand() % 2 == 0)
         {
             /// Optional data byte-size argument, shared by the three delta-style codecs.
