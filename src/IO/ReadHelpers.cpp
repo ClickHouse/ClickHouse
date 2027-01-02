@@ -541,6 +541,14 @@ bool parseComplexEscapeSequence(String & s, ReadBuffer & buf)
     return parseComplexEscapeSequence<String, bool>(s, buf);
 }
 
+template <typename Vector>
+void parseComplexEscapeSequenceInto(Vector & s, ReadBuffer & buf)
+{
+    parseComplexEscapeSequence<Vector, void>(s, buf);
+}
+
+template void parseComplexEscapeSequenceInto<PaddedPODArray<UInt8>>(PaddedPODArray<UInt8> & s, ReadBuffer & buf);
+
 /// Whether all four characters are hexadecimal digits. `unhex` maps any other character to `0xff`,
 /// so this costs four table lookups and a single comparison, without a branch per character.
 static inline bool isHex4(const char * data)

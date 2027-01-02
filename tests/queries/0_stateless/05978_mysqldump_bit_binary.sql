@@ -35,3 +35,12 @@ $$);
 SELECT b FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BIT(64) NOT NULL);
 INSERT INTO `t` VALUES (_binary 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ');
 $$); -- { serverError INCORRECT_DATA }
+
+-- An unknown escape in a BIT value is the character itself, as in MySQL.
+SELECT b FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BIT(8) NOT NULL);
+INSERT INTO `t` VALUES (_binary '\N'),(_binary '\q'),(_binary '\Z');
+$$);
+
+SELECT b FROM format(MySQLDump, $$CREATE TABLE `t` (`b` BIT(64) NOT NULL);
+INSERT INTO `t` VALUES (_binary '1234567\q');
+$$);
