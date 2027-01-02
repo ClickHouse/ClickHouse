@@ -54,16 +54,27 @@ static NO_INLINE size_t countRowsOfVariantsUntilInvalidRow(
     size_t * expected_variant_sizes,
     size_t num_variants)
 {
-    for (size_t i = 0; i != rows; ++i)
+    size_t i = 0;
+    while (i != rows)
     {
-        size_t local_discr = local_discriminators[i];
-        if (local_discr == ColumnVariant::NULL_DISCRIMINATOR)
+        if (rows - i >= ColumnVariant::DISCRIMINATORS_BLOCK_SIZE && ColumnVariant::isBlockOfNullDiscriminators(local_discriminators + i))
+        {
+            i += ColumnVariant::DISCRIMINATORS_BLOCK_SIZE;
             continue;
+        }
 
-        if (local_discr >= num_variants || offsets[i] >= actual_variant_sizes[local_discr])
-            return i;
+        size_t block_end = std::min(rows, i + ColumnVariant::DISCRIMINATORS_BLOCK_SIZE);
+        for (; i != block_end; ++i)
+        {
+            size_t local_discr = local_discriminators[i];
+            if (local_discr == ColumnVariant::NULL_DISCRIMINATOR)
+                continue;
 
-        ++expected_variant_sizes[local_discr];
+            if (local_discr >= num_variants || offsets[i] >= actual_variant_sizes[local_discr])
+                return i;
+
+            ++expected_variant_sizes[local_discr];
+        }
     }
 
     return rows;
