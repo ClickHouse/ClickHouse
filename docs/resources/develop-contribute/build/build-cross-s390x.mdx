@@ -33,6 +33,19 @@ Finish pending insert retries before upgrading, since block IDs can change for `
 
 The s390x reader checks all buckets for affected `Map` keys because older parts can store them in a different bucket. Rewrite old parts on s390x before moving them to another architecture. To replace legacy big-endian column statistics that the new reader ignores, run `ALTER TABLE db.table MATERIALIZE STATISTICS ALL`.
 
+### Bloom filter skip indexes {#s390x-bloom-filter-skip-indexes}
+
+Before version 27.1, s390x builds stored skip indexes of the types `bloom_filter`, `ngrambf_v1`, `tokenbf_v1` and `sparse_grams` in a machine-specific layout. Since version 27.1, they use the same little-endian layout as x86 and ARM. The index files do not tell which layout they have, so a query that uses an old index can fail or silently miss rows.
+
+After upgrading, set `use_skip_indexes = 0` and rebuild each of these indexes:
+
+```sql
+ALTER TABLE db.table CLEAR INDEX name;
+ALTER TABLE db.table MATERIALIZE INDEX name;
+```
+
+Do not skip `CLEAR INDEX`: `MATERIALIZE INDEX` alone can keep the old index of a part. Enable skip indexes again when both mutations have finished.
+
 ## Building ClickHouse for s390x {#building-clickhouse-for-s390x}
 
 s390x, as other platforms, builds OpenSSL as a static library. If you want to build with dynamic OpenSSL, you need to pass `-DENABLE_OPENSSL_DYNAMIC=1` to CMake.

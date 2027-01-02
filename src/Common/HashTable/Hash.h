@@ -254,9 +254,11 @@ inline size_t DefaultHash64(T key)
     }
     else if constexpr (std::is_same_v<T, DB::UUID> || std::is_same_v<T, DB::IPv6>)
     {
-        return intHash64(
-            static_cast<UInt64>(key.toUnderType()) ^
-            static_cast<UInt64>(key.toUnderType() >> 64));
+        UInt64 folded = static_cast<UInt64>(key.toUnderType()) ^ static_cast<UInt64>(key.toUnderType() >> 64);
+        /// `IPv6` holds bytes in network order on every platform, and the hash goes into the index files.
+        if constexpr (std::is_same_v<T, DB::IPv6> && std::endian::native == std::endian::big)
+            folded = std::byteswap(folded);
+        return intHash64(folded);
     }
     else if constexpr (is_big_int_v<T> && sizeof(T) == 32)
     {
