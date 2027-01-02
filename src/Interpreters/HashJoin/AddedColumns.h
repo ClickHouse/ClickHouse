@@ -192,6 +192,8 @@ public:
             addColumn(join.rightAsofKeyType());
             right_indexes.push_back(join.rightAsofKeySavedPosition());
             left_asof_key = left_asof_key_;
+            if (const auto & tolerance = join.getJoinSpec().asof_tolerance)
+                asof_tolerance = &*tolerance;
         }
 
         const Block & saved_sample = join.savedBlockSample();
@@ -243,6 +245,7 @@ public:
     }
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
+    [[nodiscard]] const AsofToleranceLimit * asofTolerance() const { return asof_tolerance; }
 
     const Columns & left_columns;
     const HashJoinMixedCondition * mixed_condition;
@@ -326,6 +329,7 @@ private:
 
     /// for ASOF
     const IColumn * left_asof_key = nullptr;
+    const AsofToleranceLimit * asof_tolerance = nullptr;
 
     void addColumn(const DataTypePtr & type)
     {

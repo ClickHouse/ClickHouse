@@ -14,6 +14,7 @@
 #include <Columns/IColumn.h>
 #include <Core/Joins.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/AsofTolerance.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 #include <Interpreters/RowDataStore.h>
@@ -175,7 +176,7 @@ public:
             __builtin_prefetch(row_refs.data(), 0, 3);
     }
 
-    const RowRef * findAsof(const IColumn & asof_column, size_t row_num) override
+    const RowRef * findAsof(const IColumn & asof_column, size_t row_num, const AsofToleranceLimit * tolerance) override
     {
         sort();
 
@@ -196,6 +197,10 @@ public:
             if (pos == entries.size())
                 return nullptr;
         }
+
+        /// this is the closest row, so no other row is in the tolerance
+        if (tolerance && !(take_last ? tolerance->contains(k, entries[pos].value) : tolerance->contains(entries[pos].value, k)))
+            return nullptr;
 
         size_t row_ref_index = entries[pos].row_ref_index;
         return &row_refs[row_ref_index];

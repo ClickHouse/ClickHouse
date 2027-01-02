@@ -603,6 +603,8 @@ void calculateHashTableCacheKeys(
             /// inequalities must not share collected statistics.
             if (join_spec.strictness == JoinStrictness::Asof)
                 frame.hash.update(static_cast<uint8_t>(join_spec.asof));
+            if (join_spec.asof_tolerance)
+                frame.hash.update(join_spec.asof_tolerance->ticks);
             frame.hash.update(parameters.join_use_nulls);
             /// The residual on-clause predicate is a DAG whose node names come from
             /// `calculateActionNodeName` and are therefore branch-local; hash what it computes instead.

@@ -2811,6 +2811,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     std::optional<InequalityJoinPlanDescription> inequality_join_description;
     VectorWithMemoryTracking<JoinClauseNodes> join_clauses;
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::None;
+    std::optional<AsofToleranceLimit> asof_tolerance;
     if (!is_join_without_expression && !folded_predicate_value)
     {
         /// The position of `inequality` in the `join_algorithm` list sets its priority: listed first,
@@ -2922,6 +2923,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
             used_expressions.push_back(rhs);
 
             asof_inequality = *asof_inequality_op;
+            if (join_operator.asof_tolerance)
+                asof_tolerance = join_operator.asof_tolerance->prepare(lhs.getType());
             join_clauses.front().keys.push_back({lhs.getNode(), rhs.getNode(), /*null_safe=*/ false});
         }
         if (found_asof_predicate_it == join_expression.end())
@@ -3384,6 +3387,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
         spec->set_operation = join_operator.set_operation;
         spec->clauses = bindJoinClauses(join_clauses, pre_join_columns);
         spec->asof = asof_inequality;
+        spec->asof_tolerance = asof_tolerance;
         if (mixed_join_expression)
             spec->mixed = bindJoinPredicate(std::move(mixed_join_expression), mixed_join_expression_inputs, pre_join_columns);
         if (prepared_join_storage.storage_join)
@@ -4408,12 +4412,14 @@ void registerJoinStep(QueryPlanStepRegistry & registry)
     /// Version 1 adds the set operation of the join. Version 2 adds the side of every input of the join.
     /// Version 3 adds the source relations assigned to expressions that read no input.
     /// Version 4 adds the position of the column that each input reads on its side.
+    /// version 5 adds the tolerance of an asof join
     const QueryPlanStepRegistry::StepVersions versions{
         {0, 0},
         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES},
         {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS},
-        {4, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_POSITIONS}};
+        {4, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_POSITIONS},
+        {5, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ASOF_TOLERANCE}};
     registry.registerStep("Join", JoinStepLogical::deserialize, versions);
 }
 

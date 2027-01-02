@@ -5,6 +5,7 @@
 #include <Core/Joins.h>
 #include <Core/Names.h>
 #include <Core/Types.h>
+#include <Interpreters/AsofTolerance.h>
 #include <Interpreters/BoundJoinPredicate.h>
 
 #include <memory>
@@ -47,6 +48,7 @@ struct JoinSpec
     VectorWithMemoryTracking<JoinClauseSpec> clauses;
     /// The comparison of the last key of an `ASOF` join.
     ASOFJoinInequality asof = ASOFJoinInequality::None;
+    std::optional<AsofToleranceLimit> asof_tolerance;
     /// A condition on a pair of rows that a clause matches.
     std::optional<BoundJoinPredicate> mixed;
     /// The source of each column of `result_header`.

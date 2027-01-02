@@ -41,7 +41,7 @@ struct JoinKeyRow
     JoinKeyRow(const FullMergeJoinCursor & cursor, size_t pos);
 
     [[nodiscard]] bool equals(const FullMergeJoinCursor & cursor) const;
-    [[nodiscard]] bool asofMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality) const;
+    [[nodiscard]] bool asofMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality, const std::optional<AsofToleranceLimit> & tolerance) const;
 
     void reset();
 
@@ -190,9 +190,10 @@ public:
     {
         if (value.empty())
             return false;
-        return key.asofMatch(cursor, asof_inequality);
+        return key.asofMatch(cursor, asof_inequality, tolerance);
     }
 
+    std::optional<AsofToleranceLimit> tolerance;
     JoinKeyRow key;
     Chunk value;
     size_t value_row = 0;
