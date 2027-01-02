@@ -1,0 +1,36 @@
+direct	44
+quoted name	44
+dotted name	44
+function in a function	45
+function passed by name	45
+in a lambda	45
+callable alias with the name of the subcolumn	45
+omitted columns without a default	0
+omitted in some rows	44	{'x.y':11}	(44)
+omitted in some rows	46	{'x.y':12}	(46)
+omitted in some rows	45	{'x.y':13}	(45)
+omitted in some rows	46	{'x.y':13}	(46)
+omitted in some rows	5	{'x.y':13}	(46)
+the column of the Map reads the default	44	{'x.y':44}
+the column of the Map reads the default	7	{'x.y':7}
+parameter with the name of a column	3	(3,3)
+parameter with the name of a column	100	(100,100)
+column omitted in some rows	11
+column omitted in some rows	8
+column with the name of a function	7	7
+column with the name of a function	4	4
+alias with the name of a function	7	7
+alias with the name of a function	4	4
+parameter with the name of a function	7	7
+parameter with the name of a function	4	4
+lambda with the name of a function	7	7
+lambda with the name of a function	4	4
+alias of a lambda with the name of a function	7	7
+alias of a lambda with the name of a function	4	4
+table	1	45	11
+table	2	45	13
+table	3	47	13
+random value	20
+Lazily read columns: lazy
+random value with a setting of the server	20
+Lazily read columns: lazy

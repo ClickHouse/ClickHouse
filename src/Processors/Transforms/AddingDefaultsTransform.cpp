@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -19,6 +20,7 @@
 
 #include <Core/callOnTypeIndex.h>
 #include <Core/BlockMissingValues.h>
+#include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -35,6 +37,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool prefer_column_name_to_alias;
+}
 
 namespace ErrorCodes
 {
@@ -223,11 +230,12 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
         columns_needing_defaults_set.insert(col_name);
 
+    const bool prefer_column_name_to_alias = context->getSettingsRef()[Setting::prefer_column_name_to_alias];
     NameSet read_by_defaults;
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
     {
         NameSet deps;
-        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
+        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns, prefer_column_name_to_alias))
         {
             if (columns_needing_defaults_set.contains(read))
                 deps.insert(read);

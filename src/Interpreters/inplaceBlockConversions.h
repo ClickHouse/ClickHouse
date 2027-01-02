@@ -53,17 +53,22 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.
 NameSet getColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns);
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const ColumnDefaults & column_defaults,
+    const Block & available_columns,
+    bool prefer_column_name_to_alias);
 
 /// For each `Nested` structure with no member in `block`, the member of `required_columns` with a `DEFAULT` or
 /// `MATERIALIZED` expression whose array sizes its members without a default take. The source must not read the
 /// missing members without a default, also through the default of a column in `block` that `null_as_default` evaluates.
 /// A structure that any default reads as a whole gets no source.
 NameToNameMap getNestedSizesSources(
-    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default,
+    ContextPtr context);
 
 /// Adds a default to `Nested` members in `header` without one, sized by a member that has one, see `getNestedSizesSources`.
-void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header, ContextPtr context);
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,

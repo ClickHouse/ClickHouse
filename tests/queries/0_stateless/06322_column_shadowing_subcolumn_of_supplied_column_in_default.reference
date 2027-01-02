@@ -1,0 +1,83 @@
+-- a stored column, the element has another type than the values of the Map
+1	{'x.y':11}	(44)	44	44
+2	{'x.y':12}	(45)	45	45
+-- an EPHEMERAL column, the element has another type than the values of the Map
+1	{'x.y':11}	44
+2	{'x.y':12}	45
+-- an EPHEMERAL column, the inserted column is Nullable
+1	{'x.y':11}	44	44
+-- an EPHEMERAL column, the element is LowCardinality
+1	{'x.y':11}	44
+-- a stored column next to a JSON column, the inserted column is Nullable
+1	88	88	88
+2	0	0	0
+-- the value of an expired column TTL
+1	{'x.y':11}	44
+2	{'x.y':12}	200
+-- a column that the part lacks, without a default
+1
+(0)	1
+-- defaults that read each other through a subcolumn
+2	(44)	44
+-- the same names in the defaults
+Row 1:
+──────
+id:                             1
+p:                              [7]
+q:                              [7]
+__subcolumn_0:                  1000
+value_alias:                    31
+value_alias_in_another_default: 1
+callable_alias:                 44
+call_in_another_default:        43
+parameter:                      2002
+-- the alias getSubcolumn of an identifier that is a lambda and a column, in a lambda with the parameter getSubcolumn
+1	63	73	63
+2	63	73	63
+-- an alias in the default has the name of the subcolumn
+1	86	86	88	2000	1044
+2	87	87	90	2000	1045
+3	88	88	92	2000	1046
+-- an alias in another default has the name of the subcolumn, that default is calculated or not
+1	2000	44
+2	0	44
+3	1044	44
+-- an alias in the default has the name of the subcolumn of an omitted EPHEMERAL column
+1	86	2000
+2	86	2000
+3	86	1044
+4	86	2000
+5	49	2000
+6	86	2000
+7	49	1007
+8	86	1044
+-- such an alias next to a subcolumn of a column with a non-deterministic default, both missing in the part
+20	20
+Lazily read columns: lazy
+-- an alias of a value binds the name, so the parent can read the column
+1	77	77
+2	84	84
+-- an alias of a value has the name of the subcolumn, so the omitted EPHEMERAL column with the alias s is not calculated
+1	91	91	92
+2	91	91	92
+3	0	91	92
+4	91	91	92
+-- the expression of such an alias reads the subcolumn of the omitted EPHEMERAL column
+1	90
+2	90
+3	92
+4	90
+-- the alias of an identifier that is a lambda does not bind the name
+1	47
+2	10
+3	47
+-- the lambda is in another default
+1	1	46	9
+2	1	45	8
+-- the alias of a parameter with the name of a lambda binds the name, so the parent can read the column
+1	77	77
+2	85	85
+-- the sizes of a Nested column with prefer_column_name_to_alias
+1	[]	[]
+2	[]	[]
+3	[0,1]	[5,6]
