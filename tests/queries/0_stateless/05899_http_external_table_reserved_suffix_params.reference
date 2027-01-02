@@ -1,0 +1,8 @@
+Query parameters of the dynamic handler
+a	1	b	c	d	6
+Parameters declared by a handler
+a	1	b	c	d	6
+Query parameters passed to a handler
+a	1	b	c	d	6
+The metadata of a compressed external table is still not a setting
+6
