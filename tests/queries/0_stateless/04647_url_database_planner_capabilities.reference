@@ -9,3 +9,5 @@ prewhere-hive-col-rejected
 1000
 --- the optimized count reads much less data than the full read (documents the mechanism)
 1
+--- supportsOptimizationToMapKeysAndValuesSubcolumns is forwarded: mapKeys() reads only the keys
+column_name: m.keys
