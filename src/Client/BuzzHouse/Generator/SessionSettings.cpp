@@ -2878,6 +2878,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "iceberg_data_file_size_upper_threshold_compaction",
            "iceberg_insert_manifest_target_size_bytes",
            "iceberg_insert_max_bytes_in_data_file",
+           "iceberg_insert_max_partition_buffer_bytes",
            "iceberg_insert_max_sort_buffer_bytes",
            "input_format_pcap_prefer_block_bytes",
            "log_query_plans_max_size",
