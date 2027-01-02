@@ -51,8 +51,11 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// The thread thaws when those extra bytes per distinct key exceed a bound, so heavier keys and
 /// arguments make it thaw sooner. With several input streams, the staged records must also account
 /// for a substantial share of the thread's rows. A table that absorbs nearly every row in place
-/// loses little to a few repeated misses. If at least half the threads that froze a table thaw it,
-/// the hash-table statistics remember that verdict so later runs of the query start thawed.
+/// loses little to a few repeated misses. Once at least half of the threads that froze thawed on that
+/// evidence, a frozen thread whose staged records repeat their keys more than twice thaws as well, with
+/// neither the bound nor the share: its stream is cut from the same scan. If at least half the threads
+/// that froze a table thaw it, the hash-table statistics remember that verdict so later runs of the
+/// query start thawed.
 ///
 /// Over the external-aggregation threshold a thread writes staged records, completed tables and its
 /// current table to disk when each write frees enough memory. A frozen current table takes no new keys,

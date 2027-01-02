@@ -1,0 +1,13 @@
+<test>
+    <!-- The first run (no hash-table statistics) of an aggregation in which some threads of the adaptive aggregator thaw
+         early and the others late. The number of threads, not the cores of the runner, decides how the scan is cut
+         between them. The free-memory cap of the thread count is off, as it would lower the thread count to the free
+         memory of the runner. The filter on the primary key keeps about 20 million rows, so that the data and the hash
+         tables fit into the page cache and the memory of the runner. -->
+    <settings>
+        <max_threads>16</max_threads>
+        <max_threads_min_free_memory_per_thread>0</max_threads_min_free_memory_per_thread>
+        <collect_hash_table_stats_during_aggregation>0</collect_hash_table_stats_during_aggregation>
+    </settings>
+    <query>SELECT UserID, uniq(URL) FROM hits_100m_single WHERE CounterID &lt; 50000 GROUP BY UserID FORMAT Null</query>
+</test>
