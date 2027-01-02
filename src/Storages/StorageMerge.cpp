@@ -846,6 +846,17 @@ const ActionsDAG::Node & addCastWithTupleElementsByPosition(
     return dag.addCast(to_named, to, {}, context);
 }
 
+/// The same cast in a query tree.
+QueryTreeNodePtr buildCastWithTupleElementsByPosition(QueryTreeNodePtr node, const DataTypePtr & to, const ContextPtr & context)
+{
+    if (const auto named = nameTupleElementsByPosition(node->getResultType(), to))
+    {
+        node = buildCastFunction(node, named->first, context);
+        node = buildCastFunction(node, named->second, context);
+    }
+    return buildCastFunction(node, to, context);
+}
+
 using MergeColumnTypes = UnorderedMapWithMemoryTracking<String, std::pair<DataTypePtr, DataTypePtr>>;
 
 /// Wraps every reference to a column of `table_expression` named in `types` into a cast to its `Merge` type. Subqueries are other scopes.
@@ -2241,6 +2252,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         const auto & storage_columns = storage_snapshot_->metadata->getColumns();
 
         std::unordered_map<std::string, QueryTreeNodePtr> column_name_to_node;
+        std::unordered_map<std::string, QueryTreeNodePtr> filter_column_name_to_node;
         for (const auto & column_name : required_column_names)
         {
             if (column_name_to_node.contains(column_name))
@@ -2384,14 +2396,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of the subcolumn {} is not found in the Merge table", column, required_column_name);
                     /// Unnamed tuples of different sizes are converted by position, as in `addCastWithTupleElementsByPosition`.
                     if (!argument->getResultType()->equals(*merge_parent->type))
-                    {
-                        if (const auto named = nameTupleElementsByPosition(argument->getResultType(), merge_parent->type))
-                        {
-                            argument = buildCastFunction(argument, named->first, modified_context);
-                            argument = buildCastFunction(argument, named->second, modified_context);
-                        }
-                        argument = buildCastFunction(argument, merge_parent->type, modified_context);
-                    }
+                        argument = buildCastWithTupleElementsByPosition(argument, merge_parent->type, modified_context);
                     auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
                     auto & arguments = get_subcolumn_node->getArguments().getNodes();
                     arguments.push_back(std::move(argument));
@@ -2430,6 +2435,12 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     visitor.visit(column_node);
 
                     column_name_to_node.emplace(column, column_node);
+                    /// A filter compares the values under the type the `Merge` table declares.
+                    auto merge_column = merge_storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+                    if (merge_column && !readKeepsStoredValues(column_type, merge_column->type))
+                        filter_column_name_to_node.emplace(
+                            column, buildCastWithTupleElementsByPosition(column_node->clone(), merge_column->type, modified_context));
+                    /// `aliases` keeps the child's type: `convertAndFilterSourceStream` converts the output to the `Merge` type.
                     aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
                     add_subcolumn_of_owning_alias();
                 }
@@ -2474,6 +2485,16 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
                 castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
+        }
+
+        /// Only filters are cast: the output is converted later, and a cast in the projection would define the alias twice.
+        if (!filter_column_name_to_node.empty())
+        {
+            auto & query_node = modified_query_info.query_tree->as<QueryNode &>();
+            if (query_node.hasPrewhere())
+                replaceColumns(query_node.getPrewhere(), replacement_table_expression, filter_column_name_to_node);
+            if (query_node.hasWhere())
+                replaceColumns(query_node.getWhere(), replacement_table_expression, filter_column_name_to_node);
         }
 
         if (!column_name_to_node.empty())
