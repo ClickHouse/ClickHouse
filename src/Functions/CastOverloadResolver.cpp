@@ -112,7 +112,13 @@ static void validateNestedTypesForAccurateCastOrNull(const DataTypePtr & type)
 struct FunctionConvertSettings;
 using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings>;
 
-ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone);
+ColumnPtr castColumnWithInitiatorTimeZone(
+    ColumnWithTypeAndName source,
+    const DataTypePtr & result_type,
+    std::string_view time_zone,
+    const FunctionConvertSettingsPtr & convert_settings);
+
+void updateFunctionConvertSettingsHash(const FunctionConvertSettingsPtr & settings, SipHash & hash);
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
@@ -385,7 +391,12 @@ class FunctionCastColumn final : public IFunction
 {
 public:
     static constexpr auto name = "__castColumn";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionCastColumn>(); }
+    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionCastColumn>(context); }
+
+    explicit FunctionCastColumn(const ContextPtr & context)
+        : convert_settings(createFunctionConvertSettings(context, FormatSettings::DateTimeOverflowBehavior::Saturate))
+    {
+    }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
@@ -397,6 +408,11 @@ public:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    void updateHash(SipHash & hash) const override
+    {
+        updateFunctionConvertSettingsHash(convert_settings, hash);
+    }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -415,8 +431,11 @@ public:
         if (argument.type->equals(*result_type))
             return castColumn(argument, result_type);
 
-        return castColumnWithInitiatorTimeZone(argument, result_type, arguments[2].column->getDataAt(0));
+        return castColumnWithInitiatorTimeZone(argument, result_type, arguments[2].column->getDataAt(0), convert_settings);
     }
+
+private:
+    FunctionConvertSettingsPtr convert_settings;
 };
 
 REGISTER_FUNCTION(CastOverloadResolvers)

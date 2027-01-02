@@ -2358,8 +2358,8 @@ bool StorageDistributed::hasSameShardingKeyForColocatedRead(
 
     /// When `prefer_localhost_replica = 1` with a local shard, or `serialize_query_plan = 1` (without
     /// `distributed_group_by_no_merge`), the original distributed read builds local shard plans through
-    /// `createLocalPlan` -> `addConvertingActions`, whose conversions use the query context (unlike
-    /// remote reads' context-independent `castColumn`). Skip localization to keep identical semantics.
+    /// `createLocalPlan` -> `addConvertingActions`, which may differ from `RemoteQueryExecutor::adaptBlockStructure`
+    /// (`castColumn`). Skip localization to keep identical semantics.
     if ((query_settings[Setting::prefer_localhost_replica] && cluster->getLocalShardCount() > 0)
         || (query_settings[Setting::serialize_query_plan] && !query_settings[Setting::distributed_group_by_no_merge]))
         return false;

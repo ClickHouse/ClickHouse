@@ -5184,15 +5184,27 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 
 }
 
-ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone)
+ColumnPtr castColumnWithInitiatorTimeZone(
+    ColumnWithTypeAndName source,
+    const DataTypePtr & result_type,
+    std::string_view time_zone,
+    const FunctionConvertSettingsPtr & convert_settings)
 {
-    auto settings = std::make_shared<FunctionConvertSettings>(nullptr, FormatSettings::DateTimeOverflowBehavior::Saturate);
+    auto settings = convert_settings
+        ? std::make_shared<FunctionConvertSettings>(*convert_settings)
+        : std::make_shared<FunctionConvertSettings>(nullptr, FormatSettings::DateTimeOverflowBehavior::Saturate);
     const auto & initiator_time_zone = DateLUT::instance(time_zone);
     /// A timestamp inferred while parsing a `String` into `JSON` has no source type to rewrite.
     settings->format_settings.session_time_zone = &initiator_time_zone;
     settings->format_settings.initiator_time_zone = &initiator_time_zone;
     source.type = detail::withInitiatorTimeZone(source.type, initiator_time_zone);
     return detail::castColumnWithSettings(source, result_type, settings, CastType::nonAccurate);
+}
+
+void updateFunctionConvertSettingsHash(const FunctionConvertSettingsPtr & settings, SipHash & hash)
+{
+    if (settings)
+        settings->updateHash(hash);
 }
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(

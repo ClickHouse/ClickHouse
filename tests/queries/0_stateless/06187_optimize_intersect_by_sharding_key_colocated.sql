@@ -520,7 +520,7 @@ SELECT count() FROM (
 ) SETTINGS optimize_intersect_by_sharding_key = 1;
 
 -- The implicit time zone must come from the initiator at query time, not from the shard table at creation.
--- An explicit `UTC` and the default `castColumn` fractional formatting must be preserved.
+-- An explicit `UTC` and the session's `date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands` must be preserved.
 SET session_timezone = 'UTC', allow_suspicious_low_cardinality_types = 1;
 CREATE TABLE shard_0.l_local_dt_06187
 (
@@ -584,6 +584,66 @@ SELECT countIf(explain LIKE '%ReadFromRemote%') FROM (
 );
 SET session_timezone = DEFAULT, allow_suspicious_low_cardinality_types = DEFAULT;
 SET date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands = DEFAULT;
+
+-- Context-aware conversion settings must match `RemoteQueryExecutor::adaptBlockStructure`.
+-- Here `cast_string_to_dynamic_use_inference = 1` parses physical `String` ('1') as `Int64(1)` inside
+-- `Dynamic`, so it matches an `Int64(1)` `Dynamic` value in the other arm.
+SELECT 'dynamic_string_inference';
+CREATE TABLE shard_0.dyn_str_local_06187 (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.dyn_str_local_06187 AS shard_0.dyn_str_local_06187;
+CREATE TABLE shard_0.dyn_int_local_06187 (k UInt64, v Dynamic) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.dyn_int_local_06187 AS shard_0.dyn_int_local_06187;
+
+INSERT INTO shard_0.dyn_str_local_06187 VALUES (0, '1'), (2, 'not_a_number');
+INSERT INTO shard_1.dyn_str_local_06187 VALUES (1, '1');
+INSERT INTO shard_0.dyn_int_local_06187 VALUES (0, toInt64(1)::Dynamic), (2, toInt64(2)::Dynamic);
+INSERT INTO shard_1.dyn_int_local_06187 VALUES (1, toInt64(1)::Dynamic);
+
+CREATE TABLE dyn_str_dist_06187 (k UInt64, v Dynamic)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'dyn_str_local_06187', k);
+CREATE TABLE dyn_int_dist_06187 (k UInt64, v Dynamic)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'dyn_int_local_06187', k);
+
+SET cast_string_to_dynamic_use_inference = 1;
+SELECT countIf(explain LIKE '%ReadFromRemote%') FROM (
+    EXPLAIN
+    SELECT k, v FROM dyn_str_dist_06187
+    INTERSECT ALL
+    SELECT k, v FROM dyn_int_dist_06187
+    SETTINGS optimize_intersect_by_sharding_key = 1
+);
+SELECT k, v, dynamicType(v) FROM (
+    SELECT k, v FROM dyn_str_dist_06187
+    INTERSECT ALL
+    SELECT k, v FROM dyn_int_dist_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 0;
+SELECT k, v, dynamicType(v) FROM (
+    SELECT k, v FROM dyn_str_dist_06187
+    INTERSECT ALL
+    SELECT k, v FROM dyn_int_dist_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 1;
+SELECT k, v, dynamicType(v) FROM (
+    SELECT k, v FROM dyn_str_dist_06187
+    INTERSECT DISTINCT
+    SELECT k, v FROM dyn_int_dist_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 0;
+SELECT k, v, dynamicType(v) FROM (
+    SELECT k, v FROM dyn_str_dist_06187
+    INTERSECT DISTINCT
+    SELECT k, v FROM dyn_int_dist_06187
+) ORDER BY k
+SETTINGS optimize_intersect_by_sharding_key = 1;
+SET cast_string_to_dynamic_use_inference = DEFAULT;
+
+DROP TABLE dyn_str_dist_06187;
+DROP TABLE dyn_int_dist_06187;
+DROP TABLE shard_0.dyn_str_local_06187;
+DROP TABLE shard_1.dyn_str_local_06187;
+DROP TABLE shard_0.dyn_int_local_06187;
+DROP TABLE shard_1.dyn_int_local_06187;
 
 DROP TABLE l_dist_06187;
 DROP TABLE r_dist_06187;

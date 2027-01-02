@@ -6787,8 +6787,14 @@ private:
 }
 
 
-/// Apply the same context-free conversion as `castColumn` to the types a remote read would reconstruct.
-ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone);
+/// Apply the same context-aware conversion as `castColumn` to the types a remote read would reconstruct.
+ColumnPtr castColumnWithInitiatorTimeZone(
+    ColumnWithTypeAndName source,
+    const DataTypePtr & result_type,
+    std::string_view time_zone,
+    const FunctionConvertSettingsPtr & convert_settings);
+
+void updateFunctionConvertSettingsHash(const FunctionConvertSettingsPtr & settings, SipHash & hash);
 
 /// `context` may be nullptr.
 FunctionConvertSettingsPtr createFunctionConvertSettings(
