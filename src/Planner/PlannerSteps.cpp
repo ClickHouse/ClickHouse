@@ -34,6 +34,7 @@
 
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BypassExtremesSteps.h>
+#include <Processors/QueryPlan/ClusterMergingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
@@ -60,6 +61,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
+#include <Processors/Transforms/AggregatingTransform.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -940,7 +942,10 @@ void addAggregationStep(QueryPlan & query_plan,
         settings[Setting::enable_memory_bound_merging_of_aggregation_results],
         force_aggregation_in_order);
 
-    if (!query_analysis_result.aggregate_final)
+    /// `WITH CLUSTER` keeps the aggregation non-final only so that `ClusterMergingStep` can merge the
+    /// exact groups afterwards; it must still see every group, so the Top-K heap (which evicts groups
+    /// that fall outside `ORDER BY ... LIMIT`) is not allowed to prune them first.
+    if (!query_analysis_result.aggregate_final && !query_node.hasGroupByWithCluster())
         applyTopKPushdownToPartialAggregation(*aggregating_step, query_node, expression_analysis_result, query_analysis_result, settings);
 
     query_plan.addStep(std::move(aggregating_step));
@@ -1285,6 +1290,55 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
         auto cube_step = std::make_unique<CubeStep>(std::move(description), std::move(aggregation_settings));
         query_plan.addStep(std::move(cube_step));
     }
+}
+
+void addClusterMergingStepIfNeeded(QueryPlan & query_plan,
+    const AggregationAnalysisResult & aggregation_analysis_result,
+    const QueryAnalysisResult & query_analysis_result,
+    const PlannerContextPtr & planner_context)
+{
+    if (!aggregation_analysis_result.cluster_key_info.has_value())
+        return;
+
+    const auto & query_context = planner_context->getQueryContext();
+    const auto & settings = query_context->getSettingsRef();
+
+    /// The input has the states of the aggregates, not their arguments.
+    auto aggregate_descriptions = aggregation_analysis_result.aggregate_descriptions;
+    for (auto & aggregate_description : aggregate_descriptions)
+        aggregate_description.argument_names.clear();
+
+    AggregationDescription description(
+        query_plan.getCurrentHeader(),
+        aggregation_analysis_result.aggregation_keys,
+        aggregate_descriptions,
+        /*grouping_sets_=*/{},
+        {.final = true,
+         .only_merge = true,
+         .overflow_row = query_analysis_result.aggregate_overflow_row,
+         .group_by_use_nulls = settings[Setting::group_by_use_nulls]},
+        getAggregationMethods(settings));
+    auto aggregation_settings = getAggregationSettings(planner_context, aggregation_analysis_result);
+
+    /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
+    /// rows. This step only merges the resulting states of nearby keys, and its aggregates have states and
+    /// no arguments, which the adaptive setup in the `Aggregator` constructor needs (as in `RollupStep`).
+    aggregation_settings.enable_adaptive_aggregator = false;
+
+    const auto & cluster_info = *aggregation_analysis_result.cluster_key_info;
+
+    auto transform_params = std::make_shared<AggregatingTransformParams>(
+        query_plan.getCurrentHeader(),
+        makeAggregatorParams(description, aggregation_settings, /*hints=*/ {}),
+        /*final=*/true);
+
+    auto cluster_merging_step = std::make_unique<ClusterMergingStep>(
+        query_plan.getCurrentHeader(),
+        std::move(transform_params),
+        cluster_info.key_names,
+        cluster_info.distance,
+        cluster_info.dimensions);
+    query_plan.addStep(std::move(cluster_merging_step));
 }
 
 void addDistinctStep(QueryPlan & query_plan,

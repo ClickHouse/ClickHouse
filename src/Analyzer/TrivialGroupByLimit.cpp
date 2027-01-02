@@ -102,6 +102,12 @@ std::optional<UInt64> getTrivialGroupByLimit(const QueryNode & query, const Sett
         || query.isGroupByWithRollup() || query.isGroupByWithCube() || query.isGroupByWithGroupingSets())
         return std::nullopt;
 
+    /// `GROUP BY ... WITH CLUSTER` clusters the exact groups after aggregation, so it must see
+    /// all of them. Capping the aggregation at `LIMIT + OFFSET` keys would drop keys before
+    /// clustering and silently change the result.
+    if (query.hasGroupByWithCluster())
+        return std::nullopt;
+
     /// Decorrelation aggregates all evaluations of a correlated query together, so the first `LIMIT + OFFSET` keys are not per evaluation.
     if (query.isCorrelated())
         return std::nullopt;

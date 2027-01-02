@@ -35,6 +35,8 @@ class QueryNode;
   * the group `0` with the rows of `-0.`, which `WHERE` would remove.
   * Nothing is moved for `WITH CUBE`, `WITH ROLLUP`, `WITH TOTALS` and `GROUPING SETS`, because
   * there the result of `HAVING` depends on the super-aggregate rows or on the totals.
+  * Nothing is moved for `WITH CLUSTER` either: filtering the input rows before clustering would change
+  * the cluster membership.
   */
 void moveNonAggregateHavingConjunctsToWhere(
     QueryNode & query_node,

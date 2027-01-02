@@ -439,7 +439,8 @@ void moveNonAggregateHavingConjunctsToWhere(
     if (query_node.isGroupByWithCube()
         || query_node.isGroupByWithRollup()
         || query_node.isGroupByWithTotals()
-        || query_node.isGroupByWithGroupingSets())
+        || query_node.isGroupByWithGroupingSets()
+        || query_node.hasGroupByWithCluster())
         return;
 
     /// A conjunct moved to `WHERE` removes rows before the expressions computed before aggregation, like the arguments of
