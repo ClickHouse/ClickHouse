@@ -1,0 +1,6 @@
+BACKUP_CREATED
+km_truncate changed	0	0	0
+km_alter changed	50	3725	0
+RESTORED
+km_truncate restored	100	4950	100
+km_alter restored	100	4950	100
