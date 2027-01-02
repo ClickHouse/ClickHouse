@@ -3120,26 +3120,51 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
     /// explicitly, otherwise the mutation looks like it was never scheduled for no reason.
     /// The index of the queue is built only when some part actually needs such a reason.
     std::optional<UnorderedMapWithMemoryTracking<String, const LogEntry *>> entries_by_virtual_part;
-    auto find_producing_entry = [&](const String & part_name) -> const LogEntry *
+    /// For each source part of an executing `MUTATE_PART`, the maximum data version of its result.
+    /// Such an entry can fetch the mutated part without waiting for the source part to be created.
+    UnorderedMapWithMemoryTracking<String, Int64> executing_mutation_versions_by_source_part;
+    auto build_queue_index = [&]
     {
-        if (!entries_by_virtual_part)
+        if (entries_by_virtual_part)
+            return;
+
+        entries_by_virtual_part.emplace();
+        for (const auto & queue_entry : queue)
         {
-            entries_by_virtual_part.emplace();
-            for (const auto & queue_entry : queue)
+            if (queue_entry->type == LogEntry::MUTATE_PART && queue_entry->currently_executing && queue_entry->source_parts.size() == 1)
             {
-                for (const String & virtual_part_name : queue_entry->getVirtualPartNames(format_version))
-                {
-                    /// Several entries can produce the same part (e.g. after cloning a replica).
-                    /// Prefer the one which is executing now: it is the one which will create the part.
-                    auto [it, inserted] = entries_by_virtual_part->emplace(virtual_part_name, queue_entry.get());
-                    if (!inserted && !it->second->currently_executing && queue_entry->currently_executing)
-                        it->second = queue_entry.get();
-                }
+                Int64 new_data_version = MergeTreePartInfo::fromPartName(queue_entry->new_part_name, format_version).getDataVersion();
+                auto [it, inserted] = executing_mutation_versions_by_source_part.emplace(queue_entry->source_parts[0], new_data_version);
+                if (!inserted)
+                    it->second = std::max(it->second, new_data_version);
+            }
+
+            for (const String & virtual_part_name : queue_entry->getVirtualPartNames(format_version))
+            {
+                /// Several entries can produce the same part (e.g. after cloning a replica).
+                /// Prefer the one which is executing now: it is the one which will create the part.
+                auto [it, inserted] = entries_by_virtual_part->emplace(virtual_part_name, queue_entry.get());
+                if (!inserted && !it->second->currently_executing && queue_entry->currently_executing)
+                    it->second = queue_entry.get();
             }
         }
+    };
 
+    auto find_producing_entry = [&](const String & part_name) -> const LogEntry *
+    {
+        build_queue_index();
         auto it = entries_by_virtual_part->find(part_name);
         return it == entries_by_virtual_part->end() ? nullptr : it->second;
+    };
+
+    auto is_covered_by_executing_mutation = [&](const String & part_name, const MergeTreePartInfo & part_info, const ReplicatedMergeTreeMutationEntry & mutation_entry)
+    {
+        build_queue_index();
+        auto it = executing_mutation_versions_by_source_part.find(part_name);
+        if (it == executing_mutation_versions_by_source_part.end())
+            return false;
+        auto block_it = mutation_entry.block_numbers.find(part_info.getPartitionId());
+        return block_it != mutation_entry.block_numbers.end() && it->second >= block_it->second;
     };
 
     std::vector<MergeTreeMutationStatus> result;
@@ -3184,9 +3209,23 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
                     /// Check for a local part or an active covering part as in `StorageReplicatedMergeTree::executeLogEntry`.
                     /// Do it before looking for the producing entry, so the queue index is not built for existing parts.
                     const auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
-                    if (auto parts_lock = storage.readLockParts();
-                        storage.getPartIfExistsUnlocked(part_info, {MergeTreeDataPartState::PreActive}, parts_lock)
-                        || storage.getActiveContainingPart(part_info, MergeTreeDataPartState::Active, parts_lock))
+                    bool is_pre_active = false;
+                    {
+                        auto parts_lock = storage.readLockParts();
+                        if (storage.getActiveContainingPart(part_info, MergeTreeDataPartState::Active, parts_lock))
+                            continue;
+                        is_pre_active = storage.getPartIfExistsUnlocked(part_info, {MergeTreeDataPartState::PreActive}, parts_lock) != nullptr;
+                    }
+
+                    /// The part is created but is waiting for its commit: mutations can be assigned only for active parts.
+                    if (is_pre_active)
+                    {
+                        parts_postpone_reasons_map[part_name] = PostponeReasons::PART_NOT_COMMITTED_YET;
+                        continue;
+                    }
+
+                    /// An executing `MUTATE_PART` can fetch the mutated part without waiting for the source part.
+                    if (is_covered_by_executing_mutation(part_name, part_info, entry))
                         continue;
 
                     const LogEntry * producing_entry = find_producing_entry(part_name);
@@ -3198,7 +3237,8 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
                     if (producing_entry->currently_executing)
                         reason += ", which is executing now";
                     else if (!producing_entry->postpone_reason.empty())
-                        reason += fmt::format(", which is postponed: {}", producing_entry->postpone_reason);
+                        /// `postpone_reason` is not cleared when a retry starts, so it may be outdated.
+                        reason += fmt::format(", last postponed because: {}", producing_entry->postpone_reason);
 
                     parts_postpone_reasons_map[part_name] = std::move(reason);
                 }

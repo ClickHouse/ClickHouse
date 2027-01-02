@@ -25,6 +25,7 @@ namespace PostponeReasons
     inline constexpr auto PENDING_LIGHTWEIGHT_UPDATE = "Lightweight update with a lower block number is not committed yet";
     inline constexpr auto UNREGISTERED_MUTATION = "Mutation with a lower block number is not registered yet";
     inline constexpr auto PART_NOT_CREATED_YET = "Part is not created yet, waiting for queue entry";
+    inline constexpr auto PART_NOT_COMMITTED_YET = "Part is created but is not committed yet";
 
     /// Special key in parts_postpone_reasons map indicating the reason applies to all parts
     inline constexpr auto ALL_PARTS_KEY = "all_parts";
