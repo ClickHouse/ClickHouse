@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/isLocalAddress.h>
+#include <Common/parseAddress.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromFile.h>
@@ -151,6 +152,16 @@ ReadAheadSettings buildReadAheadSettings(const KeeperContextPtr & keeper_context
 
 }
 
+void KeeperStateManager::validateHosts(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix)
+{
+    /// Walks the keys as `parseServersConfiguration` does; any other error is left to it.
+    Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys(config_prefix + ".raft_configuration", keys);
+    for (const auto & server_key : keys)
+        if (startsWith(server_key, "server"))
+            getHostFromConfig(config, config_prefix + ".raft_configuration." + server_key + ".hostname");
+}
+
 /// this function is quite long because it contains a lot of sanity checks in config:
 /// 1. No duplicate endpoints
 /// 2. No "localhost" or "127.0.0.1" or another local addresses mixed with normal addresses
@@ -194,7 +205,7 @@ KeeperStateManager::parseServersConfiguration(const Poco::Util::AbstractConfigur
         }
 
         int new_server_id = config.getInt(full_prefix + ".id");
-        std::string hostname = config.getString(full_prefix + ".hostname");
+        std::string hostname = getHostFromConfig(config, full_prefix + ".hostname");
         int port = config.getInt(full_prefix + ".port");
         bool can_become_leader = config.getBool(full_prefix + ".can_become_leader", true);
         int32_t priority = config.getInt(full_prefix + ".priority", 1);
