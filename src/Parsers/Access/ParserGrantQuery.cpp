@@ -715,6 +715,7 @@ Examples of how this hierarchy is treated:
 - The `ATTACH` operation needs the [CREATE](#create) privilege.
 - The `DETACH` operation needs the [DROP](#drop) privilege.
 - To stop mutation by the [KILL MUTATION](/reference/statements/kill#kill-mutation) query, you need to have a privilege to start this mutation. For example, if you want to stop the `ALTER UPDATE` query, you need the `ALTER UPDATE`, `ALTER TABLE`, or `ALTER` privilege.
+- Since version 27.1, `ALTER TABLE ... ADD INDEX` (also as `CREATE INDEX`), `ADD PROJECTION`, `ADD CONSTRAINT` and `MODIFY CONSTRAINT` also need the `SELECT` privilege on the columns that the new expression reads. The same holds for `MODIFY TTL` and for the default expression and the TTL of a column. They need it on the whole table if the expression has an alias, `*`, `COLUMNS(...)`, a name after `IN`, or another name that is not a column or a subcolumn of the table, such as a virtual column (`_part`). A subquery in a projection or a constraint needs it too, and with `ON CLUSTER` also a subcolumn.
 - Since version 27.1, the `ALTER TABLE ... MODIFY SAMPLE BY` query also needs the `SELECT` privilege on the columns that the new sampling expression reads. With `ON CLUSTER`, it needs `SELECT` on the whole table. It is not supported through an `Alias` table: run it on the target table.
 
 ### BACKUP {#backup}

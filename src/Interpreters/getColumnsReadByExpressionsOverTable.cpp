@@ -9,6 +9,7 @@
 #include <Interpreters/Aliases.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
+#include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
@@ -16,6 +17,8 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 
@@ -37,6 +40,8 @@ struct CollectedNames
     /// Every identifier after the passes of `TreeRewriter`, except the parameters of lambdas and the names of tables.
     RequiredSourceColumnsVisitor::Data identifiers;
 
+    Aliases aliases;
+
     /// The dotted identifiers as written, and the names without the qualifier of the table. The passes below strip the
     /// prefix of the table on the copy, so `tt.s` comes out as the column `s` of the table `tt`, while the analyzer
     /// that runs the mutation sees the original and reads the subcolumn `s` of a column `tt` when there is one.
@@ -50,6 +55,9 @@ struct CollectedNames
 
     /// The operands of `IN` without a database: a mutation does not qualify the name of a temporary table, so it may be a column.
     NameSet in_operands_as_written;
+
+    /// The identifiers as written, except the parameters of lambdas and the names of tables.
+    NameSet names_as_written;
 };
 
 /// Stored expressions (`DEFAULT`, `ALIAS`, `TTL`) are analyzed against a table with one of these names: `dummy.s` is the column `s`.
@@ -97,8 +105,12 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
     if (ast->as<ASTSubquery>())
         return;
 
-    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->compound() && !identifier->as<ASTTableIdentifier>()
-        && !lambda_parameters.contains(identifier->name_parts[0]))
+    const auto * identifier = ast->as<ASTIdentifier>();
+    const bool may_be_column = identifier && !identifier->as<ASTTableIdentifier>() && !lambda_parameters.contains(identifier->name_parts[0]);
+    if (may_be_column)
+        collected.names_as_written.insert(identifier->name());
+
+    if (may_be_column && identifier->compound())
     {
         collected.dotted_names_as_written.insert(identifier->name());
 
@@ -145,9 +157,8 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
         collectNamesAsWritten(child, table_id, lambda_parameters, collected);
 }
 
-/// Returns the identifiers of `expressions` that may be columns of the table `table_id`: the ones that remain after the
-/// aliases, the tables and the prefix of the table are dealt with, the dotted ones as written, and the operands of `IN`.
-CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id)
+/// `t.col` and `db.t.col` become `col`, `count(*)` becomes `count()`. The table has no columns here, so `*` is not expanded.
+void translateQualifiedNames(ASTPtr & expression, const StorageID & table_id)
 {
     /// The table as `TreeRewriter` describes the tables of a `SELECT`, without its columns.
     DatabaseAndTableWithAlias table;
@@ -155,6 +166,14 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
     table.table = table_id.table_name;
     const TablesWithColumns tables{TableWithColumnNamesAndTypes(table, NamesAndTypesList{})};
 
+    TranslateQualifiedNamesVisitor::Data translate_data(/* source_columns_= */ {}, tables, /* has_columns_= */ false);
+    TranslateQualifiedNamesVisitor(translate_data).visit(expression);
+}
+
+/// Returns the identifiers of `expressions` that may be columns of the table `table_id`: the ones that remain after the
+/// aliases, the tables and the prefix of the table are dealt with, the dotted ones as written, and the operands of `IN`.
+CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id)
+{
     CollectedNames collected;
     for (const auto & expression : expressions)
     {
@@ -174,18 +193,16 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
 
         collectNamesAsWritten(copy, table_id, /* lambda_parameters= */ {}, collected);
 
-        /// `t.col` and `db.t.col` become `col`. The table has no columns here, so nothing else happens: no check that
-        /// the column exists, no expansion of `*`.
-        TranslateQualifiedNamesVisitor::Data translate_data(/* source_columns_= */ {}, tables, /* has_columns_= */ false);
-        TranslateQualifiedNamesVisitor(translate_data).visit(copy);
+        translateQualifiedNames(copy, table_id);
 
         RequiredSourceColumnsVisitor(collected.identifiers).visit(copy);
+
+        collected.aliases.merge(aliases);
     }
     return collected;
 }
 
-/// With the metadata of the table: the columns `requiredColumns` reports, and besides them the names that it leaves
-/// out but the statement may read anyway.
+/// With the metadata of the table: the identifiers that are no aliases, and the names that the statement may read anyway.
 Names filterColumnNamesWithMetadata(const CollectedNames & collected, const StorageID & table_id, const StorageInMemoryMetadata & metadata)
 {
     const auto is_column = [&](const String & name)
@@ -193,10 +210,6 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
         return metadata.getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name) || metadata.isVirtualColumn(name);
     };
 
-    /// `requiredColumns` leaves out a name that an alias of the expression defines, like `secret` in
-    /// `(f(x) AS secret) != '' AND secret = 'y'`. But with `prefer_column_name_to_alias` the analyzer reads the column
-    /// of that name, so such a name is required too when it is a column.
-    const NameSet required = collected.identifiers.requiredColumns();
     Names names;
 
     /// A name can be a column, a subcolumn of a column above it, or a flattened `Nested` of the columns below it. Columns may change
@@ -218,9 +231,10 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
                 names.push_back(other.name);
     };
 
+    /// With `prefer_column_name_to_alias` the analyzer reads the column of a name that is also an alias.
     for (const auto & [name, _] : collected.identifiers.required_names)
     {
-        if (required.contains(name) || is_column(name))
+        if (!collected.aliases.contains(name) || is_column(name))
             names.push_back(name);
         add_columns_around(name);
     }
@@ -357,6 +371,53 @@ bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context, bool
             && UserDefinedSQLFunctionFactory::instance().canHaveName(apply->func_name, context))
             return true;
         return mayReadAnyColumn(ast->children, context, in_subqueries);
+    });
+}
+
+bool mayReadColumnsAddedLater(const ASTs & expressions, const StorageID & table_id, const std::function<bool(const String &)> & is_column)
+{
+    const CollectedNames collected = collectNames(expressions, table_id);
+    if (!collected.aliases.empty() || !collected.in_operands.empty())
+        return true;
+
+    /// `dummy.x` is the field `x` of a column `dummy` only while there is one, otherwise it is the column `x`.
+    static constexpr std::array internal_table_prefixes = {
+        "dummy.", "_analyze_expression_table.", "_analyze_expression_db._analyze_expression_table.", "one.", "system.one."};
+    const auto means_same_column = [&](const String & name)
+    {
+        return is_column(name) && std::ranges::none_of(internal_table_prefixes, [&](const char * prefix) { return name.starts_with(prefix); });
+    };
+    if (!std::ranges::all_of(collected.names_as_written, means_same_column))
+        return true;
+
+    return std::ranges::any_of(expressions, [&](const ASTPtr & expression)
+    {
+        if (!expression)
+            return false;
+        ASTPtr copy = expression->clone();
+        translateQualifiedNames(copy, table_id);
+        return findColumnMatcherInExpression(*copy) != nullptr;
+    });
+}
+
+bool readThroughSubquery(const ASTs & expressions)
+{
+    return std::ranges::any_of(expressions, [](const ASTPtr & ast)
+    {
+        if (!ast)
+            return false;
+        if (ast->as<ASTSubquery>() || ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
+            return true;
+
+        /// Also when an alias or a parameter of a lambda has this name: the analyzer takes it for a table first.
+        if (const auto * function = ast->as<ASTFunction>(); function && functionIsInOrGlobalInOperator(function->name)
+            && function->arguments && function->arguments->children.size() == 2)
+        {
+            const auto & right_side = function->arguments->children[1];
+            if (right_side->as<ASTIdentifier>() || right_side->as<ASTTableIdentifier>())
+                return true;
+        }
+        return readThroughSubquery(ast->children);
     });
 }
 
