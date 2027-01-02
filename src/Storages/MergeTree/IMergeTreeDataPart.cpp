@@ -3473,11 +3473,11 @@ void IMergeTreeDataPart::loadColumnsSubstreams(bool validate_against_loaded_colu
 
     /** Like `columns.txt` and `metadata_version.txt` (see `loadColumns`), this file is not covered by the
       * part checksums, so a power loss can leave it at length zero while the rest of the part survives.
-      * It is only ever written non-empty, and an empty one carries exactly as much as an absent one, so
-      * take the same path for it instead of failing to parse it and detaching the whole part as broken.
-      * Where the file is mandatory (a compact part with substream marks), that path still fails.
+      * A Wide part can discover streams from its files. Even without substream marks a Compact
+      * part needs this metadata to distinguish, for example, a bucketed Map with a key order stream
+      * from the older layout. An empty file is corrupt, unlike an absent file on a legacy part.
       */
-    if (in && in->eof())
+    if (part_type == MergeTreeDataPartType::Wide && in && in->eof())
     {
         LOG_WARNING(storage.log, "Ignoring empty {} in part {}, treating it as absent",
             COLUMNS_SUBSTREAMS_FILE_NAME, name);

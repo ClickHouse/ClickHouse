@@ -8,3 +8,6 @@ after columns.txt columns_substreams.txt, load 1	0	0
 detached parts	1
 after columns.txt columns_substreams.txt, load 2	0	0
 detached parts	1
+100	100
+0
+1
