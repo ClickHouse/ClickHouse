@@ -65,6 +65,9 @@ contents:
   dst: /usr/bin/chl
   type: symlink
 - src: clickhouse
+  dst: /usr/bin/chdb
+  type: symlink
+- src: clickhouse
   dst: /usr/bin/clickhouse-obfuscator
   type: symlink
 - src: clickhouse

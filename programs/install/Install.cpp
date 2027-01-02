@@ -727,6 +727,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
 #endif
             "ch",
             "chl",
+            "chdb",
             "chc",
         };
 
