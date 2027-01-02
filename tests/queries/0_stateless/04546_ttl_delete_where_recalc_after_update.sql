@@ -306,7 +306,8 @@ SETTINGS min_bytes_for_wide_part = 0, index_granularity = 1, min_bytes_for_full_
 
 INSERT INTO clear_column_unrelated_materialized (id, c) VALUES (1, 10), (2, 20);
 
-ALTER TABLE clear_column_unrelated_materialized MODIFY COLUMN other Int64 MATERIALIZED 2 SETTINGS mutations_sync = 2;
+-- With `freeze_column_defaults_on_alter = 0` the change of the default expression creates no mutation.
+ALTER TABLE clear_column_unrelated_materialized MODIFY COLUMN other Int64 MATERIALIZED 2 SETTINGS mutations_sync = 2, freeze_column_defaults_on_alter = 0;
 -- No mutation is scheduled by the metadata-only MODIFY, so the part still holds other = 1.
 SELECT count() FROM system.mutations
 WHERE database = currentDatabase() AND table = 'clear_column_unrelated_materialized';
@@ -339,7 +340,8 @@ SETTINGS min_bytes_for_wide_part = 0, index_granularity = 1, min_bytes_for_full_
 
 INSERT INTO clear_column_unrelated_materialized_index (id, c) VALUES (1, 10), (2, 20);
 
-ALTER TABLE clear_column_unrelated_materialized_index MODIFY COLUMN other Int64 MATERIALIZED 2 SETTINGS mutations_sync = 2;
+-- With `freeze_column_defaults_on_alter = 0` the change of the default expression creates no mutation.
+ALTER TABLE clear_column_unrelated_materialized_index MODIFY COLUMN other Int64 MATERIALIZED 2 SETTINGS mutations_sync = 2, freeze_column_defaults_on_alter = 0;
 ALTER TABLE clear_column_unrelated_materialized_index CLEAR COLUMN c SETTINGS mutations_sync = 2;
 
 SELECT id, c, d, other FROM clear_column_unrelated_materialized_index ORDER BY id;

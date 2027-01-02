@@ -690,12 +690,28 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         for (auto & columns_for_patch : columns_for_patches)
             std::erase_if(columns_for_patch, [&](const ColumnForPatch & column) { return derived_from_mutation_result.contains(column.column_name); });
 
+    /// Before the conversions, the columns read by this step have their types in the part, not the requested ones: a
+    /// column that a pending `ALTER MODIFY COLUMN` converts, or one filled from a frozen default of the previous type.
+    /// A patch part in another type is converted to them.
+    Block header_in_part = result_header.cloneEmpty();
+    const auto & columns_to_read = merge_tree_reader->getColumnsToRead();
+    if (columns_to_read.size() != header_in_part.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The reader reads {} columns, but its header has {}",
+            columns_to_read.size(), header_in_part.columns());
+
+    for (size_t i = 0; i < columns_to_read.size(); ++i)
+    {
+        auto & column = header_in_part.getByPosition(i);
+        column.type = columns_to_read[i].type;
+        column.column = column.type->createColumn();
+    }
+
     auto apply_patches = [&](ColumnForPatch::Order order)
     {
         /// Apply patches without min version for new columns because
         /// if column is read on this step, it is not used by previous steps.
         applyPatches(
-            result_header,
+            order == ColumnForPatch::Order::BeforeConversions ? header_in_part : result_header,
             read_columns,
             result.patch_versions_block,
             /*min_version=*/ {},

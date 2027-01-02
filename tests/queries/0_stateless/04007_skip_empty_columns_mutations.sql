@@ -376,7 +376,8 @@ ALTER TABLE t_skip_empty_case41 MODIFY SETTING skip_empty_columns_on_insert = 1,
 INSERT INTO t_skip_empty_case41 (key, a, b) VALUES (2, 200, 0);
 
 -- Freeze the current DEFAULT only after the marker-bearing part exists.
-ALTER TABLE t_skip_empty_case41 MODIFY COLUMN b UInt64 DEFAULT 999;
+-- With `freeze_column_defaults_on_alter = 0` the first part gets no marker and follows the new DEFAULT.
+ALTER TABLE t_skip_empty_case41 MODIFY COLUMN b UInt64 DEFAULT 999 SETTINGS freeze_column_defaults_on_alter = 0;
 
 -- Pre-merge: row 1 should read b=999 (no marker, current DEFAULT),
 -- row 2 should read b=0 (marker, frozen type-default).

@@ -1,0 +1,10 @@
+-- Wide part, the type changes
+1	4	UInt16	5
+1	4	5
+-- Wide part, Nullable to not Nullable
+1	4	5
+-- NULL default, Nullable to not Nullable
+1	6	7
+1	6	7
+-- Compact part, NULL default, Nullable to not Nullable
+1	6	7

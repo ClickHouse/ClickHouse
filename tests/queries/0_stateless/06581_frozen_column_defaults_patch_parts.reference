@@ -1,0 +1,19 @@
+-- Compact part, Nullable(String) to Array
+1	[5,6]
+2	[9]
+3	[9]
+1	2
+2	1
+3	1
+1	[5,6]	2
+2	[9]	1
+3	[9]	1
+4
+-- Wide part, String to Array
+1	[5,6]	2
+2	[9]	1
+3	[9]	1
+-- Wide part, String to Tuple
+1	(5,'x')	5
+2	(3,'z')	3
+3	(3,'z')	3

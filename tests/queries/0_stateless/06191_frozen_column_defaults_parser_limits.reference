@@ -1,0 +1,5 @@
+deep	1	1
+shallow	1	1
+shallow	2	2
+Cannot keep the values of the existing rows of column `c`
+deep after refused ALTER	1	1

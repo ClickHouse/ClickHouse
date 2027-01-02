@@ -1,0 +1,18 @@
+-- DROP COLUMN n in the ALTER that changes the default of n.a
+1	Hello
+2	World
+1	Hello
+2	World
+-- CLEAR COLUMN n in the ALTER that changes the default of n.a
+1	0	Hello
+2	0	World
+-- DROP COLUMN n while the mutation that freezes the default of n.a is pending
+the default is frozen	1	Hello
+n is dropped	1	Hello
+mutations in progress	2
+executed	1	Hello
+executed	2	World
+-- With share_nested_offsets = 1 a drop of n drops n.a, and the default frozen for it
+the default is frozen	1	Hello
+n.a is added again	1	New
+executed	1	New

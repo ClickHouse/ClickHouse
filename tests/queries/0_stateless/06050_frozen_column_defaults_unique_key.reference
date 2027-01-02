@@ -1,0 +1,9 @@
+x	[] []
+y	[] []
+-- With the setting disabled, the default is changed
+x	[] []
+y	[DEFAULT] [7]
+-- Another default and its removal are refused as well
+-- The queries that need no mutation are not
+x	[] [] []
+y	[DEFAULT] [x + 2] [comment]

@@ -1,4 +1,6 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -20,6 +22,13 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/evaluateConstantExpression.h>
+#include <Databases/enableAllExperimentalSettings.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -135,6 +144,16 @@ bool injectRequiredColumnsRecursively(
 
         auto column_in_part = data_part_info_for_reader.getColumnsDescription().tryGetPhysical(column_name_in_part);
 
+        /// The reader of a `Wide` part reads an array of a `Nested` data structure with shared offsets as a subcolumn
+        /// of the structure (see `Nested::convertToSubcolumns` in `IMergeTreeReader`) and looks for the frozen default
+        /// of the structure, so it does not find the one that the part records for the array: the array is calculated
+        /// from its current default expression, and the columns that the expression reads are needed.
+        /// It does take a default that was frozen while the column was not an array yet, see
+        /// `IMergeTreeReader::getColumnAndSerializationInPart`.
+        const bool reader_reads_nested_array = share_nested && data_part_info_for_reader.isWidePart()
+            && isArray(column_in_storage->getTypeInStorage())
+            && !Nested::splitName(column_in_storage->getNameInStorage()).second.empty();
+
         if (column_in_part
             /// If the column was dropped by a pending mutation that hasn't been applied yet,
             /// the data in this part is stale. Treat it as missing so that the default value is used.
@@ -164,18 +183,36 @@ bool injectRequiredColumnsRecursively(
             add_column(column_name);
             return true;
         }
-        else if (const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(column_name_in_part);
-            missing && !missing->type_name.empty()
-            && !(alter_conversions
-                 && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
-                     || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
+        else if (const auto frozen = tryGetFrozenColumnDefault(
+            data_part_info_for_reader.getSerializationInfos(), alter_conversions.get(), column_name_in_part,
+            share_nested, /*with_pending_freezes=*/ !data_part_info_for_reader.isProjectionPart()))
         {
-            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
-            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
-            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
+            auto frozen_type = getStoredDataType(frozen->type_name);
+            const bool reader_may_ignore_frozen_default = reader_reads_nested_array && isArray(frozen_type);
+
+            /// The reader finds by the frozen value what the conversion of a `Nullable` frozen default to a column
+            /// that is not `Nullable` gives (see `IMergeTreeReader::getColumnAndSerializationInPart`): the value in
+            /// the nested type, or, for NULL, the current default of the column. The frozen value is not known here,
+            /// so the columns that the current default expression reads are needed.
+            const bool reader_may_take_current_default
+                = isFrozenDefaultConvertedFromNullable(*frozen_type, *column_in_storage->getTypeInStorage());
+            if (reader_may_take_current_default)
+                frozen_type = removeNullableOrLowCardinalityNullable(frozen_type);
+
+            /// Filled from the frozen default (see `IMergeTreeReader::getColumnAndSerializationInPart`): the current
+            /// default expression is not evaluated for the part, so the columns that it reads are not needed.
+            /// The column itself is needed: when it is reached as a dependency of the default expression of another
+            /// column, that expression is evaluated over the frozen values, which only the reader provides. Without
+            /// the column in the block, `evaluateMissingDefaults` would calculate it from its current default.
+            /// For a subcolumn that the frozen type lacks, the parent is converted and the subcolumn extracted from it.
+            /// A frozen default is not a physical column.
+            if (column_in_storage->isSubcolumn() && !frozen_type->tryGetSubcolumnType(column_in_storage->getSubcolumnName()))
                 add_column(column_in_storage->getNameInStorage());
             else
                 add_column(column_name);
+
+            if (!reader_may_ignore_frozen_default && !reader_may_take_current_default)
+                return false;
         }
     }
 
@@ -242,35 +279,56 @@ bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataP
     return !alter_conversions || !alter_conversions->hasPatches();
 }
 
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name)
+bool isFrozenDefaultConvertedFromNullable(const IDataType & frozen_type, const IDataType & type_in_storage)
 {
-    if (subcolumn_name.empty())
-        return false;
-    const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
-    return missing && !missing->type_name.empty()
-        && !getStoredDataType(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
+    return (frozen_type.isNullable() || frozen_type.isLowCardinalityNullable())
+        && !(type_in_storage.isNullable() || type_in_storage.isLowCardinalityNullable());
 }
 
-/// Whether the read of the part extracts `subcolumn` from its own column: the part has the column, or its marker, in a type
-/// that lacks the subcolumn (see `injectRequiredColumnsRecursively`).
+bool isFrozenDefaultNull(const DataTypePtr & frozen_type, const String & default_expression, const ContextPtr & context)
+{
+    if (default_expression.empty())
+        return frozen_type->getDefault().isNull();
+
+    ParserExpression parser;
+    auto expression = parseQuery(
+        parser, default_expression.data(), default_expression.data() + default_expression.size(),
+        "frozen default expression", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+
+    /// Converted to the frozen type as the reader does (see `IMergeTreeReader::evaluateFrozenDefaultExpression`), which
+    /// does not check the settings that forbid experimental or suspicious types either.
+    auto context_copy = Context::createCopy(context);
+    enableAllExperimentalSettings(context_copy);
+    auto value = evaluateConstantExpression(
+        makeASTFunction("_CAST", std::move(expression), make_intrusive<ASTLiteral>(frozen_type->getName())), context_copy);
+    return value.first.isNull();
+}
+
+/// Whether the read of the part extracts `subcolumn` from its own column: the part has the column, or a frozen default for
+/// it, in a type that lacks the subcolumn (see `injectRequiredColumnsRecursively`).
 static bool isSubcolumnExtractedFromColumnInPart(const IMergeTreeDataPartInfoForReader & part, const NameAndTypePair & subcolumn)
 {
-    auto name_in_storage = subcolumn.getNameInStorage();
-    auto name_in_part = name_in_storage;
+    auto name_in_part = subcolumn.getNameInStorage();
     auto alter_conversions = part.isProjectionPart() ? nullptr : part.getAlterConversions();
     if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
         name_in_part = alter_conversions->getColumnOldName(name_in_part);
 
     bool share_nested = (*part.getStorageSettings())[MergeTreeSetting::share_nested_offsets];
-    if (alter_conversions
-        && (alter_conversions->isColumnDropped(name_in_part, share_nested) || alter_conversions->isColumnDropped(name_in_storage, share_nested)))
-        return false;
+    bool dropped = alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested);
 
-    if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part))
+    if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part); column_in_part && !dropped)
         return !column_in_part->type->tryGetSubcolumnType(subcolumn.getSubcolumnName(), part.getSerialization(*column_in_part));
 
-    return isSubcolumnMissingFromMarkerType(part, name_in_part, subcolumn.getSubcolumnName());
+    const auto frozen = tryGetFrozenColumnDefault(
+        part.getSerializationInfos(), alter_conversions.get(), name_in_part, share_nested,
+        /*with_pending_freezes=*/ !part.isProjectionPart());
+    if (!frozen)
+        return false;
+
+    auto frozen_type = getStoredDataType(frozen->type_name);
+    if (isFrozenDefaultConvertedFromNullable(*frozen_type, *subcolumn.getTypeInStorage()))
+        frozen_type = removeNullableOrLowCardinalityNullable(frozen_type);
+    return !frozen_type->tryGetSubcolumnType(subcolumn.getSubcolumnName());
 }
 
 /** If some of the requested columns are not in the part,

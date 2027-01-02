@@ -154,20 +154,35 @@ public:
 
     [[nodiscard]] bool needsPersistence() const;
 
-    /// Describes a column that is absent from the part's data files and whose
-    /// values are the recorded type's default.
+    /// Describes a column that is absent from the part's data files and whose values are frozen:
+    /// they are the default of the recorded type or, with `default_expression`, the result of that
+    /// expression converted to the recorded type. The table's current `DEFAULT` of the column is not
+    /// used for such a column, so a later change of it does not change the values of the part.
     struct MissingColumnInfo
     {
         String name;
         String type_name; /// type whose default was frozen when the part was written
 
+        /// The frozen `DEFAULT` expression of the column, as SQL text. It does not read other columns,
+        /// so it stays valid whatever happens to the rest of the table. Empty for the default of the type.
+        /// Requires `MergeTreeSerializationInfoVersion::WITH_FROZEN_DEFAULTS`.
+        String default_expression = {};
+
         bool operator<(const MissingColumnInfo & rhs) const { return name < rhs.name; }
-        bool operator==(const MissingColumnInfo & rhs) const { return name == rhs.name && type_name == rhs.type_name; }
+        bool operator==(const MissingColumnInfo & rhs) const
+        {
+            return name == rhs.name && type_name == rhs.type_name && default_expression == rhs.default_expression;
+        }
     };
     using MissingColumns = std::vector<MissingColumnInfo>;
 
     [[nodiscard]] const MissingColumns & getMissingColumns() const { return missing_columns; }
+
+    /// Raises the version of the infos to the one that can represent @columns (see `getVersionForMissingColumns`).
     void setMissingColumns(MissingColumns columns);
+
+    /// The lowest version of the format that can represent @columns.
+    [[nodiscard]] static MergeTreeSerializationInfoVersion getVersionForMissingColumns(const MissingColumns & columns);
 
     [[nodiscard]] bool isMissingColumn(const String & name) const;
     [[nodiscard]] const MissingColumnInfo * getMissingColumnInfo(const String & name) const;

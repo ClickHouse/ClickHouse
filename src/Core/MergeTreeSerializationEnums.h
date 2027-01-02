@@ -10,6 +10,8 @@ enum class MergeTreeSerializationInfoVersion : uint8_t
     BASIC = 0,
     WITH_TYPES = 1,
     WITH_MISSING_COLUMNS = 2,
+    /// A missing column can be described by a default expression instead of the default of its type.
+    WITH_FROZEN_DEFAULTS = 3,
 };
 
 enum class MergeTreeStringSerializationVersion : uint8_t

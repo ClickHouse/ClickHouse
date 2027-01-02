@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -18,6 +19,7 @@
 #include <Interpreters/misc.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
@@ -48,6 +50,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <DataTypes/NestedUtils.h>
@@ -1891,13 +1895,15 @@ void MutationsInterpreter::prepare(bool dry_run)
                     old_type = column->type;
                 else
                 {
+                    /// The part does not store the column: it is read with the type of its frozen default, if it has one.
                     const auto & infos = merge_tree_data_part->getSerializationInfos();
+                    const auto & alter_conversions = source.getAlterConversions();
                     auto marker_name = command.column_name;
-                    if (const auto & alter_conversions = source.getAlterConversions();
-                        alter_conversions && alter_conversions->isColumnRenamed(marker_name))
+                    if (alter_conversions && alter_conversions->isColumnRenamed(marker_name))
                         marker_name = alter_conversions->getColumnOldName(marker_name);
-                    if (const auto * missing = infos.getMissingColumnInfo(marker_name); missing && !missing->type_name.empty())
-                        old_type = getStoredDataType(missing->type_name);
+                    const bool share_nested_offsets = (*merge_tree_data_part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+                    if (const auto frozen = tryGetFrozenColumnDefault(infos, alter_conversions.get(), marker_name, share_nested_offsets))
+                        old_type = getStoredDataType(frozen->type_name);
                 }
 
                 if (old_type && command.data_type && !old_type->equals(*command.data_type))
@@ -2172,6 +2178,23 @@ void MutationsInterpreter::prepare(bool dry_run)
                 for (const auto & [column_name, _] : stage.column_to_updated)
                     columns_written_before_readonly_stage.insert(column_name);
 
+            /// A `FREEZE COLUMN DEFAULT` that follows the clear of a column (`CLEAR COLUMN` together with `MODIFY COLUMN`
+            /// that changes the default) makes the part that no longer stores the column record the previous default
+            /// (see `getPendingFrozenDefaults` in `MutateTask`). The rows read that default then, not the current one.
+            auto try_get_frozen_default_after_clear = [&](const String & column) -> const AlterConversions::FrozenDefault *
+            {
+                const auto & part = source.getMergeTreeDataPart();
+                const auto & alter_conversions = source.getAlterConversions();
+                if (!part || !alter_conversions)
+                    return nullptr;
+
+                const String & name_in_part = alter_conversions->isColumnRenamed(column)
+                    ? alter_conversions->getColumnOldName(column)
+                    : column;
+                const bool share_nested_offsets = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+                return alter_conversions->tryGetFrozenDefault(name_in_part, share_nested_offsets);
+            };
+
             /// Special step to recalculate affected indices, projections and TTL expressions.
             stages.emplace_back(context);
             stages.back().is_readonly = true;
@@ -2179,18 +2202,58 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 if (cleared_columns_with_dependencies.contains(column))
                 {
-                    /// The cleared value is what a read returns after the mutation (DEFAULT, Nested-sized defaults, or the type default).
+                    /// For columns being cleared, provide the value the rows have after the clear instead of the
+                    /// original value from the source part: the frozen previous default, or what a read returns after
+                    /// the mutation (DEFAULT, Nested-sized defaults, or the type default).
                     auto col_decl = metadata_snapshot->getColumns().getPhysical(column);
-                    auto column_default = metadata_snapshot->getColumns().getDefault(column);
-                    ASTPtr cleared_value = make_intrusive<ASTLiteral>(col_decl.type->getDefault());
-                    if (column_default && column_default->expression)
-                        cleared_value = column_default->expression->clone();
-                    else if (auto sizes_source = isArray(col_decl.type) ? find_nested_sizes_source(column) : std::nullopt)
+
+                    auto get_current_value = [&]
                     {
-                        /// Not `<member>.size0`: that name can resolve to another column, a `Tuple` element or a `JSON` path.
-                        cleared_value = makeASTFunction("arrayResize",
-                            makeASTFunction("_CAST", std::move(cleared_value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
-                            makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source)));
+                        auto column_default = metadata_snapshot->getColumns().getDefault(column);
+                        ASTPtr value = make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                        if (column_default && column_default->expression)
+                            value = column_default->expression->clone();
+                        else if (auto sizes_source = isArray(col_decl.type) ? find_nested_sizes_source(column) : std::nullopt)
+                        {
+                            /// Not `<member>.size0`: that name can resolve to another column, a `Tuple` element or a `JSON` path.
+                            value = makeASTFunction("arrayResize",
+                                makeASTFunction("_CAST", std::move(value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
+                                makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source)));
+                        }
+                        return value;
+                    };
+
+                    ASTPtr cleared_value;
+                    if (const auto * frozen = try_get_frozen_default_after_clear(column))
+                    {
+                        ParserExpression expression_parser;
+                        ASTPtr frozen_value = frozen->default_expression.empty()
+                            ? make_intrusive<ASTLiteral>(frozen->type->getDefault())
+                            : parseQuery(
+                                  expression_parser, frozen->default_expression, "frozen default expression", 0,
+                                  DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+                        /// A read converts a frozen NULL to a column that is not `Nullable` into the current default,
+                        /// and another frozen value into the nested type, which is converted without the default
+                        /// (see `IMergeTreeReader::getColumnAndSerializationInPart`), and so does this stage. Which
+                        /// of the two applies is decided here, as the reader does, and not by `ifNull`, which would
+                        /// need a common type of the frozen value and the current default.
+                        cleared_value = makeASTFunction("_CAST",
+                            std::move(frozen_value),
+                            make_intrusive<ASTLiteral>(frozen->type->getName()));
+
+                        if (isFrozenDefaultConvertedFromNullable(*frozen->type, *col_decl.type))
+                        {
+                            if (isFrozenDefaultNull(frozen->type, frozen->default_expression, context))
+                                cleared_value = get_current_value();
+                            else
+                                cleared_value = makeASTFunction("_CAST",
+                                    std::move(cleared_value),
+                                    make_intrusive<ASTLiteral>(removeNullableOrLowCardinalityNullable(frozen->type)->getName()));
+                        }
+                    }
+                    else
+                    {
+                        cleared_value = get_current_value();
                     }
                     stages.back().column_to_updated.emplace(
                         column,

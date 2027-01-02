@@ -256,7 +256,8 @@ ALTER TABLE t_clear_k REWRITE PARTS SETTINGS mutations_sync = 0;
 ALTER TABLE t_clear_k CLEAR COLUMN b SETTINGS alter_sync = 0;
 ALTER TABLE t_clear_k MODIFY COLUMN m UInt32 DEFAULT b * 2 + 1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_clear_k MODIFY COLUMN m UInt32 MATERIALIZED b * 3;
-ALTER TABLE t_clear_k MODIFY COLUMN z UInt32 DEFAULT 6;
+-- With `freeze_column_defaults_on_alter = 0` no `FREEZE COLUMN DEFAULT` mutation is queued, which would wait for the stopped merges.
+ALTER TABLE t_clear_k MODIFY COLUMN z UInt32 DEFAULT 6 SETTINGS freeze_column_defaults_on_alter = 0;
 SYSTEM START MERGES t_clear_k;
 ALTER TABLE t_clear_k UPDATE b = b WHERE 0 SETTINGS mutations_sync = 2;
 SELECT b, m, z FROM t_clear_k;

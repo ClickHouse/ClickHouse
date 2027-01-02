@@ -29,7 +29,8 @@ ALTER TABLE uk_ttl ADD COLUMN w String TTL d + INTERVAL 1 DAY; -- { serverError 
 ALTER TABLE uk_ttl MODIFY COLUMN v String TTL d + INTERVAL 1 DAY; -- { serverError SUPPORT_IS_DISABLED }
 
 ALTER TABLE uk_ttl ADD COLUMN w String;
-ALTER TABLE uk_ttl MODIFY COLUMN w String DEFAULT 'w';
+-- A change of a default expression needs a mutation by default, see `freeze_column_defaults_on_alter`.
+ALTER TABLE uk_ttl MODIFY COLUMN w String DEFAULT 'w' SETTINGS freeze_column_defaults_on_alter = 0;
 
 DROP TABLE uk_ttl;
 

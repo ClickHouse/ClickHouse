@@ -5,6 +5,7 @@
 
 SET enable_lightweight_update = 1;
 SET apply_patch_parts = 1;
+-- With `freeze_column_defaults_on_alter = 0` the rows of the old parts take the new default expression of `b`.
 
 -- The first read step is the main step.
 DROP TABLE IF EXISTS t_lwu_key_default_select SYNC;
@@ -16,7 +17,7 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_p
 INSERT INTO t_lwu_key_default_select SELECT number, 'foo', 'w0' FROM numbers(10);
 
 ALTER TABLE t_lwu_key_default_select ADD COLUMN b UInt64, MODIFY ORDER BY (a, b);
-ALTER TABLE t_lwu_key_default_select MODIFY COLUMN b UInt64 DEFAULT length(w);
+ALTER TABLE t_lwu_key_default_select MODIFY COLUMN b UInt64 DEFAULT length(w) SETTINGS freeze_column_defaults_on_alter = 0;
 
 UPDATE t_lwu_key_default_select SET v = 'bar' WHERE a >= 5;
 
@@ -38,7 +39,7 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_p
 INSERT INTO t_lwu_key_default_delete SELECT number, 'foo', 'w0' FROM numbers(10);
 
 ALTER TABLE t_lwu_key_default_delete ADD COLUMN b UInt64, MODIFY ORDER BY (a, b);
-ALTER TABLE t_lwu_key_default_delete MODIFY COLUMN b UInt64 DEFAULT length(w);
+ALTER TABLE t_lwu_key_default_delete MODIFY COLUMN b UInt64 DEFAULT length(w) SETTINGS freeze_column_defaults_on_alter = 0;
 
 DELETE FROM t_lwu_key_default_delete WHERE a >= 5 SETTINGS lightweight_delete_mode = 'lightweight_update_force';
 
@@ -63,7 +64,7 @@ INSERT INTO t_lwu_key_default_merge SELECT number, 'foo', 'w0' FROM numbers(5);
 INSERT INTO t_lwu_key_default_merge SELECT number + 5, 'foo', 'w0' FROM numbers(5);
 
 ALTER TABLE t_lwu_key_default_merge ADD COLUMN b UInt64, MODIFY ORDER BY (a, b);
-ALTER TABLE t_lwu_key_default_merge MODIFY COLUMN b UInt64 DEFAULT length(w);
+ALTER TABLE t_lwu_key_default_merge MODIFY COLUMN b UInt64 DEFAULT length(w) SETTINGS freeze_column_defaults_on_alter = 0;
 
 UPDATE t_lwu_key_default_merge SET v = 'bar' WHERE a >= 5;
 
@@ -113,7 +114,7 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_p
 INSERT INTO t_lwu_key_default_lc SELECT number, 'foo', 'w0' FROM numbers(10);
 
 ALTER TABLE t_lwu_key_default_lc ADD COLUMN b UInt64, MODIFY ORDER BY (a, b);
-ALTER TABLE t_lwu_key_default_lc MODIFY COLUMN b UInt64 DEFAULT length(w);
+ALTER TABLE t_lwu_key_default_lc MODIFY COLUMN b UInt64 DEFAULT length(w) SETTINGS freeze_column_defaults_on_alter = 0;
 
 UPDATE t_lwu_key_default_lc SET v = 'bar' WHERE a >= 5;
 

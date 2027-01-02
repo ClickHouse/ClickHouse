@@ -1,0 +1,29 @@
+-- A part with expired values of the column is merged with a part that has a frozen default, Wide
+1	Hello
+2	Stored
+1	Hello
+2	World
+parts	1	parts that store y	1
+-- The TTL is calculated for the rows of the frozen default: they expire later
+1	World
+2	World
+-- The same in the Compact format
+1	Hello
+2	World
+-- The frozen default of the type: the column gets its first default expression
+1	
+2	World
+-- A TTL is added to the column without materialization: one merge is enough
+1	Hello
+2	Hello
+1	World
+2	Hello
+-- A TTL is added to the column with materialization
+1	World
+2	Hello
+-- All rows of the frozen default are expired: the column is not stored after the merge
+1	Hello
+2	Hello
+1	World
+2	World
+parts	1	parts that store y	0

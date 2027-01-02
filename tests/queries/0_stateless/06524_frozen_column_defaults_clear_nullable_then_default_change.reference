@@ -1,0 +1,19 @@
+-- NULL default, then another default
+1	6	7
+1	6	7
+1	6	7
+-- Compact part, NULL default, then another default
+1	6	7
+1	6	7
+1	6	7
+-- A value that is not NULL, of another type than the new one
+1	4	5
+1	4	5
+1	4	5
+-- Compact part, the type changes, then a mutation of another column and another default
+1	4	5
+id
+x
+z
+1	4	2	5
+1	4	2	5

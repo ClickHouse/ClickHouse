@@ -24,7 +24,8 @@ SYSTEM STOP TTL MERGES ttl_stats_orphan;
 INSERT INTO ttl_stats_orphan SELECT now() - INTERVAL 1 DAY, 5 FROM numbers(4);
 ALTER TABLE ttl_stats_orphan MATERIALIZE TTL;
 -- changing the default makes a stale statistic distinguishable from a correct read
-ALTER TABLE ttl_stats_orphan MODIFY COLUMN v UInt32 DEFAULT 99 STATISTICS(basic) TTL d + INTERVAL 1 SECOND;
+-- With `freeze_column_defaults_on_alter = 0` the rows that do not store the column take the new default.
+ALTER TABLE ttl_stats_orphan MODIFY COLUMN v UInt32 DEFAULT 99 STATISTICS(basic) TTL d + INTERVAL 1 SECOND SETTINGS freeze_column_defaults_on_alter = 0;
 SYSTEM STOP MERGES ttl_stats_orphan;
 -- a second part that really stores a large value
 INSERT INTO ttl_stats_orphan SELECT now() + INTERVAL 10 YEAR, 4242 FROM numbers(2);

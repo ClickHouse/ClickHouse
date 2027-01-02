@@ -18,7 +18,8 @@ ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 1, min_bytes_f
 INSERT INTO t_stats_materialize_column (id) VALUES (1), (2);
 SELECT part_type, type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_stats_materialize_column' AND active AND column = 'e';
 
-ALTER TABLE t_stats_materialize_column MODIFY COLUMN e Int8 MATERIALIZED 2;
+-- With `freeze_column_defaults_on_alter = 0` the change of the default expression creates no mutation.
+ALTER TABLE t_stats_materialize_column MODIFY COLUMN e Int8 MATERIALIZED 2 SETTINGS freeze_column_defaults_on_alter = 0;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_stats_materialize_column';
 SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_stats_materialize_column' AND active AND column = 'e';
 

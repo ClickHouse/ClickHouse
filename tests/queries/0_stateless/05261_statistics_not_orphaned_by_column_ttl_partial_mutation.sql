@@ -19,7 +19,8 @@ SYSTEM STOP TTL MERGES ttl_stats_orphan_partial;
 
 INSERT INTO ttl_stats_orphan_partial SELECT number, toDateTime('2000-01-01 00:00:00'), 5 FROM numbers(4);
 ALTER TABLE ttl_stats_orphan_partial MATERIALIZE TTL;
-ALTER TABLE ttl_stats_orphan_partial MODIFY COLUMN v UInt32 DEFAULT 99 STATISTICS(basic) TTL d + INTERVAL 1 SECOND;
+-- With `freeze_column_defaults_on_alter = 0` the rows that do not store the column take the new default.
+ALTER TABLE ttl_stats_orphan_partial MODIFY COLUMN v UInt32 DEFAULT 99 STATISTICS(basic) TTL d + INTERVAL 1 SECOND SETTINGS freeze_column_defaults_on_alter = 0;
 SYSTEM STOP MERGES ttl_stats_orphan_partial;
 INSERT INTO ttl_stats_orphan_partial SELECT number + 4, toDateTime('2100-01-01 00:00:00'), 4242 FROM numbers(2);
 

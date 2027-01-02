@@ -64,7 +64,8 @@ INSERT INTO t_two_indices_dotted SELECT number, '2000-01-01 00:00:00', 1, tuple(
 ALTER TABLE t_two_indices_dotted MATERIALIZE TTL SETTINGS mutations_sync = 2, alter_sync = 2;
 SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_two_indices_dotted' AND active AND column = 'a.b';
 ALTER TABLE t_two_indices_dotted MODIFY COLUMN `a.b` REMOVE TTL SETTINGS alter_sync = 2;
-ALTER TABLE t_two_indices_dotted MODIFY COLUMN `a.b` Tuple(x UInt64) DEFAULT tuple(toUInt64(999)) SETTINGS alter_sync = 2;
+-- With `freeze_column_defaults_on_alter = 0` the rows that do not store the column take the new default.
+ALTER TABLE t_two_indices_dotted MODIFY COLUMN `a.b` Tuple(x UInt64) DEFAULT tuple(toUInt64(999)) SETTINGS alter_sync = 2, freeze_column_defaults_on_alter = 0;
 ALTER TABLE t_two_indices_dotted ADD INDEX idx_new tupleElement(`a.b`, 1) TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
 ALTER TABLE t_two_indices_dotted MATERIALIZE INDEX idx_new SETTINGS mutations_sync = 2, alter_sync = 2;
 SYSTEM STOP MERGES t_two_indices_dotted;

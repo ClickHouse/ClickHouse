@@ -655,10 +655,10 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
          {
-             static const DB::Strings choices = {"'basic'", "'with_types'", "'with_missing_columns'"};
+             static const DB::Strings choices = {"'basic'", "'with_types'", "'with_missing_columns'", "'with_frozen_defaults'"};
              return rg.pickRandomly(choices);
          },
-         {"'basic'", "'with_types'", "'with_missing_columns'"},
+         {"'basic'", "'with_types'", "'with_missing_columns'", "'with_frozen_defaults'"},
          false)},
     {"serialization_spill_error_mode",
      CHSetting([](RandomGenerator & rg, FuzzConfig &) { return rg.nextBool() ? "'throw'" : "'skip'"; }, {"'throw'", "'skip'"}, false)},
