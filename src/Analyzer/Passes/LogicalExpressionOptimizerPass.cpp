@@ -19,6 +19,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -1381,6 +1382,13 @@ static void convertNotEqualsChainToNotIn(
         /// `notIn` rejects arguments with a dynamic structure outright, and resolving the function is
         /// what would throw, so this must be checked before building it.
         if (expression.node->getResultType()->hasDynamicStructure())
+        {
+            std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
+            continue;
+        }
+
+        /// `notIn` matches every nonzero value with `true`, while `notEquals` compares the stored byte.
+        if (hasSimpleAggregateFunctionOfBool(*expression.node->getResultType()))
         {
             std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
             continue;
@@ -3726,6 +3734,13 @@ private:
             /// `equals` on a `Variant` may compare the constant within each row's own alternative, while
             /// the set stores it in one alternative, so the two can match different rows.
             if (anyInTypeTree(*expression.node->getResultType(), [](const IDataType & type) { return isVariant(type); }))
+            {
+                std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
+                continue;
+            }
+
+            /// `in` matches every nonzero value with `true`, while `equals` compares the stored byte.
+            if (hasSimpleAggregateFunctionOfBool(*expression.node->getResultType()))
             {
                 std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
                 continue;

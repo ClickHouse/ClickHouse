@@ -215,6 +215,10 @@ bool traverseDAGFilterSingleColumn(
         if (floatValuesMissKeyValues(set_column_ptr, set_data_type_ptr, primary_key_type, removeLowCardinalityAndNullable(set_data_type_ptr)))
             return false;
 
+        /// The key cast into a `Bool` element matches every nonzero value, while the element cast into the key names only 1.
+        if (KeyCondition::setElementHasBoolOverNonBoolKey(set_data_type_ptr, primary_key_type))
+            return false;
+
         /// `IN` matches a floating-point zero of the set with the key value that converts to the zero of either
         /// sign (`'-0'` for a `String` key), but the cast below yields only one serialized key (`'0'`).
         /// Check before the cast, which loses the information that the element is a floating-point zero.
@@ -442,6 +446,9 @@ bool traverseDAGFilter(
             /// `IN` compares each key column with its set column in the type of that column.
             for (size_t col = 0; col < primary_keys.size() && col < set_element_types.size(); ++col)
             {
+                if (KeyCondition::setElementHasBoolOverNonBoolKey(set_element_types[col], primary_key_types[col]))
+                    return false;
+
                 ColumnPtr elements = set_elements[col];
                 DataTypePtr elements_type = set_element_types[col];
                 /// The keys below are converted from a `Field`, which holds a `Float32` as `Float64`.

@@ -4578,6 +4578,10 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             if (keyToSetCastParsesString(predicate_column_type, element_type)
                 && !(!mapping.set_transform && isTextOfElementValues(mapping.index_mapping.functions, element_type)))
                 return false;
+
+            /// The key cast into a `Bool` element matches every nonzero value, while the element cast into the key names only 1.
+            if (setElementHasBoolOverNonBoolKey(element_type, predicate_column_type))
+                return false;
         }
 
         /// A float element over a `Decimal`, `DateTime64` or `Time64` input names a key point that misses matching values,
@@ -9509,6 +9513,44 @@ bool KeyCondition::mayReadNullKeyValue(
     }
 
     return false;
+}
+
+bool KeyCondition::setElementHasBoolOverNonBoolKey(const DataTypePtr & element_type, const DataTypePtr & key_type)
+{
+    const auto is_bool = [](const IDataType & type) { return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type); };
+    const auto element = removeLowCardinalityAndNullable(element_type);
+    const auto key = removeLowCardinalityAndNullable(key_type);
+
+    if (is_bool(*element))
+    {
+        /// `Set::execute` marks a `Decimal`, `Time64` or `DateTime64` value that the cast to `Bool` changes as not a
+        /// member (see `getDateTime64CastLossMap`), so only 0 and 1 match there, as the element cast into the key says.
+        const WhichDataType which_key(*key);
+        return !is_bool(*key) && !which_key.isDecimal() && !which_key.isTime64() && !which_key.isDateTime64();
+    }
+
+    const auto * element_tuple = typeid_cast<const DataTypeTuple *>(element.get());
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key.get());
+    const auto positions = element_tuple && key_tuple ? tryGetTupleCastElementPositions(*key_tuple, *element_tuple) : std::nullopt;
+    if (positions)
+    {
+        for (size_t i = 0; i < positions->size(); ++i)
+        {
+            const auto & position = (*positions)[i];
+            if (position ? setElementHasBoolOverNonBoolKey(element_tuple->getElement(i), key_tuple->getElement(*position))
+                         : anyInTypeTree(*element_tuple->getElement(i), is_bool))
+                return true;
+        }
+        return false;
+    }
+
+    const auto * element_array = typeid_cast<const DataTypeArray *>(element.get());
+    const auto * key_array = typeid_cast<const DataTypeArray *>(key.get());
+    if (element_array && key_array)
+        return setElementHasBoolOverNonBoolKey(element_array->getNestedType(), key_array->getNestedType());
+
+    /// The shapes differ, so the position of a `Bool` in the key is unknown.
+    return anyInTypeTree(*element, is_bool);
 }
 
 /// Whether a set can contain an element equal to NaN, for a column whose bounds hide one.

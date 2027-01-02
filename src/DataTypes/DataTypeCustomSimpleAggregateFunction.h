@@ -63,6 +63,10 @@ DataTypePtr removeSimpleAggregateFunction(const DataTypePtr & type, const DataTy
 /// True for `SimpleAggregateFunction(f, Bool)` whose `f` returns `Bool`; such a type keeps `Bool` values under its own name.
 bool isSimpleAggregateFunctionOfBool(const IDataType & type);
 
+/// Whether such a type is `type` itself or nested in it. `IN` over it matches every nonzero byte with `true`, while `equals` and
+/// a JOIN compare the byte, so an optimization cannot replace one with the other.
+bool hasSimpleAggregateFunctionOfBool(const IDataType & type);
+
 /// True if `type` is `SimpleAggregateFunction`, or a flattenable `Tuple` with such an element at any depth.
 bool hasSimpleAggregateFunction(const DataTypePtr & type);
 

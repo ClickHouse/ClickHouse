@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/TypeTree.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -354,6 +355,11 @@ DataTypePtr tryGetStoredDataType(const String & name)
     ASTPtr ast = tryParseQuery(parser, begin, begin + name.size(), error, false, "data type", false,
         DBMS_DEFAULT_MAX_QUERY_SIZE, DataTypeFactory::data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
     return ast ? DataTypeFactory::instance().tryGet(getStoredDataTypeAST(ast)) : nullptr;
+}
+
+bool hasSimpleAggregateFunctionOfBool(const IDataType & type)
+{
+    return anyInTypeTree(type, isSimpleAggregateFunctionOfBool);
 }
 
 bool hasSimpleAggregateFunction(const DataTypePtr & type)

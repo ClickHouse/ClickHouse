@@ -1,5 +1,6 @@
 #include <Interpreters/LogicalExpressionsOptimizer.h>
 #include <Interpreters/IdentifierSemantic.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Core/Settings.h>
 
@@ -10,6 +11,7 @@
 
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <deque>
 #include <vector>
 
@@ -48,6 +50,13 @@ void LogicalExpressionsOptimizer::perform()
         return;
     if (visited_nodes.contains(select_query))
         return;
+
+    /// `IN` matches every nonzero value of a `SimpleAggregateFunction(f, Bool)` with `true`, while `=` compares the stored byte.
+    /// The type of the expression on the left side of a chain is not known here, so check all the columns it can read.
+    const auto has_bool_state = [](const NameAndTypePair & column) { return hasSimpleAggregateFunctionOfBool(*column.type); };
+    for (const auto & table : tables_with_columns)
+        if (std::ranges::any_of(table.columns, has_bool_state) || std::ranges::any_of(table.hidden_columns, has_bool_state))
+            return;
 
     size_t position = 0;
     for (auto & column : select_query->select()->children)

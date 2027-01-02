@@ -6,6 +6,7 @@
 #include <Columns/ColumnVariant.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -385,8 +386,8 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
 
     auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
     auto set_type = removeNullable(set->getElementsTypes().front());
-    /// `IN` casts the probe to a `Bool` key, which turns every non-zero value into `true`.
-    if (isBool(set_type) || !isSameType(*probe_type, *set_type))
+    /// `IN` casts the probe to a `Bool` or `SimpleAggregateFunction(f, Bool)` key, which turns every non-zero value into `true`.
+    if (isBool(set_type) || isSimpleAggregateFunctionOfBool(*set_type) || !isSameType(*probe_type, *set_type))
         return false;
 
     /// A float zero matches both signs.
