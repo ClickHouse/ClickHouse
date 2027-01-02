@@ -221,6 +221,9 @@ struct VarMoments
         return isNaN(result) ? result : std::max(T{}, result);
     }
 
+    /// The number of values.
+    [[nodiscard]] T getCount() const { return m[0]; }
+
     [[nodiscard]] T getMoment3() const
     {
         if constexpr (_level < 3)
@@ -415,6 +418,9 @@ struct CovarMoments
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Covariation moments should be obtained by either 'getSample' or 'getPopulation' method");
     }
 
+    /// The number of pairs of values.
+    [[nodiscard]] T getCount() const { return m0; }
+
     [[nodiscard]] T getMoment3() const
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Covariation moments should be obtained by either 'getSample' or 'getPopulation' method");
@@ -604,6 +610,9 @@ struct CorrMoments
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Correlation moments should be obtained by the 'get' method");
     }
+
+    /// The number of pairs of values.
+    [[nodiscard]] T getCount() const { return m0; }
 
     [[nodiscard]] T getMoment3() const
     {

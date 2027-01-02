@@ -39,8 +39,8 @@ enum class StatisticsFunctionKind : uint8_t
 {
     varPop, varSamp,
     stddevPop, stddevSamp,
-    skewPop, skewSamp,
-    kurtPop, kurtSamp,
+    skewPop, skewSamp, skewSampAdjusted,
+    kurtPop, kurtSamp, kurtSampAdjusted,
     covarPop, covarSamp,
     corr
 };
@@ -276,6 +276,21 @@ public:
 
                 break;
             }
+            case StatisticsFunctionKind::skewSampAdjusted:
+            {
+                const Float64 n = static_cast<Float64>(data.getCount());
+                const Float64 var_value = static_cast<Float64>(data.getPopulation());
+
+                if (n > 2 && var_value > 0)
+                {
+                    const Float64 skewness = static_cast<Float64>(data.getMoment3()) / std::pow(var_value, 1.5);
+                    dst.push_back(static_cast<ResultType>(skewness * std::sqrt(n * (n - 1)) / (n - 2)));
+                }
+                else
+                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
+
+                break;
+            }
             case StatisticsFunctionKind::kurtPop:
             {
                 ResultType var_value = data.getPopulation();
@@ -293,6 +308,21 @@ public:
 
                 if (var_value > 0)
                     dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment4()) / std::pow(static_cast<Float64>(var_value), 2.0)));
+                else
+                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
+
+                break;
+            }
+            case StatisticsFunctionKind::kurtSampAdjusted:
+            {
+                const Float64 n = static_cast<Float64>(data.getCount());
+                const Float64 var_value = static_cast<Float64>(data.getPopulation());
+
+                if (n > 3 && var_value > 0)
+                {
+                    const Float64 excess_kurtosis = static_cast<Float64>(data.getMoment4()) / (var_value * var_value) - 3;
+                    dst.push_back(static_cast<ResultType>((n - 1) / ((n - 2) * (n - 3)) * ((n + 1) * excess_kurtosis + 6)));
+                }
                 else
                     dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
 

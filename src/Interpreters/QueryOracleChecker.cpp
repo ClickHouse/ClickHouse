@@ -186,7 +186,7 @@ const std::unordered_set<String> & nonDeterministicFunctions()
         "covarPop", "covarSamp", "covarPopStable", "covarSampStable", "corr", "corrStable",
         "corrMatrix", "covarPopMatrix", "covarSampMatrix",
         "avg", "avgWeighted",
-        "skewPop", "skewSamp", "kurtPop", "kurtSamp",
+        "skewPop", "skewSamp", "skewSampAdjusted", "kurtPop", "kurtSamp", "kurtSampAdjusted",
         "sum", "sumWithOverflow", "sumKahan", "sumCount",
         /// Per-key sums over maps and arrays add the same floating-point values in
         /// a merge-order-dependent order, exactly like `sum` above.

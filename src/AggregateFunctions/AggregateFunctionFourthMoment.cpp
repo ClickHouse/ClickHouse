@@ -13,7 +13,7 @@ void registerAggregateFunctionsStatisticsFourthMoment(AggregateFunctionFactory &
     FunctionDocumentation::Description description_samp = R"(
 Computes the [sample kurtosis](https://en.wikipedia.org/wiki/Kurtosis) of a sequence.
 
-It represents an unbiased estimate of the kurtosis of a random variable if passed values form its sample.
+It is the fourth central moment divided by the square of the sample variance. For the estimate with a bias correction, as in SciPy and pandas, use [`kurtSampAdjusted`](/reference/functions/aggregate-functions/kurtSampAdjusted).
     )";
     FunctionDocumentation::Syntax syntax_samp = R"(
 kurtSamp(expr)
@@ -76,6 +76,44 @@ SELECT kurtPop(x) FROM test_data;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
     factory.registerFunction("kurtPop", {createAggregateFunctionStatisticsUnary<AggregateFunctionFourthMoment, StatisticsFunctionKind::kurtPop>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+
+    FunctionDocumentation::Description description_kurtSampAdjusted = R"(
+Computes the adjusted Fisher-Pearson [sample excess kurtosis](https://en.wikipedia.org/wiki/Kurtosis#Sample_kurtosis) of a sequence:
+
+$$
+G_2 = \frac{n-1}{(n-2)(n-3)} \left((n+1) \left(\frac{m_4}{m_2^2} - 3\right) + 6\right)
+$$
+
+where `n` is the number of values, and `m_2` and `m_4` are the central moments with the denominator `n`.
+
+Use it to get the same result as `scipy.stats.kurtosis` with `bias=False`, `kurt` in pandas, or `KURT` in Excel.
+It is an excess kurtosis: for a normal distribution it is close to 0.
+The function [`kurtSamp`](/reference/functions/aggregate-functions/kurtSamp) uses another definition, `m_4` divided by the squared sample variance, and does not subtract 3.
+    )";
+    FunctionDocumentation::Syntax syntax_kurtSampAdjusted = "kurtSampAdjusted(expr)";
+    FunctionDocumentation::Arguments arguments_kurtSampAdjusted = {
+        {"expr", "[Expression](/reference/syntax#expressions) returning a number.", {"(U)Int*", "Float*", "Decimal"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_kurtSampAdjusted = {"Returns the adjusted sample excess kurtosis. If there are fewer than 4 values, or all of them are equal, returns `nan`.", {"Float64"}};
+    FunctionDocumentation::Examples examples_kurtSampAdjusted = {
+    {
+        "Comparison with `kurtSamp`",
+        R"(
+SELECT round(kurtSamp(x), 4) AS samp, round(kurtSampAdjusted(x), 4) AS adjusted
+FROM (SELECT pow(number, 2) AS x FROM numbers(10));
+        )",
+        R"(
+┌───samp─┬─adjusted─┐
+│ 1.7334 │  -0.5561 │
+└────────┴──────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_kurtSampAdjusted = {27, 1};
+    FunctionDocumentation::Category category_kurtSampAdjusted = FunctionDocumentation::Category::AggregateFunction;
+    FunctionDocumentation documentation_kurtSampAdjusted = {description_kurtSampAdjusted, syntax_kurtSampAdjusted, arguments_kurtSampAdjusted, {}, returned_value_kurtSampAdjusted, examples_kurtSampAdjusted, introduced_in_kurtSampAdjusted, category_kurtSampAdjusted};
+
+    factory.registerFunction("kurtSampAdjusted", {createAggregateFunctionStatisticsUnary<AggregateFunctionFourthMoment, StatisticsFunctionKind::kurtSampAdjusted>, documentation_kurtSampAdjusted, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 }
 
 }
