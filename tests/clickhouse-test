@@ -3188,13 +3188,25 @@ class TestCase:
                     "Result: No failures, but no clean passes either. Inconclusive."
                 )
             return "\n".join(diagnosis_lines) + "\n"
-        if ok1 > 0:
+        # A failure that happens only when the tables are detached and attached back
+        # produces a mix of passes and failures, because the reattachment is probabilistic.
+        # Such a mix is not a generic flake: continue to the baseline without randomization.
+        reattach_setting = "reattach_tables_before_query_execution_probability"
+        reattach_randomized = float(failed_settings.get(reattach_setting, 0) or 0) > 0
+        if ok1 > 0 and not reattach_randomized:
             diagnosis_lines.append(
                 f"Result: Failure is flaky ({fail1}/{total1} reruns failed)."
             )
             return "\n".join(diagnosis_lines) + "\n"
 
-        diagnosis_lines.append("Result: Failure is reproducible.")
+        mixed_with_reattach = ok1 > 0
+        if mixed_with_reattach:
+            diagnosis_lines.append(
+                f"Result: Failure is sporadic ({fail1}/{total1} reruns failed) with the probabilistic "
+                f"`{reattach_setting}` enabled; checking whether it is the cause."
+            )
+        else:
+            diagnosis_lines.append("Result: Failure is reproducible.")
 
         if self._is_global_deadline_reached(args):
             diagnosis_lines.append("Stopping diagnosis: global time limit reached.")
@@ -3213,6 +3225,11 @@ class TestCase:
         if timed_out:
             diagnosis_lines.append("Result: Inconclusive (global time limit reached).")
             return "\n".join(diagnosis_lines) + "\n"
+        if fail2 > 0 and mixed_with_reattach and ok2 > 0:
+            diagnosis_lines.append(
+                f"Result: Failure is flaky ({fail2}/{total2} reruns failed) also without randomized settings."
+            )
+            return "\n".join(diagnosis_lines) + "\n"
         if fail2 > 0:
             diagnosis_lines.append(
                 "Result: Test also fails without randomized settings (not a randomization issue)."
@@ -3230,6 +3247,46 @@ class TestCase:
 
         if self._is_global_deadline_reached(args):
             diagnosis_lines.append("Stopping diagnosis: global time limit reached.")
+            return "\n".join(diagnosis_lines) + "\n"
+
+        if mixed_with_reattach:
+            # The minimization below judges every candidate by a single run, which does not
+            # work for a probabilistic setting. Instead, re-run with all randomized settings
+            # except the reattachment: if the failure disappears, the reattachment is the cause.
+            settings_without_reattach = {
+                k: v for k, v in failed_settings.items() if k != reattach_setting
+            }
+            diagnosis_lines.append(
+                f"Step 2b: Re-running with the same randomized settings except `{reattach_setting}` "
+                f"(budget: {step_budget}s)..."
+            )
+            fail3, ok3, other3, total3, timed_out = self._run_within_budget(
+                args, suite, client_options, settings_without_reattach, failed_mt_settings
+            )
+            diagnosis_lines.append(
+                f"  Runs: {total3}, Failed: {fail3}, Passed: {ok3}, Other: {other3}"
+            )
+            if timed_out:
+                diagnosis_lines.append("Result: Inconclusive (global time limit reached).")
+                return "\n".join(diagnosis_lines) + "\n"
+            if fail3 > 0:
+                diagnosis_lines.append(
+                    f"Result: Failure is flaky ({fail3}/{total3} reruns failed) even without "
+                    f"`{reattach_setting}`, and does not happen without randomized settings."
+                )
+                return "\n".join(diagnosis_lines) + "\n"
+            if ok3 == 0:
+                diagnosis_lines.append(
+                    "Result: No failures, but no clean passes either. Inconclusive."
+                )
+                return "\n".join(diagnosis_lines) + "\n"
+            diagnosis_lines.append(
+                f"Result: Passes without `{reattach_setting}`. Confirmed: the failure is caused by "
+                f"DETACH/ATTACH randomization."
+            )
+            diagnosis_lines.append(
+                f"Culprit settings: {self.cli_format_settings({reattach_setting: failed_settings[reattach_setting]})}"
+            )
             return "\n".join(diagnosis_lines) + "\n"
 
         # Step 3: Minimize settings via ddmin (delta debugging)
