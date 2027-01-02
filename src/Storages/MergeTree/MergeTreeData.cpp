@@ -18,6 +18,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/checkStackSize.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -13479,8 +13480,6 @@ static bool containsDecimalField(const Field & value)
     }
 }
 
-/// Converts one field of a partition value to the type of the partition key column.
-///
 /// Text parsing of the date and time types is lenient: a day or a time of day that does not exist rolls over
 /// (`'2024-02-30'` is read as `2024-03-01`, `'2024-02-29 25:00:00'` as `2024-03-01 01:00:00`), and a value outside
 /// the range of the type is clamped to its boundary or replaced with the zero date. Such a string would name another
@@ -13488,29 +13487,11 @@ static bool containsDecimalField(const Field & value)
 /// `date_time_overflow_behavior = 'throw'`, and the date and time it spells must be the ones of the parsed value.
 /// This also rejects a local time that does not exist in the time zone of a `DateTime` key because of a daylight
 /// saving time shift (`'2024-03-31 02:30:00'` in `Europe/Berlin` is read as `01:30:00`): no row can have that value.
-static Field convertPartitionFieldToType(const Field & value, const DataTypePtr & value_type, const DataTypePtr & type)
+static Field convertPartitionDateTimeLiteral(const String & text, const DataTypePtr & type)
 {
     const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
     const WhichDataType which(nested_type);
-    if (value.getType() != Field::Types::String || !which.isDateOrDate32OrDateTimeOrDateTime64())
-    {
-        Field converted = convertFieldToTypeOrThrow(value, *type);
-
-        /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
-        /// `DateTime64(4)` value would name the `.500` partition of a `DateTime64(3)` key. The fields are checked,
-        /// not the type, to also catch such a value in an `Array`, a `Tuple` or a `Dynamic`. Inside an `Array` or
-        /// a `Tuple` only the strict conversion is used: the round trip cannot compare an element parsed from a string.
-        if (containsDecimalField(value)
-            && tryConvertFieldToTypeExact(value, *type, Field::isDecimal(value.getType()) ? value_type.get() : nullptr).isNull())
-            throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
-                            "Partition value {} of type {} is not a valid value of type {}: it is read as {}",
-                            value, value_type ? value_type->getName() : value.getTypeName(), type->getName(), converted);
-
-        return converted;
-    }
-
     /// A time of day after a date is ignored the same way as by `toDate`.
-    const String & text = value.safeGet<String>();
     const std::string_view literal = which.isDateOrDate32() ? getDatePartOfDateText(text) : std::string_view(text);
 
     FormatSettings format_settings;
@@ -13585,6 +13566,60 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
         throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                         "Partition value '{}' is not a valid value of type {}: it is read as {}",
                         text, type->getName(), parsed_text.str());
+
+    return converted;
+}
+
+/// check date strings in the evaluated fields of a composite partition key. a whole
+/// composite passed as one string is parsed separately by `parseStringForConversion`.
+static void checkPartitionDateTimeLiterals(const Field & value, const DataTypePtr & type)
+{
+    checkStackSize();
+    const auto nested_type = removeLowCardinalityAndNullable(type);
+    const WhichDataType which(nested_type);
+    if (value.getType() == Field::Types::String && which.isDateOrDate32OrDateTimeOrDateTime64())
+        convertPartitionDateTimeLiteral(value.safeGet<String>(), type);
+    else if (value.getType() == Field::Types::Tuple && which.isTuple())
+    {
+        const auto & fields = value.safeGet<Tuple>();
+        const auto & types = assert_cast<const DataTypeTuple &>(*nested_type).getElements();
+        /// `convertFieldToTypeOrThrow` has already checked the tuple size.
+        chassert(fields.size() == types.size());
+        for (size_t i = 0; i < fields.size(); ++i)
+            checkPartitionDateTimeLiterals(fields[i], types[i]);
+    }
+    else if (value.getType() == Field::Types::Array && which.isArray())
+    {
+        const auto & element_type = assert_cast<const DataTypeArray &>(*nested_type).getNestedType();
+        for (const auto & element : value.safeGet<Array>())
+            checkPartitionDateTimeLiterals(element, element_type);
+    }
+    else if (value.getType() == Field::Types::Map && which.isMap())
+    {
+        const auto entry_type = assert_cast<const DataTypeMap &>(*nested_type).getNestedDataType();
+        for (const auto & entry : value.safeGet<Map>())
+            checkPartitionDateTimeLiterals(entry, entry_type);
+    }
+}
+
+static Field convertPartitionFieldToType(const Field & value, const DataTypePtr & value_type, const DataTypePtr & type)
+{
+    if (value.getType() == Field::Types::String && isDateOrDate32OrDateTimeOrDateTime64(removeLowCardinalityAndNullable(type)))
+        return convertPartitionDateTimeLiteral(value.safeGet<String>(), type);
+
+    Field converted = convertFieldToTypeOrThrow(value, *type);
+    if (value.getType() == Field::Types::Tuple || value.getType() == Field::Types::Array || value.getType() == Field::Types::Map)
+        checkPartitionDateTimeLiterals(value, type);
+
+    /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
+    /// `DateTime64(4)` value would name the `.500` partition of a `DateTime64(3)` key. The fields are checked,
+    /// not the type, to also catch such a value in an `Array`, a `Tuple` or a `Dynamic`. Inside an `Array` or
+    /// a `Tuple` only the strict conversion is used: the round trip cannot compare an element parsed from a string.
+    if (containsDecimalField(value)
+        && tryConvertFieldToTypeExact(value, *type, Field::isDecimal(value.getType()) ? value_type.get() : nullptr).isNull())
+        throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
+                        "Partition value {} of type {} is not a valid value of type {}: it is read as {}",
+                        value, value_type ? value_type->getName() : value.getTypeName(), type->getName(), converted);
 
     return converted;
 }
