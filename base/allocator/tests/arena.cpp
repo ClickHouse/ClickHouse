@@ -433,6 +433,30 @@ TEST(Arena, HugeArena)
     CHECK(arenaChooseHuge(thread_state) == huge);
 }
 
+TEST(Arena, HugeArenaDisabledUpdatesArena0Threshold)
+{
+    bootOnce();
+    /// `arena_init_huge` runs after arena 0 was created with the default threshold. When the configuration disables
+    /// the oversize arena, arena 0 must still get the new threshold, otherwise it keeps purging large extents eagerly.
+    Arena * arena = newManualArena();
+    arena->page_allocator_shard.page_allocator.oversize_threshold.store(size_t(8) << 20, std::memory_order_relaxed);
+
+    const unsigned saved_huge_arena_idx = huge_arena_idx;
+    const size_t saved_option = options.oversize_threshold;
+    const size_t saved_threshold = oversize_threshold;
+
+    huge_arena_idx = 0;
+    options.oversize_threshold = 0;
+    CHECK(!arenaInitHuge(nullptr, arena));
+    CHECK_EQ(oversize_threshold, SIZE_CLASS_LARGE_MAX_CLASS + PAGE);
+    CHECK_EQ(arena->page_allocator_shard.page_allocator.oversize_threshold.load(), SIZE_CLASS_LARGE_MAX_CLASS + PAGE);
+
+    huge_arena_idx = saved_huge_arena_idx;
+    options.oversize_threshold = saved_option;
+    oversize_threshold = saved_threshold;
+    arenaDestroy(thread_state, arena);
+}
+
 TEST(Arena, Binding)
 {
     bootOnce();

@@ -1819,8 +1819,6 @@ bool arenaInitHuge(ThreadState * thread_state, Arena * arena0_)
         huge_arena_idx = numArenasTotalGet();
         ALLOCATOR_ASSERT(huge_arena_idx != 0);
         oversize_threshold = options.oversize_threshold;
-        /// a0 init happened before the options were parsed.
-        arena0_->page_allocator_shard.page_allocator.oversize_threshold.store(oversize_threshold, std::memory_order_relaxed);
         /// Initialize the `huge_arena_transparent_huge_pages` fields under b0's mutex (so that b0's THP auto-switch won't happen
         /// concurrently). `opt.huge_arena_pac_thp` is not ported (it is reset to false at boot, see
         /// `hugeArenaTransparentHugePagesDisableUnsupported`): only the locking is kept, because
@@ -1830,6 +1828,10 @@ bool arenaInitHuge(ThreadState * thread_state, Arena * arena0_)
         b0_mutex.unlock(thread_state);
         huge_enabled = true;
     }
+
+    /// a0 init happened before the options were parsed. Update its threshold in both branches, so that disabling
+    /// the oversize arena also disables the eager purging of large extents in a0.
+    arena0_->page_allocator_shard.page_allocator.oversize_threshold.store(oversize_threshold, std::memory_order_relaxed);
 
     return huge_enabled;
 }
