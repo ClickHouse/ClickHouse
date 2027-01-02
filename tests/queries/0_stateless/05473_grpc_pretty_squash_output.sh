@@ -17,7 +17,7 @@ import grpc
 import clickhouse_grpc_pb2
 import clickhouse_grpc_pb2_grpc
 
-settings = {"max_block_size": "1", "max_threads": "1", "output_format_pretty_squash_consecutive_ms": "1", "interactive_delay": "10000"}
+settings = {"max_block_size": "1", "max_threads": "1", "output_format_pretty_squash_consecutive_ms": "1", "output_format_pretty_row_numbers": "0", "interactive_delay": "10000"}
 query = "SELECT number FROM numbers(4) WHERE sleepEachRow(0.05) = 0 FORMAT PrettyCompactNoEscapes"
 
 def values(output):

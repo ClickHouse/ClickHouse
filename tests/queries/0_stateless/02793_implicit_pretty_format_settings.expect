@@ -25,7 +25,7 @@ expect ":) "
 
 # Send a command
 send -- "SELECT 1 SETTINGS output_format_pretty_row_numbers = 1, output_format_pretty_color = 0\r"
-expect "1. │ 1 │"
+expect "│ 1 │ 1 │"
 expect ":) "
 
 send -- "\4"

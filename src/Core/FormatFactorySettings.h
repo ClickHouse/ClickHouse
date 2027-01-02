@@ -1724,6 +1724,29 @@ This setting is available since version 27.1.
 Add row numbers before each row for pretty output format
 )", 0, \
         {"24.3", false, true, "It is better for usability."}) \
+    DECLARE(Bool, output_format_pretty_row_numbers_inside_table, true, R"(
+Display the row numbers of the `Pretty` output formats in their own table cell, named `№` (or `#` if `output_format_pretty_grid_charset` is `ASCII`).
+If disabled, the row numbers are displayed to the left of the table.
+Only takes effect when `output_format_pretty_row_numbers` is enabled.
+
+This setting is available since version 27.1.
+)", 0, \
+        {"27.1", false, true, "New setting. The row numbers of the `Pretty` output formats are displayed in their own table cell."}) \
+    DECLARE(Bool, output_format_pretty_dots_after_row_numbers, false, R"(
+Write a dot after each row number in the `Pretty` output formats.
+Only takes effect when `output_format_pretty_row_numbers` is enabled.
+
+This setting is available since version 27.1.
+)", 0, \
+        {"27.1", true, false, "New setting. There is no dot after the row numbers of the `Pretty` output formats anymore."}) \
+    DECLARE(Bool, output_format_pretty_wireframe_dark_color, true, R"(
+Display the table wireframe of the `Pretty` output formats in the dark gray color, so that the data stands out.
+If disabled, the wireframe has the default text color of the terminal.
+Only takes effect when the output is colored (see `output_format_pretty_color`).
+
+This setting is available since version 27.1.
+)", 0, \
+        {"27.1", false, true, "New setting. The table wireframe of the `Pretty` output formats is dark gray if the output is colored."}) \
     DECLARE(Bool, output_format_pretty_use_nbsp_for_padding, false, R"(
 If enabled, padding in `Pretty` output formats is rendered with `U+00A0` instead of an ASCII space.
 The output remains visually identical in monospace, but the padding survives tools that compress or trim runs of regular spaces.
@@ -1789,10 +1812,10 @@ This applies where a named tuple is rendered inside a single cell. A named tuple
 Display named Tuple columns in Pretty formats split into subcolumns, with the names of the elements in additional header lines. For example, `SELECT 'hello' AS x, (1 AS a, 'world' AS b) AS t` is displayed as:
 
 ```
-   ┌─x─────┬─t─────────┐
-   ├───────┼─a─┬─b─────┤
-1. │ hello │ 1 │ world │
-   └───────┴───┴───────┘
+┌─№─┬─x─────┬─t─────────┐
+├───┼───────┼─a─┬─b─────┤
+│ 1 │ hello │ 1 │ world │
+└───┴───────┴───┴───────┘
 ```
 
 Nested named tuples add one header line per level of nesting. The setting applies only to columns of the result whose type is a bare named `Tuple`: a named tuple nested inside another type (e.g. inside an `Array`, or inside a `Nullable` allowed by `enable_nullable_tuple_type`) or hidden behind a custom type name is rendered inside a single cell, according to `output_format_pretty_named_tuples_as_json`. In particular, a `Nullable(Tuple(...))` column keeps the single-cell rendering, so a `NULL` tuple stays distinguishable from a tuple of `NULL` elements.

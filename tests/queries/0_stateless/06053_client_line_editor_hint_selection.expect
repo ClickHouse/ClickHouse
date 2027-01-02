@@ -59,7 +59,7 @@ expect -re {toStartOf\e\[0mM[io]}
 
 # The name of the column is the word as it was typed.
 send -- "\r"
-expect -re {\e\[1mtoStartOfM\e\[0m[^\r\n]{1,8}\r\n}
+expect -re {\e\[1mtoStartOfM\e\[0m[^\r\n]{1,20}\r\n}
 expect ":) "
 
 send -- "\004"

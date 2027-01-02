@@ -27,6 +27,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/assert_cast.h>
 
@@ -59,6 +60,8 @@ PrettyBlockOutputFormat::PrettyBlockOutputFormat(
 
     use_nbsp_for_padding = format_settings.pretty.use_nbsp_for_padding
         && format_settings.pretty.charset == FormatSettings::Pretty::Charset::UTF8;
+
+    row_number_cell = format_settings.pretty.row_numbers && format_settings.pretty.row_numbers_inside_table;
 }
 
 namespace
@@ -145,6 +148,19 @@ namespace
         return flattened;
     }
 
+    /// Adds a top-level cell for the row numbers in front of the columns. `columns` has no entry for it.
+    void addRowNumberCell(FlattenedColumns & flattened)
+    {
+        flattened.header.emplace(flattened.header.begin(), make_intrusive<DataTypeUInt64>(), "");
+        flattened.depths.insert(flattened.depths.begin(), 0);
+        flattened.junction_levels.insert(flattened.junction_levels.begin(), 0);
+        for (auto & group : flattened.groups)
+        {
+            ++group.begin;
+            ++group.end;
+        }
+    }
+
     /// Whether the subcolumn names written verbatim in the header (see `flattenColumn`) are not
     /// valid UTF-8. It mirrors the splitting rules of `flattenColumn` exactly: only a bare named
     /// `Tuple` is split, recursively, so the element names of a `Tuple` under an `Array`, a
@@ -213,11 +229,12 @@ void PrettyBlockOutputFormat::calculateWidths(
     size_t num_rows = chunk.getNumRows();
     size_t num_displayed_rows = std::min<size_t>(num_rows, format_settings.pretty.max_rows);
 
-    /// len(num_rows + total_rows) + len(". ")
+    /// The digits of the last row number, the dot, and the space that separates the number from the table.
     prev_row_number_width = row_number_width;
     row_number_width = num_rows + total_rows > 0
-        ? static_cast<size_t>(std::floor(std::log10(num_rows + total_rows))) + 3
-        : 3;
+        ? static_cast<size_t>(std::floor(std::log10(num_rows + total_rows))) + 1
+        : 1;
+    row_number_width += format_settings.pretty.dots_after_row_numbers + !row_number_cell;
 
     size_t num_columns = chunk.getNumColumns();
     const auto & columns = chunk.getColumns();
@@ -569,10 +586,25 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         return;
     }
 
+    bool unicode = format_settings.pretty.charset == FormatSettings::Pretty::Charset::UTF8;
+
+    if (row_number_cell)
+    {
+        addRowNumberCell(flattened);
+
+        const size_t name_width = 1;
+        max_widths.insert(max_widths.begin(), &row_number_width, &row_number_width + 1);
+        name_widths.insert(name_widths.begin(), &name_width, &name_width + 1);
+        names.insert(names.begin(), unicode ? "№" : "#");
+    }
+
+    /// The columns and the cell with the row number.
+    const size_t num_cells = max_widths.size();
+
     /// Create separators
 
     String left_blank;
-    if (format_settings.pretty.row_numbers)
+    if (format_settings.pretty.row_numbers && !row_number_cell)
     {
         if (use_nbsp_for_padding)
         {
@@ -591,7 +623,6 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
     String footer_begin;    /// ┢━━╈━━━┪
     String footer_end;      /// ┗━━┻━━━┛
 
-    bool unicode = format_settings.pretty.charset == FormatSettings::Pretty::Charset::UTF8;
     using GridPart = std::array<std::string_view, 4>;
     using Grid = std::array<GridPart, 7>;
 
@@ -628,6 +659,10 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
     std::string_view bold_left_connector  = unicode ? "┣" : "+";
     std::string_view bold_right_connector = unicode ? "┫" : "+";
 
+    const bool dark_frame = color && format_settings.pretty.wireframe_dark_color;
+    const std::string_view frame_begin = dark_frame ? "\033[90m" : "";
+    const std::string_view frame_end = dark_frame ? "\033[0m" : "";
+
     if (style == Style::Full)
     {
         header_begin = left_blank;
@@ -644,14 +679,14 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         WriteBufferFromString footer_begin_out(footer_begin, AppendModeTag{});
         WriteBufferFromString footer_end_out(footer_end, AppendModeTag{});
 
-        header_begin_out    << grid[0][0];
-        header_end_out      << grid[1][0];
-        rows_separator_out  << grid[2][0];
-        rows_end_out        << grid[3][0];
-        footer_begin_out    << grid[4][0];
-        footer_end_out      << grid[5][0];
+        header_begin_out    << frame_begin << grid[0][0];
+        header_end_out      << frame_begin << grid[1][0];
+        rows_separator_out  << frame_begin << grid[2][0];
+        rows_end_out        << frame_begin << grid[3][0];
+        footer_begin_out    << frame_begin << grid[4][0];
+        footer_end_out      << frame_begin << grid[5][0];
 
-        for (size_t i = 0; i < num_columns; ++i)
+        for (size_t i = 0; i < num_cells; ++i)
         {
             if (i != 0)
             {
@@ -676,26 +711,26 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
             }
         }
 
-        header_begin_out    << grid[0][3] << "\n";
-        header_end_out      << grid[1][3] << "\n";
-        rows_separator_out  << grid[2][3] << "\n";
-        rows_end_out        << grid[3][3] << "\n";
-        footer_begin_out    << grid[4][3] << "\n";
-        footer_end_out      << grid[5][3] << "\n";
+        header_begin_out    << grid[0][3] << frame_end << "\n";
+        header_end_out      << grid[1][3] << frame_end << "\n";
+        rows_separator_out  << grid[2][3] << frame_end << "\n";
+        rows_end_out        << grid[3][3] << frame_end << "\n";
+        footer_begin_out    << grid[4][3] << frame_end << "\n";
+        footer_end_out      << grid[5][3] << frame_end << "\n";
     }
     else if (style == Style::Compact)
     {
         rows_end = left_blank;
         WriteBufferFromString rows_end_out(rows_end, AppendModeTag{});
-        rows_end_out << grid[3][0];
-        for (size_t i = 0; i < num_columns; ++i)
+        rows_end_out << frame_begin << grid[3][0];
+        for (size_t i = 0; i < num_cells; ++i)
         {
             if (i != 0)
                 rows_end_out << grid[3][2];
             for (size_t j = 0; j < max_widths[i] + 2; ++j)
                 rows_end_out << grid[3][1];
         }
-        rows_end_out << grid[3][3] << "\n";
+        rows_end_out << grid[3][3] << frame_end << "\n";
     }
     else if (style == Style::Space)
     {
@@ -711,7 +746,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         size_t vertical_filler_size = 0;
         WriteBufferFromString vertical_filler_out(vertical_filler, AppendModeTag{});
 
-        for (size_t i = 0; i < num_columns; ++i)
+        for (size_t i = 0; i < num_cells; ++i)
             vertical_filler_size += max_widths[i] + 3;
 
         /// There can be no columns at all: the rows of an intermediate result can carry no values.
@@ -720,10 +755,11 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         else
             vertical_filler_size += 1;
 
+        vertical_filler_out << frame_begin;
         for (size_t i = 0; i < vertical_filler_size; ++i)
             vertical_filler_out << (i % 2 ? " " : horizontal_bar);
 
-        vertical_filler_out << "\n";
+        vertical_filler_out << frame_end << "\n";
     }
 
     VectorWithMemoryTracking<VectorWithMemoryTracking<const SubcolumnsGroup *>> groups_by_level(flattened.max_depth + 1);
@@ -739,7 +775,12 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
     ///                     ┃       ┃ a ┃ b     ┃
     auto write_names = [&](size_t level, bool is_top) -> void
     {
+        /// The Space style has no frame on this line.
+        const std::string_view line_begin = style == Style::Space ? "" : frame_begin;
+        const std::string_view line_end = style == Style::Space ? "" : frame_end;
+
         writeString(left_blank, out);
+        out << line_begin;
 
         if (style == Style::Full)
         {
@@ -753,7 +794,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
 
         auto next_group = groups_by_level[level].begin();
         size_t column = 0;
-        while (column < num_columns)
+        while (column < num_cells)
         {
             if (column != 0)
             {
@@ -807,11 +848,13 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
             {
                 if (name.empty())
                     return;
+                out << line_end;
                 if (color)
-                    out << "\033[1m";
+                    out << (row_number_cell && column == 0 ? "\033[90m" : "\033[1m");
                 writeString(name, out);
                 if (color)
                     out << "\033[0m";
+                out << line_begin;
             };
 
             auto write_padding = [&]
@@ -846,7 +889,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         else if (style == Style::Compact)
             out << horizontal_bar << (level == 0 ? grid[is_top ? 6 : 3][3] : grid[2][3]);
 
-        out << "\n";
+        out << line_end << "\n";
     };
 
     ///    ┃       ┣━━━┳━━━┫       ┃
@@ -855,11 +898,12 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
     auto write_subcolumns_separator = [&](size_t level, bool is_top) -> void
     {
         writeString(left_blank, out);
+        out << frame_begin;
 
-        for (size_t i = 0; i <= num_columns; ++i)
+        for (size_t i = 0; i <= num_cells; ++i)
         {
             bool left = i != 0 && flattened.depths[i - 1] >= level;
-            bool right = i != num_columns && flattened.depths[i] >= level;
+            bool right = i != num_cells && flattened.depths[i] >= level;
 
             if (flattened.junction_levels[i] == level)
                 out << (is_top ? grid[0][2] : grid[5][2]);  /// ┳ ┻ - where the subcolumns split off
@@ -874,7 +918,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
             else
                 out << vertical_bold_bar;                   /// ┃
 
-            if (i != num_columns)
+            if (i != num_cells)
             {
                 if (right)
                 {
@@ -885,7 +929,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
                     writePaddingSpaces(max_widths[i] + 2);
             }
         }
-        out << "\n";
+        out << frame_end << "\n";
     };
 
     if (glue_chunks
@@ -956,10 +1000,21 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
             {
                 if (format_settings.pretty.row_numbers)
                 {
+                    if (row_number_cell)
+                    {
+                        if (style != Style::Space)
+                            out << frame_begin << vertical_bar << frame_end;
+                        writePaddingSpace();
+                    }
+
                     if (first_line)
                     {
                         /// Write row number;
-                        auto row_num_string = std::to_string(i + 1 + total_rows) + ". ";
+                        auto row_num_string = std::to_string(i + 1 + total_rows);
+                        if (format_settings.pretty.dots_after_row_numbers)
+                            row_num_string += '.';
+                        if (!row_number_cell)
+                            row_num_string += ' ';
                         writePaddingSpaces(row_number_width - row_num_string.size());
 
                         if (color)
@@ -971,52 +1026,57 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
                         first_line = false;
                     }
                     else
-                        out << left_blank;
+                        writePaddingSpaces(row_number_width);
+
+                    if (row_number_cell)
+                        writePaddingSpace();
                 }
 
                 bool all_lines_printed = true;
                 size_t prefix = firstCellPrefix();
                 for (size_t j = 0; j < num_columns; ++j)
                 {
+                    const size_t cell = j + row_number_cell;
+
                     if (style != Style::Space)
-                        out << vertical_bar;
-                    else if (j != 0)
+                        out << frame_begin << vertical_bar << frame_end;
+                    else if (cell != 0)
                         writePaddingSpace();
 
-                    const auto & type = header[j].type;
+                    const auto & type = header[cell].type;
                     writeValueWithPadding(
                         *columns[j],
                         *serializations[j],
                         i,
                         format_settings.pretty.multiline_fields, serialized_values[j], offsets_inside_serialized_values[j],
-                        widths[j].empty() ? max_widths[j] : widths[j][displayed_row],
-                        max_widths[j],
+                        widths[j].empty() ? max_widths[cell] : widths[j][displayed_row],
+                        max_widths[cell],
                         cut_to_width,
                         prefix,
                         type->shouldAlignRightInPrettyFormats(),
                         isNumber(removeNullable(type)));
 
-                    prefix += max_widths[j] + 3;
+                    prefix += max_widths[cell] + 3;
 
                     if (offsets_inside_serialized_values[j] != serialized_values[j]->size())
                         all_lines_printed = false;
                 }
 
                 if (style != Style::Space)
-                    out << vertical_bar;
+                    out << frame_begin << vertical_bar << frame_end;
 
                 if (readable_number_tip)
                 {
                     size_t term_width = getTerminalWidth();
-                    size_t visible_table_width = format_settings.pretty.row_numbers ? row_number_width : 0;
+                    size_t visible_table_width = format_settings.pretty.row_numbers && !row_number_cell ? row_number_width : 0;
 
                     for (size_t w : max_widths)
                         visible_table_width += w;
 
                     if (style == Style::Space)
-                        visible_table_width += (num_columns * 3) - 1;
+                        visible_table_width += (num_cells * 3) - 1;
                     else
-                        visible_table_width += (num_columns * 3) + 1;
+                        visible_table_width += (num_cells * 3) + 1;
 
                     size_t remaining_width = 0;
 
@@ -1067,7 +1127,12 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
 
 size_t PrettyBlockOutputFormat::firstCellPrefix() const
 {
-    return (format_settings.pretty.row_numbers ? row_number_width : 0) + (style == Style::Space ? 1 : 2);
+    size_t prefix = style == Style::Space ? 1 : 2;
+    if (format_settings.pretty.row_numbers)
+        prefix += row_number_width;
+    if (row_number_cell)
+        prefix += 3;
+    return prefix;
 }
 
 void PrettyBlockOutputFormat::writeValueWithPadding(

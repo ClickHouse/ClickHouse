@@ -458,6 +458,9 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 color = 2;
 
         bool row_numbers = false;
+        bool row_numbers_inside_table = true;
+        bool dots_after_row_numbers = false;
+        bool wireframe_dark_color = true;
         UInt64 single_large_number_tip_threshold = 1'000'000;
         UInt64 display_footer_column_names = 1;
         UInt64 display_footer_column_names_min_rows = 50;
