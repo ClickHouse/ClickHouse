@@ -1762,12 +1762,24 @@ ReturnType readDateTimeTextFallback(
         UInt8 minute = 0;
         UInt8 second = 0;
 
-        /// A separator followed by a non-digit is not the beginning of the time of day, but the end of a date-only
-        /// value followed by the next field, like in the optimistic path. The separator is left in the buffer then.
-        /// If the separator is the last character of the buffer, the next character cannot be seen without consuming
-        /// the separator, so the time is read in this case.
-        const bool has_time = !buf.eof() && (*buf.position() == ' ' || *buf.position() == 'T')
-            && (buf.position() + 1 == buf.buffer().end() || isNumericASCII(buf.position()[1]));
+        /// A separator that is not followed by the digits of `hh:mm:ss` is not the beginning of the time of day, but the
+        /// end of a date-only value followed by the next field, like in the optimistic path. The separator is left in
+        /// the buffer then. Only the characters available in the buffer can be checked without consuming the separator:
+        /// if all of them match the shape of the time, the time is read (and a truncated time is reported as an error).
+        bool has_time = !buf.eof() && (*buf.position() == ' ' || *buf.position() == 'T');
+        if (has_time)
+        {
+            const char * time_begin = buf.position() + 1;
+            const size_t available = std::min<size_t>(buf.buffer().end() - time_begin, time_broken_down_length);
+            for (size_t i = 0; i < available; ++i)
+            {
+                if (i != 2 && i != 5 && !isNumericASCII(time_begin[i]))
+                {
+                    has_time = false;
+                    break;
+                }
+            }
+        }
 
         if (has_time)
         {

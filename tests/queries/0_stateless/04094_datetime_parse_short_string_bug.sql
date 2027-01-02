@@ -34,6 +34,13 @@ SELECT * FROM format(CustomSeparated, 'timestamp DateTime64(3, \'UTC\'), name St
 SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
 SELECT * FROM format(CustomSeparated, 'timestamp DateTime(\'UTC\'), name String', '2021-10-12 01:02:03 abc\n')
 SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+-- A short next field that starts with digits, but does not have the shape of the time.
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime(\'UTC\'), name String', '2021-10-12 1abc\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime64(3, \'UTC\'), name String', '2021-10-12 12:3x\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+-- A truncated time is still an error.
+SELECT toDateTime('2021-10-12 12:3', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
 
 -- Non-digits in the year, month or day are rejected, with and without the data that the optimistic path needs.
 SELECT toDateTime('2021-0:-12 01:02:03', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
