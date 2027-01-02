@@ -53,6 +53,7 @@
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/RegexpFunctionRewritePass.h>
+#include <Analyzer/Passes/RemoveRedundantConversionsPass.h>
 #include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
 #include <Analyzer/Passes/RewriteAggregateFunctionOrNullPass.h>
 #include <Analyzer/Passes/RewriteAggregateFunctionWithIfPass.h>
@@ -389,6 +390,8 @@ void addQueryTreeRewritePasses(QueryTreePassManager & manager)
     manager.addPass(std::make_unique<PruneArrayJoinColumnsPass>());
 
     manager.addPass(std::make_unique<DictGetTupleElementPass>());
+    /// Before the passes that need the value itself, such as a column for `FunctionToSubcolumnsPass`.
+    manager.addPass(std::make_unique<RemoveRedundantConversionsPass>());
     manager.addPass(std::make_unique<ConvertEmptyStringComparisonToFunctionPass>());
     /// Before the passes that match the aggregate functions by name.
     manager.addPass(std::make_unique<AggregateFunctionIfConstantConditionPass>());
