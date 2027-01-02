@@ -326,6 +326,14 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 
 Clears the query condition cache.
 
+## SYSTEM CLEAR|DROP AUTOMATIC PARALLEL REPLICAS CACHES {#drop-automatic-parallel-replicas-caches}
+
+Clears everything that automatic parallel replicas (see the setting [`automatic_parallel_replicas_mode`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)) remembers from earlier executions of queries: the collected statistics and the outcomes of comparing query plans.
+The next execution of a query collects its statistics again before a decision is made for it.
+Queries that are running when the caches are cleared, including their parts on other replicas, can still store statistics after that.
+
+The caches are local to a server. Use `ON CLUSTER` to clear them on all servers of a cluster.
+
 ## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
 
 Clears the [AI call result cache](/reference/functions/regular-functions/ai-functions#ai-call-result-cache), the cache of the responses of AI providers.
