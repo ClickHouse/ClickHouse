@@ -91,6 +91,7 @@
 #include <atomic>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 #include <iterator>
@@ -288,12 +289,28 @@ private:
     using MapIdViewExceptions = std::unordered_map<StorageIDMaybeEmpty, ViewErrors, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
     MapIdViewExceptions view_errors;
 
+    mutable std::mutex progress_exception_mutex;
+    std::exception_ptr progress_exception TSA_GUARDED_BY(progress_exception_mutex);
+
 public:
     SetOnce<std::exception_ptr> global_exception;
 
     void init(const StorageIDMaybeEmpty & view_id)
     {
         view_errors.try_emplace(view_id);
+    }
+
+    void setProgressException(std::exception_ptr exception)
+    {
+        std::lock_guard lock(progress_exception_mutex);
+        if (!progress_exception)
+            progress_exception = std::move(exception);
+    }
+
+    [[nodiscard]] std::exception_ptr getProgressException() const
+    {
+        std::lock_guard lock(progress_exception_mutex);
+        return progress_exception;
     }
 
     [[nodiscard]] const ViewErrors & getErrors(const StorageIDMaybeEmpty & view_id) const
@@ -442,7 +459,16 @@ public:
             auto exception_with_storage = addStorageToException(original_exception, status.view_id);
 
             views_error_registry->global_exception.set(exception_with_storage);
-            if (!view_errors.current_exception.set(exception_with_storage))
+            const bool is_first_error = view_errors.current_exception.set(exception_with_storage);
+
+            /// The client did not get the progress: this is not an error of the view, so it is never ignored.
+            if (auto progress_exception = views_error_registry->getProgressException())
+            {
+                output.pushException(std::move(progress_exception));
+                return Status::PortFull;
+            }
+
+            if (!is_first_error)
                 continue;
 
             if (!insert_dependencies->materialized_views_ignore_errors)
@@ -1854,6 +1880,24 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     auto set_defaults_for_root_view = [&] (const StorageIDMaybeEmpty & root_view_, const StorageIDMaybeEmpty & inner_table_)
     {
         const auto select_context = root_applies_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
+        if (materialized_views_ignore_errors)
+        {
+            if (auto callback = select_context->getProgressCallback())
+            {
+                select_context->setProgressCallback([callback, registry = views_error_registry](const Progress & progress)
+                {
+                    try
+                    {
+                        callback(progress);
+                    }
+                    catch (...)
+                    {
+                        registry->setProgressException(std::current_exception());
+                        throw;
+                    }
+                });
+            }
+        }
         const auto insert_context = Context::createCopy(select_context);
 
         if (root_applies_sql_security
