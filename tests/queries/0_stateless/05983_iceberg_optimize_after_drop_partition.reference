@@ -1,5 +1,5 @@
 --- before OPTIMIZE
 2	3
-NOT_IMPLEMENTED
 --- after OPTIMIZE
 2	3
+position delete files	0

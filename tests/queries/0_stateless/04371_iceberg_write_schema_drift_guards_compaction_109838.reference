@@ -1,5 +1,9 @@
-BAD_ARGUMENTS
-BAD_ARGUMENTS
+['replace']
+1	Int64	x
+2	Int64	x
+['replace']
+x	\N
+x	\N
 [0,2]
 [0,2]
 [1,4]

@@ -43,6 +43,8 @@ struct DataFileEntryLineage
     std::optional<Int64> added_snapshot_id;
     std::optional<Int64> sequence_number;
     std::optional<Int64> file_sequence_number;
+    /// The entry is written as DELETED by the new snapshot, keeping the sequence numbers above.
+    bool deleted = false;
 };
 
 struct DeletionVectorLocation
@@ -168,6 +170,8 @@ public:
     [[nodiscard]] Int64 getAddedRowsCount() const { return added_rows_count; }
     [[nodiscard]] Int64 getExistingFilesCount() const { return existing_files_count; }
     [[nodiscard]] Int64 getExistingRowsCount() const { return existing_rows_count; }
+    [[nodiscard]] Int64 getDeletedFilesCount() const { return deleted_files_count; }
+    [[nodiscard]] Int64 getDeletedRowsCount() const { return deleted_rows_count; }
     /// The minimum data sequence number of the existing entries; unset if there are none.
     [[nodiscard]] std::optional<Int64> getMinExistingSequenceNumber() const { return min_existing_sequence_number; }
 
@@ -187,6 +191,8 @@ private:
     Int64 added_rows_count = 0;
     Int64 existing_files_count = 0;
     Int64 existing_rows_count = 0;
+    Int64 deleted_files_count = 0;
+    Int64 deleted_rows_count = 0;
     std::optional<Int64> min_existing_sequence_number;
 
     Int64 size = 0;

@@ -21,6 +21,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # attached table or malformed metadata could abort the server (field_ids[] out of bounds) or
 # silently commit data files with the wrong names/types/field-ids. Each scenario asserts a clean
 # query error (not an abort) and that the server stays alive.
+# OPTIMIZE reads each file with its own schema and writes it with the current one, so it accepts a
+# schema change that the attached table has not seen yet.
 # Each scenario gets a fresh table name+path (see reset), removing cross-scenario cache coupling.
 
 _scenario=0
@@ -42,11 +44,19 @@ publish_next_metadata() {
     python3 - "${TABLE_PATH}/metadata" "$1"
 }
 
+show_current_operation() {
+    python3 -c "
+import json, sys
+m = json.load(open(sys.argv[1]))
+print([s['summary']['operation'] for s in m['snapshots'] if s['snapshot-id'] == m['current-snapshot-id']])
+" "$(ls -v "${TABLE_PATH}"/metadata/v*.metadata.json | tail -1)"
+}
+
 # ============================================================================================
 # OPTIMIZE compaction (Compaction.cpp): schema/field-id drift
 # ============================================================================================
 
-# --- OPTIMIZE same-width MODIFY drift (c0 Int32 -> Int64): rejected ---------------------------
+# --- OPTIMIZE same-width MODIFY drift (c0 Int32 -> Int64): written as Int64 ---------------------
 reset
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --async_insert=0 --query "
 CREATE TABLE ${TABLE} (c0 Int32, c1 String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet') SETTINGS iceberg_format_version=2, allow_experimental_iceberg_compaction=1;
@@ -75,9 +85,12 @@ tmp = os.path.join(md, '.tmp_next'); json.dump(m, open(tmp, 'w'))
 os.rename(tmp, os.path.join(md, f'v{next_n}.metadata.json'))
 PY
 ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --iceberg_metadata_staleness_ms=600000 \
-    --query "OPTIMIZE TABLE ${TABLE}" 2>&1 | grep -oF "BAD_ARGUMENTS" | head -1
+    --query "OPTIMIZE TABLE ${TABLE}"
+show_current_operation
+${CLICKHOUSE_CLIENT} --query "SYSTEM DROP ICEBERG METADATA CACHE"
+${CLICKHOUSE_CLIENT} --query "SELECT c0, toTypeName(c0), c1 FROM icebergLocal('${TABLE_PATH}') ORDER BY c0"
 
-# --- OPTIMIZE DROP c0 + ADD c0 field-id reuse: rejected ---------------------------------------
+# --- OPTIMIZE after DROP c0 + ADD c0: the new c0 has another field id, so it stays NULL ----------
 reset
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --async_insert=0 --allow_experimental_iceberg_compaction=1 --query "
 CREATE TABLE ${TABLE} (c0 Int32, c1 String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet') SETTINGS iceberg_format_version=2, allow_experimental_iceberg_compaction=1;
@@ -86,7 +99,10 @@ ALTER TABLE ${TABLE} DELETE WHERE c0 = 0;
 ALTER TABLE ${TABLE} DROP COLUMN c0;
 ALTER TABLE ${TABLE} ADD COLUMN c0 Nullable(Int32);
 OPTIMIZE TABLE ${TABLE};
-" 2>&1 | grep -oF "BAD_ARGUMENTS" | head -1
+"
+show_current_operation
+${CLICKHOUSE_CLIENT} --query "SYSTEM DROP ICEBERG METADATA CACHE"
+${CLICKHOUSE_CLIENT} --query "SELECT c1, c0 FROM icebergLocal('${TABLE_PATH}')"
 
 # --- OPTIMIZE after DROP c0 before the first INSERT: c1 keeps field id 2, readable before and after a cache drop
 reset
@@ -151,8 +167,6 @@ ${CLICKHOUSE_CLIENT} --query "SELECT arraySort(groupArray(c0)) FROM ${TABLE}_by_
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${TABLE}_by_uuid"
 
 # --- OPTIMIZE on a malformed table (current-schema-id resolves to no schema): rejected --------
-# getPlan builds ManifestFilePlan(current_schema) -> DataFileStatistics derefs schema_->size()
-# before the validate helper runs, so the null-schema guard must sit ahead of getPlan.
 reset
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --async_insert=0 --query "
 CREATE TABLE ${TABLE} (c0 Int32, c1 String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet') SETTINGS iceberg_format_version=2, allow_experimental_iceberg_compaction=1;

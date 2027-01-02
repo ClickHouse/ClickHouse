@@ -57,7 +57,7 @@ String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent = 0);
 
 /// Reject a write whose input header does not match the current Iceberg schema (full schema,
 /// names + types, not just count) so a stale attached table cannot commit data files under the
-/// wrong field ids. Also rejects a null current_schema. Used by INSERT, UPDATE and OPTIMIZE.
+/// wrong field ids. Also rejects a null current_schema. Used by INSERT, UPDATE and DELETE.
 /// With `allow_missing_fields` the input may omit fields, and its columns are matched by name.
 void validateInputSchemaMatchesCurrentIcebergSchema(
     const Iceberg::IcebergSchemaProcessorPtr & schema_processor,

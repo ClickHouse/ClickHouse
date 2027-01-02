@@ -43,13 +43,20 @@ publish_next_metadata() {
     python3 - "${TABLE_PATH}/metadata" "$1"
 }
 
+show_refs_and_current_operation() {
+    python3 -c "
+import json, sys
+m = json.load(open(sys.argv[1]))
+print(sorted(m['refs']), [s['summary']['operation'] for s in m['snapshots'] if s['snapshot-id'] == m['current-snapshot-id']])
+" "$(ls -v "${TABLE_PATH}"/metadata/v*.metadata.json | tail -1)"
+}
+
 # ============================================================================================
 # OPTIMIZE compaction (Compaction.cpp): partition-spec drift
 # ============================================================================================
 
 # --- OPTIMIZE on a table whose default-spec-id resolves to no partition-specs entry: rejected -
-# The default-spec-id check runs before writeDataFiles (which has no cleanup), so the rejection
-# must not leave orphaned patched data files. Assert the data-file count is unchanged.
+# The rejection must not leave orphaned data files. Assert the data-file count is unchanged.
 reset
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --async_insert=0 --query "
 CREATE TABLE ${TABLE} (c0 Int32, c1 String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet') SETTINGS iceberg_format_version=2, allow_experimental_iceberg_compaction=1;
@@ -76,12 +83,10 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --iceberg_metadat
 data_files_after=$(find "${TABLE_PATH}/data" -name '*.parquet' 2>/dev/null | wc -l)
 [ "${data_files_before}" -eq "${data_files_after}" ] && echo "NO_LEAK" || echo "LEAKED_PATCHED_FILES"
 
-# --- OPTIMIZE across a partition-spec evolution: rejected -------------------------------------
+# --- OPTIMIZE across a partition-spec evolution: the file keeps its own spec --------------------
 # The data file was written under the original partition spec, but a sibling engine evolved the
-# default partition spec (new spec-id, different columns). writeMetadataFiles re-serializes every
-# rewritten file under the CURRENT default spec only, so the file's partition values would be
-# reinterpreted under the wrong columns/transforms (wrong metadata / out-of-bounds if arity grew).
-# The per-file partition-fields check must reject this (`NOT_IMPLEMENTED`) before writeDataFiles runs.
+# default partition spec (new spec-id, different columns). The rewritten file must stay under the
+# original spec: under the default one its partition values would describe the wrong columns.
 reset
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --async_insert=0 --query "
 CREATE TABLE ${TABLE} (c0 Int32, c1 String) ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet') PARTITION BY (c1) SETTINGS iceberg_format_version=2, allow_experimental_iceberg_compaction=1;
@@ -106,7 +111,11 @@ tmp = os.path.join(md, '.tmp_next'); json.dump(m, open(tmp, 'w'))
 os.rename(tmp, os.path.join(md, f'v{next_n}.metadata.json'))
 PY
 ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --iceberg_metadata_staleness_ms=600000 \
-    --query "OPTIMIZE TABLE ${TABLE}" 2>&1 | grep -oF "NOT_IMPLEMENTED" | head -1
+    --query "OPTIMIZE TABLE ${TABLE}"
+show_refs_and_current_operation
+${CLICKHOUSE_CLIENT} --query "SYSTEM DROP ICEBERG METADATA CACHE"
+${CLICKHOUSE_CLIENT} --query "SELECT c0, c1 FROM ${TABLE} ORDER BY c0"
+${CLICKHOUSE_CLIENT} --query "SELECT c0 FROM ${TABLE} WHERE c1 = 'a' ORDER BY c0"
 
 # --- OPTIMIZE without any evolution: still compacts -------------------------------------------
 reset
@@ -122,11 +131,11 @@ SELECT c0, c1, has(splitByChar(',', '${paths_before}'), _path) FROM ${TABLE} ORD
 "
 
 # ============================================================================================
-# OPTIMIZE compaction (Compaction.cpp): histories the rewrite cannot rebuild
+# OPTIMIZE compaction (Compaction.cpp): the history of the table is kept
 # ============================================================================================
 
 # --- OPTIMIZE with live equality deletes: rejected, the deleted rows stay deleted -------------
-# The rewrite applies only position deletes; without the check it brings back 99 deleted rows.
+# The rewrite applies only position deletes.
 reset
 cp -r "${CURDIR}/data_minio/deletes_db/eq_deletes_table" "${TABLE_PATH%/}"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TABLE} ENGINE = IcebergLocal('${TABLE_PATH}') SETTINGS allow_experimental_iceberg_compaction=1"
@@ -164,20 +173,20 @@ json.dump(m, open(os.path.join(d, f'v{n + 1}.metadata.json'), 'w'))
 }
 
 optimize_then_show_refs_and_rows() {
-    ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${TABLE}" 2>&1 | grep -oF "NOT_IMPLEMENTED" | head -1
-    python3 -c "import json, sys; print(sorted(json.load(open(sys.argv[1]))['refs']))" "$(ls -v "${TABLE_PATH}"/metadata/v*.metadata.json | tail -1)"
+    ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${TABLE}"
+    show_refs_and_current_operation
     ${CLICKHOUSE_CLIENT} --query "SYSTEM DROP ICEBERG METADATA CACHE"
     ${CLICKHOUSE_CLIENT} --query "SELECT arraySort(groupArray(c0)) FROM ${TABLE}"
 }
 
-# --- OPTIMIZE with a tag: rejected, the tag is kept (the rebuilt metadata has only `main`) ---
+# --- OPTIMIZE with a tag: the tag is kept -----------------------------------------------------
 reset
 three_inserts_edit_then_delete 2 <<'PY'
 m['refs']['t'] = {'snapshot-id': chain[0], 'type': 'tag'}
 PY
 optimize_then_show_refs_and_rows
 
-# --- OPTIMIZE after a rollback: rejected (the rebuild would make the rolled-back snapshot current)
+# --- OPTIMIZE after a rollback: the rolled-back snapshot does not become current again ----------
 reset
 three_inserts_edit_then_delete 1 <<'PY'
 m['current-snapshot-id'] = chain[1]
@@ -186,7 +195,7 @@ m['snapshot-log'].append({'snapshot-id': chain[1], 'timestamp-ms': m['last-updat
 PY
 optimize_then_show_refs_and_rows
 
-# --- OPTIMIZE with `snapshots` not in commit order (the spec allows any): rejected, rows unchanged
+# --- OPTIMIZE with `snapshots` not in commit order (the spec allows any): rows unchanged --------
 reset
 three_inserts_edit_then_delete 1 <<'PY'
 m['snapshots'][1], m['snapshots'][2] = m['snapshots'][2], m['snapshots'][1]
@@ -230,7 +239,7 @@ DROP TABLE ${TABLE}_src;
 "
 
 # --- OPTIMIZE keeps the writer's own summary properties (Spark streaming finds its last epoch
-# through them) and recomputes the file metrics -----------------------------------------------
+# through them, from the current snapshot back through the parents) and recomputes the file metrics
 reset
 three_inserts_edit_then_delete 1 <<'PY'
 for epoch, snapshot_id in enumerate(chain):
@@ -241,8 +250,11 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE
 python3 -c "
 import json, sys
 m = json.load(open(sys.argv[1]))
-current = next(s for s in m['snapshots'] if s['snapshot-id'] == m['current-snapshot-id'])['summary']
-print([s['summary']['operation'] for s in m['snapshots']], current.get('spark.sql.streaming.epochId'), current['total-records'])
+by_id = {s['snapshot-id']: s for s in m['snapshots']}
+current = s = by_id[m['current-snapshot-id']]
+while s and 'spark.sql.streaming.epochId' not in s['summary']:
+    s = by_id.get(s.get('parent-snapshot-id'))
+print([s['summary']['operation'] for s in m['snapshots']], s and s['summary']['spark.sql.streaming.epochId'], current['summary']['total-records'])
 " "$(ls -v "${TABLE_PATH}"/metadata/v*.metadata.json | tail -1)"
 
 # --- OPTIMIZE of append A (with a Spark marker) -> position delete -> append B keeps A an ancestor
@@ -267,7 +279,7 @@ ALTER TABLE ${TABLE} DELETE WHERE c0 = 1;
 INSERT INTO ${TABLE} VALUES (3);
 "
 optimize_then_show_ancestry_and_rows() {
-    ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${TABLE}" 2>&1 | grep -oF "NOT_IMPLEMENTED" | head -1
+    ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${TABLE}"
     python3 -c "
 import json, sys
 m = json.load(open(sys.argv[1]))

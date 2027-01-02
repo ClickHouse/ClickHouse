@@ -884,7 +884,7 @@ static size_t bytesPerRowOfMaterializedConstants(const ActionsDAG & dag)
     return bytes;
 }
 
-static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
+std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
     const Block & header, const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns)
 {
     auto find_in_header = [&](const String & name) -> const DataTypePtr *

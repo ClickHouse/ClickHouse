@@ -223,12 +223,14 @@ $CLICKHOUSE_LOCAL -q "SELECT * FROM $(T $V_BAD) FORMAT Null" 2>&1 | grep -o -m1 
 
 # Compaction reads the data files through the mapping and writes them with field ids. It runs only for a table with
 # position deletes, and the table is copied without the later metadata files, so that `V_UNMAPPED_B` is current.
+# It rewrites the data files that have deleted rows, here both files without field ids, and `expire_snapshots` removes
+# the replaced files.
 # The cloud build routes `OPTIMIZE` through a different code path, which starts background jobs that `clickhouse-local`
 # has no executors for, so the compaction is not run there.
 echo 'compaction'
 if [ "$($CLICKHOUSE_LOCAL -q "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")" = 1 ]
 then
-    printf '0\n1\t\\N\n2\t\\N\n3\t\\N\n4\t40\n5\t\\N\n'
+    printf '0\n1\t\\N\n2\t\\N\n4\t40\n5\t\\N\n'
 else
     rm -rf "$WORK_DIR"
     mkdir -p "$WORK_DIR/t/metadata"
@@ -242,10 +244,12 @@ else
     cd "$WORK_DIR" || exit 1
     $CLICKHOUSE_LOCAL -q "
     CREATE TABLE t ENGINE = IcebergLocal('$WORK_DIR/t/', 'Parquet');
-    ALTER TABLE t DELETE WHERE id = 6 SETTINGS allow_insert_into_iceberg = 1, mutations_sync = 2;
+    ALTER TABLE t DELETE WHERE id IN (3, 6) SETTINGS allow_insert_into_iceberg = 1, mutations_sync = 2;
     OPTIMIZE TABLE t SETTINGS allow_experimental_iceberg_compaction = 1;
+    ALTER TABLE t EXECUTE expire_snapshots(retain_last = 1, retention_period = '1ms')
+        SETTINGS allow_insert_into_iceberg = 1, allow_experimental_expire_snapshots = 1 FORMAT Null;
     "
-    # The data files written by the compaction.
+    # The two data files written by the compaction, and the one with field ids (`id` 4).
     $CLICKHOUSE_LOCAL -q "
     SELECT count() FROM file('$WORK_DIR/t/data/*.parquet') WHERE _file LIKE 'import%';
     SELECT id, b FROM file('$WORK_DIR/t/data/*.parquet') ORDER BY id;

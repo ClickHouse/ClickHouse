@@ -71,3 +71,24 @@ $CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
 " < /dev/null
 echo "manifests: $(count_manifests)"
 $CLICKHOUSE_LOCAL --session_timezone UTC --query "SELECT 'reopened', count(), sum(id), arraySort(groupUniqArray(user_name)) FROM icebergLocal('$T')" < /dev/null
+
+# The cloud build does not run the compaction below.
+IS_CLOUD=$($CLICKHOUSE_LOCAL --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
+if [[ "$IS_CLOUD" = "1" ]]; then
+    tail -n 3 "$CUR_DIR/$(basename "${BASH_SOURCE[0]}" .sh).reference"
+    exit 0
+fi
+
+# `OPTIMIZE TABLE` rewrites only the manifests of the files with deleted rows: it carries the old manifest over, and fails when a row
+# of a file of that manifest is deleted.
+$CLICKHOUSE_LOCAL --session_timezone UTC --allow_insert_into_iceberg 1 --query "
+    CREATE TABLE t ENGINE = IcebergLocal('$T');
+    ALTER TABLE t DELETE WHERE id = 101;
+    OPTIMIZE TABLE t SETTINGS allow_experimental_iceberg_compaction = 1;
+    SELECT 'compacted', count(), sum(id), arraySort(groupUniqArray(user_name)) FROM t;
+    SELECT 'position delete files', count() FROM system.iceberg_files
+    WHERE database = currentDatabase() AND table = 't' AND content = 'POSITION_DELETE';
+    ALTER TABLE t DELETE WHERE id = 3;
+    OPTIMIZE TABLE t SETTINGS allow_experimental_iceberg_compaction = 1; -- { serverError NOT_IMPLEMENTED }
+    SELECT 'not compacted', count(), sum(id), arraySort(groupUniqArray(user_name)) FROM t;
+" < /dev/null
