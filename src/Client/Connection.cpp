@@ -1413,6 +1413,14 @@ void Connection::sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRang
     out->next();
 }
 
+void Connection::sendQueryCoordinationResponse(const QueryCoordinationResponse & response)
+{
+    writeVarUInt(Protocol::Client::QueryCoordinationResponse, *out);
+    response.serialize(*out);
+    out->finishChunk();
+    out->next();
+}
+
 void Connection::sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics)
 {
     if (server_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
@@ -1749,6 +1757,10 @@ Packet Connection::receivePacket()
                 res.request = receiveParallelReadRequest();
                 return res;
 
+            case Protocol::Server::QueryCoordinationRequest:
+                res.query_coordination_request = receiveQueryCoordinationRequest();
+                return res;
+
             case Protocol::Server::ProfileEvents:
                 res.block = receiveProfileEvents();
                 return res;
@@ -1981,6 +1993,16 @@ InitialAllRangesAnnouncement Connection::receiveInitialParallelReadAnnouncement(
     auto announcement = InitialAllRangesAnnouncement::deserialize(*in, server_parallel_replicas_protocol_version);
     announcement.replica_protocol_version = server_parallel_replicas_protocol_version;
     return announcement;
+}
+
+QueryCoordinationRequest Connection::receiveQueryCoordinationRequest() const
+{
+    /// The candidate block carries table data (the sort keys), so it counts against the network limits.
+    size_t prev_bytes = in->count();
+    auto request = QueryCoordinationRequest::deserialize(*in, server_revision);
+    if (throttler)
+        throttler->throttle(in->count() - prev_bytes);
+    return request;
 }
 
 

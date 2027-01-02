@@ -1209,6 +1209,11 @@ void LocalConnection::sendMergeTreeAllRangesAnnouncementResponse(const InitialAl
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Not implemented");
 }
 
+void LocalConnection::sendQueryCoordinationResponse(const QueryCoordinationResponse &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Not implemented");
+}
+
 void LocalConnection::sendDataflowStatistics(const ParallelReplicasDataflowStatistics &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Not implemented");

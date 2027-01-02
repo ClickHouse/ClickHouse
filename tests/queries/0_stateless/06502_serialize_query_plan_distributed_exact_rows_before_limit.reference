@@ -1,0 +1,5 @@
+-- shard plans limit
+3
+-- network budget, result and rows before limit
+5 5120 2000
+5 5120 2000

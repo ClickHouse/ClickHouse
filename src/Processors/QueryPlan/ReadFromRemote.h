@@ -10,6 +10,7 @@
 #include <Parsers/StorageID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Core/UUID.h>
+#include <QueryPipeline/DistributedTopKCoordinator.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -60,6 +61,11 @@ public:
 
     [[nodiscard]] bool hasTotals() const;
 
+    void setDistributedTopKCoordination(UInt64 limit_, SortDescription sort_description);
+
+    /// See `RemoteQueryExecutor::disallowQueryPlanSQLFallback`.
+    void disallowQueryPlanSQLFallback() { allow_query_plan_sql_fallback = false; }
+
     void allowReadingShardFromSeveralReplicas(bool allow) { allow_reading_shard_from_several_replicas = allow; }
 
     const ClusterProxy::SelectStreamFactory::Shards & getShards() const { return shards; }
@@ -82,7 +88,10 @@ private:
     const String shard_scope_identity;
     UnavailableShardTrackerPtr unavailable_shard_tracker;
     std::optional<GetPriorityForLoadBalancing> priority_func_factory;
+    std::optional<DistributedTopKCoordinator::Settings> distributed_top_k_settings;
+    DistributedTopKCoordinatorPtr distributed_top_k_coordinator;
     bool allow_reading_shard_from_several_replicas = false;
+    bool allow_query_plan_sql_fallback = true;
     /// Set once the shard plans are sorted for aggregation in order: a plan can be optimized more than once (a child plan of `Merge`).
     bool aggregation_in_order_enforced = false;
 
@@ -97,14 +106,16 @@ private:
         const ClusterProxy::SelectStreamFactory::Shard & shard,
         const SharedHeader & out_header,
         size_t parallel_marshalling_threads,
-        const UnavailableShardTrackerPtr & tracker);
+        const UnavailableShardTrackerPtr & tracker,
+        size_t participant);
 
     void addPipe(
         Pipes & pipes,
         const ClusterProxy::SelectStreamFactory::Shard & shard,
         const SharedHeader & out_header,
         size_t parallel_marshalling_threads,
-        const UnavailableShardTrackerPtr & tracker);
+        const UnavailableShardTrackerPtr & tracker,
+        size_t participant);
 };
 
 

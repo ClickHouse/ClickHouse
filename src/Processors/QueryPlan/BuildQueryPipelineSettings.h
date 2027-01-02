@@ -2,6 +2,7 @@
 
 #include <Core/Block.h>
 #include <Core/DistributedExecutionFormats.h>
+#include <Core/QueryCoordination.h>
 #include <IO/Progress.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 #include <Processors/QueryPlan/WorkerPayload.h>
@@ -72,6 +73,7 @@ struct BuildQueryPipelineSettings
     ProgressCallback progress_callback;
     TemporaryFileLookupPtr temporary_file_lookup;
     BlockMarshallingCallback block_marshalling_callback;
+    QueryCoordinationCallback query_coordination_callback;
     QuerySnapshotParticipantPtr query_snapshot_participant;
     CheckedLookupPtr<IParameterLookup> parameter_lookup;
     CheckedLookupPtr<IExchangeLookup> exchange_lookup;

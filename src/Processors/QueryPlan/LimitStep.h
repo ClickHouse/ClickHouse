@@ -51,6 +51,17 @@ public:
 
     void markAsShardLimit() { is_shard_limit = true; }
 
+    void setDistributedTopKCandidateLimit(SortDescription sort_description)
+    {
+        distributed_top_k_candidate_sort_description = std::move(sort_description);
+        markAsShardLimit();
+    }
+
+    [[nodiscard]] const std::optional<SortDescription> & getDistributedTopKCandidateSortDescription() const
+    {
+        return distributed_top_k_candidate_sort_description;
+    }
+
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override { return true; }
 
@@ -83,6 +94,7 @@ private:
     /// The columns `WITH TIES` compares rows by, as positions in the input header.
     PositionalSortDescription description;
     bool is_shard_limit = false;
+    std::optional<SortDescription> distributed_top_k_candidate_sort_description;
 };
 
 }

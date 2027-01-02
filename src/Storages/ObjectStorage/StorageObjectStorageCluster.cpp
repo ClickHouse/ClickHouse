@@ -739,6 +739,8 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
 
     return RemoteQueryExecutor::Extension{
         .task_iterator = std::move(callback),
+        .distributed_top_k_coordinator = nullptr,
+        .distributed_top_k_participant = std::nullopt,
         .min_worker_cluster_function_protocol_version = std::move(min_worker_cluster_function_protocol_version)};
 }
 

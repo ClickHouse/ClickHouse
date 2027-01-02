@@ -97,7 +97,8 @@ namespace Protocol
             MergeTreeReadTaskRequest = 16,  /// Request from a MergeTree replica to a coordinator
             TimezoneUpdate = 17,            /// Receive server's (session-wide) default timezone
             SSHChallenge = 18,              /// Return challenge for SSH signature signing
-            MAX = SSHChallenge,
+            QueryCoordinationRequest = 19,
+            MAX = QueryCoordinationRequest,
 
         };
 
@@ -137,11 +138,12 @@ namespace Protocol
             MergeTreeAllRangesAnnouncementResponse = 14,
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
-
             DataflowStatistics = 15,        /// The statistics automatic parallel replicas chose parallel replicas on,
                                             /// sent by the initiator to each replica along with the query.
 
-            MAX = DataflowStatistics,
+            QueryCoordinationResponse = 16, /// Initiator's reply to a shard's `QueryCoordinationRequest`.
+
+            MAX = QueryCoordinationResponse,
         };
 
         /// See the note on Server::toString: returns the numeric value for out-of-range packets.
