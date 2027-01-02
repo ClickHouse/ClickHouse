@@ -143,13 +143,13 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
     MutableColumns & res_columns = params.res_columns;
     auto metadata_snapshot = storage.getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
     auto settings_changes_ast = metadata_snapshot->getSettingsChanges();
-    if (!settings_changes_ast)
-        return;
 
     /// We cannot use setting.isValueChanged(), because we do not store initial settings in storage.
     /// Therefore check if the setting was changed via table metadata.
     /// The metadata keeps the names as written in `CREATE TABLE`, which can have the legacy `s3queue_` prefix.
-    const auto & settings_changes = settings_changes_ast->as<ASTSetQuery>()->changes;
+    /// A table of an older version can have no `SETTINGS` clause, then no setting is changed.
+    const SettingsChanges no_changes;
+    const auto & settings_changes = settings_changes_ast ? settings_changes_ast->as<ASTSetQuery>()->changes : no_changes;
     auto is_changed = [&](const std::string & setting_name) -> bool
     {
         return settings_changes.end() != std::find_if(
