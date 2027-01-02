@@ -51,6 +51,21 @@ SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523) GROUP BY x S
 SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523) SETTINGS max_result_rows = 10, result_overflow_mode = 'throw' FORMAT Null; -- { serverError TOO_MANY_ROWS_OR_BYTES }
 SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523) SETTINGS max_result_bytes = 100, result_overflow_mode = 'throw' FORMAT Null; -- { serverError TOO_MANY_ROWS_OR_BYTES }
 
+-- The limits from the profile of the user on the shard do not apply either.
+DROP USER IF EXISTS {CLICKHOUSE_DATABASE:Identifier};
+CREATE USER {CLICKHOUSE_DATABASE:Identifier} SETTINGS max_result_rows = 10, result_overflow_mode = 'break';
+GRANT SELECT ON src_05523 TO {CLICKHOUSE_DATABASE:Identifier};
+
+SELECT 'shard profile, subquery';
+SELECT count() FROM (SELECT x FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523, {CLICKHOUSE_DATABASE:String}, ''));
+
+SELECT 'shard profile, disabled limit';
+INSERT INTO dst_05523 SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), src_05523, {CLICKHOUSE_DATABASE:String}, '') SETTINGS max_result_rows = 0;
+SELECT count() FROM dst_05523;
+TRUNCATE TABLE dst_05523;
+
+DROP USER {CLICKHOUSE_DATABASE:Identifier};
+
 DROP TABLE dist_05523;
 DROP TABLE dst_05523;
 DROP TABLE src_05523;
