@@ -984,7 +984,9 @@ void AlterCommand::apply(
                 else if (to_remove == RemoveProperty::NO_PROPERTY && codec)
                     column.subcolumn_codecs.set(target_subcolumn, codec);
                 else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Only CODEC can be modified or removed for subcolumn {} of column {}",
+                    /// Reachable from user input: `validate` and `prepare` defer a comment command after `MODIFY QUERY`
+                    /// to this point, because only here the name is resolved against the columns of the new query.
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only CODEC can be modified or removed for subcolumn {} of column {}",
                         backQuote(target_subcolumn), backQuote(target_column));
                 return;
             }
@@ -2343,6 +2345,9 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
 {
     auto columns = metadata.columns;
     std::unordered_set<String> columns_with_full_type_modify;
+    /// A `MODIFY QUERY` replaces a materialized view's whole column set, which this snapshot cannot follow.
+    /// A later comment command is then resolved by `AlterCommand::apply` against the new columns.
+    bool columns_replaced_by_modify_query = false;
 
     /// Used to tell whether a command restates the definition the table already has, so it must not
     /// depend on whether the redundant parentheses were written on one side and not on the other.
@@ -2356,6 +2361,9 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
     for (size_t i = 0; i < size(); ++i)
     {
         auto & command = (*this)[i];
+        if (columns_replaced_by_modify_query && command.isCommentAlter() && command.type != AlterCommand::COMMENT_TABLE)
+            continue;
+
         bool has_column = columns.has(command.column_name) || (share_nested_offsets && columns.hasNested(command.column_name));
         if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2498,6 +2506,8 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
             if (ast_to_str(command.order_by) == ast_to_str(metadata.sorting_key.definition_ast))
                 command.ignore = true;
         }
+        else if (command.type == AlterCommand::MODIFY_QUERY)
+            columns_replaced_by_modify_query = true;
     }
 
     prepared = true;
@@ -2628,6 +2638,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet modified_columns;
     NameSet cleared_columns;
     NameSet renamed_columns;
+    /// A materialized view's columns are its query's output, so a `MODIFY QUERY` replaces the whole set.
+    /// `AlterCommand::apply` screens the column names of later comment commands against the columns the new query
+    /// really produces, including names that the old columns would resolve to a subcolumn or a `Nested` group.
+    bool columns_replaced_by_modify_query = false;
     NameSet new_default_columns;
     NameSet columns_with_new_ttl;
     /// A secondary replay re-executes what its initiator already validated.
@@ -2688,6 +2702,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// fresh-definition check of `CREATE TABLE`.
         if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT) && !is_secondary_replay)
             ConstraintsDescription::validateNoSubqueries({command.constraint_decl}, context);
+
+        if (columns_replaced_by_modify_query && command.isCommentAlter() && command.type != AlterCommand::COMMENT_TABLE)
+            continue;
 
         const auto & column_name = command.column_name;
         if (command.type == AlterCommand::ADD_COLUMN)
@@ -3162,6 +3179,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot rename column from nested struct to normal column and vice versa");
             }
         }
+        else if (command.type == AlterCommand::MODIFY_QUERY)
+            columns_replaced_by_modify_query = true;
         else if (command.type == AlterCommand::REMOVE_TTL && !metadata->hasAnyTableTTL())
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table doesn't have any table TTL expression, cannot remove");
