@@ -3297,7 +3297,7 @@ ALTER TABLE [db.]name [ON CLUSTER cluster] CLEAR PROJECTION [IF EXISTS] name [IN
 
 The following operations are available:
 
--   `ALTER TABLE [db].table ADD STATISTICS [IF NOT EXISTS] (column list) [TYPE (type list)]` - Adds statistic description to tables metadata. When `TYPE` is omitted, uses the table's effective `auto_statistics_types` setting and applies only the types supported by each named column.
+-   `ALTER TABLE [db].table ADD STATISTICS [IF NOT EXISTS] (column list) [TYPE (type list)]` - Adds statistic description to tables metadata. When `TYPE` is omitted, the types are taken from the setting [auto_statistics_types](/reference/settings/merge-tree-settings/other#auto_statistics_types) of the table, and each column gets only the types which support its data type. The query throws an exception if the setting is empty or changed earlier in the same query, if a column supports none of the types or is added by the same query, and if the table has the `Alias` engine.
 
 -   `ALTER TABLE [db].table MODIFY STATISTICS (column list) TYPE (type list)` - Modifies statistic description to tables metadata.
 

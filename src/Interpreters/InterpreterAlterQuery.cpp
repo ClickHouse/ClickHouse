@@ -39,16 +39,19 @@
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTStatisticsDeclaration.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
+#include <Storages/Statistics/Statistics.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/PartitionCommands.h>
@@ -114,6 +117,7 @@ namespace ErrorCodes
     extern const int QUERY_IS_PROHIBITED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int INCORRECT_QUERY;
+    extern const int ILLEGAL_STATISTICS;
 }
 
 namespace
@@ -216,6 +220,86 @@ void checkModifiedQueryPermissions(
     }
 }
 
+/// `ADD STATISTICS` without `TYPE` uses the effective `auto_statistics_types` of the table. Writes the types into the query,
+/// one command per column, because each column gets only the types which support its data type. The other replicas
+/// of a `Replicated` database receive the query with the types, as the defaults in their configs may differ.
+void resolveTypesOfAddedStatistics(ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
+{
+    auto omits_types = [](const ASTPtr & child)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        return command.type == ASTAlterCommand::ADD_STATISTICS && !command.statistics_decl->as<const ASTStatisticsDeclaration &>().types;
+    };
+
+    if (!table || std::ranges::none_of(alter.command_list->children, omits_types))
+        return;
+
+    const auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    if (!merge_tree)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "`ADD STATISTICS` without `TYPE` is supported only for MergeTree tables, the engine of the table is {}. Specify `TYPE`",
+            table->getName());
+
+    const String auto_statistics_types = (*merge_tree->getSettings())[MergeTreeSetting::auto_statistics_types];
+    if (auto_statistics_types.empty())
+        throw Exception(ErrorCodes::ILLEGAL_STATISTICS,
+            "Cannot add statistics without `TYPE`, because the setting `auto_statistics_types` of the table is empty. Specify `TYPE`");
+
+    ColumnStatisticsDescription all_statistics;
+    for (const auto & type_ast : parseStatisticsTypes(auto_statistics_types)->as<ASTFunction &>().arguments->children)
+    {
+        const auto type = stringToStatisticsType(type_ast->as<ASTFunction &>().name);
+        all_statistics.types_to_desc.try_emplace(type, type, type_ast, /*is_implicit_=*/ false);
+    }
+
+    const auto metadata = merge_tree->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    bool setting_changed = false;
+    ASTs commands;
+    for (const auto & child : alter.command_list->children)
+    {
+        if (!omits_types(child))
+        {
+            const auto & command = child->as<const ASTAlterCommand &>();
+            if (command.type == ASTAlterCommand::MODIFY_SETTING || command.type == ASTAlterCommand::RESET_SETTING)
+            {
+                const auto parsed = AlterCommand::parse(&command);
+                setting_changed |= parsed->settings_changes.tryGet("auto_statistics_types") || parsed->settings_resets.contains("auto_statistics_types");
+            }
+            commands.push_back(child);
+            continue;
+        }
+
+        if (setting_changed)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Cannot change `auto_statistics_types` and then `ADD STATISTICS` without `TYPE` in a single ALTER query. "
+                "Use separate queries or specify `TYPE`");
+
+        const auto & declaration = child->as<const ASTAlterCommand &>().statistics_decl->as<const ASTStatisticsDeclaration &>();
+        for (const auto & column_ast : declaration.columns->children)
+        {
+            const auto & column_name = column_ast->as<const ASTIdentifier &>().name();
+            const auto column = metadata->getColumns().tryGetPhysical(column_name);
+            if (!column)
+                throw Exception(ErrorCodes::ILLEGAL_STATISTICS,
+                    "Cannot add statistics without `TYPE` for column {}: the table does not store such a column before the query",
+                    backQuote(column_name));
+
+            const auto statistics = MergeTreeStatisticsFactory::instance().cloneWithSupportedStatistics(all_statistics, column->type);
+            if (statistics.empty())
+                throw Exception(ErrorCodes::ILLEGAL_STATISTICS,
+                    "Cannot add statistics for column {} of type {}: none of the `auto_statistics_types` of the table ('{}') support this data type",
+                    backQuote(column_name), column->type->getName(), auto_statistics_types);
+
+            auto column_command = child->clone();
+            auto & column_declaration = column_command->as<ASTAlterCommand &>().statistics_decl->as<ASTStatisticsDeclaration &>();
+            column_declaration.columns->children = {column_ast->clone()};
+            column_declaration.set(column_declaration.types, statistics.getAST()->as<ASTFunction &>().arguments);
+            commands.push_back(std::move(column_command));
+        }
+    }
+    alter.command_list->children = std::move(commands);
+}
+
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
 void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
@@ -248,13 +332,6 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     for (const auto & child : alter.command_list->children)
     {
         const auto * command_ast = child->as<ASTAlterCommand>();
-
-        /// Statistics do not change what an alias expands to, and the `auto_statistics_types` needed to apply
-        /// `ADD STATISTICS` without `TYPE` is not known here for the target of an `Alias` table.
-        if (command_ast->type == ASTAlterCommand::ADD_STATISTICS || command_ast->type == ASTAlterCommand::MODIFY_STATISTICS
-            || command_ast->type == ASTAlterCommand::DROP_STATISTICS)
-            continue;
-
         std::optional<AlterCommand> command;
         if (command_ast->type != ASTAlterCommand::EXECUTE_COMMAND)
             command = AlterCommand::parse(command_ast, isReplayedDatabaseReplicatedQuery(context));
@@ -284,6 +361,8 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     StorageInMemoryMetadata metadata_copy = *metadata;
     commands.prepare(metadata_copy, share_nested);
     table->checkAlterIsPossible(commands, context);
+    /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
+    removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
 
 }
@@ -688,15 +767,10 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 #endif
 
             bool share_nested = true;
-            String auto_statistics_types;
             if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
-            {
-                const auto table_settings = merge_tree->getSettings();
-                share_nested = (*table_settings)[MergeTreeSetting::share_nested_offsets];
-                auto_statistics_types = (*table_settings)[MergeTreeSetting::auto_statistics_types];
-            }
+                share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
-            alter_commands->prepare(*metadata_snapshot, share_nested, auto_statistics_types);
+            alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
             checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
             context->onQueryExecutionStarted();
@@ -1007,6 +1081,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (!table_id)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(alter.getDatabase()));
+
+    /// After the access check, because the errors tell about the columns and the settings of the table.
+    resolveTypesOfAddedStatistics(query_ptr->as<ASTAlterQuery &>(), table, getContext());
 
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     bool run_as_submitting_user = false;

@@ -1,7 +1,5 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/AlterCommands.h>
-#include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
@@ -37,11 +35,6 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool use_strict_insert_block_limits;
-}
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsString auto_statistics_types;
 }
 
 namespace ErrorCodes
@@ -542,10 +535,7 @@ void StorageAlias::forwardAlter(
     }
     commands.validate(target_storage, local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
-    String auto_statistics_types;
-    if (const auto merge_tree = castStorage<MergeTreeData>(target_storage, DeferredTable::Load))
-        auto_statistics_types = (*merge_tree->getSettings())[MergeTreeSetting::auto_statistics_types];
-    commands.prepare(*target_metadata, /*share_nested_offsets=*/ true, auto_statistics_types);
+    commands.prepare(*target_metadata);
     /// The row policies of the aliases were checked against the commands as prepared before this lock.
     for (const auto & id : aliases)
         checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);

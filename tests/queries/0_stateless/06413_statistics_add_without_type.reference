@@ -21,10 +21,9 @@ s
 --- Several commands in one ALTER ---
 f	TDigest,basic
 id	TDigest(auto)
-new_col	TDigest
 s	
---- Through an `Alias` table, the types of the target table are used ---
-f	TDigest,basic
-id	TDigest
-new_col	TDigest
-s	
+--- Together with a text index with a preprocessor, which makes the permission check apply all the commands first ---
+f	String	
+id	UInt64	TDigest
+s	String	
+s	basic

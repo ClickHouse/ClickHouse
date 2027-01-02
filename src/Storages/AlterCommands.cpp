@@ -501,6 +501,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         const auto & ast_stat_decl = command_ast->statistics_decl->as<ASTStatisticsDeclaration &>();
 
         command.statistics_columns = ast_stat_decl.getColumnNames();
+        /// `InterpreterAlterQuery` adds the omitted types before it executes the command.
         if (ast_stat_decl.types)
             command.statistics_types = ast_stat_decl.getTypeNames();
         command.if_not_exists = command_ast->if_not_exists;
@@ -1178,24 +1179,9 @@ void AlterCommand::apply(
             }
         }
 
-        if (!statistics_decl->as<const ASTStatisticsDeclaration &>().types)
-            throw Exception(
-                ErrorCodes::ILLEGAL_STATISTICS,
-                "Cannot add statistics without `TYPE` because the effective `auto_statistics_types` of the table is empty");
-
         auto stats_vec = ColumnStatisticsDescription::fromAST(statistics_decl, metadata.columns);
-        for (auto & [stats_column_name, stats] : stats_vec)
+        for (const auto & [stats_column_name, stats] : stats_vec)
         {
-            if (statistics_types_from_settings)
-            {
-                stats = MergeTreeStatisticsFactory::instance().cloneWithSupportedStatistics(stats, stats.data_type);
-                if (stats.empty())
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_STATISTICS,
-                        "Cannot add statistics for column {} of type {}: none of the table's `auto_statistics_types` ({}) support this data type",
-                        backQuoteIfNeed(stats_column_name), stats.data_type->getName(), fmt::join(statistics_types, ", "));
-            }
-
             metadata.columns.modify(stats_column_name,
                 [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
         }
@@ -2206,11 +2192,10 @@ void AlterCommands::apply(
 }
 
 
-void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets, const String & auto_statistics_types)
+void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets)
 {
     auto columns = metadata.columns;
     std::unordered_set<String> columns_with_full_type_modify;
-    bool auto_statistics_types_changed = false;
 
     /// Used to tell whether a command restates the definition the table already has, so it must not
     /// depend on whether the redundant parentheses were written on one side and not on the other.
@@ -2365,32 +2350,6 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
         {
             if (ast_to_str(command.order_by) == ast_to_str(metadata.sorting_key.definition_ast))
                 command.ignore = true;
-        }
-        else if (command.type == AlterCommand::MODIFY_SETTING || command.type == AlterCommand::RESET_SETTING)
-        {
-            if (command.settings_changes.tryGet("auto_statistics_types") || command.settings_resets.contains("auto_statistics_types"))
-                auto_statistics_types_changed = true;
-        }
-        else if (command.type == AlterCommand::ADD_STATISTICS)
-        {
-            auto & statistics_decl = command.statistics_decl->as<ASTStatisticsDeclaration &>();
-            if (statistics_decl.types)
-                continue;
-
-            /// `auto_statistics_types` is the value before this `ALTER`, so it would silently add the wrong types.
-            if (auto_statistics_types_changed)
-                throw Exception(
-                    ErrorCodes::NOT_IMPLEMENTED,
-                    "Cannot change `auto_statistics_types` and then `ADD STATISTICS` without `TYPE` in a single ALTER query. "
-                    "Use separate queries or specify `TYPE`");
-
-            /// With no types to add, `apply` throws, after the checks whether the table supports statistics at all.
-            if (auto_statistics_types.empty())
-                continue;
-
-            statistics_decl.set(statistics_decl.types, parseStatisticsTypes(auto_statistics_types)->as<ASTFunction &>().arguments);
-            command.statistics_types = statistics_decl.getTypeNames();
-            command.statistics_types_from_settings = true;
         }
     }
 

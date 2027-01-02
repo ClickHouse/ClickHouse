@@ -145,9 +145,6 @@ struct AlterCommand
     ASTPtr statistics_decl = nullptr;
     std::vector<String> statistics_columns;
     std::vector<String> statistics_types;
-    /// `ADD STATISTICS` without `TYPE`: `prepare` took the types from `auto_statistics_types`,
-    /// and `apply` adds to each column only those which support its data type.
-    bool statistics_types_from_settings = false;
 
     /// For ADD COLUMN and MODIFY COLUMN: the column-level `STATISTICS(...)` clause of the column declaration
     ASTPtr column_statistics_decl = nullptr;
@@ -264,10 +261,8 @@ public:
     void validate(const StoragePtr & table, ContextPtr context) const;
 
     /// Prepare alter commands. Set ignore flag to some of them and set some
-    /// parts to commands from storage's metadata (for example, absent default).
-    /// `auto_statistics_types` is the effective value of this `MergeTree` setting of the table,
-    /// it gives the types for `ADD STATISTICS` without `TYPE`.
-    void prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets = true, const String & auto_statistics_types = {});
+    /// parts to commands from storage's metadata (for example, absent default)
+    void prepare(const StorageInMemoryMetadata & metadata, bool share_nested_offsets = true);
 
     /// Apply all alter command in sequential order to storage metadata.
     /// Commands have to be prepared before apply.
