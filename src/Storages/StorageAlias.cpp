@@ -3,6 +3,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
@@ -27,6 +28,7 @@
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
 #include <Common/logger_useful.h>
@@ -99,6 +101,31 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
         access_check->context->checkAccess(access_check->access_type, target_database, target_table);
 
     return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+}
+
+StoragePtr StorageAlias::resolveChain(
+    StoragePtr storage, const ContextPtr & query_context, VectorWithMemoryTracking<StorageID> * alias_ids)
+{
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+
+    while (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+    {
+        /// A repeated name means a cyclic chain, which reaches no table.
+        if (!visited.insert(alias->getStorageID()).second)
+            return nullptr;
+
+        if (alias_ids)
+            alias_ids->push_back(alias->getStorageID());
+        /// The target is looked up only once the user may see it, and the error names the alias, not the target.
+        if (query_context && !alias->isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges to access the table that {} points to",
+                alias->getStorageID().getNameForLogs());
+        storage = query_context ? alias->getTargetTable() : alias->tryGetTargetTable();
+    }
+
+    return storage;
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const

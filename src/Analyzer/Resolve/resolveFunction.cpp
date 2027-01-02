@@ -60,6 +60,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStreamColumnAccessor.h>
 #include <Functions/grouping.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
 
@@ -2042,7 +2043,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         scope.scope_node->formatASTForErrorMessage());
 
                 auto & table_node_typed = table_node->as<TableNode &>();
-                if (!castStorage<StorageJoin>(table_node_typed.getStorage(), DeferredTable::Load))
+                auto storage = StorageAlias::resolveChain(table_node_typed.getStorage(), scope.context);
+                if (!castStorage<StorageJoin>(storage, DeferredTable::Load))
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} table '{}' should have engine StorageJoin. In scope {}",
                         function_name,

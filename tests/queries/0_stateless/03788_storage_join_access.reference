@@ -2,3 +2,9 @@
 SENSITIVE_DATA
 payload1
 payload1
+SENSITIVE_DATA	SENSITIVE_DATA
+payload1
+payload1
+SENSITIVE_DATA
+the table that db.join_table_alias
+the table that db.join_table_alias

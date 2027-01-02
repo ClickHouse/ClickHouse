@@ -1,0 +1,14 @@
+string	one	
+string or null	one	\N
+qualified string	one
+identifier	one	
+identifier or null	one	\N
+qualified identifier	one
+keys from a table	0		\N
+keys from a table	1	one	one
+keys from a table	2	two	two
+overlay	one	\N
+chain	two	two
+default expression	1	one
+default expression	2	two
+default expression	3	

@@ -26,7 +26,6 @@
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
@@ -257,33 +256,16 @@ void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context)
 {
     VectorWithMemoryTracking<StorageID> alias_ids;
-    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
-    StoragePtr current = storage;
+    auto storage_set = castStorage<StorageSet>(StorageAlias::resolveChain(storage, context, &alias_ids), DeferredTable::Load);
 
-    while (current)
+    if (storage_set && context && !alias_ids.empty())
     {
-        if (auto storage_set = castStorage<StorageSet>(current, DeferredTable::Load))
-        {
-            if (context && !alias_ids.empty())
-            {
-                const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
-                for (const auto & alias_id : alias_ids)
-                    checkSetOperandAccess(alias_id, metadata->getColumns(), context);
-            }
-            return storage_set;
-        }
-
-        auto alias = castStorage<StorageAlias>(current, DeferredTable::Load);
-        /// A repeated name means a cyclic chain, which reaches no table.
-        if (!alias || !visited.insert(alias->getStorageID()).second)
-            return nullptr;
-
-        alias_ids.push_back(alias->getStorageID());
-        /// As in `StorageAlias::read`, the target is looked up only once the user may see it.
-        current = context ? alias->getTargetTable(StorageAlias::TargetAccess{context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
+        const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
+        for (const auto & alias_id : alias_ids)
+            checkSetOperandAccess(alias_id, metadata->getColumns(), context);
     }
 
-    return nullptr;
+    return storage_set;
 }
 
 

@@ -7,6 +7,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Processors/Chunk.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/TableLockHolder.h>
@@ -14,6 +15,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -73,12 +75,13 @@ public:
     FunctionJoinGet(const char * name_,
                     ContextPtr context_,
                     TableLockHolder table_lock_,
-                    StorageJoinPtr storage_join_, String attr_name_,
+                    StorageJoinPtr storage_join_, VectorWithMemoryTracking<StorageID> alias_ids_, String attr_name_,
                     DataTypes argument_types_, DataTypePtr return_type_)
         : function_name(name_)
         , context(context_)
         , table_lock(std::move(table_lock_))
         , storage_join(storage_join_)
+        , alias_ids(std::move(alias_ids_))
         , attr_name(std::move(attr_name_))
         , argument_types(std::move(argument_types_))
         , return_type(std::move(return_type_))
@@ -105,6 +108,7 @@ private:
     ContextPtr context;
     TableLockHolder table_lock;
     StorageJoinPtr storage_join;
+    const VectorWithMemoryTracking<StorageID> alias_ids;
     const String attr_name;
     DataTypes argument_types;
     DataTypePtr return_type;
@@ -162,23 +166,30 @@ ExecutableFunctionPtr FunctionJoinGet::prepare(const ColumnsWithTypeAndName &) c
 {
     Names column_names = storage_join->getKeyNames();
     column_names.push_back(attr_name);
-    const auto storage_id = storage_join->getStorageID();
     auto metadata_snapshot = storage_join->getInMemoryMetadataPtr(context, false);
-    context->checkAccess(
-        AccessType::SELECT,
-        storage_id,
-        metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, storage_id));
 
-    /// The hash table is read as is, so a row policy on the table cannot be applied here any more than in a JOIN.
-    auto row_policy_filter = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
-    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Cannot use {} because a row policy is applied on table {} with the Join engine", function_name, storage_id.getNameForLogs());
+    /// As in `StorageAlias::read`, every alias needs the same access as the table behind it.
+    auto table_ids = alias_ids;
+    table_ids.push_back(storage_join->getStorageID());
+    for (const auto & table_id : table_ids)
+    {
+        context->checkAccess(
+            AccessType::SELECT,
+            table_id,
+            metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(column_names, context, table_id));
+
+        /// The hash table is read as is, so a row policy on the table cannot be applied here any more than in a JOIN.
+        auto row_policy_filter = context->getRowPolicyFilter(table_id.getDatabaseName(), table_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Cannot use {} because a row policy is applied on table {}, and a table with the Join engine cannot be filtered",
+                function_name, table_id.getNameForLogs());
+    }
 
     return std::make_unique<ExecutableFunctionJoinGet>(function_name, context, table_lock, storage_join, NameAndTypePair(attr_name, return_type));
 }
 
-std::pair<std::shared_ptr<StorageJoin>, String>
+std::tuple<StorageJoinPtr, VectorWithMemoryTracking<StorageID>, String>
 getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
 {
     String join_name;
@@ -197,7 +208,8 @@ getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
     /// Otherwise the errors below would reveal the existence and the engine of a table the user cannot see.
     context->checkAccess(AccessType::SHOW_TABLES, storage_id);
     auto table = DatabaseCatalog::instance().getTable(storage_id, std::const_pointer_cast<Context>(context));
-    auto storage_join = castStorage<StorageJoin>(table, DeferredTable::Load);
+    VectorWithMemoryTracking<StorageID> alias_ids;
+    auto storage_join = castStorage<StorageJoin>(StorageAlias::resolveChain(table, context, &alias_ids), DeferredTable::Load);
     if (!storage_join)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Table {} should have engine StorageJoin", join_name);
     /// Resolved on the executing server: a `make_distributed_plan` worker would look it up in its own catalog.
@@ -212,7 +224,7 @@ getJoin(const ColumnsWithTypeAndName & arguments, ContextPtr context)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Illegal type {} of second argument of function joinGet, expected a const string.",
                         arguments[1].type->getName());
-    return std::make_pair(storage_join, attr_name);
+    return {storage_join, std::move(alias_ids), attr_name};
 }
 
 FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const
@@ -222,7 +234,7 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Number of arguments for function '{}' doesn't match: passed {}, should be greater or equal to 3",
             getName() , arguments.size());
-    auto [storage_join, attr_name] = getJoin(arguments, getContext());
+    auto [storage_join, alias_ids, attr_name] = getJoin(arguments, getContext());
     DataTypes data_types(arguments.size() - 2);
     DataTypes argument_types(arguments.size());
     for (size_t i = 0; i < arguments.size(); ++i)
@@ -237,7 +249,8 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
     auto table_lock = storage_join->lockForShare(getContext()->getInitialQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     const char * effective_name = effective_or_null ? "joinGetOrNull" : "joinGet";
-    return std::make_unique<FunctionJoinGet>(effective_name, getContext(), table_lock, storage_join, attr_name, argument_types, return_type);
+    return std::make_unique<FunctionJoinGet>(
+        effective_name, getContext(), table_lock, storage_join, std::move(alias_ids), attr_name, argument_types, return_type);
 }
 
 }
@@ -249,7 +262,7 @@ Allows you to extract data from a table the same way as from a dictionary.
 Gets data from Join tables using the specified join key.
 
 <Note>
-Only supports tables created with the `ENGINE = Join(ANY, LEFT, <join_keys>)` [statement](/reference/engines/table-engines/special/join).
+Only supports tables created with the `ENGINE = Join(ANY, LEFT, <join_keys>)` [statement](/reference/engines/table-engines/special/join) and, since version 27.1, [`Alias`](/reference/engines/table-engines/special/alias) tables that point to them.
 </Note>
 )";
     FunctionDocumentation::Syntax syntax_joinGet = "joinGet(join_storage_table_name, value_column, join_keys)";
@@ -310,7 +323,7 @@ Gets data from Join tables using the specified join key.
 Unlike [`joinGet`](#joinGet) it returns `NULL` when the key is missing.
 
 <Note>
-Only supports tables created with the `ENGINE = Join(ANY, LEFT, <join_keys>)` [statement](/reference/engines/table-engines/special/join).
+Only supports tables created with the `ENGINE = Join(ANY, LEFT, <join_keys>)` [statement](/reference/engines/table-engines/special/join) and, since version 27.1, [`Alias`](/reference/engines/table-engines/special/alias) tables that point to them.
 </Note>
 )";
     FunctionDocumentation::Syntax syntax_joinGetOrNull = "joinGetOrNull(join_storage_table_name, value_column, join_keys)";
