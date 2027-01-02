@@ -1,0 +1,7 @@
+-- an insert, the delete of its rows and a retry
+3
+0
+-- a retry after a takeover
+0
+-- the same block after its partition was dropped and after a takeover
+3

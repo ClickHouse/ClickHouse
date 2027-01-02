@@ -10,6 +10,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <Common/getRandomASCIIString.h>
 
 #include <base/unaligned.h>
 #include <city.h>
@@ -42,6 +43,9 @@ void readSnapshotString(std::string & s, ReadBuffer & in)
 
 /// The size of the uncompressed blocks the snapshot is written in.
 constexpr size_t SNAPSHOT_BLOCK_SIZE = 1024 * 1024;
+
+/// See `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`.
+constexpr size_t SNAPSHOT_WITHOUT_STATE_RANDOM_SIZE = 32;
 
 /// `CompressedReadBuffer` takes the sizes of a block from its header and allocates the memory for the compressed block and
 /// for the decompressed data before it reads the block and verifies its checksum, up to 1 GiB each. The header is not
@@ -77,9 +81,17 @@ void validateSnapshotBlocks(std::string_view data)
 
 }
 
-void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, WriteBuffer & out)
+void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, WriteBuffer & out, std::string_view publication_id)
 {
-    writeVarUInt(SNAPSHOT_FORMAT_VERSION, out);
+    if (publication_id.empty())
+    {
+        writeVarUInt(SNAPSHOT_FORMAT_VERSION, out);
+    }
+    else
+    {
+        writeVarUInt(SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID, out);
+        writeStringBinary(publication_id, out);
+    }
 
     CompressedWriteBuffer compressed(out, CompressionCodecFactory::instance().get("ZSTD", {}), SNAPSHOT_BLOCK_SIZE);
 
@@ -128,12 +140,30 @@ void writePlainRewritableSnapshot(const PlainRewritableRemoteLayout & layout, Wr
     }
 }
 
-PlainRewritableRemoteLayout readPlainRewritableSnapshot(ReadBuffer & in)
+void writePlainRewritableSnapshotWithoutState(WriteBuffer & out)
+{
+    writeVarUInt(SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE, out);
+    writeString(getRandomASCIIString(SNAPSHOT_WITHOUT_STATE_RANDOM_SIZE), out);
+}
+
+std::optional<PlainRewritableRemoteLayout> readPlainRewritableSnapshot(ReadBuffer & in)
 {
     UInt64 version = 0;
     readVarUInt(version, in);
-    if (version != SNAPSHOT_FORMAT_VERSION)
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version {} of the plain_rewritable snapshot file, expected {}", version, SNAPSHOT_FORMAT_VERSION);
+    if (version == SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE)
+        return std::nullopt;
+
+    if (version == SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID)
+    {
+        /// It only makes the file differ from every other one.
+        std::string publication_id;
+        readSnapshotString(publication_id, in);
+    }
+    else if (version != SNAPSHOT_FORMAT_VERSION)
+    {
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version {} of the plain_rewritable snapshot file, expected {}, {} or {}",
+            version, SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE, SNAPSHOT_FORMAT_VERSION, SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID);
+    }
 
     /// The data grows as its bytes are actually read, so the memory is proportional to the size of the file.
     std::string compressed_data;

@@ -107,6 +107,29 @@ static BufferAllocationPolicyPtr createBufferAllocationPolicy(const S3::S3Reques
 }
 
 
+namespace
+{
+
+/// See `WriteSettings::object_storage_write_single_request`. A request is sent again by the SDK, by `S3::Client`
+/// (`doRequestWithRetryNetworkErrors`, the retries after `ExpiredToken`) and by the request of GCS with an HMAC
+/// signature, and all of them take the number of retries from the configuration of the client. So such a write goes
+/// through a client that has no retries. What is left is a request that the storage has refused before it looked
+/// at the object (a redirect, another region, changed credentials): it was not applied, and it is sent to where the
+/// storage has pointed to.
+std::shared_ptr<const S3::Client> getClientForWrite(std::shared_ptr<const S3::Client> client, const WriteSettings & write_settings)
+{
+    if (!write_settings.object_storage_write_single_request)
+        return client;
+
+    auto configuration = client->getClientConfiguration();
+    configuration.retry_strategy.max_retries = 0;
+    /// Otherwise `S3::Client` gives one retry to the SDK and makes the rest by itself.
+    configuration.s3_slow_all_threads_after_retryable_error = false;
+    return client->cloneWithConfigurationOverride(configuration);
+}
+
+}
+
 WriteBufferFromS3::WriteBufferFromS3(
     std::shared_ptr<const S3::Client> client_ptr_,
     const String & bucket_,
@@ -122,7 +145,7 @@ WriteBufferFromS3::WriteBufferFromS3(
     , key(key_)
     , request_settings(request_settings_)
     , write_settings(write_settings_)
-    , client_ptr(std::move(client_ptr_))
+    , client_ptr(getClientForWrite(std::move(client_ptr_), write_settings_))
     , object_metadata(std::move(object_metadata_))
     , idempotency_id(request_settings[S3RequestSetting::use_idempotency_id] ? getRandomASCIIString(S3::IDEMPOTENCY_ID_LENGTH) : "")
     , buffer_allocation_policy(createBufferAllocationPolicy(request_settings))
@@ -425,6 +448,14 @@ void WriteBufferFromS3::writeMultipartUpload()
 
 void WriteBufferFromS3::createMultipartUpload()
 {
+    /// The parts and the completion are requests of their own, and an upload that fails in the middle is completed
+    /// by nothing but a repeated request.
+    if (write_settings.object_storage_write_single_request)
+        throw S3Exception(
+            Aws::S3::S3Errors::UNKNOWN,
+            "The write of {} must be a single PUT that is sent once, but the object does not fit into a single part upload",
+            key);
+
     LOG_TEST(limited_log, "Create multipart upload. {}", getShortLogDetails());
 
     S3::CreateMultipartUploadRequest req;
@@ -812,7 +843,10 @@ void WriteBufferFromS3::makeSinglepartUpload(WriteBufferFromS3::PartData && data
         auto & request = std::get<0>(*worker_data);
         size_t content_length = request.GetContentLength();
 
-        size_t max_retry = std::max<UInt64>(request_settings[S3RequestSetting::max_unexpected_write_error_retries].value, 1UL);
+        /// A write that has to be a single request is not repeated here either.
+        size_t max_retry = write_settings.object_storage_write_single_request
+            ? 1UL
+            : std::max<UInt64>(request_settings[S3RequestSetting::max_unexpected_write_error_retries].value, 1UL);
         for (size_t i = 0; i < max_retry; ++i)
         {
             ProfileEvents::increment(ProfileEvents::S3PutObject);

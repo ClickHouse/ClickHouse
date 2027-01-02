@@ -102,6 +102,13 @@ public:
     /// Remove file or directory with all children. Use with extra caution. Throws exception if file doesn't exists.
     virtual void removeRecursive(const std::string & path) = 0;
 
+    /// Makes the commit fail, without changing anything, unless the directory `path` is still the one with this
+    /// identity (see `IDisk::getDirectoryIdentity`). Only for the disks that have such identities.
+    virtual void expectDirectoryIdentity(const std::string & /* path */, const std::string & /* identity */)
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Directory identities are not implemented for this disk transaction");
+    }
+
     /// Remove file. Throws exception if file doesn't exists or if directory is not empty.
     /// Differs from removeFile for S3/HDFS disks
     /// Second bool param is a flag to remove (true) or keep (false) shared data on S3
