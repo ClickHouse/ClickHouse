@@ -1,5 +1,6 @@
 #include <Processors/LimitTransform.h>
 
+#include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
 #include <Processors/Port.h>
 
@@ -57,11 +58,14 @@ Chunk LimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) 
 {
     assert(row < chunk.getNumRows());
     ColumnRawPtrs current_columns = extractSortColumns(chunk.getColumns());
-    MutableColumns last_row_sort_columns;
-    for (size_t i = 0; i < current_columns.size(); ++i)
+    Columns last_row_sort_columns;
+    last_row_sort_columns.reserve(current_columns.size());
+    for (const auto * column : current_columns)
     {
-        last_row_sort_columns.emplace_back(current_columns[i]->cloneEmpty());
-        last_row_sort_columns[i]->insertFrom(*current_columns[i], row);
+        auto row_column = column->cloneEmpty();
+        row_column->insertFrom(*column, row);
+        /// The next chunk can hold the key in another representation, and a full column compares only with a full one.
+        last_row_sort_columns.push_back(removeSpecialRepresentations(std::move(row_column)));
     }
     return Chunk(std::move(last_row_sort_columns), 1);
 }
