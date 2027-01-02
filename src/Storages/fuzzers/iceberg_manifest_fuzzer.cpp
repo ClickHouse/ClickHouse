@@ -138,8 +138,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
                 out.write(list.data(), list.size());
                 out.finalize();
             }
+            /// The fuzzed manifest list is a local file inside the table directory, so no external storage is created.
+            ExternalStorageCache external_storages;
             keys = Iceberg::getManifestList(
-                object_storage, *list_components, context, Iceberg::IcebergPathFromMetadata::deserialize(list_path), logger);
+                object_storage, *list_components, context, Iceberg::IcebergPathFromMetadata::deserialize(list_path), logger,
+                external_storages);
 
             std::unordered_set<Int32> spec_ids;
             if (const auto partition_specs = Iceberg::tryGetPartitionSpecs(opened->metadata))
