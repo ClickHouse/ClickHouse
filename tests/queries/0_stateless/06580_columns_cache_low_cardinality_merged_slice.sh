@@ -18,9 +18,9 @@ $CLICKHOUSE_LOCAL --path "$dir" --max_threads 1 --use_columns_cache 1 --use_quer
     INSERT INTO db.t SELECT number, concat(leftPad(toString(number % 4096), 4, '0'), repeat('x', 6140)) FROM numbers(16384);
 
     SELECT sum(length(s)) FROM db.t WHERE x < 8192 FORMAT Null;
-    SELECT count(), sum(rows) FROM system.columns_cache WHERE table = 't' AND column = 's';
+    SELECT count(), sum(rows) FROM system.columns_cache WHERE database = 'db' AND table = 't' AND column = 's';
     SELECT sum(length(s)) FROM db.t WHERE x >= 8192 FORMAT Null;
-    SELECT count(), sum(rows) FROM system.columns_cache WHERE table = 't' AND column = 's';
+    SELECT count(), sum(rows) FROM system.columns_cache WHERE database = 'db' AND table = 't' AND column = 's';
 
     -- The dictionary alone takes 24 MiB.
     SELECT sum(length(s)) FROM db.t SETTINGS max_block_size = 512, max_memory_usage = '16Mi', max_untracked_memory = 65536;
