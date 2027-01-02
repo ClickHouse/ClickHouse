@@ -21,8 +21,8 @@ SELECT finalizeAggregation(s) = (SELECT distinctJSONPathsAndTypes(j) FROM t_djpa
 -- varint 2 | 'b.c' varint 2 'String' 'Bool' | 'a' varint 1 'Int64'
 SELECT finalizeAggregation(CAST(unhex('0203622E630206537472696E6704426F6F6C01610105496E743634') AS AggregateFunction(distinctJSONPathsAndTypes, JSON))) AS m, toTypeName(m);
 
--- A type count above the 0xFFFFFF limit is rejected instead of reserved.
-SELECT finalizeAggregation(CAST(unhex('010161FFFFFFFF0F') AS AggregateFunction(distinctJSONPathsAndTypes, JSON))); -- { serverError TOO_LARGE_ARRAY_SIZE }
+-- A type count is not reserved before its types arrive, so a huge one with no types only reports the truncation.
+SELECT finalizeAggregation(CAST(unhex('010161FFFFFFFF0F') AS AggregateFunction(distinctJSONPathsAndTypes, JSON))) SETTINGS max_memory_usage = 100000000; -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
 
 DROP TABLE t_djpat_state;
 DROP TABLE t_djpat_src;

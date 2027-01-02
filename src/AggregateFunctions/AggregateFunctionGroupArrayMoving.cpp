@@ -18,16 +18,12 @@
 
 #include <type_traits>
 
-constexpr size_t AGGREGATE_FUNCTION_MOVING_MAX_ARRAY_SIZE = 0xFFFFFF;
-
-
 namespace DB
 {
 struct Settings;
 
 namespace ErrorCodes
 {
-    extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
@@ -156,15 +152,10 @@ public:
         size_t size = 0;
         readVarUInt(size, buf);
 
-        if (unlikely(size > AGGREGATE_FUNCTION_MOVING_MAX_ARRAY_SIZE))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                            "Too large array size (maximum: {})", AGGREGATE_FUNCTION_MOVING_MAX_ARRAY_SIZE);
-
         if (size > 0)
         {
             auto & value = this->data(place).value;
-            value.resize(size, arena);
-            readArrayLittleEndian(value.data(), size, buf);
+            readArrayLittleEndianGrowing(value, size, buf, arena);
             this->data(place).sum = value.back();
         }
     }
