@@ -12,9 +12,12 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTLiteral.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/NestedUtils.h>
 #include <queue>
 #include <ranges>
 
@@ -143,6 +146,43 @@ AlterConversions::AlterConversions(
 
     for (const auto & patch : patch_parts_)
         addPatchPart(patch);
+
+    if (!mutation_commands_.empty() || !patch_parts.empty())
+    {
+        SipHash hash;
+        hash.update(mutation_commands_.size());
+        for (const auto & command : mutation_commands_)
+        {
+            hash.update(command.type);
+            hash.update(command.mutation_version.has_value());
+            hash.update(command.mutation_version.value_or(0));
+            hash.update(command.ast_text.size());
+            hash.update(command.ast_text);
+        }
+
+        VectorWithMemoryTracking<const PatchPartInfoForReader *> sorted_patches;
+        sorted_patches.reserve(patch_parts.size());
+        for (const auto & patch : patch_parts)
+            sorted_patches.push_back(&patch);
+        std::ranges::sort(sorted_patches, {}, [](const auto * patch) -> const String & { return patch->part->getPartName(); });
+
+        hash.update(sorted_patches.size());
+        for (const auto * patch : sorted_patches)
+        {
+            const auto & name = patch->part->getPartName();
+            const auto patch_conversions = patch->part->getAlterConversions();
+            hash.update(name.size());
+            hash.update(name);
+            hash.update(patch->mode);
+            hash.update(patch->perform_alter_conversions);
+            hash.update(patch_conversions ? patch_conversions->getReadOverlayHash() : 0);
+        }
+
+        /// 0 means "no overlay".
+        read_overlay_hash = hash.get64();
+        if (read_overlay_hash == 0)
+            read_overlay_hash = 1;
+    }
 
     /// Do not throw if there are no mutations or patches.
     if (number_of_alter_mutations > 1)
@@ -859,6 +899,32 @@ void MutationCounters::assertNotNegative() const
 
     if (num_metadata < 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "On-fly metadata mutations counter is negative ({})", num_metadata);
+}
+
+std::vector<NestedSizesSource> getNestedSizesSourcesInPart(
+    const NameSet & nested_names,
+    const ColumnsDescription & columns,
+    const ColumnsDescription & part_columns,
+    const AlterConversions * alter_conversions,
+    bool share_nested_offsets)
+{
+    std::vector<NestedSizesSource> sources;
+    for (const auto & column : columns)
+    {
+        if (!isArray(column.type) || !nested_names.contains(Nested::extractTableName(column.name)) || !columns.hasPhysical(column.name))
+            continue;
+
+        String name_in_part = column.name;
+        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+            name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+        auto column_in_part = part_columns.tryGetPhysical(name_in_part);
+        if (column_in_part && isArray(column_in_part->type)
+            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
+            sources.push_back({column.name, std::move(name_in_part)});
+    }
+
+    return sources;
 }
 
 }

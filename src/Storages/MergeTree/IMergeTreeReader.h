@@ -267,7 +267,7 @@ protected:
     /// In case of part of the nested column does not exist, offsets should be
     /// read, but only the offsets for the current column, that is why it
     /// returns pair of size_t, not just one.
-    [[nodiscard]] std::optional<ColumnForOffsets> findColumnForOffsets(const NameAndTypePair & column) const;
+    [[nodiscard]] std::optional<ColumnForOffsets> findColumnForOffsets(const NameAndTypePair & column);
 
     NameSet partially_read_columns;
 
@@ -289,6 +289,12 @@ protected:
     /// Returns true if the column at position @pos in columns_to_read is not read from the part and is filled
     /// from a frozen default (see `FrozenColumn`). Its values have the frozen type, not the requested one.
     [[nodiscard]] bool isColumnFilledFromFrozenDefault(size_t pos) const;
+
+    /// The names of the columns of `columns_to_read` that need the sizes of a `Nested` that no column of the part gives.
+    NameSet columns_without_sizes_source;
+
+    /// The names in the part of the columns that give the sizes of `nested_name`, the `Nested` of a requested column, or nullptr.
+    [[nodiscard]] const NameSet * tryGetNestedSizesSourcesInPart(const String & nested_name);
 
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
@@ -395,6 +401,7 @@ private:
         ColumnPtr frozen_default_row = {}; /// one row with the frozen default in the type of `column` in storage, when it was calculated to find that type
         String frozen_leaf_name = {}; /// the current name of the column with the frozen default, when it is not the column in storage of the requested one: an array of a `Nested` data structure that is requested as a subcolumn of the structure
         bool in_place_of_dropped = false; /// absent from the part because a pending mutation drops its column
+        bool storage_column_missing = false; /// absent from the part together with its column in storage
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -439,6 +446,10 @@ private:
     [[nodiscard]] ColumnPtr getFrozenDefaultRow(const String & column_name, const DataTypePtr & type, const String & default_expression) const;
 
     /// A requested column that the part omits with a frozen default (see `tryGetFrozenColumnDefault`).
+
+    std::optional<std::unordered_map<String, NameSet>> nested_sizes_sources_in_part;
+
+    /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
     struct FrozenColumn
     {
         size_t index; /// position in `converted_requested_columns`

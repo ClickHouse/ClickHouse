@@ -84,6 +84,16 @@ ALTER TABLE t_clear_mt MATERIALIZE COLUMN g SETTINGS mutations_sync = 0;
 ALTER TABLE t_clear_mt CLEAR COLUMN n SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_mt' AND NOT is_done SYNC FORMAT Null;
 
+-- A `Nested` read by its own name, and a subcolumn of an ALIAS.
+ALTER TABLE t_clear_mt UPDATE w = length(n) WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_clear_mt CLEAR COLUMN `n.x` SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_mt' AND NOT is_done SYNC FORMAT Null;
+
+ALTER TABLE t_clear_mt ADD COLUMN tal Tuple(x UInt32) ALIAS tp;
+ALTER TABLE t_clear_mt UPDATE w = tal.x WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_clear_mt CLEAR COLUMN tp SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_clear_mt' AND NOT is_done SYNC FORMAT Null;
+
 SYSTEM START MERGES t_clear_mt;
 ALTER TABLE t_clear_mt CLEAR COLUMN b SETTINGS alter_sync = 2, mutations_sync = 2;
 SELECT id, b, d FROM t_clear_mt ORDER BY id;

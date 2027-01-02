@@ -1,15 +1,26 @@
 ---
 title: 'Using Grafana and ClickHouse for observability'
-description: 'Using Grafana and ClickHouse for observability'
-keywords: ['Observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'Grafana', 'OTel']
+description: 'Using Grafana with ClickHouse and ClickStack for observability, alongside the recommended ClickStack UI'
+keywords: ['Observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'Grafana', 'ClickStack', 'OTel']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-Grafana represents the preferred visualization tool for Observability data in ClickHouse. This is achieved using the official ClickHouse plugin for Grafana. You can follow the installation instructions found [here](/integrations/connectors/data-visualization/grafana/index).
+<Tip>
+**We recommend the ClickStack UI**
 
-V4 of the plugin makes logs and traces a first-class citizen in a new query builder experience. This minimizes the need for SREs to write SQL queries and simplifies SQL-based Observability, moving the needle forward for this emerging paradigm.
-Part of this has been placing OpenTelemetry (OTel) at the core of the plugin, as we believe this will be the foundation of SQL-based Observability over the coming years and how data will be collected.
+The [ClickStack UI](/clickstack/overview) is the recommended UI for observability with ClickHouse. It brings together [Lucene-style and SQL search](/clickstack/features/search), [dashboards](/clickstack/features/dashboards/overview) and [SQL visualizations](/clickstack/features/dashboards/sql-visualizations), [alerts](/clickstack/features/alerts), [service maps](/clickstack/service-maps), and [session replay](/clickstack/features/session-replay), and [correlates logs, traces, metrics, and sessions](/clickstack/managing/config#correlated-sources). It detects sources that use the [ClickStack default schema](/guides/use-cases/observability/build-your-own/schema-design#clickstack-default-schema) or the schema created by the [contrib ClickHouse exporter](/guides/use-cases/observability/build-your-own/integrating-opentelemetry#out-of-the-box-schema-contrib-exporter), and uses the default schema's materialized columns and indexes.
+
+The ClickStack UI also provides an agentic MCP layer, the [ClickStack MCP server](/clickstack/mcp), for querying ClickHouse with AI agents. This is our preferred approach for agents: alongside SQL, its semantic tools make investigations faster, more accurate, more consistent, and more efficient.
+
+To get started, see [Getting started with ClickStack](/clickstack/getting-started/oss), or use [ClickHouse Observability](/clickstack/observability) in ClickHouse Cloud.
+</Tip>
+
+Grafana and ClickStack are complementary, and using Grafana with ClickStack is fully supported. You can also use Grafana with ClickStack running in headless mode.
+
+Grafana is a good choice for visualizing observability data in ClickHouse if your team already uses it. It connects to ClickHouse through the official ClickHouse plugin for Grafana. You can follow the installation instructions found [here](/integrations/connectors/data-visualization/grafana/index).
+
+Since version 4, the plugin includes a query builder with first-class support for logs and traces, which minimizes the need for SREs to write SQL queries. The plugin is built around the OpenTelemetry (OTel) schema.
 
 ## OpenTelemetry Integration {#open-telemetry-integration}
 
@@ -23,7 +34,7 @@ You can connect Grafana to ClickHouse over either the HTTP or Native protocol. T
 
 The Logs configuration requires a time, log level, and message column in order for logs to be rendered correctly.
 
-The Traces configuration is slightly more complex (full list [here](/reference/engines/table-engines/mergetree-family/mergetree#mergetree-data-storage)). The required columns here are needed such that subsequent queries, which build a full trace profile, can be abstracted. These queries assume data is structured similarly to OTel, so users deviating significantly from the standard schema will need to use views to benefit from this feature.
+The Traces configuration is slightly more complex (full list [here](/integrations/connectors/data-visualization/grafana/config#traces)). The required columns here are needed such that subsequent queries, which build a full trace profile, can be abstracted. These queries assume data is structured similarly to OTel, so users deviating significantly from the standard schema will need to use views to benefit from this feature.
 
 <div className="ch-image-sm">
 
@@ -131,7 +142,7 @@ LIMIT 1000
 ```
 
 <Note>
-Note how the above query uses the materialized view `otel_traces_trace_id_ts` to perform the trace id lookup. See [Accelerating Queries - Using Materialized views for lookups](/guides/use-cases/observability/build-your-own/schema-design#using-materialized-views-incremental--for-fast-lookups) for further details.
+Note how the above query uses the table `otel_traces_trace_id_ts`, populated by a materialized view, to perform the trace id lookup. This table and view are created by the ClickHouse exporter in the OpenTelemetry Collector Contrib distribution when `create_schema` is enabled. The ClickStack collector doesn't create them by default, but you can create them yourself if you need them. The ClickStack default schema instead accelerates trace ID lookups with a text index on `TraceId`. See [Accelerating Queries - Using Materialized views for lookups](/guides/use-cases/observability/build-your-own/schema-design#using-materialized-views-incremental--for-fast-lookups) for further details.
 </Note>
 
 <div className="ch-image-lg">
@@ -183,6 +194,12 @@ The plugin provides several out-of-the-box dashboards, including an example dash
 </div>
 
 We provide some simple tips for building visualizations below.
+
+<Info>
+**Equivalent charts in ClickStack**
+
+In the ClickStack UI, you can build the charts below with the chart builder, without writing SQL, or with [SQL visualizations](/clickstack/features/dashboards/sql-visualizations), which support similar [macros](/clickstack/features/dashboards/sql-visualizations#macros), such as `$__timeFilter` and `$__timeInterval`.
+</Info>
 
 ### Time series {#time-series}
 
