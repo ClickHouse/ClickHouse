@@ -242,8 +242,10 @@ AggregateFunctionPtr createAggregateFunctionDeltaSumTimestamp(
         *arguments[0], *arguments[1], arguments, params));
 
     if (!res)
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}, "
-            "this type is not supported", arguments[0]->getName(), name);
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal types {} and {} of arguments for aggregate function {}, "
+            "the first must be (U)Int8-64, Float32 or Float64, "
+            "the second must be (U)Int32, (U)Int64, Float32, Float64, Date or DateTime",
+            arguments[0]->getName(), arguments[1]->getName(), name);
 
     return res;
 }

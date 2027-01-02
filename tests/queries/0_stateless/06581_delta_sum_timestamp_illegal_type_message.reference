@@ -1,0 +1,3 @@
+Illegal types UInt64 and UInt16 of arguments for aggregate function deltaSumTimestamp
+Illegal types UInt128 and UInt32 of arguments for aggregate function deltaSumTimestamp
+0
