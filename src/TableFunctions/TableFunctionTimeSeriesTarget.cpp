@@ -1,5 +1,6 @@
 #include <TableFunctions/TableFunctionTimeSeriesTarget.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
