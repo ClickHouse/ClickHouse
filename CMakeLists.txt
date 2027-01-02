@@ -631,6 +631,10 @@ if (DISABLE_OMIT_FRAME_POINTER)
     set (CMAKE_C_FLAGS_ADD "${CMAKE_C_FLAGS_ADD} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer")
     set (CMAKE_ASM_FLAGS_ADD "${CMAKE_ASM_FLAGS_ADD} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer")
     list (APPEND RUSTFLAGS_ADD "-C" "force-frame-pointers=yes")
+elseif (OS_LINUX AND ARCH_AARCH64 AND NOT SANITIZE)
+    # As on x86-64; the compiler default for AArch64 keeps them in non-leaf functions.
+    set (CMAKE_CXX_FLAGS_ADD "${CMAKE_CXX_FLAGS_ADD} -fomit-frame-pointer -momit-leaf-frame-pointer")
+    set (CMAKE_C_FLAGS_ADD "${CMAKE_C_FLAGS_ADD} -fomit-frame-pointer -momit-leaf-frame-pointer")
 endif()
 
 # Before you start hating your debugger because it refuses to show variables ('<optimized out>'), try building with -DDEBUG_O_LEVEL="0"
