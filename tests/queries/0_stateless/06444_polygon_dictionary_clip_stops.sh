@@ -48,3 +48,8 @@ check "assembly of the rings" "[arrayConcat(
         arrayMap(i -> (if(i % 2 = 0, 0.55, 0.05), 0.05 * (1 - i / 500000)), range(500000)))],
     arrayMap(h -> arrayMap(p -> (0.1 + 0.0015 * (h % 256) + p.1, 0.1 + 0.00125 * intDiv(h, 256) + p.2),
         [(0., 0.), (0.0005, 0.), (0.0005, 0.0005), (0., 0.0005)]), range(131072)))]"
+
+# A square with 65536 holes that overlap each other: the search for turns compares every pair of them.
+check "search for turns" "[arrayConcat(
+    [[(-10., -10.), (-10., 70000.), (70000., 70000.), (70000., -10.)]],
+    arrayMap(k -> [(k, -2.), (k + 2., -2.), (-2., k), (k + 2., 2.), (k, 2.)], arrayMap(j -> j * 1., range(65536))))]"

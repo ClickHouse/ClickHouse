@@ -15,6 +15,11 @@
   * create it around several calls for the same geometries.
   */
 
+namespace DB
+{
+struct CancellationBudget;
+}
+
 namespace DB::Geo
 {
 
@@ -37,7 +42,7 @@ template <typename CS>
 void getTurns(
     const ArealGeometry & geometry1, Int32 source_index1, bool reverse1,
     const ArealGeometry & geometry2, Int32 source_index2, bool reverse2,
-    Turns & turns);
+    Turns & turns, CancellationBudget * cancellation = nullptr);
 
 /// Appends the turns of a geometry with itself (between its different rings, and between the parts of one ring):
 /// the same as `boost::geometry::detail::self_get_turn_points::self_turns` with the policy `assign_policy_only_start_turns`.
@@ -113,7 +118,7 @@ template <typename CS>
 bool getTurns(
     const ArealGeometry & geometry1, Int32 source_index1, bool reverse1,
     const ArealGeometry & geometry2, Int32 source_index2, bool reverse2,
-    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns, CancellationBudget * cancellation = nullptr);
 
 /// As `getSelfTurns`. With `skip_adjacent`, the pairs of adjacent segments of a ring are not looked at: the segments
 /// that follow each other (also with zero-length segments in between), and the first segment with the last one.
@@ -151,11 +156,11 @@ private:
 template <typename CS>
 bool getTurns(
     const TurnSections<CS> & sections1, Int32 source_index1, const TurnSections<CS> & sections2, Int32 source_index2,
-    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns, CancellationBudget * cancellation = nullptr);
 
 template <typename CS>
 bool getSelfTurns(
     const TurnSections<CS> & sections, Int32 source_index, bool skip_adjacent,
-    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns);
+    const TurnPolicy & policy, const TurnInterrupt & interrupt, Turns & turns, CancellationBudget * cancellation = nullptr);
 
 }
