@@ -12,6 +12,6 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (id UInt64, x UInt64) ENGINE =
 
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (ADD COLUMN y UInt64), (ADD STATISTICS x); -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t ADD STATISTICS x TYPE basic;
-SELECT name, statistics FROM system.columns WHERE database = {CLICKHOUSE_DATABASE_1:String} AND table = 't' ORDER BY name;
+SELECT name, statistics FROM system.columns WHERE database = currentDatabase() || '_1' AND table = 't' ORDER BY name;
 
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
