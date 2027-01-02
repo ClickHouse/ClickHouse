@@ -198,6 +198,8 @@ struct IcebergIterator::TopKFileOrder
         Field bound;
         /// The file may hold NULLs of the sort column, which its bounds do not cover.
         bool may_have_nulls = true;
+        /// The field is required in the schema of the file, so where its struct is NULL it is read as the default.
+        bool nulls_are_read_as_defaults = false;
     };
 
     std::shared_ptr<const FormatTopKFilterInfo> filter;
@@ -228,7 +230,7 @@ struct IcebergIterator::TopKFileOrder
     bool stopped = false;
     std::exception_ptr exception;
 
-    [[nodiscard]] File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry) const
+    [[nodiscard]] File makeFile(Iceberg::ProcessedManifestFileEntryPtr entry, const IcebergSchemaProcessor & schema_processor) const
     {
         File file{std::move(entry), Field(), true};
         /// The statistics of a file matched by unconfirmed names may describe other columns.
@@ -241,6 +243,11 @@ struct IcebergIterator::TopKFileOrder
                     return file;
         const auto & parsed_entry = *file.entry->parsed_entry;
         file.may_have_nulls = !parsed_entry.hasValueInEveryRow(field_id, field_is_in_struct);
+        if (field_is_in_struct)
+        {
+            const auto file_field = schema_processor.tryGetFieldCharacteristics(file.entry->resolved_schema_id, field_id);
+            file.nulls_are_read_as_defaults = !file_field || !canContainNull(*file_field->type);
+        }
         const auto bounds = Iceberg::getDataFileHyperrectangles(
             *file.entry, {{field_id, column_type}}, Iceberg::IcebergPathFromMetadata::deserialize(file.entry->manifest_file_path));
         auto it = bounds.find(field_id);
@@ -257,7 +264,7 @@ struct IcebergIterator::TopKFileOrder
 
     [[nodiscard]] bool canBeSkipped(const File & file) const
     {
-        if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable)))
+        if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable || file.nulls_are_read_as_defaults)))
             return false;
         const auto & tracker = *filter->threshold_tracker;
         /// A value equal to the threshold may still enter the heap by the other sort columns.
@@ -763,7 +770,7 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntryInTopKO
             if (order.query_status && !order.query_status->checkTimeLimit())
                 time_limit_reached = true;
             else if (auto entry = nextDataFileEntry())
-                file = order.makeFile(std::move(entry));
+                file = order.makeFile(std::move(entry), *persistent_components.schema_processor);
         }
         catch (...)
         {

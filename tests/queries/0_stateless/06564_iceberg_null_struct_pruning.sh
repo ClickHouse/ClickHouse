@@ -11,7 +11,7 @@
 # `orc`: not partitioned, one ORC data file.
 # `orc_top_k`: not partitioned, one manifest with 8 ORC data files, `s` has the required fields `x string` and `n int`. Six
 # files have `s.n` from 5 to 104. One has rows 1 and 5 with a NULL `s`, and `s.n` = 700 and 1000 in rows 2 and 3. The last one
-# has `s.n` = 800 and 900.
+# has `s.n` = 800 and 900. In `v3.metadata.json` the field `s.n` is optional; the files were written before that.
 # `sorted`: not partitioned, one Parquet data file sorted by `s.n ASC NULLS LAST`: `s.n` = -50, -5 and 700, then rows 1 and 5.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -50,14 +50,19 @@ for predicate in "s.x = ''" 'id = 100'; do
 done
 
 # With the default format of the table function (Parquet) the files are taken in the order of their bounds; they are read as ORC.
-for order in 's.n, id LIMIT 2' 's.n DESC, id LIMIT 1'; do
-    for pruning in 1 0; do
-        SQL+="
-            SELECT 'orc_top_k: ORDER BY ${order}', 'pruning ${pruning}', groupArray(id)
-            FROM (SELECT id FROM icebergLocal('${LAKE}/orc_top_k') ORDER BY ${order})
-            SETTINGS use_iceberg_top_k_file_pruning = ${pruning}, use_top_k_dynamic_filtering = 1,
-                query_plan_max_limit_for_top_k_optimization = 1000, use_query_condition_cache = 0, max_threads = 1,
-                log_comment = 'top k, pruning ${pruning}: ${order}';"
+for version in v2 v3; do
+    for order in 's.n, id LIMIT 2' 's.n DESC, id LIMIT 1'; do
+        for pruning in 1 0; do
+            SQL+="
+                SELECT 'orc_top_k ${version}: ORDER BY ${order}', 'pruning ${pruning}', groupArray(id)
+                FROM (
+                    SELECT id
+                    FROM icebergLocal('${LAKE}/orc_top_k', SETTINGS iceberg_metadata_file_path = 'metadata/${version}.metadata.json')
+                    ORDER BY ${order})
+                SETTINGS use_iceberg_top_k_file_pruning = ${pruning}, use_top_k_dynamic_filtering = 1,
+                    query_plan_max_limit_for_top_k_optimization = 1000, use_query_condition_cache = 0, max_threads = 1,
+                    log_comment = 'top k ${version}, pruning ${pruning}: ${order}';"
+        done
     done
 done
 
@@ -83,7 +88,8 @@ SQL+="
     SELECT 'files skipped by ORDER BY ... LIMIT';
     SELECT log_comment, ProfileEvents['IcebergTopKPrunedFiles']
     FROM system.query_log
-    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'top k, pruning 1: s.n, id LIMIT 2';"
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'top k %, pruning 1: s.n, id LIMIT 2'
+    ORDER BY log_comment;"
 
 ${CLICKHOUSE_CLIENT} --format TSVRaw --query "${SQL}"
 
