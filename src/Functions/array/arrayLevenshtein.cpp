@@ -11,11 +11,15 @@
 #include <Common/iota.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Interpreters/castColumn.h>
 #include <IO/WriteHelpers.h>
 
 #include <numeric>
@@ -335,6 +339,24 @@ private:
     Array from;
     Array to;
 };
+
+/// Returns true if the type has only numbers, strings, dates, `DateTime` and enums, so it can be cast to the common type safely.
+/// Other types, for example decimals, `DateTime64` and `Time64`, are not cast, because a cast to a common scale can overflow, for
+/// example for `Decimal32(2)` and `Decimal32(6)`.
+bool canCastToCommonType(const DataTypePtr & type)
+{
+    const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
+    if (isInteger(nested_type) || isFloat(nested_type) || isString(nested_type) || isEnum(nested_type) || isDate(nested_type)
+        || isDate32(nested_type) || isDateTime(nested_type))
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(nested_type.get()))
+        return canCastToCommonType(array_type->getNestedType());
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(nested_type.get()))
+        return canCastToCommonType(map_type->getNestedType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
+        return std::ranges::all_of(tuple_type->getElements(), canCastToCommonType);
+    return false;
+}
 
 std::unique_ptr<IElementsOfArrays> createElementsOfArrays(const ColumnArray & from_array, const ColumnArray & to_array)
 {
@@ -661,9 +683,15 @@ public:
         Columns holders(num_arguments);
         ArrayColumns columns(num_arguments);
 
+        /// Elements of different types can be stored as `Field`s of different types, which are never equal, so arrays with different
+        /// element types, for example `Array(UInt8)` and `Array(Int64)`, are cast to their common type.
+        DataTypePtr common_type;
+        if (!arguments[0].type->equals(*arguments[1].type) && canCastToCommonType(arguments[0].type) && canCastToCommonType(arguments[1].type))
+            common_type = tryGetLeastSupertype(DataTypes{arguments[0].type, arguments[1].type});
+
         for (size_t i = 0; i < num_arguments; ++i)
         {
-            holders[i] = arguments[i].column->convertToFullColumnIfConst();
+            holders[i] = (i < 2 && common_type ? castColumn(arguments[i], common_type) : arguments[i].column)->convertToFullColumnIfConst();
             if (holders[i]->size() != input_rows_count)
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR,
