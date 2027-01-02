@@ -80,6 +80,14 @@ ASTPtr parseQuery(
 
 ASTPtr parseQueryFromText(IParser & parser, std::string_view query);
 
+/// Formats the definition of an object as it is stored and parses it again, as it is done when the definition is loaded.
+ASTPtr reparseDefinition(
+    IParser & parser,
+    const IAST & definition,
+    const std::string & description,
+    size_t max_parser_depth,
+    size_t max_parser_backtracks);
+
 
 /** Split queries separated by ; on to list of single queries
   * Returns pointer to the end of last successfully parsed query (first), and true if all queries are successfully parsed (second)

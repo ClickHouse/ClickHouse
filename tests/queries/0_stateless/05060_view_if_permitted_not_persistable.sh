@@ -98,7 +98,7 @@ print(json.dumps(create_ast))
 echo "--- carried in a Remote engine argument through the JSON AST dialect, it is refused too ---"
 out=$({ json_create_query "$(engine_ast dst5_05060 "viewIfPermitted(SELECT * FROM ${db}.src_05060 ELSE null('x UInt64'))")"
         ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT count() FROM ${db}.dst5_05060"; } 2>&1)
-echo "$out" | grep -m1 -o "cannot be used to create a table"
+echo "$out" | grep -m1 -oF "Syntax error (definition to store)"
 echo "$out" | grep -m1 -o "UNKNOWN_TABLE"
 echo "leaked: [$(echo "$out" | leaked)]"
 

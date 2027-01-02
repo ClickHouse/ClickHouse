@@ -90,14 +90,11 @@ namespace
 void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescription & virtuals, ContextPtr context)
 {
     /// First validate that the query can be parsed
-    const auto serialized_query = query.formatWithSecretsOneLine();
     ParserCreateQuery parser;
-    ASTPtr new_query_raw = parseQuery(
+    ASTPtr new_query_raw = reparseDefinition(
         parser,
-        serialized_query.data(),
-        serialized_query.data() + serialized_query.size(),
+        query,
         "after altering table ",
-        0,
         context->getSettingsRef()[Setting::max_parser_depth],
         context->getSettingsRef()[Setting::max_parser_backtracks]);
     const auto & new_query = new_query_raw->as<const ASTCreateQuery &>();

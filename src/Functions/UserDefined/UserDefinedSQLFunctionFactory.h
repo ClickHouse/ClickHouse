@@ -65,6 +65,10 @@ private:
 
 ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context);
 
+/// Throws if the text of the definition cannot be parsed (see `Context::canQueryASTBeUnparsable`). A function stored with such a text
+/// is not loaded after a restart.
+void checkFunctionDefinitionIsParsable(const IAST & create_function_query, const ContextPtr & context);
+
 /// A node written with operator syntax is never a call of a SQL user-defined function, even if one has its name.
 bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function);
 

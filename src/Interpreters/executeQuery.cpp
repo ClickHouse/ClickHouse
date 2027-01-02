@@ -3046,6 +3046,7 @@ static BlockIO executeQueryImpl(
                     settings[Setting::max_ast_depth],
                     settings[Setting::max_ast_elements]);
                 checkASTSizeLimits(*out_ast, settings);
+                context->setQueryASTCanBeUnparsable(true);
             }
         }
         else if (settings[Setting::dialect] == Dialect::logsql && !internal)
@@ -3227,7 +3228,10 @@ static BlockIO executeQueryImpl(
             ReplaceQueryParameterVisitor visitor(context->getQueryParameters());
             visitor.visit(out_ast);
             if (visitor.getNumberOfReplacedParameters())
+            {
                 query = out_ast->formatWithSecretsOneLine();
+                context->setQueryASTCanBeUnparsable(true);
+            }
             else
                 query.assign(begin, query_end);
         }
@@ -3496,6 +3500,8 @@ static BlockIO executeQueryImpl(
             {
                 ReplaceQueryParameterVisitor visitor(query_parameters);
                 visitor.visit(out_ast);
+                if (visitor.getNumberOfReplacedParameters())
+                    context->setQueryASTCanBeUnparsable(true);
             }
 
             /// A server-owned query lifted above the caller's parser limits must survive being formatted

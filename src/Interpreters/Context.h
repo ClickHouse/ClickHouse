@@ -692,6 +692,9 @@ protected:
     /// True for a query that originates from server-owned SQL text. It must be inherited by interpreters
     /// which serialize and reparse a part of that text.
     bool parse_server_owned_query_without_limits = false;
+    /// Set if the AST of the query was read from JSON (`dialect = 'clickhouse_json'`) or got the values of query parameters.
+    /// Such an AST can have no SQL text that the parser accepts.
+    bool can_query_ast_be_unparsable = false;
     /// A flag, used to detect sub-operations of background operations - in this case we won't need to build another background contexts
     bool is_background_operation = false;
     /// Set for queries created internally by the server for DDL replication (ON CLUSTER, DatabaseReplicated)
@@ -2288,6 +2291,9 @@ public:
 
     bool shouldParseServerOwnedQueryWithoutLimits() const { return parse_server_owned_query_without_limits; }
     void setParseServerOwnedQueryWithoutLimits(bool value) { parse_server_owned_query_without_limits = value; }
+
+    bool canQueryASTBeUnparsable() const { return can_query_ast_be_unparsable; }
+    void setQueryASTCanBeUnparsable(bool value) { can_query_ast_be_unparsable = value; }
 
     bool isDDLOrOnClusterInternal() const { return is_ddl_or_on_cluster_internal; }
     void setDDLOrOnClusterInternal(bool value) { is_ddl_or_on_cluster_internal = value; }

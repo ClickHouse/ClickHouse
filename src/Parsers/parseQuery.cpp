@@ -854,6 +854,19 @@ ASTPtr parseQueryFromText(IParser & parser, std::string_view query)
 }
 
 
+ASTPtr reparseDefinition(
+    IParser & parser,
+    const IAST & definition,
+    const std::string & description,
+    size_t max_parser_depth,
+    size_t max_parser_backtracks)
+{
+    /// Not in one line: the text of a number in a JSON AST can have a comment, which would hide the rest of the definition.
+    return parseQuery(
+        parser, definition.formatWithSecretsMultiLine(), description, /*max_query_size=*/0, max_parser_depth, max_parser_backtracks);
+}
+
+
 std::pair<const char *, bool> splitMultipartQuery(
     const std::string & queries,
     Strings & queries_list,
