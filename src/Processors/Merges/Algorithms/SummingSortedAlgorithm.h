@@ -53,10 +53,8 @@ public:
         ColumnsDefinition(ColumnsDefinition &&) noexcept; /// Is needed because destructor is defined.
         ~ColumnsDefinition(); /// Is needed because otherwise std::vector's destructor uses incomplete types.
 
-        /// Memory pool for SimpleAggregateFunction
-        /// (only when allocates_memory_in_arena == true).
+        /// The aggregate states can use this memory until `finishGroup` destroys them.
         std::unique_ptr<Arena> arena;
-        size_t arena_size = 0;
 
         /// Columns with which values should not be aggregated.
         ColumnNumbers column_numbers_not_to_aggregate;
@@ -68,7 +66,7 @@ public:
         /// Names of columns from header.
         Names column_names;
 
-        /// Does SimpleAggregateFunction allocates memory in arena?
+        /// A `SimpleAggregateFunction` needs an arena, or `addRowImpl` allocated one on first use.
         bool allocates_memory_in_arena = false;
 
         /// Per-column flag: true for columns whose `Field` roundtrip changes the value (floats: SNaN to QNaN,

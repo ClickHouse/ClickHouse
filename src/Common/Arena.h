@@ -10,6 +10,7 @@
 #include <Common/memcpySmall.h>
 #include <base/getPageSize.h>
 #include <base/arithmeticOverflow.h>
+#include <base/MemorySanitizer.h>
 
 #if __has_include(<sanitizer/asan_interface.h>) && defined(ADDRESS_SANITIZER)
 #   include <sanitizer/asan_interface.h>
@@ -23,7 +24,7 @@ namespace DB
 /** Memory pool to append something. For example, short strings.
   * Usage scenario:
   * - put lot of strings inside pool, keep their addresses;
-  * - addresses remain valid during lifetime of pool;
+  * - addresses remain valid until the pool is cleared or destroyed, unless rolled back;
   * - at destruction of pool, all memory is freed;
   * - memory is allocated and freed by large MemoryChunks;
   * - freeing parts of data is not possible (but look at ArenaWithFreeLists if you need);
@@ -389,6 +390,29 @@ public:
         char * res = alignedAlloc(size, alignment);
         memcpy(res, data, size);
         return res;
+    }
+
+    /// Invalidate all allocations and reset `used_bytes` to zero. Keep only the most recent chunk,
+    /// and only if it fits within the initial size rounded up to at least one page.
+    void clear()
+    {
+        head.prev.reset();
+
+        const size_t max_kept_size = roundUpToPageSize(std::max<size_t>(initial_size, 1), page_size);
+        if (!head.empty() && head.size() <= max_kept_size)
+        {
+            head.pos = head.begin;
+            ASAN_POISON_MEMORY_REGION(head.begin, head.size());
+            __msan_poison(head.begin, head.size());
+            allocated_bytes = head.size();
+        }
+        else
+        {
+            head = MemoryChunk();
+            allocated_bytes = 0;
+        }
+
+        used_bytes = 0;
     }
 
     /// Size of all MemoryChunks in bytes.

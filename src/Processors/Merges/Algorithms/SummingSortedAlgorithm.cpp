@@ -801,12 +801,8 @@ void SummingSortedAlgorithm::SummingMergedData::initialize(const DB::Block & hea
 
     initAggregateDescription();
 
-    /// Just to make startGroup() simpler.
     if (def.allocates_memory_in_arena)
-    {
         def.arena = std::make_unique<Arena>();
-        def.arena_size = def.arena->allocatedBytes();
-    }
 }
 
 void SummingSortedAlgorithm::SummingMergedData::startGroup(ColumnRawPtrs & raw_columns, size_t row)
@@ -823,15 +819,11 @@ void SummingSortedAlgorithm::SummingMergedData::startGroup(ColumnRawPtrs & raw_c
         def.columns_need_exact_copy,
         def.column_numbers_not_to_aggregate);
 
-    /// Reset aggregation states for next row
+    if (def.allocates_memory_in_arena && def.arena->usedBytes() > 0)
+        def.arena->clear();
+
     for (auto & desc : def.columns_to_aggregate)
         desc.createState();
-
-    if (def.allocates_memory_in_arena && def.arena->allocatedBytes() > def.arena_size)
-    {
-        def.arena = std::make_unique<Arena>();
-        def.arena_size = def.arena->allocatedBytes();
-    }
 
     if (def.maps_to_sum.empty())
     {
@@ -952,7 +944,6 @@ void SummingSortedAlgorithm::SummingMergedData::addRowImpl(ColumnRawPtrs & raw_c
             if (!def.allocates_memory_in_arena)
             {
                 def.arena = std::make_unique<Arena>();
-                def.arena_size = def.arena->allocatedBytes();
                 def.allocates_memory_in_arena = true;
             }
 
