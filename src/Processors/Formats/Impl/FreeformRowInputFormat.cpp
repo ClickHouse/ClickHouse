@@ -21,6 +21,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Common/Documentation.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/JSONUtils.h>
 #include <Formats/ParseError.h>
@@ -38,7 +39,6 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int INCORRECT_NUMBER_OF_COLUMNS;
     extern const int ONLY_NULLS_WHILE_READING_SCHEMA;
-    extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_METHOD;
 }
 
@@ -62,7 +62,7 @@ static void checkSearchLimits(const QueryStatusPtr & query_status)
 {
     CurrentMemoryTracker::check();
     if (query_status && !query_status->checkTimeLimit())
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded while searching for the structure of a `Freeform` row");
+        throw QueryTimeLimitBreakException("Timeout exceeded while searching for the structure of a `Freeform` row");
 }
 
 // Returns the score of the given type. This doesn't take nullable into account.

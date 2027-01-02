@@ -2,6 +2,7 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 
@@ -30,14 +31,15 @@ std::function<void()> makeCancellationCheck(std::string function_name)
     return [process_list_element, name = std::move(function_name)]
     {
         if (!process_list_element->checkTimeLimit())
-            throw Exception(
-                ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
+            throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached in function {}", name);
     };
 }
 
 void throwIfQueryCancelled(const ContextPtr & context, std::string_view operation)
 {
     auto process_list_element = context->getProcessListElementSafe();
+    /// A plain `Exception`, not `QueryTimeLimitBreakException`: work stopped halfway here has no partial result to
+    /// return, so the query fails also under `break`.
     if (process_list_element && !process_list_element->checkTimeLimit())
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in {}", operation);
 }
