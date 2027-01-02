@@ -10,6 +10,9 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
+
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
@@ -51,6 +54,21 @@ public:
     {
         const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function);
         return adaptor && dynamic_cast<const FunctionDateOrDateTimeBase *>(adaptor->getFunction().get());
+    }
+
+    /// The name of the time zone in the constant time zone argument `column` named `name`, or `std::nullopt`
+    /// if it is NULL, so the function returns NULL for every row. The argument can be `Nullable` or
+    /// `LowCardinality`: the default implementation for NULLs unwraps it when the function is executed.
+    static std::optional<String> tryGetConstantTimeZoneName(const ColumnPtr & column, const String & name)
+    {
+        ColumnPtr value = isColumnConst(*column)
+            ? assert_cast<const ColumnConst &>(*column).getDataColumnPtr()
+            : column->cloneResized(1);
+        value = value->convertToFullColumnIfLowCardinality();
+        if (value->isNullAt(0))
+            return std::nullopt;
+        value = removeNullable(value);
+        return extractTimeZoneNameFromColumn(ColumnConst::create(value, 1).get(), name);
     }
 
     /// The monotonicity of the function on the range [left, right] of an argument of the type `type`,

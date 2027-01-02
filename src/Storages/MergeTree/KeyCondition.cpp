@@ -5380,8 +5380,10 @@ public:
     {
         if (kind == Kind::RIGHT_CONST && FunctionDateOrDateTimeBase::isDateOrDateTimeFunction(*func))
         {
-            auto time_zone = extractTimeZoneNameFromColumn(const_arg.column.get(), const_arg.name);
-            return FunctionDateOrDateTimeBase::getMonotonicityForRangeWithTimeZone(*func, type, time_zone, left, right);
+            /// A NULL time zone makes the function return NULL for every row.
+            if (auto time_zone = FunctionDateOrDateTimeBase::tryGetConstantTimeZoneName(const_arg.column, const_arg.name))
+                return FunctionDateOrDateTimeBase::getMonotonicityForRangeWithTimeZone(*func, type, *time_zone, left, right);
+            return {};
         }
         return func->getMonotonicityForRange(type, left, right);
     }
@@ -5726,6 +5728,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
                             if (!isColumnConst(*const_column))
                                 const_column = ColumnConst::create(const_column->cloneResized(1), 1);
                             ColumnWithTypeAndName const_arg{const_column, const_child->result_type, const_child->result_name};
+                            /// The argument can be `Nullable` or `LowCardinality`, see `tryGetConstantTimeZoneName`.
                             func_with_const_arg = std::make_shared<FunctionWithOptionalConstArg>(
                                 cur_node->function_base, const_arg, FunctionWithOptionalConstArg::Kind::RIGHT_CONST);
                         }

@@ -129,3 +129,16 @@ SELECT toRelativeHourNum(d, 'UTC') AS h FROM t_sort_kolkata_utc_119578 ORDER BY 
 SELECT toRelativeHourNum(d, 'UTC') AS h FROM t_sort_kolkata_utc_119578 ORDER BY h LIMIT 1 SETTINGS optimize_read_in_order = 0;
 SELECT toRelativeHourNum(d, 'UTC') AS h FROM t_sort_kolkata_utc_119578 ORDER BY h DESC LIMIT 1;
 DROP TABLE t_sort_kolkata_utc_119578;
+
+SELECT '-- 13. A Nullable or LowCardinality constant time zone argument';
+DROP TABLE IF EXISTS t_nullable_tz_119578;
+CREATE TABLE t_nullable_tz_119578 (d DateTime('UTC')) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
+INSERT INTO t_nullable_tz_119578 VALUES ('2025-01-01 00:00:00'), ('2026-01-01 00:00:00');
+SELECT toYear(d, toNullable('UTC')) AS y FROM t_nullable_tz_119578 ORDER BY y LIMIT 1;
+SELECT toYear(d, toNullable('UTC')) AS y FROM t_nullable_tz_119578 ORDER BY y DESC LIMIT 1;
+SELECT toYear(d, toLowCardinality(toNullable('UTC'))) AS y FROM t_nullable_tz_119578 ORDER BY y LIMIT 1;
+SELECT toStartOfDay(d, toNullable('UTC')) AS y FROM t_nullable_tz_119578 ORDER BY y LIMIT 1;
+SELECT toYear(d, CAST(NULL, 'Nullable(String)')) AS y FROM t_nullable_tz_119578 ORDER BY y LIMIT 1;
+SELECT count() FROM t_nullable_tz_119578 WHERE toYear(d, toNullable('UTC')) = 2025;
+SELECT count() FROM t_nullable_tz_119578 WHERE toYear(d, CAST(NULL, 'Nullable(String)')) = 2025;
+DROP TABLE t_nullable_tz_119578;

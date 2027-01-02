@@ -38,3 +38,11 @@
 0
 0
 23
+-- 13. A Nullable or LowCardinality constant time zone argument
+2025
+2026
+2025
+2025-01-01 00:00:00
+\N
+1
+0

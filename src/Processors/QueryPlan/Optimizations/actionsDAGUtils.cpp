@@ -55,11 +55,9 @@ static IFunctionBase::Monotonicity getFunctionNodeMonotonicity(const ActionsDAG:
     if (arg_pos == 0 && node.children.size() == 2 && node.children[1]->column
         && FunctionDateOrDateTimeBase::isDateOrDateTimeFunction(*node.function_base))
     {
-        ColumnPtr time_zone_column = node.children[1]->column;
-        if (!isColumnConst(*time_zone_column))
-            time_zone_column = ColumnConst::create(time_zone_column->cloneResized(1), 1);
-        auto time_zone = extractTimeZoneNameFromColumn(time_zone_column.get(), node.children[1]->result_name);
-        return FunctionDateOrDateTimeBase::getMonotonicityForRangeWithTimeZone(*node.function_base, type, time_zone, unbounded, unbounded);
+        /// A NULL time zone makes the function return a constant NULL, see `hasNullConstantArgument`.
+        if (auto time_zone = FunctionDateOrDateTimeBase::tryGetConstantTimeZoneName(node.children[1]->column, node.children[1]->result_name))
+            return FunctionDateOrDateTimeBase::getMonotonicityForRangeWithTimeZone(*node.function_base, type, *time_zone, unbounded, unbounded);
     }
     return node.function_base->getMonotonicityForRange(type, unbounded, unbounded);
 }
