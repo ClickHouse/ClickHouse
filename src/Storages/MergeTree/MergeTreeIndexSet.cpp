@@ -409,6 +409,7 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     const IndexDescription & index_description)
     : index_name(index_description.name)
     , max_rows(max_rows_)
+    , index_column_name_collisions(index_description)
     , index_data_types(index_description.data_types)
     , condition(buildCondition(index_description, filter_dag, context))
 {
@@ -421,6 +422,8 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     for (const auto & column : index_description.sample_block)
         if (!name_dependent_columns.contains(column.name))
             key_columns.emplace(column.name, column.type);
+    if (filter_dag.dag && index_column_name_collisions.isReadByFilter(*filter_dag.dag))
+        use_condition = false;
 
     if (!filter_dag.predicate)
         return;
@@ -479,7 +482,7 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranuleP
     if (size == 0 || (max_rows != 0 && size > max_rows))
         return true;
 
-    if (!condition.checkInHyperrectangle(granule.set_hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true)
+    if (use_condition && !condition.checkInHyperrectangle(granule.set_hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true)
         return false;
 
     Block result = granule.block;
@@ -735,7 +738,8 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
     /// make it the key column with the same name.
     auto column_name = tree_node.getColumnName();
     if (auto key_column_it = key_columns.find(column_name);
-        key_column_it != key_columns.end() && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+        key_column_it != key_columns.end() && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check)
+        && !readsColumnNamedLikeIndexExpression(*node_to_check))
     {
         /// A name match does not imply a type match: the query-side node can carry a `Nullable` the
         /// granule does not.
@@ -904,7 +908,8 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
     if (node.type == ActionsDAG::ActionType::FUNCTION)
     {
         auto column_name = tree_node.getColumnName();
-        if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+        if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check)
+            && !readsColumnNamedLikeIndexExpression(*node_to_check))
             return false;
         if (readsValueUnderNull(node))
             return true;
@@ -939,7 +944,12 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
     }
 
     auto column_name = tree_node.getColumnName();
-    return !key_columns.contains(column_name);
+    return !key_columns.contains(column_name) || readsColumnNamedLikeIndexExpression(*node_to_check);
+}
+
+bool MergeTreeIndexConditionSet::readsColumnNamedLikeIndexExpression(const ActionsDAG::Node & node) const
+{
+    return index_column_name_collisions.isReadBy(node);
 }
 
 

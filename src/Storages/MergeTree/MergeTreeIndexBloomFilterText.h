@@ -73,7 +73,8 @@ public:
             const BloomFilterParameters & params_,
             TokenizerPtr token_extactor_,
             IsShadowingColumn is_column_shadowing_map_subcolumn_,
-            JSONIndexArgumentTypes json_argument_types_);
+            JSONIndexArgumentTypes json_argument_types_,
+            IndexColumnNameCollisionsPtr index_column_name_collisions_ = nullptr);
 
     ~MergeTreeConditionBloomFilterText() override = default;
 
@@ -164,6 +165,10 @@ private:
     std::unique_ptr<ITokenizer> owned_tokenizer;
     TokenizerPtr tokenizer;
     IsShadowingColumn is_column_shadowing_map_subcolumn;
+    /// An atom reading a column named like a subexpression of the index expression is not analyzed: by name it
+    /// would look like the index column, e.g. `upper(lower(x))` over a column `lower(x)` next to an index on
+    /// `upper(lower(x))`.
+    IndexColumnNameCollisionsPtr index_column_name_collisions;
 
     RPN rpn;
 };

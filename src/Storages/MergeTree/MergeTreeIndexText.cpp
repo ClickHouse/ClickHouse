@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 
 #include <Columns/ColumnArray.h>
@@ -3111,7 +3112,7 @@ void normalizeColumnExpression(ASTPtr & ast)
 /// Queries are analyzed with `optimize_empty_string_comparisons`, index expressions are not, so an index such as
 /// `arrayFilter(s -> s != '', arr)` is never matched by name (issue #111788). Returns the name of the index
 /// expression after the same rewrite, or `std::nullopt` if it does not change.
-std::optional<String> getNormalizedIndexColumnName(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
+ASTPtr getNormalizedIndexExpression(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
 {
     /// A text index is always defined on a single expression.
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
@@ -3119,12 +3120,30 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
 
     ASTPtr normalized = preprocessor.getIndexExpressionAST()->clone();
     normalizeColumnExpression(normalized);
+    return normalized;
+}
+
+std::optional<String> getNormalizedIndexColumnName(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
+{
+    ASTPtr normalized = getNormalizedIndexExpression(index, preprocessor);
+    if (!normalized)
+        return {};
 
     String name = normalized->getColumnName();
     if (index.sample_block.has(name))
         return {};
 
     return name;
+}
+
+/// The normalized expression is matched by name too, so a column named like one of its subexpressions (including
+/// the subexpressions of its lambda bodies, such as `notEmpty(v)` for `v != ''`) is a collision as well.
+IndexColumnNameCollisionsPtr getIndexColumnNameCollisions(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
+{
+    auto collisions = std::make_shared<IndexColumnNameCollisions>(index);
+    if (ASTPtr normalized = getNormalizedIndexExpression(index, preprocessor))
+        collisions->addComputedNames(*normalized);
+    return collisions;
 }
 
 }
@@ -3142,6 +3161,7 @@ MergeTreeIndexText::MergeTreeIndexText(
     , preprocessor(std::make_shared<MergeTreeIndexTextPreprocessor>(params.preprocessor, index_))
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
     , normalized_index_column_name(getNormalizedIndexColumnName(index_, *preprocessor))
+    , index_column_name_collisions(getIndexColumnNameCollisions(index_, *preprocessor))
 {
 }
 
@@ -3214,7 +3234,7 @@ MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const Action
     return std::make_shared<MergeTreeIndexConditionText>(
         predicate, context, index.sample_block, normalized_index_column_name, tokenizer.get(),
         preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
-        automaton_budget);
+        automaton_budget, index_column_name_collisions);
 }
 
 DataTypePtr MergeTreeIndexText::getNestedDataType(const DataTypePtr & data_type)

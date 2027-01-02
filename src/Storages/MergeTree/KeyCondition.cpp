@@ -67,6 +67,10 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Storages/IndicesDescription.h>
+#include <Common/StringUtils.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
@@ -2048,6 +2052,113 @@ std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const
             result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
 
     return result;
+}
+
+IndexColumnNameCollisions::IndexColumnNameCollisions(const IndexDescription & index)
+{
+    /// The nodes of the optimized index DAG. A DAG input is a column the index reads, not a computed node.
+    NameSet dag_input_names;
+    for (const auto & node : index.expression->getActionsDAG().getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::INPUT)
+            dag_input_names.insert(node.result_name);
+        else if (node.type != ActionsDAG::ActionType::COLUMN)
+            computed_names.insert(node.result_name);
+    }
+    for (const auto & name : dag_input_names)
+        computed_names.erase(name);
+    input_names = std::move(dag_input_names);
+
+    /// The subexpressions of the index definition as written. The DAG names carry typed literal suffixes
+    /// (`substring(x, 1_UInt8, 1_UInt8)`), folded subexpressions (`lower('Q')`) become constants, and lambda
+    /// bodies live in separate DAGs, while a filter names all of them like a stored column would be named.
+    /// A name computed here stays a collision even if the index also reads a column with that name, as in
+    /// ``concat(substring(x, 1, 1), `substring(x, 1, 1)`)``: by name, the two cannot be told apart.
+    if (index.expression_list_ast)
+        addNames(*index.expression_list_ast, /*add_identifiers=*/ true);
+}
+
+void IndexColumnNameCollisions::addComputedNames(const IAST & expression)
+{
+    addNames(expression, /*add_identifiers=*/ false);
+}
+
+void IndexColumnNameCollisions::addNames(const IAST & expression, bool add_identifiers)
+{
+    std::vector<const IAST *> stack{&expression};
+    while (!stack.empty())
+    {
+        const IAST * ast = stack.back();
+        stack.pop_back();
+
+        if (ast->as<ASTFunction>() || ast->as<ASTLiteral>())
+            computed_names.insert(ast->getColumnName());
+        else if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && add_identifiers)
+            input_names.insert(identifier->name());
+
+        for (const auto & child : ast->children)
+            stack.push_back(child.get());
+    }
+}
+
+/// A name that no expression can have: letters, digits, underscores and dots (of a subcolumn or a `Nested` column),
+/// not starting with a digit. The name of a function or of a literal always has some other character.
+static bool isPlainColumnName(std::string_view name)
+{
+    if (name.empty() || isNumericASCII(name.front()))
+        return false;
+    for (char c : name)
+        if (!isWordCharASCII(c) && c != '.')
+            return false;
+    return true;
+}
+
+bool IndexColumnNameCollisions::isCollidingName(const String & name) const
+{
+    if (computed_names.contains(name))
+        return true;
+    if (input_names.contains(name))
+        return false;
+
+    /// A subcolumn of a column the index reads, such as `json.a-b` or `m.keys`.
+    for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+        if (input_names.contains(name.substr(0, pos)))
+            return false;
+
+    /// Any other column with a name an expression could have is a collision too, also when the matcher compares
+    /// another representation of the index expression than the ones collected above, e.g. the normalized
+    /// expression of a `text` index where `v != ''` becomes `notEmpty(v)`. Such a column is not read by the index,
+    /// so an atom reading it can use the index only by a false match of names.
+    return !isPlainColumnName(name);
+}
+
+bool IndexColumnNameCollisions::isReadBy(const ActionsDAG::Node & root) const
+{
+    std::unordered_set<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type == ActionsDAG::ActionType::INPUT && isCollidingName(node->result_name))
+            return true;
+
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+
+    return false;
+}
+
+bool IndexColumnNameCollisions::isReadByFilter(const ActionsDAG & filter_dag) const
+{
+    for (const auto * input : filter_dag.getInputs())
+        if (isCollidingName(input->result_name))
+            return true;
+    return false;
 }
 
 /// A filter names a column by its raw name and a key node by its expression, so a column

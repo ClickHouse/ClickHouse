@@ -30,6 +30,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 struct ActionDAGNodes;
 class MergeTreeSetIndex;
 struct KeyDescription;
+struct IndexDescription;
 
 
 /// Canonize the predicate
@@ -48,6 +49,40 @@ struct ActionsDAGWithInversionPushDown
     /// There is no correctness cost to passing false, but it may miss some optimization opportunities.
     explicit ActionsDAGWithInversionPushDown(const ActionsDAG::Node * predicate_, const ContextPtr & context, bool boolean_context);
 };
+
+
+/// A filter names a column by its raw name and a skip index node by its expression, so a column named `f(x)` and the
+/// index node computing `f(x)` look the same. Binding such a filter subexpression to the index column by name would
+/// evaluate the index value instead of the column, e.g. `upper(lower(x))` over a column `lower(x)` next to an index
+/// on `upper(lower(x))`. This class finds the filter columns that can make such a false match.
+class IndexColumnNameCollisions
+{
+public:
+    explicit IndexColumnNameCollisions(const IndexDescription & index);
+
+    /// Also treat the subexpressions of another representation of the index expression as computed, e.g. the
+    /// normalized expression of a `text` index, including the bodies of its lambdas.
+    void addComputedNames(const IAST & expression);
+
+    /// True if a column with this name can look like a subexpression of the index expression.
+    [[nodiscard]] bool isCollidingName(const String & name) const;
+    /// True if the subtree of `root` reads such a column.
+    [[nodiscard]] bool isReadBy(const ActionsDAG::Node & root) const;
+    /// True if the filter reads such a column anywhere.
+    [[nodiscard]] bool isReadByFilter(const ActionsDAG & filter_dag) const;
+
+private:
+    /// Adds the names of the functions and literals of `expression` to `computed_names`, and the names of its
+    /// identifiers to `input_names` if `add_identifiers`.
+    void addNames(const IAST & expression, bool add_identifiers);
+
+    /// The names of the subexpressions the index computes.
+    NameSet computed_names;
+    /// The names of the columns the index reads.
+    NameSet input_names;
+};
+
+using IndexColumnNameCollisionsPtr = std::shared_ptr<const IndexColumnNameCollisions>;
 
 
 struct DeterministicKeyTransformDag

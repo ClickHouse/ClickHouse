@@ -35,6 +35,7 @@
 #include <Interpreters/TokenizerFactory.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/misc.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
@@ -318,7 +319,8 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     bool has_positions_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
     JSONIndexArgumentTypes json_argument_types_,
-    TextIndexAutomatonBudgetPtr automaton_budget_)
+    TextIndexAutomatonBudgetPtr automaton_budget_,
+    IndexColumnNameCollisionsPtr index_column_name_collisions_)
     : WithContext(context_)
     , header(index_sample_block)
     , json_argument_types(std::move(json_argument_types_))
@@ -333,6 +335,7 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , has_postprocessor(postprocessor && postprocessor->hasActions())
     , automaton_budget(automaton_budget_ ? std::move(automaton_budget_) : std::make_shared<TextIndexAutomatonBudget>())
     , has_positions(has_positions_)
+    , index_column_name_collisions(std::move(index_column_name_collisions_))
 {
     if (!predicate)
     {
@@ -865,7 +868,26 @@ bool MergeTreeIndexConditionText::hasSearchPatterns() const
     return std::ranges::any_of(all_search_queries, [](const auto & query) { return !query.second->getPatterns().empty(); });
 }
 
+bool MergeTreeIndexConditionText::readsColumnNamedLikeIndexExpression(const ActionsDAG::Node & node) const
+{
+    return index_column_name_collisions && index_column_name_collisions->isReadBy(node);
+}
+
 bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const
+{
+    if (!traverseAtomNodeImpl(node, out))
+        return false;
+
+    /// The atom may be a genuine use of the index expression, and then the function must still use the tokenizer,
+    /// the preprocessor and the postprocessor of the index: `TextIndexDAGReplacer` finds them by the query of the atom.
+    /// But it may also match the index only by name, so nothing prunes by it, and it is not replaced by direct read.
+    if (const auto * dag_node = node.getDAGNode(); dag_node && readsColumnNamedLikeIndexExpression(*dag_node))
+        out.function = RPNElement::FUNCTION_UNKNOWN;
+
+    return true;
+}
+
+bool MergeTreeIndexConditionText::traverseAtomNodeImpl(const RPNBuilderTreeNode & node, RPNElement & out) const
 {
     {
         Field const_value;

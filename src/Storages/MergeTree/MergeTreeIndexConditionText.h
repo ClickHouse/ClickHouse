@@ -14,6 +14,9 @@
 namespace DB
 {
 
+class IndexColumnNameCollisions;
+using IndexColumnNameCollisionsPtr = std::shared_ptr<const IndexColumnNameCollisions>;
+
 class TextIndexTokensCache;
 using TextIndexTokensCachePtr = std::shared_ptr<TextIndexTokensCache>;
 
@@ -180,7 +183,8 @@ public:
         bool has_positions_,
         IsShadowingColumn is_column_shadowing_map_subcolumn_,
         JSONIndexArgumentTypes json_argument_types_,
-        TextIndexAutomatonBudgetPtr automaton_budget_ = nullptr);
+        TextIndexAutomatonBudgetPtr automaton_budget_ = nullptr,
+        IndexColumnNameCollisionsPtr index_column_name_collisions_ = nullptr);
 
     ~MergeTreeIndexConditionText() override = default;
     static bool isSupportedFunction(const String & function_name);
@@ -205,6 +209,10 @@ public:
 
     /// Create text search query for the function node if it is suitable for optimization.
     [[nodiscard]] TextSearchQueryPtr createTextSearchQuery(const ActionsDAG::Node & node) const;
+    /// True if the subtree of `node` reads a column named like a subexpression of the index expression, e.g. a column
+    /// `lower(x)` next to an index on `upper(lower(x))`. Such a subtree may match the index only by name, so it must
+    /// not be answered by the index.
+    [[nodiscard]] bool readsColumnNamedLikeIndexExpression(const ActionsDAG::Node & node) const;
     /// Whether the index can answer the predicate of the function node.
     [[nodiscard]] bool canAnswerFunctionNode(const ActionsDAG::Node & node) const;
     /// Whether `node` is the index expression itself, not an expression the index answers through it,
@@ -255,6 +263,7 @@ private:
     using RPN = std::vector<RPNElement>;
 
     bool traverseAtomNode(const RPNBuilderTreeNode & node, RPNElement & out) const;
+    bool traverseAtomNodeImpl(const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     /// Whether the function accepts a tokenizer definition as its third argument and the given node
     /// is a constant one that denotes the index tokenizer.
@@ -397,6 +406,10 @@ private:
     TextIndexAutomatonBudgetPtr automaton_budget;
     /// Whether the index has position data for phrase queries.
     bool has_positions = false;
+    /// An atom reading a column named like a subexpression of the index expression is not analyzed: by name it
+    /// would look like the index column, e.g. `upper(lower(x))` over a column `lower(x)` next to an index on
+    /// `upper(lower(x))`.
+    IndexColumnNameCollisionsPtr index_column_name_collisions;
     /// Cache for tokens and their infos (cardinality, etc.)
     TextIndexTokensCachePtr tokens_cache;
     /// Cache for headers of the text index

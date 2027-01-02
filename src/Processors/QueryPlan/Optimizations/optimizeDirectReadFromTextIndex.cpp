@@ -675,7 +675,8 @@ private:
             if (direct_read_from_text_index
                 && info.index
                 && !drops_nullable
-                && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
+                && search_query->getDirectReadMode() != TextIndexDirectReadMode::None
+                && !text_index_condition.readsColumnNamedLikeIndexExpression(canonical_node))
             {
                 if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, index_name))
                     condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr};
