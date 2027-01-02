@@ -165,7 +165,7 @@ private:
     /// 0 - unlimited.
     const size_t max_retries = 0;
     std::chrono::time_point<std::chrono::system_clock> last_decrease_time {std::chrono::system_clock::now()};
-    std::mutex mutex;
+    std::timed_mutex mutex;
     LoggerPtr log;
     ActionBlocker & monitor_blocker;
 
