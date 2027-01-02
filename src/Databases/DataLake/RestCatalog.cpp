@@ -468,7 +468,7 @@ DB::HTTPHeaderEntries RestCatalog::getAuthHeaders(const CatalogState & catalog_s
         auto current = access_token.get();
         if (!current || update_token || current->isExpired())
         {
-            access_token.set(std::make_unique<AccessToken>(retrieveAccessToken(catalog_state.client_id, catalog_state.client_secret)));
+            access_token.set(std::make_unique<AccessToken>(retrieveAccessToken(catalog_state)));
             current = access_token.get();
         }
 
@@ -649,7 +649,7 @@ void RestCatalog::applySettingsChangesToState(
         /// Eagerly fetch a token with the not-yet-published credentials: wrong credentials
         /// fail the ALTER right here, and the config reload authenticates with that token
         /// instead of the cached one.
-        new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state.client_id, new_state.client_secret));
+        new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state));
         new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
 }
@@ -789,12 +789,13 @@ void OneLakeCatalog::applySettingsChangesToState(
         new_access_token = std::make_unique<AccessToken>(retrieveAccessTokenViaRefreshToken(new_state));
         new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
-    else if (new_state.client_id != old_state.client_id || new_state.client_secret != old_state.client_secret)
+    else if (new_state.client_id != old_state.client_id || new_state.client_secret != old_state.client_secret
+        || new_state.tenant_id != old_state.tenant_id)
     {
         /// Eagerly fetch a token with the not-yet-published credentials: wrong credentials
         /// fail the ALTER right here, and the config reload authenticates with that token
         /// instead of the cached one.
-        new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state.client_id, new_state.client_secret));
+        new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state));
         new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
 }
@@ -879,7 +880,7 @@ void HorizonCatalog::applySettingsChangesToState(
 
     if (credential_mode && (new_state.client_id != old_state.client_id || new_state.client_secret != old_state.client_secret))
     {
-        new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state.client_id, new_state.client_secret));
+        new_access_token = std::make_unique<AccessToken>(retrieveAccessToken(new_state));
         new_auth_headers = DB::HTTPHeaderEntries{{"Authorization", fmt::format("Bearer {}", new_access_token->token)}};
     }
 }
@@ -929,7 +930,7 @@ namespace
 
 }
 
-AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const
+AccessToken RestCatalog::retrieveAccessToken(const CatalogState & catalog_state) const
 {
     static constexpr auto oauth_tokens_endpoint = "oauth/tokens";
 
@@ -947,29 +948,16 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
         Poco::URI::QueryParameters params = {
             {"grant_type", "client_credentials"},
             {"scope", auth_scope},
-            {"client_secret", String(client_secret)},
+            {"client_secret", String(catalog_state.client_secret)},
         };
         /// Snowflake Horizon OAuth uses secret-only credentials (PAT/JWT); omit empty client_id.
-        if (!client_id.empty())
-            params.emplace_back("client_id", client_id);
+        if (!catalog_state.client_id.empty())
+            params.emplace_back("client_id", catalog_state.client_id);
         url.setQueryParameters(params);
     }
     else
     {
-        String encoded_auth_scope;
-        String encoded_client_secret;
-        Poco::URI::encode(auth_scope, auth_scope, encoded_auth_scope);
-        Poco::URI::encode(client_secret, client_secret, encoded_client_secret);
-
-        body = fmt::format(
-            "grant_type=client_credentials&scope={}&client_secret={}",
-            encoded_auth_scope, encoded_client_secret);
-        if (!client_id.empty())
-        {
-            String encoded_client_id;
-            Poco::URI::encode(client_id, client_id, encoded_client_id);
-            body += "&client_id=" + encoded_client_id;
-        }
+        body = getClientCredentialsRequestBody(catalog_state);
 
         if (oauth_server_uri.empty())
             url = DB::parseURI(pathToGenericString(base_url / oauth_tokens_endpoint));
@@ -978,6 +966,37 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
     }
 
     return requestOAuthToken(getContext(), url, body);
+}
+
+String RestCatalog::getClientCredentialsRequestBody(const CatalogState & catalog_state) const
+{
+    String encoded_auth_scope;
+    String encoded_client_secret;
+    Poco::URI::encode(auth_scope, auth_scope, encoded_auth_scope);
+    Poco::URI::encode(catalog_state.client_secret, catalog_state.client_secret, encoded_client_secret);
+
+    String body = fmt::format(
+        "grant_type=client_credentials&scope={}&client_secret={}",
+        encoded_auth_scope, encoded_client_secret);
+    if (!catalog_state.client_id.empty())
+    {
+        String encoded_client_id;
+        Poco::URI::encode(catalog_state.client_id, catalog_state.client_id, encoded_client_id);
+        body += "&client_id=" + encoded_client_id;
+    }
+    return body;
+}
+
+AccessToken OneLakeCatalog::retrieveAccessToken(const CatalogState & catalog_state) const
+{
+    return requestOAuthToken(getContext(), getTokenEndpoint(catalog_state), getClientCredentialsRequestBody(catalog_state));
+}
+
+Poco::URI OneLakeCatalog::getTokenEndpoint(const CatalogState & catalog_state) const
+{
+    if (!oauth_server_uri.empty())
+        return DB::parseURI(oauth_server_uri);
+    return DB::parseURI(fmt::format("https://login.microsoftonline.com/{}/oauth2/v2.0/token", catalog_state.tenant_id));
 }
 
 AccessToken OneLakeCatalog::retrieveAccessTokenViaRefreshToken(const CatalogState & catalog_state) const
@@ -992,17 +1011,13 @@ AccessToken OneLakeCatalog::retrieveAccessTokenViaRefreshToken(const CatalogStat
     });
 
     /// https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow#refresh-the-access-token
-    /// Unlike `retrieveAccessToken`, `oauth_server_use_request_body` is not consulted here:
+    /// Unlike `RestCatalog::retrieveAccessToken`, `oauth_server_use_request_body` is not consulted here:
     /// the refresh token grant always sends parameters in the request body, whether it goes
     /// to the default Entra ID token endpoint (which accepts nothing else) or to a custom
     /// `oauth_server_uri`. The query-parameter flavor is not implemented for this grant, so
     /// `oauth_server_use_request_body = 0` is rejected for refresh-token databases when they
     /// are created.
-    Poco::URI url;
-    if (!oauth_server_uri.empty())
-        url = DB::parseURI(oauth_server_uri);
-    else
-        url = DB::parseURI(fmt::format("https://login.microsoftonline.com/{}/oauth2/v2.0/token", catalog_state.tenant_id));
+    const auto url = getTokenEndpoint(catalog_state);
 
     String encoded_auth_scope;
     String encoded_client_id;
