@@ -3,6 +3,8 @@
 #if USE_MYSQL
 
 #include <Common/DequeWithMemoryTracking.h>
+#include <Common/ErrnoException.h>
+#include <Common/Exception.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnsNumber.h>
@@ -76,6 +78,20 @@ namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int CANNOT_CLOSE_FILE;
+    extern const int CANNOT_CREATE_DIRECTORY;
+    extern const int CANNOT_CREATE_FILE;
+    extern const int CANNOT_FSYNC;
+    extern const int CANNOT_MREMAP;
+    extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_SCHEDULE_TASK;
+    extern const int CANNOT_TRUNCATE_FILE;
+    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
+    extern const int KEEPER_EXCEPTION;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int NOT_ENOUGH_SPACE;
+    extern const int QUERY_WAS_CANCELLED;
     extern const int CANNOT_CONVERT_TYPE;
     extern const int CANNOT_CREATE_CHARSET_CONVERTER;
     extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
@@ -630,6 +646,33 @@ DataTypePtr MySQLReplicationHandler::getColumnType(const String & table, const C
     }
 
     return getClickHouseType(column.type, column.nullable);
+}
+
+bool MySQLReplicationHandler::isErrorOfResources(const Exception & e)
+{
+    if (dynamic_cast<const ErrnoException *>(&e))
+        return true;
+
+    const int codes[] =
+    {
+        ErrorCodes::ABORTED,
+        ErrorCodes::CANNOT_ALLOCATE_MEMORY,
+        ErrorCodes::CANNOT_CLOSE_FILE,
+        ErrorCodes::CANNOT_CREATE_DIRECTORY,
+        ErrorCodes::CANNOT_CREATE_FILE,
+        ErrorCodes::CANNOT_FSYNC,
+        ErrorCodes::CANNOT_MREMAP,
+        ErrorCodes::CANNOT_OPEN_FILE,
+        ErrorCodes::CANNOT_SCHEDULE_TASK,
+        ErrorCodes::CANNOT_TRUNCATE_FILE,
+        ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR,
+        ErrorCodes::KEEPER_EXCEPTION,
+        ErrorCodes::MEMORY_LIMIT_EXCEEDED,
+        ErrorCodes::NOT_ENOUGH_SPACE,
+        ErrorCodes::QUERY_WAS_CANCELLED,
+        ErrorCodes::TIMEOUT_EXCEEDED,
+    };
+    return std::ranges::find(codes, e.code()) != std::end(codes);
 }
 
 void MySQLReplicationHandler::createNestedTable(const String & nested_name, const String & table, const TableSchema & schema)
@@ -1419,8 +1462,9 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
 
         dropNestedTable(temporary_name);
 
-        /// The table which is replaced, if the table is read again, and its definition as it is now.
-        const StoragePtr replaced_table = tryGetNestedTable(table);
+        /// The table which is replaced, if the table is read again, and its definition as it is now. The reference
+        /// is released before the table is dropped: a synchronous drop waits until nothing else holds the table.
+        StoragePtr replaced_table = tryGetNestedTable(table);
         const StorageMetadataPtr replaced_metadata = getCurrentMetadata(replaced_table);
 
         try
@@ -1429,7 +1473,15 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         }
         catch (const Exception & e)
         {
+            /// The memory or a disk: the replica, if there is one, stays, and the table is read again when it is retried.
+            if (isErrorOfResources(e))
+            {
+                dropNestedTable(temporary_name);
+                throw;
+            }
+
             /// A name of a column which ClickHouse does not allow, for one: the other tables are not affected.
+            replaced_table.reset();
             dropNestedTable(temporary_name);
             dropNestedTable(table);
             markTableSkipped(table, fmt::format("the table cannot be created in ClickHouse: {}", e.message()));
@@ -1477,6 +1529,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
                 && e.code() != ErrorCodes::CANNOT_CREATE_CHARSET_CONVERTER)
                 throw;
 
+            replaced_table.reset();
             dropNestedTable(temporary_name);
             dropNestedTable(table);
             markTableSkipped(table, e.message());
@@ -1527,6 +1580,7 @@ void MySQLReplicationHandler::snapshotTables(Connection & connection, const Name
         {
             auto lock_of_name = DatabaseCatalog::instance().getDDLGuard(getDatabaseName(), temporary_name, nullptr);
             final_metadata = getCurrentMetadata(replaced_table);
+            replaced_table.reset();
             dropTableUnderLockOfName(temporary_name);
         }
 

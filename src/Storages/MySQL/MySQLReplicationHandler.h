@@ -32,6 +32,7 @@ namespace DB
 {
 
 class IDatabase;
+class Exception;
 class ASTTableOverride;
 struct MaterializedMySQLSettings;
 struct StorageInMemoryMetadata;
@@ -242,6 +243,9 @@ private:
     const ASTTableOverride * tryGetTableOverride(const String & table) const;
     DataTypePtr getColumnType(const String & table, const MySQLReplication::ColumnDefinition & column) const;
     void createNestedTable(const String & nested_name, const String & table, const TableSchema & schema);
+    /// Whether an error of creating a table is of the resources of the server (the memory, a disk, a timeout) and not of
+    /// the definition of the table: it is retried, and the table is not skipped.
+    static bool isErrorOfResources(const Exception & e);
     /// The indexes, the projections, the statistics, the TTL, the settings and the comments of a table can be changed
     /// with `ALTER TABLE` in ClickHouse (see `StorageMaterializedMySQL`). A table which is read from MySQL again is
     /// another table, which is made from the structure of the table of MySQL: it gets these parts of the definition

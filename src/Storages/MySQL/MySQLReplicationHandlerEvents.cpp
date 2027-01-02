@@ -91,7 +91,9 @@ bool isSafeCharsetChange(const String & from, const String & to)
 /// finds the text of every row in the new list by the collation of the column, which is not known here, and takes
 /// the first value which is equal to it: `a` becomes `A` in `ENUM('A', 'a') COLLATE utf8mb4_general_ci`. Many
 /// collations ignore the case of the letters and the spaces at the end; some ignore the accents and take other
-/// letters for equal, so the values which are not ASCII are not compared and are taken as possibly equal.
+/// letters for equal, so the values which are not ASCII are not compared and are taken as possibly equal. The collations
+/// of the older versions of the Unicode collation algorithm (`utf8mb4_unicode_ci`) ignore the control characters:
+/// `a` and `a\0` are equal there, so the values with them are taken as possibly equal too.
 bool valuesCanBeEqualInCollation(const ColumnDefinition & column)
 {
     if (column.charset == "binary" || column.type.values.size() < 2)
@@ -103,7 +105,7 @@ bool valuesCanBeEqualInCollation(const ColumnDefinition & column)
         String folded;
         for (const char c : value)
         {
-            if (!isASCII(c))
+            if (!isASCII(c) || isControlOrDeleteASCII(c))
                 return true;
             folded += toLowerIfAlphaASCII(c);
         }
@@ -704,37 +706,44 @@ bool isExactDefaultLiteral(const ColumnDefinition & column, const ColumnDefaultV
         case Kind::MediumInt:
         case Kind::Int:
         case Kind::BigInt:
+            /// A string is converted to a number, but a hexadecimal literal (`X'31'`), which is a string too, is
+            /// the number of its bytes here: 49, not 1. The numbers are taken as they are written only without quotes.
+            if (column_default.is_string)
+                return false;
             return is_decimal(value, integer_digits, fraction_digits) && !value.contains('.')
                 && !(type.is_unsigned && value.starts_with('-'));
         case Kind::Bit:
             /// A string is the bytes of the value, not its number.
             return !column_default.is_string && is_digits(value);
         case Kind::Year:
-            return value.size() == 4 && is_digits(value);
+            return !column_default.is_string && value.size() == 4 && is_digits(value);
         case Kind::Decimal:
-            return is_decimal(value, integer_digits, fraction_digits) && fraction_digits <= type.scale
+            return !column_default.is_string && is_decimal(value, integer_digits, fraction_digits) && fraction_digits <= type.scale
                 && integer_digits <= type.precision - type.scale;
         case Kind::Float:
         case Kind::Double:
             /// With `(M, D)` the value is rounded to `D` digits after the point and is limited as a `DECIMAL(M, D)` is.
-            return is_decimal(value, integer_digits, fraction_digits)
+            return !column_default.is_string && is_decimal(value, integer_digits, fraction_digits)
                 && (type.precision == 0 || (fraction_digits <= type.scale && integer_digits <= type.precision - type.scale));
+        /// A number is converted to a string in its own form (`001` is `1`, a bit literal `b'01000001'` is `A`),
+        /// and it is the ordinal of a value of an `ENUM` or the bits of the values of a `SET`: the strings and the values
+        /// of the lists are taken as they are written only from a string literal.
         case Kind::Char:
-            return !value.ends_with(' ') && is_text_of_column();
+            return column_default.is_string && !value.ends_with(' ') && is_text_of_column();
         case Kind::VarChar:
         case Kind::Text:
-            return is_text_of_column();
+            return column_default.is_string && is_text_of_column();
         /// The bytes of the value are the ones which the client has sent, in its character set, while the text of
         /// the statement here is converted to UTF-8: they are the same only for ASCII.
         case Kind::Binary:
-            return is_ascii && value.size() == type.length;
+            return column_default.is_string && is_ascii && value.size() == type.length;
         case Kind::VarBinary:
         case Kind::Blob:
-            return is_ascii && value.size() <= type.length;
+            return column_default.is_string && is_ascii && value.size() <= type.length;
         case Kind::Enum:
-            return std::ranges::find(type.values, value) != type.values.end();
+            return column_default.is_string && std::ranges::find(type.values, value) != type.values.end();
         case Kind::Set:
-            return value.empty() || std::ranges::find(type.values, value) != type.values.end();
+            return column_default.is_string && (value.empty() || std::ranges::find(type.values, value) != type.values.end());
         case Kind::Date:
             return matches(value, "dddd-dd-dd");
         case Kind::DateTime:
@@ -1314,6 +1323,10 @@ void MySQLReplicationHandler::applyCreateTable(
     }
     catch (const Exception & e)
     {
+        /// The memory or a disk: the statement is applied again when the replication is retried.
+        if (isErrorOfResources(e))
+            throw;
+
         /// A name of a column which ClickHouse does not allow, for one.
         markTableSkipped(table, fmt::format("the table cannot be created in ClickHouse: {}", e.message()));
         return;

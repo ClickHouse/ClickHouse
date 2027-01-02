@@ -286,12 +286,24 @@ def test_schema_changes(started_cluster, mysql):
         f"ALTER TABLE {db}.evaluated MODIFY e ENUM('A', 'a') CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
         f"CREATE TABLE {db}.enum_charset (id INT PRIMARY KEY, e ENUM('é') CHARACTER SET ascii)",
         f"INSERT INTO {db}.enum_charset VALUES (1, 1)",
+        # `utf8mb4_unicode_ci` ignores the control characters: `a` and `a\0` are equal there.
+        f"CREATE TABLE {db}.enum_control (id INT PRIMARY KEY, e ENUM('a', 'a\\0') CHARACTER SET binary)",
+        f"INSERT INTO {db}.enum_control VALUES (1, 1), (2, 2)",
+        f"ALTER TABLE {db}.enum_control MODIFY e ENUM('a\\0', 'a') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+        # A number is the ordinal of a value of an `ENUM` and the bits of the values of a `SET`, it has its own form
+        # in a string, and a hexadecimal literal is a number in a numeric column.
+        f"CREATE TABLE {db}.numeric_defaults (id INT PRIMARY KEY)",
+        f"INSERT INTO {db}.numeric_defaults VALUES (1)",
+        f"ALTER TABLE {db}.numeric_defaults ADD e ENUM('2', 'x') DEFAULT 2, ADD s SET('2', 'x') DEFAULT 2, "
+        "ADD b VARCHAR(10) DEFAULT b'01000001', ADD h INT DEFAULT X'31', ADD z VARCHAR(10) DEFAULT 001",
         "SET SESSION sql_mode = DEFAULT",
     )
     sync(db)
     for table, mysql_columns, columns in [
         ("evaluated", "id, HEX(e), CAST(d AS UNSIGNED)", "id, hex(e), toUInt64(d)"),
         ("enum_charset", "id, HEX(e)", "id, hex(e)"),
+        ("enum_control", "id, HEX(e)", "id, hex(e)"),
+        ("numeric_defaults", "id, e, s, b, h, z", "id, e, s, b, h, z"),
     ]:
         rows = mysql.query(f"SELECT {mysql_columns} FROM {db}.{table} ORDER BY id")
         expected = "".join("\t".join(str(value) for value in row) + "\n" for row in rows)
