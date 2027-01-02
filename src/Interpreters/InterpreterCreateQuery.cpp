@@ -3287,7 +3287,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.keepAmbiguousNames(create);
+        visitor.keepAmbiguousNames();
         if (create.select && create.isView())
             visitor.visit(*create.select);
         if (create.columns_list)
