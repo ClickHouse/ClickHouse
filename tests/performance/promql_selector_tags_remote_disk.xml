@@ -1,0 +1,36 @@
+<test requires_s3="1">
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+        <max_insert_threads>8</max_insert_threads>
+    </settings>
+
+    <!-- The selector reads the tags of every row from a disk without a filesystem cache. With the query condition cache
+         the repeated runs would skip most of that read. -->
+
+    <create_query>
+        CREATE TABLE promql_tags_remote_disk_ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+        TAGS INNER SETTINGS disk = disk(type = s3, endpoint = 'http://localhost:11111/test/perf/promql_tags_remote_disk/', access_key_id = 'clickhouse', secret_access_key = 'clickhouse')
+    </create_query>
+
+    <!-- 64000 series with one sample per day for 27 days: 1.7M rows of the tags table, merged. -->
+    <fill_query>
+        INSERT INTO promql_tags_remote_disk_ts (metric_name, tags, samples)
+        SELECT
+            'container_memory_working_set_bytes',
+            map('cluster', 'prod-1', 'job', 'kubelet', 'endpoint', 'https-metrics', 'metrics_path', '/metrics/cadvisor',
+                'service', 'kube-prometheus-stack-kubelet', 'namespace', 'namespace-' || toString(number % 500),
+                'pod', 'workload-' || toString(intDiv(number, 2)) || '-' || substring(lower(hex(sipHash64(intDiv(number, 2)))), 1, 10),
+                'container', 'container-' || toString(number % 2),
+                'node', 'ip-10-0-' || toString(intDiv(number, 2) % 5000) || '.ec2.internal',
+                'instance', '10.0.' || toString(intDiv(number, 2) % 250) || '.' || toString(intDiv(number, 500) % 200) || ':10250',
+                'image', 'registry.example.com/team/app-image-' || toString(intDiv(number, 2) % 1000) || ':v1.2.3',
+                'uid', lower(hex(sipHash128(intDiv(number, 2))))),
+            arrayMap(d -> (toDateTime64(86400 * (31 + d) + 43200, 3), toFloat64(number)), range(27))
+        FROM numbers(64000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE promql_tags_remote_disk_ts FINAL</fill_query>
+
+    <query>SELECT * FROM prometheusQuery('promql_tags_remote_disk_ts', 'container_memory_working_set_bytes{{pod=~"workload-1234.*"}}', start_time = 2721600, end_time = 4968000, step = 86400) SETTINGS max_threads = 4, use_query_condition_cache = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS promql_tags_remote_disk_ts</drop_query>
+</test>

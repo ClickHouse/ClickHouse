@@ -85,7 +85,7 @@ WHERE t.event_date >= yesterday() AND t.logger_name = 'StorageTimeSeriesSelector
 ORDER BY q.log_comment
 SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
 
--- On remote disks without a filesystem cache, a task of the tags read also covers at least 4 MiB, unless the user set that size.
+-- On remote disks without a filesystem cache, the tags read also asks for tasks of at least 4 MiB, unless the user set that size.
 -- The test runner can set the alias `filesystem_prefetch_min_bytes_for_single_read_task`, so it's reset first.
 SET filesystem_prefetch_min_bytes_for_single_read_task = DEFAULT;
 
