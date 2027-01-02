@@ -2501,7 +2501,16 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 if (is_prewhere_on_view && !select_query_options.build_logical_plan && query_context->canUseParallelReplicasOnInitiator())
                     planner_context->getMutableQueryContext()->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
 
-                if (prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view))
+                /// `PREWHERE` runs before `FINAL`, so a filter step above the read of a logical plan would be too late.
+                const bool is_prewhere_in_logical_read
+                    = prewhere_actions && select_query_options.build_logical_plan && table_expression_query_info.isFinal();
+                if (is_prewhere_in_logical_read && table_function_node)
+                    throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                        "PREWHERE with FINAL is not supported for the table function {} in a serialized query plan. "
+                        "Use `serialize_query_plan = 0`",
+                        table_function_node->getTableFunctionName());
+
+                if (!is_prewhere_in_logical_read && prewhere_actions && (select_query_options.build_logical_plan || is_prewhere_on_view))
                 {
                     /// Collect columns needed by row policy and additional filters
                     NameSet columns_needed_by_other_filters;
@@ -2609,11 +2618,12 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     /// (e.g. `Memory`), and for a table function, whose step does not carry it, keep the
                     /// policy as an explicit filter step of the plan, ahead of the PREWHERE filter step,
                     /// so that the user's conditions never see the excluded rows.
-                    if (select_query_options.build_logical_plan
+                    /// For the same reason, a step that carries PREWHERE carries the policy too.
+                    if (select_query_options.build_logical_plan && !is_prewhere_in_logical_read
                         && (storage->supportedPrewhereColumns().has_value() || (table_function_node && can_push_down_filter)))
                         where_filters.emplace(where_filters.begin(), std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
                     /// TODO: Never put row-level security filter in WHERE clause for storages that do not support PREWHERE to avoid merging of filters.
-                    else if (can_push_down_filter)
+                    else if (can_push_down_filter || is_prewhere_in_logical_read)
                         row_level_filter = std::make_shared<FilterDAGInfo>(std::move(*row_policy_filter_info));
                     else
                     {
@@ -3137,9 +3147,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                 if (select_query_options.build_logical_plan)
                 {
-                    /// The storage applies `row_level_filter` inside the read, so the read returns the header after it.
+                    /// The storage applies both filters inside the read, so the read returns the header after them.
                     auto sample_block = std::make_shared<const Block>(SourceStepWithFilter::applyPrewhereActions(
-                        storage_snapshot->getSampleBlockForColumns(columns_names), table_expression_query_info.row_level_filter, nullptr));
+                        storage_snapshot->getSampleBlockForColumns(columns_names), table_expression_query_info.row_level_filter, prewhere_info));
 
                     /// The receiver rebuilds the read from these modifiers alone; a storage that re-analyzes
                     /// a query applies only the table's own modifiers.
@@ -3160,7 +3170,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             sample_block,
                             table_name,
                             table_expression_modifiers,
-                            table_expression_query_info.row_level_filter);
+                            table_expression_query_info.row_level_filter,
+                            prewhere_info);
 
                         query_plan.addStep(std::move(reading_from_table));
                     }

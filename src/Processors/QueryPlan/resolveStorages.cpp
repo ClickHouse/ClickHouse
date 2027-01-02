@@ -240,6 +240,25 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
             row_level_filter->actions.clone(), row_level_filter->column_name, row_level_filter->do_remove_column);
     }
 
+    auto columns_to_check_access = header->getNames();
+    if (reading_from_table && reading_from_table->getPrewhereInfo())
+    {
+        const auto & prewhere_info = reading_from_table->getPrewhereInfo();
+        const auto required_columns = prewhere_info->prewhere_actions.getRequiredColumnsNames();
+        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
+            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                "Table {} cannot apply the PREWHERE of the serialized query plan before FINAL", storage->getStorageID().getNameForLogs());
+
+        checkFilterInputsMatchTable(prewhere_info->prewhere_actions, *snapshot, storage->getStorageID());
+
+        for (const auto & name : required_columns)
+            if (!std::ranges::contains(column_names, name))
+                column_names.push_back(name);
+
+        columns_to_check_access.insert(columns_to_check_access.end(), required_columns.begin(), required_columns.end());
+        select_query_info.prewhere_info = std::make_shared<PrewhereInfo>(prewhere_info->clone());
+    }
+
     ASTPtr query;
     if (read_via_interpreter)
     {
@@ -322,7 +341,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         /// A direct read bypasses the planner, which checks `SELECT` on the columns.
         /// like the planner, skip the columns that only the row policy reads
         if (storage_id_to_check)
-            checkAccessRights(storage, *storage_id_to_check, snapshot, header->getNames(), context);
+            checkAccessRights(storage, *storage_id_to_check, snapshot, columns_to_check_access, context);
 
         storage->read(
             reading_plan,

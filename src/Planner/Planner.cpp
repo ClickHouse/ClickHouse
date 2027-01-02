@@ -1339,8 +1339,7 @@ void Planner::buildPlanForQueryNode()
 
     for (auto & [table_expression_node, table_expression_data] : planner_context->getTableExpressionNodeToData())
     {
-        /// In `build_logical_plan` mode PREWHERE becomes a filter step in this plan rather than the
-        /// `prewhere_info` handed to the storage, so its sets need sources even for a remote read.
+        /// In `build_logical_plan` mode this plan carries PREWHERE, so its sets need sources even for a remote read.
         if (table_expression_data.getPrewhereFilterActions()
             && (select_query_options.build_logical_plan || !isDistributedTableExpression(table_expression_node)))
             appendSetsFromActionsDAG(*table_expression_data.getPrewhereFilterActions(), useful_sets);
