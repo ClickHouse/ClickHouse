@@ -298,8 +298,7 @@ private:
     std::unordered_set<const IQueryTreeNode *> inlined_alias_expressions;
 };
 
-/// A view, and the inserted block that a materialized view reads instead of its source table, do not execute `PREWHERE`
-/// themselves. The planner applies the condition above their read.
+/// A view, and the inserted block that a materialized view reads instead of its source table, do not execute `PREWHERE` themselves.
 bool isPrewhereAppliedAboveRead(const StoragePtr & storage, const ContextPtr & context)
 {
     return typeid_cast<const StorageView *>(storage.get()) || storage == context->getViewSource();
