@@ -67,6 +67,8 @@ public:
 
     [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
 
+    [[nodiscard]] bool alwaysTrueOnHyperrectangle(const Hyperrectangle & hyperrectangle) const override;
+
     [[nodiscard]] std::string getDescription() const override;
 
     /// Evaluate a columnar batch and return its surviving granule numbers.
@@ -99,6 +101,7 @@ private:
     size_t min_granules_for_bulk_filtering = 0;
     DataTypes index_data_types;
     KeyCondition condition;
+    bool condition_is_conjunction_of_atoms = false;
 };
 
 

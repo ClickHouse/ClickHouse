@@ -256,6 +256,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             continue;
         }
 
+        if (MergeTreeDataSelectExecutor::isSkipIndexConditionTrueOnWholePart(index_and_condition, *part_info, log))
+            continue;
+
         std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr;
         if (readers_of_part)
         {

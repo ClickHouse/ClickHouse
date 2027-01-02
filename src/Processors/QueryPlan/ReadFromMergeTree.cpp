@@ -4204,6 +4204,12 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
 
     UsefulSkipIndexes skip_indexes;
 
+    /// The columns of the part-level minmax index of the partition key, by position. `PARTITION_KEY_ONLY` leaves out
+    /// `_block_number` and `_block_offset`, which follow them.
+    const Names partition_minmax_columns = metadata_snapshot->hasPartitionKey()
+        ? MergeTreeData::getMinMaxColumns(*metadata_snapshot, data_settings, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY).getNames()
+        : Names{};
+
     /// Unset when there is no filter or it has `indexHint`, whose arguments live in a DAG of their own.
     std::optional<NameSet> filter_leaf_names;
     if (filter.dag->dag)
@@ -4265,7 +4271,19 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
 
             const auto & unsubstituted = condition_template->generateUnsubstituted();
             if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
-                skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+            {
+                auto & useful_index = skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+                for (const auto & column : index.column_names)
+                {
+                    const auto it = std::ranges::find(partition_minmax_columns, column);
+                    if (it == partition_minmax_columns.end())
+                    {
+                        useful_index.partition_minmax_positions.clear();
+                        break;
+                    }
+                    useful_index.partition_minmax_positions.push_back(it - partition_minmax_columns.begin());
+                }
+            }
         }
 
         if (settings[Setting::use_skip_indexes_for_top_k] && top_k_filter_info

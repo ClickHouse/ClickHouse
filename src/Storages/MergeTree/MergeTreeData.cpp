@@ -2414,10 +2414,15 @@ ExpressionActionsPtr MergeTreeData::getMinMaxExpr(
 
 NamesAndTypesList MergeTreeData::getMinMaxColumns(const StorageInMemoryMetadata & metadata, const MergeTreeSettingsPtr & data_settings, MergeTreePartMinMaxIndexColumns up_to)
 {
+    return getMinMaxColumns(metadata, *data_settings, up_to);
+}
+
+NamesAndTypesList MergeTreeData::getMinMaxColumns(const StorageInMemoryMetadata & metadata, const MergeTreeSettings & data_settings, MergeTreePartMinMaxIndexColumns up_to)
+{
     NamesAndTypesList columns;
     const auto & partition_key = metadata.getPartitionKey();
 
-    const MergeTreePartMinMaxIndexColumns setting_level = (*data_settings)[MergeTreeSetting::part_minmax_index_columns];
+    const MergeTreePartMinMaxIndexColumns setting_level = data_settings[MergeTreeSetting::part_minmax_index_columns];
     auto level = std::min(setting_level, up_to);
 
     /// A level applies only if the metadata has all its columns, and each level extends the previous one.
