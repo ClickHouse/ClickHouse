@@ -27,7 +27,7 @@ CREATE OR REPLACE FUNCTION ${F}_cte AS () -> (WITH src AS (SELECT v + 1000 AS v,
 CREATE OR REPLACE FUNCTION ${F}_cte_twice AS () -> (WITH src AS (SELECT v + 1000 AS v FROM src), src AS (SELECT v + 1 AS v FROM src) SELECT max(v) FROM src SETTINGS analyzer_compatibility_allow_cte_redefinition = 1);
 CREATE OR REPLACE FUNCTION ${F}_in AS (x, a) -> x IN a;
 CREATE OR REPLACE FUNCTION ${F}_in_column AS x -> x IN arr;
-CREATE OR REPLACE FUNCTION ${F}_alias AS x -> (WITH 'd' AS e SELECT (SELECT dictGet(e, 'v', x)));
+CREATE OR REPLACE FUNCTION ${F}_alias AS x -> (WITH 'd' AS e SELECT (SELECT dictGet(e, 'v', x) AS e));
 CREATE OR REPLACE FUNCTION ${F}_alias_column AS x -> if(('d' AS e) = '', 0, dictGet(e, 'v', x));
 CREATE OR REPLACE FUNCTION ${F}_alias_constant AS x -> (WITH s AS e, concat('d', '') AS s SELECT (WITH 'd' AS s SELECT dictGet(e, 'v', x)));
 CREATE OR REPLACE FUNCTION ${F}_alias_lambda AS x -> arraySum(y -> if(('d' AS e) = '', 0, dictGet(e, 'v', y)), [x]);
@@ -45,7 +45,8 @@ CREATE VIEW ${OTHER}.view_outer_cte AS WITH src AS (SELECT toUInt64(1) AS v) SEL
 CREATE TABLE ins (id UInt64) ENGINE = MergeTree ORDER BY id;
 CREATE MATERIALIZED VIEW ${OTHER}.mv ENGINE = MergeTree ORDER BY tuple() AS SELECT id, assumeNotNull(${F}_table()) AS r FROM ins AS src;
 INSERT INTO ins VALUES (1);
-CREATE VIEW ${OTHER}.view_dict AS SELECT ${F}_dict(id) AS d FROM (SELECT 1 AS id) AS d WHERE (SELECT 'x' AS d) = 'x' AND arrayExists(y -> ('x' AS d) = y, ['x']);
+CREATE VIEW ${OTHER}.view_dict_alias AS SELECT ${F}_dict(1) AS d;
+CREATE VIEW ${OTHER}.view_dict AS SELECT ${F}_dict(id) AS r FROM (SELECT 1 AS id) AS d WHERE (SELECT 'x' AS d) = 'x' AND arrayExists(y -> ('x' AS d) = y, ['x']);
 CREATE MATERIALIZED VIEW ${OTHER}.rmv REFRESH EVERY 1 YEAR ENGINE = MergeTree ORDER BY tuple() AS SELECT assumeNotNull(${F}_table()) AS r;
 SYSTEM WAIT VIEW ${OTHER}.rmv;
 
@@ -69,6 +70,12 @@ SET skip_redundant_aliases_in_udf = 1;
 CREATE TABLE ${OTHER}.t_marked (id UInt64, arr Array(UInt64), v ALIAS ${F}_dict(id), w ALIAS ${F}_in_column(id)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO ${OTHER}.t_marked (id, arr) VALUES (1, [1]), (2, [1]);
 ALTER TABLE ${OTHER}.t_marked ADD COLUMN u UInt64 ALIAS ${F}_dict(id);
+CREATE TABLE ins_marked (id UInt64) ENGINE = MergeTree ORDER BY id;
+CREATE MATERIALIZED VIEW mv_marked ENGINE = MergeTree ORDER BY tuple() AS WITH 'e' AS d SELECT ${F}_dict(id) AS r FROM ins_marked;
+INSERT INTO ins_marked VALUES (1);
+ALTER TABLE mv_marked MODIFY QUERY WITH 'e' AS d SELECT ${F}_dict(id) + 1 AS r FROM ins_marked;
+INSERT INTO ins_marked VALUES (1);
+SELECT 'mv_marked', r FROM mv_marked ORDER BY r;
 "
 
 $CLICKHOUSE_CLIENT --query "
@@ -79,6 +86,7 @@ SELECT 'view_cte', * FROM view_cte;
 SELECT 'view_cte_twice', * FROM view_cte_twice;
 SELECT 'view_outer_cte', * FROM view_outer_cte;
 SELECT 'mv', r FROM mv;
+SELECT 'view_dict_alias', * FROM view_dict_alias;
 SELECT 'view_dict', * FROM view_dict;
 SELECT 'rmv', r FROM rmv;
 SELECT 't_in', id, v FROM t_in ORDER BY id;
@@ -89,7 +97,7 @@ SELECT 'left', id FROM ${CLICKHOUSE_DATABASE}.t;
 
 $CLICKHOUSE_CLIENT --query "
 DROP DATABASE ${OTHER};
-DROP TABLE t, ins, src;
+DROP TABLE mv_marked, ins_marked, t, ins, src;
 DROP DICTIONARY d;
 DROP DICTIONARY e;
 DROP FUNCTION ${F}_dict;

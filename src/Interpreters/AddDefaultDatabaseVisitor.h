@@ -4,7 +4,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
@@ -96,6 +95,16 @@ public:
 
     void visit(ASTPtr & ast) const
     {
+        /// An expression does not see its own alias, only the same name of an enclosing scope.
+        const String alias = alias_scopes.empty() ? String() : ast->tryGetAlias();
+        const bool hides_own_alias = !alias.empty() && alias_scopes.back().erase(alias);
+        visitNode(ast);
+        if (hides_own_alias)
+            alias_scopes.back().insert(alias);
+    }
+
+    void visitNode(ASTPtr & ast) const
+    {
         if (auto * subquery = ast->as<ASTSubquery>(); subquery && isCopyOfWithElementBody(*subquery))
         {
             visitCopyOfWithElementBody(*subquery, [&](ASTPtr & node) { visit(node); });
@@ -133,7 +142,11 @@ public:
             }
 
             for (auto & declaration : declarations->children)
-                visitConstantAliasScope(*declaration, [&] { visit(declaration); });
+            {
+                addAliasScope(*declaration);
+                visit(declaration);
+                alias_scopes.pop_back();
+            }
         }
     }
 
@@ -187,7 +200,8 @@ private:
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
     mutable UnorderedSetWithMemoryTracking<String> table_aliases;
-    mutable UnorderedSetWithMemoryTracking<String> constant_aliases;
+    /// The aliases of the expressions of each enclosing select query, lambda and column declaration, the nearest last.
+    mutable VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<String>> alias_scopes;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
     /// common table expression with `USING KEY`. In the scope of a recursive member they have
@@ -237,14 +251,9 @@ private:
 
         auto enclosing_table_aliases = std::move(table_aliases);
         table_aliases.clear();
-        /// Not cleared: the alias of an expression is visible in the nested select queries too.
-        auto enclosing_constant_aliases = constant_aliases;
-        if (keep_ambiguous_names)
-        {
-            collectConstantAliases(select);
-            if (select.tables())
-                collectTableAliases(*select.tables());
-        }
+        addAliasScope(select);
+        if (keep_ambiguous_names && select.tables())
+            collectTableAliases(*select.tables());
 
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
@@ -257,7 +266,7 @@ private:
                 visit(child);
         }
 
-        constant_aliases = std::move(enclosing_constant_aliases);
+        alias_scopes.pop_back();
         table_aliases = std::move(enclosing_table_aliases);
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
@@ -316,7 +325,9 @@ private:
             /// A body does not see the later declarations of its name.
             auto & declarations = with_aliases[with_element->name];
             const auto all_declarations = declarations;
-            declarations.resize(declarations.size() - --declarations_left[with_element->name]);
+            size_t & later_declarations = declarations_left[with_element->name];
+            --later_declarations;
+            declarations.resize(declarations.size() - later_declarations);
             visitWithElementBody(with_element->name, with_element->subquery, child, visit_child);
             with_aliases[with_element->name] = all_declarations;
         }
@@ -439,10 +450,8 @@ private:
         }
     }
 
-    using ExpressionsByAlias = UnorderedMapWithMemoryTracking<String, const IAST *>;
-
     /// Like in `QueryExpressionsAliasVisitor`, the aliases of a nested lambda or select query are not visible outside of it.
-    void collectExpressionsByAlias(const IAST & ast, ExpressionsByAlias & expressions) const
+    static void collectScopeAliases(const IAST & ast, UnorderedSetWithMemoryTracking<String> & aliases)
     {
         const bool is_table_expression = ast.as<ASTTableExpression>();
         for (const auto & child : ast.children)
@@ -453,52 +462,21 @@ private:
                 continue;
 
             if (const String alias = child->tryGetAlias(); !alias.empty() && !is_table_expression)
-                expressions.emplace(alias, child.get());
-            collectExpressionsByAlias(*child, expressions);
+                aliases.insert(alias);
+            collectScopeAliases(*child, aliases);
         }
     }
 
-    /// An expression is taken for a constant when the only names it reads are the aliases of constants.
-    bool isConstant(const IAST & ast, ExpressionsByAlias & expressions) const
+    void addAliasScope(const IAST & scope) const
     {
-        checkStackSize();
-        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
-            return addConstantAlias(identifier->name(), expressions);
-        return std::ranges::all_of(ast.children, [&](const auto & child) { return isConstant(*child, expressions); });
+        UnorderedSetWithMemoryTracking<String> aliases;
+        collectScopeAliases(scope, aliases);
+        alias_scopes.push_back(std::move(aliases));
     }
 
-    /// Returns whether `alias` is the alias of a constant. Takes the expression out, so that it is examined once, also in a cycle.
-    bool addConstantAlias(const String & alias, ExpressionsByAlias & expressions) const
+    bool isVisibleAlias(const String & name) const
     {
-        const auto expression = expressions.extract(alias);
-        if (constant_aliases.contains(alias))
-            return true;
-        if (expression.empty() || !isConstant(*expression.mapped(), expressions))
-            return false;
-        constant_aliases.insert(alias);
-        return true;
-    }
-
-    /// A dictionary can be given by the alias of a constant: `WITH 'd' AS name SELECT dictGet(name, ...)`.
-    void collectConstantAliases(const IAST & scope) const
-    {
-        ExpressionsByAlias expressions;
-        collectExpressionsByAlias(scope, expressions);
-        while (!expressions.empty())
-        {
-            const String alias = expressions.begin()->first;
-            addConstantAlias(alias, expressions);
-        }
-    }
-
-    template <typename Visit>
-    void visitConstantAliasScope(const IAST & scope, Visit && visit_scope) const
-    {
-        auto enclosing_constant_aliases = constant_aliases;
-        if (keep_ambiguous_names)
-            collectConstantAliases(scope);
-        visit_scope();
-        constant_aliases = std::move(enclosing_constant_aliases);
+        return std::ranges::any_of(alias_scopes, [&](const auto & aliases) { return aliases.contains(name); });
     }
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
@@ -636,7 +614,9 @@ private:
     {
         if (isASTLambdaFunction(function))
         {
-            visitConstantAliasScope(function, [&] { visitChildren(function); });
+            addAliasScope(function);
+            visitChildren(function);
+            alias_scopes.pop_back();
             return;
         }
 
@@ -663,7 +643,7 @@ private:
                             if (identifier->isParam())
                                 continue;
 
-                            if (constant_aliases.contains(identifier->name()))
+                            if ((keep_ambiguous_names || identifier->as<ASTTableIdentifier>()) && isVisibleAlias(identifier->name()))
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
