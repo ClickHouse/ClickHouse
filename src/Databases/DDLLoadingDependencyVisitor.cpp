@@ -101,7 +101,7 @@ void DDLLoadingDependencyVisitor::visit(const ASTFunction & function, Data & dat
     ssize_t table_name_arg_idx = getPositionOfTableNameArgumentToVisit(function);
     if (table_name_arg_idx < 0)
         return;
-    extractTableNameFromArgument(function, data, table_name_arg_idx);
+    extractTableNameFromArgument(function, data, table_name_arg_idx, data.default_database);
 }
 
 void DDLLoadingDependencyVisitor::visit(const ASTFunctionWithKeyValueArguments & dict_source, Data & data)
@@ -147,9 +147,11 @@ void DDLLoadingDependencyVisitor::visit(const ASTStorage & storage, Data & data)
     if (storage.engine->name == "Distributed")
         /// Checks that dict* expression was used as sharding_key and builds dependency between the dictionary and current table.
         /// Distributed(logs, default, hits[, sharding_key[, policy_name]])
-        extractTableNameFromArgument(*storage.engine, data, 3);
+        extractTableNameFromArgument(*storage.engine, data, 3, data.default_database);
     else if (storage.engine->name == "Dictionary")
-        extractTableNameFromArgument(*storage.engine, data, 0);
+        /// Dictionary(dictionary_name). An unqualified name refers to a dictionary in the database of the table,
+        /// like the table of a `CLICKHOUSE` dictionary source above, not to one in the default database of the server.
+        extractTableNameFromArgument(*storage.engine, data, 0, data.table_name.database);
 #if USE_LIBPQXX
     else if (storage.engine->name == "MaterializedPostgreSQL")
     {
@@ -161,7 +163,8 @@ void DDLLoadingDependencyVisitor::visit(const ASTStorage & storage, Data & data)
 }
 
 
-void DDLLoadingDependencyVisitor::extractTableNameFromArgument(const ASTFunction & function, Data & data, size_t arg_idx)
+void DDLLoadingDependencyVisitor::extractTableNameFromArgument(
+    const ASTFunction & function, Data & data, size_t arg_idx, const String & database_for_unqualified_name)
 {
     /// Just ignore incorrect arguments, proper exception will be thrown later
     if (!function.arguments || function.arguments->children.size() <= arg_idx)
@@ -232,8 +235,8 @@ void DDLLoadingDependencyVisitor::extractTableNameFromArgument(const ASTFunction
 
     if (qualified_name.database.empty())
     {
-        /// It can be table/dictionary from default database or XML dictionary, but we cannot distinguish it here.
-        qualified_name.database = data.default_database;
+        /// It can be table/dictionary from that database or XML dictionary, but we cannot distinguish it here.
+        qualified_name.database = database_for_unqualified_name;
     }
     data.dependencies.emplace(std::move(qualified_name));
 }
