@@ -1,5 +1,6 @@
 #include <set>
 
+#include <Access/ContextAccessParams.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -68,6 +69,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Planner/ActionsChain.h>
 #include <Planner/PlannerActionsVisitor.h>
@@ -82,6 +84,7 @@
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
+#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <span>
 #include <unordered_set>
@@ -921,6 +924,27 @@ MutationsInterpreter::MutationsInterpreter(
     prepare(!settings.can_execute);
 }
 
+namespace
+{
+
+void setMutationSettings(const ContextMutablePtr & mutation_context)
+{
+    /// Mutation source reads build a synthetic `SELECT` without a table expression,
+    /// so parallel replicas must not be used for them.
+    mutation_context->setSetting("enable_parallel_replicas", Field(0));
+    /// Mutation commands are stored SQL: read their identifiers as written.
+    if (mutation_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        mutation_context->setSetting("enable_case_insensitive_syntax", false);
+    /// A mutation runs locally, its set subqueries too.
+    mutation_context->setSetting("make_distributed_plan", Field(0));
+    /// `JOIN` -> `IN` in a set subquery would make the right side of the join the source of a new set,
+    /// which index analysis can build before the subquery materializes the CTEs and builds the sets that
+    /// the source reads.
+    mutation_context->setSetting("query_plan_convert_join_to_in", Field(0));
+}
+
+}
+
 MutationsInterpreter::MutationsInterpreter(
     Source source_,
     StorageMetadataPtr metadata_snapshot_,
@@ -938,19 +962,9 @@ MutationsInterpreter::MutationsInterpreter(
 {
     auto new_context = Context::createCopy(context_);
 
-    /// Mutation source reads build a synthetic `SELECT` without a table expression,
-    /// so parallel replicas must not be used for them.
-    new_context->setSetting("enable_parallel_replicas", Field(0));
     /// Mutation commands are stored SQL: read table names in them as written.
     new_context->setAllowCompoundTableIdentifierQualification(false);
-    if (new_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
-        new_context->setSetting("enable_case_insensitive_syntax", false);
-    /// A mutation runs locally, its set subqueries too.
-    new_context->setSetting("make_distributed_plan", Field(0));
-    /// `JOIN` -> `IN` in a set subquery would make the right side of the join the source of a new set,
-    /// which index analysis can build before the subquery materializes the CTEs and builds the sets that
-    /// the source reads.
-    new_context->setSetting("query_plan_convert_join_to_in", Field(0));
+    setMutationSettings(new_context);
 
     context = std::move(new_context);
 }
@@ -2382,6 +2396,43 @@ QueryTreeNodePtr makeDeletingCommandIndexNode(
     return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
 }
 
+bool isTextSearchFunction(const QueryTreeNodePtr & node)
+{
+    const auto * function = node->as<FunctionNode>();
+    return function
+        && (MergeTreeIndexConditionText::needApplyTokenizer(function->getFunctionName())
+            || MergeTreeIndexConditionText::needApplyPreprocessor(function->getFunctionName()));
+}
+
+bool hasTextSearchFunction(const QueryTreeNodePtr & query)
+{
+    bool found = false;
+    traverseQueryTree(query, Everything{}, [&](const QueryTreeNodePtr & node) { found |= isTextSearchFunction(node); });
+    return found;
+}
+
+/// A text index changes the result of a text-search function. A `SELECT` matches the two by the argument name that the passes leave.
+void optimizeExpressionWithTextSearch(QueryTreeNodePtr & expression, const TableExpressionNodePtr & table_expression, const ContextPtr & context)
+{
+    auto query_context = Context::createCopy(context);
+    /// A subcolumn would be read without the changes that the earlier commands of the mutation make to its column.
+    query_context->setSetting("optimize_functions_to_subcolumns", false);
+    query_context->setSetting("optimize_qbit_distance_function_reads", false);
+
+    auto query = std::make_shared<QueryNode>(std::move(query_context));
+    query->getJoinTreeNode() = table_expression;
+    query->getProjection().getNodes().push_back(expression);
+    query->resolveProjectionColumns({{"expression", expression->getResultType()}});
+
+    /// Some passes expect a query, and `inject_random_order_for_select_without_order_by` wraps the root one.
+    QueryTreeNodePtr root = std::make_shared<ListNode>(QueryTreeNodes{std::move(query)});
+    QueryTreePassManager query_tree_pass_manager(context);
+    addQueryTreeOptimizationPasses(query_tree_pass_manager, nullptr);
+    query_tree_pass_manager.run(root);
+
+    expression = root->as<ListNode &>().getNodes().front()->as<QueryNode &>().getProjection().getNodes().front();
+}
+
 }
 
 void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_stages, bool dry_run)
@@ -2498,15 +2549,40 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
         /// 1. Build query tree from AST expression list and resolve against storage.
         auto execution_context = Context::createCopy(context);
-        auto expression = buildQueryTree(all_asts, execution_context);
         /// Use the real storage so that virtual columns (e.g. `_part`) are available,
         /// but pass an empty TableLockHolder to avoid calling lockForShare —
         /// the mutation background thread already holds a write lock on the storage.
         auto table_node = std::make_shared<TableNode>(
             source.getStorage(), TableLockHolder{}, storage_snapshot);
 
-        QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
-        query_analyzer.resolve(expression, table_node, execution_context);
+        auto resolve_expression = [&]
+        {
+            auto resolved = buildQueryTree(all_asts, execution_context);
+            QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
+            query_analyzer.resolve(resolved, table_node, execution_context);
+            return resolved;
+        };
+        auto expression = resolve_expression();
+
+        /// The default expressions of a recalculation stage stay as `INSERT` computes them.
+        if ((!stage.filters.empty() || stage.has_command_assignments) && hasTextSearchFunction(expression))
+        {
+            /// A mutation of a MergeTree table runs with the settings of the background context.
+            if (text_index_table && (!settings.can_execute || settings.apply_on_fly_for_read))
+            {
+                auto background_settings = context->getBackgroundContext()->getSettingsCopy();
+                /// These settings restrict a user, and the mutation has none.
+                for (const auto & name : ContextAccessParams::setting_names)
+                    background_settings.set(name, context->getSettingsRef().get(name));
+                execution_context->setSettings(background_settings);
+                setMutationSettings(execution_context);
+                expression = resolve_expression();
+            }
+
+            for (auto & node : expression->as<ListNode &>().getNodes())
+                if (hasTextSearchFunction(node))
+                    optimizeExpressionWithTextSearch(node, table_node, execution_context);
+        }
         createUniqueAliasesIfNecessary(expression, execution_context);
 
         /// 2. Set up PlannerContext, collect source columns and sets.

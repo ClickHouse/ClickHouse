@@ -1,0 +1,35 @@
+Index on CASE, ALTER DELETE
+select	[2]
+left	[1,3]
+Index on if, ALTER DELETE
+select	[1,2]
+left	[3]
+Other kinds of mutations
+select	[2]
+updated	[(1,0,0,0,0),(2,1,1,1,1),(3,0,0,0,0)]
+left by DELETE	[1,3]
+left by DELETE as a lightweight update	[1,3,4]
+Other kinds of mutations, index on if
+select	[1,2]
+updated	[(1,1,1,1,1),(2,1,1,1,1),(3,0,0,0,0)]
+left by DELETE	[3]
+left by DELETE as a lightweight update	[3]
+Index on replaceRegexpAll
+select	[2]
+left	[1,3]
+Condition in a nested query
+select	[5]
+left	[1,2,3,4]
+select, index on if	[1,2]
+left	[3,4]
+Mutation applied on the fly
+left	[1,3]
+left, index on if	[3]
+left, index on if, other settings of the reader	[3]
+Comparison around the function
+select	[3]
+left	[1,2]
+Condition over a column updated by an earlier command
+updated	[1]
+Condition that only the server profile rejects
+unfinished	0
