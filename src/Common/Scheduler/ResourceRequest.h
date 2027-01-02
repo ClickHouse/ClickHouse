@@ -159,18 +159,20 @@ private:
     friend class ISchedulingAlgorithm; // moves requests between algorithms through `EnqueuedList`
     friend class FifoAlgorithm; // uses `enqueued_hook` for the `fifo` scheduler
     friend class FairAlgorithm; // uses `scheduling_hook` + `scheduling.key` for the `fair` scheduler
-    friend class LasAlgorithm; // uses `scheduling_hook` + `scheduling.key` for the `las` scheduler
+    friend class LasAlgorithm; // uses `scheduling_hook` + `scheduling.key` for the `las` scheduler, `enqueued_hook` for its recheck list
     friend class PriorityAlgorithm; // uses `scheduling_hook` + `scheduling.key` for the `priority` scheduler
     friend class RequestQueue;
 
-    /// For an intrusive list of enqueued requests (the `fifo` scheduler).
+    /// For an intrusive list of enqueued requests (the `fifo` scheduler), or the rotating list of
+    /// pending requests rechecked for downward corrections (the `las` scheduler).
     /// NOTE: Can only be accessed under the owning queue's mutex.
     boost::intrusive::list_member_hook<> enqueued_hook;
     using EnqueuedHook = boost::intrusive::member_hook<ResourceRequest, boost::intrusive::list_member_hook<>, &ResourceRequest::enqueued_hook>;
     using EnqueuedList = boost::intrusive::list<ResourceRequest, EnqueuedHook>;
 
     /// For an intrusive ordered set of enqueued requests (the `fair` and `las` schedulers).
-    /// A request is in at most one of the two containers (list or set) at a time.
+    /// A request is in at most one of the two containers (list or set) at a time, except in `las`,
+    /// which links a pending request into both and unlinks both when the request leaves it.
     /// NOTE: Can only be accessed under the owning queue's mutex.
     boost::intrusive::set_member_hook<> scheduling_hook;
     using SchedulingHook = boost::intrusive::member_hook<ResourceRequest, boost::intrusive::set_member_hook<>, &ResourceRequest::scheduling_hook>;

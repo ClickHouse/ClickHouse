@@ -522,6 +522,37 @@ TEST(RequestQueue, LasRekeySeesPendingCorrection)
     EXPECT_EQ(f.dequeueIds(), (std::vector<int>{2, 1}));
 }
 
+TEST(RequestQueue, LasRefreshesDownwardCorrectionBeforeSelection)
+{
+    Fixture f(SchedulerAlgorithm::Las);
+    auto * a = f.makeQuery();
+    auto * b = f.makeQuery();
+    const ResourceCost mib = 1'048'576;
+    f.enqueue(100, b, 2 * mib);
+    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{100}));
+    f.enqueue(101, a, 64 * mib);
+    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{101}));
+
+    f.enqueue(1, a);
+    f.enqueue(2, b);
+    f.addCorrection(a, 1, 64 * mib);
+    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2}));
+}
+
+TEST(RequestQueue, LasRefreshListSurvivesCancellationAndSwitch)
+{
+    Fixture f(SchedulerAlgorithm::Las);
+    auto * a = f.makeQuery();
+    auto * b = f.makeQuery();
+    f.enqueue(1, a);
+    auto * canceled = f.enqueue(2, b);
+    ASSERT_TRUE(f.queue->cancelRequest(canceled));
+    f.queue->setScheduler(SchedulerAlgorithm::Fifo);
+    f.queue->setScheduler(SchedulerAlgorithm::Las);
+    f.enqueue(3, b);
+    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 3}));
+}
+
 /// Cancellation from the middle works for both algorithms; counters update.
 TEST(RequestQueue, CancelFromMiddle)
 {
