@@ -5,8 +5,8 @@
 -- or `quantile` leaves `__name__` to that aggregation, which removes it from every group anyway, so the converter emits
 -- no separate `timeSeriesRemoveTag(group, '__name__')` pass. The results must equal those of the same selector written
 -- as a regular expression, which keeps that pass.
--- The plan shows that pass as `timeSeriesRemoveTag(<group>, '__name__')`. Without grouping (`sum(...)`) the new group is
--- a constant and the planner drops the unused pass anyway, so that case is checked by its results only.
+-- The plan shows that pass as `timeSeriesRemoveTag(<group>, '__name__')`. Without grouping (`sum(...)`, `count_values(...)`)
+-- the new group is a constant and the planner drops the unused pass anyway, so that case is checked by its results only.
 
 SET enable_time_series_table = 1;
 SET session_timezone = 'UTC';
@@ -39,7 +39,7 @@ SELECT '-- 1: the pass stays';
 SELECT 'rate(m[20s])', countIf(position(explain, '\'__name__\')') > 0) > 0 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, 'rate(m[20s])', start_time = 100, end_time = 130, step = 10));
 SELECT 'sum by (__name__) (rate(m[20s]))', countIf(position(explain, '\'__name__\')') > 0) > 0 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, 'sum by (__name__) (rate(m[20s]))', start_time = 100, end_time = 130, step = 10));
 SELECT 'topk(1, rate(m[20s]))', countIf(position(explain, '\'__name__\')') > 0) > 0 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, 'topk(1, rate(m[20s]))', start_time = 100, end_time = 130, step = 10));
-SELECT 'count_values("v", rate(m[20s]))', countIf(position(explain, '\'__name__\')') > 0) > 0 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, 'count_values("v", rate(m[20s]))', start_time = 100, end_time = 130, step = 10));
+SELECT 'count_values by (job) ("v", rate(m[20s]))', countIf(position(explain, '\'__name__\')') > 0) > 0 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, 'count_values by (job) ("v", rate(m[20s]))', start_time = 100, end_time = 130, step = 10));
 SELECT 'sum by (job) (rate({__name__=~"m|no_such_metric"}[20s]))', countIf(position(explain, '\'__name__\')') > 0) > 0 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, 'sum by (job) (rate({__name__=~"m|no_such_metric"}[20s]))', start_time = 100, end_time = 130, step = 10));
 
 SELECT '-- results, and whether they equal those of the selector written as a regular expression';
@@ -70,6 +70,9 @@ SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts, 'sum
 SELECT * FROM prometheusQuery(ts, 'quantile by (job) (0.5, rate(m[20s]))', start_time = 100, end_time = 130, step = 10) ORDER BY ALL;
 SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts, 'quantile by (job) (0.5, rate(m[20s]))', start_time = 100, end_time = 130, step = 10) ORDER BY ALL))
      = (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts, 'quantile by (job) (0.5, rate({__name__=~"m|no_such_metric"}[20s]))', start_time = 100, end_time = 130, step = 10) ORDER BY ALL));
+SELECT * FROM prometheusQuery(ts, 'count_values("v", rate(m[20s]))', start_time = 100, end_time = 130, step = 10) ORDER BY ALL;
+SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts, 'count_values("v", rate(m[20s]))', start_time = 100, end_time = 130, step = 10) ORDER BY ALL))
+     = (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts, 'count_values("v", rate({__name__=~"m|no_such_metric"}[20s]))', start_time = 100, end_time = 130, step = 10) ORDER BY ALL));
 -- The same range function under an aggregation and bare in one query: the bare occurrence still has no `__name__`.
 SELECT * FROM prometheusQuery(ts, 'sum by (job) (rate(m[20s])) or rate(m[20s])', start_time = 100, end_time = 130, step = 10) ORDER BY ALL;
 SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQuery(ts, 'sum by (job) (rate(m[20s])) or rate(m[20s])', start_time = 100, end_time = 130, step = 10) ORDER BY ALL))
