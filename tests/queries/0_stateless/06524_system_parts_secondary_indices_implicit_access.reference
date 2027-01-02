@@ -1,0 +1,6 @@
+admin
+['auto_minmax_index_private_column','explicit_idx']
+SHOW TABLES only
+['explicit_idx']
+SHOW COLUMNS
+['auto_minmax_index_private_column','explicit_idx']
