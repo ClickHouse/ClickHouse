@@ -192,6 +192,16 @@ TEST_F(DiskEncryptedTest, Truncate)
     EXPECT_EQ(getFileContents("a.txt"), "Some");
     checkBinaryRepresentation(getDirectory() + "a.txt", kHeaderSize + 4);
 
+    /// Append after the truncation.
+    {
+        auto buf = encrypted_disk->writeFile("a.txt", DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append, {});
+        writeString(std::string_view{" more"}, *buf);
+        buf->finalize();
+    }
+
+    EXPECT_EQ(getFileContents("a.txt"), "Some more");
+    checkBinaryRepresentation(getDirectory() + "a.txt", kHeaderSize + 9);
+
     /// Truncate the file to zero size.
     encrypted_disk->truncateFile("a.txt", 0);
 
