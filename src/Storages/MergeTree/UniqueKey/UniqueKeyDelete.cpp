@@ -226,7 +226,7 @@ void addMatches(const Block & block, std::map<String, DeleteBitmap> & rows_by_pa
 
 struct DeleteStatement
 {
-    StorageMergeTree & storage;
+    MergeTreeData & storage;
     const ASTDeleteQuery & query;
     const ContextPtr query_context;
     /// The one the predicate was checked against.
@@ -289,6 +289,7 @@ struct DeleteStatement
             /// The winner releases the guard before `latest_snapshot` loads its csn; a snapshot below it rescans the same rows.
             if (!TransactionManager::instance().waitForCSNLoaded(conflict_csn))
                 CurrentThread::checkIfNotCancelled();
+            waitForWatermarkOrThrow(storage, conflict_csn, query_context);
             auto uk_txn = beginUniqueKeyTransaction(query_context, "DELETE");
             const auto rows_by_part = findRowsInPartition(uk_txn.getTransaction(), partition_id);
             if (rows_by_part.empty())
@@ -301,7 +302,11 @@ struct DeleteStatement
             {
                 return UniqueKeyTxnCommit::deleteRows(
                     storage,
-                    {.transaction = uk_txn, .partition_id = partition_id, .rows_by_part = rows_by_part, .out_conflict_csn = &conflict_csn});
+                    {.transaction = uk_txn,
+                     .partition_id = partition_id,
+                     .rows_by_part = rows_by_part,
+                     .context = query_context,
+                     .out_conflict_csn = &conflict_csn});
             }
             catch (Exception & e)
             {
@@ -336,10 +341,8 @@ struct DeleteStatement
 /// - Refused: any DELETE on a table where an `ALIAS`, `DEFAULT` or `MATERIALIZED` column expression breaks these rules,
 ///   whether or not the predicate names the column.
 /// - Refused before this point: `ON CLUSTER`, a table in a Replicated database.
-void StorageMergeTree::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr query_context)
+void MergeTreeData::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr query_context)
 {
-    assertNotReadonly();
-
     if (!hasUniqueKey())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "deleteByUniqueKey called on table {} without UNIQUE KEY", getStorageID().getNameForLogs());
 
@@ -380,6 +383,12 @@ void StorageMergeTree::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr qu
         total_committed_rows += statement.deleteInPartition(partition_id);
 
     ProfileEvents::increment(ProfileEvents::UniqueKeyDeleteRows, total_committed_rows);
+}
+
+void StorageMergeTree::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr query_context)
+{
+    assertNotReadonly();
+    MergeTreeData::deleteByUniqueKey(query_ptr, query_context);
 }
 
 }
