@@ -3,6 +3,7 @@
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/MergeJoin.h>
 
+#include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnReplicated.h>
@@ -160,6 +161,25 @@ Int64 getCurrentQueryMemoryUsage()
         if (auto * memory_tracker = memory_tracker_child->getParent())
             return memory_tracker->get();
     return 0;
+}
+
+void shrinkColumnsToFit(Columns & columns, ColumnPtr (*copy)(const IColumn &))
+{
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+    {
+        const IColumn * old = it->get();
+        const auto is_old = [old](const ColumnPtr & column) { return column.get() == old; };
+        if (std::any_of(std::next(it), columns.end(), is_old))
+            continue;
+
+        /// A compressed column is already compact and cannot be cloned.
+        if (typeid_cast<const ColumnCompressed *>(old))
+            continue;
+
+        const ColumnPtr compact = copy(*old);
+        if (compact->allocatedBytes() < old->allocatedBytes())
+            std::replace_if(columns.begin(), std::next(it), is_old, compact);
+    }
 }
 
 /// Gives `column` the representation that the join stores for `sample_column`.

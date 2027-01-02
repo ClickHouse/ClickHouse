@@ -6,7 +6,6 @@
 
 #include <base/arithmeticOverflow.h>
 
-#include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnReplicated.h>
 #include <Common/Exception.h>
 #include <Common/formatReadable.h>
@@ -42,13 +41,6 @@ Columns cutRow(Columns columns, size_t row)
 {
     for (auto & column : columns)
         column = column->cut(row, 1);
-    return columns;
-}
-
-Columns shrinkColumnsToFit(Columns columns)
-{
-    for (auto & column : columns)
-        column = column->cloneResized(column->size());
     return columns;
 }
 
@@ -227,7 +219,7 @@ bool ConstantJoin::addChunk(Chunk chunk, JoinBuildContext context)
 
         Columns columns = JoinCommon::materializeRightColumns(cutRow(chunk.detachColumns(), selected_row), right_header, right_sample_block);
         if (shrink_blocks)
-            columns = shrinkColumnsToFit(std::move(columns));
+            JoinCommon::shrinkColumnsToFit(columns);
 
         selected_right_row.emplace(materializeSelectedRowColumns(std::move(columns)), 1);
 
@@ -238,7 +230,7 @@ bool ConstantJoin::addChunk(Chunk chunk, JoinBuildContext context)
 
     Columns columns = JoinCommon::materializeRightColumns(chunk.detachColumns(), right_header, right_sample_block);
     if (shrink_blocks)
-        columns = shrinkColumnsToFit(std::move(columns));
+        JoinCommon::shrinkColumnsToFit(columns);
 
     if (need_selected_right_row)
     {
@@ -273,7 +265,9 @@ bool ConstantJoin::trySpillRightChunk(const Chunk & chunk)
 
     size_t max_bytes_in_join = parameters->getSizeLimits().max_bytes;
     size_t max_rows_in_join = parameters->getSizeLimits().max_rows;
-    bool limits_reached = (max_bytes_in_join && getTotalByteCount() + chunk.allocatedBytes() >= max_bytes_in_join)
+    /// As in `allocated_size`, aliases of one column count once.
+    bool limits_reached = (max_bytes_in_join
+            && getTotalByteCount() + StoredBlock(chunk.getColumns(), chunk.getNumRows()).allocatedBytes() >= max_bytes_in_join)
         || (max_rows_in_join && getTotalRowCount() + chunk.getNumRows() >= max_rows_in_join);
 
     if (!tmp_stream && !limits_reached)
@@ -297,8 +291,8 @@ void ConstantJoin::storeRightChunk(Chunk chunk)
     if ((min_bytes_to_compress && getTotalByteCount() >= min_bytes_to_compress)
         || (min_rows_to_compress && getTotalRowCount() >= min_rows_to_compress))
     {
-        for (auto & column : columns)
-            column = column->compress(/*force_compression=*/ false);
+        JoinCommon::shrinkColumnsToFit(
+            columns, [](const IColumn & column) -> ColumnPtr { return column.compress(/*force_compression=*/ false); });
         have_compressed = true;
     }
 
@@ -386,11 +380,7 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
 
         try
         {
-            /// A compressed column is already stored in its most compact form (and does not support `cloneResized`).
-            for (auto & column : stored_block.columns)
-                if (!typeid_cast<const ColumnCompressed *>(column.get()))
-                    column = column->cloneResized(column->size());
-
+            JoinCommon::shrinkColumnsToFit(stored_block.columns);
             stored_block.rebuildReplicatedColumns();
         }
         catch (...)
