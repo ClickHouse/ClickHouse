@@ -855,6 +855,11 @@ private:
 
     /// Leaves `rejected_conjunctions` in the predicate. Returns true when there are none: the whole predicate was split.
     bool removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter);
+
+    /// The serialized form has no argument names: a receiver rebuilds each function with the names of its argument nodes.
+    /// For a function that uses other names (see `IFunctionBase::getUsedArgumentNames`), the returned copy has aliases with them.
+    /// Returns nothing if no function needs an alias.
+    std::optional<ActionsDAG> tryCloneWithUsedArgumentNames(NodeMapping & old_to_new_nodes) const;
 };
 
 struct ActionsDAG::SplitResult

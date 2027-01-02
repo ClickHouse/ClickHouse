@@ -1,4 +1,5 @@
 #include <Columns/ColumnString.h>
+#include <Common/SipHash.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
@@ -123,6 +124,18 @@ public:
         return col_str;
     }
 
+    /// The format settings and the argument names decide the result.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(format_settings.source_settings_hash.value_or(0));
+        hash.update(arguments_column_names.size());
+        for (size_t i = 1; i < arguments_column_names.size(); ++i)
+        {
+            hash.update(arguments_column_names[i].size());
+            hash.update(arguments_column_names[i]);
+        }
+    }
+
 private:
     const char * function_name;
     bool no_newline;
@@ -155,9 +168,10 @@ public:
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                 "Function {} requires at least two arguments: the format name and its output expression(s)", getName());
 
-        Names arguments_column_names;
+        /// The name of the format argument is not written.
+        Names arguments_column_names(1);
         arguments_column_names.reserve(arguments.size());
-        for (const auto & argument : arguments)
+        for (const auto & argument : arguments | std::views::drop(1))
             arguments_column_names.push_back(argument.name);
 
         /// The format name can arrive wrapped, e.g. from `formatRow(toLowCardinality('CSV'), ...)`.

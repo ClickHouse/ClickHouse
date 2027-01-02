@@ -4,14 +4,18 @@
 
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/StringUtils.h>
+#include <Common/typeid_cast.h>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeSet.h>
+#include <DataTypes/DataTypeTuple.h>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 
 #include <Functions/IFunction.h>
 
@@ -248,6 +252,36 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     return result_function;
 }
 
+namespace
+{
+
+/// The names that the function writes for its arguments, index-aligned with them. An empty name is not written.
+/// A `tuple` needs all of them or none, so none is returned if the reader would lower-case one of them (`ignore_case`).
+std::optional<Names> getWrittenArgumentNames(const FunctionNode & function_node, bool ignore_case)
+{
+    auto function = function_node.getFunction();
+    if (!function)
+        return {};
+
+    if (auto used_names = function->getUsedArgumentNames())
+        return used_names;
+
+    if (function->getName() == "tuple")
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(function->getResultType().get());
+        if (!tuple_type || !tuple_type->hasExplicitNames())
+            return {};
+
+        const auto & names = tuple_type->getElementNames();
+        if (!ignore_case || std::ranges::all_of(names, [](const String & name) { return toLowerCopyASCII(name) == name; }))
+            return names;
+    }
+
+    return {};
+}
+
+}
+
 ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto function_ast = make_intrusive<ASTFunction>();
@@ -298,6 +332,29 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         function_ast->children.push_back(arguments.toAST(new_options));
 
     function_ast->arguments = function_ast->children.back();
+
+    if (options.argument_name_aliases)
+    {
+        const auto argument_names = getWrittenArgumentNames(*this, options.ignore_case);
+        auto & argument_asts = function_ast->arguments->children;
+        if (argument_names && argument_names->size() == argument_asts.size())
+        {
+            for (size_t i = 0; i < argument_asts.size(); ++i)
+            {
+                const auto & name = (*argument_names)[i];
+                auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(argument_asts[i].get());
+                if (name.empty() || !argument_with_alias || !argument_with_alias->alias.empty())
+                    continue;
+
+                const auto * identifier = argument_asts[i]->as<ASTIdentifier>();
+                if (identifier && identifier->name() == name)
+                    continue;
+
+                argument_with_alias->setAlias(name);
+                options.argument_name_aliases->arguments.emplace_back(argument_asts[i], function_ast);
+            }
+        }
+    }
 
     auto window_node = getWindowNode();
     if (window_node)

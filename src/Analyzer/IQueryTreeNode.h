@@ -1,12 +1,14 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Exception.h>
 #include <Common/TypePromotion.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <city.h>
 
@@ -72,6 +74,15 @@ using TableExpressionNodePtr = std::shared_ptr<ITableExpressionNode>;
 using TableExpressionNodeWeakPtr = std::weak_ptr<ITableExpressionNode>;
 using TableExpressionNodes = std::vector<TableExpressionNodePtr>;
 
+/// See `ConvertToASTOptions::argument_name_aliases`.
+struct ArgumentNameAliases
+{
+    /// Each argument that got an alias, and its function.
+    VectorWithMemoryTracking<std::pair<ASTPtr, ASTPtr>> arguments;
+    /// The `SELECT`s with `ConvertToASTOptions::ignore_case`.
+    VectorWithMemoryTracking<ASTPtr> case_insensitive_selects;
+};
+
 struct ConvertToASTOptions
 {
     /// Add _CAST if constant literal type is different from column type
@@ -92,6 +103,13 @@ struct ConvertToASTOptions
 
     /// Set CTE name in ASTSubquery field.
     bool set_subquery_cte_name = true;
+
+    /// If set, an argument of a function that writes the names of its arguments into its result (`formatRow`, a named `tuple`)
+    /// is written with that name as an alias and added here.
+    ArgumentNameAliases * argument_name_aliases = nullptr;
+
+    /// Set by `QueryNode` along with `argument_name_aliases`: the reader of the query lower-cases the names in this `SELECT`.
+    bool ignore_case = false;
 };
 
 /** The part of a query tree node that is the same for all node types: the type, the children, the aliases and the

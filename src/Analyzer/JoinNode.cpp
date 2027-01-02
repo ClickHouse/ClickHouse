@@ -115,7 +115,7 @@ static ASTPtr makeUsingAST(const QueryTreeNodePtr & node)
     return expr_list;
 }
 
-ASTPtr JoinNode::toASTTableJoin() const
+ASTPtr JoinNode::toASTTableJoin(const ConvertToASTOptions & options) const
 {
     auto join_ast = make_intrusive<ASTTableJoin>();
     join_ast->locality = locality;
@@ -133,7 +133,8 @@ ASTPtr JoinNode::toASTTableJoin() const
         }
         else
         {
-            join_ast->on_expression = children[join_expression_child_index]->toAST();
+            join_ast->on_expression = children[join_expression_child_index]->toAST(
+                {.argument_name_aliases = options.argument_name_aliases, .ignore_case = options.ignore_case});
             join_ast->children.push_back(join_ast->on_expression);
         }
     }
@@ -211,7 +212,7 @@ ASTPtr JoinNode::toASTImpl(const ConvertToASTOptions & options) const
 
     size_t join_table_index = tables_in_select_query_ast->children.size();
 
-    auto join_ast = toASTTableJoin();
+    auto join_ast = toASTTableJoin(options);
 
     addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[right_table_expression_child_index], options);
 
