@@ -1,0 +1,19 @@
+-- correctness parity with RE2 on short inputs
+0	1
+0	1
+['aaaaaaaaaa','','b']
+1	1
+1
+['111111111111111111111111111111a','111a']
+1111111111<111111111111111111111111111111a><1a>
+-- alternation: a branch begins with an unbounded quantifier
+0
+0
+1
+0
+-- the run of a later quantifier can contain later start positions
+0
+0
+-- a bounded quantifier scans each byte once, not `max` bytes from every start position
+0
+0
