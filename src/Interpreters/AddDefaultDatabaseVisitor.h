@@ -148,8 +148,8 @@ public:
     /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
     void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
 
-    /// Leave the names that may be something else than a table or a dictionary: the alias of a table expression
-    /// or of a string in `definition`, a name declared by any enclosing `WITH` and, on the right side of `IN`, a column.
+    /// Leave the names that may be something else than a table or a dictionary: a visible alias of a table expression
+    /// or of a string, a name declared by any enclosing `WITH` and, on the right side of `IN`, a column.
     void keepAmbiguousNames(const IAST & definition)
     {
         keep_ambiguous_names = true;
@@ -164,8 +164,6 @@ private:
     std::set<String> external_tables;
     bool reject_temporary_table_refresh_dependencies = true;
     bool keep_ambiguous_names = false;
-    /// The aliases of the strings in the definition given to `keepAmbiguousNames`: a dictionary name can be one of them.
-    UnorderedSetWithMemoryTracking<String> string_aliases;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -183,6 +181,8 @@ private:
     mutable std::unordered_set<String> expression_aliases;
     /// The aliases that a name in `FROM` of the current select query can refer to.
     mutable UnorderedSetWithMemoryTracking<String> table_aliases;
+    /// The aliases of strings that an expression of the current select query can refer to, the ones of the enclosing queries included.
+    mutable UnorderedSetWithMemoryTracking<String> string_aliases;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
     /// common table expression with `USING KEY`. In the scope of a recursive member they have
@@ -232,8 +232,14 @@ private:
 
         auto enclosing_table_aliases = std::move(table_aliases);
         table_aliases.clear();
-        if (keep_ambiguous_names && select.tables())
-            collectTableAliases(*select.tables());
+        /// Not cleared: the alias of an expression is visible in the nested select queries too.
+        auto enclosing_string_aliases = string_aliases;
+        if (keep_ambiguous_names)
+        {
+            collectStringAliases(select);
+            if (select.tables())
+                collectTableAliases(*select.tables());
+        }
 
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
@@ -246,6 +252,7 @@ private:
                 visit(child);
         }
 
+        string_aliases = std::move(enclosing_string_aliases);
         table_aliases = std::move(enclosing_table_aliases);
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
@@ -413,11 +420,14 @@ private:
         }
     }
 
-    /// For example, `WITH 'd' AS name SELECT dictGet(name, ...)`. Unlike `collectAliases`, descends into the nested select queries.
-    void collectStringAliases(const IAST & ast)
+    /// For example, `WITH 'd' AS name SELECT dictGet(name, ...)`. Skips the nested select queries.
+    void collectStringAliases(const IAST & ast) const
     {
         for (const auto & child : ast.children)
         {
+            if (child->as<ASTSelectQuery>() || child->as<ASTSelectWithUnionQuery>())
+                continue;
+
             const auto * literal = child->as<ASTLiteral>();
             if (literal && literal->value.getType() == Field::Types::String && !literal->alias.empty())
                 string_aliases.insert(literal->alias);
