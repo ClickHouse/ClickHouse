@@ -279,7 +279,8 @@ m = json.load(open(src))
 m['location'] = m['location'].replace('$USER_DIR/secret', '$USER_DIR/mine/escape')
 json.dump(m, open('$USER_DIR/mine/escape/metadata/v1.metadata.json', 'w'))"
 as_user -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
-run -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
+# Parallel replicas do not read local files outside the table location, because the replicas need not share the filesystem.
+run --enable_parallel_replicas 0 -q "SELECT s FROM icebergLocal('$USER_DIR/mine/escape/')"
 echo '-- local, the path of the table without the trailing slash'
 run --user "${user}_slash" -q "SELECT s FROM icebergLocal('$USER_DIR/mine/o%41wn')"
 run --user "${user}_slash" -q "SELECT s FROM icebergLocal('$USER_DIR/mine/def')"
