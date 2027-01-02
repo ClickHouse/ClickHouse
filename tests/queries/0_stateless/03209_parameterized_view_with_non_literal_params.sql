@@ -62,7 +62,7 @@ select id from uuid_pv(uuidparam='11111111-2222-3333-4444-555555555555');
 select id from uuid_pv(uuidparam=(select uu from uuid_table_pv where id = 1));
 select id from uuid_pv(uuidparam=(select uu from uuid_table_pv where id = 2));
 -- generateUUIDv4() is not constant foldable, hence cannot be used as parameter value
-select id from uuid_pv(uuidparam=generateUUIDv4()); -- { serverError UNKNOWN_QUERY_PARAMETER }
+select id from uuid_pv(uuidparam=generateUUIDv4()); -- { serverError BAD_ARGUMENTS }
 -- But nested "select generateUUIDv4()"  works!
 select id from uuid_pv(uuidparam=(select generateUUIDv4()));
 

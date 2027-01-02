@@ -91,6 +91,7 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/convertColumnToType.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Storages/IStorage.h>
@@ -6612,6 +6613,37 @@ static bool findIdentifier(const FunctionNode & function)
     return false;
 }
 
+static bool dependsOnOuterColumns(const QueryTreeNodePtr & expression)
+{
+    bool depends_on_outer_columns = false;
+    traverseQueryTree(expression, Everything{}, [&](const QueryTreeNodePtr & node)
+    {
+        const auto * column_node = node->as<ColumnNode>();
+        if (!column_node)
+            return;
+
+        auto column_source = column_node->getColumnSourceOrNull();
+        depends_on_outer_columns |= !column_source || !isNodePartOfTree(column_source.get(), expression.get());
+    });
+    return depends_on_outer_columns;
+}
+
+/// Constant folding skips some constant expressions, e.g. calls with a lambda argument, so they are still functions here.
+static QueryTreeNodePtr evaluateParameterizedViewArgument(
+    const QueryTreeNodePtr & argument, const String & parameter_name, const ContextPtr & context)
+{
+    if (argument->as<ConstantNode>())
+        return argument;
+
+    /// The evaluation resolves names again, without the tables of the query, so an outer column could become a function
+    /// called without parentheses, such as `user`.
+    if (!argument->as<FunctionNode>() || dependsOnOuterColumns(argument))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The value of parameter {} of a parameterized view is not a constant expression", backQuote(parameter_name));
+
+    return std::make_shared<ConstantNode>(evaluateConstantExpressionAsColumn(argument->toAST(), context));
+}
+
 /// Resolve table function node in scope
 /** Resolve the first argument of a special wrapper argument of a table function (for example, `body` of `url`)
   * in the enclosing scope, keeping the wrapper itself unresolved. A subquery is resolved as a table expression,
@@ -6802,16 +6834,18 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     SCOPE_EXIT({ parameterized_view_arguments_in_resolve_process = previous_parameterized_view_arguments_in_resolve_process; });
 
                     resolveExpressionNode(nodes[1], scope, /* allow_lambda_expression */false, /* allow_table_function */false);
-                    if (auto * constant = nodes[1]->as<ConstantNode>())
-                    {
-                        /// Serialize the constant with its own data type, straight from its column, to match the
-                        /// deserialization in `ReplaceQueryParameterVisitor`. Same as `analyzeFunctionParamValues`
-                        /// does for the other entrypoints of a parameterized view (`DESCRIBE`, `EXPLAIN SYNTAX`).
-                        WriteBufferFromOwnString buf;
-                        constant->getResultType()->getDefaultSerialization()->serializeTextEscaped(
-                            constant->getColumn()->getDataColumn(), 0, buf, {});
-                        view_params[identifier_node->getIdentifier().getFullName()] = buf.str();
-                    }
+
+                    const auto parameter_name = identifier_node->getIdentifier().getFullName();
+                    const auto parameter_value = evaluateParameterizedViewArgument(nodes[1], parameter_name, scope_context);
+                    const auto & constant = parameter_value->as<ConstantNode &>();
+
+                    /// Serialize the constant with its own data type, straight from its column, to match the
+                    /// deserialization in `ReplaceQueryParameterVisitor`. Same as `analyzeFunctionParamValues`
+                    /// does for the other entrypoints of a parameterized view (`DESCRIBE`, `EXPLAIN SYNTAX`).
+                    WriteBufferFromOwnString buf;
+                    constant.getResultType()->getDefaultSerialization()->serializeTextEscaped(
+                        constant.getColumn()->getDataColumn(), 0, buf, {});
+                    view_params[parameter_name] = buf.str();
                 }
             }
         }
