@@ -627,6 +627,13 @@ public:
         return true;
     }
 
+    /// Whether `add` merges a ready state that can be large, as `uniqExactMerge` does: one row can take milliseconds.
+    virtual bool addMergesLargeState() const
+    {
+        auto nested = getNestedFunction();
+        return nested && nested->addMergesLargeState();
+    }
+
     /** Throws if the settings of the query scope that uses the function forbid what the function does,
       * e.g. `estimateCompressionRatio` with a codec whose enable setting is disabled. It is called where a query
       * uses the function, not by the factory: the factory also reconstructs the types of already stored states

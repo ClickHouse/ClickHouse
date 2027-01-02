@@ -878,7 +878,8 @@ size_t Aggregator::drainAdaptivePartition(
     const Filter & filter,
     PaddedPODArray<AggregateDataPtr> & places,
     RowPointers & records,
-    PaddedPODArray<UInt32> & diverged_records) const
+    PaddedPODArray<UInt32> & diverged_records,
+    const std::atomic<bool> & is_cancelled) const
 {
     using Key = AdaptiveRecordKey<Method>;
     const bool prefetch = prefetchesStagedKeys<Key>(table);
@@ -1025,7 +1026,7 @@ size_t Aggregator::drainAdaptivePartition(
                 });
 
             if (!places.empty())
-                executeStagedArgumentRecords(format, arena, places, records, diverged_records, use_compiled_functions);
+                executeStagedArgumentRecords(format, arena, places, records, diverged_records, use_compiled_functions, is_cancelled);
         }
     });
 
@@ -1085,7 +1086,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
         {
             case BlockKind::StagedRecords:
                 skipped += aggregator.drainAdaptivePartition<RecordMethod, copy_spilled_keys>(
-                    table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
+                    table, arena, ranges, filter, task.record_places, task.records, task.diverged_records, is_cancelled);
                 break;
             case BlockKind::Groups:
                 skipped += aggregator.drainSpilledGroups(group_format, table, arena, ranges, filter, task, streamed);
@@ -1161,7 +1162,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::mergeSelected(
     forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
     {
         skipped += aggregator.drainAdaptivePartition<RecordMethod, /*copy_keys=*/false>(
-            table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
+            table, arena, ranges, filter, task.record_places, task.records, task.diverged_records, is_cancelled);
     });
 
     /// The queued states merge last. A merged state can make further additions expensive. For
@@ -1427,7 +1428,8 @@ void Aggregator::executeStagedArgumentRecords(
     PaddedPODArray<AggregateDataPtr> & places,
     const RowPointers & records,
     const PaddedPODArray<UInt32> & diverged_records,
-    bool use_compiled_functions) const
+    bool use_compiled_functions,
+    const std::atomic<bool> & is_cancelled) const
 {
     const auto & argument_layout = *adaptive_argument_layout;
     const size_t rows = places.size();
@@ -1503,11 +1505,15 @@ void Aggregator::executeStagedArgumentRecords(
         executeStagedSlotArguments(arena, places, slot_records, arguments);
     }
 
-    executeStagedArguments(arena, places, arguments, use_compiled_functions);
+    executeStagedArguments(arena, places, arguments, use_compiled_functions, is_cancelled);
 }
 
 void Aggregator::executeStagedArguments(
-    Arena * arena, PaddedPODArray<AggregateDataPtr> & places, const Columns & arguments, bool use_compiled_functions) const
+    Arena * arena,
+    PaddedPODArray<AggregateDataPtr> & places,
+    const Columns & arguments,
+    bool use_compiled_functions,
+    const std::atomic<bool> & is_cancelled) const
 {
     const size_t rows = places.size();
     AggregateColumns aggregate_columns(params.aggregates_size);
@@ -1519,7 +1525,7 @@ void Aggregator::executeStagedArguments(
         for (size_t j = 0; j < aggregate_columns[i].size(); ++j)
             aggregate_columns[i][j] = arguments[aggregates_positions[i][j]].get();
         buildAggregateFunctionInstruction(
-            i, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder);
+            i, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder, &is_cancelled);
     }
     instructions[params.aggregates_size].that = nullptr;
 
@@ -1580,7 +1586,7 @@ void Aggregator::executeStagedSlotArguments(
                 aggregate_columns[aggregate][j] = argument.get();
             }
             buildAggregateFunctionInstruction(
-                aggregate, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder);
+                aggregate, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder, /*is_cancelled=*/nullptr);
             addBatch(0, slot_places.size(), &instructions[aggregate], slot_places.data(), arena, /*all_places_are_non_null=*/true);
         }
     }

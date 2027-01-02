@@ -2238,7 +2238,7 @@ void Aggregator::executeImplBatch(
 
                         for (AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
                         {
-                            if (inst->batch_that->hasAddBatchLookupTable8())
+                            if (!inst->is_cancelled && inst->batch_that->hasAddBatchLookupTable8())
                             {
                                 inst->batch_that->addBatchLookupTable8(
                                     row_begin, row_end, map, inst->state_offset, create_states, key, inst->batch_arguments, aggregates_pool);
@@ -2804,10 +2804,36 @@ void Aggregator::executeWithoutKeyImpl(
 
             /// The used values in the order of their first occurrence: the state is the same as after adding every row.
             const IColumn * values = it->second.get();
-            inst->batch_that->addBatchSinglePlace(0, values->size(), res + inst->state_offset, &values, arena);
+            AggregateFunctionInstruction inst_of_values = *inst;
+            inst_of_values.batch_arguments = &values;
+            addBatchSinglePlace(0, values->size(), &inst_of_values, res + inst->state_offset, arena);
         }
         else
             addBatchSinglePlace(row_begin, row_end, inst, res + inst->state_offset, arena);
+    }
+}
+
+/// Adds the rows [begin, end) in parts and stops once the query is cancelled. The parts get longer until the clock advances, so
+/// cheap rows keep the speed of the batch methods and rows that merge large states are added one by one.
+template <typename AddRows>
+static void addRowsUntilCancelled(size_t begin, size_t end, const std::atomic<bool> & is_cancelled, const AddRows & add_rows)
+{
+    /// Limits the delay if large states follow many small ones.
+    static constexpr size_t max_rows = 128;
+
+    size_t rows = 1;
+    UInt64 last_time = 0;
+    while (!is_cancelled.load(std::memory_order_relaxed))
+    {
+        const size_t part_end = std::min(begin + rows, end);
+        add_rows(begin, part_end);
+        if (part_end == end)
+            return;
+
+        begin = part_end;
+        const UInt64 time = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+        rows = time == last_time ? std::min(rows * 2, max_rows) : 1;
+        last_time = time;
     }
 }
 
@@ -2818,6 +2844,28 @@ void Aggregator::addBatch(
     Arena * arena,
     bool all_places_are_non_null)
 {
+    if (inst->is_cancelled)
+    {
+        chassert(!inst->has_sparse_arguments);
+        if (inst->offsets)
+        {
+            for (size_t row = row_begin; row < row_end && !inst->is_cancelled->load(std::memory_order_relaxed); ++row)
+                if (places[row])
+                    addBatchSinglePlace(row, row + 1, inst, places[row] + inst->state_offset, arena);
+        }
+        else
+        {
+            addRowsUntilCancelled(row_begin, row_end, *inst->is_cancelled, [&](size_t begin, size_t end)
+            {
+                if (all_places_are_non_null)
+                    inst->batch_that->addBatchWithNonNullPlaces(begin, end, places, inst->state_offset, inst->batch_arguments, arena);
+                else
+                    inst->batch_that->addBatch(begin, end, places, inst->state_offset, inst->batch_arguments, arena);
+            });
+        }
+        return;
+    }
+
     if (inst->offsets)
         inst->batch_that->addBatchArray(
             row_begin, row_end, places,
@@ -2852,6 +2900,17 @@ void Aggregator::addBatchSinglePlace(
     AggregateDataPtr place,
     Arena * arena)
 {
+    if (inst->is_cancelled)
+    {
+        chassert(!inst->has_sparse_arguments);
+        addRowsUntilCancelled(
+            inst->offsets ? inst->offsets[static_cast<ssize_t>(row_begin) - 1] : row_begin,
+            inst->offsets ? inst->offsets[static_cast<ssize_t>(row_end) - 1] : row_end,
+            *inst->is_cancelled,
+            [&](size_t begin, size_t end) { inst->batch_that->addBatchSinglePlace(begin, end, place, inst->batch_arguments, arena); });
+        return;
+    }
+
     if (inst->offsets)
         inst->batch_that->addBatchSinglePlace(
             inst->offsets[static_cast<ssize_t>(row_begin) - 1],
@@ -2889,18 +2948,7 @@ void Aggregator::executeOnIntervalWithoutKey(
 
     /// Adding values
     for (AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
-    {
-        if (inst->offsets)
-            inst->batch_that->addBatchSinglePlace(
-                inst->offsets[static_cast<ssize_t>(row_begin) - 1],
-                inst->offsets[static_cast<ssize_t>(row_end) - 1],
-                res + inst->state_offset,
-                inst->batch_arguments,
-                data_variants.aggregates_pool);
-        else
-            inst->batch_that->addBatchSinglePlace(
-                row_begin, row_end, res + inst->state_offset, inst->batch_arguments, data_variants.aggregates_pool);
-    }
+        addBatchSinglePlace(row_begin, row_end, inst, res + inst->state_offset, data_variants.aggregates_pool);
 }
 
 void Aggregator::mergeOnIntervalWithoutKey(
@@ -2938,7 +2986,8 @@ void Aggregator::prepareAggregateInstructions(
     AggregateColumns & aggregate_columns,
     Columns & materialized_columns,
     AggregateFunctionInstructions & aggregate_functions_instructions,
-    NestedColumnsHolder & nested_columns_holder) const
+    NestedColumnsHolder & nested_columns_holder,
+    const std::atomic<bool> * is_cancelled) const
 {
     for (size_t i = 0; i < params.aggregates_size; ++i)
         aggregate_columns[i].resize(params.aggregates[i].arguments.size());
@@ -3047,7 +3096,8 @@ void Aggregator::prepareAggregateInstructions(
                 has_sparse_arguments = true;
         }
 
-        buildAggregateFunctionInstruction(i, has_sparse_arguments, aggregate_columns, aggregate_functions_instructions, nested_columns_holder);
+        buildAggregateFunctionInstruction(
+            i, has_sparse_arguments, aggregate_columns, aggregate_functions_instructions, nested_columns_holder, is_cancelled);
         aggregate_functions_instructions[i].has_low_cardinality_argument = has_low_cardinality_argument;
         aggregate_functions_instructions[i].has_replicated_argument = has_replicated_argument;
         aggregate_functions_instructions[i].constant_argument_rows = constant_argument_rows;
@@ -3059,7 +3109,8 @@ void Aggregator::buildAggregateFunctionInstruction(
     bool has_sparse_arguments,
     AggregateColumns & aggregate_columns,
     AggregateFunctionInstructions & aggregate_functions_instructions,
-    NestedColumnsHolder & nested_columns_holder) const
+    NestedColumnsHolder & nested_columns_holder,
+    const std::atomic<bool> * is_cancelled) const
 {
     aggregate_functions_instructions[i].has_sparse_arguments = has_sparse_arguments;
     aggregate_functions_instructions[i].can_optimize_equal_keys_ranges = aggregate_functions[i]->canOptimizeEqualKeysRanges();
@@ -3087,6 +3138,7 @@ void Aggregator::buildAggregateFunctionInstruction(
         aggregate_functions_instructions[i].batch_arguments = aggregate_columns[i].data();
 
     aggregate_functions_instructions[i].batch_that = that;
+    aggregate_functions_instructions[i].is_cancelled = is_cancelled && that->addMergesLargeState() ? is_cancelled : nullptr;
 }
 
 bool Aggregator::executeOnBlock(Columns columns,
@@ -3265,7 +3317,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
 
-    prepareAggregateInstructions(columns, aggregate_columns, materialized_columns, aggregate_functions_instructions, nested_columns_holder);
+    prepareAggregateInstructions(
+        columns, aggregate_columns, materialized_columns, aggregate_functions_instructions, nested_columns_holder, is_cancelled);
     block_columns_scope.reset();
 
     if ((params.overflow_row || result.type == AggregatedDataVariants::Type::without_key) && !result.without_key)

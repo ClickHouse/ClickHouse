@@ -149,6 +149,14 @@ public:
         return nested_func->alignOfData();
     }
 
+    /// Merging a small state of a fixed size, as of `count` or `sum`, takes nanoseconds.
+    bool addMergesLargeState() const override
+    {
+        static constexpr size_t max_size_of_small_state = 256;
+        return !nested_func->hasTrivialDestructor() || nested_func->allocatesMemoryInArena()
+            || nested_func->sizeOfData() > max_size_of_small_state;
+    }
+
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override;
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override

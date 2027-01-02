@@ -152,7 +152,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     if (!params->params.only_merge)
     {
         params->aggregator.prepareAggregateInstructions(
-            columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
+            columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder, &is_cancelled);
     }
 
     Aggregator::AggregateColumnsConstData aggregate_columns_data;
