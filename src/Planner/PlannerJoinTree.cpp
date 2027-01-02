@@ -2234,6 +2234,18 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     if (wrap_read_columns_in_subquery)
     {
         auto columns = table_expression_data.getColumns();
+
+        /// The query can use a column as `Nullable` because of `join_use_nulls` or `group_by_use_nulls`,
+        /// but the table is read with its own types.
+        const auto * wrapped_table = table_expression->as<TableNode>();
+        const auto & storage_snapshot
+            = wrapped_table ? wrapped_table->getStorageSnapshot() : table_expression->as<TableFunctionNode &>().getStorageSnapshot();
+        for (auto & column : columns)
+        {
+            if (auto table_column = storage_snapshot->tryGetSampleColumn(column.name))
+                column.type = table_column->type;
+        }
+
         table_expression = buildSubqueryToReadColumnsFromTableExpression(columns, table_expression, query_context);
 
         /** Once wrapped, this table is read by the nested planner, so keep its `PREWHERE` with that read.

@@ -1,0 +1,53 @@
+totals, local tables
+1	1
+2	1
+\N	2
+
+0	2
+totals, ROLLUP
+1	2
+2	2
+\N	4
+
+0	4
+totals, CUBE
+1	2	2
+1	\N	2
+2	3	2
+2	\N	2
+\N	2	2
+\N	3	2
+\N	\N	4
+
+0	0	4
+totals, GLOBAL JOIN
+1	2
+2	2
+\N	4
+
+0	4
+map in WHERE
+1	2
+2	2
+\N	4
+lambda that captures the key
+1	[]	2
+1	[2,3]	2
+2	[]	2
+2	[3,4]	2
+\N	[]	4
+map in ON, LEFT JOIN
+1
+1
+2
+2
+map in ON, Distributed right table
+1
+1
+2
+2
+map in ON, GLOBAL RIGHT JOIN, the left table is read through a subquery
+1	1
+1	1
+2	2
+2	2
