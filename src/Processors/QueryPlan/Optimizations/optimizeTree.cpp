@@ -16,6 +16,7 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
+#include <Processors/QueryPlan/Optimizations/joinRuntimeFilterKeyPath.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
@@ -445,6 +446,13 @@ void optimizeTreeSecondPass(
     /// Join runtime filters are registered and found in the lookup of the thread's query context, so they need a query.
     const bool add_join_runtime_filters = optimization_settings.enable_join_runtime_filters && CurrentThread::tryGetQueryContext();
     bool join_runtime_filters_were_added = false;
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    /// The filters created for a small probe side, to check where they are pushed down to.
+    VectorWithMemoryTracking<RuntimeFiltersKeptForKeyPath> runtime_filters_kept_for_key_path;
+    auto * kept_for_key_path = &runtime_filters_kept_for_key_path;
+#else
+    VectorWithMemoryTracking<RuntimeFiltersKeptForKeyPath> * kept_for_key_path = nullptr;
+#endif
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
@@ -458,7 +466,7 @@ void optimizeTreeSecondPass(
             /// (reordered, runtime-filtered) join shape and clones a fragment, which only `JoinStepLogical`
             /// supports, and lazy materialization for joins reads the join expressions from it.
             if (add_join_runtime_filters)
-                join_runtime_filters_were_added |= tryAddJoinRuntimeFilter(frame_node, nodes, optimization_settings);
+                join_runtime_filters_were_added |= tryAddJoinRuntimeFilter(frame_node, nodes, optimization_settings, kept_for_key_path);
         });
 
     /// Only a reference turns a `CommonSubplanStep` into a step that can be executed, so one whose references
@@ -478,6 +486,10 @@ void optimizeTreeSecondPass(
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
         if (join_runtime_filters_were_added)
             traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+        checkRuntimeFiltersKeptForKeyPath(root, runtime_filters_kept_for_key_path, optimization_settings);
+#endif
 
         /// After the `__applyFilter` conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
