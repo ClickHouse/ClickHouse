@@ -35,6 +35,10 @@ namespace FailPoints
 static std::pair<Block, Block> getHeaders(const StorageSnapshotPtr & storage_snapshot)
 {
     auto non_virtual_header = storage_snapshot->metadata->getSampleBlockNonMaterialized();
+    /// Formats do not return rows without columns, so without ordinary columns the `EPHEMERAL` ones are parsed.
+    if (!non_virtual_header.columns())
+        non_virtual_header = storage_snapshot->metadata->getSampleBlockInsertable();
+
     auto virtual_header = storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
 
     return {non_virtual_header, virtual_header};

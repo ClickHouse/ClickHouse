@@ -491,6 +491,40 @@ def test_nats_materialized_column_direct_select(nats_cluster):
     assert TSV(instance.query("SELECT key, value2 FROM test.view")) == TSV("2\t21")
 
 
+def test_nats_without_ordinary_columns(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64 EPHEMERAL, value UInt64 MATERIALIZED key + 1)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow',
+                     nats_row_delimiter = '\\n',
+                     nats_commit_on_select = 1
+            SQL SECURITY DEFINER;
+        CREATE TABLE test.view (value UInt64)
+            ENGINE = MergeTree()
+            ORDER BY value;
+        """
+    )
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 10})]))
+    # Retries until the table is connected: `wait_for_table_is_ready` cannot do it, `SELECT *` has no columns here.
+    result = instance.query_with_retry("SELECT _subject, value FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000", retry_count=60)
+    assert TSV(result) == TSV("test_subject\t11")
+
+    instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT value FROM test.nats")
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 20})]))
+    nats_helpers.wait_query_result(instance, "SELECT sum(value) FROM test.view", 21)
+
+
 def test_nats_protobuf(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
