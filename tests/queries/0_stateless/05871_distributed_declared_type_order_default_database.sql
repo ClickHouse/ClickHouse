@@ -14,13 +14,22 @@ DROP TABLE IF EXISTS dist_str_05871;
 DROP TABLE IF EXISTS dist_nullable_05871;
 DROP TABLE IF EXISTS dist_mixed_05871;
 DROP TABLE IF EXISTS dist_explicit_05871;
+DROP TABLE IF EXISTS dist_wide_05871;
+DROP TABLE IF EXISTS dist_wide_explicit_05871;
+DROP TABLE IF EXISTS dist_varied_05871;
 DROP TABLE IF EXISTS t_str_05871;
+DROP TABLE IF EXISTS t_w_05871;
+DROP TABLE IF EXISTS t_keys_05871;
 DROP TABLE IF EXISTS shard_0.t_05871;
 DROP TABLE IF EXISTS shard_1.t_05871;
 DROP TABLE IF EXISTS shard_0.u_05871;
 DROP TABLE IF EXISTS shard_1.u_05871;
 DROP TABLE IF EXISTS shard_0.m_05871;
 DROP TABLE IF EXISTS shard_1.m_05871;
+DROP TABLE IF EXISTS shard_0.w_05871;
+DROP TABLE IF EXISTS shard_1.w_05871;
+DROP TABLE IF EXISTS shard_0.v_05871;
+DROP TABLE IF EXISTS shard_1.v_05871;
 
 -- The same values on both shards.
 CREATE TABLE shard_0.t_05871 (s String) ENGINE = MergeTree ORDER BY s;
@@ -62,15 +71,51 @@ SELECT '-- the matching type still works';
 CREATE TABLE dist_str_05871 (s String) ENGINE = Distributed(test_cluster_two_shards_different_databases, '', t_05871);
 SELECT DISTINCT s FROM dist_str_05871 ORDER BY s DESC LIMIT 3;
 
+SELECT '-- a wider declared type is computed in the declared type on these replicas';
+CREATE TABLE shard_0.w_05871 (n UInt8) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE shard_1.w_05871 (n UInt8) ENGINE = MergeTree ORDER BY n;
+INSERT INTO shard_0.w_05871 VALUES (1);
+INSERT INTO shard_1.w_05871 VALUES (2);
+CREATE TABLE dist_wide_05871 (n UInt16) ENGINE = Distributed(test_cluster_two_shards_different_databases, '', w_05871);
+SELECT n, bitNot(n) FROM dist_wide_05871 ORDER BY n;
+SELECT max(n), bitNot(max(n)) FROM dist_wide_05871;
+CREATE TABLE t_w_05871 (n UInt8) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_w_05871 VALUES (1);
+CREATE TABLE dist_wide_explicit_05871 (n UInt16) ENGINE = Distributed(test_cluster_two_shards_different_databases, currentDatabase(), t_w_05871);
+SELECT max(n), bitNot(max(n)) FROM dist_wide_explicit_05871;
+
+SELECT '-- not cast when the tables of these replicas have the column in different types';
+CREATE TABLE shard_0.v_05871 (k UInt8, n UInt8) ENGINE = Memory;
+CREATE TABLE shard_1.v_05871 (k UInt8, n Nullable(UInt8)) ENGINE = Memory;
+INSERT INTO shard_0.v_05871 VALUES (1, 1);
+INSERT INTO shard_1.v_05871 VALUES (2, NULL);
+CREATE TABLE dist_varied_05871 (k UInt8, n Nullable(UInt16)) ENGINE = Distributed(test_cluster_two_shards_different_databases, '', v_05871);
+CREATE TABLE t_keys_05871 (k UInt8) ENGINE = Memory;
+INSERT INTO t_keys_05871 VALUES (1), (2), (3);
+SELECT t_keys_05871.k, dist_varied_05871.n.null
+FROM dist_varied_05871 RIGHT JOIN t_keys_05871 ON dist_varied_05871.k = t_keys_05871.k
+WHERE dist_varied_05871.k IS NOT NULL
+ORDER BY t_keys_05871.k
+SETTINGS join_use_nulls = 1; -- { serverError UNKNOWN_IDENTIFIER }
+
 DROP TABLE dist_int8_05871;
 DROP TABLE dist_str_05871;
 DROP TABLE dist_nullable_05871;
 DROP TABLE dist_mixed_05871;
 DROP TABLE dist_explicit_05871;
+DROP TABLE dist_wide_05871;
+DROP TABLE dist_wide_explicit_05871;
+DROP TABLE dist_varied_05871;
 DROP TABLE t_str_05871;
+DROP TABLE t_w_05871;
+DROP TABLE t_keys_05871;
 DROP TABLE shard_0.t_05871;
 DROP TABLE shard_1.t_05871;
 DROP TABLE shard_0.u_05871;
 DROP TABLE shard_1.u_05871;
 DROP TABLE shard_0.m_05871;
 DROP TABLE shard_1.m_05871;
+DROP TABLE shard_0.w_05871;
+DROP TABLE shard_1.w_05871;
+DROP TABLE shard_0.v_05871;
+DROP TABLE shard_1.v_05871;
