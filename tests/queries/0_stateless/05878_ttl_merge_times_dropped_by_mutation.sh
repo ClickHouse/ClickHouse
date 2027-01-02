@@ -86,5 +86,15 @@ restart
 insert_and_merge 40
 ttl_delete_merges 'rewritten ttl.txt without the setting'
 
+# Without the setting, a RENAME COLUMN that moves the column TTL information to the new name writes `ttl.txt` again without the time.
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_ttl_merge_times_mutation ADD COLUMN c UInt64 MATERIALIZED 0 TTL d + INTERVAL 1 YEAR"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_ttl_merge_times_mutation MATERIALIZE TTL SETTINGS mutations_sync = 2"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_ttl_merge_times_mutation MODIFY SETTING persist_ttl_merge_times = 0"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_ttl_merge_times_mutation RENAME COLUMN c TO c_renamed SETTINGS mutations_sync = 2"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t_ttl_merge_times_mutation MODIFY SETTING persist_ttl_merge_times = 1"
+restart
+insert_and_merge 50
+ttl_delete_merges 'ttl.txt rewritten by RENAME COLUMN without the setting'
+
 $CLICKHOUSE_CLIENT -q "SELECT key FROM t_ttl_merge_times_mutation ORDER BY key"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_ttl_merge_times_mutation"
