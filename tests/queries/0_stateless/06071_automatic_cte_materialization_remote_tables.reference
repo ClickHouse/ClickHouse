@@ -1,0 +1,16 @@
+-- a CTE reading a plain table on the shards is materialized
+1
+0	2	2
+1	4	4
+-- the totals of a view read on the shards are kept
+n	c	b.n	b.c
+0	2	0	2
+1	2	1	2
+
+0	4	0	4
+-- the totals of a table function read on the shards are kept
+n	c	b.n	b.c
+0	2	0	2
+1	2	1	2
+
+0	4	0	4

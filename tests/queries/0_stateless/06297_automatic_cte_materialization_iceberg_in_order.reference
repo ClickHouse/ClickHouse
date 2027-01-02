@@ -1,0 +1,6 @@
+sorted, in order: inlined
+0
+sorted, not in order: materialized
+1
+unsorted, in order: materialized
+1

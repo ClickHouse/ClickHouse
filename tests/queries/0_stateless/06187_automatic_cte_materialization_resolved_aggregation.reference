@@ -1,0 +1,8 @@
+lambda named as an aggregate function
+0
+0
+0
+real aggregate function stays materialized
+1
+unused column needed only for interpolated rows
+0	0

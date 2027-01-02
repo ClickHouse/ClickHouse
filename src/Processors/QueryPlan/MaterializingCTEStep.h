@@ -116,6 +116,9 @@ public:
     /// node can be spliced out of the plan.
     bool eraseCTEs(const MaterializedCTESet & ctes_to_erase);
 
+    [[nodiscard]] bool hasCTEs() const { return !ctes.empty(); }
+    [[nodiscard]] const VectorWithMemoryTracking<MaterializedCTEPtr> & getCTEs() const { return ctes; }
+
 private:
     void updateOutputHeader() override { output_header = getInputHeaders().front(); }
 
