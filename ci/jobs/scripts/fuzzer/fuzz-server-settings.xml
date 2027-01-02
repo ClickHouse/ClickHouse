@@ -12,9 +12,16 @@
         <allow_commit_order_projection>1</allow_commit_order_projection>
         <!-- `support_phrase_search` in a text index definition -->
         <enable_text_index_phrase_search>1</enable_text_index_phrase_search>
+        <!-- `scoring` in a text index definition -->
+        <allow_experimental_text_index_scoring>1</allow_experimental_text_index_scoring>
         <!-- `is_deleted` column of ReplacingMergeTree and `OPTIMIZE ... CLEANUP` -->
         <allow_experimental_replacing_merge_with_cleanup>1</allow_experimental_replacing_merge_with_cleanup>
         <enable_adaptive_codec_selection>1</enable_adaptive_codec_selection>
+        <!-- Vector indexes on ReplacingMergeTree etc. `SELECT ... FINAL` may return wrong results with them -->
+        <allow_vector_similarity_index_in_specialized_merge_tree>1</allow_vector_similarity_index_in_specialized_merge_tree>
+        <!-- Projections on ReplacingMergeTree etc., and `DELETE FROM` on tables with projections. The default is `throw` -->
+        <deduplicate_merge_projection_mode>rebuild</deduplicate_merge_projection_mode>
+        <lightweight_mutation_projection_mode>rebuild</lightweight_mutation_projection_mode>
     </merge_tree>
     <!-- Definitions to be used by BuzzHouse -->
     <!-- TODO: Enable back after the issue with `assertHasValidVersionMetadata` will be fixed:

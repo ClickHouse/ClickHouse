@@ -149,7 +149,7 @@ void MergeTreeReaderStream::init()
     else if (uncompressed_cache)
     {
         auto buffer = std::make_unique<CachedCompressedReadBuffer>(
-            pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name),
+            data_part_storage->getDiskName() + ":" + pathToGenericString(fs::path(data_part_storage->getFullPath()) / view_file_name),
             [this, estimated_sum_mark_range_bytes, read_settings, data_file_name, view_file_name, set_initial_bounds]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
             {
