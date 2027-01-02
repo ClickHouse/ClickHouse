@@ -95,6 +95,10 @@ struct SelectQueryOptions
     /// Overrides `Context::isCompoundTableIdentifierQualificationAllowed` for a query analyzed from an AST; unset keeps the context's value.
     std::optional<bool> allow_compound_table_identifier_qualification;
 
+    /// The query is printed from a query tree the initiator of the read already optimized, so only the passes that keep
+    /// the header run.
+    bool query_tree_already_optimized = false;
+
     SelectQueryOptions( /// NOLINT(google-explicit-constructor)
         QueryProcessingStage::Enum stage = QueryProcessingStage::Complete,
         size_t subquery_depth_ = 0,
