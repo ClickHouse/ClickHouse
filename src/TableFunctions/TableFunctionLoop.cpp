@@ -7,6 +7,7 @@
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Common/Exception.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -27,6 +28,18 @@ namespace DB
     }
     namespace
     {
+        /// The database (empty if there is none) and the table of `loop(table)` or `loop(database.table)`.
+        /// A name quoted as a whole is split at its dot too.
+        std::pair<String, String> splitTableName(const String & name)
+        {
+            const size_t dot_pos = name.find('.');
+            if (dot_pos == String::npos)
+                return {"", name};
+            if (name.find('.', dot_pos + 1) != String::npos)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "There are more than one dot");
+            return {name.substr(0, dot_pos), name.substr(dot_pos + 1)};
+        }
+
         class TableFunctionLoop : public ITableFunction
         {
         public:
@@ -40,9 +53,20 @@ namespace DB
             /// could name another table then. A table function in `loop(f(...))` is evaluated by the caller.
             void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override
             {
-                if (!ast_function.arguments || ast_function.arguments->children.size() != 2)
+                if (!ast_function.arguments)
                     return;
                 auto & args = ast_function.arguments->children;
+                if (args.size() == 1)
+                {
+                    /// The caller takes an identifier of one part for a table of the current database.
+                    const auto * identifier = args[0]->as<ASTIdentifier>();
+                    if (!identifier || !identifier->isShort() || !identifier->name().contains('.'))
+                        return;
+                    const auto [database_name, table_name] = splitTableName(identifier->name());
+                    args = {make_intrusive<ASTLiteral>(database_name), make_intrusive<ASTLiteral>(table_name)};
+                }
+                if (args.size() != 2)
+                    return;
                 args[0] = evaluateConstantExpressionForDatabaseName(args[0], context);
                 args[1] = evaluateConstantExpressionOrIdentifierAsLiteral(args[1], context);
             }
@@ -85,20 +109,7 @@ namespace DB
         {
             if (const auto * id = args[0]->as<ASTIdentifier>())
             {
-                String id_name = id->name();
-
-                size_t dot_pos = id_name.find('.');
-                if (dot_pos != String::npos && id_name.find('.', dot_pos + 1) != String::npos)
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "There are more than one dot");
-                if (dot_pos != String::npos)
-                {
-                    loop_database_name = id_name.substr(0, dot_pos);
-                    loop_table_name = id_name.substr(dot_pos + 1);
-                }
-                else
-                {
-                    loop_table_name = id_name;
-                }
+                std::tie(loop_database_name, loop_table_name) = splitTableName(id->name());
             }
             else if (const auto * /*func*/ _ = args[0]->as<ASTFunction>())
             {
