@@ -1,0 +1,21 @@
+-- filter
+1
+1
+1
+0
+0
+-- range comparisons
+1
+1
+1
+-- LowCardinality
+1
+1
+-- projection
+a	1	1
+b	0	0
+a	1	1
+b	0	0
+-- IN made of equals
+1
+1

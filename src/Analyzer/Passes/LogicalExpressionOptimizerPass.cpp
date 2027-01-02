@@ -11,6 +11,8 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -19,9 +21,12 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -47,6 +52,8 @@ namespace Setting
     extern const SettingsUInt64 optimize_min_inequality_conjunction_chain_length;
     extern const SettingsBool optimize_extract_common_expressions;
     extern const SettingsBool optimize_and_compare_chain;
+    extern const SettingsBool optimize_push_down_not;
+    extern const SettingsBool transform_null_in;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -365,13 +372,32 @@ static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
 /// it is compared with. A `Date` compared with a `DateTime` is converted to the time point of its midnight, and two dates
 /// can have the same one in a time zone that skipped a day (`2011-12-30` and `2011-12-31` in `Pacific/Apia`), so a date
 /// converted from the time point does not stand for every date equal to it. A comparison of such a pair decides nothing
-/// in the rewrites.
+/// in the rewrites. The same holds for such a pair inside an `Array`, a `Tuple` or a `Map`.
 static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
 {
     const auto expression = removeNullable(removeLowCardinality(expression_type));
     const auto constant = removeNullable(removeLowCardinality(constant_type));
     const WhichDataType which_expression(expression);
     const WhichDataType which_constant(constant);
+    if (which_expression.isArray() && which_constant.isArray())
+        return isConstantComparedInTypeOfExpression(
+            typeid_cast<const DataTypeArray &>(*expression).getNestedType(),
+            typeid_cast<const DataTypeArray &>(*constant).getNestedType());
+    if (which_expression.isMap() && which_constant.isMap())
+        return isConstantComparedInTypeOfExpression(
+            typeid_cast<const DataTypeMap &>(*expression).getNestedType(),
+            typeid_cast<const DataTypeMap &>(*constant).getNestedType());
+    if (which_expression.isTuple() && which_constant.isTuple())
+    {
+        const auto & expression_elements = typeid_cast<const DataTypeTuple &>(*expression).getElements();
+        const auto & constant_elements = typeid_cast<const DataTypeTuple &>(*constant).getElements();
+        if (expression_elements.size() != constant_elements.size())
+            return false;
+        for (size_t i = 0; i < expression_elements.size(); ++i)
+            if (!isConstantComparedInTypeOfExpression(expression_elements[i], constant_elements[i]))
+                return false;
+        return true;
+    }
     if (which_expression.isFixedString() || which_constant.isFixedString() || which_constant.isEnum())
         return expression->equals(*constant);
     if (which_expression.isString())
@@ -496,6 +522,52 @@ static std::optional<ComparisonFunction> toComparisonFunction(const String & nam
     if (it == name_to_function.end())
         return std::nullopt;
     return it->second;
+}
+
+/// The function that returns the negation of `name` for the same arguments, also where the result is NULL: `notEquals`
+/// for `equals`, for example. The order comparisons are the negation of each other only for values that are all ordered,
+/// see `isTotallyOrderedType`: both `x < y` and `x >= y` are false for a NaN.
+static std::string_view tryGetOppositeFunctionName(std::string_view name)
+{
+    static const std::unordered_map<std::string_view, std::string_view> opposite_functions =
+    {
+        {"equals", "notEquals"},
+        {"notEquals", "equals"},
+        {"less", "greaterOrEquals"},
+        {"greaterOrEquals", "less"},
+        {"greater", "lessOrEquals"},
+        {"lessOrEquals", "greater"},
+        {"in", "notIn"},
+        {"notIn", "in"},
+        {"globalIn", "globalNotIn"},
+        {"globalNotIn", "globalIn"},
+        {"nullIn", "notNullIn"},
+        {"notNullIn", "nullIn"},
+        {"globalNullIn", "globalNotNullIn"},
+        {"globalNotNullIn", "globalNullIn"},
+        {"isNull", "isNotNull"},
+        {"isNotNull", "isNull"},
+        {"like", "notLike"},
+        {"notLike", "like"},
+        {"ilike", "notILike"},
+        {"notILike", "ilike"},
+        {"empty", "notEmpty"},
+        {"notEmpty", "empty"},
+    };
+
+    auto it = opposite_functions.find(name);
+    return it == opposite_functions.end() ? std::string_view{} : it->second;
+}
+
+/// Whether `NOT f(...)` is written as the opposite function. It is for a function with a negation in its name, which
+/// becomes the function without it, and for an order comparison, which becomes the other one. The other way round is
+/// not done: `NOT (x = 1)` and `NOT (x IN (1, 2))` stay. Whatever takes a filter (an index, an external database,
+/// a data lake) knows `equals` and `in` best, and can do less with `notEquals` or `notIn` than with their negation.
+static bool isNegationPushedIntoFunction(std::string_view name)
+{
+    return name == "notEquals" || name == "less" || name == "lessOrEquals" || name == "greater" || name == "greaterOrEquals"
+        || name == "notIn" || name == "globalNotIn" || name == "notNullIn" || name == "globalNotNullIn"
+        || name == "isNull" || name == "isNotNull" || name == "notLike" || name == "notILike" || name == "notEmpty";
 }
 
 static bool isLessThanCompare(ComparisonFunction f)
@@ -629,19 +701,60 @@ struct ComparisonFilterInfo
     bool modified = false;
 };
 
-/// Use a single `Field` type per expression so map lookups agree with `accurateEquals` and `accurateLess`.
+/// One `Field` type per expression, so that the lookups in the map, which is ordered by the type of `Field` first,
+/// agree with `accurateEquals` and `accurateLess`. A `Bool` column constant may be stored as `Types::Bool` (strict
+/// conversion) or as an integer `Field` (boundary folding). A `DateTime` literal stores unsigned seconds, while a `Date`
+/// converted to midnight gives signed seconds: every value of a type other than `UInt64` fits in `Int64`. The same holds
+/// for the elements of an `Array`, a `Tuple` or a `Map`, so the key is canonicalized recursively.
 static Field canonicalizeNotEqualsKey(const Field & value, const DataTypePtr & expr_type)
 {
-    /// A `Bool` constant may come from strict conversion or integer boundary folding.
-    if (value.getType() == Field::Types::Bool)
-        return Field(static_cast<UInt64>(value.safeGet<bool>()));
+    const auto type = removeLowCardinalityAndNullable(expr_type);
 
-    /// A `DateTime` literal stores unsigned seconds, while converting a `Date` to midnight gives
-    /// signed seconds. All `DateTime` values fit in `Int64`, which also preserves pre-epoch bounds.
-    if (value.getType() == Field::Types::UInt64 && isDateTime(removeNullable(expr_type)))
-        return Field(static_cast<Int64>(value.safeGet<UInt64>()));
+    if (value.getType() == Field::Types::Array)
+    {
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        {
+            Array result;
+            for (const auto & element : value.safeGet<Array>())
+                result.push_back(canonicalizeNotEqualsKey(element, array_type->getNestedType()));
+            return result;
+        }
+        return value;
+    }
 
-    return value;
+    if (value.getType() == Field::Types::Tuple)
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+        const auto & elements = value.safeGet<Tuple>();
+        if (!tuple_type || tuple_type->getElements().size() != elements.size())
+            return value;
+        Tuple result;
+        for (size_t i = 0; i < elements.size(); ++i)
+            result.push_back(canonicalizeNotEqualsKey(elements[i], tuple_type->getElement(i)));
+        return result;
+    }
+
+    if (value.getType() == Field::Types::Map)
+    {
+        const auto * map_type = typeid_cast<const DataTypeMap *>(type.get());
+        if (!map_type)
+            return value;
+        Map result;
+        for (const auto & key_value : value.safeGet<Map>())
+        {
+            const auto & pair = key_value.safeGet<Tuple>();
+            result.push_back(Tuple{
+                canonicalizeNotEqualsKey(pair.at(0), map_type->getKeyType()),
+                canonicalizeNotEqualsKey(pair.at(1), map_type->getValueType())});
+        }
+        return result;
+    }
+
+    Field result = value.getType() == Field::Types::Bool ? Field(static_cast<UInt64>(value.safeGet<bool>())) : value;
+    if (result.getType() == Field::Types::UInt64 && !isUInt64(type)
+        && result.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        result = Field(static_cast<Int64>(result.safeGet<UInt64>()));
+    return result;
 }
 
 /// Filters of one expression, split so that long `x != c1 AND x != c2 AND ...` chains stay linear:
@@ -695,6 +808,92 @@ static bool isParsedDifferentlyByComparison(
     return tryConvertFieldToType(constant_node->getValue(), *expr_type, constant_type.get(), format_settings) != converted_value;
 }
 
+static const DateLUTImpl * tryGetTimeZoneOfTimePoint(const DataTypePtr & type)
+{
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(type.get()))
+        return &date_time->getTimeZone();
+    if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
+        return &date_time64->getTimeZone();
+    return nullptr;
+}
+
+/// An exact round trip of a constant between a date and a time point does not prove that the converted value stands
+/// for the comparison with the original constant:
+/// - `Date32` is compared with a `DateTime` or `DateTime64` as a `DateTime64` in the session time zone, while the
+///   constant is converted in the zone of the time point (issue #145587);
+/// - two dates can start at the same instant, around a skipped calendar day, such as 2011-12-30 in `Pacific/Apia`,
+///   so a date converted from the instant stands for both of them (issue #145552).
+static bool isConvertedTimePointComparedAsOriginal(const DataTypePtr & expr_type, const DataTypePtr & from_type, const Field & converted)
+{
+    const auto expression = removeLowCardinalityAndNullable(expr_type);
+    const auto constant = removeLowCardinalityAndNullable(from_type);
+
+    if (isDate32(expression) || isDate32(constant))
+    {
+        const auto * time_zone = tryGetTimeZoneOfTimePoint(isDate32(expression) ? constant : expression);
+        if (time_zone && time_zone != &DateLUT::instance())
+            return false;
+    }
+
+    if (isDateOrDate32(expression))
+    {
+        const auto * time_zone = tryGetTimeZoneOfTimePoint(constant);
+        if (!time_zone)
+            return true;
+        const auto day = converted.getType() == Field::Types::UInt64
+            ? static_cast<Int64>(converted.safeGet<UInt64>())
+            : converted.safeGet<Int64>();
+        const auto start = time_zone->fromDayNum(ExtendedDayNum(static_cast<Int32>(day)));
+        if (time_zone->fromDayNum(ExtendedDayNum(static_cast<Int32>(day - 1))) == start
+            || time_zone->fromDayNum(ExtendedDayNum(static_cast<Int32>(day + 1))) == start)
+            return false;
+    }
+
+    return true;
+}
+
+static bool isTemporalType(const DataTypePtr & type)
+{
+    const WhichDataType which(type);
+    return which.isDateOrDate32() || which.isDateTimeOrDateTime64() || which.isTime() || which.isTime64();
+}
+
+/// Whether an element of a composite constant (inside an `Array`, a `Tuple` or a `Map`) is a date or a time of another
+/// type than the matching element of the expression. The exact conversion of a composite constant converts its elements
+/// without their source types, so an `Array(Date)` converted to `Array(DateTime)` keeps the day numbers as if they were
+/// seconds, and the converted value does not stand for the constant. The scalars are checked by the callers, and a
+/// constant of another kind, such as a `String`, is parsed with the types of the expression.
+static bool hasTemporalElementOfOtherType(const DataTypePtr & expression_type, const DataTypePtr & constant_type, bool nested)
+{
+    const auto expression = removeLowCardinalityAndNullable(expression_type);
+    const auto constant = removeLowCardinalityAndNullable(constant_type);
+    if (const auto * expression_array = typeid_cast<const DataTypeArray *>(expression.get()))
+    {
+        const auto * constant_array = typeid_cast<const DataTypeArray *>(constant.get());
+        return constant_array && hasTemporalElementOfOtherType(expression_array->getNestedType(), constant_array->getNestedType(), true);
+    }
+    if (const auto * expression_map = typeid_cast<const DataTypeMap *>(expression.get()))
+    {
+        const auto * constant_map = typeid_cast<const DataTypeMap *>(constant.get());
+        return constant_map
+            && (hasTemporalElementOfOtherType(expression_map->getKeyType(), constant_map->getKeyType(), true)
+                || hasTemporalElementOfOtherType(expression_map->getValueType(), constant_map->getValueType(), true));
+    }
+    if (const auto * expression_tuple = typeid_cast<const DataTypeTuple *>(expression.get()))
+    {
+        const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant.get());
+        if (!constant_tuple)
+            return false;
+        if (constant_tuple->getElements().size() != expression_tuple->getElements().size())
+            return true;
+        for (size_t i = 0; i < expression_tuple->getElements().size(); ++i)
+            if (hasTemporalElementOfOtherType(expression_tuple->getElement(i), constant_tuple->getElement(i), true))
+                return true;
+        return false;
+    }
+    return nested && (isTemporalType(expression) || isTemporalType(constant)) && !expression->equals(*constant);
+}
+
 /// Try to convert a constant to the expression's (column) type using strict (lossless) conversion.
 /// Returns the converted Field if successful, or std::nullopt if the conversion is lossy or fails.
 static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant_node, const DataTypePtr & expr_type, const ContextPtr & context)
@@ -704,9 +903,17 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     if (from_type->equals(*expr_type))
         return constant_node->getValue();
 
+    /// A `String` compared with a `FixedString` is padded with zero bytes, so `s = toFixedString('a', 2)` holds for both
+    /// `'a'` and `'a\0'`: no converted value stands for the comparison (issue #116850).
+    if (!isConstantComparedInTypeOfExpression(expr_type, from_type) || hasTemporalElementOfOtherType(expr_type, from_type, false))
+        return std::nullopt;
+
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
     if (converted.isNull() || isParsedDifferentlyByComparison(constant_node, expr_type, converted, context))
+        return std::nullopt;
+
+    if (!isConvertedTimePointComparedAsOriginal(expr_type, from_type, converted))
         return std::nullopt;
 
     return converted;
@@ -1189,6 +1396,15 @@ static AddComparisonFilterResult addComparisonFilter(
     /// A converted constant is not an exact orderable point for a `Variant` expression, so it must not
     /// drive pruning. Staying opaque also vetoes the global fold-to-false collapse.
     if (anyInTypeTree(*expr_type, [](const IDataType & type) { return isVariant(type); }))
+    {
+        filter_map[expression].opaque_filters.push_back(std::move(new_filter));
+        return AddComparisonFilterResult::ADDED;
+    }
+
+    /// The ranges are decided by the order of `Field`, which is not the order of the comparison functions for some types,
+    /// e.g. a `NULL` inside an array is the greatest element for the functions and the least one for `Field`.
+    if (new_filter.function != ComparisonFunction::EQUALS && new_filter.function != ComparisonFunction::NOT_EQUALS
+        && (!isComparedInTheOrderOfFields(expr_type) || !isComparedInTheOrderOfFields(new_filter.constant_node->getResultType())))
     {
         filter_map[expression].opaque_filters.push_back(std::move(new_filter));
         return AddComparisonFilterResult::ADDED;
@@ -2353,6 +2569,9 @@ public:
 
         if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN)
         {
+            /// Before the children are visited, so that every later rewrite sees the conditions without `not`.
+            tryPushDownNot(node);
+
             auto * function_node = node->as<FunctionNode>();
             if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
                 && !chainReadsGroupByKey(*function_node, node))
@@ -2536,6 +2755,120 @@ private:
             const auto * nested = argument->template as<FunctionNode>();
             return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
         });
+    }
+
+    /** Pushes the negation of `NOT x` down where the result is better for what reads the expression:
+      *   `NOT (a OR b)` -> `NOT a AND NOT b` (De Morgan's law): the operands of a conjunction are moved to PREWHERE,
+      *       pushed down to the sides of a join and analyzed by the comparison rewrites one by one;
+      *   `NOT f(...)` -> `g(...)` for a function `f` with a negation in its name or an order comparison:
+      *       `NOT (a != b)` -> `a = b`, `NOT (a NOT IN s)` -> `a IN s`, `NOT (a < b)` -> `a >= b`;
+      *   `NOT NOT a` -> `a` for `a` that is 0 or 1.
+      * It is not pushed down where the result is not better: `NOT (a AND b)` stays, as a disjunction gives nothing,
+      * and so do `NOT (a = b)` and `NOT (a IN s)`, see `isNegationPushedIntoFunction`.
+      * The result has the type and the value of the original function, so it applies outside of filters too.
+      */
+    void tryPushDownNot(QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || function_node->getFunctionName() != "not" || function_node->getArguments().getNodes().size() != 1
+            || !getSettings()[Setting::optimize_push_down_not])
+            return;
+
+        /// After aggregation an expression equal to a key is read from the key, so it is neither taken apart nor created:
+        /// with filled-in keys a new expression equal to a key would read the filled-in value instead of computing its own.
+        if (readsGroupByKey(node) || isKeptAsWritten(node))
+            return;
+
+        auto negation = tryNegate(function_node->getArguments().getNodes().front());
+        if (negation && negation->getResultType()->equals(*node->getResultType()))
+            node = std::move(negation);
+    }
+
+    /// Returns an expression that has the value of `NOT node` with the negation pushed down, or nullptr if it is not
+    /// pushed into `node`. Only the type of the outermost one is checked by the caller: inside `and` only the truth value matters.
+    QueryTreeNodePtr tryNegate(const QueryTreeNodePtr & node)
+    {
+        checkStackSize();
+
+        /// The arguments of a key are gone after aggregation, so an expression that is read from a key is not taken apart.
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isOrdinaryCall() || !function_node->getParameters().getNodes().empty()
+            || readsGroupByKey(node))
+            return nullptr;
+
+        const auto & function_name = function_node->getFunctionName();
+        const auto & arguments = function_node->getArguments().getNodes();
+
+        if (function_name == "not" && arguments.size() == 1)
+        {
+            /// `not` returns 0 or 1 for any number, so its argument replaces `NOT NOT` only if it is 0 or 1 itself.
+            const auto * argument_function = arguments.front()->as<FunctionNode>();
+            const auto argument_function_base = argument_function ? argument_function->getFunction() : nullptr;
+            return argument_function_base && argument_function_base->isBooleanValued() ? arguments.front() : nullptr;
+        }
+
+        QueryTreeNodes negated_arguments;
+        String negated_function_name;
+        if (function_name == "or")
+        {
+            negated_function_name = "and";
+            negated_arguments.reserve(arguments.size());
+            for (const auto & argument : arguments)
+            {
+                auto negated_argument = tryNegate(argument);
+                if (!negated_argument)
+                {
+                    /// The negation stays in front of the operand.
+                    auto not_node = std::make_shared<FunctionNode>("not");
+                    not_node->markAsOperator();
+                    not_node->getArguments().getNodes().push_back(argument);
+                    resolveOrdinaryFunctionNodeByName(*not_node, "not", getContext());
+                    negated_argument = std::move(not_node);
+                }
+                negated_arguments.push_back(std::move(negated_argument));
+            }
+        }
+        else
+        {
+            if (!isNegationPushedIntoFunction(function_name))
+                return nullptr;
+            negated_function_name = tryGetOppositeFunctionName(function_name);
+            if (negated_function_name.empty())
+                return nullptr;
+
+            const bool is_order_comparison = toComparisonFunction(function_name) && function_name != "equals" && function_name != "notEquals";
+            /// The set of the `in` functions is a constant, a table or a subquery, which has no type of its own.
+            const size_t arguments_with_type = function_name == "in" || function_name.ends_with("In") ? 1 : arguments.size();
+            for (size_t i = 0; i < arguments_with_type; ++i)
+            {
+                /// A `Variant` or `Dynamic` value is compared within its own alternative, which the two functions need not do alike.
+                const auto & argument = arguments[i];
+                const auto & type = argument->getResultType();
+                if (type->hasDynamicStructure() || anyInTypeTree(*type, [](const IDataType & nested) { return isVariant(nested); }))
+                    return nullptr;
+
+                if (!is_order_comparison || isTotallyOrderedType(removeNullable(removeLowCardinality(type))))
+                    continue;
+
+                /// A float constant is ordered with every other value unless it is a NaN.
+                const auto * constant = argument->as<ConstantNode>();
+                if (!constant || constant->getValue().getType() != Field::Types::Float64 || isNaN(constant->getValue().safeGet<Float64>()))
+                    return nullptr;
+            }
+
+            /// `transform_null_in` renames the `in` family during resolution, which every pass runs after:
+            /// a shard that analyzes the query again must find the name it would produce itself.
+            if (getSettings()[Setting::transform_null_in] && getNullInFunctionName(negated_function_name) != negated_function_name)
+                return nullptr;
+
+            negated_arguments = arguments;
+        }
+
+        auto negation = std::make_shared<FunctionNode>(negated_function_name);
+        negation->markAsOperator(function_node->isOperator());
+        negation->getArguments().getNodes() = std::move(negated_arguments);
+        resolveOrdinaryFunctionNodeByName(*negation, negated_function_name, getContext());
+        return negation;
     }
 
     /** Factors the disjuncts that several conjuncts of a filter share out of them, if what is left of the conjuncts

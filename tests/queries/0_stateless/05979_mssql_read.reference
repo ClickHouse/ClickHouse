@@ -218,7 +218,7 @@ five
 1
 query: SELECT TOP (2) "id" FROM "numbers"
 query: SELECT "id" FROM "numbers" WHERE "id" >= 4
-query: SELECT "id" FROM "numbers" WHERE ("id" IN (1, 2, 7)) OR (NOT ("id" < 5))
+query: SELECT "id" FROM "numbers" WHERE ("id" IN (1, 2, 7)) OR ("id" >= 5)
 query: SELECT "id", "name" FROM "numbers" WHERE "name" IS NULL
 query: SELECT "id", "name" FROM "numbers" WHERE "name" = 'two'
 query: SELECT "name" FROM "numbers" WHERE ("name" = N'it''s ünï') OR ("name" IN ('a', 'b'))
@@ -263,10 +263,10 @@ query: SELECT "c_int" FROM "types" WHERE "c_int" IS NULL
 0
 -2147483648
 query: SELECT "c_datetime2_7" FROM "types"
-query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ("c_datetime2_7" < '2024-03-12T01:30:00') AND (NOT ("c_datetime2_7" < '2024-03-07T12:00:00'))
+query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ("c_datetime2_7" < '2024-03-12T01:30:00') AND ("c_datetime2_7" >= '2024-03-07T12:00:00')
 query: SELECT "c_int", "c_datetime", "c_smalldatetime" FROM "types" WHERE ("c_datetime" >= '2024-11-01T00:00:00') AND ("c_smalldatetime" > '2024-11-02T23:59:00')
 query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ("c_datetime2_7" = '2024-06-10T01:30:00') OR ("c_datetime2_7" < '2024-03-07T01:30:00')
-query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ('2024-03-08T01:30:00' < "c_datetime2_7") AND (NOT ('2024-03-12T03:30:00' <= "c_datetime2_7"))
+query: SELECT "c_int", "c_datetime2_7" FROM "types" WHERE ('2024-03-08T01:30:00' < "c_datetime2_7") AND ('2024-03-12T03:30:00' > "c_datetime2_7")
 --- A string that stands for other strings of the server, or that cannot be written into a query, is not compared by the server
 1
 1
@@ -287,7 +287,7 @@ query: SELECT "name" FROM "numbers"
 5
 query: SELECT "id" FROM "numbers" WHERE ("id" > 2) AND (1 = 1)
 query: SELECT "id" FROM "numbers" WHERE ("id" < 2) OR (1 = 0)
-query: SELECT "id" FROM "numbers" WHERE NOT (("id" > 2) OR (1 = 0))
+query: SELECT "id" FROM "numbers" WHERE ("id" <= 2) AND (1 = 1)
 query: SELECT "id" FROM "numbers" WHERE "id" > 2
 query: SELECT "id" FROM "numbers"
 query: SELECT "id" FROM "numbers" WHERE "id" > 2
