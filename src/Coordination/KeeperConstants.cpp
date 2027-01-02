@@ -83,6 +83,11 @@
     M(TLSServerHandshakes) \
     M(TLSServerHandshakeMicroseconds) \
     M(TLSServerHandshakeErrors) \
+    M(TLSServerHandshakesTLSv1) \
+    M(TLSServerHandshakesTLSv1_1) \
+    M(TLSServerHandshakesTLSv1_2) \
+    M(TLSServerHandshakesTLSv1_3) \
+    M(TLSServerHandshakesOtherVersion) \
 \
     M(RealTimeMicroseconds) \
     M(UserTimeMicroseconds) \
