@@ -4372,24 +4372,6 @@ size_t Reader::memoryEstimateLimit() const
     return std::min(watermark, MAX_ALLOCATION_SIZE / 4) + 1;
 }
 
-namespace
-{
-
-/// May read `verdicts[verdicts.size()]`, which is in the padding.
-void narrowFilterByVerdicts(IColumnFilter & filter, IColumnFilterView verdicts)
-{
-    size_t verdict_idx = 0;
-    for (auto & row : filter)
-    {
-        const bool passed = row != 0;
-        row = passed ? verdicts.data()[verdict_idx] : 0;
-        verdict_idx += passed;
-    }
-    chassert(verdict_idx == verdicts.size(), fmt::format("{} verdicts for {} passing rows", verdicts.size(), verdict_idx));
-}
-
-}
-
 /// A gap of failing values up to this size is decoded and dropped rather than skipped.
 static constexpr size_t max_gap_bytes_to_coalesce = 128;
 /// Wider values cost more to copy again when dropping the gap than the skip saves.
@@ -6037,7 +6019,10 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
         /// Expand the filter to correspond to all column subchunk rows, rather than only rows that
         /// passed previous filters (previous prewhere steps).
         if (row_subgroup.filter.rows_pass != row_subgroup.filter.rows_total)
-            narrowFilterByVerdicts(row_subgroup.filter.filter, filter);
+        {
+            chassert(countBytesInFilter(row_subgroup.filter.filter) == filter.size());
+            combineFiltersInPlace(row_subgroup.filter.filter, filter);
+        }
         else
         {
             auto mut_col = IColumn::mutate(std::move(filter_column));

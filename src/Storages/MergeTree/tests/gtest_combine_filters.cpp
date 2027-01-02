@@ -11,9 +11,8 @@
 
 using namespace DB;
 
-/* The combineFilters function from MergeTreeRangeReader.cpp could be optimized with Intel's AVX512VBMI2 intrinsic,
- * _mm512_mask_expandloadu_epi8. And these tests are added to ensure that the vectorized code outputs the exact results
- * as the original scalar code when the required hardware feature is supported on the device.
+/* The `combineFilters` function from `MergeTreeRangeReader.cpp` is vectorized. These tests are added to ensure that
+ * the vectorized code outputs the exact results as the original scalar code.
  *
  * To avoid the contingency of the all-one/all-zero sequences, this test fills in the filters with alternating 1s and
  * 0s so that only the 4i-th (i is a non-negative integer) elements in the combined filter equals 1s and others are 0s.

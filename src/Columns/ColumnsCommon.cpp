@@ -3,6 +3,8 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Common/HashTable/HashSet.h>
+#include <base/simd_intrinsics.h>
+#include <array>
 #include <bit>
 #include <cstring>
 #include <optional>
@@ -84,6 +86,90 @@ size_t countBytesInFilterWithNull(IColumn::FilterView filt, const UInt8 * null_m
         count += (*pos != 0 && *null_pos == 0);
 
     return count;
+}
+
+/* For each 8-bit mask of non-zero bytes of the first filter, `combine_filters_expand_table` holds a byte shuffle control
+ * that moves the next bytes of the second filter to the set positions. The control byte 0x80 yields zero for both
+ * `pshufb` (high bit set) and `tbl` (index out of range), also after adding up to 8 to it.
+ *
+ * Do not replace this with `_pdep_u64`: it is microcoded on AMD Zen 1 and Zen 2, where it is slower than the scalar loop.
+ *
+ * The shuffle is `SIMD::shuffleBytes` (`pshufb` or `tbl`). Other targets keep the scalar loop: a per-lane
+ * `source[control[i]]` loop in place of the shuffle is ~2x slower (the table layout also assumes little-endian).
+ *
+ * Both filters have the padding of `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
+ */
+#if defined(__SSSE3__) || CH_SIMD_ARM
+static constexpr auto combine_filters_expand_table = []
+{
+    std::array<UInt64, 256> table{};
+    for (size_t mask = 0; mask < 256; ++mask)
+    {
+        UInt64 source_index = 0;
+        for (size_t i = 0; i < 8; ++i)
+        {
+            if ((mask >> i) & 1)
+            {
+                table[mask] |= source_index << (8 * i);
+                ++source_index;
+            }
+            else
+                table[mask] |= static_cast<UInt64>(0x80) << (8 * i);
+        }
+    }
+    return table;
+}();
+
+inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
+{
+    while (first_end - first_begin >= 64)
+    {
+        UInt64 mask = bytes64MaskToBits64Mask(first_begin);
+        for (size_t i = 0; i < 4; ++i, mask >>= 16)
+        {
+            UInt64 low = mask & 0xFF;
+            UInt64 high = (mask >> 8) & 0xFF;
+            /// The second half takes its bytes after the ones taken by the first half.
+            UInt64x2 control = {
+                combine_filters_expand_table[low],
+                combine_filters_expand_table[high] + static_cast<UInt64>(std::popcount(low)) * 0x0101010101010101ULL};
+
+            UInt8x16 source;
+            SIMD::load(source, second_begin);
+            SIMD::store(first_begin, SIMD::shuffleBytes(source, __builtin_bit_cast(UInt8x16, control)));
+
+            first_begin += 16;
+            second_begin += std::popcount(mask & 0xFFFF);
+        }
+    }
+
+    for (/* empty */; first_begin < first_end; ++first_begin)
+    {
+        if (*first_begin)
+        {
+            *first_begin = *second_begin;
+            ++second_begin;
+        }
+    }
+}
+#endif
+
+void combineFiltersInPlace(IColumn::Filter & first, IColumn::FilterView second)
+{
+    const auto * second_data = second.data();
+
+#if defined(__SSSE3__) || CH_SIMD_ARM
+    combineFiltersImpl(first.begin(), first.end(), second_data);
+#else
+    for (auto & val : first)
+    {
+        if (val)
+        {
+            val = *second_data;
+            ++second_data;
+        }
+    }
+#endif
 }
 
 VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, IColumn::SelectorView selector)
