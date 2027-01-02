@@ -211,39 +211,22 @@ std::pair<DataTypes, std::vector<UInt64>> resolvePartitionTypes(
 {
     auto partition_fields = partition_spec.getArray(f_fields);
 
-    std::vector<Int32> source_ids;
-    std::vector<UInt64> truncate_widths;
-    for (size_t i = 0; i < partition_fields->size(); ++i)
-    {
-        auto field_object = partition_fields->getObject(static_cast<UInt32>(i));
-        auto field_source_id = field_object->getValue<Int32>(f_source_id);
-        source_ids.emplace_back(field_source_id);
-        auto transform = parseTransformAndArgument(field_object->getValue<String>("transform"));
-        UInt64 width = transform && transform->transform_name == "icebergTruncate" ? transform->argument.value_or(0) : 0;
-        truncate_widths.push_back(width <= (1ULL << 30) ? width : 0);
-    }
-
-    auto names_and_types = schema_processor.tryGetFieldsCharacteristics(schema_id, source_ids);
-    if (names_and_types.size() != source_ids.size())
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Could not resolve all partition source columns against schema {} (got {}/{} fields)",
-            schema_id,
-            names_and_types.size(),
-            source_ids.size());
-
-    Block block;
-    for (const auto & [name, type] : names_and_types)
-        block.insert(ColumnWithTypeAndName{nullptr, type, name});
-
-    SharedHeader sample_block = std::make_shared<const Block>(std::move(block));
     auto schema_fields = current_schema.getArray(f_fields);
-
     if (!schema_fields || schema_fields->size() == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not find key '{}' in schema {} or fields is empty", f_fields, schema_id);
 
-    ChunkPartitioner partitioner(partition_fields, schema_fields, context, sample_block);
-    return {partitioner.getTransformResultTypes(), std::move(truncate_widths)};
+    DataTypes types;
+    std::vector<UInt64> truncate_widths;
+    for (size_t i = 0; i < partition_fields->size(); ++i)
+    {
+        const auto field = partition_fields->getObject(static_cast<UInt32>(i));
+        const auto source = schema_processor.getFieldCharacteristics(schema_id, field->getValue<Int32>(f_source_id));
+        const PartitionTransform transform(field->getValue<String>(f_transform), source, context);
+        types.push_back(transform.transform_type);
+        const UInt64 width = transform.is_truncate ? transform.argument.value_or(0) : 0;
+        truncate_widths.push_back(width <= (1ULL << 30) ? width : 0);
+    }
+    return {std::move(types), std::move(truncate_widths)};
 }
 
 }

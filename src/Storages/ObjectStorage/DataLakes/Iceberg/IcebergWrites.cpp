@@ -566,7 +566,12 @@ void IcebergWriteSession::readLatestMetadata()
     header_with_sort_columns = std::make_shared<const Block>(std::move(extended_block_for_sorting));
 
     if (partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
-        partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, header_with_sort_columns);
+    {
+        auto & schema_processor = *persistent_table_components.schema_processor;
+        schema_processor.addIcebergTableSchema(current_schema);
+        partitioner.emplace(
+            partititon_spec->getArray(Iceberg::f_fields), schema_processor, static_cast<Int32>(current_schema_id), context, sample_block);
+    }
 
     /// partititon_spec is written into every manifest, which dereferences it.
     if (!partititon_spec)

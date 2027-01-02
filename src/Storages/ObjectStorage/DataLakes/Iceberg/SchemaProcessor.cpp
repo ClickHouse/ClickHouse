@@ -18,6 +18,7 @@
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
+#include <Core/Block.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
 #include <Functions/IFunction.h>
@@ -42,6 +43,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatFactory.h>
 
 #include <IO/ReadHelpers.h>
@@ -58,6 +60,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int NOT_IMPLEMENTED;
 extern const int BAD_ARGUMENTS;
 extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
@@ -1638,6 +1641,11 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetFieldIdByPath(Int32 schema_id
 {
     SharedLockGuard lock(mutex);
 
+    return tryGetFieldIdByPathUnlocked(schema_id, path);
+}
+
+std::optional<Int32> IcebergSchemaProcessor::tryGetFieldIdByPathUnlocked(Int32 schema_id, const Names & path) const
+{
     for (auto it = clickhouse_paths_by_source_ids.lower_bound({schema_id, std::numeric_limits<Int32>::min()});
          it != clickhouse_paths_by_source_ids.end() && it->first.first == schema_id;
          ++it)
@@ -1656,26 +1664,88 @@ bool IcebergSchemaProcessor::flatNameIdentifiesOneColumn(Int32 schema_id, const 
     return it != flat_name_counts.end() && it->second == 1;
 }
 
+/// Follow the same prefix order as `Block::findSubcolumnByName`. A literal dot can be part of a tuple element name.
+static std::optional<Names> resolveSubcolumnPath(const String & name, const auto & get_type)
+{
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        const auto type = get_type(column_name);
+        if (!type)
+            continue;
+        auto subcolumn = type->tryGetSubcolumnInfo(subcolumn_name);
+        if (!subcolumn)
+            continue;
+
+        Names path{String(column_name)};
+        for (const auto & substream : subcolumn->substreams_path)
+        {
+            if (substream.type == ISerialization::Substream::NullableElements)
+                continue;
+            if (substream.type != ISerialization::Substream::TupleElement)
+                return {};
+            path.push_back(substream.name_of_substream);
+        }
+        return path;
+    }
+    return {};
+}
+
 std::optional<Int32> IcebergSchemaProcessor::tryGetColumnIDByName(Int32 schema_id, const std::string & name) const
 {
     SharedLockGuard lock(mutex);
-
     auto it = clickhouse_ids_by_source_names.find({schema_id, name});
-    if (it == clickhouse_ids_by_source_names.end())
+    if (it != clickhouse_ids_by_source_names.end())
+        return it->second;
+    if (!name.contains('.'))
         return {};
-    return it->second;
+
+    auto schema = clickhouse_table_schemas_by_ids.find(schema_id);
+    if (schema == clickhouse_table_schemas_by_ids.end())
+        return {};
+
+    auto path = resolveSubcolumnPath(name, [&](std::string_view column_name)
+    {
+        const auto column = schema->second->tryGetByName(String(column_name));
+        return column ? column->type : DataTypePtr{};
+    });
+    if (!path)
+        return {};
+    return tryGetFieldIdByPathUnlocked(schema_id, *path);
 }
 
-NamesAndTypesList IcebergSchemaProcessor::tryGetFieldsCharacteristics(Int32 schema_id, const std::vector<Int32> & source_ids) const
+NameAndTypePair IcebergSchemaProcessor::resolvePartitionSource(Int32 schema_id, Int32 source_id, const Block & physical_header) const
+{
+    const auto path = getFieldPath(schema_id, source_id);
+    if (path.size() == 1)
+        return {path.front(), physical_header.getByName(path.front()).type};
+
+    /// A literal column added after the partition spec was created can hide the original tuple element.
+    const auto name = getFieldCharacteristics(schema_id, source_id).name;
+    auto get_type = [&](std::string_view column_name)
+    {
+        const auto * column = physical_header.findByName(column_name);
+        return column ? column->type : DataTypePtr{};
+    };
+    if (physical_header.has(name) || resolveSubcolumnPath(name, get_type) != path)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot write Iceberg partitions because '{}' does not resolve to source field ID {}",
+            name, source_id);
+    return {name, physical_header.getSubcolumnByName(name).type};
+}
+
+std::optional<NamesAndTypes> IcebergSchemaProcessor::tryGetPartitionSources(Int32 schema_id, const std::vector<Int32> & source_ids) const
 {
     SharedLockGuard lock(mutex);
 
-    NamesAndTypesList fields;
-    for (const auto & source_id : source_ids)
+    NamesAndTypes fields;
+    fields.reserve(source_ids.size());
+    for (Int32 source_id : source_ids)
     {
         auto it = clickhouse_types_by_source_ids.find({schema_id, source_id});
-        if (it != clickhouse_types_by_source_ids.end())
-            fields.push_back(it->second);
+        if (it == clickhouse_types_by_source_ids.end())
+            return std::nullopt;
+        fields.push_back(it->second);
     }
     return fields;
 }
@@ -1806,9 +1876,6 @@ DataTypePtr IcebergSchemaProcessor::getComplexTypeFromObject(
                 element_types.push_back(getFieldType(field, f_type, required, current_full_name, current_path, true));
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_types_by_source_ids)
                 [{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, element_types.back()};
-
-                TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_ids_by_source_names)
-                [{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
 
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_paths_by_source_ids)
                 [{schema_id, field->getValue<Int32>(f_id)}] = current_path;
@@ -2469,6 +2536,23 @@ ColumnNameToFieldId IcebergSchemaProcessor::traverseSchema(Poco::JSON::Array::Pt
             (*struct_paths)[cur_name] = "";
     }
     return result;
+}
+
+std::optional<Int64> IcebergSchemaProcessor::findUnmappedFieldId(const Poco::JSON::Array::Ptr & schema, const ColumnMapper & mapper)
+{
+    std::optional<Int64> missing_id;
+    for (UInt32 i = 0; i < schema->size() && !missing_id; ++i)
+    {
+        const auto field = schema->getObject(i);
+        forEachFieldId(
+            field->get(f_type), field->getValue<Int64>(f_id),
+            [&](Int64 field_id, const Poco::Dynamic::Var &)
+            {
+                if (!missing_id && !mapper.getFieldIdToClickHouseName().contains(field_id))
+                    missing_id = field_id;
+            });
+    }
+    return missing_id;
 }
 
 Int64 IcebergSchemaProcessor::getMaxFieldId(Poco::JSON::Array::Ptr schema)
