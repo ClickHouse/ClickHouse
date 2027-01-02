@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <fmt/ranges.h>
 
@@ -182,7 +183,7 @@ void SchemaConverter::prepareForReading()
     top_level_field_ids.emplace();
     for (size_t i = 0; i < top_level_columns; ++i)
     {
-        top_level_column_starts.push_back({.schema_idx = schema_idx, .primitive_column_idx = primitive_column_idx});
+        top_level_column_starts.push_back({.schema_idx = schema_idx, .primitive_column_idx = primitive_column_idx, .inferred = {}});
         TraversalNode node;
         processSubtree(node);
         addFieldIdOfLevel(*node.element, top_level_field_ids);
@@ -2115,14 +2116,40 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
         pos, tuple->levels, tuple->leaves_start, tuple->leaves_end, tuple->name, element_type, std::move(missing_default));
 }
 
+const SchemaConverter::InferredTopLevelColumn & SchemaConverter::getInferredColumn(TopLevelColumnStart & column) const
+{
+    if (column.inferred)
+        return *column.inferred;
+    InferredTopLevelColumn & inferred = column.inferred.emplace();
+
+    ReadOptions probe_options = options;
+    probe_options.format.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
+    probe_options.schema_inference_force_not_nullable = false;
+    SchemaConverter probe(file_footer, probe_options, /*sample_block_=*/ nullptr, geo_columns);
+    probe.schema_idx = column.schema_idx;
+    probe.primitive_column_idx = column.primitive_column_idx;
+    TraversalNode probe_node;
+    probe_node.requested = true;
+    probe.processSubtree(probe_node);
+    if (!probe_node.output_idx.has_value())
+        return inferred;
+
+    const OutputColumnInfo & output = probe.output_columns.at(*probe_node.output_idx);
+    inferred.name = output.name;
+    inferred.type = output.output_type;
+    for (auto & name : inferred.type->getSubcolumnNames())
+        inferred.subcolumn_names[boost::to_lower_copy(name)].push_back(std::move(name));
+    return inferred;
+}
+
 bool SchemaConverter::addSubcolumnOfNode(size_t pos)
 {
     const ColumnWithTypeAndName & request = sample_block->getByPosition(pos);
 
     /// The longest top-level column whose name and a dot start the requested name.
-    const TopLevelColumnStart * root = nullptr;
+    TopLevelColumnStart * root = nullptr;
     bool ambiguous = false;
-    for (const auto & candidate : top_level_column_starts)
+    for (auto & candidate : top_level_column_starts)
     {
         const parq::SchemaElement & element = file_metadata.schema.at(candidate.schema_idx);
         if (request.name.size() <= element.name.size() + 1 || request.name[element.name.size()] != '.')
@@ -2146,40 +2173,27 @@ bool SchemaConverter::addSubcolumnOfNode(size_t pos)
             ErrorCodes::DUPLICATE_COLUMN, "There are multiple columns with name `{}` in the parquet file",
             file_metadata.schema.at(root->schema_idx).name);
 
-    /// The type of the column as schema inference gives it, with the NULLs of the file and without the fields that cannot be read.
-    ReadOptions probe_options = options;
-    probe_options.format.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
-    probe_options.schema_inference_force_not_nullable = false;
-    SchemaConverter probe(file_footer, probe_options, /*sample_block_=*/ nullptr, geo_columns);
-    probe.schema_idx = root->schema_idx;
-    probe.primitive_column_idx = root->primitive_column_idx;
-    TraversalNode probe_node;
-    probe_node.requested = true;
-    probe.processSubtree(probe_node);
-    if (!probe_node.output_idx.has_value())
+    const InferredTopLevelColumn & inferred = getInferredColumn(*root);
+    if (!inferred.type)
         return false;
-    const String root_name = probe.output_columns.at(*probe_node.output_idx).name;
-    const DataTypePtr root_type = probe.output_columns.at(*probe_node.output_idx).output_type;
+    const String & root_name = inferred.name;
+    const DataTypePtr & root_type = inferred.type;
 
     /// The rest of the name must be a subcolumn of that type, in the spelling of the file.
     const String requested_rest = request.name.substr(root_name.size() + 1);
-    const Names subcolumn_names = root_type->getSubcolumnNames();
-    String rest;
-    if (std::find(subcolumn_names.begin(), subcolumn_names.end(), requested_rest) != subcolumn_names.end())
-        rest = requested_rest;
-    else if (matchesCaseInsensitively(file_metadata.schema.at(root->schema_idx)))
-    {
-        for (const auto & name : subcolumn_names)
-        {
-            if (!boost::iequals(name, requested_rest))
-                continue;
-            if (!rest.empty() && rest != name)
-                throw Exception(ErrorCodes::DUPLICATE_COLUMN, "There are multiple columns with name `{}` in the parquet file", request.name);
-            rest = name;
-        }
-    }
-    if (rest.empty())
+    const auto found_names = inferred.subcolumn_names.find(boost::to_lower_copy(requested_rest));
+    if (found_names == inferred.subcolumn_names.end())
         return false;
+    const Names & spellings = found_names->second;
+    String rest = requested_rest;
+    if (std::ranges::find(spellings, requested_rest) == spellings.end())
+    {
+        if (!matchesCaseInsensitively(file_metadata.schema.at(root->schema_idx)))
+            return false;
+        rest = spellings.front();
+        if (std::ranges::any_of(spellings, [&](const String & name) { return name != rest; }))
+            throw Exception(ErrorCodes::DUPLICATE_COLUMN, "There are multiple columns with name `{}` in the parquet file", request.name);
+    }
 
     /// The node that the read of the subcolumn by the query (not by the structure) reads.
     NamesAndTypesList list{NameAndTypePair(root_name, rest, root_type, root_type->getSubcolumnType(rest))};

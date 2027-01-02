@@ -290,11 +290,23 @@ private:
     };
     VectorWithMemoryTracking<AbsentListElement> absent_list_elements;
 
+    /// A top-level column as schema inference gives it, with the NULLs of the file and without the fields that cannot be read.
+    struct InferredTopLevelColumn
+    {
+        String name;
+        /// nullptr if schema inference skips the column.
+        DataTypePtr type;
+        /// The names of the static subcolumns of the type by their lowercase form.
+        UnorderedMapWithMemoryTracking<String, Names> subcolumn_names;
+    };
+
     /// Where each top-level column starts: its schema element and its first primitive column.
     struct TopLevelColumnStart
     {
         size_t schema_idx = 0;
         size_t primitive_column_idx = 0;
+        /// Filled at most once per file, see getInferredColumn.
+        std::optional<InferredTopLevelColumn> inferred;
     };
     VectorWithMemoryTracking<TopLevelColumnStart> top_level_column_starts;
 
@@ -347,6 +359,8 @@ private:
     /// `s.m.keys`), reads the node it is a subcolumn of as schema inference types it (map keys or values, and what is inside
     /// them: alone and, where it can be built, with the requested type), outputs the subcolumn and returns true.
     bool addSubcolumnOfNode(size_t pos);
+
+    const InferredTopLevelColumn & getInferredColumn(TopLevelColumnStart & column) const;
 
     /// If the requested column at `pos` is inside the elements of a list of absent_list_elements, outputs it as arrays sized
     /// like the list of the defaults that the elements of the column have in NULL elements of the list, and returns true.

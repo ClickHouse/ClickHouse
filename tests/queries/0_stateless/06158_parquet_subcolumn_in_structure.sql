@@ -133,3 +133,11 @@ SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.s
 SETTINGS schema_inference_make_columns_nullable = 0, input_format_null_as_default = 0;
 SELECT * FROM file(currentDatabase() || '_ns.parquet', Parquet, 'id UInt64, `p.size` UInt64 DEFAULT 42') ORDER BY id
 SETTINGS schema_inference_make_columns_nullable = 0;
+
+-- Several names below one column, one of them missing. Names that differ only by case: the exact spelling is read, another one is ambiguous.
+INSERT INTO FUNCTION file(currentDatabase() || '_case.parquet', Parquet)
+SELECT number AS id, tuple([1, 2], [3])::Tuple(n Array(Int32), N Array(Int32)) AS s FROM numbers(2);
+SELECT * FROM file(currentDatabase() || '_case.parquet', Parquet, 'id UInt64, `s.n.size0` UInt64, `s.zz` UInt8 DEFAULT 7, `s.N.size0` UInt64') ORDER BY id
+SETTINGS input_format_parquet_case_insensitive_column_matching = 1;
+SELECT * FROM file(currentDatabase() || '_case.parquet', Parquet, 'id UInt64, `s.n.SIZE0` UInt64') ORDER BY id
+SETTINGS input_format_parquet_case_insensitive_column_matching = 1; -- { serverError DUPLICATE_COLUMN }
