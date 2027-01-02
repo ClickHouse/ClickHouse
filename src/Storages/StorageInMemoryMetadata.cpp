@@ -847,7 +847,7 @@ NameSet StorageInMemoryMetadata::getStorageColumnsRequiredForKeys() const
     {
         for (const auto & name : required)
         {
-            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
                 result.insert(column->getNameInStorage());
             else
                 result.insert(name);

@@ -993,7 +993,7 @@ static void validateUpdateColumns(
     /// The sign column may be a subcolumn, so recomputing the column it belongs to changes it as well.
     for (const auto & key_column : key_columns)
     {
-        if (auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, key_column))
+        if (auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, key_column))
             key_storage_columns.insert(column->getNameInStorage());
     }
     for (const auto & column_name : updated_columns)
@@ -1041,8 +1041,8 @@ static void validateUpdateColumns(
             /// Check if we have a subcolumn of this column as a key column.
             for (const auto & key_column : key_columns)
             {
-                auto column = storage_columns.getColumnOrSubcolumn(GetColumnsOptions::All, key_column);
-                if (column.isSubcolumn() && column_name == column.getNameInStorage())
+                auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, key_column);
+                if (column && column->isSubcolumn() && column_name == column->getNameInStorage())
                     throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN, "Cannot UPDATE column {} because its subcolumn {} is a key column", backQuote(column_name), backQuote(key_column));
             }
         }
