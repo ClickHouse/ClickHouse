@@ -596,20 +596,28 @@ if (USE_NATIVE_TABLEGEN)
 endif()
 
 #
-# TableGen macros
+# TableGen helper
 #
 # Note: GEN_FLAGS should be passed as a CMake list (semicolon-separated) for multiple flags
-macro(tablegen_generate TARGET_NAME TD_FILE GEN_FLAGS OUTPUT_FILE)
+function(tablegen_generate TARGET_NAME TD_FILE GEN_FLAGS OUTPUT_FILE)
+    get_filename_component(TD_DIR "${TD_FILE}" DIRECTORY)
     set(OUTPUT_PATH "${LLVM_BINARY_DIR}/${OUTPUT_FILE}")
     get_filename_component(OUTPUT_DIR "${OUTPUT_PATH}" DIRECTORY)
     file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+
+    # The generators of the public headers are already linked into `llvm-min-tblgen`.
+    # In a cross build the host sub-build supplies only the full executable.
+    if(TARGET_NAME STREQUAL "COMMON" AND NOT USE_NATIVE_TABLEGEN)
+        set(LLVM_TABLEGEN_EXE "${LLVM_MIN_TABLEGEN_EXE}")
+        set(LLVM_TABLEGEN_DEPENDS llvm-min-tblgen)
+    endif()
 
     add_custom_command(
         OUTPUT "${OUTPUT_PATH}"
         COMMAND ${LLVM_TABLEGEN_EXE}
             ${GEN_FLAGS}
             -I "${LLVM_SOURCE_DIR}/include"
-            -I "${LLVM_SOURCE_DIR}/lib/Target/${LLVM_TARGET_ARCH}"
+            -I "${TD_DIR}"
             "${TD_FILE}"
             -o "${OUTPUT_PATH}"
         DEPENDS ${LLVM_TABLEGEN_DEPENDS} "${TD_FILE}"
@@ -617,7 +625,8 @@ macro(tablegen_generate TARGET_NAME TD_FILE GEN_FLAGS OUTPUT_FILE)
         COMMAND_EXPAND_LISTS
     )
     list(APPEND ${TARGET_NAME}_TABLEGEN_OUTPUTS "${OUTPUT_PATH}")
-endmacro()
+    set(${TARGET_NAME}_TABLEGEN_OUTPUTS "${${TARGET_NAME}_TABLEGEN_OUTPUTS}" PARENT_SCOPE)
+endfunction()
 
 #
 # Generate common TableGen outputs
@@ -689,57 +698,31 @@ tablegen_generate(COMMON "${OMP_TD}" "-gen-directive-impl" "include/llvm/Fronten
 #
 # TargetParser tablegen outputs (needed regardless of which arch we're building for)
 #
-# For these we need a modified tablegen_generate that uses different include dirs
-# Note: GEN_FLAGS should be passed as a CMake list (semicolon-separated) for multiple flags
-macro(tablegen_generate_target_parser TARGET_NAME TD_FILE GEN_FLAGS EXTRA_INCLUDES OUTPUT_FILE)
-    set(OUTPUT_PATH "${LLVM_BINARY_DIR}/${OUTPUT_FILE}")
-    get_filename_component(OUTPUT_DIR "${OUTPUT_PATH}" DIRECTORY)
-    file(MAKE_DIRECTORY "${OUTPUT_DIR}")
-
-    add_custom_command(
-        OUTPUT "${OUTPUT_PATH}"
-        COMMAND ${LLVM_TABLEGEN_EXE}
-            ${GEN_FLAGS}
-            -I "${LLVM_SOURCE_DIR}/include"
-            -I "${EXTRA_INCLUDES}"
-            "${TD_FILE}"
-            -o "${OUTPUT_PATH}"
-        DEPENDS ${LLVM_TABLEGEN_DEPENDS} "${TD_FILE}"
-        COMMENT "TableGen: ${OUTPUT_FILE}"
-        COMMAND_EXPAND_LISTS
-    )
-    list(APPEND ${TARGET_NAME}_TABLEGEN_OUTPUTS "${OUTPUT_PATH}")
-endmacro()
-
 # ARM target parser def
-tablegen_generate_target_parser(COMMON
+tablegen_generate(COMMON
     "${LLVM_SOURCE_DIR}/lib/Target/ARM/ARM.td"
     "-gen-arm-target-def"
-    "${LLVM_SOURCE_DIR}/lib/Target/ARM"
     "include/llvm/TargetParser/ARMTargetParserDef.inc"
 )
 
 # AArch64 target parser def
-tablegen_generate_target_parser(COMMON
+tablegen_generate(COMMON
     "${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64.td"
     "-gen-arm-target-def"
-    "${LLVM_SOURCE_DIR}/lib/Target/AArch64"
     "include/llvm/TargetParser/AArch64TargetParserDef.inc"
 )
 
 # RISCV target parser def
-tablegen_generate_target_parser(COMMON
+tablegen_generate(COMMON
     "${LLVM_SOURCE_DIR}/lib/Target/RISCV/RISCV.td"
     "-gen-riscv-target-def"
-    "${LLVM_SOURCE_DIR}/lib/Target/RISCV"
     "include/llvm/TargetParser/RISCVTargetParserDef.inc"
 )
 
 # PPC target features
-tablegen_generate_target_parser(COMMON
+tablegen_generate(COMMON
     "${LLVM_SOURCE_DIR}/lib/Target/PowerPC/PPC.td"
     "-gen-target-features"
-    "${LLVM_SOURCE_DIR}/lib/Target/PowerPC"
     "include/llvm/TargetParser/PPCGenTargetFeatures.inc"
 )
 
@@ -888,37 +871,32 @@ endif()
 if (LLVM_ENABLE_NVPTX)
     set(NVPTX_TD "${LLVM_SOURCE_DIR}/lib/Target/NVPTX/NVPTX.td")
 
-    tablegen_generate_target_parser(NVPTX "${NVPTX_TD}" "-gen-asm-writer" "${LLVM_SOURCE_DIR}/lib/Target/NVPTX" "lib/Target/NVPTX/NVPTXGenAsmWriter.inc")
-    tablegen_generate_target_parser(NVPTX "${NVPTX_TD}" "-gen-dag-isel" "${LLVM_SOURCE_DIR}/lib/Target/NVPTX" "lib/Target/NVPTX/NVPTXGenDAGISel.inc")
-    tablegen_generate_target_parser(NVPTX "${NVPTX_TD}" "-gen-instr-info" "${LLVM_SOURCE_DIR}/lib/Target/NVPTX" "lib/Target/NVPTX/NVPTXGenInstrInfo.inc")
-    tablegen_generate_target_parser(NVPTX "${NVPTX_TD}" "-gen-register-info" "${LLVM_SOURCE_DIR}/lib/Target/NVPTX" "lib/Target/NVPTX/NVPTXGenRegisterInfo.inc")
-    tablegen_generate_target_parser(NVPTX "${NVPTX_TD}" "-gen-sd-node-info" "${LLVM_SOURCE_DIR}/lib/Target/NVPTX" "lib/Target/NVPTX/NVPTXGenSDNodeInfo.inc")
-    tablegen_generate_target_parser(NVPTX "${NVPTX_TD}" "-gen-subtarget" "${LLVM_SOURCE_DIR}/lib/Target/NVPTX" "lib/Target/NVPTX/NVPTXGenSubtargetInfo.inc")
+    tablegen_generate(NVPTX "${NVPTX_TD}" "-gen-asm-writer" "lib/Target/NVPTX/NVPTXGenAsmWriter.inc")
+    tablegen_generate(NVPTX "${NVPTX_TD}" "-gen-dag-isel" "lib/Target/NVPTX/NVPTXGenDAGISel.inc")
+    tablegen_generate(NVPTX "${NVPTX_TD}" "-gen-instr-info" "lib/Target/NVPTX/NVPTXGenInstrInfo.inc")
+    tablegen_generate(NVPTX "${NVPTX_TD}" "-gen-register-info" "lib/Target/NVPTX/NVPTXGenRegisterInfo.inc")
+    tablegen_generate(NVPTX "${NVPTX_TD}" "-gen-sd-node-info" "lib/Target/NVPTX/NVPTXGenSDNodeInfo.inc")
+    tablegen_generate(NVPTX "${NVPTX_TD}" "-gen-subtarget" "lib/Target/NVPTX/NVPTXGenSubtargetInfo.inc")
 endif()
 
-# Combine all tablegen outputs
-set(ALL_TABLEGEN_OUTPUTS ${COMMON_TABLEGEN_OUTPUTS})
-if (LLVM_ENABLE_NVPTX)
-    list(APPEND ALL_TABLEGEN_OUTPUTS ${NVPTX_TABLEGEN_OUTPUTS})
-endif()
-if (ARCH_AMD64)
-    list(APPEND ALL_TABLEGEN_OUTPUTS ${X86_TABLEGEN_OUTPUTS})
-elseif (ARCH_AARCH64)
-    list(APPEND ALL_TABLEGEN_OUTPUTS ${AARCH64_TABLEGEN_OUTPUTS})
-elseif (ARCH_PPC64LE)
-    list(APPEND ALL_TABLEGEN_OUTPUTS ${PPC_TABLEGEN_OUTPUTS})
-elseif (ARCH_S390X)
-    list(APPEND ALL_TABLEGEN_OUTPUTS ${SYSTEMZ_TABLEGEN_OUTPUTS})
-elseif (ARCH_RISCV64)
-    list(APPEND ALL_TABLEGEN_OUTPUTS ${RISCV_TABLEGEN_OUTPUTS})
-elseif (ARCH_LOONGARCH64)
-    list(APPEND ALL_TABLEGEN_OUTPUTS ${LOONGARCH_TABLEGEN_OUTPUTS})
-endif()
+# Only the configured CPU backend has generated files. NVPTX can be enabled alongside it.
+set(BACKEND_TABLEGEN_OUTPUTS
+    ${X86_TABLEGEN_OUTPUTS} ${AARCH64_TABLEGEN_OUTPUTS} ${PPC_TABLEGEN_OUTPUTS}
+    ${SYSTEMZ_TABLEGEN_OUTPUTS} ${RISCV_TABLEGEN_OUTPUTS} ${LOONGARCH_TABLEGEN_OUTPUTS})
 
+set(ALL_TABLEGEN_OUTPUTS ${COMMON_TABLEGEN_OUTPUTS} ${BACKEND_TABLEGEN_OUTPUTS} ${NVPTX_TABLEGEN_OUTPUTS})
 add_custom_target(llvm_tablegen_outputs DEPENDS ${ALL_TABLEGEN_OUTPUTS})
 
 # Make sure GenVT.inc (generated by llvm-min-tblgen) is also a dependency
 add_dependencies(llvm_tablegen_outputs llvm_gen_vt)
+
+# With `CMP0154`, Ninja can keep generated headers in private file sets out of
+# dependent targets' build order. All consumers still need the headers in `include/llvm`.
+if (POLICY CMP0154 AND CMAKE_GENERATOR MATCHES "Ninja")
+    cmake_policy(SET CMP0154 NEW)
+    add_custom_target(llvm_common_tablegen_outputs DEPENDS ${COMMON_TABLEGEN_OUTPUTS})
+    add_dependencies(llvm_common_tablegen_outputs llvm_gen_vt)
+endif()
 
 #
 # Helper function to add LLVM library
@@ -945,7 +923,18 @@ function(add_llvm_library name)
     target_compile_definitions(${name} PRIVATE ${LLVM_COMPILE_DEFINITIONS})
 
     if(NOT ARG_NO_TABLEGEN)
-        add_dependencies(${name} llvm_tablegen_outputs)
+        if(TARGET llvm_common_tablegen_outputs)
+            add_dependencies(${name} llvm_common_tablegen_outputs)
+            if(name MATCHES "^LLVM${LLVM_TARGET_ARCH}")
+                target_sources(${name} PRIVATE FILE_SET backend TYPE HEADERS
+                    BASE_DIRS "${LLVM_BINARY_DIR}/lib/Target/${LLVM_TARGET_ARCH}" FILES ${BACKEND_TABLEGEN_OUTPUTS})
+            elseif(name MATCHES "^LLVMNVPTX")
+                target_sources(${name} PRIVATE FILE_SET backend TYPE HEADERS
+                    BASE_DIRS "${LLVM_BINARY_DIR}/lib/Target/NVPTX" FILES ${NVPTX_TABLEGEN_OUTPUTS})
+            endif()
+        else()
+            add_dependencies(${name} llvm_tablegen_outputs)
+        endif()
     endif()
 
     if(ARG_DEPENDS)
