@@ -335,14 +335,14 @@ static Block checkAndRemoveFilterColumn(Block result, size_t filter_column_posit
 
 using AlwaysFalseByEmptySet = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 
-static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked);
+static bool isAlwaysFalseByEmptySetCached(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked);
 
 static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
 {
     if (node->type != ActionsDAG::ActionType::FUNCTION)
         return false;
 
-    auto is_always_false = [&](const ActionsDAG::Node * child) { return isAlwaysFalseByEmptySet(child, checked); };
+    auto is_always_false = [&](const ActionsDAG::Node * child) { return isAlwaysFalseByEmptySetCached(child, checked); };
 
 #if USE_EMBEDDED_COMPILER
     if (node->is_function_compiled)
@@ -382,7 +382,7 @@ static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node, AlwaysFal
 }
 
 /// constant folding in prepare misses an empty set behind a Nullable argument - no constness at 0 rows
-static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
+static bool isAlwaysFalseByEmptySetCached(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
 {
     while (node->type == ActionsDAG::ActionType::ALIAS)
         node = node->children.at(0);
@@ -394,6 +394,12 @@ static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseBy
     bool always_false = isAlwaysFalseByEmptySetImpl(node, checked);
     checked.emplace(node, always_false);
     return always_false;
+}
+
+bool FilterTransform::isAlwaysFalseByEmptySet(const ActionsDAG & dag, const String & filter_column_name)
+{
+    AlwaysFalseByEmptySet checked;
+    return isAlwaysFalseByEmptySetCached(&dag.findInOutputs(filter_column_name), checked);
 }
 
 Block FilterTransform::transformHeader(
@@ -567,7 +573,7 @@ IProcessor::Status FilterTransform::prepare()
         {
             const auto & actions_dag = expression->getActionsDAG();
             AlwaysFalseByEmptySet checked;
-            always_false = isAlwaysFalseByEmptySet(actions_dag.getOutputs()[filter_column_position], checked);
+            always_false = isAlwaysFalseByEmptySetCached(actions_dag.getOutputs()[filter_column_position], checked);
 
             if (!always_false)
             {
