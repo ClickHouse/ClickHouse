@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
 
+#include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -85,6 +86,21 @@ ColumnsDescription getResultColumns(const PrometheusQueryTree & promql_tree, con
     }
 
     UNREACHABLE();
+}
+
+
+ResultType getResultTypeByColumns(const Block & result_header)
+{
+    /// Only vectors have tags. A range vector has no column with a timestamp: its timestamps are in an array of samples,
+    /// and the name of that column depends on the table version.
+    if (result_header.has(ColumnNames::Tags))
+        return result_header.has(ColumnNames::Timestamp) ? ResultType::INSTANT_VECTOR : ResultType::RANGE_VECTOR;
+
+    /// A string and a scalar differ in the type of the value.
+    if (isString(result_header.getByName(ColumnNames::Value).type))
+        return ResultType::STRING;
+
+    return ResultType::SCALAR;
 }
 
 }

@@ -13,13 +13,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 backup_name="${CLICKHOUSE_DATABASE}_table_function"
 
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE src AS url(concat('http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/', '?query=SELECT+1'), 'CSV', 'x String');
+    -- With a column list, the table function is stored and not the engine.
+    CREATE TABLE src (x String) AS url(concat('http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/', '?query=SELECT+1'), 'CSV', 'x String');
     CREATE TABLE copy AS src;
     BACKUP TABLE src TO Disk('backups', '${backup_name}') FORMAT Null;
     RESTORE TABLE src AS restored FROM Disk('backups', '${backup_name}') FORMAT Null;
 
-    -- Whether the definition still has the expression.
-    SELECT name, engine, position(create_table_query, 'concat') > 0
+    -- Whether the definition has the table function, and whether it still has the expression.
+    SELECT name, engine, position(create_table_query, ' AS url(') > 0, position(create_table_query, 'concat') > 0
     FROM system.tables WHERE database = currentDatabase() ORDER BY name;
 
     SELECT * FROM src UNION ALL SELECT * FROM copy UNION ALL SELECT * FROM restored;

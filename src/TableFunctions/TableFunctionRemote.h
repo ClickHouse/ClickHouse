@@ -58,7 +58,8 @@ private:
     void throwIfRowPolicyFiltersLocalTarget(const ContextPtr & context) const;
 
     /// Throws that a row policy filters the table `table_id`, which a table defined with `function_name` reads.
-    [[noreturn]] static void throwRowPolicyFiltersTable(const StorageID & table_id, const String & function_name);
+    /// The name of the table is not told if the user of `context` is not allowed to see the table.
+    [[noreturn]] static void throwRowPolicyFiltersTable(const StorageID & table_id, const String & function_name, const ContextPtr & context);
 
     /// Throws if a row policy of the user of `context` filters the table `table` (in the current database if it has no
     /// database), which a table defined with `function_name` reads on this server, or a table that it reads in its turn:
@@ -86,6 +87,17 @@ private:
     /// Calls `evaluateArgumentsOfTableDefinition` for each table function in `ast` that is not nested in a function of
     /// the `remote` family, which does it for its own target. Only a function at a position of a table function is one.
     static void evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context, bool is_table_function_position);
+
+    /// Qualifies with the current database of `context` the tables in `ast` (a target of a function of the `remote` family
+    /// with a local shard) that are named without a database: in the subqueries of `view` (whose common table expressions
+    /// are expanded first), in `loop(t)` and in `merge('regexp')`. The access to these tables is checked in the current
+    /// database, and the target is executed later with the credentials of the function, in another database. A nested
+    /// function of the `remote` family does it for its own target.
+    static void qualifyTablesOfTarget(ASTPtr & ast, const ContextPtr & context, bool is_table_function_position, bool inside_qualified_query);
+
+    /// Replaces the database and the table arguments of the table functions that read a table named by their arguments
+    /// (`mergeTreeIndex(database, table)` and the like) with their values, as they do in `parseArguments`.
+    static void evaluateNamesOfSourceTable(ASTFunction & function, const ContextPtr & context);
 
     std::string name;
     bool is_cluster_function;
