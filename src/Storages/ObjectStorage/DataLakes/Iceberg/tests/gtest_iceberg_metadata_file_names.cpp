@@ -47,6 +47,14 @@ TEST(IcebergMetadataFileNames, CatalogTableNameIsUniquePerCommit)
     EXPECT_NE(generateCatalogMetadataFileName(0), generateCatalogMetadataFileName(0));
 }
 
+/// A file named by a UUID alone carries no version, even when the UUID's first group is all digits.
+TEST(IcebergMetadataFileNames, UuidNameHasNoVersion)
+{
+    EXPECT_EQ(Iceberg::getMetadataFileAndVersion("s3://bucket/table/metadata/aabbccdd-aabb-4aab-aabb-aabbccddeeff.metadata.json").version, -1);
+    EXPECT_EQ(Iceberg::getMetadataFileAndVersion("s3://bucket/table/metadata/12345678-aabb-4aab-aabb-aabbccddeeff.metadata.json").version, -1);
+    EXPECT_EQ(Iceberg::getMetadataFileAndVersion("s3://bucket/table/metadata/12345678-aabb-4aab-aabb-aabbccddeeff.gz.metadata.json").version, -1);
+}
+
 TEST(IcebergMetadataFileNames, TableWithoutCatalogKeepsVersionedNames)
 {
     FileNamesGenerator generator("s3://bucket/table", /* use_uuid_in_metadata */ false, CompressionMethod::None, "Parquet");
