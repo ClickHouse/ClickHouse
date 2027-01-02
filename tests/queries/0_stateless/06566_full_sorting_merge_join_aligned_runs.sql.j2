@@ -1,0 +1,64 @@
+-- A merge join takes several matching keys at once when they are unique on both sides.
+-- Check runs of such keys of various lengths against a hash join.
+
+SET enable_parallel_replicas = 0, query_plan_join_swap_table = 'false';
+
+DROP TABLE IF EXISTS l;
+DROP TABLE IF EXISTS r;
+DROP TABLE IF EXISTS zeros;
+
+-- After every run of unique keys there is a key with three rows on the left and two on the right, or a key of one side only.
+{% for table, rows_after_run in [('l', '[3, 1, 0]'), ('r', '[2, 0, 1]')] -%}
+CREATE TABLE {{ table }} (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO {{ table }}
+WITH
+    [1, 2, 3, 63, 64, 65, 66, 129, 193, 200][intDiv(number, 3) + 1] AS run_length,
+    arrayConcat(range(run_length), arrayWithConstant({{ rows_after_run }}[number % 3 + 1], 999)) AS keys
+SELECT number * 1000 + keys[v], arrayJoin(arrayEnumerate(keys)) AS v FROM numbers(30);
+{% endfor -%}
+
+{% for kind in ['INNER', 'LEFT', 'RIGHT', 'FULL'] -%}
+SELECT '{{ kind }}', 'hash', count(), sum(cityHash64(l.k, l.v, r.k, r.v)) FROM l {{ kind }} JOIN r ON l.k = r.k SETTINGS join_algorithm = 'hash';
+{% for block_size in [2, 64, 65, 1000, 65536] -%}
+SELECT '{{ kind }}', {{ block_size }}, count(), sum(cityHash64(l.k, l.v, r.k, r.v)) FROM l {{ kind }} JOIN r ON l.k = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_block_size = {{ block_size }};
+{% endfor -%}
+{% endfor -%}
+
+{% for name, left_key, right_key in [
+    ('UInt16', 'k::UInt16', 'k::UInt16'),
+    ('UInt32', 'k::UInt32', 'k::UInt32'),
+    ('UInt128', 'k::UInt128', 'k::UInt128'),
+    ('FixedString', "leftPad(toString(k), 5, '0')::FixedString(5)", "leftPad(toString(k), 5, '0')::FixedString(5)"),
+    ('Decimal', 'k::Decimal64(3)', 'k::Decimal64(3)'),
+    ('Decimal of different scales', 'k::Decimal64(3)', 'k::Decimal64(5)'),
+    ('LowCardinality', "leftPad(toString(k), 5, '0')::LowCardinality(FixedString(5))", "leftPad(toString(k), 5, '0')::FixedString(5)"),
+    ('Nullable', 'if(k >= 29100, NULL, k)', 'if(k >= 29100, NULL, k)'),
+] -%}
+{% for algorithm in ['hash', 'full_sorting_merge'] -%}
+SELECT '{{ name }}', '{{ algorithm }}', count(), sum(cityHash64(l.k, l.v, r.k, r.v))
+FROM (SELECT {{ left_key }} AS k, v FROM l) AS l JOIN (SELECT {{ right_key }} AS k, v FROM r) AS r ON l.k = r.k
+SETTINGS join_algorithm = '{{ algorithm }}';
+{% endfor -%}
+{% endfor -%}
+
+-- One of two key columns decides where a run ends: the second one, or the first one because the second one never changes.
+{% for name, k1, k2 in [
+    ('two columns', 'intDiv(k, 3000)', 'k % 3000'),
+    ('two columns, the second one has one byte', 'intDiv(k, 200)::UInt16', '(k % 200)::UInt8'),
+    ('two columns, the second one is the same everywhere', 'k', 'k * 0 + 7'),
+] -%}
+{% for algorithm in ['hash', 'full_sorting_merge'] -%}
+SELECT '{{ name }}', '{{ algorithm }}', count(), sum(cityHash64(l.k1, l.k2, l.v, r.k1, r.k2, r.v))
+FROM (SELECT {{ k1 }} AS k1, {{ k2 }} AS k2, v FROM l) AS l JOIN (SELECT {{ k1 }} AS k1, {{ k2 }} AS k2, v FROM r) AS r ON l.k1 = r.k1 AND l.k2 = r.k2
+SETTINGS join_algorithm = '{{ algorithm }}';
+{% endfor -%}
+{% endfor -%}
+
+-- Negative and positive zeros are equal but have different bytes.
+CREATE TABLE zeros (k Float64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO zeros VALUES (-1), (-0.), (0.), (1);
+SELECT 'Float64', l.k, r.k FROM zeros AS l JOIN zeros AS r ON l.k = r.k ORDER BY toString(l.k), toString(r.k) SETTINGS join_algorithm = 'full_sorting_merge';
+
+DROP TABLE l;
+DROP TABLE r;
+DROP TABLE zeros;
