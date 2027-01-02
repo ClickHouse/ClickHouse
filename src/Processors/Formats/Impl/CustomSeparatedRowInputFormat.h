@@ -115,6 +115,8 @@ private:
     bool ignore_spaces;
     const bool needs_row_end_lookup;
     const bool is_row_end_exact;
+    /// The settings make the text `TabSeparated`, so a row ends at the first unescaped line feed.
+    bool skip_row_to_line_feed = false;
     size_t columns = 0;
     const char default_csv_delimiter;
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;

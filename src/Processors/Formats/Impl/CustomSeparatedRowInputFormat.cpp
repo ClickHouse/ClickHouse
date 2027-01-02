@@ -8,6 +8,7 @@
 #include <Formats/registerWithNamesAndTypes.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
+#include <base/find_symbols.h>
 
 #include <algorithm>
 
@@ -162,6 +163,11 @@ CustomSeparatedFormatReader::CustomSeparatedFormatReader(
     , is_row_end_exact(isRowEndExact(format_settings_))
     , default_csv_delimiter(format_settings_.csv.delimiter)
 {
+    const auto & custom = format_settings_.custom;
+    skip_row_to_line_feed = !ignore_spaces
+        && (custom.escaping_rule == EscapingRule::Escaped || custom.escaping_rule == EscapingRule::Raw)
+        && custom.field_delimiter == "\t" && custom.row_before_delimiter.empty()
+        && custom.row_after_delimiter == "\n" && custom.row_between_delimiter.empty();
 }
 
 void CustomSeparatedFormatReader::skipPrefixBeforeHeader()
@@ -380,6 +386,29 @@ VectorWithMemoryTracking<String> CustomSeparatedFormatReader::readRowImpl()
 
 void CustomSeparatedFormatReader::skipRow()
 {
+    /// Values are not parsed, as in `TabSeparated` `count()`.
+    if (skip_row_to_line_feed)
+    {
+        const bool is_raw = format_settings.custom.escaping_rule == EscapingRule::Raw;
+        ReadBuffer & istr = *buf;
+        while (!istr.eof())
+        {
+            char * pos = is_raw ? find_first_symbols<'\n'>(istr.position(), istr.buffer().end())
+                                : find_first_symbols<'\\', '\n'>(istr.position(), istr.buffer().end());
+            istr.position() = pos;
+            if (pos == istr.buffer().end())
+                continue;
+            if (*pos == '\n')
+                break;
+            /// A backslash escapes the next character, which can be a line feed.
+            ++istr.position();
+            if (!istr.eof())
+                ++istr.position();
+        }
+        skipRowEndDelimiter();
+        return;
+    }
+
     skipRowStartDelimiter();
 
     /// If the number of columns in row is unknown,
