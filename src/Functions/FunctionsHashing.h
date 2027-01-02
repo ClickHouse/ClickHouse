@@ -25,6 +25,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -33,11 +34,13 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/castTypeToEither.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Common/TargetSpecific.h>
@@ -1356,8 +1359,8 @@ private:
     }
 
     /// The bytes of a number of a type that has no branch of its own in `executeAny`: `DateTime64`, `Time`, `Time64`,
-    /// intervals, `BFloat16`, the decimals and the big integers. The hash is the one of `executeGeneric`, which hashes
-    /// a `LowCardinality` column of numbers. Without `in_register`: with it, `xxHash32` is slower on 8 bytes.
+    /// intervals, `BFloat16`, the decimals and the big integers. The hash is the one of `executeGeneric`.
+    /// Without `in_register`: with it, `xxHash32` is slower on 8 bytes.
     /// Returns whether the column is one of numbers.
     template <bool first>
     bool executeNumberBytes(
@@ -1396,7 +1399,7 @@ private:
         }
     }
 
-    /// The numbers that get to `executeGeneric` (in a `LowCardinality` column) are hashed as their little-endian bytes,
+    /// The numbers that get to `executeGeneric` are hashed as their little-endian bytes,
     /// so that the hash does not depend on the byte order of the platform.
     static bool isNumberInBigEndianByteOrder(const IDataType & type)
     {
@@ -2045,6 +2048,70 @@ private:
                 column->getName(), getName());
     }
 
+    /// Not if the key can be different in every row, and not if the function throws for some values:
+    /// a dictionary can have values that no row uses.
+    static constexpr bool can_hash_dictionary = !Keyed && !std::is_same_v<Impl, JavaHashUTF16LEImpl>;
+
+    /// A block can have a dictionary with more values than it has rows, or with large values that no row uses.
+    static bool isCheaperToHashDictionary(const ColumnLowCardinality & column)
+    {
+        const size_t rows = column.size();
+        if (column.getDictionary().size() > rows)
+            return false;
+
+        const auto * strings = typeid_cast<const ColumnString *>(column.getDictionary().getNestedNotNullableColumn().get());
+        if (!strings)
+            return true;
+
+        /// To hash a row costs more than to hash these bytes, even if its value is short.
+        const size_t min_bytes_of_rows = rows * 4;
+        const size_t dictionary_bytes = strings->getChars().size();
+        if (dictionary_bytes <= min_bytes_of_rows)
+            return true;
+
+        /// Estimated from a sample, because to read the size of every value takes a noticeable part of the time of a cheap hash function.
+        const IColumn & positions = column.getIndexes();
+        const size_t step = rows / 256 + 1;
+        size_t bytes_of_rows = 0;
+        for (size_t row = 0; row < rows; row += step)
+            bytes_of_rows += strings->getDataAt(positions.getUInt(row)).size() * step;
+        return dictionary_bytes <= bytes_of_rows + min_bytes_of_rows;
+    }
+
+    /// The hash of a value does not depend on its row, so the values of the dictionary are hashed once, and the rows take these hashes.
+    template <bool first>
+    void executeLowCardinality(const KeyColumnsType & key_cols, const IDataType * from_type, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        const auto * value_type = assert_cast<const DataTypeLowCardinality &>(*from_type).getDictionaryType().get();
+        const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column);
+
+        /// A column that is not `LowCardinality` is a constant.
+        if (!can_hash_dictionary || !low_cardinality || !isCheaperToHashDictionary(*low_cardinality))
+        {
+            ColumnPtr full_column = recursiveRemoveLowCardinality(column->getPtr());
+            executeAny<first>(key_cols, value_type, full_column.get(), vec_to);
+            return;
+        }
+
+        ColumnPtr values = low_cardinality->getDictionary().getNestedColumn();
+        typename ColumnVector<ToType>::Container value_hashes(values->size());
+        executeAny<true>(key_cols, value_type, values.get(), value_hashes);
+
+        setHashes<first>(KeyType{}, vec_to, [&](ToType * hashes)
+        {
+            const IColumn & positions = low_cardinality->getIndexes();
+            const bool is_known_type = castTypeToEither<ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64>(&positions, [&](const auto & column_positions)
+            {
+                const auto * data = column_positions.getData().data();
+                for (size_t i = 0, size = column_positions.size(); i < size; ++i)
+                    hashes[i] = value_hashes[data[i]];
+                return true;
+            });
+            if (!is_known_type)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} of positions in a dictionary", positions.getName());
+        });
+    }
+
     template <bool first>
     void executeAny(const KeyColumnsType & key_cols, const IDataType * from_type, const IColumn * icolumn, typename ColumnVector<ToType>::Container & vec_to) const
     {
@@ -2081,6 +2148,7 @@ private:
         else if (which.isArray()) executeArray<first>(key_cols, from_type, icolumn, vec_to);
         else if (which.isNothing()) executeNothing<first>(key_cols, icolumn, vec_to);
         else if (which.isNullable()) executeNullable<first>(key_cols, from_type, icolumn, vec_to);
+        else if (which.isLowCardinality()) executeLowCardinality<first>(key_cols, from_type, icolumn, vec_to);
         else if (!executeNumberBytes<first>(key_cols, *from_type, icolumn, vec_to))
             executeGeneric<first>(key_cols, icolumn, vec_to, from_type);
     }
@@ -2167,6 +2235,7 @@ public:
             return true;
     }
     bool useDefaultImplementationForConstants() const override { return true; }
+    bool canBeExecutedOnLowCardinalityColumns() const override { return can_hash_dictionary; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Disable default Variant implementation for compatibility.

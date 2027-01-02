@@ -119,6 +119,12 @@ protected:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
+    /** True if `executeImpl` also accepts `LowCardinality` columns, including those inside of arrays, tuples and maps.
+      * Then the default implementation for `LowCardinality` does not convert the arguments to full columns, except for
+      * `LowCardinality(Nullable)` arguments, because the default implementation for `Nullable` does not look into a dictionary.
+      */
+    [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityColumns() const { return false; }
+
     /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
       * The default implementation computes the result as a full column and then inserts every row into a new
       * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
@@ -849,6 +855,12 @@ public:
       * Returns ColumnLowCardinality if at least one argument is ColumnLowCardinality.
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
+
+    /** True if `executeImpl` also accepts `LowCardinality` columns, including those inside of arrays, tuples and maps.
+      * Then the default implementation for `LowCardinality` does not convert the arguments to full columns, except for
+      * `LowCardinality(Nullable)` arguments, because the default implementation for `Nullable` does not look into a dictionary.
+      */
+    [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityColumns() const { return false; }
 
     /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
       * The default implementation computes the result as a full column and then inserts every row into a new
