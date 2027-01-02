@@ -1561,8 +1561,9 @@ size_t CachedOnDiskReadBufferFromFile::readFromFileSegment(
     const auto & current_read_range = file_segment.range();
     chassert(current_read_range.contains(offset));
 
-    /// Park the CPU lease during the read; a cache hit parks only briefly
-    CPULeaseParkGuard cpu_park;
+    std::optional<CPULeaseParkGuard> cpu_park;
+    if (state.read_type != ReadType::CACHED)
+        cpu_park.emplace();
 
     size_t size = 0;
     if (state.bytes_to_predownload)

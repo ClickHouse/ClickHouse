@@ -11,6 +11,9 @@
             index_granularity = 256, min_bytes_for_wide_part = 10737418240, min_bytes_for_full_part_storage = 0,
             compact_parts_max_granules_to_buffer = 1
     </create_query>
+    <!-- With CPU scheduled by workloads, a read that does not wait for the storage must not give the CPU slot away. -->
+    <create_query>CREATE RESOURCE IF NOT EXISTS perf_compact_part_cpu (MASTER THREAD, WORKER THREAD)</create_query>
+    <create_query>CREATE WORKLOAD IF NOT EXISTS perf_compact_part_all</create_query>
     <fill_query>SYSTEM STOP MERGES compact_part_read_order</fill_query>
     <fill_query>INSERT INTO compact_part_read_order SELECT number, number FROM numbers(100000)</fill_query>
     <fill_query>INSERT INTO compact_part_read_order SELECT number, number % 80000 FROM numbers(100000)</fill_query>
@@ -18,6 +21,9 @@
     <query>SELECT v FROM compact_part_read_order FINAL FORMAT Null</query>
     <query>SELECT v, k FROM compact_part_read_order FORMAT Null</query>
     <query>SELECT k, v FROM compact_part_read_order FORMAT Null</query>
+    <query>SELECT k, v FROM compact_part_read_order SETTINGS workload = 'perf_compact_part_all' FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS compact_part_read_order</drop_query>
+    <drop_query>DROP WORKLOAD IF EXISTS perf_compact_part_all</drop_query>
+    <drop_query>DROP RESOURCE IF EXISTS perf_compact_part_cpu</drop_query>
 </test>

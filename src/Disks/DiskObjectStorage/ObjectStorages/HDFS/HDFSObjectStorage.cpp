@@ -9,6 +9,7 @@
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Stopwatch.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -115,6 +116,9 @@ std::unique_ptr<ReadBufferFromFileBase> HDFSObjectStorage::readObject( /// NOLIN
     bool use_external_buffer,
     bool /* restrict_seek */) const
 {
+    /// The constructor of the buffer opens the file on the server.
+    CPULeaseParkGuard cpu_park;
+
     auto path = extractObjectKeyFromURL(object);
 
     BlobStorageLogWriterPtr blob_storage_log;

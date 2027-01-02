@@ -26,6 +26,7 @@ public:
     bool isSeekCheap() override;
 
     bool isContentCached(size_t offset, size_t size) override;
+    bool canReadWithoutParking(size_t size) override;
 
     off_t seek(off_t off, int whence) override;
     off_t getPosition() override;

@@ -122,7 +122,8 @@ class MockControl:
 
         self._apply(url)
 
-    def setup_slow_get_answers(self, timeout=None, count=None):
+    # With `after_bytes`, the pause is inside the body of the answer, after that many bytes of it.
+    def setup_slow_get_answers(self, timeout=None, count=None, after_bytes=None):
         url = f"http://localhost:{self._port}/mock_settings/slow_get?nothing=1"
 
         if timeout is not None:
@@ -130,6 +131,9 @@ class MockControl:
 
         if count is not None:
             url += f"&count={count}"
+
+        if after_bytes is not None:
+            url += f"&after_bytes={after_bytes}"
 
         response = self._cluster.exec_in_container(
             self._cluster.get_container_id(self._container),
@@ -221,13 +225,15 @@ class _ServerRuntime:
             lock,
             timeout_=None,
             count_=None,
+            after_bytes_=None,
         ):
             self.lock = lock
             self.timeout = timeout_ if timeout_ is not None else 0.1
             self.count = count_ if count_ is not None else INF_COUNT
+            self.after_bytes = after_bytes_
 
         def __str__(self):
-            return f"timeout:{self.timeout} count:{self.count}"
+            return f"timeout:{self.timeout} count:{self.count} after_bytes:{self.after_bytes}"
 
         def get_timeout(self):
             with self.lock:
@@ -633,11 +639,12 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.write_body(b"Redirected")
 
-    def forward(self, host, port, relay_response=True):
+    def forward(self, host, port, relay_response=True, pause=None):
         """Proxy the request upstream instead of redirecting. The `Host` header is passed
         through unchanged so an AWS SigV4 signature computed for this mock stays valid: clients
         such as delta-kernel-rs follow a 307 without re-signing and would get 403 from the
-        upstream. With `relay_response=False` the upstream answer is read and dropped."""
+        upstream. With `relay_response=False` the upstream answer is read and dropped.
+        `pause` is `(after_bytes, seconds)`: a pause inside the body of the answer."""
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length) if content_length > 0 else b""
         headers = {
@@ -661,6 +668,11 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        if data and pause is not None:
+            after_bytes, seconds = pause
+            self.wfile.write(data[:after_bytes])
+            time.sleep(seconds)
+            data = data[after_bytes:]
         if data:
             self.wfile.write(data)
         conn.close()
@@ -783,6 +795,7 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 lock=_runtime.lock,
                 timeout_=_and_then(params.get("timeout", [None])[0], float),
                 count_=_and_then(params.get("count", [None])[0], int),
+                after_bytes_=_and_then(params.get("after_bytes", [None])[0], int),
             )
             self.log_message("set slow get %s", _runtime.slow_get)
             return self._ok()
@@ -890,6 +903,13 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             timeout = _runtime.slow_get.get_timeout()
             if timeout is not None:
                 self.log_message("slow get %s", timeout)
+                after_bytes = _runtime.slow_get.after_bytes
+                if after_bytes is not None:
+                    return self.forward(
+                        self.server.upstream_host,
+                        self.server.upstream_port,
+                        pause=(after_bytes, timeout),
+                    )
                 time.sleep(timeout)
 
         self.log_message("get redirect")

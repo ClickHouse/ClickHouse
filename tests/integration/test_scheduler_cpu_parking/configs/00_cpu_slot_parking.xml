@@ -2,4 +2,6 @@
     <cpu_slot_quantum_ns>10000000</cpu_slot_quantum_ns>
     <cpu_slot_preemption_timeout_ms>1000</cpu_slot_preemption_timeout_ms>
     <cpu_slot_parking>true</cpu_slot_parking>
+    <page_cache_min_size>100000000</page_cache_min_size>
+    <page_cache_max_size>100000000</page_cache_max_size>
 </clickhouse>

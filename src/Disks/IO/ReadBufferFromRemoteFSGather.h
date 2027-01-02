@@ -53,6 +53,8 @@ public:
 
     bool isContentCached(size_t offset, size_t size) override;
 
+    bool canReadWithoutParking(size_t size) override;
+
     /// Positioned reads are supported only for single-blob files; that's always the case on
     /// "plain" object storage disks, while e.g. a file written with WriteMode::Append on an "s3"
     /// disk consists of multiple blobs.

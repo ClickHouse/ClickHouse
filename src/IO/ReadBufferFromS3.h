@@ -112,6 +112,8 @@ public:
 
     void setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling) override;
 
+    bool canReadWithoutParking(size_t size) override;
+
 private:
     std::unique_ptr<S3::ReadBufferFromGetObjectResult> initialize(size_t attempt);
 
