@@ -54,4 +54,8 @@ String similarToPatternWithCustomEscapeToSimilarToPattern(std::string_view patte
 /// i.e. a backslash followed by a byte other than '%', '_' or '\', or a trailing backslash.
 bool likePatternHasUnknownBackslashEscape(std::string_view pattern);
 
+/// Checks if a LIKE pattern ends with an unterminated escape (a backslash not escaped by another backslash),
+/// i.e. whether `likePatternToRegexp` throws `CANNOT_PARSE_ESCAPE_SEQUENCE` for it.
+bool likePatternHasTrailingEscape(std::string_view pattern);
+
 }

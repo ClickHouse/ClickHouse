@@ -1,0 +1,8 @@
+-- trailing escape, not rewritten
+SELECT count() AS `count()`\nFROM\n(\n    SELECT materialize(\'x\') AS s\n    FROM system.one AS __table2\n) AS __table1\nWHERE arrayExists(lambda(tuple(_a), like(__table1.s, _a)), _CAST([\'%\', \'a\\\\\'], \'Array(String)\'))
+SELECT count() AS `count()`\nFROM\n(\n    SELECT materialize(\'x\') AS s\n    FROM system.one AS __table2\n) AS __table1\nWHERE arrayExists(lambda(tuple(_a), ilike(__table1.s, _a)), _CAST([\'%\', \'a\\\\\\\\\\\\\'], \'Array(String)\'))
+-- escaped backslash and unknown escape are valid, rewritten
+SELECT count() AS `count()`\nFROM\n(\n    SELECT materialize(\'x\') AS s\n    FROM system.one AS __table2\n) AS __table1\nWHERE or(like(__table1.s, \'%\'), like(__table1.s, \'a\\\\\\\\\'))
+SELECT count() AS `count()`\nFROM\n(\n    SELECT materialize(\'x\') AS s\n    FROM system.one AS __table2\n) AS __table1\nWHERE or(like(__table1.s, \'%\'), like(__table1.s, \'_\\\\a\'))
+1
+1
