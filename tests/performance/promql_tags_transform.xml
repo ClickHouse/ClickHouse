@@ -104,5 +104,40 @@
     <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'sum by (namespace) (foo)', time = 100) FORMAT Null</query>
     <query>SELECT * FROM prometheusQuery('promql_tags_transform', 'foo / on(pod) bar', time = 100) FORMAT Null</query>
 
+    <!-- The same as the first query with 15 labels, as in Kubernetes: the cost of a lookup depends on the length of the tags. -->
+    <query>
+        WITH
+            (
+                SELECT groupArray(group)
+                FROM
+                (
+                    SELECT
+                        number AS n,
+                        timeSeriesTagsToGroup(
+                            [('__name__', 'container_cpu_usage_seconds_total'),
+                             ('cluster', 'prod-eu-west-1'),
+                             ('container', concat('app-', toString(n % 50))),
+                             ('cpu', 'total'),
+                             ('endpoint', 'https-metrics'),
+                             ('id', concat('/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod', hex(sipHash128(n)), '.slice')),
+                             ('image', concat('registry.example.com/platform/app-', toString(n % 50), ':v1.42.0')),
+                             ('instance', concat('10.0.', toString(n % 250), '.17:10250')),
+                             ('job', 'kubelet'),
+                             ('metrics_path', '/metrics/cadvisor'),
+                             ('name', hex(sipHash128(n + 1))),
+                             ('namespace', concat('ns-', toString(n % 100))),
+                             ('node', concat('ip-10-0-', toString(n % 250), '-17.eu-west-1.compute.internal')),
+                             ('pod', concat('app-', toString(n % 50), '-', toString(n))),
+                             ('service', 'kubelet')]) AS group
+                    FROM numbers(100000)
+                    ORDER BY n
+                )
+            ) AS groups
+        SELECT timeSeriesRemoveTag(groups[number % 100000 + 1], '__name__')
+        FROM numbers(1000000)
+        SETTINGS max_threads = 1, max_block_size = 100000
+        FORMAT Null
+    </query>
+
     <drop_query>DROP TABLE IF EXISTS promql_tags_transform</drop_query>
 </test>

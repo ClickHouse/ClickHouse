@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/SharedMutex.h>
@@ -177,28 +178,10 @@ private:
     template <typename TransformFunc2>
     VectorWithMemoryTracking<Group> transformTags2(const VectorWithMemoryTracking<Group> & groups1, const VectorWithMemoryTracking<Group> & groups2, TransformFunc2 && transform_func);
 
-    /// Key for `groups_for_tags`. The hash is computed once in the constructor.
-    struct TagsKey
-    {
-        TagNamesAndValuesPtr tags;
-        UInt64 hash; /// hash calculated from `tags`
-        explicit TagsKey(TagNamesAndValuesPtr tags_);
-    };
-
-    struct Hash
-    {
-        size_t operator()(const TagsKey & key) const { return key.hash; }
-    };
-
-    struct Equal
-    {
-        bool operator()(const TagsKey & left, const TagsKey & right) const;
-    };
-
     /// Adds a group associated with a specified set of tags.
     /// If there is such a group already the function returns it.
     Group tryAddGroupUnlocked(const TagNamesAndValuesPtr & tags) TSA_REQUIRES(mutex);
-    Group tryAddGroupUnlocked(TagsKey && key) TSA_REQUIRES(mutex);
+    Group tryAddGroupUnlocked(const TagNamesAndValuesPtr & tags, const UInt128 & tags_hash) TSA_REQUIRES(mutex);
 
     /// Hash for the keys of the typed identifier maps.
     struct IDMapHash
@@ -258,7 +241,11 @@ private:
     /// Sampling key (stable UInt64 hash of tags) for each group.
     VectorWithMemoryTracking<UInt64> sampling_keys TSA_GUARDED_BY(mutex);
 
-    std::unordered_map<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
+    /// Random, so that different tags with the same hash cannot be prepared in advance.
+    const UInt64 hash_seed;
+
+    /// The key is a 128-bit hash of the tags, see getHashOfTags(). The tags themselves are not compared.
+    AbslFlatHashMap<UInt128, Group, UInt128TrivialHash> groups_for_tags TSA_GUARDED_BY(mutex);
 
     /// Identifier maps: a typed map per common fixed-size id layout, and the generic map for other id types.
     IDMap<UInt64> id_map_uint64 TSA_GUARDED_BY(mutex);

@@ -18,6 +18,7 @@
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/quoteString.h>
+#include <Common/randomSeed.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <base/unaligned.h>
@@ -27,8 +28,10 @@
 
 #include <algorithm>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <boost/container_hash/hash.hpp>
+#include <xxhash.h>
 
 
 namespace DB
@@ -47,6 +50,25 @@ namespace
     using Group = ContextTimeSeriesTagsCollector::Group;
 
     const Group INVALID_GROUP = static_cast<Group>(-1);
+
+#pragma clang diagnostic push
+/// With `XXH_INLINE_ALL` every function of xxHash is marked as unused.
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+
+    /// The high half is the sampling key.
+    /// Names and values are hashed separately, so that {'a': 'bc'} and {'ab': 'c'} have different hashes.
+    UInt128 getHashOfTags(const TagNamesAndValues & tags, UInt64 seed)
+    {
+        UInt64 hash = seed;
+        for (const auto & [tag_name, tag_value] : tags)
+        {
+            hash = XXH_INLINE_XXH3_64bits_withSeed(tag_name.data(), tag_name.size(), hash);
+            hash = XXH_INLINE_XXH3_64bits_withSeed(tag_value.data(), tag_value.size(), hash);
+        }
+        return {hash, getTimeSeriesTagsSamplingKey(tags)};
+    }
+
+#pragma clang diagnostic pop
 
     [[noreturn]] void throwGroupOutOfBound(Group group, size_t num_groups)
     {
@@ -340,20 +362,8 @@ String ContextTimeSeriesTagsCollector::toString(const TagNamesAndValuesPtr & tag
 }
 
 
-ContextTimeSeriesTagsCollector::TagsKey::TagsKey(TagNamesAndValuesPtr tags_)
-    : tags(std::move(tags_))
-    , hash(getTimeSeriesTagsSamplingKey(*tags))
-{
-}
-
-
-bool ContextTimeSeriesTagsCollector::Equal::operator()(const TagsKey & left, const TagsKey & right) const
-{
-    return *left.tags == *right.tags;
-}
-
-
 ContextTimeSeriesTagsCollector::ContextTimeSeriesTagsCollector()
+    : hash_seed(randomSeed())
 {
     /// Group #0 is reserved for an empty set of tags.
     auto no_tags = std::make_shared<TagNamesAndValues>();
@@ -367,17 +377,17 @@ ContextTimeSeriesTagsCollector::~ContextTimeSeriesTagsCollector() = default;
 
 Group ContextTimeSeriesTagsCollector::getGroupForTags(const TagNamesAndValuesPtr & tags)
 {
-    TagsKey key{tags};
+    const UInt128 tags_hash = getHashOfTags(*tags, hash_seed);
     {
         SharedLockGuard lock{mutex};
-        auto it = groups_for_tags.find(key);
+        auto it = groups_for_tags.find(tags_hash);
         if (it != groups_for_tags.end())
             return it->second;
     }
 
     {
         std::lock_guard lock{mutex};
-        return tryAddGroupUnlocked(std::move(key));
+        return tryAddGroupUnlocked(tags, tags_hash);
     }
 }
 
@@ -388,16 +398,15 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
     res.resize(tags_vector.size(), INVALID_GROUP);
     size_t num_found = 0;
 
-    std::vector<TagsKey> keys;
-    keys.reserve(tags_vector.size());
-    for (const auto & tags : tags_vector)
-        keys.emplace_back(tags);
+    PaddedPODArray<UInt128> hashes(tags_vector.size());
+    for (size_t i = 0; i != tags_vector.size(); ++i)
+        hashes[i] = getHashOfTags(*tags_vector[i], hash_seed);
 
     {
         SharedLockGuard lock{mutex};
         for (size_t i = 0; i != tags_vector.size(); ++i)
         {
-            auto it = groups_for_tags.find(keys[i]);
+            auto it = groups_for_tags.find(hashes[i]);
             if (it != groups_for_tags.end())
             {
                 res[i] = it->second;
@@ -413,7 +422,7 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
         {
             if (res[i] != INVALID_GROUP)
                 continue;
-            res[i] = tryAddGroupUnlocked(std::move(keys[i]));
+            res[i] = tryAddGroupUnlocked(tags_vector[i], hashes[i]);
             ++num_found;
             if (num_found == tags_vector.size())
                 break;
@@ -424,15 +433,13 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
 }
 
 
-Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(TagsKey && key)
+Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(const TagNamesAndValuesPtr & tags, const UInt128 & tags_hash)
 {
-    UInt64 hash = key.hash;
-    TagNamesAndValuesPtr tags = key.tags;
-    auto [it, inserted] = groups_for_tags.try_emplace(std::move(key), groups.size());
+    auto [it, inserted] = groups_for_tags.try_emplace(tags_hash, groups.size());
     if (inserted)
     {
-        groups.push_back(std::move(tags));
-        sampling_keys.push_back(hash);
+        groups.push_back(tags);
+        sampling_keys.push_back(static_cast<UInt64>(tags_hash >> 64));
     }
     return it->second;
 }
@@ -440,7 +447,7 @@ Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(TagsKey && key)
 
 Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(const TagNamesAndValuesPtr & tags)
 {
-    return tryAddGroupUnlocked(TagsKey{tags});
+    return tryAddGroupUnlocked(tags, getHashOfTags(*tags, hash_seed));
 }
 
 
