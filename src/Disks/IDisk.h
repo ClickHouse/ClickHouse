@@ -267,7 +267,7 @@ public:
         ReadPipeline & pipeline) const = 0;
 
     /// Same as `prepareRead`, but for a caller that already has the result of `getStorageObjects` for this path,
-    /// so a disk that reads from object storage does not look them up again.
+    /// so a disk that reads from object storage does not look them up again. `ReadSettings::ignore_object_size` is not applied.
     virtual void prepareReadFromObjects(
         const String & path,
         const StoredObjects & objects,

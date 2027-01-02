@@ -1,14 +1,12 @@
-<test requires_s3="1" iceberg="0">
+<test iceberg="0">
     <!-- Not on Iceberg tables: the test measures how the column streams of packed `MergeTree` parts are opened. -->
     <settings>
         <max_threads>1</max_threads>
         <use_query_condition_cache>0</use_query_condition_cache>
-        <!-- The data is read from memory, so that the time is not the latency of MinIO. -->
-        <use_page_cache_for_disks_without_file_cache>1</use_page_cache_for_disks_without_file_cache>
     </settings>
 
-    <!-- 200 packed wide parts with 21 columns on object storage. Every part has the same range of keys, so the
-         queries read one granule of every column of every part. -->
+    <!-- 200 small packed wide parts with 21 columns on an object storage disk over the local file system. There is no request
+         latency and little data, so opening the column streams is a large part of the time. -->
     <create_query>
         CREATE TABLE packed_many_columns
         (
@@ -17,20 +15,20 @@
             c10 UInt64, c11 UInt64, c12 UInt64, c13 UInt64, c14 UInt64, c15 UInt64, c16 UInt64, c17 UInt64, c18 UInt64, c19 UInt64
         )
         ENGINE = MergeTree ORDER BY k
-        SETTINGS disk = disk(type = s3, endpoint = 'http://localhost:11111/test/perf/packed_many_columns/', access_key_id = 'clickhouse', secret_access_key = 'clickhouse'),
-            index_granularity = 1024, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = '1G'
+        SETTINGS disk = disk(type = object_storage, object_storage_type = local_blob_storage, metadata_type = local, path = '/tmp/perf_custom_disks/packed_many_columns/'),
+            min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = '1G'
     </create_query>
     <fill_query>SYSTEM STOP MERGES packed_many_columns</fill_query>
     <fill_query>
         INSERT INTO packed_many_columns
-        SELECT number % 10000, number, number + 1, number + 2, number + 3, number + 4, number + 5, number + 6, number + 7, number + 8, number + 9,
+        SELECT number % 1000, number, number + 1, number + 2, number + 3, number + 4, number + 5, number + 6, number + 7, number + 8, number + 9,
             number + 10, number + 11, number + 12, number + 13, number + 14, number + 15, number + 16, number + 17, number + 18, number + 19
-        FROM numbers(2000000)
-        SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000, min_insert_block_size_bytes = 0, max_insert_threads = 1
+        FROM numbers(200000)
+        SETTINGS max_block_size = 1000, min_insert_block_size_rows = 1000, min_insert_block_size_bytes = 0, max_insert_threads = 1
     </fill_query>
 
-    <query>SELECT * FROM packed_many_columns WHERE k &lt; 1000 FORMAT Null</query>
-    <query>SELECT sum(c0), sum(c5), sum(c10), sum(c15) FROM packed_many_columns WHERE k &lt; 1000</query>
+    <query>SELECT * FROM packed_many_columns WHERE k &lt; 500 FORMAT Null</query>
+    <query>SELECT sum(c0), sum(c5), sum(c10), sum(c15) FROM packed_many_columns WHERE k &lt; 500</query>
 
     <drop_query>DROP TABLE IF EXISTS packed_many_columns</drop_query>
 </test>
