@@ -700,6 +700,19 @@ SELECT _file, id, text FROM file('insert_partitioned_*.csv', 'CSV', 'id UInt32, 
 └──────────────────────────┴────┴──────┘
 ```
 
+### Splitting files by size {#splitting-files-by-size}
+
+Set [`output_file_size_limit`](/operations/settings/settings#output_file_size_limit) to a target size in bytes. ClickHouse finishes the current block before starting a new file, so files can be larger than the target. Use `{_file_id}` to number files from zero and an explicit glob to read them back.
+
+```sql
+INSERT INTO FUNCTION file('export/data_{_file_id}.tsv', TSV)
+SELECT number FROM numbers(1000000) SETTINGS output_file_size_limit = 1000000;
+
+SELECT count() FROM file('export/data_*.tsv', TSV, 'number UInt64');
+```
+
+For partitioned exports with `{_partition_id}`, include both placeholders, for example `export/p_{_partition_id}/data_{_file_id}.tsv`. Each partition starts at zero. Use a new directory or prefix for each export. Concurrent writers can race, and even a truncating insert leaves later files from a longer export in place.
+
 ## Inserting into ClickHouse Cloud {#inserting-into-clickhouse-cloud}
 
 By default, services on ClickHouse Cloud provide multiple replicas for high availability. When you connect to a service, a connection is established to one of these replicas.

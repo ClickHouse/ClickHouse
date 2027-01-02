@@ -38,6 +38,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/SizeSplittingSink.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageSnapshot.h>
@@ -59,6 +60,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
+#include <boost/algorithm/string/replace.hpp>
 
 
 namespace DB
@@ -1135,7 +1137,7 @@ void StorageObjectStorage::addFilterPushedDownByInitiator(QueryPlan & query_plan
 }
 
 SinkToStoragePtr StorageObjectStorage::write(
-    const ASTPtr &,
+    const ASTPtr & query,
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr local_context,
     bool /* async_insert */)
@@ -1149,7 +1151,7 @@ SinkToStoragePtr StorageObjectStorage::write(
     checkHeadersAndFormat(local_context);
 
     return createSink(
-        configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context,
+        query, configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context,
         getPartitionedWriteAccessCheck());
 }
 
@@ -1164,14 +1166,17 @@ StorageWriteSessionPtr StorageObjectStorage::beginWrite(
     return IStorage::beginWrite(query, metadata_snapshot, local_context, async_insert);
 }
 
-static void checkWriteIsPossible(const StorageObjectStorageConfiguration & configuration)
+static void checkWriteIsPossible(const StorageObjectStorageConfiguration & configuration, size_t file_size_limit = 0)
 {
     if (configuration.isArchive())
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table reads from an archive. Write into archive is not supported");
     }
 
-    if (configuration.getRawPath().hasGlobsIgnorePlaceholders())
+    auto path = configuration.getRawPath();
+    if (file_size_limit)
+        boost::replace_all(path.path, SplitFileOutput::FILE_ID_WILDCARD, "0");
+    if (path.hasGlobsIgnorePlaceholders())
     {
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Table is in readonly mode because of globs in path");
     }
@@ -1198,6 +1203,7 @@ StorageWriteSessionPtr StorageObjectStorage::createWriteSession(
 }
 
 SinkToStoragePtr StorageObjectStorage::createSink(
+    const ASTPtr & query,
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage,
     const StorageID & storage_id,
@@ -1209,15 +1215,16 @@ SinkToStoragePtr StorageObjectStorage::createSink(
 {
     const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
     const auto & settings = configuration->getQuerySettings(local_context);
-
-    const auto raw_path = configuration->getRawPath();
-
-    checkWriteIsPossible(*configuration);
+    const size_t file_size_limit = configuration->isDataLakeConfiguration() ? 0 : getOutputFileSizeLimit(query, local_context);
+    checkWriteIsPossible(*configuration, file_size_limit);
 
     if (configuration->isDataLakeConfiguration() && configuration->supportsWrites())
         return configuration->write(sample_block, metadata_snapshot, storage_id, object_storage, format_settings, local_context, catalog);
 
     /// Not a data lake, just raw object storage
+    if (file_size_limit)
+        return createSplitObjectSink(
+            file_size_limit, object_storage, configuration, settings, format_settings, sample_block, local_context, write_access_check);
 
     if (configuration->partition_strategy)
     {

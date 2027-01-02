@@ -108,6 +108,7 @@ public:
         const ContextPtr & local_context);
 
     static SinkToStoragePtr createSink(
+        const ASTPtr & query,
         const StorageObjectStorageConfigurationPtr & configuration,
         const ObjectStoragePtr & object_storage,
         const StorageID & storage_id,
