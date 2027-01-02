@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Processors/ISimpleTransform.h>
 #include <Storages/ColumnsDescription.h>
@@ -49,7 +50,13 @@ private:
     /// The header and the empty `extra_inputs_`.
     Block available_columns;
 
-    /// The default-expression actions are built per chunk inside `transform`, so `onCancel`
+    /// The actions of the last chunk that built them, one per step, reused while the same columns need defaults: the
+    /// only constants folded into them, `_dummy` and the Hive partition columns, are the same for every chunk. Actions
+    /// with a stateful function are not kept, as the state is in them.
+    VectorWithMemoryTracking<std::pair<String, size_t>> cached_columns_needing_defaults;
+    VectorWithMemoryTracking<ExpressionActionsPtr> cached_actions;
+
+    /// The default-expression actions are built or reused per chunk inside `transform`, so `onCancel`
     /// needs a published handle to the instance that is executing right now to forward
     /// `cancelExecution` into its functions.
     std::mutex current_actions_mutex;

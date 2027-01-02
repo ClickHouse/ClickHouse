@@ -792,7 +792,8 @@ void LocalObjectStorage::removeObject(const StoredObject & object) const
         if (0 != platformRmdir(dir_str))
         {
             /// ENOENT: the directory was already removed together with its last object by another remover.
-            if (errno == ENOTDIR || errno == ENOTEMPTY || errno == ENOENT)
+            /// EEXIST: POSIX allows it instead of ENOTEMPTY for a non-empty directory.
+            if (errno == ENOTDIR || errno == ENOTEMPTY || errno == EEXIST || errno == ENOENT)
                 break;
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, dir_str, "Cannot remove directory {}", dir_str);
         }

@@ -35,7 +35,7 @@ How many missed rows a thread of the adaptive aggregation combined into a record
 
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
-How many merge units of the adaptive aggregation counted their groups first and built the other aggregate states only for the best groups by the count, because the aggregation feeds `ORDER BY count() LIMIT n` and its final conversion keeps only those.
+Number of adaptive merge units that counted the groups first and used the qualifying hashes to filter the inputs of the other aggregates. With additional sort keys, all groups tied at the cutoff qualify.
 
 ### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
 
@@ -5487,6 +5487,10 @@ Approximate number of bytes evicted from the parquet metadata cache.
 
 Number of parquet data pages whose decompression was triggered by skipping rows filtered out by PREWHERE (the page may also serve rows read later).
 
+### ParquetPrefetcherAdaptiveGapReads {#parquetprefetcheradaptivegapreads}
+
+Read tasks of DB::Parquet::Prefetcher planned with a coalescing gap below `remote_read_min_bytes_for_seek`, measured from the S3 requests of the table read (see `input_format_parquet_adaptive_remote_min_bytes_for_seek`).
+
 ### ParquetPrefetcherReadBytes {#parquetprefetcherreadbytes}
 
 Total bytes read from parquet files by DB::Parquet::Prefetcher. It is larger than `ParquetPrefetcherUsedBytes` when reads are coalesced over ranges that are not used in the end, e.g. column chunks of row groups pruned later by bloom filters.
@@ -5714,6 +5718,22 @@ Stalled cycles during issue.
 ### PerfTaskClock {#perftaskclock}
 
 A clock count specific to the task that is running
+
+### PersistentRemovalQueueFollowerRequests {#persistentremovalqueuefollowerrequests}
+
+Number of removal requests that joined an existing batch.
+
+### PersistentRemovalQueueFollowerWaitMicroseconds {#persistentremovalqueuefollowerwaitmicroseconds}
+
+Total time other submitters spent waiting for the batch writer to complete their removal requests.
+
+### PersistentRemovalQueueWriterElapsedMicroseconds {#persistentremovalqueuewriterelapsedmicroseconds}
+
+Total time batch writers spent waiting for the persistent removal log lock and flushing their batches, including log sync and in-memory queue updates.
+
+### PersistentRemovalQueueWriterRequests {#persistentremovalqueuewriterrequests}
+
+Number of removal requests that started a new batch.
 
 ### PreferredWarmedUnmergedParts {#preferredwarmedunmergedparts}
 
@@ -5945,7 +5965,11 @@ Time spent on reading from Azure.
 
 ### ReadBufferFromAzureRequestsErrors {#readbufferfromazurerequestserrors}
 
-Number of exceptions while reading from Azure
+Number of errors while reading from Azure, including those followed by a successful retry.
+
+### ReadBufferFromAzureRequestsFailed {#readbufferfromazurerequestsfailed}
+
+Number of Azure read requests that failed because the error was not retryable or all attempts failed.
 
 ### ReadBufferFromFileDescriptorPageCacheHitBytes {#readbufferfromfiledescriptorpagecachehitbytes}
 
@@ -5977,7 +6001,7 @@ Time spent on reading from GCS.
 
 ### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
 
-Number of exceptions while reading from GCS.
+Number of failed reads reported by the native GCS client. Errors that the client resolves by retrying are excluded.
 
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
@@ -5997,7 +6021,11 @@ Number of requests from S3 disks cut to one buffer fill because the connection g
 
 ### ReadBufferFromS3RequestsErrors {#readbufferfroms3requestserrors}
 
-Number of exceptions while reading from S3.
+Number of exceptions while reading from S3, including those followed by a successful retry.
+
+### ReadBufferFromS3RequestsFailed {#readbufferfroms3requestsfailed}
+
+Number of S3 read requests that failed with an exception that was not retried or after the last retry.
 
 ### ReadBufferSeekCancelConnection {#readbufferseekcancelconnection}
 
@@ -6037,7 +6065,7 @@ Number of those waits that came back short of the requested overlap. A short but
 
 ### ReaderExecutorDecryptMicroseconds {#readerexecutordecryptmicroseconds}
 
-Time ReaderExecutor spent decrypting served payload in place (CTR, position-addressable). Zero for unencrypted reads and in builds without SSL.
+Time ReaderExecutor spent decrypting served payload in place (CTR, position-addressable). Zero for unencrypted reads.
 
 ### ReaderExecutorDeliveredBytes {#readerexecutordeliveredbytes}
 
@@ -7581,7 +7609,7 @@ Number of rows of the text formats (`CSV`, `TabSeparated`) parsed in batches of 
 
 ### TextFormatRowsSkippedInBatches {#textformatrowsskippedinbatches}
 
-Number of rows of the text formats (`CSV`, `TabSeparated`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split `CSV` data into segments for parallel parsing.
+Number of rows of the text formats (`CSV`, `TabSeparated`, `TSKV`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split the data into segments for parallel parsing.
 
 ### TextIndexAnalysisPackedBlocksDecoded {#textindexanalysispackedblocksdecoded}
 
