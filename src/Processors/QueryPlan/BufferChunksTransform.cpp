@@ -175,26 +175,8 @@ IProcessor::Status BufferChunksTransform::prepare()
 
         if (!chunks.empty())
         {
-            auto chunk = std::move(chunks.front());
-            chunks.pop();
-
-            if (isVirtualRow(chunk))
-            {
-                if (num_buffered_virtual_rows == 0)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "A buffered virtual row is not counted in BufferChunksTransform");
-                --num_buffered_virtual_rows;
-                output.push(std::move(chunk));
-                output_has_our_chunk = true;
-                wait_for_demand_after_virtual_row = true;
-                input.setNotNeeded();
+            if (pushBufferedChunk())
                 return Status::PortFull;
-            }
-
-            num_buffered_rows -= chunk.getNumRows();
-            num_buffered_bytes -= chunk.bytes();
-
-            output.push(std::move(chunk));
-            output_has_our_chunk = true;
         }
         else if (input.hasData())
         {
@@ -211,8 +193,10 @@ IProcessor::Status BufferChunksTransform::prepare()
         }
     }
 
-    /// Do not read past a buffered virtual row: the upstream may still push after `setNotNeeded`,
-    /// and a not needed port must not be pulled.
+    /// A virtual row is still buffered behind earlier real chunks. Downstream has not observed
+    /// the marker yet, so keep upstream stopped: otherwise it could push a real chunk past the
+    /// boundary before the marker is forwarded. Either a chunk was pushed above, or the output
+    /// is full, so the executor will wake us up when downstream consumes the output.
     if (num_buffered_virtual_rows > 0)
     {
         input.setNotNeeded();
@@ -241,9 +225,30 @@ IProcessor::Status BufferChunksTransform::prepare()
         auto chunk = pullChunk(virtual_row);
         if (virtual_row)
         {
-            chunks.push(std::move(chunk));
+            /// A virtual row announces the boundary of everything that follows it in this
+            /// stream, so it must keep its place: it may never overtake chunks already
+            /// buffered ahead of it, or the merge sees a boundary that the stream's own next
+            /// rows violate (`Virtual row boundary violated in MergingSortedAlgorithm`).
+            /// `output.canPush()` is not a safe proxy for "nothing is buffered": the
+            /// downstream runs concurrently with this `prepare()` and can drain the output
+            /// port right after the push above, while `chunks` still holds earlier data.
+            /// So always queue the marker, and let the drain below emit it in order.
+            num_buffered_rows += chunk.getNumRows();
+            num_buffered_bytes += chunk.bytes();
             ++num_buffered_virtual_rows;
+            chunks.push(std::move(chunk));
+
+            /// Downstream has not observed the marker yet, so upstream must not push real
+            /// chunks past the boundary before it is forwarded.
             input.setNotNeeded();
+
+            /// Emit the head of the queue right away when the output has room. This keeps the
+            /// marker as prompt as a direct push whenever it is the only buffered chunk, and
+            /// it also guarantees progress: returning `PortFull` without having pushed
+            /// anything would leave the executor with no port state change to wake us on.
+            if (output.canPush())
+                pushBufferedChunk();
+
             return Status::PortFull;
         }
         compactReplicatedColumns(chunk);
@@ -260,6 +265,34 @@ IProcessor::Status BufferChunksTransform::prepare()
 
     input.setNeeded();
     return Status::NeedData;
+}
+
+bool BufferChunksTransform::pushBufferedChunk()
+{
+    auto chunk = std::move(chunks.front());
+    chunks.pop();
+
+    num_buffered_rows -= chunk.getNumRows();
+    num_buffered_bytes -= chunk.bytes();
+
+    const bool virtual_row = isVirtualRow(chunk);
+    output.push(std::move(chunk));
+    output_has_our_chunk = true;
+
+    if (virtual_row)
+    {
+        if (num_buffered_virtual_rows == 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A buffered virtual row is not counted in BufferChunksTransform");
+        --num_buffered_virtual_rows;
+
+        /// Stop reading until downstream has consumed the virtual-row marker, otherwise we
+        /// would pull real chunks past the part boundary and defeat the LIMIT/read-in-order
+        /// optimizations.
+        wait_for_demand_after_virtual_row = true;
+        input.setNotNeeded();
+    }
+
+    return virtual_row;
 }
 
 Chunk BufferChunksTransform::pullChunk(bool & virtual_row)
