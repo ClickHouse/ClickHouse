@@ -581,7 +581,7 @@ Int64 StorageRedis::multiDelete(std::span<const String> keys) const
     return ret;
 }
 
-Chunk StorageRedis::getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & /* out_offsets */) const
+Chunk StorageRedis::getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & out_offsets) const
 {
     if (keys.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageRedis supports only one key, got: {}", keys.size());
@@ -599,7 +599,8 @@ Chunk StorageRedis::getByKeys(const ColumnsWithTypeAndName & keys, const Names &
     if (raw_keys.size() != keys[0].column->size())
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Assertion failed: {} != {}", raw_keys.size(), keys[0].column->size());
 
-    return getBySerializedKeys(raw_keys, &null_map);
+    auto lookup = [&](const std::vector<std::string> & keys_to_find) { return getBySerializedKeys(keys_to_find, &null_map); };
+    return lookupKeysWithBothZeros(keys[0], pk_type, std::move(raw_keys), null_map, out_offsets, lookup);
 }
 
 Block StorageRedis::getSampleBlock(const Names &) const

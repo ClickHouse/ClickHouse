@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Storages/IStorage.h>
 #include <Storages/StorageAlias.h>
@@ -747,6 +748,23 @@ static std::shared_ptr<const IKeyValueEntity> getEntityForLookup(const std::shar
     return std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);
 }
 
+static std::shared_ptr<const IKeyValueEntity> getEntityForLookup(const StoragePtr & storage)
+{
+    auto key_value_storage = castStorage<const IKeyValueEntity>(storage, DeferredTable::Load);
+    if (!key_value_storage)
+        return nullptr;
+
+    /// A lookup finds both zeros of a floating-point key, but a key with `n` zeros inside, like a `Tuple`, equals `2^n` stored keys.
+    const Block sample_block = key_value_storage->getSampleBlock({});
+    for (const auto & key_name : key_value_storage->getPrimaryKey())
+    {
+        const auto key_type = removeLowCardinalityAndNullable(sample_block.getByName(key_name).type);
+        if (!isFloat(key_type) && hasTypeThatCanContainFloat(key_type))
+            return nullptr;
+    }
+    return key_value_storage;
+}
+
 /// The read of an `Alias` has resolved the target and checked the access. The lookup replaces the plan,
 /// so there must be nothing but the renaming of the columns above the read.
 static std::shared_ptr<const IKeyValueEntity> tryGetKeyValueStorageOfRead(const QueryPlan & plan)
@@ -762,7 +780,7 @@ static std::shared_ptr<const IKeyValueEntity> tryGetKeyValueStorageOfRead(const 
     {
         /// The storage of a snapshot is a proxy if the table is loaded lazily.
         const auto storage = std::const_pointer_cast<IStorage>(read_storage->getStorageSnapshot()->storage.shared_from_this());
-        return castStorage<const IKeyValueEntity>(storage, DeferredTable::Load);
+        return getEntityForLookup(storage);
     }
     return nullptr;
 }
@@ -798,7 +816,7 @@ PreparedJoinStorage tryGetStorageInTableJoin(
             return result;
     }
 
-    result.storage_key_value = castStorage<IKeyValueEntity>(storage, DeferredTable::Load);
+    result.storage_key_value = getEntityForLookup(storage);
     if (!result.storage_key_value && castStorage<StorageAlias>(storage, DeferredTable::Load))
         result.storage_key_value = tryGetKeyValueStorageOfRead(plan);
     if (result.storage_key_value)

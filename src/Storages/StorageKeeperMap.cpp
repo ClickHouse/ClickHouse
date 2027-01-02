@@ -1610,7 +1610,7 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
     return table_status;
 }
 
-Chunk StorageKeeperMap::getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & /* out_offsets */) const
+Chunk StorageKeeperMap::getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & out_offsets) const
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::getByKeys");
 
@@ -1630,10 +1630,14 @@ Chunk StorageKeeperMap::getByKeys(const ColumnsWithTypeAndName & keys, const Nam
     if (raw_keys.size() != keys[0].column->size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Assertion failed: {} != {}", raw_keys.size(), keys[0].column->size());
 
-    for (auto & raw_key : raw_keys)
-        raw_key = base64Encode(raw_key, /* url_encoding */ true);
+    auto lookup = [&](std::vector<std::string> & keys_to_find)
+    {
+        for (auto & raw_key : keys_to_find)
+            raw_key = base64Encode(raw_key, /* url_encoding */ true);
 
-    return getBySerializedKeys(raw_keys, &null_map, /* version_column */ false, getContext());
+        return getBySerializedKeys(keys_to_find, &null_map, /* version_column */ false, getContext());
+    };
+    return lookupKeysWithBothZeros(keys[0], pk_type, std::move(raw_keys), null_map, out_offsets, lookup);
 }
 
 Chunk StorageKeeperMap::getBySerializedKeys(

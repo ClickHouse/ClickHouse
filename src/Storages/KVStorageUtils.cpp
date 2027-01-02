@@ -6,11 +6,13 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Utils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
 #include <Parsers/ASTIdentifier.h>
@@ -722,6 +724,69 @@ std::vector<std::string> serializeKeysToRawString(
         serialization->serializeBinary(field, wb, getDefaultFormatSettings());
     }
     return result;
+}
+
+Chunk lookupKeysWithBothZeros(
+    const ColumnWithTypeAndName & keys,
+    const DataTypePtr & serialization_type,
+    std::vector<std::string> raw_keys,
+    PaddedPODArray<UInt8> & null_map,
+    IColumn::Offsets & out_offsets,
+    const std::function<Chunk(std::vector<std::string> &)> & lookup)
+{
+    const size_t num_keys = raw_keys.size();
+    VectorWithMemoryTracking<size_t> zero_rows;
+    if (isFloat(removeLowCardinalityAndNullable(serialization_type)))
+    {
+        const auto serialization = serialization_type->getDefaultSerialization();
+        for (size_t row = 0; row < num_keys; ++row)
+        {
+            const Field key = (*keys.column)[row];
+            if (!isFloatZeroField(key))
+                continue;
+            WriteBufferFromString wb(raw_keys.emplace_back());
+            serialization->serializeBinary(Field(-key.safeGet<Float64>()), wb, getDefaultFormatSettings());
+            zero_rows.push_back(row);
+        }
+    }
+
+    if (zero_rows.empty())
+        return lookup(raw_keys);
+
+    null_map.resize_fill(raw_keys.size(), 1);
+    Chunk chunk = lookup(raw_keys);
+    if (chunk.getNumRows() != raw_keys.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A lookup of {} keys in a key-value storage returned {} rows", raw_keys.size(), chunk.getNumRows());
+
+    auto selector = ColumnUInt64::create();
+    auto & selected_rows = selector->getData();
+    PaddedPODArray<UInt8> selected_null_map;
+    out_offsets.clear();
+    for (size_t row = 0, zero = 0; row < num_keys; ++row)
+    {
+        const bool is_zero = zero < zero_rows.size() && zero_rows[zero] == row;
+        const bool other_zero_found = is_zero && null_map[num_keys + zero];
+        if (null_map[row] || !other_zero_found)
+        {
+            selected_rows.push_back(row);
+            selected_null_map.push_back(null_map[row]);
+        }
+        if (other_zero_found)
+        {
+            selected_rows.push_back(num_keys + zero);
+            selected_null_map.push_back(UInt8{1});
+        }
+        if (is_zero)
+            ++zero;
+        out_offsets.push_back(selected_rows.size());
+    }
+
+    Columns columns = chunk.detachColumns();
+    for (auto & column : columns)
+        column = column->index(*selector, 0);
+    null_map = std::move(selected_null_map);
+    return Chunk(std::move(columns), selected_rows.size());
 }
 
 /// In current implementation redis / keeper can have key with only one column.

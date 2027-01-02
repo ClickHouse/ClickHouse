@@ -1539,7 +1539,7 @@ Chunk StorageEmbeddedRocksDB::getByKeys(
     const ColumnsWithTypeAndName & keys,
     const Names &,
     PaddedPODArray<UInt8> & null_map,
-    IColumn::Offsets & /* out_offsets */) const
+    IColumn::Offsets & out_offsets) const
 {
     if (keys.size() != primary_keys.size())
         throw DB::Exception(
@@ -1584,8 +1584,15 @@ Chunk StorageEmbeddedRocksDB::getByKeys(
     }
 
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
-    auto block = getBySerializedKeys(raw_keys, &null_map, metadata_snapshot->getSampleBlock());
-    return Chunk(block.getColumns(), block.rows());
+    auto lookup = [&](const std::vector<std::string> & keys_to_find)
+    {
+        auto block = getBySerializedKeys(keys_to_find, &null_map, metadata_snapshot->getSampleBlock());
+        return Chunk(block.getColumns(), block.rows());
+    };
+
+    if (keys.size() == 1)
+        return lookupKeysWithBothZeros(keys[0], primary_key_types[0], std::move(raw_keys), null_map, out_offsets, lookup);
+    return lookup(raw_keys);
 }
 
 Block StorageEmbeddedRocksDB::getSampleBlock(const Names &) const

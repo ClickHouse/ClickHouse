@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <Core/Block.h>
 #include <DataTypes/DataTypePtr_fwd.h>
 #include <Formats/FormatSettings.h>
@@ -8,6 +10,7 @@
 #include <IO/ReadHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Interpreters/PreparedSets.h>
+#include <Processors/Chunk.h>
 #include <Storages/SelectQueryInfo.h>
 
 namespace DB
@@ -61,6 +64,16 @@ std::vector<std::string> serializeKeysToRawString(const ColumnWithTypeAndName & 
 
 std::vector<std::string> serializeKeysToRawString(
     const ColumnWithTypeAndName & keys, const DataTypePtr & serialization_type, PaddedPODArray<UInt8> * null_map);
+
+/// `-0.` and `0.` are equal but are stored as different keys, so a floating-point zero is looked up with both signs.
+/// `lookup` returns one row for each raw key and updates `null_map`. `out_offsets` is as in `IKeyValueEntity::getByKeys`.
+Chunk lookupKeysWithBothZeros(
+    const ColumnWithTypeAndName & keys,
+    const DataTypePtr & serialization_type,
+    std::vector<std::string> raw_keys,
+    PaddedPODArray<UInt8> & null_map,
+    IColumn::Offsets & out_offsets,
+    const std::function<Chunk(std::vector<std::string> &)> & lookup);
 
 /// In current implementation redis / keeper can have key with only one column.
 size_t getPrimaryKeyPos(const Block & header, const Names & primary_key);

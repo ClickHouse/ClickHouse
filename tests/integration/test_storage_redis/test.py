@@ -500,6 +500,31 @@ def test_direct_join_nullable_left(started_cluster):
     drop_table("t_str")
 
 
+def test_direct_join_negative_zero(started_cluster):
+    """`-0.` and `0.` are equal but are stored as different keys, so a direct join has to find both rows."""
+    address = get_address_for_ch()
+
+    drop_table("redis_float_pk")
+
+    node.query(
+        f"""
+        CREATE TABLE redis_float_pk(k Float64, v String)
+        Engine=Redis('{address}', 5, 'clickhouse') PRIMARY KEY (k);
+
+        INSERT INTO redis_float_pk VALUES (0., 'positive'), (-0., 'negative');
+        """
+    )
+
+    response = TSV.toMat(node.query(
+        "SELECT toString(r.k), v FROM (SELECT -0. AS k) AS l "
+        "INNER JOIN redis_float_pk AS r ON l.k = r.k ORDER BY v "
+        "SETTINGS join_algorithm = 'direct' FORMAT TSV"
+    ))
+    assert response == [["-0", "negative"], ["0", "positive"]]
+
+    drop_table("redis_float_pk")
+
+
 def test_get_keys(started_cluster):
     """
     Checks that ClickHouse reads by key instead of full scan if possible.

@@ -70,7 +70,7 @@ public:
     void multiSet(std::span<const String> data) const;
     Int64 multiDelete(std::span<const String> keys) const;
 
-    Chunk getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & /* out_offsets */) const override;
+    Chunk getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & out_offsets) const override;
 
     Block getSampleBlock(const Names &) const override;
 

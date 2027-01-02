@@ -36,6 +36,7 @@ The `direct` algorithm is used when all of the following conditions are met:
 - The JOIN is an `INNER` JOIN with `ALL` strictness, or a `LEFT` JOIN with `ALL`, `ANY`, `SEMI`, or `ANTI` strictness. For `MergeTree` tables, `ANY` strictness is not supported.
 - The `ON` clause contains exactly one equality condition between one column of each side and no other conditions.
 - The right-hand column is the single-column key of the storage, and its type matches the key type, ignoring `Nullable` and `LowCardinality`.
+- Since version 27.1, the key of an `EmbeddedRocksDB`, `KeeperMap`, or `Redis` table does not contain a floating-point type inside a `Tuple`, `Array`, or `Map`. A lookup matches `0.0` with `-0.0` only for a plain floating-point key.
 
 If any condition is not met, ClickHouse tries the next algorithm in `join_algorithm`.
 

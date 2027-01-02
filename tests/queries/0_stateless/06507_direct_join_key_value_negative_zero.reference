@@ -1,0 +1,45 @@
+INNER	-0	-0	negative
+INNER	-0	0	positive
+INNER	0	-0	negative
+INNER	0	0	positive
+INNER	1	1	one
+LEFT	-0	-0	negative
+LEFT	-0	0	positive
+LEFT	0	-0	negative
+LEFT	0	0	positive
+LEFT	1	1	one
+LEFT	2	0	
+LEFT	\N	0	
+LEFT, join_use_nulls	-0	-0	negative
+LEFT, join_use_nulls	-0	0	positive
+LEFT, join_use_nulls	0	-0	negative
+LEFT, join_use_nulls	0	0	positive
+LEFT, join_use_nulls	1	1	one
+LEFT, join_use_nulls	2	\N	\N
+LEFT, join_use_nulls	\N	\N	\N
+LEFT ANTI	2
+LEFT ANTI	\N
+LEFT SEMI	-0	1
+LEFT SEMI	0	1
+LEFT SEMI	1	1
+LEFT ANY	-0	1
+LEFT ANY	0	1
+LEFT ANY	1	1
+LEFT ANY	2	0
+LEFT ANY	\N	0
+only 0. is stored	positive
+Float32	2
+BFloat16	2
+Nullable(Float64)	2
+LowCardinality(Float64)	2
+Tuple	2
+Array	2
+Map	1
+Alias	-0	negative
+Alias	0	positive
+Alias, Tuple	2
+KeeperMap	-0	-0	negative
+KeeperMap	-0	0	positive
+KeeperMap	0	-0	negative
+KeeperMap	0	0	positive
+KeeperMap	1	1	one
