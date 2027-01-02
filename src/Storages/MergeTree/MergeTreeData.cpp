@@ -7464,7 +7464,7 @@ NameSet MergeTreeData::getKeyStorageColumns(const StorageInMemoryMetadata & meta
     {
         if (name.empty())
             continue;
-        auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
         key_storage_columns.insert(column ? column->getNameInStorage() : name);
     }
     return key_storage_columns;

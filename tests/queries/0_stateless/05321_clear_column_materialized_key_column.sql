@@ -41,6 +41,13 @@ INSERT INTO t_version (id, x) VALUES (1, 10);
 ALTER TABLE t_version CLEAR COLUMN x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT 'version', groupArray((id, x, v)) FROM t_version;
 
+-- The same for a version that is a subcolumn, when an ALIAS column has the name of this subcolumn.
+DROP TABLE IF EXISTS t_version_subcolumn;
+CREATE TABLE t_version_subcolumn (id Int32, x Int32, m Tuple(v UInt32) MATERIALIZED tuple(toUInt32(x)), `m.v` UInt32 ALIAS id) ENGINE = ReplacingMergeTree(m.v) ORDER BY id;
+INSERT INTO t_version_subcolumn (id, x) VALUES (1, 10);
+ALTER TABLE t_version_subcolumn CLEAR COLUMN x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT 'version subcolumn', groupArray((id, x, tupleElement(m, 'v'))) FROM t_version_subcolumn;
+
 -- Sorting key column that older parts do not store.
 DROP TABLE IF EXISTS t_absent_src;
 DROP TABLE IF EXISTS t_absent;
@@ -94,6 +101,7 @@ DROP TABLE t_partition;
 DROP TABLE t_subcolumn;
 DROP TABLE t_chain;
 DROP TABLE t_version;
+DROP TABLE t_version_subcolumn;
 DROP TABLE t_absent;
 DROP TABLE t_absent_src;
 DROP TABLE t_nested;
