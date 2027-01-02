@@ -3,9 +3,8 @@
 #include <Functions/FunctionStringToString.h>
 #include <Functions/HTMLCharacterReference.h>
 #include <base/find_symbols.h>
-#include <Common/Hex.h>
+#include <base/hex.h>
 #include <Common/StringUtils.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -26,8 +25,8 @@ namespace
     {
     public:
         static void vector(
-            ColumnString::CharsView data,
-            ColumnString::OffsetsView offsets,
+            const ColumnString::Chars & data,
+            const ColumnString::Offsets & offsets,
             ColumnString::Chars & res_data,
             ColumnString::Offsets & res_offsets,
             size_t input_rows_count)
@@ -59,7 +58,7 @@ namespace
             res_data.resize(res_offset);
         }
 
-        [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+        [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
         {
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function decodeHTMLComponent cannot work with FixedString argument");
         }
@@ -75,7 +74,7 @@ namespace
             char * dst_pos = dst;
 
             // to hold char seq for lookup, reuse it
-            VectorWithMemoryTracking<char> seq;
+            std::vector<char> seq;
             while (true)
             {
                 const char * entity_pos = find_first_symbols<'&'>(src_pos, src_end);
@@ -85,9 +84,6 @@ namespace
                 memcpySmallAllowReadWriteOverflow15(dst_pos, src_pos, bytes_to_copy);
                 dst_pos += bytes_to_copy;
                 src_pos = entity_pos;
-
-                if (entity_pos == src_end)
-                    break;
 
                 ++entity_pos;
 
@@ -189,7 +185,7 @@ namespace
 
         [[maybe_unused]] static bool isValidNumericEntity(const char * src, const char * end, uint32_t & code_point)
         {
-            if (static_cast<size_t>(end - src) <= strlen("#"))
+            if (src + strlen("#") >= end)
                 return false;
             if (src[0] != '#' || (end - src > 1 + max_decimal_length_of_unicode_point))
                 return false;

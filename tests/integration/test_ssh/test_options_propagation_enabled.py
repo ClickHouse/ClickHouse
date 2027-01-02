@@ -1,6 +1,7 @@
 import os
 import subprocess
 
+import paramiko
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -51,19 +52,3 @@ def test_no_server_logs_file(started_cluster):
         stderr=subprocess.PIPE,
     )
     assert "SUPPORT_IS_DISABLED" in completed_process.stderr
-
-def test_invalid_option_value(started_cluster):
-    # A wrong value of an option is a mistake of the user: the session reports it as `clickhouse-client` does,
-    # and it is not an exception inside the server.
-    ssh_command = f'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null lucy@{instance.ip_address} -o SetEnv="progress=bogus" -p 9022 -i {SCRIPT_DIR}/keys/lucy_ed25519 "SELECT 1"'
-
-    completed_process = subprocess.run(
-        ssh_command,
-        shell=True,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    assert completed_process.returncode == 36
-    assert "Bad arguments: the argument for option '--progress' is invalid" in completed_process.stderr
-    assert instance.query("SELECT 1") == "1\n"

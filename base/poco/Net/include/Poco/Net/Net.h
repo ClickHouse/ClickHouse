@@ -34,7 +34,11 @@
 
 
 #if !defined(Net_API)
-#    define Net_API
+#    if !defined(POCO_NO_GCC_API_ATTRIBUTE) && defined(__GNUC__) && (__GNUC__ >= 4)
+#        define Net_API __attribute__((visibility("default")))
+#    else
+#        define Net_API
+#    endif
 #endif
 
 
@@ -80,13 +84,8 @@ namespace Net
 //
 // Define POCO_NET_HAS_INTERFACE for platforms that have network interface detection implemented.
 //
-// Upstream Poco defines it for Windows too, but this fork does not build NetworkInterface.cpp
-// and MulticastSocket.cpp there (see base/poco/Net/CMakeLists.txt), so advertising the
-// capability would let Windows code compile against headers whose implementation is missing
-// from the library and fail at link time.
-//
-#if (POCO_OS == POCO_OS_LINUX) || (POCO_OS == POCO_OS_ANDROID) || defined(POCO_OS_FAMILY_BSD) || (POCO_OS == POCO_OS_SOLARIS) \
-    || (POCO_OS == POCO_OS_QNX)
+#if defined(POCO_OS_FAMILY_WINDOWS) || (POCO_OS == POCO_OS_LINUX) || (POCO_OS == POCO_OS_ANDROID) || defined(POCO_OS_FAMILY_BSD) \
+    || (POCO_OS == POCO_OS_SOLARIS) || (POCO_OS == POCO_OS_QNX)
 #    define POCO_NET_HAS_INTERFACE
 #endif
 

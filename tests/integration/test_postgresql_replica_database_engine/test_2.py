@@ -1,16 +1,39 @@
+import os.path as p
 import random
+import threading
+import time
+import uuid
+from random import randrange
 
+import psycopg2
 import pytest
+from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 
 from helpers.cluster import ClickHouseCluster
 from helpers.postgres_utility import (
     PostgresManager,
+    assert_nested_table_is_created,
+    assert_number_of_columns,
     check_several_tables_are_synchronized,
     check_tables_are_synchronized,
     create_postgres_schema,
+    create_postgres_table,
     create_postgres_table_with_schema,
+    create_replication_slot,
+    drop_postgres_schema,
+    drop_postgres_table,
+    drop_postgres_table_with_schema,
+    drop_replication_slot,
+    get_postgres_conn,
+    postgres_table_template,
+    postgres_table_template_2,
+    postgres_table_template_3,
+    postgres_table_template_4,
+    postgres_table_template_5,
+    postgres_table_template_6,
+    queries,
 )
-from helpers.test_tools import assert_eq_with_retry
+from helpers.test_tools import TSV, assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -179,32 +202,6 @@ def test_add_new_table_to_replication(started_cluster):
     check_several_tables_are_synchronized(instance, NUM_TABLES + 3)
 
 
-@pytest.mark.parametrize(
-    "query,error",
-    [
-        ("DETACH DATABASE test_database", "NOT_IMPLEMENTED"),
-        (
-            "DROP DATABASE test_database SETTINGS max_table_size_to_drop = 1",
-            "TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT",
-        ),
-    ],
-)
-def test_refused_database_drop_keeps_replication(started_cluster, query, error):
-    table_name = "postgresql_replica_0"
-    pg_manager.create_and_fill_postgres_tables(1, 1000)
-    pg_manager.create_materialized_db(
-        ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
-    )
-    check_tables_are_synchronized(instance, table_name)
-
-    assert error in instance.query_and_get_error(query)
-
-    instance.query(
-        f"INSERT INTO postgres_database.{table_name} SELECT number, number FROM numbers(1000, 1000)"
-    )
-    check_tables_are_synchronized(instance, table_name)
-
-
 def test_remove_table_from_replication(started_cluster):
     NUM_TABLES = 5
     pg_manager.create_and_fill_postgres_tables(NUM_TABLES, 10000)
@@ -277,7 +274,7 @@ def test_remove_table_from_replication(started_cluster):
         == ")\\nSETTINGS materialized_postgresql_tables_list = \\'postgresql_replica_0,postgresql_replica_2,postgresql_replica_3,postgresql_replica_4\\'\n"
     )
 
-    pg_manager.execute("drop table if exists postgresql_replica_0;")
+    pg_manager.execute(f"drop table if exists postgresql_replica_0;")
 
     # Removing from replication table which does not exist in PostgreSQL must be ok.
     instance.query("DETACH TABLE test_database.postgresql_replica_0 PERMANENTLY")
@@ -287,11 +284,11 @@ def test_remove_table_from_replication(started_cluster):
 
 
 def test_predefined_connection_configuration(started_cluster):
-    pg_manager.execute("DROP TABLE IF EXISTS test_table")
+    pg_manager.execute(f"DROP TABLE IF EXISTS test_table")
     pg_manager.execute(
-        "CREATE TABLE test_table (key integer PRIMARY KEY, value integer)"
+        f"CREATE TABLE test_table (key integer PRIMARY KEY, value integer)"
     )
-    pg_manager.execute("INSERT INTO test_table SELECT 1, 2")
+    pg_manager.execute(f"INSERT INTO test_table SELECT 1, 2")
     instance.query(
         "CREATE DATABASE test_database ENGINE = MaterializedPostgreSQL(postgres1) SETTINGS materialized_postgresql_tables_list='test_table'"
     )
@@ -306,6 +303,7 @@ def test_database_with_single_non_default_schema(started_cluster):
     cursor = pg_manager.get_db_cursor()
     NUM_TABLES = 5
     schema_name = "test_schema"
+    materialized_db = "test_database"
     clickhouse_postgres_db = "postgres_database_with_schema"
     global insert_counter
     insert_counter = 0
@@ -618,53 +616,6 @@ def test_database_with_multiple_non_default_schemas_2(started_cluster):
         schema_name=f"schema{altered_schema}",
         postgres_database=clickhouse_postgres_db,
     )
-
-
-def test_idle_in_transaction_session_timeout(started_cluster):
-    """
-    The session that exported the snapshot stays idle in transaction while the tables are copied,
-    so it must not be terminated by `idle_in_transaction_session_timeout`, otherwise the tables
-    loaded after the timeout fail with "invalid snapshot identifier".
-    https://github.com/ClickHouse/ClickHouse/issues/80724
-    """
-    tables = ["idle_timeout_1", "idle_timeout_2"]
-
-    # The tables are loaded in an unspecified order. Each one takes longer to copy than the timeout
-    # below, so the table loaded second imports the snapshot after the timeout has expired.
-    for table in tables:
-        pg_manager.create_postgres_table(table)
-        pg_manager.execute(
-            f'INSERT INTO "{table}" SELECT i, i FROM generate_series(0, 2999999) AS i'
-        )
-
-    pg_manager.execute("ALTER SYSTEM SET idle_in_transaction_session_timeout = '200ms'")
-    pg_manager.execute("SELECT pg_reload_conf()")
-    try:
-        pg_manager.create_materialized_db(
-            ip=started_cluster.postgres_ip,
-            port=started_cluster.postgres_port,
-            settings=[
-                f"materialized_postgresql_tables_list = '{','.join(tables)}'"
-            ],
-        )
-        # Wait for the initial load while the timeout is still in effect.
-        for table in tables:
-            assert_eq_with_retry(
-                instance,
-                f"SELECT count() FROM test_database.`{table}`",
-                "3000000",
-                retry_count=120,
-                sleep_time=1,
-                ignore_error=True,
-            )
-    finally:
-        pg_manager.execute("ALTER SYSTEM RESET idle_in_transaction_session_timeout")
-        pg_manager.execute("SELECT pg_reload_conf()")
-
-    # Compare the data only after the timeout is reset: reading the expected result from PostgreSQL
-    # opens a transaction that may stay idle longer than the timeout in slow (sanitizer) builds.
-    for table in tables:
-        check_tables_are_synchronized(instance, table)
 
 
 if __name__ == "__main__":

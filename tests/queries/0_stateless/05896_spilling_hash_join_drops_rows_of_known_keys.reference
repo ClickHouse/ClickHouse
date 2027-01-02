@@ -1,6 +1,0 @@
-any left, repeated keys	100000	449985000
-any left, new keys later	2000000	2500449485000
-one new key under size limits	1
-any_repeated	1	0
-any_new_keys	1	0
-row_limit	1	0

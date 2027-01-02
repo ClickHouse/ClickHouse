@@ -56,7 +56,7 @@ public:
         const std::string & relative_path_,
         ConnectionPoolWithFailoverPtr pool_,
         ActionBlocker & monitor_blocker_,
-        const BackgroundSchedulePoolPtr & bg_pool);
+        BackgroundSchedulePool & bg_pool);
 
     ~DistributedAsyncInsertDirectoryQueue();
 
@@ -102,10 +102,6 @@ private:
     bool hasPendingFiles() const;
 
     void initializeFilesFromDisk();
-    /// Counts a failed attempt to send `file_path` (alone or as a part of a batch).
-    /// Returns true if the file has reached `background_insert_max_retries` and must be marked as broken.
-    bool registerFailedAttempt(const std::string & file_path);
-    static std::string getFailedAttemptsKey(const std::string & file_path);
     /// Set `force = true` if processing of files must be finished fully despite cancellation flag being set
     void processFiles(bool force, const SettingsChanges & settings_changes = {});
     void processFile(std::string & file_path, const SettingsChanges & settings_changes);
@@ -114,20 +110,10 @@ private:
     void markAsBroken(const std::string & file_path);
     void markAsSend(const std::string & file_path);
 
-    void updateSleepTime();
-
     SyncGuardPtr getDirectorySyncGuard(const std::string & path);
 
     std::string getLoggerName() const;
 
-public:
-    /// Backoff delay from error_count, saturating at max_sleep_time. Static and public for unit testing.
-    static std::chrono::milliseconds calculateSleepTime(
-        std::chrono::milliseconds default_sleep_time,
-        std::chrono::milliseconds max_sleep_time,
-        size_t error_count);
-
-private:
     StorageDistributed & storage;
     const ConnectionPoolWithFailoverPtr pool;
 
@@ -155,17 +141,11 @@ private:
 
     InternalStatus status;
 
-    /// The number of failed attempts to send each pending file (by its name), protected by `status_mutex`.
-    /// It is kept only in memory: it starts from zero again after server restart or reattaching the table.
-    std::unordered_map<std::string, size_t> failed_attempts_per_file;
-
     ConcurrentBoundedQueue<std::string> pending_files;
 
     const std::chrono::milliseconds default_sleep_time;
     std::chrono::milliseconds sleep_time;
     const std::chrono::milliseconds max_sleep_time;
-    /// 0 - unlimited.
-    const size_t max_retries = 0;
     std::chrono::time_point<std::chrono::system_clock> last_decrease_time {std::chrono::system_clock::now()};
     std::mutex mutex;
     LoggerPtr log;

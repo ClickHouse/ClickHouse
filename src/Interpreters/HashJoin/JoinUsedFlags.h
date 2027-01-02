@@ -1,92 +1,212 @@
 #pragma once
-
-#include <Interpreters/RowRefs.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <base/types.h>
-
+#include <vector>
 #include <atomic>
-#include <ranges>
+#include <unordered_map>
+#include <Core/Joins.h>
+#include <Interpreters/joinDispatch.h>
 
 namespace DB
 {
 namespace JoinStuff
 {
 
-/// Indexed by hash table cell or by stored block and row. The build does not mark any flags.
+/// Flags needed to implement RIGHT and FULL JOINs.
 class JoinUsedFlags
 {
 public:
-    /// Cell layout: `row_offsets` is empty, and `offsetFlags` indexes the flags by `FindResult` offset.
-    /// Row layout: the flag of row `r` of block `b` is `per_offset_flags[row_offsets[b] + r]`, and `offsetFlags` is null.
-    VectorWithMemoryTracking<UInt8> per_offset_flags;
-    VectorWithMemoryTracking<size_t> row_offsets;
+    using RawColumnsPtr = const Columns *;
+    using UsedFlagsForColumns = std::vector<std::atomic_bool>;
 
-    UInt8 * offsetFlags() { return row_offsets.empty() ? per_offset_flags.data() : nullptr; }
+    /// For multiple disjuncts each entry in hashmap stores flags for particular block
+    std::unordered_map<RawColumnsPtr, UsedFlagsForColumns> per_row_flags;
 
-    /// Null in the cell layout.
-    [[nodiscard]] const size_t * rowOffsets() const { return row_offsets.empty() ? nullptr : row_offsets.data(); }
+    /// For single disjunct we store all flags in a dedicated container to avoid calculating hash(nullptr) on each access.
+    /// Index is the offset in FindResult
+    UsedFlagsForColumns per_offset_flags;
 
-    /// `word` is the match word of a unique key: the ref of its only row.
-    static size_t offsetOfRow(const size_t * offsets, UInt64 word)
+    bool need_flags;
+
+    /// Update size for vector with flags.
+    /// Calling this method invalidates existing flags.
+    /// It can be called several times, but all of them should happen before using this structure.
+    template <JoinKind KIND, JoinStrictness STRICTNESS, bool prefer_use_maps_all>
+    void reinit(size_t size)
     {
-        chassert(refWordIsInline(word));
-        return offsets[refWordBlockNo(word)] + refWordRowNo(word);
+        if constexpr (MapGetter<KIND, STRICTNESS, prefer_use_maps_all>::flagged)
+        {
+            assert(per_offset_flags.size() <= size);
+            need_flags = true;
+            // For one disjunct clause case, we don't need to reinit each time we call addBlockToJoin.
+            // and there is no value inserted in this JoinUsedFlags before addBlockToJoin finish.
+            // So we reinit only when the hash table is rehashed to a larger size.
+            if (per_offset_flags.size() < size) [[unlikely]]
+                per_offset_flags = std::vector<std::atomic_bool>(size);
+        }
     }
 
-    /// Could be set simultaneously from different threads.
-    static void setUsedAt(UInt8 * flags, size_t offset)
+    template <JoinKind KIND, JoinStrictness STRICTNESS, bool prefer_use_maps_all>
+    void reinit(const Columns * columns, const ScatteredBlock::Selector & selector)
     {
-        std::atomic_ref<UInt8> flag(flags[offset]);
-        if (!flag.load(std::memory_order_relaxed))
-            flag.store(1, std::memory_order_relaxed);
+        if constexpr (MapGetter<KIND, STRICTNESS, prefer_use_maps_all>::flagged)
+        {
+            assert(per_row_flags[columns].size() <= columns->at(0)->size());
+            need_flags = true;
+            per_row_flags[columns] = std::vector<std::atomic_bool>(columns->at(0)->size());
+
+            /// Mark all rows outside of selector as used.
+            /// We should not emit them in RIGHT/FULL JOIN result,
+            /// since they belongs to another shard, which will handle flags for these rows
+            for (auto & flag : per_row_flags[columns])
+                flag.store(true);
+            for (size_t index : selector)
+                per_row_flags[columns][index].store(false);
+        }
     }
 
-    static bool setUsedOnceAt(UInt8 * flags, size_t offset)
+    bool getUsedSafe(size_t i) const { return per_offset_flags[i].load(); }
+
+    bool getUsedSafe(const Columns * columns, size_t row_idx) const
     {
-        std::atomic_ref<UInt8> flag(flags[offset]);
-        /// fast check to prevent heavy CAS with seq_cst order
-        if (flag.load(std::memory_order_relaxed))
-            return false;
-        UInt8 expected = 0;
-        return flag.compare_exchange_strong(expected, 1);
+        if (auto it = per_row_flags.find(columns); it != per_row_flags.end())
+            return it->second[row_idx].load();
+        return !need_flags;
     }
 
-    bool need_flags{};
-
-    /// Call after the blocks are numbered and before the probe.
-    void reinitPerRowFlags(const std::ranges::sized_range auto & rows_per_block)
+    template <bool use_flags, bool flag_per_row, typename FindResult>
+    void setUsed(const FindResult & f)
     {
-        need_flags = true;
-        row_offsets.clear();
-        row_offsets.reserve(std::ranges::size(rows_per_block) + 1);
-        row_offsets.push_back(0);
-        for (size_t rows : rows_per_block)
-            row_offsets.push_back(row_offsets.back() + rows);
-        per_offset_flags.assign(row_offsets.back(), 0);
+        if constexpr (!use_flags)
+            return;
+
+        /// Could be set simultaneously from different threads.
+        if constexpr (flag_per_row)
+        {
+            auto & mapped = f.getMapped();
+            if constexpr (std::is_same_v<std::decay_t<decltype(mapped)>, RowRefList>)
+            {
+                for (auto it = mapped.begin(); it.ok(); ++it)
+                {
+                    auto & flag = per_row_flags[&it->columns_info->columns][it->row_num];
+                    if (!flag.load(std::memory_order_relaxed))
+                        flag.store(true, std::memory_order_relaxed);
+                }
+            }
+            else
+            {
+                auto & flag = per_row_flags[&mapped.columns_info->columns][mapped.row_num];
+                if (!flag.load(std::memory_order_relaxed))
+                    flag.store(true, std::memory_order_relaxed);
+            }
+        }
+        else
+        {
+            auto & flag = per_offset_flags[f.getOffset()];
+            if (!flag.load(std::memory_order_relaxed))
+                flag.store(true, std::memory_order_relaxed);
+        }
     }
 
-    [[nodiscard]] bool getUsedSafe(size_t i) const
+    template <bool use_flags, bool flag_per_row>
+    void setUsed(const Columns * columns, size_t row_num, size_t offset)
     {
-        return std::atomic_ref<UInt8>(const_cast<UInt8 &>(per_offset_flags[i])).load() != 0;
+        if constexpr (!use_flags)
+            return;
+
+        /// Could be set simultaneously from different threads.
+        if constexpr (flag_per_row)
+        {
+            auto & flag = per_row_flags[columns][row_num];
+            if (!flag.load(std::memory_order_relaxed))
+                flag.store(true, std::memory_order_relaxed);
+        }
+        else
+        {
+            auto & flag = per_offset_flags[offset];
+            if (!flag.load(std::memory_order_relaxed))
+                flag.store(true, std::memory_order_relaxed);
+        }
     }
 
-    [[nodiscard]] bool getUsedSafe(UInt32 block_no, size_t row_idx) const
+    template <bool use_flags, bool flag_per_row, typename FindResult>
+    bool getUsed(const FindResult & f)
     {
-        return row_offsets.empty() ? !need_flags : getUsedSafe(row_offsets[block_no] + row_idx);
+        if constexpr (!use_flags)
+            return true;
+
+        if constexpr (flag_per_row)
+        {
+            auto & mapped = f.getMapped();
+            return per_row_flags[&mapped.columns_info->columns][mapped.row_num].load();
+        }
+        else
+        {
+            return per_offset_flags[f.getOffset()].load();
+        }
     }
 
-    template <bool use_flags>
-    void setUsed(UInt32 block_no, size_t row_num)
+    template <bool use_flags, bool flag_per_row, typename FindResult>
+    bool setUsedOnce(const FindResult & f)
     {
-        if constexpr (use_flags)
-            setUsedAt(per_offset_flags.data(), row_offsets[block_no] + row_num);
+        if constexpr (!use_flags)
+            return true;
+
+        if constexpr (flag_per_row)
+        {
+            auto & mapped = f.getMapped();
+
+            /// fast check to prevent heavy CAS with seq_cst order
+            if (per_row_flags[&mapped.columns_info->columns][mapped.row_num].load(std::memory_order_relaxed))
+                return false;
+
+            bool expected = false;
+            return per_row_flags[&mapped.columns_info->columns][mapped.row_num].compare_exchange_strong(expected, true);
+        }
+        else
+        {
+            auto off = f.getOffset();
+
+            /// fast check to prevent heavy CAS with seq_cst order
+            if (per_offset_flags[off].load(std::memory_order_relaxed))
+                return false;
+
+            bool expected = false;
+            return per_offset_flags[off].compare_exchange_strong(expected, true);
+        }
+
     }
 
-    template <bool use_flags>
-    bool setUsedOnce(UInt32 block_no, size_t row_num)
+    template <bool use_flags, bool flag_per_row>
+    bool setUsedOnce(const Columns * columns, size_t row_num, size_t offset)
     {
-        if constexpr (use_flags)
-            return setUsedOnceAt(per_offset_flags.data(), row_offsets[block_no] + row_num);
+        if constexpr (!use_flags)
+            return true;
+
+        if constexpr (flag_per_row)
+        {
+            /// fast check to prevent heavy CAS with seq_cst order
+            if (per_row_flags[columns][row_num].load(std::memory_order_relaxed))
+                return false;
+
+            bool expected = false;
+            return per_row_flags[columns][row_num].compare_exchange_strong(expected, true);
+        }
+        else
+        {
+            /// fast check to prevent heavy CAS with seq_cst order
+            if (per_offset_flags[offset].load(std::memory_order_relaxed))
+                return false;
+
+            bool expected = false;
+            return per_offset_flags[offset].compare_exchange_strong(expected, true);
+        }
+    }
+
+    /// Are all offset flags set? (index 0 is skipped as it is a service index)
+    bool allOffsetFlagsSet() const noexcept
+    {
+        for (const auto & per_offset_flag : per_offset_flags)
+            if (!per_offset_flag.load(std::memory_order_relaxed))
+                return false;
         return true;
     }
 };

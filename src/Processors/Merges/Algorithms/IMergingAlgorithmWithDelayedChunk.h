@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
 #include <Core/SortCursor.h>
 #include <Core/SortDescription.h>
@@ -13,16 +12,13 @@ namespace DB
 class IMergingAlgorithmWithDelayedChunk : public IMergingAlgorithm
 {
 public:
-    IMergingAlgorithmWithDelayedChunk(SharedHeader header_, size_t num_inputs, PositionalSortDescription description_);
+    IMergingAlgorithmWithDelayedChunk(SharedHeader header_, size_t num_inputs, SortDescription description_);
 
     size_t prev_unequal_column = 0;
 
 protected:
-    /// The batch queue identifies how many consecutive rows can be taken from the front
-    /// cursor in one go (see `SortingQueueImpl::updateBatchSize`), so consuming rows one by
-    /// one with `next(1)` restructures the queue once per batch instead of once per row.
-    SortingQueueForCursor<SortCursor, SortingQueueStrategy::Batch> queue;
-    PositionalSortDescription description;
+    SortingQueue<SortCursor> queue;
+    SortDescription description;
 
     /// Previous row. May refer to last_chunk_sort_columns or row from source_chunks.
     detail::RowRef last_key;
@@ -31,7 +27,7 @@ protected:
 
     void initializeQueue(Inputs inputs);
     void updateCursor(Input & input, size_t source_num);
-    [[nodiscard]] bool skipLastRowFor(size_t input_number) const { return current_inputs[input_number].skip_last_row; }
+    bool skipLastRowFor(size_t input_number) const { return current_inputs[input_number].skip_last_row; }
     void setRowRef(detail::RowRef & row, SortCursor & cursor) { row.set(cursor); }
     bool rowsHaveDifferentSortColumns(const detail::RowRef & lhs, const detail::RowRef & rhs)
     {
@@ -58,7 +54,7 @@ private:
     Inputs current_inputs;
     SortCursorImpls cursors;
 
-    VectorWithMemoryTracking<size_t> inputs_origin_merge_tree_part_level;
+    std::vector<size_t> inputs_origin_merge_tree_part_level;
 
     /// In merging algorithm, we need to compare current sort key with the last one.
     /// So, sorting columns for last row needed to be stored.

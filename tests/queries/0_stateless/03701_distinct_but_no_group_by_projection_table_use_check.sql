@@ -1,9 +1,6 @@
 -- Tags: no-replicated-database, no-parallel-replicas
 -- no-replicated-database: EXPLAIN output differs for replicated database.
 -- no-parallel-replicas: EXPLAIN output differs for parallel replicas.
-SET explain_query_plan_default = 'legacy';
-
-SET optimize_use_projections = 1;
 
 SELECT 'Simple:';
 
@@ -23,22 +20,22 @@ SELECT number, number % 3, number % 5, number % 7
 FROM numbers_mt(30);
 
 SELECT 'Projection cols used:';
-SELECT DISTINCT x, z FROM tab ORDER BY ALL;
+SELECT DISTINCT x, z FROM tab;
 
 EXPLAIN SELECT DISTINCT x, z FROM tab;
 
 SELECT 'Some of projection cols used:';
-SELECT DISTINCT z FROM tab ORDER BY ALL;
+SELECT DISTINCT z FROM tab;
 
 EXPLAIN SELECT DISTINCT z FROM tab;
 
 SELECT 'Not all cols in projection:';
-SELECT DISTINCT x, y FROM tab ORDER BY ALL;
+SELECT DISTINCT x, y FROM tab;
 
 EXPLAIN SELECT DISTINCT x, y FROM tab;
 
 SELECT 'Filter present:';
-SELECT DISTINCT x, z FROM tab WHERE x IN (1, 2) AND z < 5 ORDER BY ALL;
+SELECT DISTINCT x, z FROM tab WHERE x IN (1, 2) AND z < 5;
 
 EXPLAIN SELECT DISTINCT x, z FROM tab WHERE x IN (1, 2) AND z < 5;
 
@@ -60,16 +57,16 @@ SELECT number, number % 3, number % 5
 FROM numbers_mt(30);
 
 SELECT 'Projection cols used:';
-SELECT DISTINCT x / 2, y % 10 FROM tab ORDER BY ALL;
+SELECT DISTINCT x / 2, y % 10 FROM tab;
 
 EXPLAIN SELECT DISTINCT x / 2, y % 10 FROM tab;
 
 SELECT 'Some of projection cols used:';
-SELECT DISTINCT x / 2 FROM tab ORDER BY ALL;
+SELECT DISTINCT x / 2 FROM tab;
 
 EXPLAIN SELECT DISTINCT x / 2 FROM tab;
 
 SELECT 'Not all cols in projection:';
-SELECT DISTINCT x / 2, y FROM tab ORDER BY ALL;
+SELECT DISTINCT x / 2, y FROM tab;
 
 EXPLAIN SELECT DISTINCT x / 2, y FROM tab;

@@ -1,4 +1,5 @@
 #pragma once
+#include "config.h"
 #include <Storages/IStorage.h>
 #include <Parsers/IAST_fwd.h>
 
@@ -28,8 +29,6 @@ namespace DB
                 QueryProcessingStage::Enum processed_stage,
                 size_t max_block_size,
                 size_t num_streams) override;
-
-        bool readsFromOtherTables() const override { return true; }
 
         bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return false; }
 

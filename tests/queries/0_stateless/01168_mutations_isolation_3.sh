@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-replicated-database, no-ordinary-database
+# Tags: no-fasttest, no-parallel, no-replicated-database, no-ordinary-database, no-encrypted-storage
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -8,9 +8,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/transactions.lib
 # shellcheck source=./mergetree_mutations.lib
 . "$CURDIR"/mergetree_mutations.lib
-
-# `COMMIT` waits until a new transaction on this replica can see its changes.
-TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
 
 # test deadlock1
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"

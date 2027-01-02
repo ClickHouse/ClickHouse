@@ -2,7 +2,7 @@
 #include <Access/AccessChangesNotifier.h>
 #include <base/scope_guard.h>
 #include <boost/container/flat_set.hpp>
-#include <ranges>
+#include <boost/range/adaptor/map.hpp>
 
 
 namespace DB
@@ -10,14 +10,6 @@ namespace DB
 MemoryAccessStorage::MemoryAccessStorage(const String & storage_name_, AccessChangesNotifier & changes_notifier_, bool allow_backup_)
     : IAccessStorage(storage_name_), changes_notifier(changes_notifier_), backup_allowed(allow_backup_)
 {
-}
-
-
-size_t MemoryAccessStorage::getGranteeCountHint() const
-{
-    std::lock_guard lock{mutex};
-    return entries_by_name_and_type[static_cast<size_t>(AccessEntityType::USER)].size()
-        + entries_by_name_and_type[static_cast<size_t>(AccessEntityType::ROLE)].size();
 }
 
 
@@ -123,13 +115,13 @@ bool MemoryAccessStorage::insertNoLock(const UUID & id, const AccessEntityPtr & 
     /// Remove collisions if necessary.
     if (name_collision && (id_by_name != id))
     {
-        chassert(replace_if_exists);
+        assert(replace_if_exists);
         removeNoLock(id_by_name, /* throw_if_not_exists= */ true, /* notify= */ notify); // NOLINT
     }
 
     if (id_collision)
     {
-        chassert(replace_if_exists);
+        assert(replace_if_exists);
         auto & existing_entry = it_by_id->second;
         if (existing_entry.entity->getType() == new_entity->getType())
         {
@@ -139,7 +131,7 @@ bool MemoryAccessStorage::insertNoLock(const UUID & id, const AccessEntityPtr & 
                 {
                     entries_by_name.erase(existing_entry.entity->getName());
                     [[maybe_unused]] bool inserted = entries_by_name.emplace(new_entity->getName(), &existing_entry).second;
-                    chassert(inserted);
+                    assert(inserted);
                 }
                 existing_entry.entity = new_entity;
                 if (notify)

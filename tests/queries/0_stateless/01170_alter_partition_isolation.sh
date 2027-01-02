@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-ordinary-database
+# Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-encrypted-storage
 # Looks like server does not listen https port in fasttest
 # FIXME Replicated database executes ALTERs in separate context, so transaction info is lost
 
@@ -8,9 +8,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 # shellcheck source=./transactions.lib
 . "$CURDIR"/transactions.lib
-
-# `COMMIT` waits until a new transaction on this replica can see its changes.
-TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
 
 $CLICKHOUSE_CLIENT -q "drop table if exists mt"
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by n"

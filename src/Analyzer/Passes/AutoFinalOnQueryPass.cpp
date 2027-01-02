@@ -35,20 +35,16 @@ public:
         if (!query_node)
             return;
 
-        auto table_expressions = extractTableExpressions(query_node->getJoinTreeNodeTyped());
+        auto table_expressions = extractTableExpressions(query_node->getJoinTree());
         for (auto & table_expression : table_expressions)
             applyFinalIfNeeded(table_expression);
     }
 private:
-    static void applyFinalIfNeeded(TableExpressionNodePtr & node)
+    static void applyFinalIfNeeded(QueryTreeNodePtr & node)
     {
         auto * table_node = node->as<TableNode>();
         auto * table_function_node = node->as<TableFunctionNode>();
         if (!table_node && !table_function_node)
-            return;
-
-        const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
-        if (modifiers && modifiers->hasStream())
             return;
 
         const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();

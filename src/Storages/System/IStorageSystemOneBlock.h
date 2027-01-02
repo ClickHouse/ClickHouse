@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/IStorage.h>
 #include <Interpreters/ActionsDAG.h>
 
 namespace DB
@@ -20,7 +20,7 @@ class Context;
   * If subclass want to support virtual columns, it should override getVirtuals method of IStorage interface.
   * IStorageSystemOneBlock will add virtuals columns at the end of result columns of fillData method.
   */
-class IStorageSystemOneBlock : public StorageWithCommonVirtualColumns
+class IStorageSystemOneBlock : public IStorage
 {
 protected:
     /// If this method uses `predicate`, getFilterSampleBlock() must list all columns to which
@@ -33,26 +33,19 @@ protected:
         return {};
     }
 
-    /// Access checks that must reject the query even when no row is read: the read is skipped without calling
-    /// `fillData` when a set of the pre-filter could not be built.
-    virtual void checkAccessRights(ContextPtr /*context*/) const {}
-
     virtual bool supportsColumnsMask() const { return false; }
 
     friend class ReadFromSystemOneBlock;
 
 public:
-    explicit IStorageSystemOneBlock(const StorageID & table_id_, ColumnsDescription columns_description) : StorageWithCommonVirtualColumns(table_id_)
+    explicit IStorageSystemOneBlock(const StorageID & table_id_, ColumnsDescription columns_description) : IStorage(table_id_)
     {
         StorageInMemoryMetadata storage_metadata;
         storage_metadata.setColumns(std::move(columns_description));
-        storage_metadata.setVirtuals(createVirtuals());
         setInMemoryMetadata(storage_metadata);
     }
 
-    static VirtualColumnsDescription createVirtuals();
-
-    void readImpl(
+    void read(
         QueryPlan & query_plan,
         const Names & column_names,
         const StorageSnapshotPtr & storage_snapshot,

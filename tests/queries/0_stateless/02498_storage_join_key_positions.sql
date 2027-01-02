@@ -2,7 +2,6 @@
 -- It generates plan with _reading_ from storage join, but reading from storage join with complex keys is currently not supported.
 
 SET enable_parallel_replicas = 0;
-SET enable_join_transitive_predicates = 0; -- CI may inject True; transitive predicate inference deduplicates the duplicate key1 condition on line 61, reducing 4 conditions to 3 and making the join succeed instead of throwing INCOMPATIBLE_TYPE_OF_JOIN
 
 DROP TABLE IF EXISTS t1;
 DROP TABLE IF EXISTS tj;
@@ -45,8 +44,10 @@ SELECT * FROM t1 ALL INNER JOIN tj ON 0; -- { serverError INCOMPATIBLE_TYPE_OF_J
 SELECT * FROM t1 ALL INNER JOIN tj ON NULL; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN,INVALID_JOIN_ON_EXPRESSION }
 SELECT * FROM t1 ALL INNER JOIN tj ON 1 != 1; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN,INVALID_JOIN_ON_EXPRESSION }
 
--- The old interpreter returned AMBIGUOUS_COLUMN_NAME for a constant equality.
--- The analyzer returns INCOMPATIBLE_TYPE_OF_JOIN, consistent with the cases above.
+-- Here is another error code because equality is handled differently in CollectJoinOnKeysVisitor.
+-- We can change the error code, but it will become inconsistent for other cases
+-- where we actually expect AMBIGUOUS_COLUMN_NAME instead of INVALID_JOIN_ON_EXPRESSION/INCOMPATIBLE_TYPE_OF_JOIN.
+-- These checks are more reliable after switching to the analyzer, they return INCOMPATIBLE_TYPE_OF_JOIN consistent with cases above
 SELECT * FROM t1 ALL INNER JOIN tj ON 1 == 1; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN,AMBIGUOUS_COLUMN_NAME }
 SELECT * FROM t1 ALL INNER JOIN tj ON 1 == 2; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN,AMBIGUOUS_COLUMN_NAME }
 
@@ -57,10 +58,7 @@ SELECT * FROM t1 ALL INNER JOIN tj USING (key2, key3); -- { serverError INCOMPAT
 SELECT * FROM t1 ALL INNER JOIN tj ON t1.key1 = tj.attr; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
 SELECT * FROM t1 ALL INNER JOIN tj ON t1.key1 = tj.key1; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
 SELECT * FROM t1 ALL INNER JOIN tj ON t1.key1 = tj.key1 AND t1.key2 = tj.key2 AND t1.key3 = tj.attr; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
-SELECT * FROM t1 ALL INNER JOIN tj ON t1.key1 = tj.key1 AND t1.key2 = tj.key2 AND t1.key3 = tj.key3 AND t1.key1 = tj.key1 SETTINGS enable_join_transitive_predicates = 0; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
-
-SELECT '--- duplicated predicate removed ---';
-SELECT * FROM t1 ALL INNER JOIN tj ON t1.key1 = tj.key1 AND t1.key2 = tj.key2 AND t1.key3 = tj.key3 AND t1.key1 = tj.key1 SETTINGS enable_join_transitive_predicates = 1, query_plan_optimize_join_order_limit = 10;
+SELECT * FROM t1 ALL INNER JOIN tj ON t1.key1 = tj.key1 AND t1.key2 = tj.key2 AND t1.key3 = tj.key3 AND t1.key1 = tj.key1; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
 
 SELECT '--- reuse column from left ---';
 SELECT * FROM t1 ALL INNER JOIN tjj ON t1.key1 = tjj.key1 AND t1.key1 = tjj.key2 AND t1.key1 = tjj.key3 ORDER BY t1.key1;
@@ -69,27 +67,3 @@ SELECT * FROM t1 ALL INNER JOIN tjj ON t1.key1 = tjj.key1 AND t1.key1 = tjj.key3
 DROP TABLE IF EXISTS t1;
 DROP TABLE IF EXISTS tj;
 DROP TABLE IF EXISTS tjj;
-
-SELECT '--- repeated engine key ---';
-DROP TABLE IF EXISTS t_rk;
-DROP TABLE IF EXISTS tj_rk;
-DROP TABLE IF EXISTS tj_rk3;
-
-CREATE TABLE t_rk (x UInt32, y UInt32, z UInt32) ENGINE = Memory;
-INSERT INTO t_rk VALUES (1, 1, 1), (1, 2, 1), (2, 1, 1), (1, 1, 2);
-
-CREATE TABLE tj_rk (a UInt32, b UInt32) ENGINE = Join(ALL, INNER, a, a);
-INSERT INTO tj_rk VALUES (1, 10);
-SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.x = tj_rk.a AND t_rk.y = tj_rk.a ORDER BY ALL;
-SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.y = tj_rk.a AND t_rk.x = tj_rk.a ORDER BY ALL;
-SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.x = tj_rk.a AND t_rk.y = tj_rk.a ORDER BY ALL SETTINGS enable_join_transitive_predicates = 1;
-SELECT * FROM t_rk ALL INNER JOIN tj_rk ON t_rk.x = tj_rk.a AND t_rk.y = tj_rk.b; -- { serverError INCOMPATIBLE_TYPE_OF_JOIN }
-
-CREATE TABLE tj_rk3 (a UInt32, b UInt32, c UInt32) ENGINE = Join(ALL, INNER, a, b, a);
-INSERT INTO tj_rk3 VALUES (1, 1, 100);
-SELECT * FROM t_rk ALL INNER JOIN tj_rk3 ON t_rk.z = tj_rk3.a AND t_rk.y = tj_rk3.b AND t_rk.x = tj_rk3.a ORDER BY ALL;
-SELECT * FROM t_rk ALL INNER JOIN tj_rk3 ON t_rk.x = tj_rk3.a AND t_rk.y = tj_rk3.b AND t_rk.z = tj_rk3.a ORDER BY ALL;
-
-DROP TABLE t_rk;
-DROP TABLE tj_rk;
-DROP TABLE tj_rk3;

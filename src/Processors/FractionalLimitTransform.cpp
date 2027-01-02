@@ -26,8 +26,7 @@ void FractionalLimitTransform::finalizeLimits()
     limit_rows = static_cast<UInt64>(std::ceil(static_cast<double>(total_input_rows) * limit_fraction));
     offset_rows += static_cast<UInt64>(std::ceil(static_cast<double>(total_input_rows) * offset_fraction));
 
-    const bool limit_is_unreachable = limit_rows > std::numeric_limits<UInt64>::max() - offset_rows;
-    if (with_ties && (limit_is_unreachable || rows_processed < limit_rows + offset_rows))
+    if (with_ties && rows_processed < limit_rows + offset_rows)
         ties_last_row = {};
 
     limits_are_final = true;
@@ -40,12 +39,13 @@ FractionalLimitTransform::FractionalLimitTransform(
     UInt64 offset_,
     size_t num_streams,
     bool with_ties_,
-    PositionalSortDescription limit_with_ties_sort_description_)
+    SortDescription limit_with_ties_sort_description_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit_fraction(limit_fraction_)
     , offset_fraction(offset_fraction_)
     , offset_rows(offset_)
     , with_ties(with_ties_)
+    , limit_with_ties_sort_description(std::move(limit_with_ties_sort_description_))
 {
     if (limit_fraction <= 0.0 || limit_fraction >= 1.0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Fractional LIMIT values must be in the range (0, 1)");
@@ -72,20 +72,13 @@ FractionalLimitTransform::FractionalLimitTransform(
         ++stream_idx;
     }
 
-    for (auto & desc : limit_with_ties_sort_description_)
-    {
-        /// A constant column has the same value in every row, so it never ends a run of ties.
-        const auto & column = header_->getByPosition(desc.column_number).column;
-        if (column && isColumnConst(*column))
-            continue;
-        sort_key_positions.push_back(desc.column_number);
-        limit_with_ties_sort_description.push_back(std::move(desc));
-    }
+    for (const auto & desc : limit_with_ties_sort_description)
+        sort_key_positions.push_back(header_->getPositionByName(desc.column_name));
 }
 
 Chunk FractionalLimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const
 {
-    chassert(row < chunk.getNumRows());
+    assert(row < chunk.getNumRows());
     ColumnRawPtrs current_columns = extractSortColumns(chunk.getColumns());
     Columns last_row_sort_columns;
     last_row_sort_columns.reserve(current_columns.size());
@@ -113,10 +106,6 @@ FractionalLimitTransform::Status FractionalLimitTransform::prepare()
     /// Check can we still pull data from input?
     if (num_finished_input_ports != ports_data.size())
     {
-        if (!was_output_needed && !isAnyOutputNeeded())
-            return Status::PortFull;
-        was_output_needed = true;
-
         auto process_port = [&](size_t port_idx)
         {
             auto status = pullData(ports_data[port_idx]);
@@ -204,9 +193,7 @@ FractionalLimitTransform::Status FractionalLimitTransform::prepare()
 
                 rows_processed += chunk_rows;
                 early_pushed_rows += chunk_rows;
-                /// Skip an empty chunk: there is no row to remember and the stored ties_last_row
-                /// is still the correct tie key for the boundary (avoids chunk_rows - 1 underflow).
-                if (with_ties && rows_processed == limit_rows_for_current_input + offset_rows && chunk_rows > 0)
+                if (with_ties && rows_processed == limit_rows_for_current_input + offset_rows)
                     ties_last_row = makeChunkWithPreviousRow(front_chunk, chunk_rows - 1);
 
                 output->push(std::move(front_chunk));
@@ -297,7 +284,7 @@ FractionalLimitTransform::Status FractionalLimitTransform::pullData(PortsData & 
 
     const UInt64 chunk_rows = data.current_chunk.getNumRows();
 
-    if (rows_before_limit_at_least && !data.input_port_has_counter)
+    if (rows_before_limit_at_least)
         rows_before_limit_at_least->add(chunk_rows);
 
     /// Process block.
@@ -368,9 +355,7 @@ FractionalLimitTransform::Status FractionalLimitTransform::pushData()
         {
             /// Return the whole chunk.
             /// Save the last row of current chunk to check if next block begins with the same row (for WITH TIES).
-            /// Skip an empty chunk: there is no row to remember and the stored ties_last_row
-            /// is still the correct tie key for the boundary (avoids chunk_rows - 1 underflow).
-            if (with_ties && rows_processed == offset_rows + limit_rows && chunk_rows > 0)
+            if (with_ties && rows_processed == offset_rows + limit_rows)
                 ties_last_row = makeChunkWithPreviousRow(chunk, chunk_rows - 1);
         }
         else
@@ -423,7 +408,7 @@ void FractionalLimitTransform::splitChunk(Chunk & current_chunk)
     /// <---------------> offset_rows
     ///             <---> cut_start
 
-    chassert(offset_rows < rows_processed);
+    assert(offset_rows < rows_processed);
 
     if (offset_rows + chunk_rows > rows_processed)
         cut_start = offset_rows + chunk_rows - rows_processed;
@@ -498,26 +483,12 @@ ColumnRawPtrs FractionalLimitTransform::extractSortColumns(const Columns & colum
 
 bool FractionalLimitTransform::sortColumnsEqualAt(const ColumnRawPtrs & current_chunk_sort_columns, UInt64 current_chunk_row_num) const
 {
-    chassert(current_chunk_sort_columns.size() == ties_last_row.getNumColumns());
+    assert(current_chunk_sort_columns.size() == ties_last_row.getNumColumns());
     const size_t num_sort_columns = current_chunk_sort_columns.size();
     const auto & ties_last_row_sort_columns = ties_last_row.getColumns();
     for (size_t i = 0; i < num_sort_columns; ++i)
-    {
-        const auto & column = *current_chunk_sort_columns[i];
-        const auto & ties_last_row_column = *ties_last_row_sort_columns[i];
-
-        /// Compare ties using the same collation as ORDER BY, otherwise rows that are equal
-        /// according to the collation (for example '1' and '01' under numeric collation) would
-        /// be treated as distinct and wrongly dropped from the result.
-        int res = 0;
-        if (limit_with_ties_sort_description[i].collator && column.isCollationSupported())
-            res = column.compareAtWithCollation(current_chunk_row_num, 0, ties_last_row_column, 1, *limit_with_ties_sort_description[i].collator);
-        else
-            res = column.compareAt(current_chunk_row_num, 0, ties_last_row_column, 1);
-
-        if (res != 0)
+        if (0 != current_chunk_sort_columns[i]->compareAt(current_chunk_row_num, 0, *ties_last_row_sort_columns[i], 1))
             return false;
-    }
     return true;
 }
 

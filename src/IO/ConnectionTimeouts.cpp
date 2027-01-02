@@ -11,7 +11,6 @@ namespace Setting
     extern const SettingsSeconds connect_timeout;
     extern const SettingsSeconds send_timeout;
     extern const SettingsSeconds receive_timeout;
-    extern const SettingsMilliseconds sync_request_timeout_ms;
     extern const SettingsSeconds tcp_keep_alive_timeout;
     extern const SettingsMilliseconds handshake_timeout_ms;
     extern const SettingsMilliseconds hedged_connection_timeout_ms;
@@ -21,10 +20,6 @@ namespace Setting
     extern const SettingsSeconds http_connection_timeout;
     extern const SettingsSeconds http_send_timeout;
     extern const SettingsSeconds http_receive_timeout;
-    extern const SettingsUInt64 distributed_cache_connect_timeout_ms;
-    extern const SettingsUInt64 distributed_cache_send_timeout_ms;
-    extern const SettingsUInt64 distributed_cache_receive_timeout_ms;
-    extern const SettingsUInt64 distributed_cache_tcp_keep_alive_timeout_ms;
 }
 
 namespace ServerSetting
@@ -42,20 +37,6 @@ Poco::Timespan ConnectionTimeouts::saturate(Poco::Timespan timespan, Poco::Times
     return (timespan > limit) ? limit : timespan;
 }
 
-ConnectionTimeouts ConnectionTimeouts::getCappedAt(std::chrono::steady_clock::time_point deadline) const
-{
-    /// Socket waits count whole milliseconds: rounding up keeps a capped wait from ending just before the deadline.
-    const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-    const Poco::Timespan limit(std::max<Poco::Timespan::TimeDiff>(left.count(), 1) * 1000);
-    ConnectionTimeouts result = *this;
-    for (auto * timeout : {&result.connection_timeout, &result.send_timeout, &result.receive_timeout})
-    {
-        if (*timeout == 0 || *timeout > limit)
-            *timeout = limit;
-    }
-    return result;
-}
-
 /// Timeouts for the case when we have just single attempt to connect.
 ConnectionTimeouts ConnectionTimeouts::getTCPTimeoutsWithoutFailover(const Settings & settings)
 {
@@ -66,8 +47,7 @@ ConnectionTimeouts ConnectionTimeouts::getTCPTimeoutsWithoutFailover(const Setti
         .withTCPKeepAliveTimeout(settings[Setting::tcp_keep_alive_timeout])
         .withHandshakeTimeout(settings[Setting::handshake_timeout_ms])
         .withHedgedConnectionTimeout(settings[Setting::hedged_connection_timeout_ms])
-        .withReceiveDataTimeout(settings[Setting::receive_data_timeout_ms])
-        .withSyncRequestTimeout(settings[Setting::sync_request_timeout_ms]);
+        .withReceiveDataTimeout(settings[Setting::receive_data_timeout_ms]);
 }
 
 /// Timeouts for the case when we will try many addresses in a loop.
@@ -104,17 +84,6 @@ ConnectionTimeouts ConnectionTimeouts::getFetchPartHTTPTimeouts(const ServerSett
 
     return timeouts;
 }
-
-#if ENABLE_DISTRIBUTED_CACHE
-ConnectionTimeouts ConnectionTimeouts::getDistributedCacheTimeouts(const Settings & settings)
-{
-    return ConnectionTimeouts()
-        .withConnectionTimeout(Poco::Timespan(settings[Setting::distributed_cache_connect_timeout_ms] * 1000))
-        .withSendTimeout(Poco::Timespan(settings[Setting::distributed_cache_send_timeout_ms] * 1000))
-        .withReceiveTimeout(Poco::Timespan(settings[Setting::distributed_cache_receive_timeout_ms] * 1000))
-        .withTCPKeepAliveTimeout(Poco::Timespan(settings[Setting::distributed_cache_tcp_keep_alive_timeout_ms] * 1000));
-}
-#endif
 
 class TimeoutsForFirstAttempt
 {

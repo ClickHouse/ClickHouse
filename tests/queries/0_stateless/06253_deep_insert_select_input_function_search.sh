@@ -25,15 +25,15 @@ ${CLICKHOUSE_CLIENT} -q "
 echo "INSERT INTO t_victim SELECT 1 FORMAT TSV" \
     | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${USER_NAME}" --data-binary @- | grep -o -m1 ACCESS_DENIED
 
-python3 -c "print('INSERT INTO t_victim SELECT ' + '1+' * 150000 + '1 FORMAT TSV')" \
+python3 -c "print('INSERT INTO t_victim SELECT ' + '1+' * 300000 + '1 FORMAT TSV')" \
     | check "insert select format" "user=${USER_NAME}&max_query_size=2000000"
-python3 -c "print('EXPLAIN PLAN INSERT INTO t_victim SELECT ' + '1+' * 150000 + '1')" \
+python3 -c "print('EXPLAIN PLAN INSERT INTO t_victim SELECT ' + '1+' * 300000 + '1')" \
     | check "explain insert select" "user=${USER_NAME}&max_query_size=2000000"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT 1"
 
 (python3 -c "print('INSERT INTO t_victim SELECT x + ' + '1+' * 20 + '1 FROM input(\'x UInt64\') FORMAT TSV')"; echo 1) \
     | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary @-
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "INSERT INTO t_victim SELECT 1000 FORMAT TSV;"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "INSERT INTO t_victim SELECT 1000 FORMAT TSV"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT x FROM t_victim ORDER BY x"
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${USER_NAME}"

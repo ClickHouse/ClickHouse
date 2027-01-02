@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config.h"
 #include <string>
+
+#if USE_SSL
 
 namespace DB
 {
@@ -18,8 +21,9 @@ struct JSONWebKey
     /// Key type, e.g., "RSA".
     std::string kty;
 
-    [[nodiscard]] std::string toString() const;
+    std::string toString() const;
     static JSONWebKey fromRSAKey(const KeyPair &);
 };
 
 }
+#endif

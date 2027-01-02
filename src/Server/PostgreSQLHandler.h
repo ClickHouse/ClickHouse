@@ -1,13 +1,15 @@
 #pragma once
 
 #include <Common/CurrentMetrics.h>
-#include <Common/ProfileEvents.h>
+#include "config.h"
 #include <Core/PostgreSQLProtocol.h>
 #include <Poco/Net/TCPServerConnection.h>
 #include <Server/IServer.h>
 
-#include <Poco/Net/SSLManager.h>
-#include <Poco/Net/SecureStreamSocket.h>
+#if USE_SSL
+#    include <Poco/Net/SSLManager.h>
+#    include <Poco/Net/SecureStreamSocket.h>
+#endif
 
 namespace CurrentMetrics
 {
@@ -28,13 +30,15 @@ class PostgreSQLHandler : public Poco::Net::TCPServerConnection
 public:
     PostgreSQLHandler(
         const Poco::Net::StreamSocket & socket_,
+#if USE_SSL
         const String & prefix_,
+#endif
         IServer & server_,
         TCPServer & tcp_server_,
+        bool ssl_enabled_,
         bool secure_required_,
         Int32 connection_id_,
-        std::optional<String> default_session_user_,
-        VectorWithMemoryTracking<std::shared_ptr<PostgreSQLProtocol::PGAuthentication::AuthenticationMethod>> & auth_methods_,
+        std::vector<std::shared_ptr<PostgreSQLProtocol::PGAuthentication::AuthenticationMethod>> & auth_methods_,
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end());
 
@@ -43,19 +47,22 @@ public:
 private:
     LoggerPtr log = getLogger("PostgreSQLHandler");
 
+#if USE_SSL
     std::shared_ptr<Poco::Net::SecureStreamSocket> ss;
 
-    Poco::Net::Context::Params params;
-    Poco::Net::Context::Usage usage;
+    Poco::Net::Context::Params params [[maybe_unused]];
+    Poco::Net::Context::Usage usage [[maybe_unused]];
     int disabled_protocols = 0;
     bool extended_verification = false;
     bool prefer_server_ciphers = false;
-    const Poco::Util::LayeredConfiguration & config;
-    String prefix;
+    const Poco::Util::LayeredConfiguration & config [[maybe_unused]];
+    String prefix [[maybe_unused]];
+#endif
 
     IServer & server;
     TCPServer & tcp_server;
     std::unique_ptr<Session> session;
+    bool ssl_enabled = false;
     bool secure_required = false;
     Int32 connection_id = 0;
     UInt32 secret_key = 0;
@@ -64,9 +71,6 @@ private:
 
     /// Emit one `ReadyForQuery` at the next protocol boundary.
     bool need_ready_for_query = false;
-
-    /// If set, overrides the `default_session_user` server setting for this listener.
-    std::optional<String> default_session_user;
 
     /// Discard extended-query messages through the next `Sync`.
     bool ignore_until_sync = false;
@@ -101,7 +105,7 @@ private:
     void cancelRequest();
 
     /// The query id the current statement runs under, which a cancel request resolves to.
-    [[nodiscard]] String currentQueryId() const;
+    String currentQueryId() const;
     static String queryIdFor(Int32 connection_id_, UInt32 query_id_token_);
 
     /// Give the statement that is about to run its own query id, and point cancellation at it.
@@ -114,23 +118,7 @@ private:
     bool processPrepareStatement(const String & query);
     bool processExecute(const String & query, ContextMutablePtr query_context);
     bool processDeallocate(const String & query);
-    /// Handles the commands that change only the state of this connection and are not ClickHouse SQL.
-    bool processSessionCommand(const String & query);
-    enum class CopyQueryResult : uint8_t
-    {
-        NotCopy,
-        Success,
-        ErrorHandled,
-    };
-    CopyQueryResult processCopyQuery(const String & query);
-    bool copy_protocol_error = false;
-
-    /// After an error has been reported in the middle of `COPY ... FROM STDIN`, consumes and discards
-    /// the copy-subprotocol frames the client keeps sending until it terminates the copy with
-    /// `CopyDone` or `CopyFail`, as PostgreSQL does, so that the connection stays usable.
-    /// `pending_frame_bytes` is the unread remainder of the frame the copy was abandoned in, if any: it
-    /// is payload and is skipped before the next message header is looked for.
-    void discardRemainingCopyInFrames(size_t pending_frame_bytes);
+    bool processCopyQuery(const String & query);
 
     void processParseQuery();
     void processDescribeQuery();
@@ -139,34 +127,20 @@ private:
     void processCloseQuery();
     void processSyncQuery();
 
-    /// Reports a failed statement to the client with `ErrorResponse`. Must be called from within a
-    /// `catch` block: a failed write to the client (for example, it went away in the middle of the
-    /// result) cancels `out`, and nothing can be written into a canceled buffer any more. There is
-    /// nobody to deliver `ErrorResponse` to in that case, so the exception being handled is
-    /// rethrown to tear the connection down instead.
-    void sendErrorResponseOrRethrow(const Exception & e);
-
     void recoverFromRejectedMessage();
+
+    std::function<void(const Progress&)> createProgressCallback(
+        ContextMutablePtr query_context,
+        std::atomic<UInt64>& result_rows,
+        std::atomic<UInt64>& written_rows);
 
     UInt64 executeQueryWithTracking(
         String && sql_query,
         ContextMutablePtr query_context,
         PostgreSQLProtocol::Messaging::CommandComplete::Command command);
 
-    /// Transaction-control statements (BEGIN [READ ONLY], START TRANSACTION, COMMIT, ROLLBACK, ...) that
-    /// ClickHouse does not implement but that libpq/pqxx clients send around every statement. They are
-    /// acknowledged without execution so that such clients (including ClickHouse's own `postgresql` table
-    /// function/engine pointed at another ClickHouse instance) can talk to the PostgreSQL wire protocol.
-    static bool isTransactionControlQuery(const String & query);
+    static bool isEmptyQuery(const String & query);
     static Int32 parseNumberColumns(const std::vector<char> & output);
-
-    /// Lazily creates the emulated `pg_catalog` views on the first statement of the connection, then, before
-    /// any statement that may read them, assigns stable OIDs to databases and tables that appeared since
-    /// (see `refreshCatalogOids`).
-    void prepareSystemTables(ContextMutablePtr query_context, const String & query);
-    void initializeSystemTables(ContextMutablePtr query_context);
-    void refreshCatalogOids(ContextMutablePtr query_context);
-    bool should_init_system_tables = true;
 };
 
 }

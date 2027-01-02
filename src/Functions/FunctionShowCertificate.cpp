@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,16 +15,24 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 
-#include <Poco/Net/SSLManager.h>
-#include <Common/Crypto/X509Certificate.h>
-#include <Server/CertificateReloader.h>
+#if USE_SSL
+    #include <Poco/Net/SSLManager.h>
+    #include <Common/Crypto/X509Certificate.h>
+    #include <Server/CertificateReloader.h>
+#endif
 
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int SUPPORT_IS_DISABLED;
+}
+
 namespace
 {
 
+#if USE_SSL
 /// The certificate that the server currently serves to clients.
 /// It is not always the certificate of the default SSL context: when certificates are provisioned
 /// dynamically (the `<acme>` configuration), that context has no certificate at all, and only
@@ -41,38 +51,41 @@ std::optional<X509Certificate> getServerCertificate()
     X509_up_ref(context_certificate);
     return X509Certificate(context_certificate);
 }
+#endif
 
 // showCertificate()
-class FunctionShowCertificate final : public IFunction
+class FunctionShowCertificate : public IFunction
 {
 public:
     static constexpr auto name = "showCertificate";
 
-    static FunctionPtr create(ContextPtr ctx)
+    static FunctionPtr create(ContextPtr ctx [[maybe_unused]])
     {
+#if USE_SSL
         return std::make_shared<FunctionShowCertificate>(ctx->getQueryContext()->getClientInfo().certificate);
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support is disabled");
+#endif
     }
 
     std::string certificate;
 
+#if USE_SSL
     explicit FunctionShowCertificate(const std::string & certificate_ = "") : certificate(certificate_) {}
+#endif
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    /// The connection's client certificate, or the executing node's own server certificate.
-    [[nodiscard]] bool isDeterministic() const override { return false; }
-    [[nodiscard]] bool isServerConstant() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
-
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName &) const override
     {
-        return "() -> Map(String, String)";
+        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
         MutableColumnPtr keys = DataTypeString().createColumn();
         MutableColumnPtr values = DataTypeString().createColumn();
@@ -80,6 +93,7 @@ public:
 
         if (input_rows_count)
         {
+#if USE_SSL
             std::optional<X509Certificate> x509_cert;
             if (!certificate.empty())
                 x509_cert.emplace(certificate);
@@ -113,6 +127,7 @@ public:
                 values->insert(x509_cert->publicKeyAlgorithm());
             }
             offsets->insert(keys->size());
+#endif
         }
 
         size_t sz = keys->size();
@@ -148,7 +163,7 @@ REGISTER_FUNCTION(ShowCertificate)
     FunctionDocumentation::Description description = R"(
 Shows information about the current server's Secure Sockets Layer (SSL) certificate if it has been configured.
 An empty map is returned if the server has no certificate, for example, when the certificate is provisioned with ACME and has not been issued yet.
-See [Configuring TLS](/concepts/features/security/tls/configuring-tls) for more information on how to configure ClickHouse to use OpenSSL certificates to validate connections.
+See [Configuring TLS](/guides/sre/tls/configuring-tls) for more information on how to configure ClickHouse to use OpenSSL certificates to validate connections.
     )";
     FunctionDocumentation::Syntax syntax = "showCertificate()";
     FunctionDocumentation::Arguments arguments = {};

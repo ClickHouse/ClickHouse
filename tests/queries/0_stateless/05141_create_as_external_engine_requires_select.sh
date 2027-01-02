@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # CREATE TABLE x AS y copies the engine of y with its credentials, which SHOW CREATE TABLE masks.
-# That copy needs INHERIT TABLE SECRETS on y. Any other definition needs only SHOW COLUMNS.
+# That copy needs SELECT on y. Any other definition needs only SHOW COLUMNS.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -50,24 +50,11 @@ try_copy copy_of_function_src function_src
 # these two hold nothing masked, so the server copies them as before
 try_copy copy_of_url_src_no_password url_src_no_password
 try_copy copy_of_function_src_no_password function_src_no_password
-# Null replaces the engine here, so the copy inherits nothing masked
-try_copy null_copy_of_url_src url_src --restore_replace_external_engines_to_null 1
 
-# SELECT on the source is not enough to use its credentials
 echo "after GRANT SELECT:"
 ${CLICKHOUSE_CLIENT} -q "
     GRANT SELECT ON ${db}.url_src TO ${user};
     GRANT SELECT ON ${db}.function_src TO ${user};
-"
-try_copy copy_of_url_src url_src
-try_copy copy_of_function_src function_src
-
-echo "after REVOKE SELECT and GRANT INHERIT TABLE SECRETS:"
-${CLICKHOUSE_CLIENT} -q "
-    REVOKE SELECT ON ${db}.url_src FROM ${user};
-    REVOKE SELECT ON ${db}.function_src FROM ${user};
-    GRANT INHERIT TABLE SECRETS ON ${db}.url_src TO ${user};
-    GRANT INHERIT TABLE SECRETS ON ${db}.function_src TO ${user};
 "
 try_copy copy_of_url_src url_src
 try_copy copy_of_function_src function_src

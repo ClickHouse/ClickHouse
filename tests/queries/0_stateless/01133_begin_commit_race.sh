@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-ordinary-database
+# Tags: long, no-ordinary-database, no-encrypted-storage
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -17,7 +17,7 @@ function begin_commit_readonly()
   while [ $SECONDS -lt "$TIMELIMIT" ]
   do
     $CLICKHOUSE_CLIENT --query "
-            SET wait_changes_become_visible_after_commit_mode='wait_commit';
+            SET wait_changes_become_visible_after_commit_mode='wait';
             BEGIN TRANSACTION;
             COMMIT;" 2>&1| grep -Fa "Exception: " | grep -Fv UNKNOWN_STATUS_OF_TRANSACTION
   done
@@ -30,7 +30,7 @@ function begin_rollback_readonly()
   do
     $CLICKHOUSE_CLIENT --wait_changes_become_visible_after_commit_mode=wait_unknown --query "
             BEGIN TRANSACTION;
-            SET TRANSACTION SNAPSHOT 1;
+            SET TRANSACTION SNAPSHOT 42;
             ROLLBACK;"
   done
 }
@@ -40,7 +40,7 @@ function begin_insert_commit()
   local TIMELIMIT=$((SECONDS+TIMEOUT))
   while [ $SECONDS -lt "$TIMELIMIT" ]
   do
-    $CLICKHOUSE_CLIENT --wait_changes_become_visible_after_commit_mode=wait_commit --query "
+    $CLICKHOUSE_CLIENT --wait_changes_become_visible_after_commit_mode=async --query "
             BEGIN TRANSACTION;
             INSERT INTO mt VALUES ($RANDOM);
             COMMIT;" 2>&1| grep -Fa "Exception: " | grep -Fv UNKNOWN_STATUS_OF_TRANSACTION

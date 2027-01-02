@@ -19,8 +19,6 @@ SELECT 'full, then replicated';
 SELECT k FROM l LEFT JOIN r USING (id) ORDER BY k LIMIT 4 WITH TIES;
 SELECT 'fractional limit';
 SELECT k FROM l LEFT JOIN r USING (id) ORDER BY k LIMIT 0.3 WITH TIES;
-SELECT 'negative limit';
-SELECT k FROM l LEFT JOIN r USING (id) ORDER BY k LIMIT -1 WITH TIES;
 SELECT 'constant in every chunk after the filter';
 SELECT k FROM l LEFT JOIN r USING (id) WHERE k = 'a' ORDER BY k LIMIT 1 WITH TIES
 SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
@@ -32,6 +30,8 @@ INSERT INTO s SELECT if(number < 19, toDate(0), toDate('2020-10-10')), number FR
 
 SELECT 'sparse, then full';
 SELECT count() FROM (SELECT toStartOfMonth(d) AS m FROM s ORDER BY m LIMIT 1 WITH TIES);
+SELECT 'sparse, then full, fractional limit';
+SELECT count() FROM (SELECT toStartOfMonth(d) AS m FROM s ORDER BY m LIMIT 0.05 WITH TIES);
 
 DROP TABLE l;
 DROP TABLE r;

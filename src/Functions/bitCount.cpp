@@ -16,11 +16,6 @@ struct BitCountImpl
 {
     using ResultType = std::conditional_t<(sizeof(A) * 8 >= 256), UInt16, UInt8>;
     static constexpr bool allow_string_or_fixed_string = true;
-    static constexpr auto signature =
-        "(UInt256 | Int256 | UInt512 | Int512) -> UInt16"
-        " OR (NativeNumber | UInt128 | Int128) -> UInt8"
-        " OR (FixedString) -> UInt32"
-        " OR (String) -> UInt64";
 
     static ResultType apply(A a)
     {
@@ -85,22 +80,18 @@ template <> struct FunctionUnaryArithmeticMonotonicity<NameBitCount>
 
 REGISTER_FUNCTION(BitCount)
 {
-    FunctionDocumentation::Description description = "Calculates the number of bits set to one in the binary representation of a number, or in all bytes of a `String` or `FixedString` value.";
+    FunctionDocumentation::Description description = "Calculates the number of bits set to one in the binary representation of a number.";
     FunctionDocumentation::Syntax syntax = "bitCount(x)";
     FunctionDocumentation::Arguments arguments = {
-        {"x", "An integer, float, `String` or `FixedString` value.", {"(U)Int*", "Float*", "String", "FixedString"}},
+        {"x", "An integer or float value.", {"(U)Int*", "Float*"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {R"(
-Returns the number of bits set to one in `x`:
-- [`UInt8`](/reference/data-types/int-uint) for a float or an integer of up to 128 bits.
-- [`UInt16`](/reference/data-types/int-uint) for a 256-bit or 512-bit integer.
-- [`UInt64`](/reference/data-types/int-uint) for a `String`.
-- [`UInt32`](/reference/data-types/int-uint) for a `FixedString` (since version 27.1; earlier versions return `UInt16`).
+Returns the number of bits set to one in `x`. [`UInt8`](../data-types/int-uint.md).
 
-<Note>
+:::note
 The function does not convert the input value to a larger type ([sign extension](https://en.wikipedia.org/wiki/Sign_extension)).
 For example: `bitCount(toUInt8(-1)) = 8`.
-</Note>
+:::
 )"};
     FunctionDocumentation::Examples examples = {{"Usage example", "SELECT bin(333), bitCount(333);",
         R"(

@@ -2,31 +2,33 @@
 #include <base/MemorySanitizer.h>
 #include <Compression/CompressionCodecEncrypted.h>
 #include <Compression/CompressionFactory.h>
-#include <Compression/registerCompressionCodecs.h>
 #include <IO/VarInt.h>
 #include <Parsers/IAST.h>
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/OpenSSLHelpers.h>
+#include <Common/logger_useful.h>
 #include <Common/safe_cast.h>
 #include <Core/Types.h>
+#include "config.h"
 
-#include <boost/algorithm/hex.hpp>
-#include <openssl/evp.h>
+#if USE_SSL
+#    include <openssl/err.h>
+#    include <boost/algorithm/hex.hpp>
+#    include <openssl/evp.h>
+#endif
 
+// Common part for both parts (with SSL and without)
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
-    extern const int ILLEGAL_SYNTAX_FOR_CODEC_TYPE;
-    extern const int INCORRECT_DATA;
-    extern const int LOGICAL_ERROR;
     extern const int OPENSSL_ERROR;
+    extern const int BAD_ARGUMENTS;
 }
 
-EncryptionMethod toEncryptionMethod(std::string_view name)
+EncryptionMethod toEncryptionMethod(const std::string & name)
 {
     if (name == "AES_128_GCM_SIV")
         return AES_128_GCM_SIV;
@@ -57,6 +59,24 @@ uint8_t getMethodCode(EncryptionMethod Method)
         return static_cast<uint8_t>(CompressionMethodByte::AES_256_GCM_SIV);
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown encryption method. Got {}", getMethodName(Method));
 }
+
+} // end of namespace
+
+} // end of namespace DB
+
+#if USE_SSL
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int ILLEGAL_SYNTAX_FOR_CODEC_TYPE;
+    extern const int LOGICAL_ERROR;
+    extern const int INCORRECT_DATA;
+}
+
+namespace
+{
 
 constexpr size_t tag_size          = 16;   /// AES-GCM-SIV always uses a tag of 16 bytes length
 constexpr size_t key_id_max_size   = 8;    /// Max size of varint.
@@ -102,10 +122,10 @@ const char * getMethod(EncryptionMethod Method)
 /// This function get key and nonce and encrypt text with their help.
 /// If something went wrong (can't init context or can't encrypt data) it throws exception.
 /// It returns length of encrypted text.
-size_t encrypt(std::string_view plaintext, char * ciphertext_and_tag, EncryptionMethod method, const SecretString & key, const String & nonce)
+size_t encrypt(std::string_view plaintext, char * ciphertext_and_tag, EncryptionMethod method, const String & key, const String & nonce)
 {
-    int out_len = 0;
-    int ciphertext_len = 0;
+    int out_len;
+    int ciphertext_len;
 
     using EVP_CIPHER_CTX_ptr = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
     const auto ctx = EVP_CIPHER_CTX_ptr(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
@@ -159,10 +179,10 @@ size_t encrypt(std::string_view plaintext, char * ciphertext_and_tag, Encryption
 /// This function get key and nonce and encrypt text with their help.
 /// If something went wrong (can't init context or can't encrypt data) it throws exception.
 /// It returns length of encrypted text.
-size_t decrypt(std::string_view ciphertext, char * plaintext, EncryptionMethod method, const SecretString & key, const String & nonce)
+size_t decrypt(std::string_view ciphertext, char * plaintext, EncryptionMethod method, const String & key, const String & nonce)
 {
-    int out_len = 0;
-    int plaintext_len = 0;
+    int out_len;
+    int plaintext_len;
 
     using EVP_CIPHER_CTX_ptr = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
     const auto ctx = EVP_CIPHER_CTX_ptr(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
@@ -261,30 +281,22 @@ inline char* writeNonce(const String& nonce, char* dest)
     }
 
     *dest = 0;
-    ++dest;
-    return dest;
+    return ++dest;
 }
 
 /// Firstly, read a byte, which shows if the nonce will be put in text (if it was defined in config)
 /// Secondly, read nonce in text (this step depends from first step)
 /// return new position to read
-inline const char * readNonce(String & nonce, const char * source, const char * end, int error_code)
+inline const char * readNonce(String & nonce, const char * source)
 {
-    if (source == end)
-        throw Exception(error_code, "Can't decrypt data, the block is too short to hold the nonce flag");
-
     /// If first is zero byte: move source and set zero-bytes nonce
     if (!*source)
     {
         nonce = empty_nonce;
-        ++source;
-        return source;
+        return ++source;
     }
     /// Move to next byte. Nonce will begin from there
     ++source;
-
-    if (static_cast<size_t>(end - source) < actual_nonce_size)
-        throw Exception(error_code, "Can't decrypt data, the block is too short to hold the nonce");
 
     /// Otherwise, use data from source in nonce
     nonce = {source, actual_nonce_size};
@@ -313,8 +325,8 @@ void CompressionCodecEncrypted::Configuration::loadImpl(
     config.keys(config_prefix, config_keys);
     for (const std::string & config_key : config_keys)
     {
-        SecretString key;
-        UInt64 key_id = 0;
+        String key;
+        UInt64 key_id;
 
         if ((config_key == "key") || config_key.starts_with("key["))
         {
@@ -416,7 +428,7 @@ void CompressionCodecEncrypted::Configuration::load(const Poco::Util::AbstractCo
         params.set(std::move(new_params));
 }
 
-void CompressionCodecEncrypted::Configuration::getCurrentKeyAndNonce(EncryptionMethod method, UInt64 & current_key_id, SecretString &current_key, String & nonce) const
+void CompressionCodecEncrypted::Configuration::getCurrentKeyAndNonce(EncryptionMethod method, UInt64 & current_key_id, String &current_key, String & nonce) const
 {
     /// It parameters were not set, throw exception
     if (!params.get())
@@ -442,9 +454,9 @@ void CompressionCodecEncrypted::Configuration::getCurrentKeyAndNonce(EncryptionM
         nonce = empty_nonce;
 }
 
-SecretString CompressionCodecEncrypted::Configuration::getKey(EncryptionMethod method, const UInt64 & key_id) const
+String CompressionCodecEncrypted::Configuration::getKey(EncryptionMethod method, const UInt64 & key_id) const
 {
-    SecretString key;
+    String key;
     /// See description of previous finction, logic is the same.
     if (!params.get())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty params in CompressionCodecEncrypted configuration");
@@ -463,11 +475,7 @@ SecretString CompressionCodecEncrypted::Configuration::getKey(EncryptionMethod m
 
 CompressionCodecEncrypted::CompressionCodecEncrypted(EncryptionMethod Method): encryption_method(Method)
 {
-}
-
-ASTPtr CompressionCodecEncrypted::getCodecDescription() const
-{
-    return makeCodecDescription(getMethodName(encryption_method));
+    setCodecDescription(getMethodName(encryption_method));
 }
 
 uint8_t CompressionCodecEncrypted::getMethodByte() const
@@ -477,7 +485,7 @@ uint8_t CompressionCodecEncrypted::getMethodByte() const
 
 void CompressionCodecEncrypted::updateHash(SipHash & hash) const
 {
-    getCodecDescription()->updateTreeHash(hash, /*ignore_aliases=*/ true);
+    getCodecDesc()->updateTreeHash(hash, /*ignore_aliases=*/ true);
 }
 
 UInt32 CompressionCodecEncrypted::getMaxCompressedDataSize(UInt32 uncompressed_size) const
@@ -502,8 +510,8 @@ UInt32 CompressionCodecEncrypted::doCompressData(const char * source, UInt32 sou
     const std::string_view plaintext = std::string_view(source, source_size);
 
     /// Get key and nonce for encryption
-    UInt64 current_key_id = 0;
-    SecretString current_key;
+    UInt64 current_key_id;
+    String current_key;
     String nonce;
     Configuration::instance().getCurrentKeyAndNonce(encryption_method, current_key_id, current_key, nonce);
 
@@ -533,27 +541,24 @@ UInt32 CompressionCodecEncrypted::doCompressData(const char * source, UInt32 sou
 UInt32 CompressionCodecEncrypted::doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const
 {
     /// The key is needed for decrypting. That's why it is read at the beginning of process.
-    UInt64 key_id = 0;
+    UInt64 key_id;
     const char * ciphertext_with_nonce = readVarUInt(key_id, source, source_size);
 
     /// Size of text should be decreased by key_size, because key_size bytes were not participating in encryption process.
     size_t keyid_size = ciphertext_with_nonce - source;
     String nonce;
-    SecretString key = Configuration::instance().getKey(encryption_method, key_id);
+    String key = Configuration::instance().getKey(encryption_method, key_id);
 
     /// try to read nonce from file (if it was set while encrypting)
-    const char * ciphertext = readNonce(nonce, ciphertext_with_nonce, source + source_size, decompression_error_code);
+    const char * ciphertext = readNonce(nonce, ciphertext_with_nonce);
 
     /// Size of text should be decreased by nonce_size, because nonce_size bytes were not participating in encryption process.
     UInt64 nonce_size = ciphertext - ciphertext_with_nonce;
 
     /// Count text size (nonce and key_id was read from source)
     size_t ciphertext_size = source_size - keyid_size - nonce_size;
-    if (ciphertext_size < tag_size)
-        throw Exception(decompression_error_code, "Can't decrypt data, the block is too short to hold the tag");
-
     if (ciphertext_size != uncompressed_size + tag_size)
-        throw Exception(decompression_error_code, "Can't decrypt data, uncompressed_size {} is wrong, expected {}",
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't decrypt data, uncompressed_size {} is wrong, expected {}",
                         uncompressed_size, ciphertext_size - tag_size);
 
 
@@ -567,6 +572,46 @@ UInt32 CompressionCodecEncrypted::doDecompressData(const char * source, UInt32 s
 }
 
 }
+
+#else /* USE_SSL */
+
+namespace DB
+{
+
+namespace
+{
+
+/// Register codec in factory
+void registerEncryptionCodec(CompressionCodecFactory & factory, EncryptionMethod Method)
+{
+    auto throw_no_ssl = [](const ASTPtr &) -> CompressionCodecPtr { throw Exception(ErrorCodes::OPENSSL_ERROR, "Server was built without SSL support. Encryption is disabled."); };
+    const auto method_code = getMethodCode(Method); /// Codec need to know its code
+    factory.registerCompressionCodec(getMethodName(Method), method_code, throw_no_ssl);
+}
+
+}
+
+CompressionCodecEncrypted::Configuration & CompressionCodecEncrypted::Configuration::instance()
+{
+    static CompressionCodecEncrypted::Configuration ret;
+    return ret;
+}
+
+/// if encryption is disabled.
+bool CompressionCodecEncrypted::Configuration::tryLoad(const Poco::Util::AbstractConfiguration & config [[maybe_unused]], const String & config_prefix [[maybe_unused]])
+{
+    return false;
+}
+
+/// if encryption is disabled, print warning about this.
+void CompressionCodecEncrypted::Configuration::load(const Poco::Util::AbstractConfiguration & config [[maybe_unused]], const String & config_prefix [[maybe_unused]])
+{
+    LOG_WARNING(getLogger("CompressionCodecEncrypted"), "Server was built without SSL support. Encryption is disabled.");
+}
+
+}
+
+#endif /* USE_SSL */
 
 namespace DB
 {

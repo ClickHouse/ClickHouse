@@ -45,7 +45,7 @@ namespace Net
     /// status code and a reason phrase.
     {
     public:
-        enum HTTPStatus : int
+        enum HTTPStatus
         {
             HTTP_CONTINUE = 100,
             HTTP_SWITCHING_PROTOCOLS = 101,
@@ -194,6 +194,14 @@ namespace Net
         /// Set-Cookie header.
 
         void getHeaders(std::map<std::string, std::string> & headers) const;
+
+        void write(std::ostream & ostr) const;
+        /// Writes the HTTP response to the given
+        /// output stream.
+
+        void beginWrite(std::ostream & ostr) const;
+        /// Writes the HTTP response to the given
+        /// output stream, but do not finish with \r\n delimiter.
 
 #    pragma clang diagnostic push
 #    pragma clang diagnostic ignored "-Woverloaded-virtual"

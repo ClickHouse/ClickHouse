@@ -14,7 +14,7 @@ bool isIntegerTypeName(const String & type_name_upper);
 class ParserDataType : public IParserBase
 {
 protected:
-    [[nodiscard]] const char * getName() const override { return "data type"; }
+    const char * getName() const override { return "data type"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

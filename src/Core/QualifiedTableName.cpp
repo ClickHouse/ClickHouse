@@ -1,4 +1,6 @@
 #include <Core/QualifiedTableName.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
@@ -60,6 +62,21 @@ std::optional<QualifiedTableName> QualifiedTableName::tryParseFromString(const S
         name.table = maybe_qualified_name.substr(pos + 1);
     }
 
+    return name;
+}
+
+std::optional<QualifiedTableName> tryParseRemoteDatabaseArgument(const String & argument, bool is_string_literal)
+{
+    /// Every string accepted before keeps its meaning, so stored definitions are read as they were written.
+    if (auto name = QualifiedTableName::tryParseFromString(argument); name || !is_string_literal)
+        return name;
+
+    /// A name with a dot has no other spelling. Such a string has two dots, so it was rejected before.
+    ReadBufferFromString buf(argument);
+    QualifiedTableName name;
+    if (!tryReadBackQuotedString(name.database, buf) || !checkChar('.', buf) || !tryReadBackQuotedString(name.table, buf)
+        || !buf.eof() || name.database.empty() || name.table.empty())
+        return {};
     return name;
 }
 

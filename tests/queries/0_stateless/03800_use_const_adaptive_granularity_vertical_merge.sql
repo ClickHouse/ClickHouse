@@ -1,8 +1,3 @@
--- Tags: long
--- Tag long: inserts 400 thousand rows of up to 1000 bytes, which exceeds the flaky check time limit under randomized settings
--- Marks count and granularity values depend on physical data sort order
-SET force_primary_key_reverse_order = 0;
-
 DROP TABLE IF EXISTS tab;
 
 CREATE TABLE tab
@@ -30,7 +25,7 @@ SETTINGS
 -- { echo }
 insert into tab select 1, if(number < 4096, 'foo', repeat('b', 1000)) from numbers(400e3) settings max_block_size=65535, max_insert_threads=1;
 select name, rows, marks, index_granularity_bytes_in_memory_allocated from system.parts where database = currentDatabase() and table = 'tab' and active;
-optimize table tab final;
+optimize table tab;
 select name, rows, marks, index_granularity_bytes_in_memory_allocated from system.parts where database = currentDatabase() and table = 'tab' and active;
 select * from tab format Null;
 check table tab;
