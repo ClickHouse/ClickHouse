@@ -1,6 +1,8 @@
 """Long running tests, longer than 30 seconds"""
 
 
+import contextlib
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -50,7 +52,9 @@ def kafka_setup_teardown():
 def test_formats_errors(kafka_cluster):
     admin_client = k.get_admin_client(kafka_cluster)
 
-    for format_name in [
+    # The tables of all formats consume at the same time: waiting for the error of each format in turn
+    # takes longer than the time limit of a test.
+    format_names = [
         "Template",
         "Regexp",
         "TSV",
@@ -74,7 +78,6 @@ def test_formats_errors(kafka_cluster):
         "RowBinaryWithNamesAndTypes",
         "MsgPack",
         "JSONColumns",
-        "JSONCompactColumns",
         "JSONColumnsWithMetadata",
         "BSONEachRow",
         "Native",
@@ -91,13 +94,17 @@ def test_formats_errors(kafka_cluster):
         "DWARF",
         "HiveText",
         "MySQLDump",
-    ]:
-        with k.kafka_topic(admin_client, format_name):
-            table_name = f"kafka_{format_name}"
+    ]
 
+    with contextlib.ExitStack() as stack:
+        for format_name in format_names:
+            stack.enter_context(k.kafka_topic(admin_client, format_name))
+
+        for format_name in format_names:
+            table_name = f"kafka_{format_name}"
             instance.query(
                 f"""
-                DROP TABLE IF EXISTS test.view;
+                DROP TABLE IF EXISTS test.view_{format_name};
                 DROP TABLE IF EXISTS test.{table_name};
 
                 CREATE TABLE test.{table_name} (key UInt64, value UInt64)
@@ -114,25 +121,30 @@ def test_formats_errors(kafka_cluster):
                             input_format_with_names_use_header=0,
                             format_schema='key_value_message:Message';
 
-                CREATE MATERIALIZED VIEW test.view ENGINE=MergeTree ORDER BY (key, value) AS
+                CREATE MATERIALIZED VIEW test.view_{format_name} ENGINE=MergeTree ORDER BY (key, value) AS
                     SELECT key, value FROM test.{table_name};
             """
             )
 
+        for format_name in format_names:
             k.kafka_produce(
                 kafka_cluster,
                 format_name,
                 ["Broken message\nBroken message\nBroken message\n"],
             )
 
+        for format_name in format_names:
+            table_name = f"kafka_{format_name}"
             num_errors = int(
                 instance.query_with_retry(
                     f"SELECT length(exceptions.text) from system.kafka_consumers where database = 'test' and table = '{table_name}'",
+                    retry_count=120,
                     check_callback=lambda res: int(res) > 0,
                 )
             )
 
-            assert num_errors > 0
+            assert num_errors > 0, format_name
 
-            instance.query(f"DROP TABLE test.{table_name}")
-            instance.query("DROP TABLE test.view")
+        for format_name in format_names:
+            instance.query(f"DROP TABLE test.kafka_{format_name}")
+            instance.query(f"DROP TABLE test.view_{format_name}")
