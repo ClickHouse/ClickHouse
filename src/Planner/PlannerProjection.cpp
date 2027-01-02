@@ -40,6 +40,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
 }
 
@@ -154,6 +155,18 @@ ProjectionPlanner::ProjectionPlanner(const ASTPtr & query_ast, const StoragePtr 
     NameSet unique_aggregate_names;
     for (const auto & aggregate_function_node : collectAggregateFunctionNodes(query_tree))
     {
+        const auto & function_node = aggregate_function_node->as<const FunctionNode &>();
+        /// a parameter is a part of the type of the stored state, so it cannot depend on the type of a column
+        for (const auto & parameter_node : function_node.getParameters())
+        {
+            if (!parameter_node->as<ConstantNode>())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Parameter {} of the aggregate function {} of a projection reads a column. Write the value of the parameter instead",
+                    parameter_node->formatASTForErrorMessage(),
+                    function_node.getFunctionName());
+        }
+
         auto aggregate = extractAggregateDescriptions({aggregate_function_node}, *planner_context).front();
         aggregate.column_name = getStoredName(aggregate_function_node, query_node.getContext());
         if (unique_aggregate_names.emplace(aggregate.column_name).second)
