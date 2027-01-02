@@ -21,6 +21,8 @@ view_outer_cte	1	1
 mv	42
 view_dict_alias	42
 view_dict	42
+view_columns	42
+view_columns	42
 rmv	42
 t_in	1	1
 t_in	2	0

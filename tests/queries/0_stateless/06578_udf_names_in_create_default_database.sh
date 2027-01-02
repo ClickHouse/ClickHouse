@@ -57,6 +57,8 @@ CREATE MATERIALIZED VIEW ${OTHER}.mv ENGINE = MergeTree ORDER BY tuple() AS SELE
 INSERT INTO ins VALUES (1);
 CREATE VIEW ${OTHER}.view_dict_alias AS SELECT ${F}_dict(1) AS d;
 CREATE VIEW ${OTHER}.view_dict AS SELECT ${F}_dict(id) AS r FROM (SELECT 1 AS id) AS d WHERE (SELECT 'x' AS d) = 'x' AND arrayExists(y -> ('x' AS d) = y, ['x']);
+-- The column list names the output columns, it does not change what the function reads.
+CREATE VIEW ${OTHER}.view_columns (d, r) AS SELECT 'e', ${F}_dict(toUInt64(1)) UNION ALL SELECT toString(id), ${F}_dict(id) FROM (SELECT toUInt64(1) AS id);
 CREATE MATERIALIZED VIEW ${OTHER}.rmv REFRESH EVERY 1 YEAR ENGINE = MergeTree ORDER BY tuple() AS SELECT assumeNotNull(${F}_table()) AS r;
 SYSTEM WAIT VIEW ${OTHER}.rmv;
 
@@ -114,6 +116,7 @@ SELECT 'view_outer_cte', * FROM view_outer_cte;
 SELECT 'mv', r FROM mv;
 SELECT 'view_dict_alias', * FROM view_dict_alias;
 SELECT 'view_dict', * FROM view_dict;
+SELECT 'view_columns', r FROM view_columns;
 SELECT 'rmv', r FROM rmv;
 SELECT 't_in', id, v FROM t_in ORDER BY id;
 SELECT 't_marked', id, v, w, u FROM t_marked ORDER BY id;
