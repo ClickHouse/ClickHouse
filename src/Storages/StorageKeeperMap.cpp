@@ -1251,7 +1251,6 @@ namespace
 /// contains serialized key value pairs for all the data nodes used by this KeeperMap table
 constexpr std::string_view backup_data_filename = "data.bin";
 
-/// Reads all the rows of the table from Keeper into a temporary file.
 BackupEntryPtr readKeeperMapData(
     const String & data_zookeeper_path,
     const TemporaryDataOnDiskScopePtr & tmp_data,
@@ -1318,8 +1317,8 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
     auto coordination = backup_entries_collector.getBackupCoordination();
     coordination->addKeeperMapTable(zk_root_path, table_unique_id, data_path_in_backup);
 
-    /// The task below reads the rows, so it has to lock and own the table: if this is the inner table of a materialized view, the backup
-    /// locks and owns only the view. If the backup has locked this table, this returns at once, because the query id is the same.
+    /// The backup locks and owns a materialized view, but not its inner table.
+    /// If the backup has locked this table already, a share lock with the same query id is granted at once.
     auto table_lock = lockForShare(
         backup_entries_collector.getContext()->getInitialQueryId(),
         backup_entries_collector.getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
