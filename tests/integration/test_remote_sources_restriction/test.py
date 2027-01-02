@@ -311,6 +311,54 @@ def test_attach_detached_dictionary_and_query_runner():
     cleanup(node)
 
 
+def test_attach_detached_in_replicated_database():
+    # In a `Replicated` database, a short `ATTACH` is replicated before the stored definition is read, and the replicas
+    # run it without the user. So the stored definition of the initiator is checked before the query is replicated.
+    node.query(
+        "CREATE DATABASE replicated_attach ENGINE = Replicated('/clickhouse/replicated_attach', 's1', 'r1')",
+        **ALICE,
+    )
+    try:
+        node.query(
+            "CREATE DICTIONARY replicated_attach.remote_dictionary (id UInt64, value UInt64) PRIMARY KEY id"
+            " SOURCE(CLICKHOUSE(QUERY 'SELECT 1 AS id, 2 AS value' USER 'alice' PASSWORD 'alice_password'))"
+            " LAYOUT(FLAT()) LIFETIME(0)",
+            **ALICE,
+        )
+        node.query(
+            f"CREATE TABLE replicated_attach.remote_table (s String) ENGINE = URL('{PING_URL}', LineAsString)",
+            **ALICE,
+        )
+        node.query(
+            "CREATE TABLE replicated_attach.local_table (x UInt8) ENGINE = MergeTree ORDER BY x",
+            **ALICE,
+        )
+        node.query("DETACH DICTIONARY replicated_attach.remote_dictionary PERMANENTLY", **ALICE)
+        node.query("DETACH TABLE replicated_attach.remote_table PERMANENTLY", **ALICE)
+        node.query("DETACH TABLE replicated_attach.local_table PERMANENTLY", **ALICE)
+
+        attach_queries = [
+            "ATTACH DICTIONARY replicated_attach.remote_dictionary",
+            "ATTACH TABLE replicated_attach.remote_table",
+        ]
+        node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+        try:
+            for query in attach_queries:
+                error = node.query_and_get_error(query, **ALICE)
+                assert "ACCESS_DENIED" in error, query
+                assert USERS_WITHOUT_PASSWORD in error, query
+            # A table without a remote source is not affected.
+            node.query("ATTACH TABLE replicated_attach.local_table", **ALICE)
+        finally:
+            node.query("DROP USER nobody", **DEFAULT)
+
+        for query in attach_queries:
+            node.query(query, **ALICE)
+        assert node.query("SELECT dictGet('replicated_attach.remote_dictionary', 'value', toUInt64(1))", **ALICE) == "2\n"
+    finally:
+        node.query("DROP DATABASE IF EXISTS replicated_attach SYNC", **DEFAULT)
+
+
 def test_alter_remote_database_settings():
     # `MODIFY SETTING` can change the remote source of a database, e.g. the credentials of a `DataLakeCatalog`.
     # A `Glue` catalog does not connect on `CREATE DATABASE`; the restriction is checked before the engine applies the settings.

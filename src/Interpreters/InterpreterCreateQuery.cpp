@@ -1322,6 +1322,20 @@ bool InterpreterCreateQuery::isRemoteDictionarySource(const String & source_name
     return name != "file" && name != "yamlregexptree" && name != "null" && name != "executable" && name != "executable_pool";
 }
 
+void InterpreterCreateQuery::checkRemoteSourcesOfStoredDefinition(const ASTCreateQuery & create, const ContextPtr & local_context)
+{
+    const auto & access = local_context->getAccess();
+    if (create.is_dictionary && create.dictionary && create.dictionary->source
+        && isRemoteDictionarySource(create.dictionary->source->name))
+        access->checkRemoteSourcesAllowed();
+    if (create.storage && create.storage->engine)
+        access->checkRemoteSourcesAllowed(AccessRightsElements{AccessRightsElement(AccessType::TABLE_ENGINE, create.storage->engine->name)});
+    if (create.storage && DiskFromAST::definesRemoteDisk(create.storage->ptr()))
+        access->checkRemoteSourcesAllowed();
+    access->checkRemoteSourcesAllowed(StorageFactory::instance().getCreateAccess(create));
+    access->checkRemoteSourcesAllowed(StorageFactory::instance().getExportAccess(create));
+}
+
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
 {
     if (!create.dictionary || !create.dictionary->source || !create.dictionary->source->elements)
@@ -3146,6 +3160,22 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             auto guard = DatabaseCatalog::instance().getDDLGuard(database_name, create.getTable(), database.get());
             create.setDatabase(database_name);
             guard->releaseTableLock();
+
+            /// The replicas run the query without the user, so they do not apply the restriction of remote sources
+            /// (see `ContextAccess::checkRemoteSourcesAllowed`) to the stored definition they read. It is checked here instead,
+            /// on the stored definition of this replica, which is the same in all replicas of a `Replicated` database.
+            /// If this replica has no stored definition, the user must be allowed to use remote sources, as for `ON CLUSTER`.
+            if (!internal && !getContext()->isDDLOrOnClusterInternal())
+            {
+                if (auto stored_query = database->tryGetCreateTableQuery(create.getTable(), getContext()))
+                {
+                    FunctionNameNormalizer::visit(stored_query.get());
+                    checkRemoteSourcesOfStoredDefinition(stored_query->as<const ASTCreateQuery &>(), getContext());
+                }
+                else
+                    getContext()->getAccess()->checkRemoteSourcesAllowed();
+            }
+
             return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
         }
 
@@ -3207,13 +3237,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// required by the settings of an engine (e.g. `QueryRunner` with `cluster`), see `ContextAccess::checkRemoteSourcesAllowed`.
         /// The other hosts of `ON CLUSTER` and of a `Replicated` database were checked by the initiator.
         if (!internal && !getContext()->isDDLOrOnClusterInternal())
-        {
-            if (create.is_dictionary && create.dictionary && create.dictionary->source
-                && isRemoteDictionarySource(create.dictionary->source->name))
-                getContext()->getAccess()->checkRemoteSourcesAllowed();
-            getContext()->getAccess()->checkRemoteSourcesAllowed(StorageFactory::instance().getCreateAccess(create));
-            getContext()->getAccess()->checkRemoteSourcesAllowed(StorageFactory::instance().getExportAccess(create));
-        }
+            checkRemoteSourcesOfStoredDefinition(create, getContext());
 
         /// Compatibility setting which should be enabled by default on attach
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
