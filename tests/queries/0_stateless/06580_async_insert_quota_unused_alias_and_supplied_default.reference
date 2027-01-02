@@ -1,0 +1,12 @@
+QUOTA_EXCEEDED
+supplied DEFAULT, async_insert = 0: OK
+supplied DEFAULT, async_insert = 1: OK
+unused ALIAS, async_insert = 0: OK
+unused ALIAS, async_insert = 1: OK
+omitted DEFAULT, async_insert = 0: QUOTA_EXCEEDED
+omitted DEFAULT, async_insert = 1: QUOTA_EXCEEDED
+ALIAS used by MATERIALIZED, async_insert = 0: QUOTA_EXCEEDED
+ALIAS used by MATERIALIZED, async_insert = 1: QUOTA_EXCEEDED
+t_default	2
+t_alias	2
+t_alias_used	0
