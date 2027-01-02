@@ -257,7 +257,6 @@ namespace fs = std::filesystem;
 namespace
 {
 
-
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
 /// their constructors, before the outer object itself is attached. The whole group must be
@@ -283,6 +282,9 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
 
     return result;
 }
+
+void throwIfEngineIsUnknownAndNotGranted(
+    const String & engine_name, bool is_database_engine, const AccessRightsElements & required_before, const ContextPtr & context);
 
 /// An unknown engine and arguments of an engine that takes none are reported by `DatabaseFactory`.
 void checkDatabaseEngineArgumentsAreDeterministic(const ASTFunction & engine, const ContextPtr & context)
@@ -393,6 +395,21 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         create.attach = true;
         create.attach_short_syntax = true;
         create.setDatabase(database_name);
+
+        /// `getRequiredAccess` saw no engine, because it is taken from the stored definition only now.
+        /// So the engine is checked here, as for a short `ATTACH TABLE` in `getTablePropertiesAndNormalizeCreateQuery`.
+        /// It includes the restriction of remote sources, see `ContextAccess::checkRemoteSourcesAllowed`.
+        if (!internal && create.storage->engine)
+        {
+            throwIfEngineIsUnknownAndNotGranted(
+                create.storage->engine->name, /*is_database_engine=*/ true, /*required_before=*/ {}, getContext());
+            getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        }
+        /// The same for a metadata disk of the stored definition (`SETTINGS disk = disk(...)`): it is built without
+        /// checks (see `DatabaseMetadataDiskSettings::loadFromQuery`), so a disk that connects to a network address
+        /// is checked here, as for a short `ATTACH TABLE`.
+        if (!internal && !getContext()->isDDLOrOnClusterInternal() && DiskFromAST::definesRemoteDisk(create.storage->ptr()))
+            getContext()->getAccess()->checkRemoteSourcesAllowed();
         getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
     }
     else if (!create.storage || !create.storage->engine)
@@ -1299,6 +1316,26 @@ void throwIfEngineIsUnknownAndNotGranted(
 
 }
 
+bool InterpreterCreateQuery::isRemoteDictionarySource(const String & source_name)
+{
+    const String name = Poco::toLower(source_name);
+    return name != "file" && name != "yamlregexptree" && name != "null" && name != "executable" && name != "executable_pool";
+}
+
+void InterpreterCreateQuery::checkRemoteSourcesOfStoredDefinition(const ASTCreateQuery & create, const ContextPtr & local_context)
+{
+    const auto & access = local_context->getAccess();
+    if (create.is_dictionary && create.dictionary && create.dictionary->source
+        && isRemoteDictionarySource(create.dictionary->source->name))
+        access->checkRemoteSourcesAllowed();
+    if (create.storage && create.storage->engine)
+        access->checkRemoteSourcesAllowed(AccessRightsElements{AccessRightsElement(AccessType::TABLE_ENGINE, create.storage->engine->name)});
+    if (create.storage && DiskFromAST::definesRemoteDisk(create.storage->ptr()))
+        access->checkRemoteSourcesAllowed();
+    access->checkRemoteSourcesAllowed(StorageFactory::instance().getCreateAccess(create));
+    access->checkRemoteSourcesAllowed(StorageFactory::instance().getExportAccess(create));
+}
+
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
 {
     if (!create.dictionary || !create.dictionary->source || !create.dictionary->source->elements)
@@ -1531,6 +1568,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             getContext()->checkAccess(AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE);
         getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
     }
+
+    /// A short `ATTACH` builds the disks of the stored definition without checking them (see `DiskFromAST::createCustomDisk`).
+    /// So a disk that connects to a network address is checked here, like the engine above, which includes the restriction
+    /// of remote sources, see `ContextAccess::checkRemoteSourcesAllowed`.
+    if (create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal() && create.storage
+        && DiskFromAST::definesRemoteDisk(create.storage->ptr()))
+        getContext()->getAccess()->checkRemoteSourcesAllowed();
 
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
     if (create.as_table_function)
@@ -3116,6 +3160,22 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             auto guard = DatabaseCatalog::instance().getDDLGuard(database_name, create.getTable(), database.get());
             create.setDatabase(database_name);
             guard->releaseTableLock();
+
+            /// The replicas run the query without the user, so they do not apply the restriction of remote sources
+            /// (see `ContextAccess::checkRemoteSourcesAllowed`) to the stored definition they read. It is checked here instead,
+            /// on the stored definition of this replica, which is the same in all replicas of a `Replicated` database.
+            /// If this replica has no stored definition, the user must be allowed to use remote sources, as for `ON CLUSTER`.
+            if (!internal && !getContext()->isDDLOrOnClusterInternal())
+            {
+                if (auto stored_query = database->tryGetCreateTableQuery(create.getTable(), getContext()))
+                {
+                    FunctionNameNormalizer::visit(stored_query.get());
+                    checkRemoteSourcesOfStoredDefinition(stored_query->as<const ASTCreateQuery &>(), getContext());
+                }
+                else
+                    getContext()->getAccess()->checkRemoteSourcesAllowed();
+            }
+
             return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), QueryFlags{ .internal = internal, .distributed_backup_restore = is_restore_from_backup }, std::move(guard));
         }
 
@@ -3170,6 +3230,14 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.attach_short_syntax = true;
         create.if_not_exists = if_not_exists;
         getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
+
+        /// `getRequiredAccess` and the checks of a fresh definition in `execute` saw no source, because it is taken from the
+        /// stored definition only now. So the remote sources of the stored definition, that are not controlled by the engine name
+        /// (checked in `getTablePropertiesAndNormalizeCreateQuery`), are checked here: the source of a dictionary, and the sources
+        /// required by the settings of an engine (e.g. `QueryRunner` with `cluster`), see `ContextAccess::checkRemoteSourcesAllowed`.
+        /// The other hosts of `ON CLUSTER` and of a `Replicated` database were checked by the initiator.
+        if (!internal && !getContext()->isDDLOrOnClusterInternal())
+            checkRemoteSourcesOfStoredDefinition(create, getContext());
 
         /// Compatibility setting which should be enabled by default on attach
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
@@ -5103,13 +5171,20 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext(), is_internal = internal](const String &, bool throw_if_unresolved)
     {
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
         const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// Without the user, the hosts do not apply the restriction of remote sources (see `ContextAccess::checkRemoteSourcesAllowed`)
+        /// to what is not seen here: the engine or the source of a short `ATTACH`, which they read from their stored definitions,
+        /// and a disk defined in the query, which they build. So the user must be allowed to use remote sources.
+        if (!is_internal && (isStubAttach(captured_create) || DiskFromAST::definesRemoteDisk(captured_query_ptr)))
+            context->getAccess()->checkRemoteSourcesAllowed();
+
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
@@ -5146,6 +5221,16 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+
+        /// The source of a dictionary is not controlled by a source grant, but it is a remote source like a table function is.
+        /// It is checked here, while the query still runs as the user: the dictionary is loaded with the global context,
+        /// and the other hosts of `ON CLUSTER` and of a `Replicated` database create it without the user.
+        /// With `restore_replace_external_dictionary_source_to_null`, `setEngine` replaces every source but a local `clickhouse` one.
+        const bool source_replaced_to_null = getContext()->getSettingsRef()[Setting::restore_replace_external_dictionary_source_to_null]
+            && Poco::toLower(create.dictionary->source->name) != "clickhouse";
+        if (!internal && !getContext()->isDDLOrOnClusterInternal() && !source_replaced_to_null
+            && isRemoteDictionarySource(create.dictionary->source->name))
+            getContext()->getAccess()->checkRemoteSourcesAllowed();
     }
 
     /// A JSON AST can have a value that would make the stored definition impossible to parse. It is rejected here, before the

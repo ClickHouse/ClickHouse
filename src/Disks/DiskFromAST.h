@@ -29,6 +29,10 @@ namespace DiskFromAST
     /// Whether the subtree defines a disk in a `disk` setting, or names a custom disk or its policy in a `disk` or
     /// `storage_policy` setting or as the policy of `Distributed`.
     bool usesCustomDisk(const ASTPtr & ast, const ContextPtr & context);
+    /// Whether the subtree defines a disk in a `disk` setting that connects to a network address given in its definition,
+    /// see `ContextAccess::checkRemoteSourcesAllowed`. For a definition that is not resolved yet, so it may count a disk
+    /// as a remote one when it is not, but not the other way round.
+    bool definesRemoteDisk(const ASTPtr & ast);
     /// `stored_definition`: the definition was read from the metadata the server stored for the table (short `ATTACH`),
     /// so its credentials markers are kept as they are: they keep the identity of the disk, and are not honored unless `attach`.
     std::string createCustomDisk(

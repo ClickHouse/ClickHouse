@@ -118,6 +118,15 @@ public:
     /// The constant expressions of the source must be already evaluated.
     static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
 
+    /// Whether the source of a dictionary makes the server connect to a network address, or log in to this server as another user
+    /// (the `clickhouse` source does that even without a connection). The other sources read local files or run local programs.
+    static bool isRemoteDictionarySource(const String & source_name);
+
+    /// Checks the restriction of remote sources (see `ContextAccess::checkRemoteSourcesAllowed`) for the stored definition
+    /// that a short `ATTACH` uses: the source of a dictionary, a remote table engine, a disk that connects to a network address,
+    /// and the sources required by the settings of an engine (e.g. `QueryRunner` with `cluster`). Does not check grants.
+    static void checkRemoteSourcesOfStoredDefinition(const ASTCreateQuery & create, const ContextPtr & local_context);
+
     /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
     static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
 

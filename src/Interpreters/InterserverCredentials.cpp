@@ -6,6 +6,7 @@
 #include <Poco/Exception.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB
@@ -120,6 +121,11 @@ InterserverCredentials::CheckResult InterserverCredentials::isValidUser(const Us
     }
 
     return {"", true};
+}
+
+bool InterserverCredentials::acceptsEmptyPassword() const
+{
+    return std::ranges::any_of(all_users_store, [](const UserWithPassword & credentials) { return credentials.second.empty(); });
 }
 
 InterserverCredentials::CheckResult InterserverCredentials::isValidUser(std::string_view user, std::string_view password) const
