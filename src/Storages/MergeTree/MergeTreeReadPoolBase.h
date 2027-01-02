@@ -189,6 +189,8 @@ protected:
     ReadBufferFromFileBase::ProfileCallback profile_callback;
 
 private:
+    mutable ColumnsReadByCommandsOnFly columns_read_by_commands;
+
     /// Cached narrowed maps of a part, so that its tasks share one map until it changes.
     struct PartReadRequestMaps
     {

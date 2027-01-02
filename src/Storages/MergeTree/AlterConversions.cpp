@@ -433,16 +433,33 @@ bool AlterConversions::isColumnDropped(const std::string & name, bool share_nest
     return false;
 }
 
+const SetWithMemoryTracking<String> & ColumnsReadByCommandsOnFly::get(
+    const MutationCommand & command, const StoragePtr & storage, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context)
+{
+    std::lock_guard lock(mutex);
+    auto it = columns_by_command.find(command.ast_text);
+    if (it == columns_by_command.end())
+        it = columns_by_command.emplace(command.ast_text, getColumnsReadByCommandOnFly(command, storage, metadata_snapshot, context)).first;
+    return it->second;
+}
+
 PrewhereExprSteps AlterConversions::getMutationSteps(
     const IMergeTreeDataPartInfoForReader & part_info,
     const NamesAndTypesList & read_columns,
     const StorageMetadataPtr & metadata_snapshot,
-    const ContextPtr & context) const
+    const ContextPtr & context,
+    ColumnsReadByCommandsOnFly & columns_read_by_commands) const
 {
     if (mutation_commands.empty())
         return {};
 
-    auto chain = buildMutationChainForRead(read_columns, metadata_snapshot, context);
+    const auto part = part_info.getDataPart();
+    if (!part)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Applying mutations on-fly is supported only for loaded data parts");
+
+    const auto storage = const_cast<MergeTreeData &>(part->storage).shared_from_this();
+    auto chain = buildMutationChainForRead(read_columns, metadata_snapshot, storage, context, columns_read_by_commands);
     auto settings = ExpressionActionsSettings(context);
 
     /// Columns the surviving on-fly chain will overwrite. Attached to every
@@ -633,7 +650,9 @@ static void addColumnsRequiredForMaterialized(
 AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRead(
     const NamesAndTypesList & read_columns,
     const StorageMetadataPtr & metadata_snapshot,
-    const ContextPtr & context) const
+    const StoragePtr & storage,
+    const ContextPtr & context,
+    ColumnsReadByCommandsOnFly & columns_read_by_commands) const
 {
     MutationChainForRead chain;
     NameSet read_columns_set;
@@ -652,11 +671,15 @@ AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRe
     /// possibly a MATERIALIZED column (`DELETE WHERE m2 > 100`) whose own dependencies the next round
     /// adds in turn.
     size_t old_read_columns_size = 0;
+    const auto get_columns_read_by_command = [&](const MutationCommand & command) -> const SetWithMemoryTracking<String> &
+    {
+        return columns_read_by_commands.get(command, storage, metadata_snapshot, context);
+    };
     do
     {
         old_read_columns_size = chain.read_columns.size();
         addColumnsRequiredForMaterialized(chain.read_columns, read_columns_set, dependencies, all_updated_columns);
-        chain.commands = filterMutationCommands(chain.read_columns, read_columns_set, metadata_snapshot);
+        chain.commands = filterMutationCommands(chain.read_columns, read_columns_set, get_columns_read_by_command);
     } while (old_read_columns_size != chain.read_columns.size());
 
     return chain;
@@ -668,11 +691,6 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
     const StorageMetadataPtr & metadata_snapshot,
     const ContextPtr & context) const
 {
-    const auto * loaded_part_info = dynamic_cast<const LoadedMergeTreeDataPartInfoForReader *>(&part_info);
-    if (!loaded_part_info)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Applying mutations on-fly is supported only for loaded data parts");
-
     auto & filtered_commands = chain.commands;
     if (filtered_commands.empty())
         return {};
@@ -685,7 +703,7 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
     settings.recalculate_dependencies_of_updated_columns = false;
     settings.apply_on_fly_for_read = true;
 
-    const auto & part = loaded_part_info->getDataPart();
+    const auto part = part_info.getDataPart();
     auto alter_conversions = std::make_shared<AlterConversions>();
 
     MutationsInterpreter interpreter(
@@ -704,23 +722,8 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
 MutationCommands AlterConversions::filterMutationCommands(
     Names & read_columns,
     NameSet & read_columns_set,
-    const StorageMetadataPtr & metadata_snapshot) const
+    const std::function<const SetWithMemoryTracking<String> &(const MutationCommand &)> & get_columns_read_by_command) const
 {
-    const auto & columns_desc = metadata_snapshot->getColumns();
-
-    /// The read set is keyed on storage column names, but identifiers collected from command
-    /// expressions are as written, so `t.a` has to become `t`. Names the table does not know
-    /// (virtual columns, `_row_exists`) pass through.
-    auto add_to_read_set = [&](const String & column_name)
-    {
-        auto name_in_storage = column_name;
-        if (auto column = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-            name_in_storage = column->getNameInStorage();
-
-        if (read_columns_set.emplace(name_in_storage).second)
-            read_columns.push_back(name_in_storage);
-    };
-
     MutationCommands filtered_commands;
 
     /// We need to read all columns that are used in mutation.
@@ -728,10 +731,9 @@ MutationCommands AlterConversions::filterMutationCommands(
     /// Because of that we iterate over commands backwards.
     for (const auto & command : mutation_commands | std::views::reverse)
     {
-        IdentifierNameSet source_columns;
+        const size_t num_filtered_commands = filtered_commands.size();
         if (command.type == MutationCommand::Type::DELETE)
         {
-            command.ast()->predicate->collectIdentifierNames(source_columns);
             filtered_commands.push_back(command);
         }
         else if (command.type == MutationCommand::Type::UPDATE)
@@ -752,7 +754,6 @@ MutationCommands AlterConversions::filterMutationCommands(
                     }
                     else if (read_columns_set.contains(assignment.column_name))
                     {
-                        expr->collectIdentifierNames(source_columns);
                         new_updated_columns.emplace(assignment.column_name, expr->clone());
                     }
                 }
@@ -760,16 +761,12 @@ MutationCommands AlterConversions::filterMutationCommands(
 
             if (has_lightweight_delete)
             {
-                auto new_command = createLightweightDeleteCommand(command);
-                new_command.ast()->predicate->collectIdentifierNames(source_columns);
-                filtered_commands.push_back(std::move(new_command));
+                filtered_commands.push_back(createLightweightDeleteCommand(command));
             }
 
             if (!new_updated_columns.empty())
             {
-                auto new_command = createCommandWithUpdatedColumns(command, new_updated_columns);
-                new_command.ast()->predicate->collectIdentifierNames(source_columns);
-                filtered_commands.push_back(std::move(new_command));
+                filtered_commands.push_back(createCommandWithUpdatedColumns(command, new_updated_columns));
             }
         }
         else
@@ -779,8 +776,10 @@ MutationCommands AlterConversions::filterMutationCommands(
                 magic_enum::enum_name(command.type));
         }
 
-        for (const auto & column : source_columns)
-            add_to_read_set(column);
+        for (size_t i = num_filtered_commands; i < filtered_commands.size(); ++i)
+            for (const auto & column : get_columns_read_by_command(filtered_commands[i]))
+                if (read_columns_set.emplace(column).second)
+                    read_columns.push_back(column);
     }
 
     std::reverse(filtered_commands.begin(), filtered_commands.end());

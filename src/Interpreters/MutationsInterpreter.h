@@ -7,6 +7,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <IO/Progress.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -92,6 +93,11 @@ void checkNoRowPolicyForSetOperands(
     const String & default_database,
     const ContextPtr & context,
     bool throw_if_unresolved = false);
+
+/// The storage columns, physical or virtual, that `command` reads when it is applied to a part on the fly.
+/// Throws if its result depends on anything else: on another table or on a non-deterministic function.
+SetWithMemoryTracking<String> getColumnsReadByCommandOnFly(
+    const MutationCommand & command, const StoragePtr & storage, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context);
 
 /// Create an input stream that will read data from storage and apply mutation commands (UPDATEs, DELETEs, MATERIALIZEs)
 /// to this data.
