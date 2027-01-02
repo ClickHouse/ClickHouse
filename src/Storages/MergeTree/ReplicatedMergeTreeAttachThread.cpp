@@ -6,6 +6,7 @@
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Core/BackgroundSchedulePool.h>
 
 namespace CurrentMetrics
@@ -177,6 +178,34 @@ void ReplicatedMergeTreeAttachThread::runImpl()
     storage.setZooKeeper();
 
     auto zookeeper = storage.getZooKeeper();
+
+    if (!table_in_keeper.needsVerification())
+    {
+        runImplForTableAtPath(zookeeper);
+        return;
+    }
+
+    /// Nothing is read from the path or written to it if the table at the path is not the one that the query was checked for.
+    throwIfObjectAtKeeperPathIsReplaced(zookeeper, table_in_keeper);
+
+    try
+    {
+        runImplForTableAtPath(zookeeper);
+    }
+    catch (...)
+    {
+        /// The exception can tell what the table at the path has.
+        throwIfObjectAtKeeperPathIsReplaced(zookeeper, table_in_keeper);
+        throw;
+    }
+
+    /// What has been read is of the table that the query was checked for, so the replica can be activated.
+    /// Once the table is initialized, it is a replica of this table, as a table that a query has created.
+    throwIfObjectAtKeeperPathIsReplaced(zookeeper, table_in_keeper);
+}
+
+void ReplicatedMergeTreeAttachThread::runImplForTableAtPath(const zkutil::ZooKeeperPtr & zookeeper)
+{
     const auto & zookeeper_path = storage.zookeeper_path;
     bool metadata_exists = zookeeper->exists(zookeeper_path + "/metadata");
     if (!metadata_exists && skip_sanity_checks)

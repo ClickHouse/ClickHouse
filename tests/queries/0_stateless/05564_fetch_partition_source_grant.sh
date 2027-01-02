@@ -116,7 +116,11 @@ GRANT SHOW TABLES ON $CLICKHOUSE_DATABASE.src_r2 TO $user;
 check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/src'"
 
 echo "-- allowed once all of them are readable"
+# The test configuration enables `access_control_improvements.keeper_path_of_another_object_requires_alter_grant`,
+# with which the path of a table with another name also requires `ALTER TABLE` on that table.
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $CLICKHOUSE_DATABASE.src_r2 TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON $CLICKHOUSE_DATABASE.src TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON $CLICKHOUSE_DATABASE.src_r2 TO $user"
 check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/src'"
 check_access "$user" "ALTER TABLE dst FETCH PART '$part' FROM '$zk/src'"
 check_access "$user" "ALTER TABLE dst ATTACH PARTITION 1"
@@ -142,6 +146,7 @@ ATTACH DATABASE $CLICKHOUSE_DATABASE_1;
 $CLICKHOUSE_CLIENT -q "GRANT SHOW TABLES ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
 check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/lsrc'" "${CLICKHOUSE_DATABASE}_lazy_denied"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
 # No replica has this part, so the error does not depend on whether another query has loaded the table.
 $CLICKHOUSE_CLIENT --user "$user" --password "password" --query_id "${CLICKHOUSE_DATABASE}_lazy_allowed" -q "ALTER TABLE dst FETCH PART '9_0_0_0' FROM '$zk/lsrc'" 2>&1 | grep -o -m1 "NO_REPLICA_HAS_PART\|ACCESS_DENIED"
 # Concurrent tests can load the table at any time, so each load is attributed by `query_id`. Reading the table makes sure

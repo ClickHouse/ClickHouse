@@ -383,6 +383,9 @@ void DatabaseReplicatedDDLWorker::initializeReplication()
 
 void DatabaseReplicatedDDLWorker::scheduleTasks(bool reinitialized)
 {
+    /// A rename of the database could not write its name to Keeper.
+    database->repeatWriteOfNameToKeeper();
+
     {
         SCOPE_EXIT({ replay_lock = {}; });
         DDLWorker::scheduleTasks(reinitialized);

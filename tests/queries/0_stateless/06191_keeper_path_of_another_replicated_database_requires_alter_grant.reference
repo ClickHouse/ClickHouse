@@ -1,0 +1,8 @@
+--- the path of another database
+(ACCESS_DENIED)
+--- a path inside the path of another database, and a path that has other paths inside
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+--- a path that nothing uses
+--- with the grant on the database that uses the path
+2

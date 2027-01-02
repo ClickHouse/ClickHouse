@@ -1,0 +1,28 @@
+--- a path inside the path of a Replicated database without the mark
+the path of an object cannot be inside the path of another one
+(BAD_ARGUMENTS)
+the path of an object cannot be inside the path of another one
+(BAD_ARGUMENTS)
+the path of an object cannot be inside the path of another one
+(BAD_ARGUMENTS)
+the path of an object cannot be inside the path of another one
+(BAD_ARGUMENTS)
+--- nothing is created
+map_next
+0
+counter
+log
+logs_to_keep
+max_log_ptr
+metadata
+replicas
+--- nodes with the names of the nodes of a database are not a database
+counter
+max_log_ptr
+replicas
+map_next
+map_next_to_tables
+named_counter
+named_max_log_ptr
+named_replicas
+replicated_next

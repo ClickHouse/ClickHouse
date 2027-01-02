@@ -130,7 +130,12 @@ void ReplicatedMergeTreeRestartingThread::run()
 bool ReplicatedMergeTreeRestartingThread::runImpl()
 {
     if (!storage.is_readonly && !storage.getZooKeeper()->expired())
+    {
+        /// A rename of the table could not write the new name to Keeper.
+        if (storage.name_in_keeper_is_outdated)
+            storage.repeatWriteOfNameToKeeper();
         return true;
+    }
 
     if (first_time)
     {
@@ -383,6 +388,11 @@ void ReplicatedMergeTreeRestartingThread::activateReplica()
     /// `current_zookeeper` lives for the lifetime of `replica_is_active_node`,
     ///  since before changing `current_zookeeper`, `replica_is_active_node` object is destroyed in `partialShutdown` method.
     storage.replica_is_active_node = zkutil::EphemeralNodeHolder::existing(is_active_path, *storage.current_zookeeper);
+
+    /// The replica keeps the name that the users know the table by in a node of its own, and writes it every time
+    /// it is activated: a write after a rename could fail, and a replica that a version that does not keep the name
+    /// has created has no such node yet. See `KeeperPathOwner.h`.
+    storage.writeNameToKeeperOnActivation();
 }
 
 

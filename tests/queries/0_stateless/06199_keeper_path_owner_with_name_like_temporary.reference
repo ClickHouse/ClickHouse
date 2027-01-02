@@ -1,0 +1,17 @@
+--- the grant on the names that the tables have
+copy_map
+copy_replicated
+--- the tables are renamed to names that look like temporary ones: the grant on the names that the tables had
+_tmp_replace_a_b
+_tmp_replace_c_d
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- the grant on the names that the tables have now
+copy_map
+copy_replicated
+--- a table that is being created with a temporary name is known by the name that it is going to have
+filled_map
+filled_replicated
+--- and by the same name when it is created
+filled_map
+filled_replicated

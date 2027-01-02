@@ -76,6 +76,8 @@ quorum
 quorum
 replicas
 replicas
+table_name
+table_name
 table_shared_id
 table_shared_id
 temp

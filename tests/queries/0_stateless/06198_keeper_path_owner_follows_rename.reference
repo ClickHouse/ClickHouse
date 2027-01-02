@@ -1,0 +1,55 @@
+--- the grant on the names that the tables have
+old_map
+old_replicated
+copy_map
+copy_replicated
+--- RENAME TABLE: the grant on the names that the tables had
+new_map
+new_replicated
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- the grant on the names that the tables have now
+copy_map
+copy_replicated
+--- EXCHANGE TABLES: the tables of the paths have the names without the grant
+swap_map
+swap_replicated
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- and the tables of the other paths have the names with the grant
+new_map
+new_replicated
+copy_map
+copy_replicated
+--- RENAME DATABASE: the grant on the tables of the database with the name that it had
+copy_map
+copy_replicated
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- the grant on the tables of the database with the name that it has now
+copy_map
+copy_replicated
+--- a KeeperMap table of a version that does not write the name is not known by name
+(ACCESS_DENIED)
+--- until this version works with the table
+0
+new_map
+new_replicated
+copy_map
+copy_replicated
+--- a replica of a version that does not keep the name in a node of its own is known by the name in its address
+swap_replicated
+(ACCESS_DENIED)
+--- until this version activates the replica
+new_map
+new_replicated
+copy_map
+copy_replicated
+--- the path of an object of another kind that a version without the names has created
+it is the path of an object of another kind
+(BAD_ARGUMENTS)
+it is the path of an object of another kind
+(BAD_ARGUMENTS)
+it is the path of an object of another kind
+(BAD_ARGUMENTS)
+0
