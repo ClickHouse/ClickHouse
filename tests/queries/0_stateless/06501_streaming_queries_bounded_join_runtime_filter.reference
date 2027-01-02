@@ -1,0 +1,26 @@
+the read outputs the result of the runtime filter
+1
+inner
+2
+2
+left semi
+4
+6
+4
+6
+left anti
+5
+7
+8
+9
+5
+7
+8
+9
+low cardinality key
+2
+empty filter
+0
+empty filter in WHERE
+0
+3

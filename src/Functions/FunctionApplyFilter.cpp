@@ -184,6 +184,14 @@ private:
 
         return filter->find(data_column);
     }
+
+    /// The answer "all rows pass" can change between blocks, so a header must not declare it as a constant.
+    /// A constant false is final: the filter is built and empty.
+    [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        auto result = executeImpl(arguments, result_type, input_rows_count);
+        return isColumnConst(*result) && result->getBool(0) ? result->convertToFullColumnIfConst() : result;
+    }
 };
 
 REGISTER_FUNCTION(FilterContains)
