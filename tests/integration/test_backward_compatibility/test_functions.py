@@ -278,6 +278,8 @@ def test_string_functions(start_cluster):
         "farmHash64",
         # Depends on the in-memory format of String columns, that we legitimately changed.
         "byteSize",
+        # Newer versions reject characters outside the geohash alphabet ('o' in 'foo'); older versions decoded them as 'z'.
+        "geohashDecode",
     ]
     functions = filter(lambda x: x not in excludes, functions)
 
