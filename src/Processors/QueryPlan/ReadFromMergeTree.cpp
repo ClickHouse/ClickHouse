@@ -20,6 +20,7 @@
 #include <Core/Names.h>
 #include <Core/DistributedExecutionFormats.h>
 #include <Core/ParallelReplicasProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -537,6 +538,7 @@ namespace ErrorCodes
 
 /// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
 static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
+static constexpr UInt64 STEP_VERSION_WITH_TRIVIAL_LIMIT = 3;
 
 namespace FailPoints
 {
@@ -6923,6 +6925,42 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         reader_settings.use_query_condition_cache = false;
     }
 
+    /// When `trivial_limit` is set, reduce the block size so that the source reads about
+    /// LIMIT + OFFSET rows. The planner defers this reduction to here for `MergeTree` (#70212):
+    /// lightweight deletes mask physical rows, so with tiny blocks the source could read the
+    /// whole table block by block before it finds enough live rows. Parts are final here,
+    /// including a distributed worker's bucket, so the check matches the read.
+    /// With `apply_deleted_mask = 0` the physically masked rows are returned, so they count towards the LIMIT,
+    /// but a pending lightweight or ordinary DELETE applied on the fly still filters rows out.
+    if (query_info.trivial_limit > 0)
+    {
+        bool has_parts_with_lwd = false;
+        for (const auto & part_with_ranges : result.parts_with_ranges)
+        {
+            const auto alter_conversions = MergeTreeData::getAlterConversionsForPart(part_with_ranges.data_part, mutations_snapshot, context);
+            if (alter_conversions->hasMutationFilteringRows()
+                || (reader_settings.apply_deleted_mask
+                    && (part_with_ranges.data_part->hasLightweightDelete() || alter_conversions->hasLightweightDelete())))
+            {
+                has_parts_with_lwd = true;
+                break;
+            }
+        }
+
+        if (has_parts_with_lwd)
+        {
+            /// Disable trivial_limit optimizations when LWD parts are present,
+            /// because we cannot predict how many rows need to be scanned
+            /// to produce the requested number of live rows.
+            query_info.trivial_limit = 0;
+        }
+        else if (query_info.trivial_limit < block_size.max_block_size_rows)
+        {
+            /// No LWD parts: safe to apply the reduction the planner deferred.
+            block_size.max_block_size_rows = std::max<UInt64>(1, query_info.trivial_limit);
+        }
+    }
+
     /// Do not keep data parts in snapshot.
     {
         auto stripped_snapshot_data = std::make_unique<MergeTreeData::SnapshotData>();
@@ -9015,7 +9053,14 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         writeStringBinary(column, ctx.out);
 
     /// TODO: not sure that these fields should be serialized, maybe they should be recalculated at target
-    writeVarUInt(getMaxBlockSize(), ctx.out);
+    /// Since version 3 the trivial LIMIT travels separately, and the receiver reduces the block size in
+    /// `initializePipeline` after it checks its own parts for lightweight deletes. An older receiver does not
+    /// know it, so it gets the reduced block size, as before the reduction was deferred to `initializePipeline`.
+    const bool write_trivial_limit = ctx.step_version >= STEP_VERSION_WITH_TRIVIAL_LIMIT;
+    UInt64 max_block_size_to_write = getMaxBlockSize();
+    if (!write_trivial_limit && query_info.trivial_limit > 0 && query_info.trivial_limit < max_block_size_to_write)
+        max_block_size_to_write = query_info.trivial_limit;
+    writeVarUInt(max_block_size_to_write, ctx.out);
     writeVarUInt(getNumStreams(), ctx.out);
 
     const auto & table_expression_modifiers = query_info.table_expression_modifiers;
@@ -9087,6 +9132,9 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "A parallel replicas read with the suffix '{}' is written with step version {}",
             query_info.parallel_replicas_read_suffix, ctx.step_version);
+
+    if (write_trivial_limit)
+        writeVarUInt(query_info.trivial_limit, ctx.out);
 }
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
@@ -9190,6 +9238,10 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
 
     if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
         readStringBinary(query_info.parallel_replicas_read_suffix, ctx.in);
+
+    /// See `serialize`: `initializePipeline` reduces the block size to it unless the parts have lightweight deletes.
+    if (ctx.step_version >= STEP_VERSION_WITH_TRIVIAL_LIMIT)
+        readVarUInt(query_info.trivial_limit, ctx.in);
 
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
     /// All serialized fields have been consumed above, so return a lightweight placeholder that
@@ -9315,11 +9367,14 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read.
+    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read. Version 3 adds
+    /// the trivial LIMIT (`SelectQueryInfo::trivial_limit`) at the end.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{1, 0}, {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM}});
+        {{1, 0},
+         {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM},
+         {STEP_VERSION_WITH_TRIVIAL_LIMIT, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_MERGE_TREE_TRIVIAL_LIMIT}});
 }
 
 }

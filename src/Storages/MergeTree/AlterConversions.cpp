@@ -213,6 +213,23 @@ bool AlterConversions::hasDeleteMutation() const
     return false;
 }
 
+bool AlterConversions::hasMutationFilteringRows() const
+{
+    for (const auto & command : mutation_commands)
+    {
+        if (command.type == MutationCommand::Type::DELETE)
+            return true;
+
+        if (auto alter = command.ast(); alter && alter->update_assignments)
+        {
+            for (const auto & child : alter->update_assignments->children)
+                if (child->as<ASTAssignment &>().column_name == RowExistsColumn::name)
+                    return true;
+        }
+    }
+    return false;
+}
+
 bool AlterConversions::isSupportedDataMutation(MutationCommand::Type type)
 {
     return type == MutationCommand::UPDATE || type == MutationCommand::DELETE;

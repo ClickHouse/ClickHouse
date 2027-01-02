@@ -84,6 +84,10 @@ public:
     /// reason about per-part data staleness (e.g. minmax-based top-k granule selection) must
     /// account for it separately.
     [[nodiscard]] bool hasDeleteMutation() const;
+    /// True if a pending mutation applied on the fly can filter out rows on read: an ALTER DELETE or an
+    /// UPDATE of `_row_exists` (a lightweight delete with `lightweight_delete_mode = 'alter_update'`).
+    /// Unlike the physical mask and lightweight deletes in patch parts, it applies regardless of `apply_deleted_mask`.
+    [[nodiscard]] bool hasMutationFilteringRows() const;
 
     /// Returns prewhere expression steps to apply
     /// mutations that affect columns from @read_columns.
