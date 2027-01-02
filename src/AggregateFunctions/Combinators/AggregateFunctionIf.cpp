@@ -4,7 +4,6 @@
 
 #include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 
 namespace DB
@@ -696,8 +695,6 @@ AggregateFunctionPtr AggregateFunctionIf::getOwnNullAdapter(
         return_type_is_nullable = false;
 
     bool need_to_serialize_flag = return_type_is_nullable || properties.returns_default_when_only_null;
-    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(getResultType()->getCustomName()))
-        return_type_is_nullable = false;
 
     if (arguments.size() <= 2 && arguments.front()->isNullable())
     {

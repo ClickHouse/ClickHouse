@@ -756,12 +756,12 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
             if (column_type->isNullable())
                 throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
             if (*col_decl.null_modifier)
-                column_type = makeNullable(column_type);
+                column_type = makeDeclaredTypeNullable(column_type);
         }
     }
     else if (make_columns_nullable)
     {
-        column_type = makeNullable(column_type);
+        column_type = makeDeclaredTypeNullable(column_type);
     }
     else if (auto default_expr = col_decl.getDefaultExpression();
         col_decl.default_specifier == ColumnDefaultSpecifier::Default && default_expr
@@ -776,7 +776,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
             column_type = make_intrusive<DataTypeLowCardinality>(makeNullable(low_cardinality_type->getDictionaryType()));
         }
         else
-            column_type = makeNullable(column_type);
+            column_type = makeDeclaredTypeNullable(column_type);
     }
     return column_type;
 }
@@ -998,7 +998,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
                 column.type = defaults_sample_block.getByName(column.name).type;
                 /// set nullability for case of column declaration w/o type but with default expression
                 if (col_decl.null_modifier.value_or(make_columns_nullable))
-                    column.type = makeNullable(column.type);
+                    column.type = makeDeclaredTypeNullable(column.type);
             }
 
             column.default_desc.kind = toColumnDefaultKind(col_decl.default_specifier);

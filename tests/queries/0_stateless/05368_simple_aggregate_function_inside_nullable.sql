@@ -10,8 +10,10 @@ CREATE TABLE t_n (k UInt32, m LowCardinality(SimpleAggregateFunction(max, String
 CREATE TABLE t_n (k UInt32, m LowCardinality(SimpleAggregateFunction(max, Nullable(String)))) ENGINE = AggregatingMergeTree ORDER BY k; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT CAST(1, 'Nullable(SimpleAggregateFunction(sum, UInt64))'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 CREATE DICTIONARY d_n (id UInt64, v Nullable(SimpleAggregateFunction(sum, UInt64))) PRIMARY KEY id SOURCE(NULL()) LIFETIME(0) LAYOUT(HASHED()); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+CREATE TABLE t_n (k UInt32, m SimpleAggregateFunction(sum, UInt64), x NULL DEFAULT m) ENGINE = MergeTree ORDER BY k; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 CREATE TABLE t (k UInt32, m SimpleAggregateFunction(sum, UInt64), n SimpleAggregateFunction(sum, Nullable(UInt64)), s SimpleAggregateFunction(max, LowCardinality(String))) ENGINE = AggregatingMergeTree ORDER BY k;
+ALTER TABLE t ADD COLUMN a SimpleAggregateFunction(sum, UInt64) NULL; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SET data_type_default_nullable = 1;
 CREATE TABLE t_n (k UInt32 NOT NULL, m SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 ALTER TABLE t ADD COLUMN a SimpleAggregateFunction(sum, UInt64); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
@@ -47,8 +49,32 @@ ALTER TABLE mut UPDATE x = (SELECT m FROM t), y = (SELECT m FROM t WHERE 0) WHER
 SELECT x, y FROM mut;
 CREATE TABLE d AS t ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), t, m);
 SELECT count() FROM d WHERE m = 40 SETTINGS optimize_skip_unused_shards = 1;
-SELECT nullIf(m, 0) FROM t; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-SELECT r.m FROM (SELECT 2 AS k) AS l LEFT JOIN t AS r ON l.k = r.k SETTINGS join_use_nulls = 1; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT nullIf(m, 0) AS x, toTypeName(x), nullIf(m, 40) AS y, toTypeName(y) FROM t;
+SELECT r.m AS x, toTypeName(x) FROM (SELECT arrayJoin([1, 2]) AS k) AS l LEFT JOIN t AS r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 1;
+SELECT toNullable(m) AS x, toTypeName(x), arrayElementOrNull([m], 2) AS y, toTypeName(y) FROM t;
+SELECT m, toTypeName(m) FROM t GROUP BY ROLLUP(m) ORDER BY m SETTINGS group_by_use_nulls = 1;
+SELECT maxOrNull(m) AS x, toTypeName(x), any(m) AS y, toTypeName(y) FROM t WHERE k > 5 SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT accurateCastOrNull('true', 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, toTypeName(x), CAST(toNullable('true'), 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS y, toTypeName(y) SETTINGS cast_keep_nullable = 1;
+-- Text inside Dynamic or Variant is parsed as Bool, numbers are kept as UInt8.
+WITH arrayJoin([CAST('true', 'Dynamic'), CAST(2, 'Dynamic'), CAST('2', 'Dynamic'), NULL]) AS d SELECT accurateCastOrNull(d, 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, toTypeName(x), accurateCastOrNull(CAST(d, 'Dynamic(max_types=0)'), 'SimpleAggregateFunction(sumWithOverflow, Bool)'), accurateCastOrDefault(d, 'SimpleAggregateFunction(sumWithOverflow, Bool)');
+WITH arrayJoin([CAST('true', 'Variant(String, UInt64)'), CAST(toUInt64(2), 'Variant(String, UInt64)'), NULL]) AS v SELECT accurateCastOrNull(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), accurateCastOrDefault(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), CAST(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, toTypeName(x), accurateCast(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), CAST(CAST(v, 'Dynamic'), 'SimpleAggregateFunction(sumWithOverflow, Bool)') SETTINGS cast_keep_nullable = 1;
+SELECT toLowCardinality(CAST(s, 'SimpleAggregateFunction(max, String)')) AS x, toTypeName(x) FROM t;
+SELECT materialize(toUInt8(2)) IN (SELECT anySimpleState(toUInt8(1))) SETTINGS rewrite_in_to_join = 1;
+SELECT materialize(toUInt8(1)) IN (SELECT anySimpleState(true)) SETTINGS rewrite_in_to_join = 1;
+SELECT materialize('true') IN (SELECT CAST(1, 'SimpleAggregateFunction(sumWithOverflow, Bool)')) SETTINGS rewrite_in_to_join = 1;
+-- A result of -SimpleState stays a SimpleAggregateFunction, over a Nullable type.
+SELECT number % 2 AS g, minSimpleStateIf(toNullable(number), number > 2) AS x, toTypeName(x) FROM numbers(4) GROUP BY g ORDER BY g;
+SELECT minSimpleState(toNullable(number)) FILTER (WHERE number > 5) AS x, toTypeName(x) FROM numbers(3);
+SELECT minSimpleStateArgMax(number, if(number > 5, number, NULL)) AS x, toTypeName(x) FROM numbers(3);
+SELECT minSimpleStateIfOrNull(number, number > 5) AS x, toTypeName(x) FROM numbers(3);
+SELECT minSimpleStateIfMerge(s) AS x, toTypeName(x) FROM (SELECT minSimpleStateIfState(toNullable(number), number > 5) AS s FROM numbers(3));
+CREATE TABLE je (k UInt32, m SimpleAggregateFunction(sum, UInt64)) ENGINE = Join(ANY, LEFT, k) SETTINGS join_use_nulls = 1;
+INSERT INTO je VALUES (1, 5);
+SELECT joinGet(je, 'm', toUInt32(1)), joinGet(je, 'm', toUInt32(2)) AS x, toTypeName(x);
+CREATE TABLE nx (k UInt32, m SimpleAggregateFunction(sum, UInt64), x Nullable(UInt64) MATERIALIZED nullIf(m, 0), INDEX i nullIf(m, 0) TYPE minmax) ENGINE = AggregatingMergeTree ORDER BY k;
+INSERT INTO nx VALUES (1, 0), (2, 5);
+SELECT k, x FROM nx ORDER BY k;
+SELECT k FROM nx WHERE nullIf(m, 0) = 5;
 INSERT INTO FUNCTION file(currentDatabase() || '_05368.orc', 'ORC', 'a Nullable(Int128)') SELECT toInt128(number) FROM numbers(2) UNION ALL SELECT NULL SETTINGS engine_file_truncate_on_insert = 1;
 SELECT arraySort(groupArray(a)), toTypeName(any(a)) FROM file(currentDatabase() || '_05368.orc', 'ORC', 'a SimpleAggregateFunction(max, Int128)') SETTINGS input_format_null_as_default = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_05368.arrow', 'Arrow', 'a Nullable(Int128)') SELECT toInt128(number) FROM numbers(2) UNION ALL SELECT NULL SETTINGS engine_file_truncate_on_insert = 1;
@@ -135,4 +161,4 @@ SELECT transform(number, [0], [CAST('a', 'SimpleAggregateFunction(any, String)')
 
 DROP DICTIONARY dr;
 DROP TABLE d;
-DROP TABLE b, c, cb, dr_src, jd, jn, jt, ju, kd, mut, src, t, t_ttl, v;
+DROP TABLE b, c, cb, dr_src, jd, je, jn, jt, ju, kd, mut, nx, src, t, t_ttl, v;

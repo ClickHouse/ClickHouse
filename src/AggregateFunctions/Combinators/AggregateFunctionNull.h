@@ -35,6 +35,8 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
+/// A result of `-SimpleState` stays a `SimpleAggregateFunction`, over a `Nullable` type. One that comes from an argument does not.
+DataTypePtr makeNullableResultType(const AggregateFunctionPtr & function);
 
 /// This class implements a wrapper around an aggregate function. Despite its name,
 /// this is an adapter. It is used to handle aggregate functions that are called with
@@ -114,7 +116,7 @@ public:
     static DataTypePtr createResultType(const AggregateFunctionPtr & nested_function_)
     {
         if constexpr (result_is_nullable)
-            return makeNullable(nested_function_->getResultType());
+            return makeNullableResultType(nested_function_);
         else
             return nested_function_->getResultType();
     }

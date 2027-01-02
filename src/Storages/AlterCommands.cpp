@@ -302,7 +302,7 @@ void applyNullModifier(DataTypePtr & data_type, const ASTColumnDeclaration & ast
     if (stored_definition)
         data_type = getStoredDataType(makeASTDataType("Nullable", ast_col_decl.getType()));
     else
-        data_type = makeNullable(data_type);
+        data_type = makeDeclaredTypeNullable(data_type);
 }
 
 /// A column declaration can syntactically carry more modifiers than `AlterCommand` transfers into

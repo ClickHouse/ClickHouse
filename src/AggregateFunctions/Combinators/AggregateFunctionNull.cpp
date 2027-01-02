@@ -16,6 +16,16 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
+DataTypePtr makeNullableResultType(const AggregateFunctionPtr & function)
+{
+    const auto & type = function->getResultType();
+    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
+        for (auto nested = function; nested; nested = nested->getNestedFunction())
+            if (typeid_cast<const AggregateFunctionSimpleState *>(nested.get()))
+                return getStoredDataType("Nullable(" + type->getName() + ")");
+    return makeNullable(type);
+}
+
 namespace
 {
 
@@ -129,8 +139,6 @@ public:
 
         bool return_type_is_nullable = !properties.returns_default_when_only_null && nested_function->getResultType()->canBeInsideNullable();
         bool serialize_flag = return_type_is_nullable || properties.returns_default_when_only_null;
-        if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested_function->getResultType()->getCustomName()))
-            return_type_is_nullable = false;
 
         if (arguments.size() == 1)
         {

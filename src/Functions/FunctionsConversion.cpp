@@ -2930,7 +2930,7 @@ ColumnPtr castColumnWithSettings(
 
     auto func_cast = createFunctionBaseCast(
         convert_settings, cast_type == CastType::accurate ? "accurateCast" : "_CAST", arguments, type, {}, cast_type,
-        /*nulls_from_source_only=*/ false);
+        /*nulls_from_source_only=*/ false, /*parses_text_members_as_bool=*/ false);
     return func_cast->execute(arguments, type, arg.column->size(), /* dry_run = */ false);
 }
 
@@ -3736,6 +3736,13 @@ FunctionCast::WrapperType FunctionCast::createWrapperIfCanConvert(const DataType
     }
 }
 
+DataTypePtr FunctionCast::getMemberTargetType(const DataTypePtr & member_type, const DataTypePtr & to_type) const
+{
+    if (parses_text_members_as_bool && isStringOrFixedString(removeLowCardinalityAndNullable(member_type)))
+        return makeNullable(DataTypeFactory::instance().get("Bool"));
+    return to_type;
+}
+
 FunctionCast::WrapperType FunctionCast::createVariantToColumnWrapper(
     const DataTypeVariant & from_variant, const DataTypePtr & to_type, bool report_failures_as_null) const
 {
@@ -3754,7 +3761,7 @@ FunctionCast::WrapperType FunctionCast::createVariantToColumnWrapper(
         if (reports_failures)
         {
             /// Create wrapper only if we support conversion from variant to the resulting type.
-            wrapper = createWrapperIfCanConvert(variant_type, to_type, report_failures_as_null);
+            wrapper = createWrapperIfCanConvert(variant_type, getMemberTargetType(variant_type, to_type), report_failures_as_null);
         }
         variant_wrappers.push_back(wrapper);
     }
@@ -3775,17 +3782,19 @@ FunctionCast::WrapperType FunctionCast::createVariantToColumnWrapper(
             auto variant_col = column_variant.getVariantPtrByGlobalDiscriminator(i);
             ColumnsWithTypeAndName variant = {{variant_col, variant_types[i], "" }};
             const auto & variant_wrapper = variant_wrappers[i];
+            const auto target_type = getMemberTargetType(variant_types[i], result_type);
             ColumnPtr cast_variant;
             /// Check if we have wrapper for this variant.
             if (variant_wrapper)
             {
-                cast_variant = variant_wrapper(variant, result_type, nullptr, variant_col->size());
+                cast_variant = variant_wrapper(variant, target_type, nullptr, variant_col->size());
             }
             else if (!reports_failures && !variant_col->empty())
             {
                 /// The conversion is prepared only for a variant with values, so a variant that cannot be
                 /// converted fails the conversion only if the column contains values of it.
-                cast_variant = prepareUnpackDictionaries(variant_types[i], to_type)(variant, result_type, nullptr, variant_col->size());
+                cast_variant = prepareUnpackDictionaries(variant_types[i], getMemberTargetType(variant_types[i], to_type))(
+                    variant, target_type, nullptr, variant_col->size());
             }
             cast_variant_columns.push_back(std::move(cast_variant));
         }
@@ -4014,11 +4023,12 @@ FunctionCast::WrapperType FunctionCast::createDynamicToColumnWrapper(const DataT
         && (report_failures_as_null || canContainNull(*to_type));
     auto nested_convert = [this, report_failures_as_null, reports_failures](ColumnsWithTypeAndName & args, const DataTypePtr & result_type) -> ColumnPtr
     {
+        const auto target_type = getMemberTargetType(args[0].type, result_type);
         WrapperType wrapper;
         if (reports_failures)
         {
             /// Create wrapper only if we support conversion from variant to the resulting type.
-            wrapper = createWrapperIfCanConvert(args[0].type, result_type, report_failures_as_null);
+            wrapper = createWrapperIfCanConvert(args[0].type, target_type, report_failures_as_null);
             if (!wrapper)
                 return nullptr;
         }
@@ -4027,10 +4037,10 @@ FunctionCast::WrapperType FunctionCast::createDynamicToColumnWrapper(const DataT
             /// Types without values are not converted, so they cannot fail the conversion.
             if (args[0].column->empty())
                 return nullptr;
-            wrapper = prepareUnpackDictionaries(args[0].type, result_type);
+            wrapper = prepareUnpackDictionaries(args[0].type, target_type);
         }
 
-        return wrapper(args, result_type, nullptr, args[0].column->size());
+        return wrapper(args, target_type, nullptr, args[0].column->size());
     };
 
     bool keep_nullable = settings.cast_keep_nullable;
@@ -5175,7 +5185,8 @@ FunctionBasePtr createFunctionBaseCast(
     const DataTypePtr & return_type,
     const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
-    bool nulls_from_source_only)
+    bool nulls_from_source_only,
+    bool parses_text_members_as_bool)
 {
     DataTypes data_types(arguments.size());
 
@@ -5233,7 +5244,7 @@ FunctionBasePtr createFunctionBaseCast(
     }
 
     return std::make_unique<detail::FunctionCast>(
-        *settings, name, std::move(monotonicity), data_types, return_type, diagnostic, cast_type, nulls_from_source_only);
+        *settings, name, std::move(monotonicity), data_types, return_type, diagnostic, cast_type, nulls_from_source_only, parses_text_members_as_bool);
 }
 
 
