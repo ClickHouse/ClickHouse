@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
@@ -42,8 +43,7 @@ inline Box envelope(PointsView points)
         return inverseBox();
 
     Box box(points[0], points[0]);
-    for (size_t i = 1; i < points.size(); ++i)
-        expand(box, points[i]);
+    forEachIndexWithInterrupt(1, points.size(), [&](size_t i) { expand(box, points[i]); });
     return box;
 }
 
@@ -56,7 +56,10 @@ inline Box envelopeReversed(PointsView points)
 
     Box box(points.back(), points.back());
     for (size_t i = points.size() - 1; i > 0; --i)
+    {
+        checkInterruptAtStep(i);
         expand(box, points[i - 1]);
+    }
     return box;
 }
 
@@ -105,17 +108,22 @@ inline Box envelope(const GeometryView & geometry)
     if (geometry.dimension != Dimension::Areal)
     {
         for (const Part & part : parts)
+        {
+            checkInterrupt();
             if (part.size)
                 add(envelope(part.points()));
+        }
     }
     else
     {
         size_t begin = 0;
         while (begin < parts.size())
         {
+            checkInterrupt();
             size_t end = begin + 1;
             while (end < parts.size() && !parts[end].starts_polygon)
                 ++end;
+            checkInterruptAfterPass(end - begin);
 
             /// A polygon without points does not take part.
             size_t point_count = 0;

@@ -278,6 +278,7 @@ FUNCTION_CATEGORIES = [
     ("Conditional", "conditional-functions"), ("Distance", "distance-functions"),
     ("Dates and Times", "date-time-functions"), ("Dictionary", "ext-dict-functions"),
     ("Encoding", "encoding-functions"), ("Financial", "financial-functions"),
+    ("Geo PostGIS", "geo/postgis"),
     ("Null", "functions-for-nulls"), ("Encryption", "encryption-functions"),
     ("Hash", "hash-functions"), ("Introspection", "introspection"),
     ("IP Address", "ip-address-functions"), ("JSON", "json-functions"),

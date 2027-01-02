@@ -53,14 +53,7 @@ SELECT wkt(groupPolygonIntersection(geom)) AS result FROM test_polygons;
 ┌─result─────────────────────────────────────┐
 │ MULTIPOLYGON(((5 10,10 10,10 5,5 5,5 10))) │
 └────────────────────────────────────────────┘
-        )"},
-           {"Alias",
-            "SELECT wkt(ST_Intersection(geom)) AS result FROM test_polygons;",
-            R"(
-┌─result─────────────────────────────────────┐
-│ MULTIPOLYGON(((5 10,10 10,10 5,5 5,5 10))) │
-└────────────────────────────────────────────┘
-               )"}};
+        )"}};
     FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation
@@ -91,8 +84,6 @@ SELECT wkt(groupPolygonIntersection(geom)) AS result FROM test_polygons;
          },
          documentation,
          AggregateFunctionProperties{}});
-
-    factory.registerAlias("ST_Intersection", "groupPolygonIntersection", AggregateFunctionFactory::Case::Insensitive);
 }
 
 }

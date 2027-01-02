@@ -1,0 +1,25 @@
+a ring that crosses itself between its points
+0	0	0	0	0
+Self-intersection[2 2]	Self-intersection[2e+200 2e+200]	Self-intersection[2e-200 2e-200]
+(false,'Self-intersection',(2,2))	(false,'Self-intersection',(2e200,2e200))	(false,'Self-intersection',(2e-200,2e-200))
+the values of the geometry types
+0	0	0
+0	0	0
+0	0	0
+it is made valid
+MULTIPOLYGON(((2 2,5 1,0 0,2 2)),((2 2,-1 3,4 4,2 2)))	1	1
+1	1	1	1
+the units
+a hole in a hole	Holes are nested[6 4]
+a hole outside of the shell	Hole lies outside shell[6 6]
+a hole that crosses the shell	Self-intersection[10 4.55555555555556]
+a part in a part	Nested shells[6 4]
+a ring that crosses itself	Self-intersection[2 2]
+a spike	Self-intersection[4.5 9]
+a valid polygon with a hole that touches the shell	Valid Geometry
+a valid polygon with points on one line	Valid Geometry
+an interior that is cut	Interior is disconnected[6 12]
+parts that overlap	Self-intersection[5.74418604651163 2.53488372093023]
+valid parts that touch	Valid Geometry
+22011	0	0	0
+561	0

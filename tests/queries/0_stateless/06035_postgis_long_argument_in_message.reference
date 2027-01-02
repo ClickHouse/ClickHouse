@@ -1,0 +1,16 @@
+swapOrdinates('POINT(1 2)', s): BAD_ARGUMENTS, the message is short
+relateMatch('FF2FF1212', s): BAD_ARGUMENTS, the message is short
+relateMatch(s, 'T********'): BAD_ARGUMENTS, the message is short
+ST_Relate('POINT(1 1)', 'POINT(1 1)', s): BAD_ARGUMENTS, the message is short
+ST_Buffer('POINT(1 2)', 1, s): BAD_ARGUMENTS, the message is short
+ST_Buffer('POINT(1 2)', 1, concat('join=', s)): BAD_ARGUMENTS, the message is short
+ST_Buffer('POINT(1 2)', 1, concat('endcap=', s)): BAD_ARGUMENTS, the message is short
+ST_Buffer('POINT(1 2)', 1, concat('side=', s)): BAD_ARGUMENTS, the message is short
+ST_Buffer('POINT(1 2)', 1, concat(s, '=1')): BAD_ARGUMENTS, the message is short
+ST_OffsetCurve('LINESTRING(0 0,1 1)', 1, concat(s, '=1')): BAD_ARGUMENTS, the message is short
+ST_MakeValid('POLYGON((0 0,1 1,1 0,0 0))', s): BAD_ARGUMENTS, the message is short
+ST_MakeValid('POLYGON((0 0,1 1,1 0,0 0))', concat('method=', s)): BAD_ARGUMENTS, the message is short
+ST_MakeValid('POLYGON((0 0,1 1,1 0,0 0))', concat('keepcollapsed=', s)): BAD_ARGUMENTS, the message is short
+readWKTPoint(concat('POINT(', s, ' 1)')): CANNOT_PARSE_TEXT, the message is short
+got 'xyz'
+got 'xййййййййййййййййййййййййййййййййййййййййййййййййй...'

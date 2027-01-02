@@ -79,12 +79,12 @@ DROP TABLE test_geom2;
 
 -- Issue #110680 follow-up: a `Variant` with an empty non-geometry arm must not throw.
 -- `ColumnVariant` keeps an empty subcolumn for every declared alternative; only populated
--- (geometry) arms are flipped, so an unused `String` arm is left untouched.
-SELECT toTypeName(flipCoordinates(CAST(CAST((1.0, 2.0), 'Point') AS Variant(Point, String))));
-SELECT flipCoordinates(CAST(CAST((1.0, 2.0), 'Point') AS Variant(Point, String)));
+-- (geometry) arms are flipped, so an unused `UInt64` arm is left untouched.
+SELECT toTypeName(flipCoordinates(CAST(CAST((1.0, 2.0), 'Point') AS Variant(Point, UInt64))));
+SELECT flipCoordinates(CAST(CAST((1.0, 2.0), 'Point') AS Variant(Point, UInt64)));
 
 DROP TABLE IF EXISTS test_geom3;
-CREATE TABLE test_geom3 (id UInt32, geom Variant(Point, String)) ENGINE = Memory;
+CREATE TABLE test_geom3 (id UInt32, geom Variant(Point, UInt64)) ENGINE = Memory;
 INSERT INTO test_geom3 VALUES (1, CAST((10.0, 20.0), 'Point')), (2, CAST((30.0, 40.0), 'Point'));
 SELECT id, flipCoordinates(geom), toTypeName(flipCoordinates(geom)) FROM test_geom3 ORDER BY id;
 DROP TABLE test_geom3;
@@ -96,13 +96,13 @@ DROP TABLE test_geom3;
 
 -- `SimpleAggregateFunction` also attaches a custom name, so it is a custom-named `Variant` without
 -- being `Geometry`: it must keep using the adaptor rather than reaching the `Geometry`-only path.
-SELECT flipCoordinates(CAST(CAST((1., 2.), 'Point'), 'SimpleAggregateFunction(anyLast, Variant(Point, String))'));
-SELECT toTypeName(flipCoordinates(CAST(CAST((1., 2.), 'Point'), 'SimpleAggregateFunction(anyLast, Variant(Point, String))')));
+SELECT flipCoordinates(CAST(CAST((1., 2.), 'Point'), 'SimpleAggregateFunction(anyLast, Variant(Point, UInt64))'));
+SELECT toTypeName(flipCoordinates(CAST(CAST((1., 2.), 'Point'), 'SimpleAggregateFunction(anyLast, Variant(Point, UInt64))')));
 SELECT flipCoordinates(CAST(readWkt('POINT(10 20)'), 'SimpleAggregateFunction(anyLast, Geometry)'));
 
 SET variant_throw_on_type_mismatch = 0;
-SELECT flipCoordinates(CAST(if(number = 0, CAST((1., 2.), 'Point'), 'x'), 'Variant(Point, String)')) FROM numbers(2); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT flipCoordinates(CAST(if(number = 0, CAST((1., 2.), 'Point'), 42::UInt64), 'Variant(Point, UInt64)')) FROM numbers(2); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- A custom-named Geometry still flips and keeps its type name.
 SELECT toTypeName(flipCoordinates(readWkt('POINT(10 20)')::Geometry));
 SET variant_throw_on_type_mismatch = 1;
-SELECT flipCoordinates(CAST(if(number = 0, CAST((1., 2.), 'Point'), 'x'), 'Variant(Point, String)')) FROM numbers(2); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT flipCoordinates(CAST(if(number = 0, CAST((1., 2.), 'Point'), 42::UInt64), 'Variant(Point, UInt64)')) FROM numbers(2); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

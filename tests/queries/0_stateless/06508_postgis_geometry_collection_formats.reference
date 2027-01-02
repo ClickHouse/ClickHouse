@@ -1,0 +1,26 @@
+-- GeoJSON
+{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[0,0],[1,1]]},{"type":"Polygon","coordinates":[[[0,0],[4,0],[4,4],[0,0]],[[1,0.5],[2,0.5],[2,1],[1,0.5]]]}]}
+{"type":"GeometryCollection","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::3857"}},"bbox":[0.000,0.000,1.000,2.000],"geometries":[{"type":"Point","coordinates":[1,2]},{"type":"LineString","coordinates":[[0,0],[1,1]]}]}	{"type":"GeometryCollection","geometries":[]}	{"type":"GeometryCollection","bbox":[0.00,0.00,0.00,0.00],"geometries":[]}	{"type":"GeometryCollection","bbox":[1.2,2.5,1.2,2.5],"geometries":[{"type":"Point","coordinates":[]},{"type":"Point","coordinates":[1.2,2.5]}]}
+GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1),MULTIPOINT((3 4),(5 6)))
+GEOMETRYCOLLECTION(POINT(1 2),POINT(4 5))
+GEOMETRYCOLLECTION EMPTY	GEOMETRYCOLLECTION EMPTY	GEOMETRYCOLLECTION(POINT EMPTY,POINT(1 2))
+1
+1
+1
+Geometry	GeometryCollection
+-- GML
+<gml:MultiGeometry><gml:geometryMember><gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point></gml:geometryMember><gml:geometryMember><gml:LineString><gml:coordinates>0,0 1,1</gml:coordinates></gml:LineString></gml:geometryMember></gml:MultiGeometry>	<gml:MultiGeometry srsName="EPSG:4326"><gml:geometryMember><gml:Point><gml:pos srsDimension="2">1 2</gml:pos></gml:Point></gml:geometryMember><gml:geometryMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">0 0 4 0 4 4 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:geometryMember></gml:MultiGeometry>
+<gml:MultiGeometry><gml:geometryMember><gml:Point/></gml:geometryMember><gml:geometryMember><gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point></gml:geometryMember></gml:MultiGeometry>	\N	\N
+GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1),POINT(3 4))
+GEOMETRYCOLLECTION EMPTY	GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1),POLYGON((0 0,4 0,4 4,0 0),(1 0.5,2 0.5,2 1,1 0.5)))
+-- KML: a MultiGeometry is the geometries of every type together; there is no element to write a collection
+GEOMETRYCOLLECTION(MULTIPOINT((1 2),(3 4)),LINESTRING(0 0,1 1))	GEOMETRYCOLLECTION EMPTY
+\N	\N
+-- TWKB
+070002010002040200020A0A0406	07031A020C040C020103060200040002040203090A040A06020A0A0406	0710	070002011001000204
+GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(5 5,7 8))	GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(5 5,7 8))	GEOMETRYCOLLECTION EMPTY	GEOMETRYCOLLECTION(POINT(0.78 2),POINT(3 4))
+1
+1
+-- SVG and GeoHash
+x="1" y="-2";M 0 0 l 1 -1;x="1" y="-2",x="3" y="-4"	cx="1" cy="-2";M 0 0 L 4 0 4 -4 Z	
+c0w3mgnp83	c0w	\N

@@ -1,0 +1,249 @@
+1
+0
+1
+0
+1
+1
+1
+0
+1
+1
+0
+1
+1
+0F1FFFFF2
+FF10FFFF2
+FF10FFFF2
+0F1FFFFF2
+0F1FF0FF2
+FF10F0FF2
+FF10FFFF2
+0F1FF0FF2
+FF10F0FF2
+FF10F0FF2
+FF10FFFF2
+0F1FF0FF2
+FF1F00102
+FF1F00102
+0F1FFF1F2
+FF1F00102
+1
+0
+1
+1
+1
+0
+1
+1
+0
+0
+0
+1
+1
+0
+1
+0
+1
+0
+0
+0
+0
+1
+0
+0
+0
+1
+0
+1
+1
+1
+0
+0
+1
+0
+0
+FFFFFF212
+FF1FF0FF2
+FF0FFFFF2
+FFFFFFFF2
+1
+FFFFFF102
+0
+1
+0
+0
+0
+0
+0
+0
+0
+1
+0
+0
+1
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+1
+0
+0
+1
+1
+1
+1
+1
+1
+0
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+1
+1
+0F2FF1FF2
+1
+0
+1
+9
+25
+16
+24
+9
+25
+9
+9
+9
+9
+36
+13
+9
+0
+9
+0
+11
+0
+16
+0
+1
+9
+9
+16
+11
+1
+1
+33
+8
+12
+13
+11
+11
+12
+12
+2
+2
+1
+9
+16
+7
+7
+12
+12
+2
+3
+1
+0
+13
+8
+3
+3
+3
+105
+169
+64
+105
+169
+16
+120
+105
+31
+33
+120
+7
+ST_Contains	containsCartesian
+ST_ContainsProperly	containsProperlyCartesian
+ST_CoveredBy	coveredByCartesian
+ST_Covers	coversCartesian
+ST_Crosses	crossesCartesian
+ST_Disjoint	disjointCartesian
+ST_Equals	equalsCartesian
+ST_Intersects	intersectsCartesian
+ST_IsRing	geometryIsRing
+ST_IsSimple	geometryIsSimple
+ST_Overlaps	overlapsCartesian
+ST_Relate	relateCartesian
+ST_RelateMatch	relateMatch
+ST_Touches	touchesCartesian
+ST_Within	withinCartesian
+Nullable(UInt8)	Nullable(UInt8)	Nullable(UInt8)	UInt8
+UInt8	UInt8	UInt8	UInt8	UInt8	UInt8	UInt8	UInt8	UInt8	UInt8
+String	Nullable(String)	UInt8	Nullable(UInt8)	Nullable(UInt8)	String	Nullable(String)	Nullable(String)
+UInt8	Nullable(UInt8)	UInt8	Nullable(UInt8)	UInt8	Nullable(UInt8)
+0FFFFF212	000FFF102
+0F1F00102	1010F0212
+212101212	0F20F10F2
+0FFFFF212	000FFF102
+101F0F212	0F1F00102
+0F2FF1FF2	212101212
+1	0	0	0	0	0	0	0	1	0	0
+1	0	1	0	1	0	0	0	0	0	1
+1	0	0	0	0	0	0	1	0	0	0
+1	0	0F1FFFFF2	FF10FFFF2
+0F2FF1FF2	0F2FF1FF2	0F2FF1FF2	0F2FF1FF2
+1	1	1	1	1
+1	0	0	1	1	0	1	1	0
+1	0	0	1
+FFFFFF212	0	1	1	1
+1	0F2FF1FF2	1	FF10FFFF2	1	0	1
+1	1	0FFFFF212	1
+\N	\N	\N	\N	\N	\N	\N	\N	\N
+1	1	0F2FF1FF2	1
+1	1	1F2F01FF2	1
+\N	\N	\N	\N
+1	1	212FF1FF2	1
+0	0	FF2FF1FF2	0
+0	1	FF20F1FF2	0
+1	0	0FFFFF212	0FFFFF212	1
+1	0	1FFF0F212	1FFF0F212	1
+\N	\N	\N	\N	\N
+1	0	2FF1FF212	2FF1FF212	1
+0	0	FFFFFF212	FFFFFF212	1
+0	1	F0FFFF212	F0FFFF212	1
+1
+0
+0
+0
+0F1FFFFF2
+FF10FFFF2
+FF10FFFF2
+0F1FFFFF2
+0
+0
+1
+1
+49	9	9	9	33
+90000	34681	35721	1040	34681	35721	54279	34681	1040	54279
+90000	21643	2159	66198	23040	22400	2164	1514	22400
+90000	7065	1779	8844	7065	1779
+104	90000	21701	600	22301	600
+0FFFFF102	1	0	1
+F0FFFF102	1	1	1FFFFF212	1

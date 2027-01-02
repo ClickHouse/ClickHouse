@@ -463,6 +463,11 @@ SELECT readWKBGeometryCollection(unhex('0107000000020000000101000000000000000000
     factory.registerAlias("ST_MLineFromWKB", ReadWKBMultiLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
     factory.registerAlias("ST_PolyFromWKB", ReadWKBPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
     factory.registerAlias("ST_MPolyFromWKB", ReadWKBMultiPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_LinestringFromWKB", ReadWKBLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PolygonFromWKB", ReadWKBPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MultiPointFromWKB", ReadWKBMultiPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MultiLineFromWKB", ReadWKBMultiLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MultiPolyFromWKB", ReadWKBMultiPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description description_common = R"(
 Parses a Well-Known Binary (WKB) representation of a Geometry and returns it in the internal ClickHouse format.

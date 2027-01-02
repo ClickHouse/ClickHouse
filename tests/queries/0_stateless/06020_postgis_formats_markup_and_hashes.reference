@@ -1,0 +1,259 @@
+<Point><coordinates>1,2</coordinates></Point>
+<Point><coordinates>-1.5,2.25</coordinates></Point>
+\N
+<LineString><coordinates>0,0 1,1 2,0</coordinates></LineString>
+\N
+<Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 10,0 10,10 0,10 0,0</coordinates></LinearRing></outerBoundaryIs></Polygon>
+<Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 10,0 10,10 0,10 0,0</coordinates></LinearRing></outerBoundaryIs><innerBoundaryIs><LinearRing><coordinates>2,2 2,4 4,4 4,2 2,2</coordinates></LinearRing></innerBoundaryIs></Polygon>
+\N
+<MultiGeometry><Point><coordinates>1,2</coordinates></Point><Point><coordinates>3,4</coordinates></Point></MultiGeometry>
+\N
+<MultiGeometry><LineString><coordinates>0,0 1,1</coordinates></LineString><LineString><coordinates>2,2 3,3 4,2</coordinates></LineString></MultiGeometry>
+\N
+<MultiGeometry><Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 10,0 10,10 0,10 0,0</coordinates></LinearRing></outerBoundaryIs><innerBoundaryIs><LinearRing><coordinates>2,2 2,4 4,4 4,2 2,2</coordinates></LinearRing></innerBoundaryIs></Polygon><Polygon><outerBoundaryIs><LinearRing><coordinates>20,20 30,20 30,30 20,20</coordinates></LinearRing></outerBoundaryIs></Polygon></MultiGeometry>
+\N
+<Point><coordinates>1,-2</coordinates></Point>
+<Point><coordinates>1.235,-2.5</coordinates></Point>
+<LineString><coordinates>0,0 1,123457 0,1e-10</coordinates></LineString>
+<LineString><coordinates>0.125,0.5 1,123456.789 0,1e-10</coordinates></LineString>
+<Polygon><outerBoundaryIs><LinearRing><coordinates>0,0 10,0 10,11 0,0</coordinates></LinearRing></outerBoundaryIs></Polygon>
+<Polygon><outerBoundaryIs><LinearRing><coordinates>0.5,0.5 10.25,0.5 10.25,10.75 0.5,0.5</coordinates></LinearRing></outerBoundaryIs></Polygon>
+<MultiGeometry><Point><coordinates>1,2</coordinates></Point><Point><coordinates>3,4</coordinates></Point></MultiGeometry>
+<MultiGeometry><Point><coordinates>1.15,2.25</coordinates></Point><Point><coordinates>3.35,4.45</coordinates></Point></MultiGeometry>
+\N
+<gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point>
+<gml:Point><gml:pos srsDimension="2">1 2</gml:pos></gml:Point>
+<gml:Point><gml:coordinates>-1.5,2.25</gml:coordinates></gml:Point>
+<gml:Point><gml:pos srsDimension="2">-1.5 2.25</gml:pos></gml:Point>
+\N
+\N
+<gml:LineString><gml:coordinates>0,0 1,1 2,0</gml:coordinates></gml:LineString>
+<gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">0 0 1 1 2 0</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve>
+\N
+\N
+<gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>0,0 10,0 10,10 0,10 0,0</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs></gml:Polygon>
+<gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">0 0 10 0 10 10 0 10 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon>
+<gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>0,0 10,0 10,10 0,10 0,0</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs><gml:innerBoundaryIs><gml:LinearRing><gml:coordinates>2,2 2,4 4,4 4,2 2,2</gml:coordinates></gml:LinearRing></gml:innerBoundaryIs></gml:Polygon>
+<gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">0 0 10 0 10 10 0 10 0 0</gml:posList></gml:LinearRing></gml:exterior><gml:interior><gml:LinearRing><gml:posList srsDimension="2">2 2 2 4 4 4 4 2 2 2</gml:posList></gml:LinearRing></gml:interior></gml:Polygon>
+\N
+\N
+<gml:MultiPoint><gml:pointMember><gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point></gml:pointMember><gml:pointMember><gml:Point><gml:coordinates>3,4</gml:coordinates></gml:Point></gml:pointMember></gml:MultiPoint>
+<gml:MultiPoint><gml:pointMember><gml:Point><gml:pos srsDimension="2">1 2</gml:pos></gml:Point></gml:pointMember><gml:pointMember><gml:Point><gml:pos srsDimension="2">3 4</gml:pos></gml:Point></gml:pointMember></gml:MultiPoint>
+\N
+\N
+<gml:MultiLineString><gml:lineStringMember><gml:LineString><gml:coordinates>0,0 1,1</gml:coordinates></gml:LineString></gml:lineStringMember><gml:lineStringMember><gml:LineString><gml:coordinates>2,2 3,3 4,2</gml:coordinates></gml:LineString></gml:lineStringMember></gml:MultiLineString>
+<gml:MultiCurve><gml:curveMember><gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">0 0 1 1</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve></gml:curveMember><gml:curveMember><gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">2 2 3 3 4 2</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve></gml:curveMember></gml:MultiCurve>
+\N
+\N
+<gml:MultiPolygon><gml:polygonMember><gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>0,0 10,0 10,10 0,10 0,0</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs><gml:innerBoundaryIs><gml:LinearRing><gml:coordinates>2,2 2,4 4,4 4,2 2,2</gml:coordinates></gml:LinearRing></gml:innerBoundaryIs></gml:Polygon></gml:polygonMember><gml:polygonMember><gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>20,20 30,20 30,30 20,20</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs></gml:Polygon></gml:polygonMember></gml:MultiPolygon>
+<gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">0 0 10 0 10 10 0 10 0 0</gml:posList></gml:LinearRing></gml:exterior><gml:interior><gml:LinearRing><gml:posList srsDimension="2">2 2 2 4 4 4 4 2 2 2</gml:posList></gml:LinearRing></gml:interior></gml:Polygon></gml:surfaceMember><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">20 20 30 20 30 30 20 20</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface>
+\N
+\N
+<gml:Point><gml:coordinates>1.235,-2.5</gml:coordinates></gml:Point>
+<gml:Point><gml:coordinates>1,-2</gml:coordinates></gml:Point>
+<gml:Point><gml:pos srsDimension="2">1.235 -2.5</gml:pos></gml:Point>
+<gml:LineString><gml:coordinates>0.125,0.5 1,123456.789 0,1e-10</gml:coordinates></gml:LineString>
+<gml:LineString><gml:coordinates>0,0 1,123457 0,1e-10</gml:coordinates></gml:LineString>
+<gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">0.125 0.5 1 123456.789 0 1e-10</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve>
+<gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>0.5,0.5 10.25,0.5 10.25,10.75 0.5,0.5</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs></gml:Polygon>
+<gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>0,0 10,0 10,11 0,0</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs></gml:Polygon>
+<gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">0.5 0.5 10.25 0.5 10.25 10.75 0.5 0.5</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon>
+<gml:MultiPoint><gml:pointMember><gml:Point><gml:coordinates>1.15,2.25</gml:coordinates></gml:Point></gml:pointMember><gml:pointMember><gml:Point><gml:coordinates>3.35,4.45</gml:coordinates></gml:Point></gml:pointMember></gml:MultiPoint>
+<gml:MultiPoint><gml:pointMember><gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point></gml:pointMember><gml:pointMember><gml:Point><gml:coordinates>3,4</gml:coordinates></gml:Point></gml:pointMember></gml:MultiPoint>
+<gml:MultiPoint><gml:pointMember><gml:Point><gml:pos srsDimension="2">1.15 2.25</gml:pos></gml:Point></gml:pointMember><gml:pointMember><gml:Point><gml:pos srsDimension="2">3.35 4.45</gml:pos></gml:Point></gml:pointMember></gml:MultiPoint>
+<gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point>
+<gml:Point srsName="EPSG:4326"><gml:coordinates>1,2</gml:coordinates></gml:Point>
+<gml:Point srsName="EPSG:3857"><gml:pos srsDimension="2">1 2</gml:pos></gml:Point>
+<gml:LineString srsName="EPSG:4326"><gml:coordinates>0,0 1,1 2,0</gml:coordinates></gml:LineString>
+<gml:Curve srsName="EPSG:3857"><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">0 0 1 1 2 0</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve>
+<gml:Polygon srsName="EPSG:4326"><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>0,0 10,0 10,10 0,10 0,0</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs><gml:innerBoundaryIs><gml:LinearRing><gml:coordinates>2,2 2,4 4,4 4,2 2,2</gml:coordinates></gml:LinearRing></gml:innerBoundaryIs></gml:Polygon>
+<gml:Polygon srsName="EPSG:3857"><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">0 0 10 0 10 10 0 10 0 0</gml:posList></gml:LinearRing></gml:exterior><gml:interior><gml:LinearRing><gml:posList srsDimension="2">2 2 2 4 4 4 4 2 2 2</gml:posList></gml:LinearRing></gml:interior></gml:Polygon>
+<gml:MultiPoint srsName="EPSG:4326"><gml:pointMember><gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point></gml:pointMember><gml:pointMember><gml:Point><gml:coordinates>3,4</gml:coordinates></gml:Point></gml:pointMember></gml:MultiPoint>
+<gml:MultiPoint srsName="EPSG:3857"><gml:pointMember><gml:Point><gml:pos srsDimension="2">1 2</gml:pos></gml:Point></gml:pointMember><gml:pointMember><gml:Point><gml:pos srsDimension="2">3 4</gml:pos></gml:Point></gml:pointMember></gml:MultiPoint>
+<gml:MultiLineString srsName="EPSG:4326"><gml:lineStringMember><gml:LineString><gml:coordinates>0,0 1,1</gml:coordinates></gml:LineString></gml:lineStringMember><gml:lineStringMember><gml:LineString><gml:coordinates>2,2 3,3 4,2</gml:coordinates></gml:LineString></gml:lineStringMember></gml:MultiLineString>
+<gml:MultiCurve srsName="EPSG:3857"><gml:curveMember><gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">0 0 1 1</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve></gml:curveMember><gml:curveMember><gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">2 2 3 3 4 2</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve></gml:curveMember></gml:MultiCurve>
+<gml:MultiPolygon srsName="EPSG:4326"><gml:polygonMember><gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>0,0 10,0 10,10 0,10 0,0</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs><gml:innerBoundaryIs><gml:LinearRing><gml:coordinates>2,2 2,4 4,4 4,2 2,2</gml:coordinates></gml:LinearRing></gml:innerBoundaryIs></gml:Polygon></gml:polygonMember><gml:polygonMember><gml:Polygon><gml:outerBoundaryIs><gml:LinearRing><gml:coordinates>20,20 30,20 30,30 20,20</gml:coordinates></gml:LinearRing></gml:outerBoundaryIs></gml:Polygon></gml:polygonMember></gml:MultiPolygon>
+<gml:MultiSurface srsName="EPSG:3857"><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">0 0 10 0 10 10 0 10 0 0</gml:posList></gml:LinearRing></gml:exterior><gml:interior><gml:LinearRing><gml:posList srsDimension="2">2 2 2 4 4 4 4 2 2 2</gml:posList></gml:LinearRing></gml:interior></gml:Polygon></gml:surfaceMember><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension="2">20 20 30 20 30 30 20 20</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface>
+\N
+<gml:Point srsName="EPSG:4326"><gml:coordinates>1,2</gml:coordinates></gml:Point>
+\N
+\N
+cx="1" cy="-2"
+x="1" y="-2"
+cx="-1.5" cy="-2.25"
+x="-1.5" y="-2.25"
+
+
+M 0 0 L 1 -1 2 0
+M 0 0 l 1 -1 1 1
+
+
+M 0 0 L 10 0 10 -10 0 -10 Z
+M 0 0 l 10 0 0 -10 -10 0 z
+M 0 0 L 10 0 10 -10 0 -10 Z M 2 -2 L 2 -4 4 -4 4 -2 Z
+M 0 0 l 10 0 0 -10 -10 0 z M 2 -2 l 0 -2 2 0 0 2 z
+
+
+cx="1" cy="-2",cx="3" cy="-4"
+x="1" y="-2",x="3" y="-4"
+
+
+M 0 0 L 1 -1 M 2 -2 L 3 -3 4 -2
+M 0 0 l 1 -1 M 2 -2 l 1 -1 1 1
+
+
+M 0 0 L 10 0 10 -10 0 -10 Z M 2 -2 L 2 -4 4 -4 4 -2 Z M 20 -20 L 30 -20 30 -30 Z
+M 0 0 l 10 0 0 -10 -10 0 z M 2 -2 l 0 -2 2 0 0 2 z M 20 -20 l 10 0 0 -10 z
+
+
+cx="1" cy="-2"
+cx="1.23" cy="2.5"
+x="1.23" y="2.5"
+M 0.12 -0.5 L 1 -123456.79 0 -1e-10
+M 0.13 -0.5 l 0.87 -123456.29 -1 123456.79
+M 0.5 -0.5 L 10.25 -0.5 10.25 -10.75 Z
+M 0.5 -0.5 l 9.75 0 0 -10.25 z
+cx="1.15" cy="-2.25",cx="3.35" cy="-4.45"
+x="1.15" y="-2.25",x="3.35" y="-4.45"
+\N
+_p~iF~ps|U_ulLnnqC_mqNvxq`@
+_izlhA~rlgdF_{geC~ywl@_kwzCn`{nI
+mAnFC@CH
+??_ibE_ibE~hbE_ibE
+??_c`|@_c`|@~b`|@_c`|@
+??AA@A
+
+
+
+_seK_ibE_seK_seK
+_gayB_c`|@_gayB_gayB
+CACC
+
+
+
+~bidP_gsia@_gsia@~ngtcA
+|fdtjD}niivI}niivI|~ssmT
+rDgJgJnU
+\N
+2°0\'0.000"N 1°0\'0.000"E
+2.0000 degrees N 1.0000 degrees E
+  2 0.000   1 0.000
+2°0\'0.000" 1°0\'0.000"
+ 2° 0\' 0"N  1° 0\' 0"E
+2°0\'0.000"N 1°0\'0.000"E
+2°19\'29.928"S 3°14\'3.243"W
+2.3250 degrees S 3.2342 degrees W
+ -2 19.499  -3 14.054
+-2°19\'29.928" -3°14\'3.243"
+ 2°19\'30"S  3°14\' 3"W
+2°19\'29.928"S 3°14\'3.243"W
+40°44\'54.240"N 73°59\'8.520"W
+40.7484 degrees N 73.9857 degrees W
+ 40 44.904 -73 59.142
+40°44\'54.240" -73°59\'8.520"
+40°44\'54"N 73°59\' 9"W
+40°44\'54.240"N 73°59\'8.520"W
+0°0\'0.000"N 0°0\'0.000"E
+0.0000 degrees N 0.0000 degrees E
+  0 0.000   0 0.000
+0°0\'0.000" 0°0\'0.000"
+ 0° 0\' 0"N  0° 0\' 0"E
+0°0\'0.000"N 0°0\'0.000"E
+90°0\'0.000"N 180°0\'0.000"E
+90.0000 degrees N 180.0000 degrees E
+ 90 0.000 180 0.000
+90°0\'0.000" 180°0\'0.000"
+90° 0\' 0"N 180° 0\' 0"E
+90°0\'0.000"N 180°0\'0.000"E
+90°0\'0.000"S 180°0\'0.000"W
+90.0000 degrees S 180.0000 degrees W
+-90 0.000 -180 0.000
+-90°0\'0.000" -180°0\'0.000"
+90° 0\' 0"S 180° 0\' 0"W
+90°0\'0.000"S 180°0\'0.000"W
+80°0\'0.000"N 10°0\'0.000"E
+80.0000 degrees N 10.0000 degrees E
+ 80 0.000  10 0.000
+80°0\'0.000" 10°0\'0.000"
+80° 0\' 0"N 10° 0\' 0"E
+80°0\'0.000"N 10°0\'0.000"E
+0°0\'0.004"S 0°0\'0.004"E
+0.0000 degrees S 0.0000 degrees E
+ -0 0.000   0 0.000
+-0°0\'0.004" 0°0\'0.004"
+ 0° 0\' 0"S  0° 0\' 0"E
+0°0\'0.004"S 0°0\'0.004"E
+\N
+s02equ04ven09qv80meq
+s02eq
+ebquvceepqquvceepqqu
+ebquv
+\N
+\N
+s0
+s00dy
+\N
+\N
+s
+s0gs3
+s
+s0gs3
+\N
+\N
+s0
+s093j
+\N
+\N
+s0
+s032t
+\N
+\N
+s
+s6dtm
+\N
+\N
+c0w3hf1s70w3hf1s70w3
+c
+c0w3hf1s70w3
+c0w3hf1s70w3hf1s70w3hgzzz
+c0w3hf1s70w3hf1s70w3
+c0w3hf1s70w3hf1s70w3
+zzzzzzzzzzzzzzzzzzzz
+z
+zzzzzzzzzzzz
+zzzzzzzzzzzzzzzzzzzzzzzzz
+zzzzzzzzzzzzzzzzzzzz
+zzzzzzzzzzzzzzzzzzzz
+00000000000000000000
+0
+000000000000
+0000000000000000000003zzz
+00000000000000000000
+00000000000000000000
+s0000000000000000000
+s
+s00000000000
+s000000000000000000000000
+s0000000000000000000
+s0000000000000000000
+c0w3
+c
+c0w3mgnp831n
+c0w3mgnp831nembsvegu02bpb
+c0w3
+c0w3
+c0
+c
+c0wgbjjsyp33
+c0wgbjjsyp33jxb673une5zzz
+c0
+c0
+c0w3hf1s
+c
+c0w3hf1sd1c5
+c0w3hf1sd1c57f805t5xhqbpb
+c0w3hf1s
+c0w3hf1s
+[]
+\N
+\N

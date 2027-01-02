@@ -91,4 +91,4 @@ SELECT
 SELECT lengthSpheroid([(nan, 0.)]::LineString), lengthSpheroid([(0., 0.), (1., 0.), (2., 0.), (3., nan)]::LineString);
 
 SELECT lengthCartesian(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-SELECT lengthSpheroid('LINESTRING (0 0, 1 1)'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT lengthSpheroid(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

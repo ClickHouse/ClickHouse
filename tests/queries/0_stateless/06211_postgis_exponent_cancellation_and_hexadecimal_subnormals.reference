@@ -1,0 +1,20 @@
+-- Exponent cancellation
+1
+1
+1.5
+100
+-- Hexadecimal subnormals
+1	0
+3	0
+0	1
+1	0
+1	0
+1	0
+0	1
+-- Ordinary hexadecimal numbers
+12
+-16
+1.7976931348623157e308
+0
+0
+1.0000000000000002
