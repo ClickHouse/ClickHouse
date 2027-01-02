@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/ReplicatedMergeTreePartCheckThread.h>
+#include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
@@ -394,6 +395,16 @@ ReplicatedCheckResult ReplicatedMergeTreePartCheckThread::checkPartImpl(
         String part_znode = zookeeper->get(part_path);
         bool is_broken_projection = false;
 
+        /// Local checks bypass the filesystem cache. Evict the suspect copy, including projections,
+        /// outside the corruption handler: an eviction failure must never cause a healthy part to be detached.
+        const auto & part_storage = part->getDataPartStorage();
+        const bool cached_local = after_read_error && part_storage.getDiskType() == "local" && part_storage.getCacheName().has_value();
+        if (cached_local)
+        {
+            if (const auto * on_disk = dynamic_cast<const DataPartStorageOnDiskBase *>(&part_storage))
+                on_disk->getDisk()->removeFromCacheIfExists(part_storage.getRelativePath());
+        }
+
         try
         {
             ReplicatedMergeTreePartHeader zk_part_header;
@@ -439,7 +450,7 @@ ReplicatedCheckResult ReplicatedMergeTreePartCheckThread::checkPartImpl(
             }
 
             LOG_INFO(log, "Part {} looks good.", part_name);
-            if (after_read_error && checked_with_direct_io && !is_broken_projection)
+            if (after_read_error && !cached_local && checked_with_direct_io && !is_broken_projection)
             {
                 LOG_WARNING(log, "Part {} was checked after a read error and is fine when read with O_DIRECT, bypassing the OS page cache; "
                     "the read error was probably caused by the page cache, not by the data on disk", part_name);

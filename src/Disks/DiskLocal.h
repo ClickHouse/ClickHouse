@@ -5,6 +5,7 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/WriteBufferFromFile.h>
+#include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <filesystem>
@@ -30,7 +31,8 @@ public:
         UInt64 keep_free_space_bytes_,
         ContextPtr context,
         const Poco::Util::AbstractConfiguration & config,
-        const String & config_prefix);
+        const String & config_prefix,
+        FileCachePtr filesystem_cache_ = nullptr);
 
     DiskLocal(const String & name_, const String & path_);
 
@@ -138,6 +140,14 @@ public:
 
     bool supportZeroCopyReplication() const override { return false; }
 
+    bool supportsCache() const override { return filesystem_cache != nullptr; }
+
+    void removeFromCacheIfExists(const String & path) const override { invalidateCacheTree(path, false); }
+
+    const String & getCacheName() const override;
+
+    NameSet getCacheLayersNames() const override { return {}; }
+
     SyncGuardPtr getDirectorySyncGuard(const String & path) const override;
 
     void applyNewSettings(const Poco::Util::AbstractConfiguration & config, ContextPtr context, const String & config_prefix, const DisksMap &) override;
@@ -160,6 +170,10 @@ protected:
 private:
     bool tryReserve(UInt64 bytes, const std::optional<ReservationConstraints> & constraints, UInt64 & unreserved_space);
 
+    /// Invalidate before changing a file or unlinking its inode.
+    void invalidateCacheEntry(const String & path, bool unlinking = false) const;
+    void invalidateCacheTree(const String & path, bool unlinking) const;
+
     /// Setup disk for healthy check.
     /// Throw exception if it's not possible to setup necessary files and directories.
     void setup();
@@ -170,6 +184,8 @@ private:
     std::filesystem::path absolutePath(const String & path) const;
 
     const String disk_path;
+    FileCachePtr filesystem_cache;
+    bool cache_on_write_operations = false;
     std::atomic<UInt64> keep_free_space_bytes;
     LoggerPtr logger;
     DataSourceDescription data_source_description;

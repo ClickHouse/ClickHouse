@@ -738,9 +738,9 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
         }
     }
 
-    auto output_buffer_getter = [](IDataPartStorage & part_storage, const String & file_name, size_t file_size)
+    auto output_buffer_getter = [write_settings = data.getContext()->getWriteSettings()](IDataPartStorage & part_storage, const String & file_name, size_t file_size)
     {
-        return part_storage.writeFile(file_name, std::min<UInt64>(file_size, DBMS_DEFAULT_BUFFER_SIZE), {});
+        return part_storage.writeFile(file_name, std::min<UInt64>(file_size, DBMS_DEFAULT_BUFFER_SIZE), write_settings);
     };
 
     return std::make_pair(downloadPartToDisk(

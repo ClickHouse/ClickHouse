@@ -360,6 +360,8 @@ public:
 
     virtual bool supportsCache() const { return false; }
 
+    virtual void removeFromCacheIfExists(const String & /* path */) const {}
+
     virtual NameSet getCacheLayersNames() const
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,

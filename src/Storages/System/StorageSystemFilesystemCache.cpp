@@ -305,7 +305,7 @@ StorageSystemFilesystemCache::StorageSystemFilesystemCache(const StorageID & tab
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
     {
-        {"cache_name", make_intrusive<DataTypeString>(), "Name of the cache object. Can be used in `SYSTEM DESCRIBE FILESYSTEM CACHE <name>`, `SYSTEM DROP FILESYSTEM CACHE <name>` commands"},
+        {"cache_name", make_intrusive<DataTypeString>(), "Cache name used in `DESCRIBE FILESYSTEM CACHE 'name'` and `SYSTEM CLEAR FILESYSTEM CACHE 'name'`. For a `local` disk with `filesystem_cache`, this is the disk name."},
         {"cache_base_path", make_intrusive<DataTypeString>(), "Path to the base directory where all cache files (of a cache identified by `cache_name`) are stored."},
         {"cache_path", make_intrusive<DataTypeString>(), "Path to a particular cache file, corresponding to a file segment in a source file"},
         {"key", make_intrusive<DataTypeString>(), "Cache key of the file segment"},
