@@ -114,11 +114,11 @@ WHERE explain LIKE '%Runtime filter (%';
 
 -- A probe side of only NULLs: the nested value of a NULL, 0 or '', is a key of the build side, but no row passes.
 SELECT 'null probe, int64', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.int64 = b.int64
-SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, int64';
+SETTINGS join_runtime_filter_exact_values_limit = 1, enable_join_runtime_filters_index_analysis = 0, log_comment = 'null probe, int64';
 SELECT 'null probe, string', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.string = b.string
-SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, string';
+SETTINGS join_runtime_filter_exact_values_limit = 1, enable_join_runtime_filters_index_analysis = 0, log_comment = 'null probe, string';
 SELECT 'null probe, uint16', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.uint16 = b.uint16
-SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, uint16';
+SETTINGS join_runtime_filter_exact_values_limit = 1, enable_join_runtime_filters_index_analysis = 0, log_comment = 'null probe, uint16';
 
 -- The NULL build rows hold nested values that are not keys (62, 217, ...), so the probe rows with these values do not
 -- pass. An integer key drops its NULLs in the exact set, so they reach the Bloom filter or the dense bitset only after

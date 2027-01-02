@@ -12,6 +12,7 @@
 #include <vector>
 
 struct ExclusiveEngineBuilder;
+struct SharedExternEngine;
 
 #if USE_AZURE_BLOB_STORAGE
 namespace DB::AzureBlobStorage
@@ -65,10 +66,8 @@ public:
     /// Hash of current credentials; override for providers with rotating sessions.
     [[nodiscard]] virtual DB::UInt128 getCredentialsFingerprint() const { return {}; }
 
-    /// Invokes the underlying ObjectStorage's catalog-vended credentials refresh callback
-    /// (Glue / Unity / REST). Returns true if a refresh happened. Used by the kernel's
-    /// `ExpiredToken` recovery path — the kernel's Rust object_store can't refresh on its
-    /// own, and vended creds are static in the C++ client until this callback fires.
+    /// Asks the data lake catalog for new credentials, if it vends them. Returns whether it gave some. The kernel has its
+    /// own client, which cannot refresh credentials, so this is called when the storage rejects a request of the kernel.
     virtual bool refreshCredentials() { return false; }
 
 protected:
@@ -79,6 +78,14 @@ private:
 };
 
 using KernelHelperPtr = std::shared_ptr<IKernelHelper>;
+
+/// Builds a kernel engine from `builder`, which it consumes. Every engine built here runs on one task executor
+/// shared by the whole process, so the number of kernel threads does not grow with the number of tables.
+[[nodiscard]] ::SharedExternEngine * buildEngine(::ExclusiveEngineBuilder * builder);
+
+/// Releases the process's reference to the shared task executor. Call it after the tables are shut down:
+/// engines that are still alive keep the executor running, and the last of them to be freed stops it.
+void shutdownKernelTaskExecutor();
 
 #if USE_AZURE_BLOB_STORAGE
 /// Computes the ordered list of delta-kernel-rs object_store builder options

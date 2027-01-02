@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Poco/Net/SecureServerSocket.h>
@@ -254,6 +250,3 @@ TEST(SSLSocketTimeout, HandshakeThrowsTimeoutOnNonSSLPeer)
 
     ASSERT_TRUE(got_timeout) << "Expected exception when SSL handshake times out against a non-SSL peer";
 }
-
-
-#endif /// USE_SSL
