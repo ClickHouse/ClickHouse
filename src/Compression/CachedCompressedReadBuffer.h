@@ -30,7 +30,11 @@ private:
     size_t file_pos;
 
     /// The bound passed to `file_in`: its input may end there, before the end of the file.
+    /// Applied lazily in `initInput` when `file_in` has not been created yet, so cache hits
+    /// avoid opening the underlying file.
     std::optional<size_t> read_until_position;
+    bool has_pending_read_until = false;
+    std::unique_ptr<ByteRangeSet> pending_request_map;
 
     /// A piece of data from the cache, or a piece of read data that we put into the cache.
     UncompressedCache::MappedPtr owned_cell;
@@ -51,6 +55,7 @@ private:
 
 public:
     CachedCompressedReadBuffer(const std::string & path, std::function<std::unique_ptr<ReadBufferFromFileBase>()> file_in_creator, UncompressedCache * cache_, bool allow_different_codecs_ = false);
+    ~CachedCompressedReadBuffer() override;
 
     /// Record the offset without moving the underlying file on a cache hit.
     void seek(size_t offset_in_compressed_file, size_t offset_in_decompressed_block) override;
@@ -65,16 +70,30 @@ public:
 
     void setReadUntilPosition(size_t position) override
     {
-        initInput();
-        file_in->setReadUntilPosition(position);
         read_until_position = position;
+        if (file_in)
+        {
+            file_in->setReadUntilPosition(position);
+            has_pending_read_until = false;
+        }
+        else
+        {
+            has_pending_read_until = true;
+        }
     }
 
     void setReadUntilEnd() override
     {
-        initInput();
-        file_in->setReadUntilEnd();
         read_until_position.reset();
+        if (file_in)
+        {
+            file_in->setReadUntilEnd();
+            has_pending_read_until = false;
+        }
+        else
+        {
+            has_pending_read_until = true;
+        }
     }
 
     void setRequestMap(ByteRangeSet ranges) override;

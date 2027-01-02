@@ -39,7 +39,7 @@ ASTPtr addTypeConversionToAST(ASTPtr && ast, const String & type_name, const Nam
         ast, all_columns, context, /* add_aliases */ true, CompileExpressions::no, /* build_subquery_sets */ false);
 
     for (const auto & action : actions->getActions())
-        if (action.node->type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (action.node->isArrayJoin())
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
     auto block = actions->getSampleBlock();

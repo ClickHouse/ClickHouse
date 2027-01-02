@@ -47,9 +47,9 @@ write_settings()
     echo "<$root>$1</$root>" > "$config_dir/client.d/settings.xml"
 }
 
-write_settings '<allow_experimental_nlp_functions>1</allow_experimental_nlp_functions><allow_experimental_hash_functions>1</allow_experimental_hash_functions><allow_experimental_iceberg_compaction>1</allow_experimental_iceberg_compaction>'
+write_settings '<allow_experimental_nlp_functions>1</allow_experimental_nlp_functions><allow_experimental_funnel_functions>1</allow_experimental_funnel_functions><allow_experimental_iceberg_compaction>1</allow_experimental_iceberg_compaction>'
 
-query="SELECT getSetting('allow_nlp_functions'), getSetting('allow_hash_functions'), getSetting('allow_iceberg_compaction')"
+query="SELECT getSetting('allow_nlp_functions'), getSetting('enable_funnel_functions'), getSetting('allow_iceberg_compaction')"
 $client --config-file="$config" --query "$query"
 $client --config-file="$config" --allow_nlp_functions=0 --allow_experimental_iceberg_compaction=0 --query "$query"
 

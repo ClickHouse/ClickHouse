@@ -51,9 +51,12 @@ SELECT
 FROM system.part_log
 WHERE database = currentDatabase() AND event_type = 'MergeParts';
 
+-- Dropping a MergeTree table without a UUID, or `SYSTEM CLEAR MARK CACHE`, in another test clears the mark cache of the
+-- whole server, and then a query loads some marks files again. Each load is one request, so loads are not compared.
 SELECT
     sumIf(ProfileEvents['S3GetObject'], log_comment = '05872_plain') > 0,
-    sumIf(ProfileEvents['S3GetObject'], log_comment = '05872_encrypted') <= sumIf(ProfileEvents['S3GetObject'], log_comment = '05872_plain') + 4
+    sumIf(ProfileEvents['S3GetObject'] - ProfileEvents['LoadedMarksFiles'], log_comment = '05872_encrypted')
+        <= sumIf(ProfileEvents['S3GetObject'] - ProfileEvents['LoadedMarksFiles'], log_comment = '05872_plain') + 4
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05872_plain', '05872_encrypted');
 
