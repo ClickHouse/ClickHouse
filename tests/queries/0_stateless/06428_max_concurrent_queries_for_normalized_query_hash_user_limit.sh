@@ -42,7 +42,7 @@ $CLICKHOUSE_CLIENT --user "${USER}" --query_id "${CLICKHOUSE_DATABASE}_b" --max_
 for _ in {1..100}
 do
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
-    [[ $($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.text_log WHERE event_date >= yesterday() AND message LIKE 'Too many simultaneous queries with the same normalized query hash, will wait%' AND query_id = '${CLICKHOUSE_DATABASE}_b'") != 0 ]] && break
+    [[ $($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND message LIKE 'Too many simultaneous queries with the same normalized query hash, will wait%' AND query_id = '${CLICKHOUSE_DATABASE}_b'") != 0 ]] && break
     sleep 0.1
 done
 
