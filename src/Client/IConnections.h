@@ -46,8 +46,8 @@ public:
     virtual void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) = 0;
     virtual void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) = 0;
 
-    /// Get packet from any replica.
-    virtual Packet receivePacket() = 0;
+    /// Get packet from any replica. A read that would block calls `async_callback`, if set, but `select` over several replicas does not.
+    virtual Packet receivePacket(AsyncCallback async_callback) = 0;
 
     /// Version of `receivePacket` function without locking.
     virtual Packet receivePacketUnlocked(AsyncCallback async_callback) = 0;

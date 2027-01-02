@@ -124,7 +124,7 @@ public:
         throw Exception(ErrorCodes::LOGICAL_ERROR, "sendDataflowStatistics is not supported with HedgedConnections");
     }
 
-    Packet receivePacket() override;
+    Packet receivePacket(AsyncCallback async_callback) override;
 
     Packet receivePacketUnlocked(AsyncCallback async_callback) override;
 
