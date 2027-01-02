@@ -58,3 +58,7 @@ WITH 18014398509481984. AS a
 SELECT arrayNormalizedGini([0, 1, 2, 3, 4], [a, -3 * a, 3 * a, -a, 1.]);
 WITH 18014398509481984. AS a
 SELECT arrayNormalizedGini(materialize([0, 1, 2, 3, 4]), materialize([a, -3 * a, 3 * a, -a, 1.]));
+
+-- Signed labels that cancel to a subnormal residual must not lose it in the final division.
+SELECT arrayNormalizedGini([0, 1, 2, 3, 4], [1., -3., 3., -1., 1e-323]).1;
+SELECT arrayNormalizedGini(materialize([0, 1, 2, 3, 4]), materialize([1., -3., 3., -1., 1e-323])).1;

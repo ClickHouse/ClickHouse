@@ -299,10 +299,26 @@ private:
         }
         const Float64 total_sum = total.get();
 
+        /// The sums can be subnormal after cancellation while their ratio is an ordinary number, so the mantissas are
+        /// divided first and the difference of the exponents is applied once at the end: an intermediate value never
+        /// underflows or overflows unless the result itself does.
         /// Avoid a negative zero for a negative sum of the labels.
         const auto finalize = [&](const ExactSum & weighted_sum)
         {
-            const Float64 gini = weighted_sum.get() / (2 * n) / total_sum;
+            const Float64 weighted = weighted_sum.get();
+            Float64 gini = 0;
+            if (weighted == 0 || total_sum == 0 || !std::isfinite(weighted) || !std::isfinite(total_sum))
+            {
+                gini = weighted / (2 * n) / total_sum;
+            }
+            else
+            {
+                int weighted_exponent = 0;
+                int total_exponent = 0;
+                const Float64 weighted_mantissa = std::frexp(weighted, &weighted_exponent);
+                const Float64 total_mantissa = std::frexp(total_sum, &total_exponent);
+                gini = std::ldexp(weighted_mantissa / (2 * n) / total_mantissa, weighted_exponent - total_exponent);
+            }
             return gini == 0 ? 0.0 : gini;
         };
 
