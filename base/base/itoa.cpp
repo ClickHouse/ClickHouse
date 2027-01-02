@@ -126,7 +126,13 @@ inline ALWAYS_INLINE char * to_text_from_integer(char * b, T i)
     using U = cond<q == 1, char8_t, cond<q <= sizeof(UInt16), UInt16, cond<q <= sizeof(UInt32), UInt32, UInt64>>>;
 
     // convert bool to int before test with unary + to silence warning if T happens to be bool
-    U const n = +i < 0 ? *b++ = '-', U(0) - U(i) : U(i);
+    const bool negative = +i < 0;
+    if (negative)
+    {
+        *b = '-';
+        ++b;
+    }
+    U const n = negative ? U(0) - U(i) : U(i);
 
     if (n < U(1e2))
     {
@@ -1198,10 +1204,12 @@ char * writeFixedDigits(const UInt512 & value, UInt32 width, char * p)
     return end;
 }
 
-void setUseAVX512ItoaForTests([[maybe_unused]] bool value)
+void setUseAVX512ItoaForTests(bool value)
 {
 #if defined(__x86_64__)
     has_avx512_ifma = value && detectAVX512IFMA();
+#else
+    UNUSED(value);
 #endif
 }
 

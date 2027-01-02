@@ -1,10 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
-
 #include <Common/MultiVersion.h>
 #include <Common/Logger.h>
 #include <Common/Crypto/KeyPair.h>
@@ -63,7 +58,7 @@ public:
 
         const std::string hash;
 
-        Data(std::string cert_path, std::string key_path, std::string pass_phrase);
+        Data(const std::string & cert_path, const std::string & key_path, const std::string & pass_phrase);
         Data(KeyPair pkey, X509Certificate::List certs_chain, std::string hash);
     };
 
@@ -171,5 +166,3 @@ private:
 int setCertificateCallback(SSL * ssl, const CertificateReloader::Data * current_data, LoggerPtr log);
 
 }
-
-#endif

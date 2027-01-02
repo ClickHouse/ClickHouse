@@ -1,6 +1,6 @@
 <test>
     <settings>
-        <!-- Single thread keeps the unpruned baseline in the 0.1-1 s window -->
+        <!-- Single thread keeps the unpruned baseline near 0.1 s -->
         <max_threads>1</max_threads>
     </settings>
 
@@ -15,6 +15,10 @@
     <fill_query>INSERT INTO prop_perf_trades SELECT concat('SYM', toString(cityHash64(number, 3) % 1000)), toDateTime64(1704114000, 3) + toIntervalMillisecond(cityHash64(number, 4) % 23400000), number % 100 + 1 FROM numbers(1000000)</fill_query>
     <fill_query>OPTIMIZE TABLE prop_perf_quotes FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE prop_perf_trades FINAL</fill_query>
+
+    <!-- One merged part on both servers: the background merges stop at a different point on each, and a merged part is cheaper to read. -->
+    <fill_query>OPTIMIZE TABLE prop_perf_orders FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>OPTIMIZE TABLE prop_perf_lineitem FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
 
     <!-- Point lookup: the target reads one granule instead of the whole table -->
     <query>

@@ -67,6 +67,8 @@ namespace DB
         /// True if `format_header` has a hive partition column. Its values in the file are not the values
         /// of the column, so filters and the top-K threshold must not be pushed into the format.
         bool formatReadsHivePartitionColumns() const;
+        /// True if the format returns every column of `header` itself (see `formatReturnsColumnUnchanged`).
+        bool formatReturnsColumnsUnchanged(const Block & header) const;
         /// True if the format returns the column `name` of type `type` as read from the file, so the file's statistics describe it.
         bool formatReturnsColumnUnchanged(const String & name, const DataTypePtr & type) const;
         bool hasDefaultOfColumnOrParent(const String & name) const;
@@ -83,8 +85,8 @@ namespace DB
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
         /// skipping, float bounds omit NaN, `String` bounds of a fixed-length array keep padding, other types may lack bounds.
         bool canSkipDataByStatisticsOf(const ColumnWithTypeAndName & column) const;
-        /// Whether a default the reader may compute calls a stateful function, one not deterministic in the scope of
-        /// the query or one with observable side effects, so skipping data can change its values or what they do.
+        /// Whether a default the reader may compute calls a function that is not deterministic in the scope of the query,
+        /// depends on its block or has observable side effects, so skipping data can change its values or what they do.
         /// Looks only at the expressions, not at the columns they read; true if the check fails.
         bool skippingDataCanChangeDefaults(const ContextPtr & context) const;
         /// A row-level filter (row policy) is not stored here and does not change the headers. The source

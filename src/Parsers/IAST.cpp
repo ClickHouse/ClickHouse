@@ -1,4 +1,5 @@
 #include <Parsers/IAST.h>
+#include <Parsers/HiddenSecretsCollector.h>
 
 #include <IO/Operators.h>
 #include <Poco/JSON/Object.h>
@@ -234,8 +235,13 @@ String IAST::formatWithPossiblyHidingSensitiveData(
     settings.identifier_quoting_rule = identifier_quoting_rule;
     settings.identifier_quoting_style = identifier_quoting_style;
     settings.ignore_redundant_parentheses = ignore_redundant_parentheses;
+    if (!show_secrets)
+    {
+        HiddenSecretsCollector hidden_secrets;
+        return wipeSensitiveDataAndCutToLength(formatHidingSecrets(*this, settings, hidden_secrets), max_length, true);
+    }
     format(buf, settings);
-    return wipeSensitiveDataAndCutToLength(buf.str(), max_length, !show_secrets);
+    return wipeSensitiveDataAndCutToLength(buf.str(), max_length, false);
 #endif
 }
 
@@ -263,13 +269,17 @@ String IAST::formatForLogging(size_t max_length) const
 
 String IAST::formatForErrorMessage() const
 {
-    return formatWithPossiblyHidingSensitiveData(
+    String text = formatWithPossiblyHidingSensitiveData(
         /*max_length=*/0,
         /*one_line=*/true,
         /*show_secrets=*/false,
         /*print_pretty_type_names=*/false,
         /*identifier_quoting_rule=*/IdentifierQuotingRule::WhenNecessary,
         /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks);
+
+    /// Tables and joins are formatted with a separator in front.
+    trimLeft(text);
+    return text;
 }
 
 template <typename StringType>
