@@ -38,6 +38,9 @@ void validateSupportedColumns(
     ColumnsDescription & columns,
     const StorageObjectStorageConfiguration & configuration);
 
+/// Suffix for a synthetic Hive sample path, or `std::nullopt` if a member glob can change the directory.
+std::optional<String> tryGetHivePartitioningArchiveSuffix(const StorageObjectStorageConfiguration & configuration);
+
 /// The raw path as the hive partitioning sample path when no listing is needed for it: every glob is in the file
 /// name and the reader's regexp cannot match '/' there, so every object the reader matches has the directory of the
 /// path, the only part hive partitioning reads. Throws if the reader would refuse the glob. Otherwise std::nullopt.
