@@ -18,6 +18,7 @@ namespace PostponeReasons
     inline constexpr auto EXCEED_MAX_QUEUED_MERGES = "Exceed max queued merges";
     inline constexpr auto NO_FREE_THREADS = "No free threads in pool";
     inline constexpr auto EXCEED_MAX_PART_SIZE = "Exceed max source part size";
+    inline constexpr auto CANNOT_RESERVE_SPACE = "Cannot reserve space on the disk of the part";
     inline constexpr auto HIT_MUTATION_BACKOFF = "Hit mutation backoff policy";
     inline constexpr auto PART_IS_BEING_MERGED = "Part is being merged";
     inline constexpr auto PART_IS_BEING_MUTATED = "Part is being mutated by an earlier mutation";

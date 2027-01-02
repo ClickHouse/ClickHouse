@@ -76,6 +76,15 @@ def not_enough_space_errors():
     )
 
 
+def mutation_waits_for_space(table):
+    waiting = query_int(
+        "SELECT count() FROM system.mutations "
+        f"WHERE database = currentDatabase() AND table = '{table}' "
+        "AND has(mapValues(parts_postpone_reasons), 'Cannot reserve space on the disk of the part')"
+    )
+    return waiting > 0
+
+
 def mutation_part_log(table, table_uuid, since):
     """Rows of part_log about a mutation of `table` that started after `since`."""
     node.query("SYSTEM FLUSH LOGS part_log")
@@ -90,7 +99,7 @@ def mutation_part_log(table, table_uuid, since):
 
 def mutation_state(table):
     return node.query(
-        "SELECT is_done, parts_to_do, latest_fail_reason FROM system.mutations "
+        "SELECT is_done, parts_to_do, parts_postpone_reasons, latest_fail_reason FROM system.mutations "
         f"WHERE database = currentDatabase() AND table = '{table}' FORMAT Vertical"
     ).strip()
 
@@ -173,14 +182,17 @@ def test_mutation_of_expired_part_waits_for_space(started_cluster, case):
             f"WHERE database = currentDatabase() AND name = '{table}'"
         ).strip()
         since = node.query("SELECT now64(6)").strip()
-        refusals_before = not_enough_space_errors()
+        refusals_before = not_enough_space_errors() if case == "replicated" else None
         node.query(f"ALTER TABLE {table} UPDATE s = concat(s, 'x') WHERE 1")
 
         deadline = time.monotonic() + 60
         while True:
-            refusals = not_enough_space_errors() - refusals_before
+            if refusals_before is not None:
+                refused = not_enough_space_errors() > refusals_before
+            else:
+                refused = mutation_waits_for_space(table)
             started = mutation_part_log(table, table_uuid, since)
-            if refusals > 0 or started:
+            if refused or started:
                 break
             if time.monotonic() > deadline:
                 raise AssertionError(
@@ -193,7 +205,7 @@ def test_mutation_of_expired_part_waits_for_space(started_cluster, case):
             f"the mutation of {table} started while disk {part_disk} had "
             f"{part_disk_unreserved} bytes unreserved for a {part_bytes} bytes part:\n{started}"
         )
-        assert refusals > 0
+        assert refused
 
         node.query(f"DROP TABLE {filler} SYNC")
 

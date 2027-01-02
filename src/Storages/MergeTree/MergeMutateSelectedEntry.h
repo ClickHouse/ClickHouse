@@ -24,18 +24,25 @@ struct CurrentlyMergingPartsTagger
     std::optional<CurrentlySubmergingEmergingTagger> tagger;
     bool finalized{false};
 
+    /// For a merge. Reserves space for the result. If that is not possible, `reserved_space` is empty and the parts are not tagged,
+    /// so the caller has to check it.
     CurrentlyMergingPartsTagger(
         FutureMergedMutatedPartPtr future_part_,
         size_t total_size,
         StorageMergeTree & storage_,
-        const StorageMetadataPtr & metadata_snapshot,
-        bool is_mutation);
+        const StorageMetadataPtr & metadata_snapshot);
+
+    /// For a mutation. The space has to be reserved on the disk of the source part, because the mutation can create hardlinks.
+    CurrentlyMergingPartsTagger(FutureMergedMutatedPartPtr future_part_, ReservationSharedPtr reservation, StorageMergeTree & storage_);
 
     /// The finalize() method acquires the `currently_processing_in_background_mutex` lock
     /// to remove the parts from the `currently_merging_mutating_parts` set.
     /// This might take a lot of time and it's important not to do it in the destructor.
     void finalize();
     ~CurrentlyMergingPartsTagger();
+
+private:
+    void tagParts(bool is_mutation);
 };
 
 using CurrentlyMergingPartsTaggerPtr = std::unique_ptr<CurrentlyMergingPartsTagger>;
