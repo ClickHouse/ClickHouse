@@ -7,6 +7,8 @@ cached after tail	id	80	100
 cached after tail	v	80	100
 wider	7350	49
 wider	7350	49
-cached after wider	id	50	100
-cached after wider	v	50	100
+cached after wider	id	50	80
+cached after wider	id	80	100
+cached after wider	v	50	80
+cached after wider	v	80	100
 hits and misses	4	6

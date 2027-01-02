@@ -7,7 +7,7 @@
 
 # A `Parquet` row group served from the columns cache is read in the blocks the settings ask for, not in
 # whole chunks of the cache: the rows of this file are wide, so `input_format_parquet_prefer_block_bytes`
-# asks for about 1250 of them, and the whole file of 50000 rows is a single chunk of the cache. A single
+# asks for about 2500 of them, and the whole file of 50000 rows is a single chunk of the cache. A single
 # block would be processed by a single thread.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -19,7 +19,7 @@ FILE_PATH="${USER_FILES_PATH}/${FILE}"
 
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO FUNCTION file('${FILE}', Parquet)
-    SELECT number AS id, arrayMap(x -> number * 100 + x, range(100)) AS a FROM numbers(50000)
+    SELECT number AS id, arrayMap(x -> number * 100 + x, range(50)) AS a FROM numbers(50000)
     SETTINGS output_format_parquet_row_group_size = 1000000, engine_file_truncate_on_insert = 1"
 # Only a file that has not been modified for a few seconds is cached.
 touch -d '1 minute ago' "${FILE_PATH}"

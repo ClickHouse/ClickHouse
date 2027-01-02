@@ -1,6 +1,9 @@
 -- Random settings limits: enable_writes_to_columns_cache=(0, 0)
 -- `apply_string_filters_during_scan` is not applied by a query that applies patch parts, also to a part that has no patches.
 
+-- The string filters are not applied when the read columns may be written to the columns cache,
+-- and the test checks whether they are applied.
+SET use_columns_cache = 0;
 SET apply_string_filters_during_scan = 1;
 
 DROP TABLE IF EXISTS t_string_filter_patch_parts;

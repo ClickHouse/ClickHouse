@@ -54,6 +54,7 @@ private:
     Chunk ready_chunk;
     bool reading = false;
     bool finished = false;
+    bool columns_cache_writes_finished = false;
 
     std::mutex read_progress_mutex;
     ReadProgressCounters read_progress;
