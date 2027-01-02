@@ -88,3 +88,17 @@ ALTER TABLE t_variant_cast UPDATE dst = CAST(src, 'Array(UInt64)'), dst2 = CAST(
 SELECT dst, dst2 FROM t_variant_cast;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_variant_cast' AND NOT is_done;
 DROP TABLE t_variant_cast;
+
+-- A scalar subquery in the predicate of a mutation being validated reads another table applying its pending mutation
+-- on the fly: that pending mutation is executed, not validated, so it converts by value.
+CREATE TABLE t_cast_source (src Variant(Array(Nullable(UInt64)), String), dst Array(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_cast_source (src) SELECT CAST([1, 2], 'Array(Nullable(UInt64))');
+SYSTEM STOP MERGES t_cast_source;
+ALTER TABLE t_cast_source UPDATE dst = CAST(src, 'Array(UInt64)') WHERE 1 SETTINGS mutations_sync = 0;
+CREATE TABLE t_cast_target (x UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_cast_target VALUES (0);
+ALTER TABLE t_cast_target UPDATE x = 1 WHERE (SELECT sum(length(dst)) FROM t_cast_source) = 2 SETTINGS apply_mutations_on_fly = 1, mutations_sync = 2;
+SELECT x FROM t_cast_target;
+SYSTEM START MERGES t_cast_source;
+DROP TABLE t_cast_target;
+DROP TABLE t_cast_source;
