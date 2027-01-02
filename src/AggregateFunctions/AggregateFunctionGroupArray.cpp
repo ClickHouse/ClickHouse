@@ -21,6 +21,7 @@
 
 #include <Common/ArenaAllocator.h>
 #include <Common/assert_cast.h>
+#include <Common/memcpySmall.h>
 #include <Common/thread_local_rng.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -140,7 +141,8 @@ struct GroupArrayNumericData<T, false>
 
     // Switch to ordinary Allocator after 4096 bytes to avoid fragmentation and trash in Arena
     using Allocator = MixedAlignedArenaAllocator<alignof(T), 4096>;
-    using Array = PODArray<T, 32, Allocator>;
+    static constexpr size_t initial_bytes = 32;
+    using Array = PODArray<T, initial_bytes, Allocator>;
 
     // For groupArrayLast()
     size_t total_values = 0;
@@ -157,6 +159,7 @@ class GroupArrayNumericImpl final
     : public IAggregateFunctionDataHelper<GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>, GroupArrayNumericImpl<T, Trait>>
 {
     using Data = GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>;
+    using Base = IAggregateFunctionDataHelper<Data, GroupArrayNumericImpl<T, Trait>>;
     static constexpr bool limit_num_elems = Trait::has_limit;
     UInt64 max_elems;
     std::optional<UInt64> seed;
@@ -235,6 +238,39 @@ public:
                     cur_elems.value[rnd] = row_value;
             }
         }
+    }
+
+    void addBatchSinglePlace( /// NOLINT
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** __restrict columns,
+        Arena * arena, ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (Trait::sampler == Sampler::NONE && !limit_num_elems)
+        {
+            if (if_argument_pos < 0)
+            {
+                if (row_begin >= row_end)
+                    return;
+                size_t count = row_end - row_begin;
+                auto & cur_elems = this->data(place);
+                auto & value = cur_elems.value;
+                size_t size = value.size();
+                size_t capacity = value.capacity();
+                /// Copies the range at once, into the capacity that `push_back` of each row would reach.
+                if (size + count > capacity)
+                {
+                    if (capacity == 0)
+                        capacity = integerRoundUp(Data::initial_bytes, sizeof(T)) / sizeof(T);
+                    while (capacity < size + count)
+                        capacity *= 2;
+                    value.reserve_exact(capacity, arena);
+                }
+                value.resize_assume_reserved(size + count);
+                memcpy(value.data() + size, storedValuesBegin<T>(*columns[0]) + row_begin * sizeof(T), count * sizeof(T));
+                cur_elems.total_values += count;
+                return;
+            }
+        }
+        Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
@@ -414,6 +450,25 @@ public:
     [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
 private:
+    /// Grows `values_to` for a state that does not fit: exactly for the rest of the batch once the values copied so far
+    /// reach 64 bytes per remaining state, else by doubling. Out of line, so that the copy loop keeps its registers.
+    NO_INLINE size_t growForStates(
+        IColumn & values_to, size_t num_values, size_t value_size, size_t capacity,
+        const AggregateDataPtr * begin, const AggregateDataPtr * end, size_t place_offset) const
+    {
+        const size_t needed = num_values + value_size;
+        if (needed * sizeof(T) >= static_cast<size_t>(end - begin) * 64)
+        {
+            size_t total_values = num_values;
+            for (const auto * it = begin; it != end; ++it)
+                total_values += this->data(*it + place_offset).value.size();
+            values_to.reserve(total_values);
+        }
+        else
+            values_to.reserve(std::max(needed, 2 * capacity));
+        return values_to.capacity();
+    }
+
     template <bool destroy>
     void insertResultsInto(size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to) const
     {
@@ -426,12 +481,23 @@ private:
         try
         {
             offsets_to.reserve(offsets_to.size() + (row_end - row_begin));
+            size_t capacity = values_to.capacity();
             for (; i < row_end; ++i)
             {
                 const auto & value = this->data(places[i] + place_offset).value;
-                if (!value.empty())
-                    memcpy(appendStoredValues<T>(values_to, num_values, value.size()), value.data(), value.size() * sizeof(T));
-                num_values += value.size();
+                const size_t size = value.size();
+                if (unlikely(num_values + size > capacity))
+                    capacity = growForStates(values_to, num_values, size, capacity, places + i, places + row_end, place_offset);
+                if (size)
+                {
+                    /// Most states hold a value or two: copy them inline, without a call to `memcpy`.
+                    char * dst = appendStoredValues<T>(values_to, num_values, size);
+                    if (size * sizeof(T) <= 16)
+                        memcpySmall(dst, value.data(), size * sizeof(T));
+                    else
+                        memcpy(dst, value.data(), size * sizeof(T));
+                }
+                num_values += size;
                 offsets_to.push_back(num_values);
                 if constexpr (destroy)
                     this->destroy(places[i] + place_offset);
