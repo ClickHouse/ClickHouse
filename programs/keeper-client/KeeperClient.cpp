@@ -23,6 +23,7 @@
 #include <Poco/Util/HelpFormatter.h>
 
 #include <Poco/Net/Context.h>
+#include <Poco/Net/DistrustedCertificates.h>
 #include <Poco/Net/SSLManager.h>
 #include <Poco/Net/AcceptCertificateHandler.h>
 #include <Poco/Net/RejectCertificateHandler.h>
@@ -699,6 +700,8 @@ void KeeperClient::connectToKeeper()
     /// This will handle a situation when clickhouse is running on the embedded config, but config.d folder is also present.
     ConfigProcessor::registerEmbeddedConfig("config.xml", "<clickhouse/>");
     auto clickhouse_config = config_processor.loadConfig();
+
+    Poco::Net::loadDistrustedPublicKeys(*clickhouse_config.configuration);
 
     Poco::Util::AbstractConfiguration::Keys keys;
     clickhouse_config.configuration->keys("zookeeper", keys);

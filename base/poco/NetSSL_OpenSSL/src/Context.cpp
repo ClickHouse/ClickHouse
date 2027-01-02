@@ -13,6 +13,7 @@
 
 
 #include "Poco/Net/Context.h"
+#include "Poco/Net/DistrustedCertificates.h"
 #include "Poco/Net/EmbeddedCertificates.h"
 #include "Poco/Net/SSLManager.h"
 #include "Poco/Net/SSLException.h"
@@ -363,6 +364,18 @@ static int poco_load_embedded_certificates(SSL_CTX * ctx, Context::CAPaths & caP
 
 void Context::init(const Params& params)
 {
+	/// `appConfig` throws without an application (library use): then only an explicit load applies.
+	Poco::Util::AbstractConfiguration * config = nullptr;
+	try
+	{
+		config = &SSLManager::appConfig();
+	}
+	catch (Poco::IllegalStateException &) // NOLINT(bugprone-empty-catch)
+	{
+	}
+	if (config)
+		loadDistrustedPublicKeys(*config, /* only_if_not_loaded = */ true);
+
 	createSSLContext();
 
 	try

@@ -53,8 +53,10 @@
 
 
 #include <Poco/Net/Context.h>
+#include <Poco/Net/DistrustedCertificates.h>
 #include <Poco/Net/SecureServerSocket.h>
 #include <Server/CertificateReloader.h>
+#include <base/argsToConfig.h>
 
 #include <Server/ProtocolServerAdapter.h>
 #include <Server/KeeperTCPHandlerFactory.h>
@@ -645,6 +647,13 @@ try
         unused_event,
         [&](ConfigurationPtr loaded_config, bool /* initial_loading */)
         {
+            /// From the file with the command line on top, as `config()` will see it, and before `config().replace`:
+            /// an invalid entry rejects the reload.
+            Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
+            file_and_command_line->add(loaded_config, PRIO_DEFAULT);
+            argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
+            Poco::Net::loadDistrustedPublicKeys(*file_and_command_line);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             updateLevels(config(), logger());

@@ -1,5 +1,6 @@
 <clickhouse>
     <https_port>8443</https_port>
+    <tcp_port_secure>9440</tcp_port_secure>
 
     <!-- ca.crt, node.crt and node.key are overwritten by the test to rotate certificates. -->
     <openSSL replace="replace">

@@ -9,6 +9,7 @@
 #include <openssl/evp.h>
 #include <openssl/provider.h>
 #include <openssl/ssl.h>
+#include <Poco/Net/DistrustedCertificates.h>
 
 
 namespace DB
@@ -61,6 +62,8 @@ void OpenSSLInitializer::initialize()
 
         if (OPENSSL_init_ssl(openssl_flags, nullptr) == 0)
             throw std::runtime_error(fmt::format("Failed to load OpenSSL config. {}", getOpenSSLErrors()));
+
+        Poco::Net::installDistrustedCertificateCheck();
 
         default_provider = OSSL_PROVIDER_load(nullptr, "default");
         if (!default_provider)

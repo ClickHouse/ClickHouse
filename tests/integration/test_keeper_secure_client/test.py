@@ -84,3 +84,42 @@ def test_keeper_client_four_letter_word_secure_node(started_cluster):
         privileged=True,
     )
     assert data.strip() == "imok"
+
+
+def test_keeper_client_distrusted_public_keys(started_cluster):
+    # keeper-client applies the distrusted keys of the file it reads the connection from.
+    key = node3.exec_in_container(
+        [
+            "bash",
+            "-c",
+            "openssl x509 -in /etc/clickhouse-server/config.d/server.crt -pubkey -noout"
+            " | openssl pkey -pubin -outform der | openssl dgst -sha256 -r | cut -d' ' -f1",
+        ]
+    ).strip()
+    assert len(key) == 64
+
+    def run(distrusted):
+        config = (
+            "<clickhouse><zookeeper><node><host>node1</host><port>10181</port><secure>1</secure></node></zookeeper>"
+            f"<openSSL><distrustedPublicKeys><sha256>{distrusted}</sha256></distrustedPublicKeys></openSSL></clickhouse>"
+        )
+        return (
+            node3.exec_in_container(
+                [
+                    "bash",
+                    "-c",
+                    f"echo '{config}' > /tmp/keeper_client_distrusted.xml && "
+                    "clickhouse keeper-client -c /tmp/keeper_client_distrusted.xml "
+                    "--tls-ca-file /etc/clickhouse-server/config.d/server.crt -q 'flwc ruok' 2>&1; echo rc=$?",
+                ],
+                privileged=True,
+            )
+            .strip()
+            .splitlines()
+        )
+
+    listed = run(key)
+    assert listed[-1] != "rc=0" and "imok" not in listed, listed
+    assert any("certificate verify failed" in line for line in listed), listed
+
+    assert run("0" * 64)[-2:] == ["imok", "rc=0"]

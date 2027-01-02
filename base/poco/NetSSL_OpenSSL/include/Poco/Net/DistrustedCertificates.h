@@ -21,20 +21,38 @@
 
 namespace Poco
 {
+namespace Util
+{
+    class AbstractConfiguration;
+}
+
 namespace Net
 {
 
 
-    NetSSL_API int checkDistrustedCertificate(X509 * certificate);
+    NetSSL_API int checkDistrustedCertificate(const X509 * certificate) noexcept;
     /// Checks the certificate against the list of distrusted public keys built into
-    /// the binary, and returns `X509_V_OK` if it is not on the list, `X509_V_ERR_CERT_REVOKED`
-    /// if it is, or another `X509_V_ERR_*` code if the check itself failed.
+    /// the binary and the configured one (loaded from the configuration of the application on first use), and returns
+    /// `X509_V_OK` if it is on neither list, `X509_V_ERR_CERT_REVOKED` if it is, or another `X509_V_ERR_*` code if the check itself failed.
     ///
-    /// The list contains the keys of CA certificates that must not be trusted even if
+    /// The lists contain the keys of CA certificates that must not be trusted even if
     /// the trust store of the operating system still contains them, e.g. because their
     /// private keys are compromised. A key is identified by the SHA-256 of its DER-encoded
     /// `SubjectPublicKeyInfo`, so that every certificate of the same key is rejected,
     /// including cross-signed ones.
+
+    NetSSL_API void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded = false);
+    /// Replaces the configured list with `openSSL.distrustedPublicKeys`: one `sha256` element of 64 hexadecimal digits per key,
+    /// absent or empty clears it. Throws `SSLException` on anything else, also on `from_zk` or `encrypted_by`, and keeps the current list.
+
+    NetSSL_API void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config);
+
+    NetSSL_API void checkDistrustedPublicKeysNotFromZooKeeper(
+        const Poco::Util::AbstractConfiguration & without_zookeeper, const Poco::Util::AbstractConfiguration & with_zookeeper);
+    /// Throws `SSLException` if `openSSL.distrustedPublicKeys` differs between the two configurations.
+
+    NetSSL_API void installDistrustedCertificateCheck();
+    /// Makes OpenSSL apply `checkDistrustedCertificate` to every certificate it verifies. Call it before other threads exist.
 
 
 }

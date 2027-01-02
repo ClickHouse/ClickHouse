@@ -4,6 +4,7 @@
     <keeper_server>
         <use_cluster>0</use_cluster>
         <tcp_port>9181</tcp_port>
+        <tcp_port_secure>9281</tcp_port_secure>
         <server_id>1</server_id>
         <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
         <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
