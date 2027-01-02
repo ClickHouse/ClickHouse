@@ -944,16 +944,19 @@ static void checkAccessRightsForFilter(const QueryTreeNodePtr & filter_query_tre
 
 ContextPtr getContextForAdditionalTableFilter(const ContextPtr & context)
 {
-    const String database = context->getDatabaseOfAdditionalTableFilters();
-    if (database == context->getCurrentDatabase())
+    const auto scope = context->getAdditionalTableFiltersScope();
+    if (!scope)
         return context;
 
     /// Everything that the filter resolves against the current database - the tables of its subqueries, the
     /// dictionaries of `dictGet`, `currentDatabase` in any spelling, including inside a SQL UDF or a computed
     /// argument - must mean the same as for the reader. So the filter is analyzed with the database of the reader
-    /// as the current one, rather than rewritten, which could not see through all of these.
+    /// as the current one, rather than rewritten, which could not see through all of these. The same holds for the
+    /// settings the filter depends on, as `getSetting('transform_null_in')` or `enable_case_insensitive_syntax`: the
+    /// filter is analyzed with the settings of the reader, not with the settings a default of the storage is.
     auto filter_context = Context::createCopy(context);
-    filter_context->setCurrentDatabaseUnchecked(database);
+    filter_context->setSettings(*scope->settings);
+    filter_context->setCurrentDatabaseUnchecked(scope->database);
     return filter_context;
 }
 

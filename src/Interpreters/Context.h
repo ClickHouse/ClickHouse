@@ -227,6 +227,16 @@ class ICompressionCodec;
 class AccessControl;
 class GSSAcceptorContext;
 struct Settings;
+
+/// The database and the settings that the `additional_table_filters` of a query are analyzed with, when they are applied
+/// on behalf of it in another context: a default expression of a column that reads a table (`x IN table`) is evaluated
+/// with the current database and the settings of the storage, while the filters belong to the reading query.
+struct AdditionalTableFiltersScope
+{
+    String database;
+    std::shared_ptr<const Settings> settings;
+};
+using AdditionalTableFiltersScopePtr = std::shared_ptr<const AdditionalTableFiltersScope>;
 struct SettingChange;
 class SettingsChanges;
 struct NestedQuerySettings;
@@ -441,8 +451,8 @@ protected:
     mutable std::shared_ptr<const ContextAccess> access;
     mutable bool need_recalculate_access = true;
     String current_database;
-    /// See `Context::getDatabaseOfAdditionalTableFilters`. Empty if it is the current database.
-    String additional_table_filters_database;
+    /// See `Context::getAdditionalTableFiltersScope`. Null if the filters are analyzed with this context.
+    AdditionalTableFiltersScopePtr additional_table_filters_scope;
     /// See `Context::setSettingLimitingParallelism`: the values assigned to the settings limiting the parallelism,
     /// and the values they replaced, in the order of the assignments. Null if there are none.
     std::shared_ptr<const SettingsChanges> parallelism_assigned_settings;
@@ -1450,7 +1460,12 @@ public:
     /// a default expression of a column that reads a table (`x IN table`) is evaluated with the current database of
     /// the storage, while the filters name the tables as the reading query sees them.
     String getDatabaseOfAdditionalTableFilters() const;
-    void setDatabaseOfAdditionalTableFilters(const String & name);
+
+    /// The database and the settings of the query that the `additional_table_filters` belong to, if it is not this
+    /// context: the filters must mean the same as when that query reads a table directly, including the settings
+    /// they depend on, such as `getSetting`, or `enable_case_insensitive_syntax` in the matching of their keys.
+    AdditionalTableFiltersScopePtr getAdditionalTableFiltersScope() const;
+    void setAdditionalTableFiltersScope(AdditionalTableFiltersScopePtr scope);
 
     String getCurrentQueryId() const { return client_info.current_query_id; }
 

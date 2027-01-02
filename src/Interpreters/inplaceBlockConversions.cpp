@@ -869,6 +869,8 @@ private:
         Settings settings;
         /// The database that the unqualified names of `additional_table_filters` refer to, if there are filters.
         String additional_table_filters_database;
+        /// The settings the filters are analyzed with, if there are filters and they are not the settings above.
+        std::shared_ptr<const Settings> additional_table_filters_settings;
         /// The current database of the reader. The names in the definitions of tables and views are qualified when
         /// they are created, and the readers of `MergeTree` evaluate the defaults with the current database of the
         /// storage context, which is the same for all tables, but the planning of a set still depends on it, as in a
@@ -882,6 +884,9 @@ private:
             /// make the child differ from a reader that has the same value by default.
             return access == other.access && constraints == other.constraints && settings.hasSameValues(other.settings)
                 && additional_table_filters_database == other.additional_table_filters_database
+                && (additional_table_filters_settings == other.additional_table_filters_settings
+                    || (additional_table_filters_settings && other.additional_table_filters_settings
+                        && additional_table_filters_settings->hasSameValues(*other.additional_table_filters_settings)))
                 && current_database == other.current_database;
         }
     };
@@ -891,10 +896,15 @@ private:
         Settings settings = context->getSettingsCopy();
         context->undoSettingsLimitingParallelism(settings);
         String additional_table_filters_database;
+        std::shared_ptr<const Settings> additional_table_filters_settings;
         if (!settings[Setting::additional_table_filters].value.empty())
+        {
             additional_table_filters_database = context->getDatabaseOfAdditionalTableFilters();
+            if (auto scope = context->getAdditionalTableFiltersScope())
+                additional_table_filters_settings = scope->settings;
+        }
         return {context->getAccess()->getParams(), context->getSettingsConstraintsAndCurrentProfiles(), std::move(settings),
-            std::move(additional_table_filters_database), context->getCurrentDatabase()};
+            std::move(additional_table_filters_database), std::move(additional_table_filters_settings), context->getCurrentDatabase()};
     }
 
     [[nodiscard]] const PreparedSets * findSets(const Identity & identity) const TSA_REQUIRES(mutex)

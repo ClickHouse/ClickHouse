@@ -122,8 +122,9 @@ NameSet checkAccessRights(
 /// A filter of `additional_table_filters` names tables, dictionaries and the current database relative to
 /// `Context::getDatabaseOfAdditionalTableFilters`, which differs from the current database of `context` when a default
 /// of a table reads other tables (`DEFAULT x IN table`) on behalf of a reader in another database. Return the context
-/// to analyze such a filter with, so that the filter means the same as for the reader, while the default itself is
-/// resolved in the database of its table.
+/// to analyze such a filter with, with the database and the settings of the reader (`Context::getAdditionalTableFiltersScope`),
+/// so that the filter means the same as for the reader, while the default itself is resolved in the database of its table
+/// and with the settings of the storage.
 ContextPtr getContextForAdditionalTableFilter(const ContextPtr & context);
 
 /// Throw `NOT_IMPLEMENTED` if `context` has `additional_table_filters` that refer to a database other than its current

@@ -1252,17 +1252,19 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     if (query_context->ignoresAdditionalTableFilters(*storage))
         return;
 
-    const auto & settings = query_context->getSettingsRef();
-
-    auto const & additional_filters = settings[Setting::additional_table_filters].value;
-    if (additional_filters.empty())
+    if (query_context->getSettingsRef()[Setting::additional_table_filters].value.empty())
         return;
+
+    /// The filters are matched and parsed with the settings of the query they belong to, see `getContextForAdditionalTableFilter`.
+    const auto filter_context = getContextForAdditionalTableFilter(query_context);
+    const auto & settings = filter_context->getSettingsRef();
+    auto const & additional_filters = settings[Setting::additional_table_filters].value;
 
     auto const & storage_id = storage->getStorageID();
 
     /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
     /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
-    const bool ignore_case = query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+    const bool ignore_case = settings[Setting::enable_case_insensitive_syntax];
     auto names_equal = [ignore_case](std::string_view a, std::string_view b)
     {
         return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
@@ -1275,7 +1277,7 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
         auto const & filter = tuple.at(1).safeGet<String>();
 
         if (names_equal(table, table_expression_alias) ||
-            (names_equal(table, storage_id.getTableName()) && names_equal(query_context->getDatabaseOfAdditionalTableFilters(), storage_id.getDatabaseName())) ||
+            (names_equal(table, storage_id.getTableName()) && names_equal(filter_context->getCurrentDatabase(), storage_id.getDatabaseName())) ||
             (names_equal(table, storage_id.getFullNameNotQuoted())))
         {
             ParserExpression parser;

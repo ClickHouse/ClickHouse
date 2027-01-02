@@ -4781,13 +4781,19 @@ String Context::getCurrentDatabase() const
 String Context::getDatabaseOfAdditionalTableFilters() const
 {
     SharedLockGuard lock(mutex);
-    return additional_table_filters_database.empty() ? current_database : additional_table_filters_database;
+    return additional_table_filters_scope ? additional_table_filters_scope->database : current_database;
 }
 
-void Context::setDatabaseOfAdditionalTableFilters(const String & name)
+AdditionalTableFiltersScopePtr Context::getAdditionalTableFiltersScope() const
+{
+    SharedLockGuard lock(mutex);
+    return additional_table_filters_scope;
+}
+
+void Context::setAdditionalTableFiltersScope(AdditionalTableFiltersScopePtr scope)
 {
     std::lock_guard lock(mutex);
-    additional_table_filters_database = name;
+    additional_table_filters_scope = std::move(scope);
 }
 
 

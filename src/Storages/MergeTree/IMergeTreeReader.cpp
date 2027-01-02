@@ -51,6 +51,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 readonly;
 }
 
@@ -645,12 +646,23 @@ ContextPtr IMergeTreeReader::createContextForDefaultExpressions() const
         /// undo. A filter names a table by its alias or relative to the current database of the reading query,
         /// while a default is evaluated with the current database of the storage, so the context remembers the
         /// database the filters refer to instead of rewriting their keys, which cannot tell a table from an alias.
+        /// It also remembers the settings of the reading query, as a filter may depend on them, as with `getSetting`
+        /// or `enable_case_insensitive_syntax`, while a default is evaluated with the settings of the storage.
         default_expressions_settings.set("additional_table_filters", reader_settings.get("additional_table_filters"));
         keepReaderSettingsConstraints(default_expressions_settings, *settings.read_context);
-        const String additional_table_filters_database = settings.read_context->getDatabaseOfAdditionalTableFilters();
+        AdditionalTableFiltersScopePtr additional_table_filters_scope = settings.read_context->getAdditionalTableFiltersScope();
+        if (!additional_table_filters_scope && !reader_settings[Setting::additional_table_filters].value.empty())
+        {
+            /// A `Merge` table limits the parallelism of reading each of its children, which does not change what
+            /// a filter means, so that the children share the sets of the defaults, see `DefaultExpressionsSets`.
+            auto filters_settings = std::make_shared<Settings>(reader_settings);
+            settings.read_context->undoSettingsLimitingParallelism(*filters_settings);
+            additional_table_filters_scope = std::make_shared<AdditionalTableFiltersScope>(
+                AdditionalTableFiltersScope{settings.read_context->getCurrentDatabase(), std::move(filters_settings)});
+        }
         context_copy->setSettings(default_expressions_settings);
         context_copy->setCurrentDatabaseUnchecked(storage_context->getCurrentDatabase());
-        context_copy->setDatabaseOfAdditionalTableFilters(additional_table_filters_database);
+        context_copy->setAdditionalTableFiltersScope(std::move(additional_table_filters_scope));
     }
     else
     {
