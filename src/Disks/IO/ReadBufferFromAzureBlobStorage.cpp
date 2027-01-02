@@ -96,6 +96,7 @@ ReadBufferFromAzureBlobStorage::ReadBufferFromAzureBlobStorage(
     , restricted_seek(restricted_seek_)
     , read_until_position(read_until_position_)
     , expected_etag(quotedETag(std::move(expected_etag_)))
+    , expected_blob_size(file_size_)
     , last_object_metadata(std::make_unique<std::optional<ObjectMetadata>>())
     , blob_storage_log(std::move(blob_storage_log_))
     , container_for_logging(std::move(container_for_logging_))
@@ -400,7 +401,7 @@ void ReadBufferFromAzureBlobStorage::initialize(size_t attempt)
 
             auto download_response = getBlobClient().Download(download_options, azure_context);
             checkReturnedRange(download_response.Value, offset, path);
-            checkReturnedGeneration(download_response.Value.Details);
+            checkReturnedGeneration(download_response.Value);
 
             setMetadataFromResponse(download_response.Value.Details, download_response.Value.BlobSize);
             blob_size_from_response = static_cast<size_t>(std::max<int64_t>(download_response.Value.BlobSize, 0));
@@ -515,8 +516,16 @@ void ReadBufferFromAzureBlobStorage::setAccessConditions(Azure::Storage::Blobs::
         download_options.AccessConditions.IfMatch = Azure::ETag(expected_etag);
 }
 
-void ReadBufferFromAzureBlobStorage::checkReturnedGeneration(const Azure::Storage::Blobs::Models::DownloadBlobDetails & details) const
+void ReadBufferFromAzureBlobStorage::checkReturnedGeneration(const Azure::Storage::Blobs::Models::DownloadBlobResult & result) const
 {
+    /// Disk metadata can carry the old size without an `ETag`. Even a successful range
+    /// response would then silently return just a prefix of a larger replacement.
+    if (expected_blob_size && result.BlobSize != static_cast<int64_t>(*expected_blob_size))
+        throw Exception(
+            ErrorCodes::AZURE_OBJECT_CHANGED_DURING_READ,
+            "Azure blob {} changed size from {} to {} during read", path, *expected_blob_size, result.BlobSize);
+
+    const auto & details = result.Details;
     if (expected_etag.empty())
         return;
 
@@ -595,7 +604,7 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
 
             auto download_response = getBlobClient().Download(download_options, azure_context);
             checkReturnedRange(download_response.Value, range_begin, path);
-            checkReturnedGeneration(download_response.Value.Details);
+            checkReturnedGeneration(download_response.Value);
 
             /// Time-to-first-byte: just the `Download` API call, not data transfer.
             const UInt64 time_to_first_byte_microseconds = blob_log_watch.elapsedMicroseconds();

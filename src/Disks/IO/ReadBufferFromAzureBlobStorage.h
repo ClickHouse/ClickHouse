@@ -101,7 +101,7 @@ private:
 
     /// Rejects a response whose `ETag` differs from `expected_etag`: an endpoint that ignored the
     /// `If-Match` condition must not be able to hand out the bytes of another generation.
-    void checkReturnedGeneration(const Azure::Storage::Blobs::Models::DownloadBlobDetails & details) const;
+    void checkReturnedGeneration(const Azure::Storage::Blobs::Models::DownloadBlobResult & result) const;
 
     /// Turns the `412 Precondition Failed` that the `If-Match` condition produces into
     /// `AZURE_OBJECT_CHANGED_DURING_READ`, which is never retried.
@@ -142,6 +142,8 @@ private:
     /// So, as `ReadBufferFromS3` does, each download is pinned to it with `If-Match` and the `ETag`
     /// of the response is checked against it. Kept in the spelling of `quotedETag`.
     const String expected_etag;
+    /// The full size recorded by the caller, independent of a subrange requested later.
+    const std::optional<size_t> expected_blob_size;
 
     off_t offset = 0;
     size_t total_size{};
