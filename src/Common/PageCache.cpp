@@ -13,6 +13,7 @@
 #include <Common/SipHash.h>
 #include <Common/CurrentMetrics.h>
 
+#include <algorithm>
 
 namespace CurrentMetrics
 {
@@ -224,6 +225,17 @@ void PageCache::clear()
     MemoryTrackerBlockerInThread blocker(VariableContext::Global);
     for (const auto & shard : shards)
         shard->clear();
+}
+
+void PageCache::removeEntriesUnderPaths(const std::vector<std::string> & paths)
+{
+    MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+    std::function<bool(const Key &, const MappedPtr &)> predicate = [&](const Key &, const MappedPtr & cell)
+    {
+        return std::ranges::any_of(paths, [&](const std::string & path) { return cell->file.path.contains(path); });
+    };
+    for (const auto & shard : shards)
+        shard->remove(predicate);
 }
 
 size_t PageCache::sizeInBytes() const
