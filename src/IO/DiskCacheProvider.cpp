@@ -468,7 +468,7 @@ bool DiskCacheWriter::tryWriteToSegment(FileSegment & file_segment, char * data,
     catch (ErrnoException & e)
     {
         const int code = e.getErrno();
-        const bool is_no_space_left = code == 28 || code == 122;
+        const bool is_no_space_left = isNoSpaceLeftOnDevice(code);
         chassert(file_segment.state() == FileSegmentState::PARTIALLY_DOWNLOADED_NO_CONTINUATION);
         if (is_no_space_left)
         {
@@ -518,11 +518,13 @@ DiskCacheProvider::DiskCacheProvider(
     FileCachePtr cache_,
     const FilesystemCacheSettings & cache_settings_,
     ThrottlerPtr local_throttler_,
+    const String & storage_hash_,
     std::optional<FileCacheKey> custom_cache_key_,
     std::optional<FileCacheOriginInfo> custom_origin_)
     : cache(std::move(cache_))
     , cache_settings(cache_settings_)
     , local_throttler(std::move(local_throttler_))
+    , storage_hash(storage_hash_)
     , custom_cache_key(std::move(custom_cache_key_))
     , custom_origin(std::move(custom_origin_))
     /// 16 keep-alive anchors, untracked metrics; `EqualWeightFunction` makes the
@@ -553,7 +555,7 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
     if (ask_hi_obj <= ask_lo_obj)
         return out;
 
-    auto resolved_key = custom_cache_key.value_or(FileCacheKey::fromPath(object.remote_path));
+    auto resolved_key = custom_cache_key.value_or(FileCacheKey::fromObject(storage_hash, object.remote_path));
     auto resolved_origin = custom_origin.value_or(cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
     /// A hit over a segment's committed prefix `[seg_left, committed_end)`: a reader on that segment's
@@ -619,12 +621,21 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         return out;
     }
 
-    /// One transaction over the (object-clamped) ask: existing segments come
-    /// back whole, virgin territory comes back as demand-shaped segments cut by
-    /// the cache's `splitRange` on its own grid - the edge overhang is the
-    /// grid rounding `getOrSet` itself applies.
+    /// One transaction over the (object-clamped) ask: existing segments come back whole, new ones at most one cell each.
     CreateFileSegmentSettings create_settings;
     create_settings.temporary = cache_settings.cache_temporarily;
+
+    /// The read bounds in this object's offsets: the alignment does not create segments past the range the
+    /// reader stays within, so a narrow read does not download and cache the neighbours it rounds out to.
+    std::optional<FileSegment::Range> alignment_bounds;
+    if (read_bounds)
+    {
+        const size_t lo = read_bounds->first > object_file_offset ? read_bounds->first - object_file_offset : 0;
+        const size_t hi = read_bounds->second > object_file_offset ? std::min(read_bounds->second - object_file_offset, object_size) : 0;
+        if (lo < hi)
+            alignment_bounds.emplace(lo, hi - 1);
+    }
+
     auto got_holder = cache->getOrSet(
         resolved_key,
         ask_lo_obj,
@@ -633,7 +644,9 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         create_settings,
         /*file_segments_limit=*/0,
         resolved_origin,
-        cache_settings.boundary_alignment);
+        cache_settings.boundary_alignment,
+        /*split_into_cells=*/true,
+        alignment_bounds);
 
     /// A miss over the segment's WHOLE extent, carrying an OPEN writer on the same single-segment
     /// holder as the prefix hit (a partial segment shares the holder). The writer appends from the

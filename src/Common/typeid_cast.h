@@ -27,13 +27,17 @@ template <typename T> class intrusive_ptr;
 }
 
 
+/// clang cannot verify the attribute through the casts in the body.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunknown-warning-option"
+#pragma clang diagnostic ignored "-Wlifetime-safety-lifetimebound-violation"
 /** Checks type by comparing typeid.
   * The exact match of the type is checked. That is, cast to the ancestor will be unsuccessful.
   * In the rest, behaves like a dynamic_cast.
   */
 template <typename To, typename From>
 requires std::is_reference_v<To>
-To typeid_cast(From & from) noexcept(false)
+To typeid_cast(From & from [[clang::lifetimebound]]) noexcept(false)
 {
     if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cvref_t<To>>)
         return static_cast<To>(from);
@@ -49,7 +53,7 @@ To typeid_cast(From & from) noexcept(false)
 
 template <typename To, typename From>
 requires std::is_pointer_v<To>
-To typeid_cast(From * from) noexcept
+To typeid_cast(From * from [[clang::lifetimebound]]) noexcept
 {
     if constexpr (std::is_same_v<std::remove_cv_t<From>, std::remove_cv_t<std::remove_pointer_t<To>>>)
         return static_cast<To>(from);
@@ -60,6 +64,7 @@ To typeid_cast(From * from) noexcept
         return nullptr;
     }
 }
+#pragma clang diagnostic pop
 
 namespace detail
 {

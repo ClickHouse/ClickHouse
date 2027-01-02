@@ -137,7 +137,7 @@ void MergePlainMergeTreeTask::prepare()
     if (metadata_snapshot->hasUniqueKey())
     {
         const MergeTreeTransactionPtr query_txn = txn_holder.getTransaction() ? nullptr : txn;
-        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE", future_part->parts);
+        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE");
         txn = txn_holder.getTransaction();
     }
 
@@ -187,6 +187,13 @@ void MergePlainMergeTreeTask::finish()
     new_part = merge_task->takeResultPart();
     new_part->getDataPartStorage().commitTransaction();
 
+    /// Under `leader_election`, enforce the writable-leader check BEFORE the rename inside
+    /// `renameMergedTemporaryPart` publishes the covering part on shared storage. `transaction.commit`
+    /// re-checks the lease, but by then the rename has already happened, so a node that lost
+    /// leadership during the merge could leave a covering part a new leader then activates.
+    if (storage.hasLeaderElection())
+        storage.assertNotReadonly();
+
     if (metadata_snapshot->hasUniqueKey())
     {
         /// Holds open the window between the merge's snapshot and its commit, where a kill is a late one.
@@ -197,8 +204,11 @@ void MergePlainMergeTreeTask::finish()
             {.transaction = txn_holder,
             .source_parts = future_part->parts,
             .merged_part = new_part,
-            .read_snapshot = merge_task->getDeleteBitmapSnapshot(),
-            .merged_part_offsets = merge_task->getUniqueKeyMergedPartOffsets()});
+            .merge_task = merge_task.get(),
+            .publish = [&](const MergeTreeTransactionPtr & commit_txn)
+            {
+                storage.publishUniqueKeyMerge(new_part, future_part->parts, commit_txn);
+            }});
         /// Committed or rolled back already, so the commit below is the stock path's alone.
         txn_holder = {};
     }

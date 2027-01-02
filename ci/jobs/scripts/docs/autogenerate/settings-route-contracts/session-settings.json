@@ -255,6 +255,7 @@
     {"prefix":"move","mode":"token","target":"/reference/settings/session-settings/move"},
     {"prefix":"read","mode":"token","target":"/reference/settings/session-settings/read"},
     {"prefix":"send","mode":"token","target":"/reference/settings/session-settings/send"},
+    {"prefix":"sftp","mode":"token","target":"/reference/settings/session-settings/sftp"},
     {"prefix":"show","mode":"token","target":"/reference/settings/session-settings/show"},
     {"prefix":"log","mode":"token","target":"/reference/settings/session-settings/log"},
     {"prefix":"max","mode":"token","target":"/reference/settings/session-settings/max"},

@@ -1,7 +1,6 @@
 ---
 title: 'How to rename a column that is part of the sorting key or primary key'
 sidebarTitle: 'Rename a key column with an ALIAS column'
-slug: /resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column
 description: 'A column used in ORDER BY, PRIMARY KEY or PARTITION BY cannot be renamed. Add an ALIAS column to query it under a new name without rewriting data, and keep using the primary index.'
 doc_type: 'guide'
 date: 2026-12-01
@@ -79,7 +78,7 @@ ReadFromMergeTree (default.app_logs)
    Parts: 1 | Granules: 3
    Output: ts, message
    Prewhere filter
-   Prewhere filter column:  svc = 'search'
+   Prewhere filter column: svc = 'search'
    Indexes:
      PrimaryKey
        Keys:

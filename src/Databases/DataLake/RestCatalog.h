@@ -62,6 +62,8 @@ public:
 
     std::optional<StorageType> getStorageType() const override;
 
+    std::string getStorageEndpoint() const override;
+
     DB::DatabaseDataLakeCatalogType getCatalogType() const override
     {
         return DB::DatabaseDataLakeCatalogType::ICEBERG_REST;
@@ -106,8 +108,10 @@ public:
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
+    /// Loads the table again to get new vended credentials. `std::nullopt` if the catalog gives none.
+    std::optional<DB::StorageCredentials> fetchVendedCredentials(const String & namespace_name, const String & table_name) const;
+
+    void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
 
     struct Config
     {
@@ -122,6 +126,8 @@ public:
         std::string override_snapshot_loading_mode;
         /// `uri` of the `overrides` with `v1` appended, if it is on the scheme, host and port of `base_url`.
         std::filesystem::path uri;
+        /// `s3.endpoint`, the one from `overrides` takes precedence over the one from `defaults`.
+        std::string storage_endpoint;
 
         [[nodiscard]] std::string toString() const;
     };
@@ -189,6 +195,7 @@ protected:
     std::string oauth_server_uri;
     bool oauth_server_use_request_body;
     bool flat_namespaces = false;
+    bool vended_credentials = true;
     const DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode;
     mutable MultiVersion<AccessToken> access_token;
 
@@ -198,7 +205,7 @@ protected:
     /// request never mixes the endpoint of one state version with the auth of another.
     /// Virtual so `S3TablesCatalog` can override the network primitive for SigV4 signing;
     /// default arguments are therefore omitted (clang-tidy `google-default-arguments`).
-    virtual DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
+    virtual std::unique_ptr<DB::ReadBuffer> createReadBuffer(
         const CatalogState & catalog_state,
         const std::string & endpoint,
         const Poco::URI::QueryParameters & params,
@@ -262,7 +269,9 @@ protected:
         bool ignore_result,
         bool allow_retries) const;
 
-    std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
+    class VendedCredentialsSource;
+
+    std::pair<std::optional<DB::StorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
 
     AccessToken retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const;
 

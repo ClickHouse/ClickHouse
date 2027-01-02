@@ -8,7 +8,6 @@
 #include <Poco/JSON/Object.h>
 
 #include <limits>
-#include <sstream>
 
 namespace DB
 {
@@ -65,9 +64,7 @@ size_t PuffinWriter::finalize()
     footer_json.set("blobs", blobs_json);
     footer_json.set("properties", file_properties_json);
 
-    std::ostringstream payload_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    footer_json.stringify(payload_stream);
-    const String payload = payload_stream.str();
+    const String payload = footer_json.stringify();
     if (payload.size() > static_cast<size_t>(std::numeric_limits<Int32>::max()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Puffin footer of {} bytes is too large", payload.size());
 

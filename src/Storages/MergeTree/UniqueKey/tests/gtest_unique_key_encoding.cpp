@@ -1175,12 +1175,9 @@ TEST(UniqueKeyEncoding, DISABLED_MicrobenchCompoundUInt64String1M)
 }
 
 /// ---------- unsupported-type rejection ----------
-/// `UniqueKeyEncoding` does not yet implement Array / Tuple.
-/// The DDL surface accepts bare column identifiers
-/// without filtering by data type, so the encoder is the contract that
-/// rejects these — `encodeBlock` throws `NOT_IMPLEMENTED`. Pin the
-/// specific error code here so a future encoder addition is forced to
-/// update this test.
+/// `UniqueKeyEncoding` does not implement Array / Tuple: `encodeBlock` throws
+/// `NOT_IMPLEMENTED`, which `checkTypeIsSupported` turns into a `CREATE TABLE`
+/// error. Pin the error code so a future encoder addition updates this test.
 
 namespace DB
 {

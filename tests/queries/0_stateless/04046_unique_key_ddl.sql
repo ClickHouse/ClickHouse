@@ -101,13 +101,13 @@ ORDER BY (b); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE uk_t (id UInt64, a UInt64 ALIAS id + 1)
 ENGINE = MergeTree
 UNIQUE KEY (a)
-ORDER BY (id); -- { serverError BAD_ARGUMENTS }
+ORDER BY (id); -- { serverError UNKNOWN_IDENTIFIER }
 
 -- 7f. UNIQUE KEY on an EPHEMERAL column is rejected for the same reason.
 CREATE TABLE uk_t (id UInt64, e UInt64 EPHEMERAL)
 ENGINE = MergeTree
 UNIQUE KEY (e)
-ORDER BY (id); -- { serverError BAD_ARGUMENTS }
+ORDER BY (id); -- { serverError UNKNOWN_IDENTIFIER }
 
 -- 7g. UNIQUE KEY on a virtual column (e.g. `_part`) is rejected. Virtual columns
 -- are not in the stored block; `getKeyFromAST` resolves against physical + virtual,
@@ -328,6 +328,14 @@ INSERT INTO uk_src_for_plain VALUES (1, 10, 'a');
 ALTER TABLE plain_dst_from_uk ATTACH PARTITION 10 FROM uk_src_for_plain;  -- { serverError SUPPORT_IS_DISABLED }
 ALTER TABLE plain_dst_from_uk REPLACE PARTITION 10 FROM uk_src_for_plain; -- { serverError SUPPORT_IS_DISABLED }
 
+CREATE TABLE replicated_dst_from_uk (id UInt64, user_id UInt32, v String)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/04046/replicated_dst_from_uk', '1')
+PARTITION BY user_id
+ORDER BY (id, user_id)
+SETTINGS storage_policy = 'default';
+ALTER TABLE replicated_dst_from_uk REPLACE PARTITION 10 FROM uk_src_for_plain; -- { serverError SUPPORT_IS_DISABLED }
+DROP TABLE replicated_dst_from_uk SYNC;
+
 -- 22. Regression for https://github.com/ClickHouse/ClickHouse/issues/104963:
 -- CREATE combining UNIQUE KEY and TTL aborted the debug server with `Inconsistent
 -- AST formatting` (ParserStorage::parseImpl / ASTStorage::clone / formatImpl set
@@ -340,9 +348,9 @@ DROP TABLE IF EXISTS uk_ttl_inline_pk;
 DROP TABLE IF EXISTS uk_ttl_storage_pk;
 DROP TABLE IF EXISTS uk_ttl_full;
 
--- 22a. Constant TTL: the BAD_ARGUMENTS check fires before the UNIQUE KEY + TTL reject.
+-- 22a. Constant TTL: the BAD_TTL_EXPRESSION check fires before the UNIQUE KEY + TTL reject.
 CREATE TABLE uk_ttl_inline_pk (c0 Int PRIMARY KEY)
-ENGINE = MergeTree() UNIQUE KEY (c0) TTL 1; -- { serverError BAD_ARGUMENTS }
+ENGINE = MergeTree() UNIQUE KEY (c0) TTL 1; -- { serverError BAD_TTL_EXPRESSION }
 
 -- 22b. Inline PRIMARY KEY.
 CREATE TABLE uk_ttl_inline_pk (c0 Int PRIMARY KEY, ts DateTime)

@@ -191,7 +191,7 @@ BlobCopierThread::BlobCopierThread(
     ClusterConfigurationPtr cluster_,
     MetadataStoragePtr metadata_storage_,
     ObjectStorageRouterPtr object_storages_)
-    : disk_name(disk_name_)
+    : disk_name(std::move(disk_name_))
     , cluster(std::move(cluster_))
     , metadata_storage(std::move(metadata_storage_))
     , object_storages(std::move(object_storages_))
@@ -222,13 +222,7 @@ void BlobCopierThread::startup()
 {
     started = true;
 
-    if (!metadata_storage->hasMissingBlobsQueue())
-    {
-        LOG_INFO(log, "Execution is not needed: the metadata storage has nothing to replicate");
-        return;
-    }
-
-    if (enabled)
+    if (enabled && metadata_storage->hasMissingBlobsQueue())
     {
         LOG_INFO(log, "Execution started");
         task->activateAndSchedule();
@@ -243,7 +237,6 @@ void BlobCopierThread::shutdown()
 
 void BlobCopierThread::triggerAndWait()
 {
-    /// The task is never scheduled for such a storage, so waiting for a round to finish would never return.
     if (!metadata_storage->hasMissingBlobsQueue())
         return;
 

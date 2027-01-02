@@ -63,7 +63,7 @@ void BackupReaderFile::copyFileToDisk(const String & path_in_backup, size_t file
             LOG_TRACE(log, "Copying file {} to disk {} locally", path_in_backup, destination_disk->getName());
 
             auto write_blob_function = [abs_source_path = root_path / pathFromString(path_in_backup), file_size](
-                                           const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> &) -> size_t
+                const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> &, const ObjectStoragePtr &) -> size_t
             {
                 /// For local disks the size of a blob path is expected to be 1.
                 if (blob_path.size() != 1 || mode != WriteMode::Rewrite)

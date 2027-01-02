@@ -102,10 +102,10 @@ public:
             }
         }
 
-        const auto & value_type = *removeNullable(arguments[0].type);
-        const auto & fixed_type = *removeNullable(arguments[2].type);
+        const auto & value_type = removeNullable(*arguments[0].type);
+        const auto & fixed_type = removeNullable(*arguments[2].type);
         const auto kind = assert_cast<const DataTypeInterval &>(*removeNullable(arguments[1].type)).getKind();
-        const auto & result_datetime_type = *removeNullable(result_type);
+        const auto & result_datetime_type = removeNullable(*result_type);
         auto nested = result_datetime_type.createColumn();
         auto nulls = ColumnUInt8::create();
         auto & null_map = nulls->getData();
@@ -188,11 +188,11 @@ private:
         if (!datetime64_column && !datetime_column)
             return nullptr;
 
-        const auto & value_type = *removeNullable(arguments[0].type);
+        const auto & value_type = removeNullable(*arguments[0].type);
         const auto * value_datetime64_type = typeid_cast<const DataTypeDateTime64 *>(&value_type);
         const UInt32 value_scale = value_datetime64_type ? value_datetime64_type->getScale() : 0;
-        const auto & fixed_type = *removeNullable(arguments[2].type);
-        const auto & result_datetime_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(result_type));
+        const auto & fixed_type = removeNullable(*arguments[2].type);
+        const auto & result_datetime_type = assert_cast<const DataTypeDateTime64 &>(removeNullable(*result_type));
         const auto kind = assert_cast<const DataTypeInterval &>(*removeNullable(arguments[1].type)).getKind();
 
         const UInt32 result_scale = result_datetime_type.getScale();
@@ -529,7 +529,13 @@ private:
             size_t fixed_slot = plan.argument(retypedAsTicks(arguments[2].type));
 
             IntervalKind result_kind = value_kind;
-            if (value_kind != bin_kind || value_kind != fixed_kind)
+            if (value_kind == bin_kind && value_kind == fixed_kind)
+            {
+                value_slot = plan.widenToInt128(value_slot);
+                bin_slot = plan.widenToInt128(bin_slot);
+                fixed_slot = plan.widenToInt128(fixed_slot);
+            }
+            else
             {
                 if (!value_kind.isFixedLength() || !bin_kind.isFixedLength() || !fixed_kind.isFixedLength())
                     throw Exception(
@@ -539,22 +545,15 @@ private:
                         arguments[0].type->getName(),
                         arguments[1].type->getName(),
                         arguments[2].type->getName());
-                const auto in_nanoseconds = [&](size_t slot, const IntervalKind & kind)
-                {
-                    if (kind.toAvgNanoseconds() == 1)
-                        return slot;
-                    const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
-                    return plan.step("multiply", {slot, ticks});
-                };
-                value_slot = in_nanoseconds(value_slot, value_kind);
-                bin_slot = in_nanoseconds(bin_slot, bin_kind);
-                fixed_slot = in_nanoseconds(fixed_slot, fixed_kind);
+                value_slot = plan.toNanoseconds(value_slot, value_kind);
+                bin_slot = plan.toNanoseconds(bin_slot, bin_kind);
+                fixed_slot = plan.toNanoseconds(fixed_slot, fixed_kind);
                 result_kind = IntervalKind::Kind::Nanosecond;
             }
 
             const size_t difference = plan.step("minus", {value_slot, fixed_slot});
             const size_t rounded = plan.step("kqlBin", {difference, bin_slot});
-            const size_t sum = plan.step("plus", {fixed_slot, rounded});
+            const size_t sum = plan.narrowToInt64(plan.step("plus", {fixed_slot, rounded}));
             plan.step(result_kind.toNameOfFunctionToIntervalDataType(), {sum});
             return std::move(plan).finish(name, arguments);
         }

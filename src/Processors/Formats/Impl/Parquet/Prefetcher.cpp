@@ -2,10 +2,12 @@
 
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/copyData.h>
+#include <IO/MemoryReadWriteBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/SeekableReadBuffer.h>
 #include <IO/WithFileSize.h>
-#include <IO/WriteBufferFromVector.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 
@@ -28,6 +30,11 @@ namespace ProfileEvents
     extern const Event ParquetPrefetcherReadEntireFile;
     extern const Event ParquetPrefetcherReadBytes;
     extern const Event ParquetPrefetcherUsedBytes;
+    extern const Event ParquetPrefetcherAdaptiveGapReads;
+    extern const Event S3GetObject;
+    extern const Event ReadBufferFromS3InitMicroseconds;
+    extern const Event ReadBufferFromS3Microseconds;
+    extern const Event ReadBufferFromS3Bytes;
 }
 
 namespace DB::Parquet
@@ -39,11 +46,70 @@ static bool gapAtLeast(size_t from, size_t to, size_t gap)
     return to >= from && to - from >= gap;
 }
 
+static constexpr size_t min_adaptive_gap = 64 << 10;
+static constexpr size_t min_footer_read_size = 128 << 10;
+
+/// The whole file, read from an input that is not seekable, in chunks of growing size (as `ArrowIPC::InMemoryFile`).
+/// One growing array would be copied every time it grows, and `PODArray` rounds its capacity up to a power of two,
+/// so the file took 3 to 6 times its size in memory. Here nothing is copied, and only the last chunk has unused space.
+class Prefetcher::InMemoryFile : public MemoryWriteBuffer
+{
+public:
+    InMemoryFile()
+        : MemoryWriteBuffer(/*max_total_size_=*/ 0, /*initial_chunk_size_=*/ 64 << 10, /*growth_rate_=*/ 2.0, /*max_chunk_size_=*/ 16 << 20)
+    {
+    }
+
+    /// Call once the whole file is written.
+    void indexChunks()
+    {
+        for (auto it = chunk_list.begin(); it != chunk_list.end(); ++it)
+        {
+            size_t size = it == chunk_tail ? position() - it->begin() : it->size();
+            chunks.push_back({.data = it->begin(), .offset = total_size});
+            total_size += size;
+        }
+    }
+
+    size_t size() const { return total_size; }
+
+    /// Copies [offset, offset + n) of the file, which may span several chunks.
+    void readAt(char * to, size_t n, size_t offset) const
+    {
+        /// The last chunk that starts at or before `offset`.
+        auto chunk = std::upper_bound(chunks.begin(), chunks.end(), offset, [](size_t pos, const Chunk & c) { return pos < c.offset; }) - 1;
+        while (n > 0)
+        {
+            size_t chunk_end = chunk + 1 == chunks.end() ? total_size : (chunk + 1)->offset;
+            size_t count = std::min(n, chunk_end - offset);
+            memcpy(to, chunk->data + (offset - chunk->offset), count);
+            to += count;
+            offset += count;
+            n -= count;
+            ++chunk;
+        }
+    }
+
+private:
+    struct Chunk
+    {
+        const char * data;
+        /// Position of the chunk's first byte in the file.
+        size_t offset;
+    };
+
+    VectorWithMemoryTracking<Chunk> chunks;
+    size_t total_size = 0;
+};
+
+Prefetcher::Prefetcher() = default;
+
 void Prefetcher::init(
     ReadBuffer * reader_,
     const ReadOptions & options,
     FormatParserSharedResourcesPtr parser_shared_resources_,
-    const std::atomic<int> * is_cancelled)
+    const std::atomic<int> * is_cancelled,
+    RemoteReadCostModel * remote_read_cost_model_)
 {
     min_bytes_for_seek = options.min_bytes_for_seek;
     min_bytes_for_page_read = min_bytes_for_seek;
@@ -52,6 +118,18 @@ void Prefetcher::init(
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
     determineReadModeAndFileSize(reader_, options, is_cancelled);
+    if (read_mode == ReadMode::EntireFileIsInMemory)
+    {
+        /// A read from memory costs the same however small, so use the thresholds for local files. Those for remote files
+        /// (e.g. a compressed file in S3) would copy much more of the file into read buffers.
+        min_bytes_for_seek = std::min(min_bytes_for_seek, options.format.parquet.local_read_min_bytes_for_seek);
+        min_bytes_for_page_read = min_bytes_for_seek;
+        bytes_per_read_task = std::min(bytes_per_read_task / 4, min_bytes_for_seek) * 4;
+    }
+    /// A page cache miss fetches whole cells, so the time of a read does not describe the requested bytes.
+    const bool adapt_gap = options.is_remote_fs && options.format.parquet.adaptive_remote_min_bytes_for_seek && remote_read_cost_model_
+        && read_mode == ReadMode::RandomRead && !is_local_file && !readsThroughPageCache();
+    remote_read_cost_model = adapt_gap ? remote_read_cost_model_ : nullptr;
     range_sets.resize(1);
 }
 
@@ -87,6 +165,8 @@ void Prefetcher::determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOp
     {
         reader = dynamic_cast<SeekableReadBuffer *>(reader_);
         read_mode = reader->supportsReadAt() ? ReadMode::RandomRead : ReadMode::SeekAndRead;
+        if (read_mode == ReadMode::RandomRead)
+            fd_reader = dynamic_cast<const ReadBufferFromFileDescriptor *>(reader);
         file_size = getFileSizeFromReadBuffer(*reader);
         if (auto * file_buf = dynamic_cast<ReadBufferFromFileBase *>(reader))
         {
@@ -105,15 +185,18 @@ void Prefetcher::determineReadModeAndFileSize(ReadBuffer * reader_, const ReadOp
             throw Exception(ErrorCodes::INCORRECT_DATA, "Not a Parquet file (wrong magic bytes at the start)");
         }
 
-        WriteBufferFromVector<PaddedPODArray<char>> out(entire_file);
+        /// A local until it's finalized: if reading throws, it's destroyed during stack unwinding.
+        auto file = std::make_unique<InMemoryFile>();
         if (is_cancelled)
-            copyData(*reader_, out, *is_cancelled);
+            copyData(*reader_, *file, *is_cancelled);
         else
-            copyData(*reader_, out);
-        out.finalize();
+            copyData(*reader_, *file);
+        file->finalize();
+        file->indexChunks();
 
         read_mode = ReadMode::EntireFileIsInMemory;
-        file_size = entire_file.size();
+        file_size = file->size();
+        entire_file = std::move(file);
         ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadBytes, file_size);
     }
 }
@@ -135,19 +218,36 @@ bool Prefetcher::isRangeCachedLocally(size_t offset, size_t size) const
 
 void Prefetcher::readSync(char * to, size_t n, size_t offset)
 {
-    readImpl(to, n, offset);
+    readImpl(to, n, offset, /*read_ahead=*/ false);
     ProfileEvents::increment(ProfileEvents::ParquetPrefetcherUsedBytes, n);
 }
 
-void Prefetcher::readImpl(char * to, size_t n, size_t offset)
+void Prefetcher::readImpl(char * to, size_t n, size_t offset, bool read_ahead)
 {
     if (offset > file_size || n > file_size - offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File read out of bounds: offset {}, length {}, file size {}", offset, n, file_size);
+
+    /// A read that sent exactly one S3 request on this thread is a sample of that request's time to first byte, bytes and duration.
+    const bool measure = remote_read_cost_model && CurrentThread::isInitialized();
+    UInt64 requests_before = 0;
+    UInt64 first_byte_us_before = 0;
+    UInt64 s3_us_before = 0;
+    UInt64 s3_bytes_before = 0;
+    if (measure)
+    {
+        const auto & counters = CurrentThread::getProfileEvents();
+        requests_before = counters[ProfileEvents::S3GetObject];
+        first_byte_us_before = counters[ProfileEvents::ReadBufferFromS3InitMicroseconds];
+        s3_us_before = counters[ProfileEvents::ReadBufferFromS3Microseconds];
+        s3_bytes_before = counters[ProfileEvents::ReadBufferFromS3Bytes];
+    }
 
     size_t nread = 0;
     switch (read_mode)
     {
         case ReadMode::RandomRead:
+            if (fd_reader)
+                fd_reader->adviseWillNeedIfNotCached(offset, n);
             nread = reader->readBigAt(to, n, offset, /*progress_callback*/ nullptr);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadRandomRead);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadBytes, nread);
@@ -160,6 +260,14 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
             reader->setReadUntilEnd();
             reader->seek(offset, SEEK_SET);
             reader->setReadUntilPosition(offset + n);
+            /// Return only this task's bytes, but let the executor keep adjacent projected data
+            /// in its window for later tasks. Leave gaps between projected ranges unread.
+            size_t fetch_end = offset + n;
+            if (read_ahead && n != 0)
+                fetch_end = std::max(fetch_end, read_ahead_ranges.intervalEndAhead(fetch_end - 1, 0).value_or(fetch_end));
+            ByteRangeSet ranges;
+            ranges.add({offset, fetch_end - offset});
+            reader->setRequestMap(std::move(ranges));
             nread = reader->readBig(to, n);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadSeekAndRead);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadBytes, nread);
@@ -167,27 +275,47 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
         }
         case ReadMode::EntireFileIsInMemory:
             /// The whole file was counted in `ParquetPrefetcherReadBytes` when loaded into memory.
-            memcpy(to, entire_file.data() + offset, n);
+            entire_file->readAt(to, n, offset);
             nread = n;
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadEntireFile);
             break;
     }
     if (nread != n)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof: offset {}, length {}, bytes read {}, expected file size {}", offset, n, nread, file_size);
+
+    if (measure)
+    {
+        const auto & counters = CurrentThread::getProfileEvents();
+        const UInt64 first_byte_us = counters[ProfileEvents::ReadBufferFromS3InitMicroseconds] - first_byte_us_before;
+        const UInt64 s3_us = counters[ProfileEvents::ReadBufferFromS3Microseconds] - s3_us_before;
+        const UInt64 s3_bytes = counters[ProfileEvents::ReadBufferFromS3Bytes] - s3_bytes_before;
+        if (counters[ProfileEvents::S3GetObject] - requests_before == 1 && first_byte_us > 0)
+            remote_read_cost_model->addRead(s3_bytes, static_cast<double>(s3_us) / 1e6, static_cast<double>(first_byte_us) / 1e6);
+    }
 }
 
-PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used)
+PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used, bool read_ahead)
 {
     chassert(!ranges_finalized.load(std::memory_order_relaxed));
     if (offset > file_size || length > file_size - offset)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Range out of bounds: offset {}, length {}, file size {}", offset, length, file_size);
     RequestState & req = requests.emplace_back();
     req.length = length;
+    req.read_ahead = read_ahead;
     req.allow_incidental_read.store(likely_to_be_used || length < min_bytes_for_seek, std::memory_order_relaxed);
     /// Created before the push_back so that the request is cancelled if it throws.
     PrefetchHandle handle(&req);
     range_sets[0].ranges.push_back(RangeState {.request = &req, .start = offset, .end = offset + length});
     return handle;
+}
+
+void Prefetcher::keepTail(size_t offset, PaddedPODArray<char> && data)
+{
+    chassert(!ranges_finalized.load(std::memory_order_relaxed));
+    if (read_mode == ReadMode::EntireFileIsInMemory || offset > file_size || data.size() > file_size - offset)
+        return;
+    tail_offset = offset;
+    tail = std::move(data);
 }
 
 void Prefetcher::finalizeRanges()
@@ -204,9 +332,59 @@ void Prefetcher::finalizeRanges()
         RequestState * req = ranges[i].request;
         const auto s = req->state.load(std::memory_order_relaxed);
         if (s == RequestState::State::HasRange)
+        {
             req->range_idx = i;
+            if (read_mode == ReadMode::SeekAndRead && req->read_ahead)
+                read_ahead_ranges.add({ranges[i].start, ranges[i].length()});
+        }
         else
             chassert(s == RequestState::State::Cancelled);
+    }
+    /// Gaps shorter than a seek, e.g. the column chunk metadata between the data of two row groups, would end the read ahead
+    /// at every row group. Read them, as the tasks would if they coalesced these ranges.
+    if (min_bytes_for_seek > 0)
+        read_ahead_ranges = read_ahead_ranges.mergeGapsUpTo(min_bytes_for_seek - 1);
+
+    /// The ranges inside the tail get one done task that owns it, so a read that reaches them stops there.
+    if (!tail.empty())
+    {
+        const size_t tail_end = tail_offset + tail.size();
+        auto served_from_tail = [&](const RangeState & range)
+        {
+            return range.end <= tail_end && range.request->state.load(std::memory_order_relaxed) == RequestState::State::HasRange;
+        };
+        auto first = std::partition_point(
+            ranges.begin(), ranges.end(), [&](const RangeState & range) { return range.start < tail_offset; });
+        size_t covered = 0;
+        size_t served = 0;
+        for (auto it = first; it != ranges.end(); ++it)
+        {
+            if (served_from_tail(*it))
+            {
+                covered += it->length();
+                ++served;
+            }
+        }
+        if (served > 0)
+        {
+            Task & task = tasks.emplace_back();
+            task.offset = tail_offset;
+            task.length = tail.size();
+            task.buf = std::move(tail);
+            task.memory_amplification = covered == 0 ? 1. : static_cast<double>(task.length) / static_cast<double>(covered);
+            task.refcount.store(served);
+            task.state.store(Task::State::Done);
+            for (auto it = first; it != ranges.end(); ++it)
+            {
+                if (!served_from_tail(*it))
+                    continue;
+                RequestState * req = it->request;
+                req->task = &task;
+                req->task_offset = it->start - task.offset;
+                req->state.store(RequestState::State::HasTask, std::memory_order_relaxed);
+            }
+        }
+        tail = {};
     }
 
     /// If everything the reads cover with the cache seek threshold is in a local cache, the cache thresholds replace the file's.
@@ -459,9 +637,17 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
                 subrange_end = std::max(subrange_end, start + length);
             }
 
+            /// The range is in `read_ahead_ranges` as a whole. If pages were pruned from it, reading ahead from a subrange would fetch
+            /// them, so the subranges read ahead only if they cover the range up to gaps shorter than a seek.
+            bool read_ahead = parent_req->read_ahead && !gapAtLeast(range.start, subrange_start, min_bytes_for_seek)
+                && !gapAtLeast(subrange_end, range.end, min_bytes_for_seek);
+            for (size_t i = 1; read_ahead && i < subranges.size(); ++i)
+                read_ahead = !gapAtLeast(subranges[i - 1].first + subranges[i - 1].second, subranges[i].first, min_bytes_for_seek);
+
             /// If the request is already short, don't split it, and try to coalesce with other ranges.
             if (range.length() < min_bytes_for_page_read)
             {
+                parent_req->read_ahead = read_ahead;
                 pickRangesAndCreateTaskIfNotExists(parent_req, request, /*splitting=*/ true, subrange_start, subrange_end, std::move(lock));
             }
             else
@@ -485,6 +671,7 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
                     req->range_set_idx = new_range_set_idx;
                     req->range_idx = i;
                     req->length = length;
+                    req->read_ahead = read_ahead;
 
                     RangeState & r = new_ranges.emplace_back();
                     r.start = start;
@@ -533,10 +720,29 @@ void Prefetcher::pickRangesAndCreateTaskIfNotExists(RequestState * initial_req, 
         scheduleTask(task);
 }
 
+size_t Prefetcher::adaptiveGap() const
+{
+    size_t gap = remote_read_cost_model ? remote_read_cost_model->breakEvenGap() : 0;
+    if (gap == 0)
+        return 0;
+    gap = std::max(gap, min_adaptive_gap);
+    return gap < min_bytes_for_seek ? gap : 0;
+}
+
+size_t Prefetcher::remoteFooterReadSize(size_t default_size) const
+{
+    const size_t gap = adaptiveGap();
+    if (gap == 0)
+        return default_size;
+    return std::min(default_size, std::max(gap, min_footer_read_size));
+}
+
 Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     const RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset,
     const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_set, bool allow_incidental) const
 {
+    const size_t adaptive_gap = adaptiveGap();
+    const size_t max_gap = adaptive_gap ? adaptive_gap : min_bytes_for_seek;
     auto may_coalesce = [coalesce_set, allow_incidental](const RequestState * req)
     {
         return (coalesce_set && coalesce_set->contains(req)) || (allow_incidental && req->allow_incidental_read.load(std::memory_order_relaxed));
@@ -552,7 +758,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     }
 
     /// Try to extend the task's range in both directions to cover more request ranges, as long
-    /// as gaps between them are shorter than min_bytes_for_seek.
+    /// as gaps between them are shorter than max_gap.
 
     size_t start_idx = range_idx;
     size_t end_idx = range_idx + 1;
@@ -563,7 +769,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     for (size_t idx = range_idx; idx > 0; --idx)
     {
         const RangeState & r = ranges[idx - 1];
-        if (gapAtLeast(r.end, start_offset, min_bytes_for_seek) || // short gap
+        if (gapAtLeast(r.end, start_offset, max_gap) || // short gap
             gapAtLeast(r.start, initial_offset, bytes_per_read_task) || // task not too big
             !may_coalesce(r.request)) // range wants to be coalesced
             break;
@@ -599,7 +805,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     {
         /// `end_idx` only advances past accepted ranges, so it would stay on a cancelled one.
         const RangeState & r = ranges[idx];
-        if (gapAtLeast(end_offset, r.start, min_bytes_for_seek) ||
+        if (gapAtLeast(end_offset, r.start, max_gap) ||
             gapAtLeast(initial_offset, r.end, bytes_per_read_task) ||
             !may_coalesce(r.request))
             break;
@@ -621,7 +827,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     }
 
     return PickedRanges{.start_idx = start_idx, .end_idx = end_idx, .start_offset = start_offset, .end_offset = end_offset,
-        .total_length_of_covered_ranges = total_length_of_covered_ranges};
+        .total_length_of_covered_ranges = total_length_of_covered_ranges, .adaptive_gap = adaptive_gap};
 }
 
 Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset, const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_only)
@@ -645,6 +851,7 @@ Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * init
     Task & task = tasks.emplace_back();
     task.offset = picked.start_offset;
     task.length = picked.end_offset - task.offset;
+    task.read_ahead = initial_req->read_ahead;
     /// All covered ranges can be empty, e.g. column chunks with zero length in a malformed file. Then
     /// the ratio would be NaN or infinity, which is UB to convert to size_t in `startPrefetch`. The
     /// memory usage of such requests is their length, i.e. zero.
@@ -679,6 +886,8 @@ Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * init
 
     chassert(actual_refcount > 0);
     decreaseTaskRefcount(&task, initial_refcount - actual_refcount);
+    if (picked.adaptive_gap)
+        ProfileEvents::increment(ProfileEvents::ParquetPrefetcherAdaptiveGapReads);
 
     return &task;
 }
@@ -815,7 +1024,7 @@ Prefetcher::Task::State Prefetcher::runTask(Task * task)
         else
         {
             task->buf.resize_exact(task->length);
-            readImpl(task->buf.data(), task->length, task->offset);
+            readImpl(task->buf.data(), task->length, task->offset, task->read_ahead);
         }
     }
     catch (...)

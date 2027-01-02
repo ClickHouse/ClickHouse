@@ -1354,7 +1354,8 @@ Writer::Writer(const Type & schema_, const DataTypes & column_types, OutputStrea
     context->block_size = options.compression_block_size;
     context->enable_index = options.row_index_stride > 0;
     context->dictionary_key_size_threshold = options.dictionary_key_size_threshold;
-    context->timezone_offset.emplace(DateLUT::instance(options.timezone_name));
+    /// The name goes into the file as it is, for the readers of the file to resolve: no aliases here.
+    context->timezone_offset.emplace(DateLUT::instanceByCanonicalName(options.timezone_name));
     context->timezone_is_utc = context->timezone_offset->isUTC();
     static constexpr Int64 UTC_2015_01_01 = 1420070400;
     context->epoch_offset = UTC_2015_01_01 - (*context->timezone_offset)(UTC_2015_01_01);

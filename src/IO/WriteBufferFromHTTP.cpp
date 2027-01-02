@@ -69,7 +69,7 @@ WriteBufferFromHTTP::WriteBufferFromHTTP(
     const HTTPHeaderEntries & additional_headers,
     const ConnectionTimeouts & timeouts,
     size_t buffer_size_,
-    ProxyConfiguration proxy_configuration
+    const ProxyConfiguration & proxy_configuration
 )
     : detail::WriteBufferFromHTTPRequestSender(
           connection_group, uri, method, content_type, content_encoding, additional_headers, timeouts, proxy_configuration)

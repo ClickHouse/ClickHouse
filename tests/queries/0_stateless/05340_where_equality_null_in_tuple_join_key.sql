@@ -19,7 +19,7 @@ CREATE TABLE tb AS ta;
 INSERT INTO ta VALUES (1, tuple(1), (1, tuple('a')), tuple(1)), (2, tuple(NULL), (2, tuple(NULL)), tuple(2)), (3, tuple(2), (3, tuple('b')), tuple(3));
 INSERT INTO tb VALUES (1, tuple(1), (1, tuple('a')), tuple(1)), (2, tuple(NULL), (2, tuple(NULL)), tuple(2)), (3, tuple(3), (3, tuple('c')), tuple(4));
 
--- Row 1 holds a UInt64 on one side and a String on the other: `equals` throws for that pair, the key does not match it.
+-- Row 1 holds a UInt64 on one side and a String on the other: with `variant_throw_on_type_mismatch = 0` `equals` is NULL for that pair.
 CREATE TABLE va (k UInt8, v Variant(UInt64, String), w Tuple(Variant(UInt64, String))) ENGINE = Memory;
 CREATE TABLE vb AS va;
 INSERT INTO va VALUES (1, 1::UInt64, tuple(1::UInt64)), (2, NULL, tuple(NULL)), (3, 'x', tuple('x'));
@@ -45,6 +45,7 @@ SELECT '-- Tuple(UInt64, Tuple(LowCardinality(Nullable(String))))';
 SELECT ta.k, tb.k FROM ta, tb WHERE ta.n = tb.n ORDER BY ALL;
 SELECT ta.k, tb.k FROM ta INNER JOIN tb ON ta.k = tb.k WHERE ta.n = tb.n ORDER BY ALL;
 
+SET variant_throw_on_type_mismatch = 0;
 SELECT '-- Variant(UInt64, String)';
 SELECT va.k, vb.k FROM va, vb WHERE va.v = vb.v ORDER BY ALL;
 SELECT va.k, vb.k FROM va INNER JOIN vb ON va.k = vb.k WHERE va.v = vb.v ORDER BY ALL;
@@ -52,6 +53,7 @@ SELECT va.k, vb.k FROM va, vb WHERE va.v = vb.v ORDER BY ALL SETTINGS cross_to_i
 SELECT k FROM (SELECT va.k AS k, va.v AS a, vb.v AS b FROM va INNER JOIN vb ON va.k = vb.k) WHERE a = b ORDER BY ALL;
 SELECT va.k, vb.k FROM va INNER JOIN vb ON va.k = vb.k WHERE va.w = vb.w ORDER BY ALL;
 SELECT va.k, vb.k FROM va, vb WHERE identity(tuple(va.v)) = identity(tuple(vb.v)) ORDER BY ALL;
+SET variant_throw_on_type_mismatch = 1;
 
 SELECT '-- Dynamic with allow_dynamic_type_in_join_keys = 0: the equality stays a filter, not a JOIN key';
 SELECT da.k, db.k FROM da, db WHERE da.a = db.d ORDER BY ALL SETTINGS allow_dynamic_type_in_join_keys = 0;

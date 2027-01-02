@@ -333,6 +333,11 @@ public:
         return false;
     }
 
+    /// Whether this process publishes a snapshot of the whole metadata of the disk to the object storage for the readers of
+    /// the disk (see `metadata_snapshot_enabled` of `plain_rewritable`). The publication is not coordinated with other
+    /// processes that write to the same disk.
+    [[nodiscard]] virtual bool writesMetadataSnapshot() const { return false; }
+
     /// Whether a hard link created by `createHardLink` really shares the blob between the two files,
     /// instead of copying it. The write-once (`plain`) metadata cannot represent hard links at all,
     /// and `plain_rewritable` does it only when the disk is configured for it.
@@ -342,7 +347,6 @@ public:
     }
 
     using BlobsToRemove = std::unordered_map<StoredObject, LocationSet>;
-    /// Blobs that share one queue node. Record the batch only after all its blobs are removed from all locations.
     struct BatchToRemove
     {
         BatchId batch_id;
@@ -354,18 +358,7 @@ public:
     virtual int64_t recordAsRemoved(const StoredObjects & /*blobs*/) { return 0; }
     virtual int64_t recordBatchesAsRemoved(const BatchesToRemove & /*batches*/) { return 0; }
     virtual int64_t getDeadBlobsQueueEstimate() { return 0; }
-
-    /// Whether this storage ever puts anything into the queue of dead blobs above. The queue is drained in
-    /// background by `BlobKillerThread`, which never schedules its task for a storage that answers `false`:
-    /// `plain` and `plain_rewritable` remove blobs synchronously inside the transaction and the `web`
-    /// storages are read-only, so for them the task would only wake up every second to find nothing to do.
     [[nodiscard]] virtual bool hasDeadBlobsQueue() const { return true; }
-
-    /// For a storage whose `hasDeadBlobsQueue` may change from `false` to `true` at runtime (a cache layer over
-    /// a read-only `plain` disk, which still drains the blobs queued before a reload), `BlobKillerThread` stops
-    /// polling once there is nothing left to do. The storage calls `callback` after it queued new dead blobs,
-    /// so that the blob killer wakes up. An empty `callback` unregisters it.
-    virtual void setDeadBlobsQueuedCallback(std::function<void()> /*callback*/) {}
 
     struct BlobsReplication
     {
@@ -378,10 +371,6 @@ public:
     virtual int64_t recordAsReplicated(const BlobsToReplicate & /*blobs*/) { return 0; }
     virtual bool hasUnreplicatedBlobs(const Location & /*location_to_check*/) { return false; }
     virtual int64_t getMissingBlobsQueueEstimate() { return 0; }
-
-    /// The same as `hasDeadBlobsQueue`, but for the queue of blobs missing in some of the cluster locations,
-    /// which is drained in background by `BlobCopierThread`. Only a storage spanning several locations
-    /// fills it, so every single-location storage, including `local`, answers `false`.
     [[nodiscard]] virtual bool hasMissingBlobsQueue() const { return true; }
 
     /// Re-read paths or their full subtrees from disk and update cache.

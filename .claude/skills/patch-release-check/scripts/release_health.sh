@@ -6,7 +6,7 @@
 #   2. Per-version staleness: latest patch tag, age, unreleased commits, MISSING flag
 #   3. Failure scan of the AutoReleases / CreateRelease workflows over a window,
 #      with each failure classified GUARD (version-bump-PR guard) / RUNNER
-#      (no release-maker runner) / OTHER
+#      (no runner for the AutoReleases driver) / OTHER
 #   4. Live re-check of the guard query (the set of PRs currently wedging releases)
 #
 # Usage:  bash release_health.sh [lookback_days]      # default 14
@@ -69,6 +69,30 @@ fetch_failed_log() {  # fetch_failed_log <run-id>  -> prints complete log, rc 0;
         fi
     done
     return 1
+}
+
+# Print the driver job cancelled before it got a runner, or nothing for an
+# ordinary cancellation. Skipped jobs can also have no runner or steps.
+stalled_driver_job() {
+    GH api "repos/$REPO/actions/runs/$1/jobs" 2>/dev/null | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+jobs = data["jobs"]
+drivers = [j for j in jobs if j["name"] in ("Config Workflow", "AutoReleaseInfo")]
+if not drivers or len(jobs) != data["total_count"]:
+    sys.exit(1)  # Missing or incomplete job list.
+for job in drivers:
+    if not job["conclusion"]:
+        sys.exit(1)
+    if job["conclusion"] != "cancelled":
+        continue
+    runner, steps = job["runner_name"], job["steps"]
+    if not isinstance(steps, list) or (runner is not None and not isinstance(runner, str)):
+        sys.exit(1)
+    if not runner and not steps:
+        print(job["name"])
+        break
+' 2>/dev/null
 }
 
 # ---- preflight self-check (fail-close: no fabricated data) -------------------
@@ -170,7 +194,7 @@ print(t, (m.get(t, "") if t else ""))
         printf "   %-7s %-26s %6s  %-10s %s\n" "$v" "(no release tag)" "-" "-" "⚠️  NO TAG — investigate"
         continue
     fi
-    # Age from the annotated tag object's tagger date — exactly what auto_release.py
+    # Age from the annotated tag object's tagger date — exactly what auto_release_job.py
     # uses (repo.get_git_tag(ref.object.sha).tagger.date). Fall back to the GitHub
     # Release publish date only if the tag object carries no date (e.g. a lightweight
     # tag): a valid recent git tag alone is healthy, even with no published Release.
@@ -276,6 +300,7 @@ while IFS='|' read -r id concl stat created; do
     [[ -z "$id" ]] && continue
     day="${created:0:10}"
     cls=""
+    detail=""
     case "$concl" in
         success)
             cls="ok"; n_ok=$((n_ok+1)) ;;
@@ -304,27 +329,13 @@ while IFS='|' read -r id concl stat created; do
                 cls="UNKNOWN"; n_unknown=$((n_unknown+1))
             fi ;;
         cancelled)
-            # RUNNER == a COMPLETED cancelled run whose first job never got a runner
-            # (no runner_name, zero steps) — the ~24h-queued-then-cron-cancelled case.
-            # Only a genuinely cancelled run qualifies; queued/in_progress runs have an
-            # empty conclusion and are handled in the "" arm below, not here.
-            if [[ "$stat" != "completed" ]]; then
-                cls="cancelled"   # cancelled but not yet finalized; don't diagnose
-            else
-                jid="$(GH run view "$id" --repo "$REPO" --json jobs --jq '.jobs[0].databaseId' 2>/dev/null)"
-                info="$(GH api "repos/$REPO/actions/jobs/$jid" --jq '"\(.runner_name // "")|\(.steps|length)"' 2>/dev/null)"
-                # A successful job-metadata read always looks like "<runner>|<N>"
-                # (N numeric). Anything else means the read failed — fail-closed to
-                # UNKNOWN rather than calling a fetch failure a runner outage.
-                if [[ -z "$jid" || ! "$info" =~ \|[0-9]+$ ]]; then
+            cls="cancelled"
+            if [[ "$stat" == "completed" ]]; then
+                if ! stalled="$(stalled_driver_job "$id")"; then
                     cls="UNKNOWN"; n_unknown=$((n_unknown+1))
-                else
-                    runner="${info%%|*}"; nsteps="${info##*|}"
-                    if [[ -z "$runner" && "$nsteps" == "0" ]]; then
-                        cls="RUNNER"; n_runner=$((n_runner+1))
-                    else
-                        cls="cancelled"
-                    fi
+                elif [[ -n "$stalled" ]]; then
+                    cls="RUNNER"; n_runner=$((n_runner+1))
+                    detail=" ($stalled)"
                 fi
             fi ;;
         "")
@@ -337,14 +348,14 @@ while IFS='|' read -r id concl stat created; do
             # the tally can never read all-zeros while a scheduled run actually failed.
             cls="$concl"; n_other=$((n_other+1)) ;;
     esac
-    printf "   %-12s %-12s %-12s %s\n" "$day" "${concl:-$stat}" "$cls" "$id"
+    printf "   %-12s %-12s %-12s %s\n" "$day" "${concl:-$stat}" "$cls" "$id$detail"
 done < <(printf '%s' "$AR_RUNS" | python3 -c '
 import sys, json
 for r in json.load(sys.stdin):
     print("|".join([str(r["databaseId"]), r.get("conclusion") or "", r.get("status") or "", r.get("createdAt") or ""]))
 ')
 echo "   tally: GUARD=$n_guard  RUNNER=$n_runner  OTHER=$n_other  UNKNOWN=$n_unknown  ok=$n_ok"
-[[ "$n_other" -gt 0 ]] && echo "   note: OTHER = a non-guard failure or an unexpected conclusion (startup_failure/timed_out/action_required/...) — read its log; startup_failure/timed_out usually mean the release-maker runner never came up or the job timed out."
+[[ "$n_other" -gt 0 ]] && echo "   note: OTHER = a non-guard failure or an unexpected conclusion (startup_failure/timed_out/action_required/...) — read its log; startup_failure/timed_out usually mean a driver-pool runner (arm-tiny / arm-small) never came up or the job timed out."
 [[ "$n_unknown" -gt 0 ]] && echo "   note: UNKNOWN = required GitHub data (failed-step log or job metadata) could not be fetched — investigate manually; do not assume it is healthy / not a guard failure."
 echo
 

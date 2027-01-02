@@ -1,0 +1,11 @@
+CORRUPTED_DATA: Bucket 1 of Object shared data has 1 rows, but bucket 0 has 3 rows
+CORRUPTED_DATA: Bucket 1 of Object shared data has 1 rows, but bucket 0 has 3 rows
+CORRUPTED_DATA: Chunk 0 of bucket 1 of Object shared data has 1 rows at offset 0, but the same chunk of bucket 0 has 3 rows at offset 0
+CORRUPTED_DATA: Object path index is out of range: 1 >= 1
+CORRUPTED_DATA: Unexpected number of values in Object shared data: 3. Expected 9
+CORRUPTED_DATA: Chunk 0 of Object shared data has 4 rows, but only 3 of 3 rows are left in the granule of the Compact part
+CORRUPTED_DATA: Chunk 0 of Object shared data has 4 rows, but only 3 of 3 rows are left in the granule of the Compact part
+CORRUPTED_DATA: Bucket 1 of Object shared data has 2 chunks, but bucket 0 has 1 chunks
+CORRUPTED_DATA: Path path_a is present more than once in shared data at the row 1
+INCORRECT_DATA: Path path_a of the typed shared data of Object has no region of substream '.size0'
+CORRUPTED_DATA: Number of rows read from the parent null map of `Nullable(Tuple(...))` differs from the number of rows read for its subcolumn (parent null map rows = 1, subcolumn rows = 3)

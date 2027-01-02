@@ -123,6 +123,26 @@ def test_dynamic_query_handler():
             == "without_password"
         )
 
+        # The 404 for an unknown path suggests the closest configured rule URL, but never the requested
+        # path itself, and never the URL of a rule that also needs a header.
+        hint = "Maybe you meant /test_dynamic_handler_auth_without_password."
+        res = cluster.instance.http_request("test_dynamic_handler_auth_without_passwor")
+        assert 404 == res.status_code
+        assert hint in res.text
+        res = cluster.instance.http_request(
+            "test_dynamic_handler_auth_without_password", method="POST"
+        )
+        assert 404 == res.status_code
+        assert hint not in res.text
+        res = cluster.instance.http_request(
+            "test_dynamic_handler_auth_without_password?x=1", method="POST"
+        )
+        assert 404 == res.status_code
+        assert hint not in res.text
+        res = cluster.instance.http_request("test_dynamic_handler_ge")
+        assert 404 == res.status_code
+        assert "Maybe you meant /test_dynamic_handler_get." not in res.text
+
 
 def test_dynamic_handler_put_delete_still_readonly():
     # SQL-defined handlers (CREATE HANDLER) may run modifying queries over PUT and DELETE, but that
@@ -342,10 +362,10 @@ def test_predefined_query_handler():
         assert b"Maximum parse depth" in response.content
 
         # The stored query is server-owned, so it is parsed as ClickHouse SQL whatever `dialect` the request
-        # names. A request that switches the dialect would otherwise feed the stored `SELECT ...` to the PRQL,
+        # names. A request that switches the dialect would otherwise feed the stored `SELECT ...` to the Trino,
         # KQL, PromQL, polyglot or JSON parser and make the handler uninvokable.
         for dialect_params in (
-            "dialect=prql",
+            "dialect=trino",
             "dialect=kusto",
             "dialect=promql",
             "dialect=polyglot",
@@ -388,6 +408,70 @@ def test_predefined_query_handler():
             .decode()
             == "without_password"
         )
+
+        # The request body is the data of an `INSERT` only; it never extends the stored query.
+        for method, url in (
+            ("POST", "test_predefined_handler_body_select"),
+            ("GET", "test_predefined_handler_auth_without_password"),
+        ):
+            for body in (b" UNION ALL SELECT 'extended'", b" this-is-not-sql"):
+                response = cluster.instance.http_request(
+                    url,
+                    method=method,
+                    headers={"Content-Type": "text/plain"},
+                    data=body,
+                )
+                assert response.status_code == 200, (method, url, body, response.content)
+                assert response.content == b"without_password\n", (method, url, body, response.content)
+
+        # A rule that does not read the body accepts a `POST` without `Content-Length`; a rule that reads it does not.
+        def lengthless_post(url):
+            return cluster.instance.exec_in_container(
+                ["bash", "-c", f"curl -sS --max-time 30 -X POST -w '%{{http_code}}' http://localhost:8123/{url}"]
+            )
+
+        assert lengthless_post("test_predefined_handler_body_select") == "without_password\n200"
+        for url in ("test_predefined_handler_request_body", "test_predefined_handler_body_insert"):
+            output = lengthless_post(url)
+            assert output.endswith("411") and "HTTP_LENGTH_REQUIRED" in output, (url, output)
+
+        cluster.instance.query("CREATE TABLE test_table_body (s String) ENGINE = Memory")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_insert",
+            method="POST",
+            data=b"hello\nworld\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT s FROM test_table_body ORDER BY s") == "hello\nworld\n"
+        # A leading newline in the body is data, not skipped.
+        cluster.instance.query("TRUNCATE TABLE test_table_body")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_insert",
+            method="POST",
+            data=b"\nhello\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT s FROM test_table_body ORDER BY s") == "\nhello\n"
+        cluster.instance.query("DROP TABLE test_table_body")
+
+        # The body of an `INSERT ... SELECT ... FROM input(...)` is only the data of `input`, never SQL.
+        cluster.instance.query("CREATE TABLE test_table_input (x UInt64) ENGINE = Memory")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_input",
+            method="POST",
+            data=b"UNION ALL SELECT 99 FORMAT TSV\n1\n",
+        )
+        assert response.status_code != 200, response.content
+        assert b"UNKNOWN_FORMAT" in response.content, response.content
+        assert cluster.instance.query("SELECT count() FROM test_table_input") == "0\n"
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_input_format",
+            method="POST",
+            data=b"1\n2\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT x FROM test_table_input ORDER BY x") == "1\n2\n"
+        cluster.instance.query("DROP TABLE test_table_input")
 
 
 def test_predefined_handler_absent_header():

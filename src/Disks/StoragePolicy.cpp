@@ -95,7 +95,7 @@ StoragePolicy::StoragePolicy(
 
         ::stableSort(
             volumes.begin(), volumes.end(),
-            [](const VolumePtr a, const VolumePtr b) { return a->volume_priority < b->volume_priority; });
+            [](const VolumePtr & a, const VolumePtr & b) { return a->volume_priority < b->volume_priority; });
     }
 
     if (volumes.empty() && name == DEFAULT_STORAGE_POLICY_NAME)
@@ -632,6 +632,21 @@ void StoragePolicySelector::add(StoragePolicyPtr storage_policy)
     auto [_, inserted] = policies.emplace(storage_policy->getName(), storage_policy);
     if (!inserted)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StoragePolicy is already present in StoragePolicySelector");
+}
+
+void StoragePolicySelector::addOrReplaceTemporary(StoragePolicyPtr storage_policy)
+{
+    const auto & name = storage_policy->getName();
+    if (!name.starts_with(TMP_STORAGE_POLICY_PREFIX))
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "StoragePolicy {} is not temporary, it cannot be replaced (temporary names start with {})",
+            backQuote(name),
+            backQuote(TMP_STORAGE_POLICY_PREFIX));
+    /// Tables resolve their policy by name, so a replacement must keep the disks they use, as an ALTER to it must.
+    if (auto it = policies.find(name); it != policies.end())
+        it->second->checkCompatibleWith(storage_policy);
+    policies[name] = std::move(storage_policy);
 }
 
 }
