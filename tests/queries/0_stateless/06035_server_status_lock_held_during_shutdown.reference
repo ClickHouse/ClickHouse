@@ -1,0 +1,5 @@
+running: Another server instance in same directory is already running
+shutting down: Another server instance in same directory is already running
+server alive after the probe: 1
+server exit status: 0
+stopped: not refused
