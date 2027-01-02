@@ -4061,7 +4061,7 @@ Two expressions match when they read the same columns and call the same function
 
 When the setting is disabled, the expressions match by their names, as in earlier versions. A filter column named like a key expression is then not used for the analysis of that key.
 )", 0, \
-        {"27.1", false, true, "New setting to match the condition with the key expressions by their structure during index analysis, instead of by their names."}) \
+        {"27.1", false, true, "New setting to match the condition with the key expressions by their structure during index analysis, instead of by their names. Keep the default regardless of `compatibility`: the setting is to disable the new matching if needed.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, analyze_index_with_space_filling_curves, true, R"(
 If a table has a space-filling curve in its index, e.g. `ORDER BY mortonEncode(x, y)` or `ORDER BY hilbertEncode(x, y)`, and the query has conditions on its arguments, e.g. `x >= 10 AND x <= 20 AND y >= 20 AND y <= 30`, use the space-filling curve for index analysis. Currently, 2D analysis skips curves with `UInt64` arguments because the curve implementations use only 32 bits per argument.
 )", 0) \
