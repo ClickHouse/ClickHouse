@@ -47,7 +47,7 @@ void IMergingAlgorithmWithDelayedChunk::updateCursor(Input & input, size_t sourc
 
     /// Extend lifetime of last chunk.
     last_chunk.swap(current_input.chunk);
-    last_chunk_sort_columns = std::move(cursors[source_num].sort_columns);
+    last_chunk_sort_value_columns = std::move(cursors[source_num].sort_value_columns);
 
     current_input.swap(input);
     cursors[source_num].reset(current_input.chunk.getColumns(), current_input.chunk.getNumRows(), current_input.permutation);

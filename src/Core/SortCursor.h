@@ -41,11 +41,12 @@ struct SortCursorImpl
     ColumnRawPtrs sort_columns;
 
     /// Per sort column: the nested column and null map of a `ColumnNullable`, otherwise the column itself and nullptr.
+    /// A `ColumnTuple` has one value per element instead, recursively: it compares as its elements one after another.
     struct SortValueColumn
     {
         const IColumn * column = nullptr;
         const UInt8 * null_map = nullptr;
-        /// For a `ColumnVector` of `UInt8`-`UInt64`, `Int8`-`Int64`, `Float32` or `Float64`: its data and the type of the
+        /// For a `ColumnVector` of `UInt8`-`UInt64`, `Int8`-`Int64`, `Float32`, `Float64` or `UUID`: its data and the type of the
         /// values. For a `ColumnDecimal` of `Decimal32`, `Decimal64`, `DateTime64` or `Time64`, and for a `ColumnVector` of
         /// `IPv4`: its data and the integer type of the same width, which compares as the column does with one scale. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. For a
         /// `ColumnString`: its chars and `TypeIndex::String`, with its offsets in `string_offsets`. Otherwise nullptr
@@ -58,6 +59,8 @@ struct SortCursorImpl
         UInt8 index_size = 0;
         bool dictionary_has_null = false;
         const IColumn * dictionary_values = nullptr;
+        int direction = 1;
+        int nulls_direction = 1;
     };
     VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
 
@@ -100,6 +103,7 @@ struct SortCursorImpl
                 case TypeIndex::Int64: return compareValuesOfType<Int64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 case TypeIndex::Float32: return compareValuesOfType<Float32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 case TypeIndex::Float64: return compareValuesOfType<Float64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::UUID: return compareValuesOfType<UUID>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
                 default: break;
             }
         }
@@ -260,6 +264,8 @@ struct SortCursorImpl
 
 /// Prevent using pos instead of getRow()
 private:
+    void addSortValueColumns(const IColumn * column, const SortColumnOrder & column_desc);
+
     size_t pos = 0;
 };
 
@@ -347,9 +353,9 @@ struct SortCursor : SortCursorHelper<SortCursor>
         }
 #endif
 
-        for (size_t i = 0; i < impl->sort_columns_size; ++i)
+        chassert(impl->sort_value_columns.size() == rhs.impl->sort_value_columns.size());
+        for (size_t i = 0, size = impl->sort_value_columns.size(); i < size; ++i)
         {
-            const auto & desc = impl->desc[i];
             const auto & lhs_values = impl->sort_value_columns[i];
             const auto & rhs_values = rhs.impl->sort_value_columns[i];
             chassert(!lhs_values.null_map == !rhs_values.null_map);
@@ -359,16 +365,13 @@ struct SortCursor : SortCursorHelper<SortCursor>
             {
                 bool lhs_is_null = lhs_values.null_map[lhs_pos];
                 bool rhs_is_null = rhs_values.null_map[rhs_pos];
-                res = (lhs_is_null && rhs_is_null) ? 0 : (lhs_is_null ? desc.nulls_direction : -desc.nulls_direction);
+                res = (lhs_is_null && rhs_is_null) ? 0 : (lhs_is_null ? lhs_values.nulls_direction : -lhs_values.nulls_direction);
             }
             else
-                res = SortCursorImpl::compareSortValues(lhs_values, lhs_pos, rhs_values, rhs_pos, desc.nulls_direction);
+                res = SortCursorImpl::compareSortValues(lhs_values, lhs_pos, rhs_values, rhs_pos, lhs_values.nulls_direction);
 
-            res *= desc.direction;
-            if (res > 0)
-                return true;
-            if (res < 0)
-                return false;
+            if (res)
+                return res * lhs_values.direction > 0;
         }
 
         if constexpr (consider_order)
@@ -414,7 +417,7 @@ struct SimpleSortCursor : SortCursorHelper<SimpleSortCursor>
 };
 
 /// The type of the values that `makeSortValueColumn` exposes in `SortCursorImpl::SortValueColumn::values` for a column of
-/// type `ColumnType`, `void` if it does not expose them.
+/// type `ColumnType`, `void` if the specialized cursors compare the columns themselves.
 template <typename ColumnType>
 struct SortValuesOf
 {
@@ -679,6 +682,7 @@ template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursorWit
 /// Mirrors the cursor selection in `SortQueueVariants`: a single-column description without
 /// a collation would get a specialized cursor with a cheap comparator there, so such merges
 /// should keep the heap container even though the cursor type says otherwise.
+/// A single `Tuple` column keeps the heap too, although it is merged through the generic `SortCursor`.
 inline bool sortDescriptionCompareIsExpensive(const PositionalSortDescription & description)
 {
     if (description.size() > 1)
@@ -1171,7 +1175,7 @@ private:
     /// values are stored as integers of a width here (`Decimal32`, `Decimal64`, `DateTime64`, `Time64`, `IPv4`) uses the
     /// queues of that integer type, and the 512-bit types (`Int512`, `UInt512`, `Decimal512`), which are rare, have no
     /// queues of their own: a single column of such a type is merged with `SimpleSortCursor`, as the columns of all the
-    /// types that are not here.
+    /// types that are not here, except `Tuple`, which is merged with `SortCursor`.
     template <SortingQueueStrategy strategy>
     using QueueVariants = std::variant<
         SortingQueueForCursor<SpecializedSingleColumnCachedKeySortCursor<ColumnVector<UInt8>>, strategy>,

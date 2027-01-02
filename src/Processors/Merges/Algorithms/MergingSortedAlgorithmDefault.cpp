@@ -9,7 +9,7 @@ void MergingSortedAlgorithm::initializeDefaultQueue()
     queue_variants.callOnVariant([&](auto & queue)
     {
         using QueueType = std::decay_t<decltype(queue)>;
-        queue = QueueType(cursors);
+        queue = QueueType(cursors, sortDescriptionCompareIsExpensive(description));
     });
 }
 

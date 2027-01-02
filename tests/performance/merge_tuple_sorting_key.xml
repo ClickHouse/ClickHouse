@@ -1,0 +1,22 @@
+<test iceberg="0">
+    <!-- Merges with a `Tuple` in the sorting key. Each `INSERT` writes four parts with the same keys, and the small
+         blocks of the `ORDER BY` query give the merge many cursors. -->
+    <settings>
+        <max_threads>4</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE replacing_tuple_key (id Tuple(UInt64, UUID), bucket UInt32, v UInt64) ENGINE = ReplacingMergeTree ORDER BY (id, bucket)</create_query>
+    <create_query>CREATE TABLE aggregating_tuple_key (id Tuple(UInt64, UUID), bucket UInt32, v SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY (id, bucket)</create_query>
+    <create_query>SYSTEM STOP MERGES replacing_tuple_key</create_query>
+    <create_query>SYSTEM STOP MERGES aggregating_tuple_key</create_query>
+
+    <fill_query>INSERT INTO replacing_tuple_key WITH number % 1000000 AS n SELECT (sipHash64(intDiv(n, 100000)), reinterpretAsUUID(sipHash128(intDiv(n, 5)))), n % 5, number FROM numbers(4000000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO aggregating_tuple_key WITH number % 1000000 AS n SELECT (sipHash64(intDiv(n, 100000)), reinterpretAsUUID(sipHash128(intDiv(n, 5)))), n % 5, number FROM numbers(4000000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0</fill_query>
+
+    <query>SELECT sum(v) FROM replacing_tuple_key FINAL FORMAT Null SETTINGS split_parts_ranges_into_intersecting_and_non_intersecting_final = 0, split_intersecting_parts_ranges_into_layers_final = 0, enable_vertical_final = 0</query>
+    <query>SELECT sum(v) FROM aggregating_tuple_key FINAL FORMAT Null SETTINGS split_parts_ranges_into_intersecting_and_non_intersecting_final = 0, split_intersecting_parts_ranges_into_layers_final = 0, enable_vertical_final = 0</query>
+    <query>SELECT (sipHash64(intDiv(number, 100000)), cityHash64(number)) AS id, number FROM numbers(4000000) ORDER BY id FORMAT Null SETTINGS max_threads = 1, max_block_size = 8192</query>
+
+    <drop_query>DROP TABLE IF EXISTS replacing_tuple_key</drop_query>
+    <drop_query>DROP TABLE IF EXISTS aggregating_tuple_key</drop_query>
+</test>

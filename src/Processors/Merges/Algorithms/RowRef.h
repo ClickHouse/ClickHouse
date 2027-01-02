@@ -90,8 +90,10 @@ inline void intrusive_ptr_release(SharedChunk * ptr)
 /// This class represents a row in a chunk.
 struct RowRef
 {
-    const IColumn ** sort_columns = nullptr; /// Point to sort_columns from SortCursor or last_chunk_sort_columns.
+    const IColumn ** sort_columns = nullptr; /// Point to sort_columns from SortCursor.
     size_t num_columns = 0;
+    const SortCursorImpl::SortValueColumn * sort_values = nullptr; /// Point to sort_value_columns from SortCursor or last_chunk_sort_value_columns.
+    size_t num_values = 0;
     UInt64 row_num = 0;
 
     UInt64 source_stream_index = 0;
@@ -103,11 +105,9 @@ struct RowRef
 
     static bool checkEquals(size_t size, const IColumn ** lhs, size_t lhs_row, const IColumn ** rhs, size_t rhs_row);
 
-    static size_t checkEqualsFirstNonEqual(size_t size, size_t offset, const IColumn ** lhs, size_t lhs_row, const IColumn ** rhs, size_t rhs_row);
-
     using SortValueColumn = SortCursorImpl::SortValueColumn;
 
-    /// The same as `checkEquals` and `checkEqualsFirstNonEqual` for the values of the sort columns.
+    /// The same as `checkEquals` for the values of the sort columns.
     [[nodiscard]] static ALWAYS_INLINE bool
     sortValuesEqual(const SortValueColumn & lhs, size_t lhs_row, const SortValueColumn & rhs, size_t rhs_row)
     {
@@ -115,6 +115,10 @@ struct RowRef
         {
             if (lhs.values_type == TypeIndex::UInt64 && rhs.values_type == TypeIndex::UInt64)
                 return static_cast<const UInt64 *>(lhs.values)[lhs_row] == static_cast<const UInt64 *>(rhs.values)[rhs_row];
+            if (lhs.values_type == TypeIndex::UInt32 && rhs.values_type == TypeIndex::UInt32)
+                return SortCursorImpl::sortValueAt<UInt32>(lhs, lhs_row) == SortCursorImpl::sortValueAt<UInt32>(rhs, rhs_row);
+            if (lhs.values_type == TypeIndex::UUID && rhs.values_type == TypeIndex::UUID)
+                return SortCursorImpl::sortValueAt<UUID>(lhs, lhs_row) == SortCursorImpl::sortValueAt<UUID>(rhs, rhs_row);
             if (lhs.values_type == TypeIndex::String && rhs.values_type == TypeIndex::String)
                 return SortCursorImpl::stringValuesEqual(lhs, lhs_row, rhs, rhs_row);
             if (!lhs.values)
@@ -156,9 +160,10 @@ struct RowRef
         return size;
     }
 
-    [[nodiscard]] size_t firstNonEqualSortColumnsWith(size_t offset, const RowRef & other) const
+    [[nodiscard]] ALWAYS_INLINE size_t firstNonEqualSortValueWith(size_t offset, const RowRef & other) const
     {
-        return checkEqualsFirstNonEqual(num_columns, offset, sort_columns, row_num, other.sort_columns, other.row_num);
+        chassert(num_values == other.num_values);
+        return checkEqualsFirstNonEqual(num_values, offset, sort_values, row_num, other.sort_values, other.row_num);
     }
 
     [[nodiscard]] bool hasEqualSortColumnsWith(const RowRef & other) const

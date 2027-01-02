@@ -1,0 +1,14 @@
+AggregatingMergeTree
+1
+2157	199990000	2157
+1
+ReplacingMergeTree, one Tuple, descending
+1
+60	1194255
+1
+ORDER BY
+1
+1
+1
+empty Tuple
+20000	199990000

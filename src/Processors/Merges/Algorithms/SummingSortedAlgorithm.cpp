@@ -1073,7 +1073,7 @@ IMergingAlgorithm::Status SummingSortedAlgorithm::merge()
             key_differs = last_key.empty() || rowsHaveDifferentSortColumns(last_key, current_key);
 
             last_key = current_key;
-            last_chunk_sort_columns.clear();
+            last_chunk_sort_value_columns.clear();
         }
 
         if (key_differs)
@@ -1110,7 +1110,7 @@ IMergingAlgorithm::Status SummingSortedAlgorithm::merge()
     if (merged_data.isGroupStarted())
         merged_data.finishGroup();
 
-    last_chunk_sort_columns.clear();
+    last_chunk_sort_value_columns.clear();
     return Status(merged_data.pull(), true);
 }
 
