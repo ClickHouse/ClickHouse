@@ -42,7 +42,7 @@ SET allow_nondeterministic_engine_arguments = 1;
 DROP TABLE IF EXISTS es_query_persisted_function;
 DROP TABLE IF EXISTS es_query_persisted_engine;
 DROP TABLE IF EXISTS es_query_persisted_collection;
-CREATE TABLE es_query_persisted_function AS elasticsearch('http://localhost:1', 'idx', query(getSetting('log_comment')));
+CREATE TABLE es_query_persisted_function (document JSON) AS elasticsearch('http://localhost:1', 'idx', query(getSetting('log_comment')));
 CREATE TABLE es_query_persisted_engine ENGINE = Elasticsearch('http://localhost:1', 'idx', query(getSetting('log_comment')));
 CREATE TABLE es_query_persisted_collection ENGINE = Elasticsearch(${NC}, query(getSetting('log_comment')));
 

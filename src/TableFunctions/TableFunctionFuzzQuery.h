@@ -24,6 +24,8 @@ public:
         return ColumnsDescription{{"query", make_intrusive<DataTypeString>()}};
     }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -37,6 +39,7 @@ private:
     String source;
     std::optional<UInt64> random_seed;
     StorageFuzzQuery::Configuration configuration;
+    ASTs definition_arguments; /// The arguments as written.
 };
 
 }

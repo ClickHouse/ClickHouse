@@ -349,6 +349,14 @@ def test_table_function_disable_schema_check(started_cluster):
         == "1\t2\n2\t4\n"
     )
 
+    # A table that is created from the function keeps the value of the setting.
+    instance.query(
+        f"CREATE TABLE yt_as_function AS ytsaurus('{yt_uri_helper.uri}', '{table_path}', '{yt_uri_helper.token}', 'a String, b String')",
+        settings={"ytsaurus_check_table_schema": 0},
+    )
+    assert instance.query("SELECT * FROM yt_as_function") == "1\t2\n2\t4\n"
+    instance.query("DROP TABLE yt_as_function")
+
     yt.remove_table(table_path)
 
 

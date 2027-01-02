@@ -1,6 +1,7 @@
 #include <TableFunctions/TableFunctionArrowFlight.h>
 
 #if USE_ARROWFLIGHT
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageArrowFlight.h>
@@ -45,10 +46,23 @@ void TableFunctionArrowFlight::parseArguments(const ASTPtr & ast_function, Conte
 
     ASTs & args = func_args.arguments->children;
     config = StorageArrowFlight::getConfiguration(args, context);
+    definition_arguments = args;
 
     /// ArrowFlightConnection will establish connection lazily.
     connection = std::make_shared<ArrowFlightConnection>(config);
     target = connection->getTarget();
+}
+
+ASTPtr TableFunctionArrowFlight::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call || overridesNamedCollectionWithExpression(definition_arguments))
+        return nullptr;
+
+    ASTs arguments;
+    for (const auto & argument : definition_arguments)
+        arguments.push_back(argument->clone());
+
+    return makeTableEngineDefinition("ArrowFlight", std::move(arguments));
 }
 
 void registerTableFunctionArrowFlight(TableFunctionFactory & factory)

@@ -97,7 +97,7 @@ SELECT count() FROM (SELECT * FROM fuzzJSON(02918_json_fuzzer, min_key_length=65
 DROP NAMED COLLECTION IF EXISTS 02918_json_fuzzer_stored;
 CREATE NAMED COLLECTION 02918_json_fuzzer_stored AS json_str='{}';
 CREATE TABLE 02918_fuzzjson_stored (str String) ENGINE = FuzzJSON(02918_json_fuzzer_stored);
-CREATE TABLE 02918_fuzzjson_stored_tf AS fuzzJSON(02918_json_fuzzer_stored);
+CREATE TABLE 02918_fuzzjson_stored_tf (json String) AS fuzzJSON(02918_json_fuzzer_stored);
 ALTER NAMED COLLECTION 02918_json_fuzzer_stored SET min_key_length = 65537;
 DETACH TABLE 02918_fuzzjson_stored;
 ATTACH TABLE 02918_fuzzjson_stored;

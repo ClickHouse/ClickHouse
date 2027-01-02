@@ -365,6 +365,16 @@ def test_non_default_schema(started_cluster):
     node1.query(f"CREATE TABLE test.test_pg_auto_schema_engine ENGINE={table_engine}")
     node1.query(f"CREATE TABLE test.test_pg_auto_schema_function AS {table_function}")
 
+    # The table is stored as a table of the engine, with the arguments of the function.
+    show_create = node1.query("SHOW CREATE TABLE test.test_pg_auto_schema_function")
+    assert "ENGINE = PostgreSQL(" in show_create
+    assert pg_pass not in show_create
+    node1.query("DETACH TABLE test.test_pg_auto_schema_function")
+    node1.query("ATTACH TABLE test.test_pg_auto_schema_function")
+    assert node1.query(
+        "SELECT * FROM test.test_pg_auto_schema_function"
+    ) == node1.query(f"SELECT * FROM {table_function}")
+
     expected = "a\tNullable(Int32)\t\t\t\t\t\n"
     assert node1.query("DESCRIBE TABLE test.test_pg_auto_schema_engine") == expected
     assert node1.query("DESCRIBE TABLE test.test_pg_auto_schema_function") == expected

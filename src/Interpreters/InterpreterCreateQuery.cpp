@@ -257,6 +257,19 @@ namespace fs = std::filesystem;
 namespace
 {
 
+/// Replaces the constant expressions among the arguments of the table function of `CREATE TABLE ... AS f(...)` with their
+/// values, see `ITableFunction::evaluateArgumentsOfTableDefinition`. The function is cloned first: it can be shared with
+/// the definition of another table, which `CREATE TABLE copy AS src` inherits it from.
+void evaluateArgumentsOfTableFunction(ASTCreateQuery & create, const ContextPtr & context)
+{
+    auto table_function = TableFunctionFactory::instance().tryGet(create.as_table_function->as<ASTFunction &>().name, context);
+    if (!table_function)
+        return;
+
+    create.replace(create.as_table_function, create.as_table_function->clone());
+    table_function->evaluateArgumentsOfTableDefinition(create.as_table_function->as<ASTFunction &>(), context);
+}
+
 
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
@@ -1512,6 +1525,15 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
 
+    /// A table function inherited by `CREATE TABLE copy AS src` from `src` keeps the values of its arguments too, as one written
+    /// in the query does (see `execute`): `src` can be older than that and still have the expressions in its definition.
+    /// Before the arguments are replaced with their values, which hides the functions that computed them.
+    if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
+    {
+        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
+        evaluateArgumentsOfTableFunction(create, getContext());
+    }
+
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
     /// marks a `TimeSeries` table inherited by `AS`.
@@ -1540,10 +1562,6 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 isReplayedTableDefinition(mode, create, getContext()),
                 mode))
             getContext()->checkAccess(*access);
-
-    /// Before the structure is inferred below, because parsing a table function can replace its arguments with their values.
-    if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
-        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
     if (create.is_time_series_table && (isFreshDefinition(mode) || !expectsExistingState(mode)))
@@ -1993,6 +2011,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             throwUnreplicatedTableDataNotAllowed();
 
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
+        properties.columns_inferred_from_table_function = true;
     }
     else if (create.is_dictionary)
     {
@@ -2397,6 +2416,16 @@ namespace
             setNullTableEngine(storage);
     }
 
+    /// The same for the table function of `CREATE TABLE ... AS f(...)`, with `restore_replace_external_table_functions_to_null`.
+    bool isExternalTableFunctionReplacedWithNull(const IAST & table_function, const ContextPtr & context)
+    {
+        if (!context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
+            return false;
+
+        auto properties = TableFunctionFactory::instance().tryGetProperties(table_function.as<const ASTFunction &>().name);
+        return !properties || !properties->allow_readonly;
+    }
+
     void setNullDictionarySourceIfExternal(ASTCreateQuery & create_query, const ContextPtr & context)
     {
         /// Nothing to replace: a definition without a source is rejected later by `getDictionaryConfigurationFromAST`.
@@ -2538,13 +2567,8 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 {
     if (create.as_table_function)
     {
-        if (getContext()->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
+        if (isExternalTableFunctionReplacedWithNull(*create.as_table_function, getContext()))
         {
-            const auto & factory = TableFunctionFactory::instance();
-
-            auto properties = factory.tryGetProperties(create.as_table_function->as<ASTFunction>()->name);
-            if (properties && properties->allow_readonly)
-                return;
             if (!create.storage)
             {
                 auto storage_ast = make_intrusive<ASTStorage>();
@@ -2779,17 +2803,29 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
         || !getContext()->getServerSettings()[ServerSetting::create_table_as_table_function_with_engine])
         return;
 
+    /// A catalog database does not record an engine with arguments. An `ON CLUSTER` initiator may not have the database.
+    auto database = DatabaseCatalog::instance().tryGetDatabase(create.getDatabase());
+    if (!database || database->isDatalakeCatalog())
+        return;
+
     /// A copy is parsed, because parsing may change the arguments.
     auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
 
-    ASTPtr storage = table_function->getTableEngineDefinition();
+    /// `REPLACE` drops the table it created when it fails, and the drop of an `Iceberg` table may delete the files it reads.
+    if (create.replace_table && table_function->tableEngineReadsColumnsFromSource())
+        return;
+
+    ASTPtr storage = table_function->getTableEngineDefinition(properties.columns_inferred_from_table_function);
     if (!storage)
         return;
 
-    /// The engine refuses a column `TTL` and subcolumn codecs, which columns copied `AS` another table may have.
-    if (properties.columns_copied_from_as_table)
+    /// The engine refuses a column `TTL` and subcolumn codecs; a copy `AS` a table or a structure argument may have them.
+    if (properties.columns_copied_from_as_table || properties.columns_inferred_from_table_function)
     {
+        /// With a column list an `Iceberg` or `DeltaLake` engine may create the table in the storage. Without one it reads the columns of the existing table.
+        if (table_function->tableEngineReadsColumnsFromSource())
+            properties.columns = {};
         properties.columns.clearColumnTTLs();
         properties.columns.clearSubcolumnCodecs();
         create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(properties.columns));
@@ -3684,7 +3720,13 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
+void validateStorage(
+    IStorage & storage,
+    const ASTCreateQuery & create,
+    LoadingStrictnessLevel mode,
+    ContextPtr context,
+    bool is_temporary,
+    bool reads_existing_data)
 try
 {
     validateVirtualColumns(storage, create, mode, context);
@@ -3692,9 +3734,9 @@ try
 }
 catch (...)
 {
-    /// Only a new table owns its data: an attached or restored one and a table from a table function
-    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
-    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function)
+    /// Only a new table owns its data: an attached or restored one, a table from a table function and a data lake table that reads an
+    /// existing one may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
+    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function && !reads_existing_data)
     {
         try
         {
@@ -3734,7 +3776,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 properties.constraints,
                 mode,
                 is_restore_from_backup);
-            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*reads_existing_data=*/ false);
             return res;
         };
         auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
@@ -4014,7 +4056,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
     }
 
-    validateStorage(*res, create, mode, getContext(), create.isTemporary());
+    validateStorage(
+        *res, create, mode, getContext(), create.isTemporary(),
+        /*reads_existing_data=*/ res->isDataLake() && properties.columns.empty() && !database->isDatalakeCatalog());
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
 
@@ -4574,7 +4618,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
             properties.constraints,
             mode,
             is_restore_from_backup);
-        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*reads_existing_data=*/ false);
         return res;
     };
 
@@ -5146,6 +5190,19 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+    }
+
+    /// So are the arguments of the table function that a table is created from: the access to its source is checked for
+    /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
+    /// The arguments are checked to be deterministic before they are replaced with their values, which hides the
+    /// functions that computed them.
+    /// `setEngine` discards the arguments of a function that it replaces with `Null`, before the query is sent to other hosts.
+    /// Such arguments may have no value here, e.g. if they read a dictionary that `RESTORE` does not restore.
+    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())
+        && !isExternalTableFunctionReplacedWithNull(*create.as_table_function, getContext()))
+    {
+        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
+        evaluateArgumentsOfTableFunction(create, getContext());
     }
 
     /// A JSON AST can have a value that would make the stored definition impossible to parse. It is rejected here, before the

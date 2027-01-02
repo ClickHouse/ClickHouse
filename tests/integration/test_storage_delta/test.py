@@ -1094,7 +1094,7 @@ def test_restart_broken_table_function(started_cluster):
     instance.query(
         f"""
         DROP TABLE IF EXISTS {TABLE_NAME};
-        CREATE TABLE {TABLE_NAME}
+        CREATE TABLE {TABLE_NAME} (`number` Nullable(Decimal(20, 0)), `toString(number)` Nullable(String))
         AS deltaLake(s3, filename = '{TABLE_NAME}/', url = 'http://minio1:9001/{bucket}/')"""
     )
     assert int(instance.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
@@ -1653,7 +1653,7 @@ def test_replicated_database_and_unavailable_s3(started_cluster):
         node1.query(
             f"""
             DROP TABLE IF EXISTS {DB_NAME}.{TABLE_NAME};
-            CREATE TABLE {DB_NAME}.{TABLE_NAME}
+            CREATE TABLE {DB_NAME}.{TABLE_NAME} (`id` Nullable(Int32), `name` Nullable(String))
             AS deltaLake('http://{started_cluster.minio_ip}:{started_cluster.minio_port}/root/{TABLE_NAME}' , 'minio', '{minio_secret_key}')
             """
         )

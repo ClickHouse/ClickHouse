@@ -16,6 +16,8 @@ public:
     static constexpr auto name = "arrowFlight";
     String getName() const override { return name; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -33,6 +35,7 @@ private:
     StorageArrowFlight::Configuration config;
     std::shared_ptr<ArrowFlightConnection> connection;
     String target;
+    ASTs definition_arguments;
 };
 
 }

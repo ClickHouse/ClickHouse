@@ -1,6 +1,7 @@
 #include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -45,6 +46,8 @@ public:
     /// Such an argument must not be analyzed as an ordinary expression.
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr &, ContextPtr) const override { return {2}; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function, ContextPtr context,
@@ -62,6 +65,9 @@ private:
     std::optional<StorageOracle::Configuration> configuration;
     UInt64 fetch_size = 0;
     UInt64 insert_batch_size = 0;
+
+    ASTs definition_arguments; /// The arguments as written, without SETTINGS.
+    ASTPtr settings_query;
 };
 
 StoragePtr TableFunctionOracle::executeImpl(
@@ -96,6 +102,14 @@ ColumnsDescription TableFunctionOracle::getActualTableStructure(ContextPtr conte
     return StorageOracle::getTableStructureFromData(connection_pool, configuration->table_or_query, configuration->schema, context);
 }
 
+ASTPtr TableFunctionOracle::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call || !areWrittenAsValues(definition_arguments, /* query_argument= */ 2))
+        return nullptr;
+
+    return makeTableEngineDefinition("Oracle", definition_arguments, settings_query);
+}
+
 void TableFunctionOracle::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
     /// The setting is for using the table function in a query. The definition of a table that was created
@@ -127,6 +141,8 @@ void TableFunctionOracle::parseArguments(const ASTPtr & ast_function, ContextPtr
     OracleSettings oracle_settings;
     configuration.emplace(StorageOracle::getConfiguration(
         args, context, oracle_settings, /*table_id=*/ nullptr, settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr));
+    definition_arguments = args;
+    settings_query = settings_ast;
 
     /// Applied after `getConfiguration`, so that the `SETTINGS` clause has precedence over the named collection.
     if (settings_ast)

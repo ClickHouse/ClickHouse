@@ -561,6 +561,25 @@ def test_low_cardinality(started_cluster):
     node.query("DROP TABLE oracle_low_cardinality")
 
 
+def test_create_table_as_table_function(started_cluster):
+    # A table that is created from the table function without a column list is stored as a table of the engine.
+    iot_table = oracle("'iot_table'")
+    node.query(f"CREATE TABLE oracle_as_function AS {iot_table}")
+
+    show_create = node.query("SHOW CREATE TABLE oracle_as_function")
+    assert "ENGINE = Oracle(" in show_create
+    assert "[HIDDEN]" in show_create
+    assert cluster.oracle_password not in show_create
+
+    expected = node.query(f"SELECT * FROM {iot_table} ORDER BY ALL")
+    assert node.query("SELECT * FROM oracle_as_function ORDER BY ALL") == expected
+
+    node.query("DETACH TABLE oracle_as_function")
+    node.query("ATTACH TABLE oracle_as_function")
+    assert node.query("SELECT * FROM oracle_as_function ORDER BY ALL") == expected
+    node.query("DROP TABLE oracle_as_function")
+
+
 def test_redirect(started_cluster):
     # A listener answers with a redirect when another process serves the connection and the listener does not hand
     # the socket over to it, which is what a `SCAN` listener of a cluster does. Here the other process is a dispatcher

@@ -1,6 +1,7 @@
 #include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/MSSQL/MSSQLSettings.h>
@@ -44,6 +45,8 @@ public:
     /// Such an argument must not be analyzed as an ordinary expression.
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr &, ContextPtr) const override { return {2}; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function, ContextPtr context,
@@ -60,6 +63,9 @@ private:
     MSSQL::ConnectionPoolPtr pool;
     std::optional<StorageMSSQL::Configuration> configuration;
     bool keep_identity = false;
+
+    ASTs definition_arguments; /// The arguments as written, without SETTINGS.
+    ASTPtr settings_query;
 };
 
 StoragePtr TableFunctionMSSQL::executeImpl(
@@ -93,6 +99,14 @@ ColumnsDescription TableFunctionMSSQL::getActualTableStructure(ContextPtr contex
     return StorageMSSQL::getTableStructureFromData(pool, configuration->table_or_query, configuration->schema, context);
 }
 
+ASTPtr TableFunctionMSSQL::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call || !areWrittenAsValues(definition_arguments, /* query_argument= */ 2))
+        return nullptr;
+
+    return makeTableEngineDefinition("MSSQL", definition_arguments, settings_query);
+}
+
 void TableFunctionMSSQL::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
     /// A table that was created from the table function is loaded back without the setting, like a table of the engine.
@@ -122,6 +136,8 @@ void TableFunctionMSSQL::parseArguments(const ASTPtr & ast_function, ContextPtr 
     MSSQLSettings settings;
     configuration.emplace(StorageMSSQL::getConfiguration(
         args, context, settings, /* table_id= */ nullptr, settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr));
+    definition_arguments = args;
+    settings_query = settings_ast;
 
     if (settings_ast)
         settings.loadFromQuery(settings_ast->as<ASTSetQuery &>());
