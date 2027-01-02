@@ -210,7 +210,6 @@ bool tryEstimateEmpirical(
     for (const auto & ranges : read_ranges)
         marks_planned += ranges.getNumberOfMarks();
     budget.admitScan(marks_planned, *read_step);
-    const UInt64 rows_before_scan = total_rows_read;
     /// the windows out of the sample are unknown, so the caller does not combine this candidate
     if (sampled)
         surviving_marks = nullptr;
@@ -355,10 +354,9 @@ bool tryEstimateEmpirical(
 
                 total_rows_read += block.rows();
                 total_bytes_read += block.bytes();
-                if (!budget.checkScan(/*rows_left=*/total_rows_read - rows_before_scan < rows_planned))
+                if (auto reason = budget.passedLimit(); !reason.empty())
                 {
-                    result.empirical_unsupported_reason = "The scan hit `max_rows_to_read` or "
-                        "`max_bytes_to_read` before finishing, so the partial result is discarded";
+                    result.empirical_unsupported_reason = std::move(reason);
                     return false;
                 }
 

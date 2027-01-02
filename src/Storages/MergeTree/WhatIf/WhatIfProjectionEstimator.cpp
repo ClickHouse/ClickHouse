@@ -498,9 +498,8 @@ String buildProjectionPart(
         budget.rows_read += block.rows();
         budget.bytes_read += block.bytes();
         read_bytes += block.bytes();
-        /// past a limit the estimate is unsupported instead of failing the query, reaching it is fine as for the query
-        if (budget.pastLimit())
-            return "The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)";
+        if (auto reason = budget.passedLimit(); !reason.empty())
+            return reason;
 
         /// key expression and sort need full columns
         for (auto & column : block)

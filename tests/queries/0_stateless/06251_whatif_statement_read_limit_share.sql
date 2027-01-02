@@ -20,10 +20,11 @@ CREATE HYPOTHETICAL INDEX idx_b ON t_limits (b) TYPE minmax GRANULARITY 1;
 -- the set of the `IN` subquery reads 11200 bytes and each index scan 44800, so the statement reads 100800 bytes
 SELECT '-- the reads of the statement before the estimates count, here the set of an IN subquery';
 CREATE HYPOTHETICAL INDEX idx_c ON t_limits (c) TYPE minmax GRANULARITY 1;
-EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(1400)) AND b = 5 AND c = 3
-    SETTINGS max_rows_to_read = 0, max_bytes_to_read = 95000, rewrite_in_to_join = 0,
-             merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0
-FORMAT Null; -- { serverError TOO_MANY_BYTES }
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(1400)) AND b = 5 AND c = 3
+      SETTINGS max_rows_to_read = 0, max_bytes_to_read = 95000, rewrite_in_to_join = 0,
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^(With |\\(combined)|^ +empirical_status:');
 SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
 FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a IN (SELECT number FROM numbers(1400)) AND b = 5 AND c = 3
       SETTINGS max_rows_to_read = 0, max_bytes_to_read = 101000, rewrite_in_to_join = 0,
@@ -83,8 +84,8 @@ FROM (SELECT (SELECT sum(number) FROM numbers(2000)) AS s) AS x,
 WHERE x.s > 0 AND match(e.explain, '^(With |\\(combined)|^ +empirical_status:');
 DROP HYPOTHETICAL INDEX idx_c ON t_limits;
 
--- the scan of one part reads 1400 rows of 8 bytes, and three parts are left
-SELECT '-- with read_overflow_mode = break, an index scan that reaches max_bytes_to_read with parts left stops there';
+-- the scan of one part reads 1400 rows of 8 bytes, and the next granule passes the limit
+SELECT '-- with read_overflow_mode = break, an index scan stops at the granule that passes max_bytes_to_read';
 SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
 FROM (EXPLAIN WHATIF SELECT a, b, c FROM t_limits WHERE a < 1400 AND b = 5 AND c = 3
       SETTINGS max_rows_to_read = 0, max_bytes_to_read = 11200, read_overflow_mode = 'break',
@@ -152,9 +153,9 @@ FROM (EXPLAIN WHATIF SELECT a FROM t_no_granules WHERE b = 3 AND c = 77
 WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason|sampled_marks):');
 DROP TABLE t_no_granules;
 
--- without PREWHERE the baseline does not need the set of the IN subquery: the plan of p1 with its scenario builds it after the scan of p1,
--- and the 600 rows of 8 bytes of the set count for the scan of p2. A scan reads 1000 rows of 16 bytes, or a sample of 500 rows
-SELECT '-- the reads of a set that the estimates build count';
+-- without PREWHERE the baseline does not need the set of the IN subquery: the statement builds it before the estimates, as the query does,
+-- and its 600 rows of 8 bytes count for the scans of p1 and p2. A scan reads 1000 rows of 16 bytes
+SELECT '-- the reads of a set that only the estimates need count before the estimates';
 DROP TABLE IF EXISTS t_sets;
 CREATE TABLE t_sets (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,

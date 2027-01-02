@@ -1,0 +1,48 @@
+-- index, throw
+With idx_b (minmax, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 1000, so its partial result is discarded
+-- index, break
+With idx_b (minmax, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 1000, so its partial result is discarded
+-- the projection still has a row after the index scan passed the limit
+With idx_b (minmax, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 1000, so its partial result is discarded
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The statement already reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+-- projection, throw
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 1000, so its partial result is discarded
+-- projection, break
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 1000, so its partial result is discarded
+-- projection with an IN subquery, throw
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 160200, so its partial result is discarded
+-- projection with an IN subquery, break
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 160200, so its partial result is discarded
+-- only the scope of the read uses the set for the index analysis
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: unsupported
+empirical_reason: The scan read more than max_bytes_to_read = 160200, so its partial result is discarded
+-- the IN subquery that holds the read to estimate does not run before the estimates
+With p_b (normal projection, hypothetical):
+status: applicable
+empirical_status: ok
