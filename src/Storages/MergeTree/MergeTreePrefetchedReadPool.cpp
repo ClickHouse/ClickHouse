@@ -1,3 +1,4 @@
+#include <IO/S3/ReadCancellationScope.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
@@ -44,6 +45,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char prefetched_reader_pool_failpoint[];
+    extern const char prefetch_refiner_after_refine[];
 }
 
 bool MergeTreePrefetchedReadPool::TaskHolder::operator<(const TaskHolder & other) const
@@ -67,18 +69,19 @@ MergeTreePrefetchedReadPool::PrefetchedReaders::PrefetchedReaders(
     ThreadPool & pool,
     MergeTreeReadTask::Readers readers_,
     Priority priority_,
-    MergeTreePrefetchedReadPool & read_prefetch)
+    MergeTreePrefetchedReadPool & read_prefetch,
+    bool check_cancellation)
     : is_valid(true)
     , readers(std::move(readers_))
     , prefetch_runner(pool, ThreadName::PREFETCH_READER)
 {
-    prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(readers.main.get(), priority_));
+    prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(readers.main.get(), priority_, check_cancellation));
 
     for (const auto & reader : readers.prewhere)
-        prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(reader.get(), priority_));
+        prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(reader.get(), priority_, check_cancellation));
 
     for (const auto & patch_reader : readers.patches)
-        prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(patch_reader->getReader(), priority_));
+        prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(patch_reader->getReader(), priority_, check_cancellation));
 
     fiu_do_on(FailPoints::prefetched_reader_pool_failpoint,
     {
@@ -98,10 +101,19 @@ MergeTreePrefetchedReadPool::PrefetchedReaders::PrefetchedReaders(
     /// the prefetch thread pool. Ranges dropped by the refiner are never prefetched.
     /// Both the task and the pool outlive this job: the task owns this object through
     /// readers_future and waits for the job in its destructor.
-    prefetch_runner.enqueueAndKeepTrack([this, &task, &read_prefetch, current_component = Coordination::getCurrentComponent()]
+    const bool check_cancellation = S3::ReadCancellationScope::isSelect()
+        && task.read_info->data_part_info->getDataPartStorage()->getDiskType() == "s3";
+    prefetch_runner.enqueueAndKeepTrack([this, &task, &read_prefetch, check_cancellation, current_component = Coordination::getCurrentComponent()]
     {
         auto component_guard = Coordination::setCurrentComponent(current_component);
-        task.ranges = read_prefetch.refineReadRanges(*task.read_info, std::move(task.ranges));
+        {
+            S3::ReadCancellationScope cancellation_scope(check_cancellation);
+            S3::ReadCancellationScope::check();
+            task.ranges = read_prefetch.refineReadRanges(*task.read_info, std::move(task.ranges));
+            if (check_cancellation)
+                FailPointInjection::pauseFailPoint(FailPoints::prefetch_refiner_after_refine);
+            S3::ReadCancellationScope::check();
+        }
         if (task.ranges.empty())
         {
             task.pruned_by_refiner = true;
@@ -117,11 +129,11 @@ MergeTreePrefetchedReadPool::PrefetchedReaders::PrefetchedReaders(
             map, read_prefetch.getActualPatchReadRequestMaps(*task.read_info, map));
 
         /// This is already a prefetch thread, so initiate the prefetches inline.
-        read_prefetch.createPrefetchedTask(readers.main.get(), task.priority)();
+        read_prefetch.createPrefetchedTask(readers.main.get(), task.priority, check_cancellation)();
         for (const auto & reader : readers.prewhere)
-            read_prefetch.createPrefetchedTask(reader.get(), task.priority)();
+            read_prefetch.createPrefetchedTask(reader.get(), task.priority, check_cancellation)();
         for (const auto & patch_reader : readers.patches)
-            read_prefetch.createPrefetchedTask(patch_reader->getReader(), task.priority)();
+            read_prefetch.createPrefetchedTask(patch_reader->getReader(), task.priority, check_cancellation)();
     });
 }
 
@@ -188,7 +200,7 @@ MergeTreePrefetchedReadPool::MergeTreePrefetchedReadPool(
     fillPerThreadTasks(pool_settings.threads, pool_settings.sum_marks);
 }
 
-std::function<void()> MergeTreePrefetchedReadPool::createPrefetchedTask(IMergeTreeReader * reader, Priority priority)
+std::function<void()> MergeTreePrefetchedReadPool::createPrefetchedTask(IMergeTreeReader * reader, Priority priority, bool check_cancellation)
 {
     /// In order to make a prefetch we need to wait for marks to be loaded. But we just created
     /// a reader (which starts loading marks in its constructor), then if we do prefetch right
@@ -196,8 +208,10 @@ std::function<void()> MergeTreePrefetchedReadPool::createPrefetchedTask(IMergeTr
     /// only inside this MergeTreePrefetchedReadPool, where read tasks are created and distributed,
     /// and we cannot block either, therefore make prefetch inside the pool and put the future
     /// into the thread task. When a thread calls getTask(), it will wait for it is not ready yet.
-    return [=, context = getContext()]() mutable
+    return [reader, priority, context = getContext(), check_cancellation]
     {
+        S3::ReadCancellationScope cancellation_scope(check_cancellation);
+        S3::ReadCancellationScope::check();
         /// For async read metrics in system.query_log.
         PrefetchIncrement watch(context->getAsyncReadCounters());
         reader->prefetchBeginOfRange(priority);
@@ -222,9 +236,11 @@ void MergeTreePrefetchedReadPool::createPrefetchedReadersForTask(ThreadTask & ta
         return;
     }
 
+    const bool check_cancellation = S3::ReadCancellationScope::isSelect()
+        && task.read_info->data_part_info->getDataPartStorage()->getDiskType() == "s3";
     auto extras = getExtras();
     auto readers = MergeTreeReadTask::createReaders(task.read_info, extras, task.ranges, task.patches_ranges);
-    task.readers_future = std::make_unique<PrefetchedReaders>(prefetch_threadpool, std::move(readers), task.priority, *this);
+    task.readers_future = std::make_unique<PrefetchedReaders>(prefetch_threadpool, std::move(readers), task.priority, *this, check_cancellation);
 }
 
 void MergeTreePrefetchedReadPool::startPrefetches()
@@ -240,9 +256,12 @@ void MergeTreePrefetchedReadPool::startPrefetches()
     /// So the top of the queue may have a priority higher than `highest_priority`.
     chassert(prefetch_queue.top().task->priority >= highest_priority);
 
+    const bool check_cancellation = S3::ReadCancellationScope::isSelect();
     while (!prefetch_queue.empty())
     {
         const auto & top = prefetch_queue.top();
+        S3::ReadCancellationScope::check(check_cancellation
+            && top.task->read_info->data_part_info->getDataPartStorage()->getDiskType() == "s3");
         createPrefetchedReadersForTask(*top.task);
 #ifndef NDEBUG
         if (prev.task)

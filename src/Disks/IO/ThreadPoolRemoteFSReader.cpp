@@ -1,3 +1,4 @@
+#include <IO/S3/ReadCancellationScope.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 
 #include <IO/AsyncReadCounters.h>
@@ -113,7 +114,11 @@ std::future<IAsynchronousReader::Result> ThreadPoolRemoteFSReader::submit(Reques
 
     ProfileEventTimeIncrement<Microseconds> elapsed(ProfileEvents::ThreadpoolReaderSubmit);
     return scheduleFromThreadPoolUnsafe<Result>(
-        [request, this]() -> Result { return execute(request, /*seek_performed=*/true); }, *pool, ThreadName::REMOTE_FS_READ_THREAD_POOL, request.priority);
+        [request, this, check_cancellation = S3::ReadCancellationScope::isEnabled()]() -> Result
+        {
+            S3::ReadCancellationScope cancellation_scope(check_cancellation);
+            return execute(request, /*seek_performed=*/true);
+        }, *pool, ThreadName::REMOTE_FS_READ_THREAD_POOL, request.priority);
 }
 
 IAsynchronousReader::Result ThreadPoolRemoteFSReader::execute(Request request)

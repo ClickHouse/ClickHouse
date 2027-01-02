@@ -1,3 +1,4 @@
+#include <IO/S3/ReadCancellationScope.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
 
@@ -120,6 +121,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char s3_send_request_throw_expired_token[];
+    extern const char s3_prefetch_before_retry[];
 }
 
 namespace S3
@@ -159,14 +161,19 @@ bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client:
     if (attemptedRetries >= config.max_retries)
         return false;
 
-    if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
+    if ((CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled()) || ReadCancellationScope::isCancelled())
         return false;
 
     /// It does not make sense to retry when GCS suggest to use Rewrite
     if (useGCSRewrite(error))
         return false;
 
-    return isRetryableError(error);
+    if (!isRetryableError(error))
+        return false;
+
+    if (ReadCancellationScope::isEnabled())
+        FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_before_retry);
+    return true;
 }
 
 bool Client::RetryStrategy::useGCSRewrite(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error)
@@ -1006,15 +1013,36 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
     size_t expired_token_retries = 0;
     /// New credentials may not help, e.g. with `AccessDenied`, so they are requested only once for a request.
     bool credentials_refreshed = false;
-    for (size_t attempt = 0; ; ++attempt)
+    size_t attempt = 0;
+    if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+        ReadCancellationScope::check();
+
+    auto credentials_generation = getStorageCredentialsGeneration();
+    for (auto result = request_fn(request); ; ++attempt)
     {
         chassert(attempt >= expired_token_retries + credentials_refreshed);
         const size_t effective_redirect_attempt = attempt - expired_token_retries - credentials_refreshed;
         if (effective_redirect_attempt > max_redirects)
             break;
 
-        const auto credentials_generation = getStorageCredentialsGeneration();
-        auto result = request_fn(request);
+        if (attempt)
+        {
+            if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+            {
+                if (ReadCancellationScope::isEnabled())
+                    FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_before_retry);
+                if (ReadCancellationScope::isCancelled())
+                {
+                    /// A retry can follow a blocking region lookup or credential refresh.
+                    const auto code = static_cast<int>(result.GetError().GetResponseCode());
+                    if (code >= 400 && code < 600)
+                        return result;
+                    ReadCancellationScope::check();
+                }
+            }
+            credentials_generation = getStorageCredentialsGeneration();
+            result = request_fn(request);
+        }
         if (result.IsSuccess())
         {
             if (found_new_endpoint)
@@ -1026,9 +1054,16 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
             return result;
         }
 
-        CurrentThread::checkIfNotCancelled();
-
         const auto & error = result.GetError();
+        if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+        {
+            /// Preserve a response from storage if cancellation prevents another attempt.
+            const auto response_code = static_cast<int>(error.GetResponseCode());
+            if (response_code >= 400 && response_code < 600 && ReadCancellationScope::isCancelled())
+                return result;
+        }
+
+        CurrentThread::checkIfNotCancelled();
 
         if (!credentials_refreshed && refreshCredentialsIfRejected(error, credentials_generation))
         {
