@@ -1,7 +1,5 @@
 #include <Analyzer/Passes/ShardNumColumnToFunctionPass.h>
 
-#include <Storages/IStorage.h>
-
 #include <Functions/FunctionFactory.h>
 
 #include <Interpreters/Context.h>
@@ -10,8 +8,9 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/TableNode.h>
-#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/QueryNode.h>
+
+#include <Planner/PlannerJoinTree.h>
 
 namespace DB
 {
@@ -25,29 +24,20 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<ShardNumColumnToFunctionVisitor>;
     using Base::Base;
 
-    void enterImpl(QueryTreeNodePtr & node) const
+    void enterImpl(QueryTreeNodePtr & node)
     {
+        if (const auto * query_node = node->as<QueryNode>())
+        {
+            if (!isLeftDistributedTableReadSeparately(query_node->getJoinTreeNode(), getSettings()))
+                tables_queries_are_sent_for.insert(extractLeftTableExpression(query_node->getJoinTreeNodeTyped()).get());
+            return;
+        }
+
         auto * column_node = node->as<ColumnNode>();
         if (!column_node)
             return;
 
-        const auto & column = column_node->getColumn();
-        if (column.name != "_shard_num")
-            return;
-
-        auto column_source = column_node->getColumnSource();
-
-        auto * table_node = column_source->as<TableNode>();
-        auto * table_function_node = column_source->as<TableFunctionNode>();
-        if (!table_node && !table_function_node)
-            return;
-
-        const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
-        if (!storage->isRemote())
-            return;
-
-        const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
-        if (!storage_snapshot->metadata->isVirtualColumn(column.name))
+        if (!isShardNumVirtualColumn(*column_node) || !tables_queries_are_sent_for.contains(column_node->getColumnSource().get()))
             return;
 
         const auto column_type = column_node->getColumnType();
@@ -65,6 +55,9 @@ public:
         if (column_type->isNullable())
             node = createCastFunction(node, column_type, getContext());
     }
+
+private:
+    std::unordered_set<const IQueryTreeNode *> tables_queries_are_sent_for;
 };
 
 }

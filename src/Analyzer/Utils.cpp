@@ -159,6 +159,27 @@ bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root
     return false;
 }
 
+bool isShardNumVirtualColumn(const IStorage & storage, const StorageSnapshot & storage_snapshot, const String & column_name)
+{
+    return column_name == "_shard_num" && storage.isRemote() && storage_snapshot.metadata->isVirtualColumn(column_name);
+}
+
+bool isShardNumVirtualColumn(const ColumnNode & column_node)
+{
+    const auto column_source = column_node.getColumnSourceOrNull();
+    if (!column_source)
+        return false;
+
+    if (const auto * table_node = column_source->as<TableNode>())
+        return isShardNumVirtualColumn(*table_node->getStorage(), *table_node->getStorageSnapshot(), column_node.getColumnName());
+
+    if (const auto * table_function_node = column_source->as<TableFunctionNode>())
+        return isShardNumVirtualColumn(
+            *table_function_node->getStorage(), *table_function_node->getStorageSnapshot(), column_node.getColumnName());
+
+    return false;
+}
+
 bool isNameOfInFunction(const std::string & function_name)
 {
     bool is_special_function_in = function_name == "in" ||

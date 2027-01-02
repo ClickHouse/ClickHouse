@@ -65,6 +65,7 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/Passes/ShardNumColumnToFunctionPass.h>
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -2247,6 +2248,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             query_prewhere = {};
             table_expression_data.resetPrewhereFilterActions();
         }
+
+        QueryTreeNodePtr subquery = table_expression;
+        ShardNumColumnToFunctionPass{}.run(subquery, query_context);
     }
 
     auto * table_node = table_expression->as<TableNode>();
@@ -4143,8 +4147,10 @@ std::shared_ptr<const StorageDistributed> getDistributedStorageFromTableExpressi
     return nullptr;
 }
 
-void tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPtr & context)
+bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const PlannerContextPtr & planner_context)
 {
+    const auto & context = planner_context->getQueryContext();
+
     /** Join trees are left deep, so the join that reads the leftmost table is the deepest one, and it is
       * the only one whose sides can be swapped without moving a join into the right table expression.
       */
@@ -4158,7 +4164,7 @@ void tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
     }
 
     if (!join_node || join_node->getKind() != JoinKind::Right || !join_node->hasJoinExpression())
-        return;
+        return false;
 
     /** These strictnesses mirror when both the table expressions and the kind are flipped.
       * `Asof` does not: its last key is an inequality, and swapping the sides reverses its direction.
@@ -4168,29 +4174,37 @@ void tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
     const auto strictness = join_node->getStrictness();
     if (strictness != JoinStrictness::All && strictness != JoinStrictness::Any
         && strictness != JoinStrictness::Semi && strictness != JoinStrictness::Anti)
-        return;
+        return false;
 
     if (!isGlobalJoin(*join_node, context->getSettingsRef()))
-        return;
+        return false;
 
     /// Only the left table fans the query out across shards, so only its shard count decides whether
     /// the rows of the preserved side get emitted more than once. What the right side is does not matter.
     const auto left_storage = getDistributedStorageFromTableExpression(join_node->getLeftTableExpressionNode());
     if (!left_storage || left_storage->getShardCount() < 2)
-        return;
+        return false;
+
+    /// A `Merge` table in a JOIN is read by columns, the query is never sent for it, so it needs its own subquery to read `_shard_num`.
+    const auto & right_table_expression = join_node->getRightTableExpressionNode();
+    const auto * right_table_data = planner_context->getTableExpressionDataOrNull(right_table_expression);
+    if (right_table_data && right_table_data->isRemote() && right_table_data->hasColumn("_shard_num")
+        && !getDistributedStorageFromTableExpression(right_table_expression))
+        return false;
 
     /** A `PREWHERE` without a column is bound to the leftmost table. There is no column source that
       * `buildQueryTreeForShard` could use to recognize that table after the swap, so leave this join
       * unchanged and let the initiator-side wrapper preserve the filter.
       */
     if (query_node.hasPrewhere() && !getPrewhereTableExpression(query_node.getPrewhere()))
-        return;
+        return false;
 
     /** A `JOIN USING` key records its sides positionally, the left one first. The join condition, the
       * `USING (a AS b)` clause shipped to the shards and the key supertype all read that order, so the
       * sides have to be swapped together with the table expressions. A key that does not hold a plain
       * column per side is not swappable that way, so leave such a query alone. `NATURAL` needs no separate
       * handling: the analyzer has already turned it into `USING` by now.
+      * `_shard_num` of a remote table is not swappable: the key is shipped by name, and a local table has no such column.
       */
     std::vector<ListNode *> using_key_sides;
     if (join_node->isUsingJoinExpression())
@@ -4199,17 +4213,17 @@ void tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
         {
             auto * using_column = using_key->as<ColumnNode>();
             if (!using_column || !using_column->hasExpression())
-                return;
+                return false;
 
             auto * key_sides = using_column->getExpression()->as<ListNode>();
             if (!key_sides || key_sides->getNodes().size() != 2)
-                return;
+                return false;
 
             for (const auto & side : key_sides->getNodes())
             {
                 const auto * side_column = side->as<ColumnNode>();
-                if (!side_column || side_column->hasExpression())
-                    return;
+                if (!side_column || side_column->hasExpression() || isShardNumVirtualColumn(*side_column))
+                    return false;
             }
 
             using_key_sides.push_back(key_sides);
@@ -4228,8 +4242,25 @@ void tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
     for (auto * key_sides : using_key_sides)
         std::swap(key_sides->getNodes()[0], key_sides->getNodes()[1]);
     join_node->setKind(JoinKind::Left);
+    return true;
 }
 
+}
+
+bool isLeftDistributedTableReadSeparately(const QueryTreeNodePtr & join_tree_node, const Settings & settings)
+{
+    const auto table_expressions_stack = buildTableExpressionsStack(join_tree_node);
+    const bool has_global_join_preserving_broadcast_rows = std::ranges::any_of(table_expressions_stack, [&](const auto & node)
+    {
+        const auto * join_node = node->template as<JoinNode>();
+        return join_node && (join_node->getKind() == JoinKind::Right || join_node->getKind() == JoinKind::Full)
+            && isGlobalJoin(*join_node, settings);
+    });
+    if (!has_global_join_preserving_broadcast_rows)
+        return false;
+
+    const auto left_storage = getDistributedStorageFromTableExpression(table_expressions_stack.front());
+    return left_storage && left_storage->getShardCount() > 1;
 }
 
 JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
@@ -4239,7 +4270,12 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
     PlannerContextPtr & planner_context)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
-    tryRewriteGlobalRightJoinAsLeftJoin(query_node_typed, planner_context->getQueryContext());
+    if (tryRewriteGlobalRightJoinAsLeftJoin(query_node_typed, planner_context))
+    {
+        /// The query is now sent for the other table.
+        QueryTreeNodePtr rewritten_query_node = query_node;
+        ShardNumColumnToFunctionPass{}.run(rewritten_query_node, planner_context->getQueryContext());
+    }
 
     const QueryTreeNodePtr & join_tree_node = query_node_typed.getJoinTreeNode();
     auto table_expressions_stack = buildTableExpressionsStack(join_tree_node);
@@ -4263,7 +4299,6 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
     int first_join_pos = -1;
     int last_right_join_pos = -1;
     bool is_cross_join = false;
-    bool has_global_join_preserving_broadcast_rows = false;
     /// `allowParallelReplicasForJoinTree` only ever sees the leftmost leaf's parent join, so any other
     /// join of an n-way tree must be tracked here. Set for JOIN/CROSS_JOIN/ARRAY_JOIN, read only in the JOIN branch.
     bool leftmost_join_tree_node_seen = false;
@@ -4302,13 +4337,6 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
 
             if (join_node.getLocality() == JoinLocality::Global)
                 is_global_join = true;
-
-            /// Rows of the right side are preserved by these kinds, and that side is broadcast whole to
-            /// every shard. `tryRewriteGlobalRightJoinAsLeftJoin` swaps the sides where it can, so a join
-            /// still standing here would emit those rows once per shard.
-            if ((join_kind == JoinKind::Right || join_kind == JoinKind::Full)
-                && isGlobalJoin(join_node, planner_context->getQueryContext()->getSettingsRef()))
-                has_global_join_preserving_broadcast_rows = true;
 
             // save join positions for later check
             if (first_join_pos < 0 && (join_kind == JoinKind::Left || join_kind == JoinKind::Inner || join_kind == JoinKind::Right))
@@ -4434,11 +4462,9 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
           * distributed execution of the join, and shard specific values such as `shardNum` stop varying,
           * so do it only for the join trees that are wrong without it.
           */
-        if (!should_wrap_left_table && has_global_join_preserving_broadcast_rows)
-        {
-            const auto left_storage = getDistributedStorageFromTableExpression(left_table_expression);
-            should_wrap_left_table = left_storage && left_storage->getShardCount() > 1;
-        }
+        if (!should_wrap_left_table)
+            should_wrap_left_table
+                = isLeftDistributedTableReadSeparately(join_tree_node, planner_context->getQueryContext()->getSettingsRef());
     }
 
     auto left_table_expression_query_plan = buildQueryPlanForTableExpression(

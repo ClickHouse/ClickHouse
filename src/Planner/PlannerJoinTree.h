@@ -48,6 +48,10 @@ void checkParallelReplicasImplementationOfSubqueries(const QueryTreeNodePtr & no
 /// already meant to be off must not surface a parallel-replicas-only exception.
 void disableParallelReplicasForMultipleTablesQueryIfNeeded(const QueryTreeNodePtr & query_node, const PlannerContextPtr & planner_context);
 
+/// Returns true if the leftmost table is a sharded `Distributed` table read through a subquery, and the query is not sent to its shards.
+/// A `GLOBAL RIGHT` or `FULL JOIN` broadcasts its preserved right side to every shard, so each shard would emit those rows.
+bool isLeftDistributedTableReadSeparately(const QueryTreeNodePtr & join_tree_node, const Settings & settings);
+
 /// Build JOIN TREE query plan for query node
 JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
     const SelectQueryInfo & select_query_info,
