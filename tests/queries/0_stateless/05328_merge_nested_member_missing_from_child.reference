@@ -1,0 +1,55 @@
+members of two groups
+1	[NULL,NULL]	[0]
+2	[7]	[]
+a member with a default is read too
+1	[7]	[NULL,NULL]
+2	[0]	[7]
+a subcolumn that only the type of the Merge table has
+1	[0,0]	[NULL,NULL]
+subcolumns
+1	2	2	[1,1]
+2	1	1	[0]
+ARRAY JOIN
+1	\N
+1	\N
+2	7
+WHERE
+1
+the other member only in PREWHERE
+1	[NULL,NULL]
+2	[7]
+an ALIAS member is read, and a member with a default only in PREWHERE
+1	[1,2]	[0,0]
+the other member only in a row policy
+1	[NULL,NULL]
+2	[7]
+share_nested_offsets = 0 for k = 3, also through an Alias
+3	[]	4
+3	[]	4
+4	[NULL,NULL]	5
+3	[1,2]	[]
+3	[1,2]	[]
+4	[1,2]	[NULL,NULL]
+Memory
+5	[NULL,NULL]
+the other member is a subcolumn of n
+6	[1,2]	[NULL,NULL]
+both members are subcolumns of n in the Merge table
+5	[1,2]	[NULL,NULL]
+the other member is an array only in the Merge table, or only in the child
+7	[1,2]	[NULL,NULL]	[3]	[NULL]
+only a subcolumn of the converted member is read
+7	[0,0]	[NULL,NULL]
+the only other member is not an array in the Merge table
+7	[]
+7	[]
+the child stores only a member with a default
+7	[NULL]
+the other member is an ALIAS
+8	1	\N
+8	2	\N
+the child declares the member as EPHEMERAL
+9	[NULL,NULL]
+9	2	[1,1]
+9	1	\N
+9	2	\N

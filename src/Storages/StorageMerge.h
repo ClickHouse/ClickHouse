@@ -8,6 +8,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Common/OptimizedRegularExpression.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Databases/IDatabase.h>
 
 
@@ -427,6 +428,8 @@ private:
         ContextPtr context,
         ChildPlan & child,
         bool is_smallest_column_requested,
+        bool share_nested_offsets,
+        const UnorderedMapWithMemoryTracking<String, NameSet> & nested_sizes_sources,
         const Names & column_names_read,
         QueryProcessingStage::Enum processed_stage);
 
