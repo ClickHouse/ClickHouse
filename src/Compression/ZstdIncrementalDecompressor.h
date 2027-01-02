@@ -25,6 +25,8 @@ public:
 
     [[nodiscard]] bool inProgress() const { return in_progress; }
     [[nodiscard]] size_t decompressedBytes() const { return decompressed; }
+    /// The bytes of the frame in progress that are not decompressed yet.
+    [[nodiscard]] size_t remainingDecompressedSize() const { return dest_size - decompressed; }
 
     /// The part of the source of the frame in progress that is not decompressed yet.
     [[nodiscard]] const char * remainingSource() const { return source + source_pos; }

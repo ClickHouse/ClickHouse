@@ -26,6 +26,9 @@ public:
     /// Arbitrary guard against absurd sizes from corrupted input, large enough for any real string.
     static constexpr size_t MAX_STRING_SIZE = 16_GiB;
 
+    /// Rejected values are skipped only if they take at least this many bytes (the default `min_compress_block_size`).
+    static constexpr size_t MIN_REJECTED_BYTES_TO_SKIP = 64_KiB;
+
     /// Throws `TOO_LARGE_STRING_SIZE` if a string of `size` bytes is over the limits of the binary format:
     /// `format_binary_max_string_size`, a user-facing limit that can be disabled by setting it to `0`, and
     /// `MAX_STRING_SIZE`, a hard limit that is always enforced. A size that comes from the data has to pass
@@ -34,6 +37,8 @@ public:
 
     static UInt128 getHash(MergeTreeStringSerializationVersion version_);
     static SerializationPtr create(MergeTreeStringSerializationVersion version_ = MergeTreeStringSerializationVersion::SINGLE_STREAM);
+
+    [[nodiscard]] bool hasSizeStream() const { return version == MergeTreeStringSerializationVersion::WITH_SIZE_STREAM; }
 
     /// Whether a resolved subcolumn is really the string lengths, which its name alone cannot tell.
     /// Covers both the stored size stream and the virtual one computed from the data.
