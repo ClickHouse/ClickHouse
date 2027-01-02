@@ -413,7 +413,9 @@ private:
             {
                 StorageID remote_storage_id = StorageID{distributed_storage->getRemoteDatabaseName(),
                     distributed_storage->getRemoteTableName()};
-                resolved_remote_storage_id = getContext()->resolveStorageID(remote_storage_id);
+                /// The remote database can exist only on the shards, which must not fail a prediction.
+                resolved_remote_storage_id = enforce_distributed_product_mode ? getContext()->resolveStorageID(remote_storage_id)
+                                                                              : getContext()->tryResolveStorageID(remote_storage_id);
             }
 
             const auto & distributed_storage_columns = table_node_typed.getStorageSnapshot()->metadata->getColumns();
@@ -1321,6 +1323,14 @@ void rewriteJoinToGlobalJoin(QueryTreeNodePtr query_tree_to_modify, ContextPtr c
 {
     RewriteJoinToGlobalJoinVisitor visitor(context);
     visitor.visit(query_tree_to_modify);
+}
+
+IQueryTreeNode::ReplacementMap rewriteAsShippedToParallelReplicas(QueryTreeNodePtr query_tree, const ContextPtr & context)
+{
+    rewriteJoinToGlobalJoin(query_tree, context);
+    DistributedProductModeRewriteInJoinVisitor visitor(context, /*allow_global_join_for_right_table*/ true, /*enforce_distributed_product_mode*/ false);
+    visitor.visit(query_tree);
+    return visitor.getReplacementMap();
 }
 
 namespace
