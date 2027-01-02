@@ -15,31 +15,31 @@ SETTINGS log_comment = '06526 bitmap';
 
 -- One in five rows has a unique key. Each of the other keys appears 96 times.
 -- A fingerprint collision may admit an extra key but must never drop a row.
-SELECT count(), countIf(c = 1), countIf(c = 96), sum(c)
+SELECT count(), countIf(k < 32768), sum(k)
 FROM
 (
-    SELECT toUInt32(if(number % 5 = 0, number + 32768, number % 32768)) AS k, count() AS c
+    SELECT toUInt32(if(number % 5 = 0, number + 32768, number % 32768)) AS k
     FROM numbers_mt(3932160) GROUP BY k
 )
 SETTINGS log_comment = '06526 sparse';
 
--- A new winner keeps its own count. Further rows can still add to the first record.
+-- A later winner for each key must reach the merge even when earlier rows have already combined.
 -- All 48 rows per key arrive before the full sampling window ends.
-SELECT count(), min(c), max(c), countIf(best = k + 2097152)
+SELECT count(), countIf(best = k + 2097152)
 FROM
 (
-    SELECT toUInt32(number % 65536) AS k, count() AS c,
-        argMax(number, if(number >= 2097152 AND number < 2162688, 1, -toInt64(number))) AS best
+    SELECT toUInt32(number % 65536) AS k,
+        argMax(number, number >= 2097152 AND number < 2162688) AS best
     FROM numbers_mt(3145728) GROUP BY k
 )
-SETTINGS log_comment = '06526 mixed';
+SETTINGS log_comment = '06526 winner';
 
 -- Only half the rows can repeat, but each skipped record saves a wide argument.
 SELECT count(), countIf(toUInt64(best) = k * 2 + 1)
 FROM
 (
     SELECT toUInt32(if(number % 2 = 0, 65536 + number, intDiv(number, 2) % 32768)) AS k,
-        argMax(toUInt256(number), -toInt64(number)) AS best
+        argMax(toUInt256(number), toInt64(number < 65536)) AS best
     FROM numbers_mt(1835008) GROUP BY k
 )
 SETTINGS log_comment = '06526 bytes';

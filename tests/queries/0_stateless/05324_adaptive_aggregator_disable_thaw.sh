@@ -4,8 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Each of two streams repeats 10,000 keys 40 times. Both producers stage enough repeated keys to
-# thaw, but the whole input is too small to activate shared counting, which could absorb the repeats.
+# Each of two streams repeats 10,000 keys 40 times. Both producers stage enough repeated keys to thaw.
 # Compare each result with ordinary aggregation and check that the tables stage records in both
 # modes but thaw only when `adaptive_aggregator_disable_thaw` is off.
 #

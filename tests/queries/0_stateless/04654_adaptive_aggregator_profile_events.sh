@@ -24,7 +24,7 @@ SET enable_adaptive_aggregator = 1;
 -- almost none of the keys), and drains at the merge unit by unit.
 SELECT sum(c) FROM (SELECT number AS g, count() AS c FROM numbers_mt(400000) GROUP BY g) FORMAT Null;
 
--- A single producer stages the repeated keys until it thaws. Shared counting cannot absorb the repeats.
+-- A single producer stages the repeated keys until it thaws.
 SELECT sum(c) FROM (SELECT toUInt64(number % 20000) AS g, count() AS c FROM numbers(400000) GROUP BY g)
 SETTINGS max_threads = 1 FORMAT Null;
 

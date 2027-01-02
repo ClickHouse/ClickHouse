@@ -18,17 +18,6 @@ FROM
 )
 SETTINGS log_comment = '06524 bitmap';
 
--- A late zero differs from the smallest initial key only in bit 56. The other counts exceed one byte.
-SELECT count(), min(c), max(c), sum(c), sumIf(c, k IN (0, 72057594037927936))
-FROM
-(
-    SELECT if(number >= 9437184 AND number % 16384 = 0, 0, 72057594037927936 + (number % 16384) * 65537) AS k,
-           count() AS c
-    FROM numbers_mt(12582912) GROUP BY k
-)
-SETTINGS max_bytes_before_external_group_by = 201326592, min_bytes_before_external_group_by = 1048576,
-    use_aggregation_memory_tracker = 1, log_comment = '06524 counts';
-
 -- Each pair of wide keys differs only in the high 64 bits.
 SELECT count(), sum(toUInt64(k))
 FROM
@@ -38,25 +27,23 @@ FROM
 )
 SETTINGS log_comment = '06524 wide';
 
--- An occasional adjacent pair must add both rows to the counter of a dense key.
-SELECT count(), min(c), max(c), sum(c)
+-- Adjacent pairs combine locally before the shared table sees the remaining keys.
+SELECT count(), sum(k)
 FROM
 (
-    SELECT toUInt32(if(number % 8 = 0, number + 1, number) % 32768) AS k, count() AS c
-    FROM numbers_mt(12582912) GROUP BY k
+    SELECT toUInt32(if(number % 8 = 0, number + 1, number) % 32768) AS k
+    FROM numbers_mt(2097152) GROUP BY k
 )
-SETTINGS max_bytes_before_external_group_by = 167772160, min_bytes_before_external_group_by = 1048576,
-    use_aggregation_memory_tracker = 1, log_comment = '06524 runs';
+SETTINGS log_comment = '06524 runs';
 
--- Each wide key needs the full count and both extremes of the ordering column.
-SELECT count(), min(c), max(c), sum(hi - lo)
+-- Each wide key needs both extremes of the ordering column.
+SELECT count(), sum(hi - lo)
 FROM
 (
-    SELECT toUInt128(number % 65536) AS k, count() AS c, min(intHash64(number)) AS lo, max(intHash64(number)) AS hi
+    SELECT toUInt128(number % 65536) AS k, min(intHash64(number)) AS lo, max(intHash64(number)) AS hi
     FROM numbers_mt(8388608) GROUP BY k
 )
-SETTINGS max_bytes_before_external_group_by = 402653184, min_bytes_before_external_group_by = 1048576,
-    use_aggregation_memory_tracker = 1, log_comment = '06524 ranks';
+SETTINGS log_comment = '06524 ranks';
 
 -- A sparse range needs exact word comparisons even though the number of keys would fit in a bitmap.
 SELECT count(), sum(k)

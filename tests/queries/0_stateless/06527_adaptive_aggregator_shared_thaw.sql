@@ -8,18 +8,7 @@ SET max_threads = 2, max_threads_min_free_memory_per_thread = 0, max_block_size 
     optimize_group_by_function_keys = 0, optimize_injective_functions_in_group_by = 0,
     max_rows_to_group_by = 1000000, group_by_overflow_mode = 'throw';
 
--- Each stream repeats the same 65,536 keys 32 times. Sharing absorbs most later misses, but the
--- repeated records already staged by at least one producer still justify growing its local table.
-SELECT count(), min(c), max(c)
-FROM
-(
-    SELECT number % 65536 AS k, count() AS c
-    FROM (SELECT number FROM numbers(2097152) UNION ALL SELECT number FROM numbers(2097152, 2097152))
-    GROUP BY k
-)
-SETTINGS log_comment = '06527 thaw count';
-
--- Without counts, sharing starts earlier and leaves too few repeated records to justify a thaw.
+-- Both streams repeat the same keys. Shared combining leaves too few records to justify a thaw.
 SELECT count(), sum(k)
 FROM
 (

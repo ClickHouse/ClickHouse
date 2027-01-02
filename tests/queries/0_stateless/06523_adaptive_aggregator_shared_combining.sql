@@ -7,26 +7,21 @@ SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size 
     max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0,
     max_rows_to_group_by = 1000000, group_by_overflow_mode = 'throw';
 
--- The key alone identifies a record. The merge must still see every key, including zero.
-SELECT count(), sum(k) FROM (SELECT toUInt32(number % 65536) AS k FROM numbers_mt(3145728) GROUP BY k)
-SETTINGS log_comment = '06523 keys';
+-- For `any`, a match on the key is enough. The value must come from a row of that key.
+SELECT count(), countIf(value % 65536 = k)
+FROM (SELECT toUInt32(number % 65536) AS k, any(number) AS value FROM numbers_mt(3145728) GROUP BY k)
+SETTINGS log_comment = '06523 any';
 
--- Each key occurs more times than a single count byte can hold.
-SELECT count(), min(c), max(c), sum(c)
-FROM (SELECT intHash64(number % 32768) AS k, count() AS c FROM numbers_mt(16777216) GROUP BY k)
-SETTINGS max_bytes_before_external_group_by = 201326592, min_bytes_before_external_group_by = 1048576,
-    use_aggregation_memory_tracker = 1, log_comment = '06523 count';
-
--- Different arguments of the same key must survive. The middle third has a new value of x on every
+-- Different arguments of the same key must survive. The middle range has a new value of x on every
 -- row, so the shared combiner should retire and then return when the arguments start repeating again.
--- Each key needs the rows at both ends of the ordering and the count of all three ranges.
-SELECT count(), min(c), max(c), sum(u), sum(toUInt64(lo)), sum(hi)
+-- Each key needs the rows at both ends of the ordering across all three ranges.
+SELECT count(), sum(u), sum(lo), sum(hi)
 FROM
 (
-    WITH if(number >= 4194304 AND number < 8388608, number + 65536, number % 65536) AS x
-    SELECT number % 65536 AS k, count() AS c, uniqExact(x) AS u,
-        argMin(toUInt256(number) + 1, intHash64(number)) AS lo, argMax(number + 1, intHash64(number)) AS hi
-    FROM numbers_mt(12582912)
+    WITH if(number >= 6291456 AND number < 10485760, number + 65536, number % 65536) AS x
+    SELECT number % 65536 AS k, uniqExact(x) AS u,
+        argMin(number + 1, intHash64(number)) AS lo, argMax(number + 1, intHash64(number)) AS hi
+    FROM numbers_mt(18874368)
     GROUP BY k
 )
 SETTINGS log_comment = '06523 phases';

@@ -31,14 +31,14 @@ FROM
 SETTINGS log_comment = '06525 ranks';
 
 -- A local record can carry two different winning rows. The shared table must preserve both
--- winners, count every row and keep the new argument of `uniqExact` in the last part of the input.
-SELECT count(), min(c), max(c), sum(u), sum(toUInt64(lo)), sum(hi)
+-- winners and keep the new argument of `uniqExact` in the last part of the input.
+SELECT count(), sum(u), sum(toUInt64(lo)), sum(hi)
 FROM
 (
     SELECT toUInt32(number % 32 + 32 * (intDiv(number, 64) % 1024)) AS k,
-        count() AS c, uniqExact(number >= 5242880) AS u,
+        uniqExact(number >= 9437184) AS u,
         argMin(toUInt256(number), intHash64(number)) AS lo, argMax(number + 1, intHash64(number)) AS hi
-    FROM numbers_mt(6291456) GROUP BY k
+    FROM numbers_mt(10485760) GROUP BY k
 )
 SETTINGS log_comment = '06525 mixed';
 
