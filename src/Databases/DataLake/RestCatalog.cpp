@@ -15,6 +15,7 @@
 
 #if USE_AVRO
 #include <Databases/DataLake/RestCatalog.h>
+#include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <base/find_symbols.h>
@@ -2711,9 +2712,11 @@ std::pair<std::optional<DB::StorageCredentials>, String> RestCatalog::getCredent
         case StorageType::S3:
         {
             static constexpr auto gcs_token_str = "gcs.oauth2.token";
+            static constexpr auto gcs_token_expires_at_str = "gcs.oauth2.token-expires-at";
             static constexpr auto access_key_id_str = "s3.access-key-id";
             static constexpr auto secret_access_key_str = "s3.secret-access-key";
             static constexpr auto session_token_str = "s3.session-token";
+            static constexpr auto session_token_expires_at_str = "s3.session-token-expires-at-ms";
             static constexpr auto storage_endpoint_str = "s3.endpoint";
 
             String gcs_token;
@@ -2722,7 +2725,11 @@ std::pair<std::optional<DB::StorageCredentials>, String> RestCatalog::getCredent
             if (!gcs_token.empty())
             {
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
-                return {DB::BearerToken{DB::SecretString(gcs_token)}, ""};
+                return {
+                    DB::StorageCredentials{
+                        .value = DB::BearerToken{DB::SecretString(gcs_token)},
+                        .expires_at = tryGetExpirationTime(*object, gcs_token_expires_at_str)},
+                    ""};
             }
 
             std::string access_key_id;
@@ -2740,10 +2747,12 @@ std::pair<std::optional<DB::StorageCredentials>, String> RestCatalog::getCredent
 
             LOG_DEBUG(log, "get tokens for location {}", location);
             return {
-                DB::AWSKeys{
-                    .access_key_id = access_key_id,
-                    .secret_access_key = DB::SecretString(secret_access_key),
-                    .session_token = DB::SecretString(session_token)},
+                DB::StorageCredentials{
+                    .value = DB::AWSKeys{
+                        .access_key_id = access_key_id,
+                        .secret_access_key = DB::SecretString(secret_access_key),
+                        .session_token = DB::SecretString(session_token)},
+                    .expires_at = tryGetExpirationTime(*object, session_token_expires_at_str)},
                 storage_endpoint};
         }
         case StorageType::Azure:
@@ -2767,7 +2776,7 @@ std::pair<std::optional<DB::StorageCredentials>, String> RestCatalog::getCredent
 
             if (!sas_token.empty())
             {
-                return {DB::AzureSASToken{DB::SecretString(sas_token)}, ""};
+                return {DB::StorageCredentials{DB::AzureSASToken{DB::SecretString(sas_token)}}, ""};
             }
             break;
         }

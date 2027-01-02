@@ -186,3 +186,25 @@ TEST(FsSnapshot, FileLookupMatchesDirectoryInfo)
     /// `table` is a virtual directory: it has a subdirectory, but it was not recorded itself.
     EXPECT_FALSE(snapshot.getFileBlobKeyAndRemoteInfo("table/part"));
 }
+
+TEST(FsSnapshot, DirectoryLookupDoesNotCopyFiles)
+{
+    FsSnapshot snapshot(std::make_shared<BlobLinkCounts>());
+    snapshot.recordDirectoryPath("database/tables", {.remote_path = "remote", .etag = "etag", .files = {}});
+    snapshot.recordFile("database/tables/first.sql", {123, 456, ""});
+
+    const auto first = snapshot.getDirectoryRemoteInfo("database/tables");
+    const auto second = snapshot.getDirectoryRemoteInfo("database/tables");
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(&first->files, &second->files);
+
+    /// `database` is a virtual directory: it exists, but there is no info to return.
+    EXPECT_TRUE(snapshot.existsDirectory("database"));
+    EXPECT_FALSE(snapshot.getDirectoryRemoteInfo("database"));
+
+    /// A later write does not change the info that was taken before it.
+    snapshot.recordFile("database/tables/second.sql", {123, 456, ""});
+    EXPECT_EQ(first->files.size(), 1);
+    EXPECT_EQ(snapshot.getDirectoryRemoteInfo("database/tables")->files.size(), 2);
+}

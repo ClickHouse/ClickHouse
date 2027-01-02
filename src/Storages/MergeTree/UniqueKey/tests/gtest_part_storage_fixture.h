@@ -63,7 +63,7 @@ inline void writeBitmap(const IMergeTreeDataPart & part, const DeleteBitmapFileO
         storage.removeFile(DeleteBitmapFileOps::PACKED_FILE_NAME);
     }
     DeleteBitmapFileOps::addBitmap(pack, file, bitmap);
-    checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = DeleteBitmapFileOps::writePack(storage, pack, /*sync=*/ false);
+    DeleteBitmapFileOps::writePack(storage, pack, checksums)->finalize();
 }
 
 }
