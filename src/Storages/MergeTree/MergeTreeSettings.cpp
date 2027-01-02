@@ -3157,28 +3157,7 @@ Size, in uncompressed bytes, of blocks used when writing a compressed primary-ke
 If the value of a column of the primary key in data part changes at least in
 this ratio of times, skip loading next columns in memory. This allows to save
 memory usage by not loading useless columns of the primary key.
-
-Since version 27.1, the next columns stay in memory while they are small, see
-[`primary_key_max_suffix_bytes_to_keep_in_memory`](#primary_key_max_suffix_bytes_to_keep_in_memory).
 )", 0) \
-    DECLARE(UInt64, primary_key_max_suffix_bytes_to_keep_in_memory, 4096, R"(
-The maximum size, in bytes per data part, of the primary key columns that stay in memory although
-[`primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns`](#primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns)
-would skip them. The columns are kept in the order of the key, as long as their total size fits into the limit.
-
-In a small data part these columns take little memory, but queries with `FINAL` and queries that read in the order
-of the primary key are slower without them. Conditions in `WHERE` do not use them to skip granules.
-
-Possible values:
-- 0 - All these columns are skipped.
-- Any positive integer.
-
-A new value applies to a data part when its primary key is loaded into memory the next time. With
-[`use_primary_key_cache`](#use_primary_key_cache), run `SYSTEM DROP PRIMARY INDEX CACHE` first.
-
-Since version 27.1.
-)", 0, \
-        {"27.1", 0, 4096, "New setting. Keep the primary key columns that `primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns` skips in memory when they are small in the data part"}) \
     DECLARE(Bool, use_primary_key_cache, false, R"(Use cache for primary index
     instead of saving all indexes in memory. Can be useful for very large tables
 )", 0, \

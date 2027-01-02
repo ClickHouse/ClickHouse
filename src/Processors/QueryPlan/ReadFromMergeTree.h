@@ -496,6 +496,15 @@ public:
     /// Whether the read in order emits a virtual row after every block.
     bool emitsVirtualRowPerBlock() const;
 
+    /// The leading primary key columns that the virtual row conversions read.
+    struct VirtualRowHeader
+    {
+        Block block;
+        /// For a part that does not have a key column in memory: the value that is before all the other values of the column
+        /// in the order of the read. `nullptr` if it cannot be used.
+        Columns type_bounds;
+    };
+
     /// Whether every part surviving pruning has the value of its virtual row in the index.
     /// Loads only those parts' primary indexes; returns false if part filters are unavailable.
     bool everyPartHasVirtualRowBound(bool read_in_reverse) const;
@@ -1085,8 +1094,7 @@ private:
     /// Whether the `FINAL` merges of this read can be followed by a virtual row (see `spreadMarkRangesAmongStreamsFinal`).
     bool canUseVirtualRowWithFinal() const;
 
-    /// The columns of a virtual row: the leading primary key columns the conversions read.
-    Block makeVirtualRowHeader() const;
+    VirtualRowHeader makeVirtualRowHeader(bool read_in_reverse) const;
 
     Pipe spreadMarkRanges(
         RangesInDataParts && parts_with_ranges,

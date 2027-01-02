@@ -3027,8 +3027,6 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     chassert(key_order.matchesPrefix(metadata_snapshot->getSortingKey().reverse_flags, primary_key.column_names.size()));
 
     const auto index = part.getIndexPtr();
-    /// The later columns of the index are analysed as if they were not in memory.
-    const size_t num_index_columns_loaded = index->filter_columns;
     const bool use_sparse_pk_representation
         = settings[Setting::use_lightweight_primary_key_index_analysis];
 
@@ -3044,7 +3042,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     /// index cannot distinguish may still contain rows the filter rejects. The exact-range invariant below
     /// therefore only holds when the index resolves the whole used prefix.
     /// Only consulted by the debug-only consistency check on the exact ranges.
-    [[maybe_unused]] const bool used_key_prefix_loaded_in_memory = used_key_prefix_size <= num_index_columns_loaded;
+    [[maybe_unused]] const bool used_key_prefix_loaded_in_memory = used_key_prefix_size <= index->size();
 
     /// Do not touch the part's minmax index unless some key column the filter uses has a partition-minmax
     /// bound to consume: `getMinMaxIndex` may lazy-load `minmax_*.idx` from disk, and a bound at a key
@@ -3091,6 +3089,9 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
     if (use_sparse_pk_representation)
     {
+        /// If earlier columns have high cardinality, then later columns may not be loaded
+        const size_t num_index_columns_loaded = index->size();
+
         /// Do not process more columns than needed
         num_used_prefix_key_columns_loaded_in_memory = std::min(used_key_prefix_size, num_index_columns_loaded);
 
@@ -3177,7 +3178,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         {
             for (size_t i = 0; i < num_analyzed_key_columns; ++i)
             {
-                if (i < num_index_columns_loaded)
+                if (i < index->size())
                     index_columns->emplace_back(index->at(i), primary_key.data_types[i], "");
                 else
                     /// The column of the primary key was not loaded in memory - we'll skip it.

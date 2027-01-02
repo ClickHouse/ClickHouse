@@ -1,7 +1,6 @@
 #pragma once
 #include <Compression/ICompressionCodec.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/MergeTree/PrimaryIndex.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
 #include <Storages/MergeTree/SecondaryIndexColumnTypes.h>
@@ -40,7 +39,7 @@ using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
 struct SubcolumnStreams;
 using SubcolumnStreamsPtr = std::shared_ptr<const SubcolumnStreams>;
 
-using Index = PrimaryIndex;
+using Index = Columns;
 using IndexPtr = std::shared_ptr<const Index>;
 
 /**
