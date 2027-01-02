@@ -88,6 +88,8 @@ namespace QueryPlanSerializationSetting
 
 namespace Setting
 {
+    extern const SettingsBool use_block_hints_for_aggregation_key_ranges;
+    extern const SettingsBool use_block_hints_for_aggregation_key_runs;
     extern const SettingsUInt64 min_bytes_before_external_group_by;
 }
 
@@ -1939,6 +1941,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         .adaptive_aggregator_disable_thaw = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         .adaptive_aggregator_combine_rows = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
         .use_aggregation_memory_tracker = ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
+        /// The choices by the properties of the blocks do not change the result, so they are not a part of the plan:
+        /// every server takes them from its own settings.
+        .use_key_range_hints = ctx.context->getSettingsRef()[Setting::use_block_hints_for_aggregation_key_ranges],
+        .use_key_run_hints = ctx.context->getSettingsRef()[Setting::use_block_hints_for_aggregation_key_runs],
         .tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk(),
     };
 

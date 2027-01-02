@@ -107,6 +107,13 @@ struct AggregationSettings
 
     bool use_aggregation_memory_tracker = true;
 
+    /// Choices of the algorithm by the properties of the data of each block (see `AggregationKeyHints.h`).
+    /// They do not change the result, so they are not serialized: the reader of a plan takes its own.
+    /// Aggregate in a lookup table of packed keys while the ranges of the integer keys are narrow.
+    bool use_key_range_hints = false;
+    /// Add a run of rows with equal keys to its state at once if the block consists of long runs.
+    bool use_key_run_hints = false;
+
     /// The resources of the server that executes the aggregation. They are not serialized: the reader of a plan takes its own.
     /// Zero threads mean the `max_threads` of that server.
     size_t max_threads = 0;

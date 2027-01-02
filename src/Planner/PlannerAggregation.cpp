@@ -42,6 +42,8 @@ namespace Setting
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const SettingsBool optimize_group_by_constant_keys;
+    extern const SettingsBool use_block_hints_for_aggregation_key_ranges;
+    extern const SettingsBool use_block_hints_for_aggregation_key_runs;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
     extern const SettingsString temporary_files_codec;
     extern const SettingsBool use_aggregation_memory_tracker;
@@ -138,6 +140,8 @@ AggregationSettings getAggregationSettings(const ContextPtr & query_context)
         .adaptive_aggregator_disable_thaw = settings[Setting::adaptive_aggregator_disable_thaw],
         .adaptive_aggregator_combine_rows = settings[Setting::adaptive_aggregator_combine_rows],
         .use_aggregation_memory_tracker = settings[Setting::use_aggregation_memory_tracker],
+        .use_key_range_hints = settings[Setting::use_block_hints_for_aggregation_key_ranges],
+        .use_key_run_hints = settings[Setting::use_block_hints_for_aggregation_key_runs],
         .max_threads = getEffectiveMaxThreads(*query_context),
         .tmp_data_scope = std::move(tmp_data_scope),
     };
