@@ -556,10 +556,11 @@ int main(int/* argc*/, char* argv[])
         perror("close");
 
 #if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
-    /// write one byte to the lock to tell the waiting copies to execute the new file;
-    /// before the replacement, because a copy that finds a new file and an empty lock executes nothing
-    if (has_exec)
-        write(lock, "1", 1);
+    /// set the size of the lock to 1 to tell the waiting copies to execute the new file;
+    /// before the replacement, because a copy that finds a new file and an empty lock executes nothing;
+    /// not with a write, which fails if /tmp is full
+    if (has_exec && 0 != ftruncate(lock, 1))
+        perror("ftruncate");
 #endif
 
     if (unlink(self))
