@@ -54,6 +54,16 @@ struct JoinOnKeyColumns
     const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
 };
 
+constexpr bool isDictionarySearchMapType(HashJoin::Type type)
+{
+    return type == HashJoin::Type::key_string || type == HashJoin::Type::key_packed_string
+        || type == HashJoin::Type::two_level_key_string || type == HashJoin::Type::two_level_key_packed_string;
+}
+
+/// `JoinCommon::prepareJoinKey` for the equality key of a probe of a dictionary search map. The key stays `LowCardinality` if
+/// `JoinProbe::DictionaryLookup` can search it and is not slower than the search per row.
+ColumnPtr prepareDictionarySearchKey(const ColumnPtr & column, bool rows_use_amac);
+
 struct LazyOutput
 {
     /// Entries share the encoding of the join hash map cell values (see RowRefs.h):

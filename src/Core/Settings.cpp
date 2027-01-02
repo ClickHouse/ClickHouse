@@ -9389,6 +9389,7 @@ Does not apply to:
 - a single 1- or 2-byte numeric key;
 - flat-array tables (`enable_join_fixed_hash_table_conversion`);
 - a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;
+- a block of left rows whose single `LowCardinality(String)` key has at least 32 rows per dictionary value;
 - `Join`-engine tables and `joinGet`;
 - joins with several `ON` disjuncts.
 

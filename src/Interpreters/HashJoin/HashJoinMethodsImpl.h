@@ -31,8 +31,22 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
     {
         disjuncts.reserve(join.clauses.size());
         for (const auto & clause : join.clauses)
-            disjuncts.emplace_back(
-                JoinOnKeyColumns(block.getSourceChunk(), clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())));
+        {
+            VectorWithMemoryTracking<ColumnPtr> prepared;
+            /// `DictionaryLookup` needs one disjunct, no mixed condition and one equality key (an ASOF key is the last key column).
+            if (!is_join_get && join.clauses.size() == 1 && !join.mixed_condition
+                && clause.left_keys.size() == (join_features.is_asof_join ? 2 : 1) && isDictionarySearchMapType(join.keyType()))
+            {
+                const Columns & left_columns = block.getSourceChunk().getColumns();
+                const size_t key_position = clause.left_keys.front();
+                prepared.resize(left_columns.size());
+                prepared[key_position] = prepareDictionarySearchKey(
+                    left_columns[key_position],
+                    join.data->tables.front()->shouldUseAmacLookup(join.getParameters().settings.enable_amac_in_hash_join));
+            }
+            disjuncts.emplace_back(JoinOnKeyColumns(
+                block.getSourceChunk(), clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType()), prepared));
+        }
         left_block_state.key_type = join.keyType();
     }
     else if (left_block_state.key_type != join.keyType())

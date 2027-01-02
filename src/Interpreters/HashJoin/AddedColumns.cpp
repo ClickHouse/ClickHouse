@@ -1,11 +1,36 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <DataTypes/NullableUtils.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnString.h>
 
 #include <algorithm>
 #include <optional>
 
 namespace DB
 {
+
+/// Whether `JoinProbe::DictionaryLookup` can search `key_column` by its dictionary.
+static bool canSearchKeyByDictionary(const IColumn & key_column, size_t min_rows_per_value)
+{
+    const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&key_column);
+    if (!low_cardinality || low_cardinality->nestedIsNullable())
+        return false;
+
+    /// Indexes wider than two bytes would need their own copies of this probe.
+    if (low_cardinality->getDictionary().size() * min_rows_per_value > low_cardinality->size()
+        || low_cardinality->getSizeOfIndexType() > sizeof(UInt16))
+        return false;
+
+    return typeid_cast<const ColumnString *>(low_cardinality->getDictionary().getNestedNotNullableColumn().get()) != nullptr;
+}
+
+ColumnPtr prepareDictionarySearchKey(const ColumnPtr & column, bool rows_use_amac)
+{
+    /// Break-even points of short keys, which gain the least. AMAC overlaps the cache misses of the rows, so its point is higher.
+    const size_t min_rows_per_value = rows_use_amac ? 32 : 2;
+    auto key = JoinCommon::prepareJoinKey(column, /*keep_low_cardinality=*/true);
+    return canSearchKeyByDictionary(*key, min_rows_per_value) ? key : key->convertToFullColumnIfLowCardinality();
+}
 
 JoinOnKeyColumns::JoinOnKeyColumns(
     const Chunk & chunk,
