@@ -1,0 +1,18 @@
+<test>
+    <!-- Compare varying operands with a constant divisor. -->
+    <query>SELECT divideDecimal(toDecimal128(toInt64(number) - 125000, 10) + toDecimal128('0.1234567890', 10),
+                                toDecimal128(number % 997, 10) + toDecimal128('0.125', 10)) FROM numbers(250000) FORMAT Null</query>
+    <query>SELECT divideDecimal(toDecimal128(number + 1, 10), toDecimal128('1.19', 10)) FROM numbers(250000) FORMAT Null</query>
+
+    <!-- A product doubles the divisor scale and leaves trailing zeros. -->
+    <query>SELECT divideDecimal(toDecimal128(number + 1, 10),
+                                toDecimal128(number % 997 + 1, 10) * toDecimal128(number % 11 + 1, 10)) FROM numbers(250000) FORMAT Null</query>
+
+    <!-- Reduce the scale before division. -->
+    <query>SELECT divideDecimal(toDecimal128(toInt64(number) - 125000, 16) + toDecimal128('0.99999', 16),
+                                toDecimal64(number % 97 + 1, 2), 3) FROM numbers(250000) FORMAT Null</query>
+
+    <!-- The scaled dividend needs more digits than the result. -->
+    <query>SELECT divideDecimal(toDecimal256(number + 1, 0), toDecimal256(number % 97 + 1, 40), 40) FROM numbers(50000) FORMAT Null</query>
+    <query>SELECT divideDecimal(toDecimal512(number + 1, 60), toDecimal512(number % 97 + 1, 32), 60) FROM numbers(20000) FORMAT Null</query>
+</test>
