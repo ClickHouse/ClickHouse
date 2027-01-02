@@ -190,7 +190,11 @@ public:
     static ZooKeeperRetriesControl getKeeperRetriesControl(LoggerPtr log);
 
     /// Set local ref count for metadata.
-    void setMetadataRefCount(std::atomic<size_t> & ref_count_) { chassert(!metadata_ref_count); metadata_ref_count = &ref_count_; }
+    void setMetadataRefCount(std::shared_ptr<std::atomic<size_t>> ref_count_)
+    {
+        chassert(!metadata_ref_count);
+        metadata_ref_count = std::move(ref_count_);
+    }
 
     ObjectStorageQueuePartitioningMode getPartitioningMode() const { return partitioning_mode; }
     const ObjectStorageQueueFilenameParser * getFilenameParser() const { return filename_parser.get(); }
@@ -294,7 +298,7 @@ private:
 
     /// Number of S3(Azure)Queue tables on the same
     /// clickhouse server instance referencing the same metadata object.
-    std::atomic<size_t> * metadata_ref_count = nullptr;
+    std::shared_ptr<std::atomic<size_t>> metadata_ref_count;
 };
 
 using ObjectStorageQueueMetadataPtr = std::unique_ptr<ObjectStorageQueueMetadata>;

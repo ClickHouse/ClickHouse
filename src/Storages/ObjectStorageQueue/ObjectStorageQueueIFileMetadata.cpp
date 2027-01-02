@@ -221,7 +221,7 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
             zk_retry.retryLoop([&]
             {
                 auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-                if (zk_retry.isRetry() || uncertain_commit)
+                if (zk_retry.isRetry() || uncertain_commit || metadata_ref_count == 0)
                 {
                     /// It is possible that we fail "after operation",
                     /// e.g. we successfully removed the node, but did not get confirmation,
@@ -236,12 +236,12 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
                 }
                 else
                 {
-                    chassert(checkProcessingOwnership(zk_client));
+                    chassert(checkProcessingOwnership(zk_client) || metadata_ref_count == 0);
                 }
                 code = zk_client->tryRemove(processing_node_path);
             });
 
-            if (code == Coordination::Error::ZOK)
+            if (code == Coordination::Error::ZOK || (code == Coordination::Error::ZNONODE && metadata_ref_count == 0))
                 return;
 
             if (Coordination::isHardwareError(code))
@@ -325,6 +325,12 @@ bool ObjectStorageQueueIFileMetadata::checkProcessingOwnership(std::shared_ptr<Z
         processing_node_path, data, processor_info);
 
     return data == processor_info;
+}
+
+bool ObjectStorageQueueIFileMetadata::isProcessingNodeRemovedByDrop(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client)
+{
+    /// DETACH also brings the count to zero, but it keeps the nodes.
+    return created_processing_node && metadata_ref_count == 0 && !checkProcessingOwnership(zk_client);
 }
 
 bool ObjectStorageQueueIFileMetadata::hasNonProcessableState() const
@@ -459,7 +465,7 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
     zk_retry.retryLoop([&]
     {
         auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-        if (zk_retry.isRetry())
+        if (zk_retry.isRetry() || metadata_ref_count == 0)
         {
             /// It is possible that we fail "after operation",
             /// e.g. we successfully removed the node, but did not get confirmation,
@@ -474,12 +480,12 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
         }
         else
         {
-            chassert(checkProcessingOwnership(zk_client));
+            chassert(checkProcessingOwnership(zk_client) || metadata_ref_count == 0);
         }
         code = zk_client->tryMulti(requests, responses);
     });
 
-    if (code == Coordination::Error::ZOK)
+    if (code == Coordination::Error::ZOK || (code == Coordination::Error::ZNONODE && metadata_ref_count == 0))
         return;
 
     if (Coordination::isHardwareError(code))

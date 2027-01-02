@@ -206,6 +206,8 @@ public:
 
     void setUncertainCommit() { uncertain_commit = true; }
 
+    bool isProcessingNodeRemovedByDrop(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client);
+
     /// A struct, representing information stored in keeper for a single file.
     struct NodeMetadata
     {
@@ -246,6 +248,8 @@ protected:
     const std::string node_name;
     const FileStatusPtr file_status;
     const size_t max_loading_retries;
+    /// Number of tables on this server which use the metadata. It is decreased before DROP removes the nodes from keeper
+    /// (a new table can then re-create them), so an assert must read it after the check in keeper.
     const std::atomic<size_t> & metadata_ref_count;
     const bool use_persistent_processing_nodes;
     const std::atomic<size_t> & processing_state_cache_ttl_seconds;
