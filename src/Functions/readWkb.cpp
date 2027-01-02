@@ -457,12 +457,12 @@ SELECT readWKBGeometryCollection(unhex('0107000000020000000101000000000000000000
     factory.registerFunction<FunctionReadWKB<DataTypeGeometryCollectionName, Geo::GeometryCollection, GeometryCollectionSerializer, ReadWKBGeometryCollectionNameHolder>>(function_documentation_geometry_collection);
 
     factory.registerAlias("ST_GeomCollFromWKB", ReadWKBGeometryCollectionNameHolder::name, FunctionFactory::Case::Insensitive);
-    factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name, FunctionFactory::Case::Insensitive);
-    factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
-    factory.registerAlias("ST_MPointFromWKB", ReadWKBMultiPointNameHolder::name, FunctionFactory::Case::Insensitive);
-    factory.registerAlias("ST_MLineFromWKB", ReadWKBMultiLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
-    factory.registerAlias("ST_PolyFromWKB", ReadWKBPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
-    factory.registerAlias("ST_MPolyFromWKB", ReadWKBMultiPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name, FunctionFactory::Case::InsensitiveKeepName);
+    factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name, FunctionFactory::Case::InsensitiveKeepName);
+    factory.registerAlias("ST_MPointFromWKB", ReadWKBMultiPointNameHolder::name, FunctionFactory::Case::InsensitiveKeepName);
+    factory.registerAlias("ST_MLineFromWKB", ReadWKBMultiLineStringNameHolder::name, FunctionFactory::Case::InsensitiveKeepName);
+    factory.registerAlias("ST_PolyFromWKB", ReadWKBPolygonNameHolder::name, FunctionFactory::Case::InsensitiveKeepName);
+    factory.registerAlias("ST_MPolyFromWKB", ReadWKBMultiPolygonNameHolder::name, FunctionFactory::Case::InsensitiveKeepName);
 
     FunctionDocumentation::Description description_common = R"(
 Parses a Well-Known Binary (WKB) representation of a Geometry and returns it in the internal ClickHouse format.

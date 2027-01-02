@@ -46,7 +46,9 @@ public:
     enum Case
     {
         Sensitive,
-        Insensitive
+        Insensitive,
+        /// Only for aliases: like Insensitive, but FunctionNameNormalizer keeps the alias in stored definitions.
+        InsensitiveKeepName
     };
 
     /** Register additional name for value
@@ -75,11 +77,12 @@ public:
         String alias_name_lowercase = Poco::toLower(alias_name);
         const String factory_name = getFactoryName();
 
-        if (case_sensitiveness == Insensitive)
+        if (case_sensitiveness != Sensitive)
         {
             if (!case_insensitive_aliases.emplace(alias_name_lowercase, real_name).second)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "{}: case insensitive alias name '{}' is not unique", factory_name, alias_name);
-            case_insensitive_name_mapping[alias_name_lowercase] = real_name;
+            if (case_sensitiveness == Insensitive)
+                case_insensitive_name_mapping[alias_name_lowercase] = real_name;
         }
 
         if (!aliases.emplace(alias_name, real_name).second)
