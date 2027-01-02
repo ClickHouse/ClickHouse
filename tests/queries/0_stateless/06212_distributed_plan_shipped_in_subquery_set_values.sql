@@ -34,15 +34,12 @@ SELECT count() FROM t_ship_set WHERE k IN (SELECT number FROM numbers(0));
 SELECT count() FROM t_ship_set WHERE k IN (SELECT number FROM numbers(10))
 SETTINGS max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SUPPORT_IS_DISABLED }
 
--- A set can also be built without keeping its values: `use_index_for_in_with_subqueries_max_values`
--- drops them once the set is larger than the limit, because above that size they are no longer used
--- for index analysis. The setting is read in the scope that builds the set, so the view's own
--- `SETTINGS` apply to it, while the outer query is the one that ships it. Such a set has no values
--- to ship and is refused too, rather than shipped as an empty or partial set.
+-- The outer plan needs the values even when the view disables distributed planning
+-- and the set exceeds the view's index threshold.
 CREATE VIEW v_ship_set_without_values AS
     SELECT count() AS c FROM t_ship_set WHERE k IN (SELECT number FROM numbers(10))
     SETTINGS make_distributed_plan = 0, use_index_for_in_with_subqueries_max_values = 1;
-SELECT c FROM v_ship_set_without_values; -- { serverError SUPPORT_IS_DISABLED }
+SELECT c FROM v_ship_set_without_values;
 
 -- The shipped values are bounded by the transfer limits. A set over the limit always throws,
 -- whatever the overflow mode: returning a partial set would change `IN` on the workers.
