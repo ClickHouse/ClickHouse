@@ -266,6 +266,15 @@ public:
         std::optional<size_t> read_hint,
         ReadPipeline & pipeline) const = 0;
 
+    /// Same as `prepareRead`, but for a caller that already has the result of `getStorageObjects` for this path,
+    /// so a disk that reads from object storage does not look them up again.
+    virtual void prepareReadFromObjects(
+        const String & path,
+        const StoredObjects & objects,
+        const ReadSettings & settings,
+        std::optional<size_t> read_hint,
+        ReadPipeline & pipeline) const;
+
     /// Returns nullptr if the file does not exist, otherwise opens it for reading.
     /// This method can save a request. The default implementation will do a separate `exists` call.
     virtual std::unique_ptr<ReadBufferFromFileBase> readFileIfExists( /// NOLINT

@@ -1,10 +1,14 @@
 #pragma once
 
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/PackedFilesIO.h>
 #include <IO/ReadSettings.h>
 #include <Core/Names.h>
 #include <base/types.h>
 #include <IO/ReadBuffer.h>
+#include <Common/MultiVersion.h>
+
+#include <atomic>
 
 namespace DB
 {
@@ -15,11 +19,11 @@ using DiskPtr = std::shared_ptr<IDisk>;
 
 /// Class that allows to read files from archive written by PackedFilesWriter.
 ///
-/// Holds only the archive index (file name -> offset+size within the archive). The index is
+/// Holds the archive index (file name -> offset+size within the archive). The index is
 /// path-independent: it stays valid when the part is renamed or moved, because the offsets inside
 /// the archive do not change. The disk and the archive's current path are supplied by the caller
-/// to readFile, never cached here, so a concurrent rename cannot leave the reader pointing at a
-/// stale location, and the reader can be shared without locking.
+/// to readFile, so a concurrent rename cannot leave the reader pointing at a stale location.
+/// After `rememberLocation` it also keeps the blobs of the archive, for the disk and path they were found at.
 class PackedFilesReader
 {
 public:
@@ -48,6 +52,10 @@ public:
         const ReadSettings & settings,
         std::optional<size_t> read_hint) const;
 
+    /// Lets `readFile` look up the blobs of the archive once instead of for every file in it. Call it only when the
+    /// path of the archive leads to the archive that the index describes: a rewritten archive gets there on commit.
+    void rememberLocation() const { remember_location.store(true, std::memory_order_release); }
+
     [[nodiscard]] const PackedFilesIO::Index & getIndex() const { return index; }
 
     static PackedFilesIO::Index readIndex(ReadBuffer & in);
@@ -60,8 +68,21 @@ public:
         std::unique_ptr<ReadBufferFromFileBase> archive_buffer, const String & member_name, size_t offset, size_t size);
 
 private:
+    struct Location
+    {
+        String disk_name;
+        String path;
+        StoredObjects objects;
+    };
+
+    /// The blobs of the archive, or empty if the disk has to find them itself.
+    StoredObjects getKnownObjects(const IDisk & disk, const String & path) const;
+
     /// Index of archive: immutable and path-independent.
     const PackedFilesIO::Index index;
+
+    mutable std::atomic<bool> remember_location = false;
+    mutable MultiVersion<Location> location;
 };
 
 }

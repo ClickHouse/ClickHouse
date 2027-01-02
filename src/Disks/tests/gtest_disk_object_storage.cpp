@@ -2,6 +2,7 @@
 #include <Disks/DiskEncrypted.h>
 #include <Disks/registerDisks.h>
 #include <Disks/IDiskTransaction.h>
+#include <Disks/SingleDiskVolume.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <base/clickhouseGetEnv.h>
 
@@ -25,6 +26,8 @@
 
 #include <Loggers/OwnFormattingChannel.h>
 #include <Loggers/OwnPatternFormatter.h>
+
+#include <Storages/MergeTree/DataPartStorageOnDiskPacked.h>
 
 #include <gtest/gtest.h>
 
@@ -959,6 +962,47 @@ TEST_F(DiskObjectStorageTest, RewriteFileWithPageCache)
     /// cannot be returned for it.
     EXPECT_TRUE(disk->existsFile(file_name));
     EXPECT_EQ(readAll(*disk->readFile(file_name, read_settings)), rewrite_file_content);
+}
+
+/// A packed part remembers the blobs of its archive. They must always belong to the archive that its index describes.
+TEST_F(DiskObjectStorageTest, RewriteAndMovePackedPart)
+{
+    auto disk = getDiskObjectStorage();
+    disk->createDirectories("packed/part");
+    disk->createDirectories("packed_moved");
+
+    DB::DataPartStorageOnDiskPacked storage(
+        std::make_shared<DB::SingleDiskVolume>("test_volume", disk), "packed", "part", DB::ReadSettings{});
+
+    auto write = [&](const std::string & content)
+    {
+        auto wb = storage.writeFile("column.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, DB::WriteMode::Rewrite, DB::WriteSettings{});
+        DB::writeText(content, *wb);
+        wb->finalize();
+    };
+    auto read = [&] { return readAll(*storage.readFile("column.bin", DB::ReadSettings{}, {})); };
+
+    storage.beginTransaction();
+    write("old");
+    storage.commitTransaction();
+    EXPECT_EQ(read(), "old");
+    EXPECT_EQ(read(), "old");
+
+    storage.beginTransaction();
+    write("new");
+    storage.precommitTransaction();
+    /// The index is already the new one, but the path leads to the old archive until the commit.
+    EXPECT_EQ(read(), "old");
+    storage.commitTransaction();
+    EXPECT_EQ(read(), "new");
+
+    /// Only the blob of the new archive is left.
+    waitBlobsCount(disk, 1);
+    EXPECT_EQ(read(), "new");
+
+    disk->moveDirectory("packed/part", "packed_moved/part");
+    storage.changeRootPath("packed", "packed_moved");
+    EXPECT_EQ(read(), "new");
 }
 
 

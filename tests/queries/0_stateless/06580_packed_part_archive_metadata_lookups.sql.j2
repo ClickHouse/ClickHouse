@@ -1,0 +1,35 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs MinIO.
+
+-- All columns of a packed part are in one archive. Its metadata file must be opened once, not once per column.
+
+DROP TABLE IF EXISTS t_packed_lookups SYNC;
+
+CREATE TABLE t_packed_lookups (k UInt64{% for i in range(60) %}, c{{ i }} UInt64{% endfor %}) ENGINE = MergeTree ORDER BY k
+SETTINGS storage_policy = 's3_no_fake_transaction', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = '1G';
+
+INSERT INTO t_packed_lookups SELECT number{% for i in range(60) %}, number * {{ i + 1 }}{% endfor %} FROM numbers(1000) SETTINGS max_insert_threads = 1;
+
+SELECT part_type, part_storage_type FROM system.parts WHERE database = currentDatabase() AND table = 't_packed_lookups' AND active;
+
+-- The caches that could serve the columns without a read are off.
+SET use_uncompressed_cache = 0, use_columns_cache = 0;
+
+SELECT count(), sum(c0), sum(c59), sum(cityHash64(*)) = (SELECT sum(cityHash64(number{% for i in range(60) %}, number * {{ i + 1 }}{% endfor %})) FROM numbers(1000)) FROM t_packed_lookups;
+SELECT count(), sum(c0), sum(c59), sum(cityHash64(*)) = (SELECT sum(cityHash64(number{% for i in range(60) %}, number * {{ i + 1 }}{% endfor %})) FROM numbers(1000)) FROM t_packed_lookups SETTINGS log_comment = '06580_second_read';
+
+-- The archive is loaded again from another path and then moved.
+ALTER TABLE t_packed_lookups DETACH PARTITION tuple();
+ALTER TABLE t_packed_lookups ATTACH PARTITION tuple();
+
+SELECT count(), sum(c0), sum(c59), sum(cityHash64(*)) = (SELECT sum(cityHash64(number{% for i in range(60) %}, number * {{ i + 1 }}{% endfor %})) FROM numbers(1000)) FROM t_packed_lookups SETTINGS log_comment = '06580_read_after_attach';
+
+SYSTEM FLUSH LOGS query_log;
+
+-- On this disk, only the local metadata files of the blobs count as `FileOpen`.
+SELECT log_comment, max(ProfileEvents['FileOpen']) < 10
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06580_second_read', '06580_read_after_attach')
+GROUP BY log_comment ORDER BY log_comment;
+
+DROP TABLE t_packed_lookups SYNC;

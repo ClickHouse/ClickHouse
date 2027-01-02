@@ -586,6 +586,7 @@ void DataPartStorageOnDiskPacked::commitTransaction()
 
     if (!reader.get())
         reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), getRelativeDataPath(), getReadSettings()));
+    reader.get()->rememberLocation();
 }
 
 void DataPartStorageOnDiskPacked::undoTransaction()
@@ -665,8 +666,12 @@ TransactionCommitOutcomeVariant DataPartStorageOnDiskPacked::tryCommitTransactio
         transaction.reset();
         is_precommitted = false;
 
-        if (!reader.get() && isSuccessfulOutcome(result))
-            reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), getRelativeDataPath(), getReadSettings()));
+        if (isSuccessfulOutcome(result))
+        {
+            if (!reader.get())
+                reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), getRelativeDataPath(), getReadSettings()));
+            reader.get()->rememberLocation();
+        }
     }
 
     return result;
@@ -739,7 +744,10 @@ void DataPartStorageOnDiskPacked::resetReader(const ReadSettings & read_settings
 
     auto data_path = getRelativeDataPath();
     if (volume->getDisk()->existsFile(data_path))
+    {
         reader.set(std::make_unique<const PackedFilesReader>(volume->getDisk(), data_path, read_settings));
+        reader.get()->rememberLocation();
+    }
 }
 
 std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskPacked::getSkipIndicesPackedReader() const

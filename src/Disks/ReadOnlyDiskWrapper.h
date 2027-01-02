@@ -60,6 +60,13 @@ public:
         std::optional<size_t> read_hint,
         ReadPipeline & pipeline) const override { delegate->prepareRead(path, settings, read_hint, pipeline); }
 
+    void prepareReadFromObjects(
+        const String & path,
+        const StoredObjects & objects,
+        const ReadSettings & settings,
+        std::optional<size_t> read_hint,
+        ReadPipeline & pipeline) const override { delegate->prepareReadFromObjects(path, objects, settings, read_hint, pipeline); }
+
     time_t getLastChanged(const String & path) const override { return delegate->getLastChanged(path); }
     Poco::Timestamp getLastModified(const String & path) const override { return delegate->getLastModified(path); }
     void setReadOnly(const String & path) override { delegate->setReadOnly(path); }

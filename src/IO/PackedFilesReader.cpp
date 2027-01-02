@@ -164,6 +164,21 @@ static ReadSettings patchSettings(ReadSettings settings, size_t file_size)
     return settings;
 }
 
+StoredObjects PackedFilesReader::getKnownObjects(const IDisk & disk, const String & path) const
+{
+    /// Without random blob paths a rewrite can put other content under the same blob path.
+    if (!remember_location.load(std::memory_order_acquire) || !disk.areBlobPathsRandom())
+        return {};
+
+    if (auto known = location.get(); known && known->disk_name == disk.getName() && known->path == path)
+        return known->objects;
+
+    auto objects = disk.getStorageObjects(path);
+    if (!objects.empty())
+        location.set(std::make_unique<const Location>(disk.getName(), path, objects));
+    return objects;
+}
+
 std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     const DiskPtr & disk,
     const String & data_file_name,
@@ -182,7 +197,10 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// they require special alignment which cannot be achieved while reading archive file.
     /// So just disable them.
     ReadPipeline pipeline;
-    disk->prepareRead(data_file_name, patchSettings(settings, size), read_hint, pipeline);
+    if (auto objects = getKnownObjects(*disk, data_file_name); !objects.empty())
+        disk->prepareReadFromObjects(data_file_name, objects, patchSettings(settings, size), read_hint, pipeline);
+    else
+        disk->prepareRead(data_file_name, patchSettings(settings, size), read_hint, pipeline);
     /// The view sets no cache bounds: the cache aligns the reads of the file as for any file, so that it also caches the
     /// small files next to it in the archive for their reads.
     pipeline.boundEncryptionHeaderRead();
