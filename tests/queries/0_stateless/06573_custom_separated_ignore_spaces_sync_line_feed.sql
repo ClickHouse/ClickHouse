@@ -16,3 +16,7 @@ SELECT groupArray(a) FROM format(CustomSeparatedIgnoreSpaces, 'a UInt64, b UInt6
 -- Line feeds after the last row are still skipped.
 SET format_custom_row_between_delimiter = '';
 SELECT groupArray(a) FROM format(CustomSeparatedIgnoreSpaces, 'a UInt64, b UInt64', '(1,1)(2,2)(x,3)\n\n');
+
+-- A partial match of the row-between delimiter must not be consumed.
+SET format_custom_row_between_delimiter = 'ab';
+SELECT groupArray(a) FROM format(CustomSeparatedIgnoreSpaces, 'a UInt64, b String', '(1,ok)ab(x,")aabjunk")ab(3,ok)');

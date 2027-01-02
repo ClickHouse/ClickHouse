@@ -2466,8 +2466,14 @@ void skipToNextRowOrEof(PeekableReadBuffer & buf, const String & row_after_delim
         {
             /// The delimiter can start with a line feed, so look for it before skipping line feeds as spaces.
             skipWhitespaceIfAny(buf, /*one_line=*/true);
-            if (!row_between_delimiter.empty() && checkString(row_between_delimiter, buf))
-                break;
+            if (!row_between_delimiter.empty())
+            {
+                PeekableReadBufferCheckpoint checkpoint{buf};
+                if (checkString(row_between_delimiter, buf))
+                    break;
+
+                buf.rollbackToCheckpoint();
+            }
 
             skipWhitespaceIfAny(buf);
         }
