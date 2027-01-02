@@ -1,0 +1,77 @@
+-- Tags: no-old-analyzer, no-shared-merge-tree
+-- Tag no-old-analyzer: only the analyzer builds a distributed query plan and sends runtime filters.
+-- Tag no-shared-merge-tree: in the ClickHouse Cloud build the probe is read by a step without a row estimate, so no filter is sent.
+
+-- The bloom filter of a sent runtime filter is sized for the estimated build rows. The estimates come from hints, so the tables stay small.
+
+CREATE TABLE build_keys (many UInt32, few UInt32, wide UInt64) ENGINE = MergeTree ORDER BY many
+    SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+CREATE TABLE build_small (wide UInt64) ENGINE = MergeTree ORDER BY wide SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+-- `ORDER BY tuple()`: with a condition on `v` the read has no row estimate.
+CREATE TABLE probe (narrow UInt32, wide UInt64, v String) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+
+SET max_insert_threads = 1, max_block_size = 1000000, min_insert_block_size_rows = 1000000, max_insert_block_size = 1000000;
+INSERT INTO build_keys SELECT number, number % 100000, number FROM numbers(800000);
+INSERT INTO build_small SELECT number FROM numbers(22000);
+INSERT INTO probe SELECT number * 5000, number * 5000, 'x' FROM numbers(200);
+
+SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_parallel_replicas = 0;
+SET join_runtime_filter_exact_values_limit = 10000, join_runtime_bloom_filter_hash_functions = 3;
+SET join_runtime_bloom_filter_max_ratio_of_set_bits = 0.7, join_runtime_filter_size_from_hash_table_stats = 0;
+SET enable_join_runtime_filters_index_analysis = 0, use_query_condition_cache = 0, max_rows_to_group_by = 0;
+SET make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_max_rows_to_broadcast = 0;
+SET distributed_plan_default_reader_bucket_count = 1, distributed_plan_default_shuffle_join_bucket_count = 2, max_threads = 4;
+SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0, query_plan_optimize_join_order_limit = 64;
+SET use_statistics = 0, optimize_move_to_prewhere = 1;
+
+{# name, build table, probe key, build key, estimated build rows, bloom filter setting, extra condition -#}
+{% set scenarios = [
+    ("1. more keys than estimated", "build_small", "wide", "wide", 20000, 4096, ""),
+    ("2. too many keys for an exact set", "build_keys", "narrow", "many", 5700000, 524288, ""),
+    ("3. the same estimate, few distinct keys", "build_keys", "narrow", "few", 5700000, 524288, ""),
+    ("4. above the cap of the bloom filter", "build_keys", "narrow", "few", 12000000, 524288, ""),
+    ("5. unknown probe rows", "build_keys", "narrow", "many", 5700000, 524288, " AND v = 'x'"),
+    ("6. unknown probe rows, large setting", "build_keys", "wide", "wide", 3000000, 8388608, " AND v = 'x'"),
+] -%}
+
+{% for name, build, probe_key, build_key, rows, bytes, condition in scenarios -%}
+SET join_runtime_bloom_filter_bytes = {{ bytes }};
+SET param__internal_join_table_stat_hints = '{
+    "{{ build }}": {"cardinality": {{ rows }}, "distinct_keys": {"{{ build_key }}": {{ rows }}}}
+    {%- if not condition %}, "probe": {"cardinality": 100000000, "distinct_keys": {"{{ probe_key }}": 100000000}}{% endif %}}';
+{% for send in [0, 1] -%}
+SELECT '{{ name }}', count(v) FROM probe, {{ build }} WHERE probe.{{ probe_key }} = {{ build }}.{{ build_key }}{{ condition }}
+SETTINGS distributed_plan_join_runtime_filters = {{ send }}, log_comment = '06505 {{ name }}, send = {{ send }}';
+{% endfor %}
+{% endfor -%}
+
+SET make_distributed_plan = 0;
+SYSTEM FLUSH LOGS query_log, text_log;
+
+SELECT '-- the decision of the planner';
+SELECT DISTINCT
+    substring(q.log_comment, 7),
+    extract(t.message, '(admitted|refused) at'),
+    replaceRegexpOne(t.message, '^.*estimated build keys, |^.*refused at [^:]*: ', '')
+FROM system.text_log AS t
+INNER JOIN system.query_log AS q ON t.query_id = q.query_id
+WHERE q.type = 'QueryFinish' AND q.is_initial_query AND q.current_database = currentDatabase() AND startsWith(q.log_comment, '06505 ')
+    AND q.event_date >= yesterday() AND t.event_date >= yesterday() AND t.event_time >= now() - 600
+    AND t.logger_name = 'joinRuntimeFilter' AND t.message LIKE '%transport of%'
+ORDER BY ALL;
+
+-- The size is counted before the state is sent, so it does not depend on when the filter arrives.
+SELECT '-- bytes of the filter that the build task sends';
+SELECT substring(q.log_comment, 7), sum(t.ProfileEvents['RuntimeFilterStateBytesSent'])
+FROM system.query_log AS t
+INNER JOIN system.query_log AS q ON t.initial_query_id = q.query_id
+WHERE q.type = 'QueryFinish' AND q.is_initial_query AND q.current_database = currentDatabase() AND startsWith(q.log_comment, '06505 ')
+    AND q.event_date >= yesterday() AND t.event_date >= yesterday() AND t.type = 'QueryFinish' AND t.query LIKE 'stage_%'
+    AND t.ProfileEvents['RuntimeFilterStatesReceived'] = 0 AND t.ProfileEvents['RuntimeFilterStatesSent'] > 0
+GROUP BY ALL
+ORDER BY ALL;
+
+DROP TABLE build_keys;
+DROP TABLE build_small;
+DROP TABLE probe;

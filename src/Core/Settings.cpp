@@ -13068,6 +13068,8 @@ Name (or configured alias) of the stateless-worker cluster to execute this query
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(
 With `make_distributed_plan`, send join runtime filters built in one stage to the stages that read the probe side, so those stages filter rows before sending them. If a filter does not arrive, rows pass unfiltered. Requires `enable_join_runtime_filters`.
+
+The bloom filter of a sent filter is sized for the estimated build rows, up to 4 MiB, and is at least `join_runtime_bloom_filter_bytes`.
 )", EXPERIMENTAL, \
         {"26.10", false, false, "New experimental setting."}) \
     DECLARE(Bool, distributed_plan_forward_worker_query_log, false, R"(
@@ -13150,6 +13152,8 @@ Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_run
 A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
 
 A bloom filter that the join builds itself is sized for its build side, see `join_runtime_bloom_filter_built_by_join`.
+
+A bloom filter sent between servers can be larger, see `distributed_plan_join_runtime_filters`.
 )", 0, \
         {"26.9", 512_KiB, 512_KiB, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 512_KiB, 512_KiB, "New setting"}) \

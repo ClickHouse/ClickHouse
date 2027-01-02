@@ -1,0 +1,24 @@
+1. more keys than estimated	5
+1. more keys than estimated	5
+2. too many keys for an exact set	160
+2. too many keys for an exact set	160
+3. the same estimate, few distinct keys	160
+3. the same estimate, few distinct keys	160
+4. above the cap of the bloom filter	160
+4. above the cap of the bloom filter	160
+5. unknown probe rows	160
+5. unknown probe rows	160
+6. unknown probe rows, large setting	160
+6. unknown probe rows, large setting	160
+-- the decision of the planner
+1. more keys than estimated, send = 1	admitted	160000 exact bytes budget, 20000 exact values limit, 10821 bloom filter bytes
+2. too many keys for an exact set, send = 1	admitted	3083761 exact bytes budget, 770940 exact values limit, 3083761 bloom filter bytes
+3. the same estimate, few distinct keys, send = 1	admitted	3083761 exact bytes budget, 770940 exact values limit, 3083761 bloom filter bytes
+4. above the cap of the bloom filter, send = 1	admitted	16777216 exact bytes budget, 12000000 exact values limit, 524288 bloom filter bytes
+5. unknown probe rows, send = 1	refused	5700000 estimated build keys need an upsized exact budget, but the site rows are unknown
+6. unknown probe rows, large setting, send = 1	refused	3000000 estimated build keys need an upsized exact budget, but the site rows are unknown
+-- bytes of the filter that the build task sends
+1. more keys than estimated, send = 1	10831
+2. too many keys for an exact set, send = 1	3083777
+3. the same estimate, few distinct keys, send = 1	400035
+4. above the cap of the bloom filter, send = 1	400035

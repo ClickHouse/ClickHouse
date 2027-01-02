@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Common/Exception.h>
@@ -36,6 +37,25 @@ TEST(RuntimeFilterBloomSizing, StatisticsSizingRetainsCapAndConfiguredMinimum)
 {
     EXPECT_EQ(growRuntimeBloomFilterBytesFromStats(1ULL << 40, 3, 512 * 1024, 0.5), 4 * 1024 * 1024);
     EXPECT_EQ(growRuntimeBloomFilterBytesFromStats(1ULL << 40, 3, 8 * 1024 * 1024, 0.5), 8 * 1024 * 1024);
+}
+
+TEST(RuntimeFilterBloomSizing, SentFilterIsNotSizedAboveTheCap)
+{
+    constexpr UInt64 default_bytes = 512 * 1024;
+    constexpr UInt64 cap = 4 * 1024 * 1024;
+    /// The most keys that `bytes` hold at half fill with three hash functions.
+    const auto keys_at_half_fill = [](UInt64 bytes) { return static_cast<UInt64>(static_cast<double>(bytes) * 8 * std::numbers::ln2 / 3); };
+
+    EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(1000, 3, default_bytes, 0.7), default_bytes);
+    EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(keys_at_half_fill(cap), 3, default_bytes, 0.7), cap);
+    EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(keys_at_half_fill(cap) + 1, 3, default_bytes, 0.7), 0);
+
+    /// A larger default moves the cap.
+    EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(keys_at_half_fill(2 * cap), 3, 2 * cap, 0.7), 2 * cap);
+    EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(keys_at_half_fill(2 * cap) + 1, 3, 2 * cap, 0.7), 0);
+
+    EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(1000, 3, default_bytes, 0.0), 0);
+    EXPECT_EQ(sentRuntimeBloomFilterBytesForKeys(1000, 3, default_bytes, std::numeric_limits<Float64>::quiet_NaN()), 0);
 }
 
 TEST(RuntimeFilterBloomSizing, MaxRatioOfSetBitsKeepsTheFalsePositiveRate)

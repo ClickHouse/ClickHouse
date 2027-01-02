@@ -181,7 +181,7 @@ struct TransportBudget
     RuntimeFilterGeometry geometry;
     /// Estimated count of build-side rows. Without it no admission check runs.
     std::optional<UInt64> estimated_keys;
-    /// `geometry.exact_bytes_limit` is above its settings value.
+    /// The estimated keys take more bytes than the settings value of `geometry.exact_bytes_limit`.
     bool is_upsized = false;
 };
 
@@ -190,8 +190,11 @@ struct TransportBudget
 ///
 /// With an estimate, the exact-set byte limit grows to the estimated keys times the key width (a
 /// variable-width key counts as an 8-byte hash), up to `MAX_RUNTIME_BLOOM_FILTER_BYTES`, and the row
-/// limit grows to the estimate. Neither limit drops below its settings value. If the estimate is too
-/// low, the partial changes to the bloom filter of the settings size.
+/// limit grows to the estimate. Neither limit drops below its settings value.
+///
+/// A set above its limits becomes a bloom filter, so the bloom filter is sized for the estimate too: at the settings size, millions
+/// of keys fill it and it is discarded. Keys that cannot stay exact as a whole are exact only while they take no more bytes
+/// than this bloom filter: the merge task gets a bloom filter from most build tasks, and a few distinct keys still prune granules.
 TransportBudget makeTransportBudget(const BuildRuntimeFilterStep & step)
 {
     TransportBudget budget{.geometry = step.getGeometry(), .estimated_keys = step.getEstimatedBuildRows()};
@@ -201,15 +204,34 @@ TransportBudget makeTransportBudget(const BuildRuntimeFilterStep & step)
     const UInt64 estimated_keys = *budget.estimated_keys;
     const auto & key_type = step.getFilterColumnType();
     const UInt64 key_width = key_type->haveMaximumSizeOfValue() ? key_type->getMaximumSizeOfValueInMemory() : sizeof(UInt64);
-    const UInt64 exact_transport_bytes = estimated_keys > MAX_RUNTIME_BLOOM_FILTER_BYTES / key_width
-        ? MAX_RUNTIME_BLOOM_FILTER_BYTES
-        : estimated_keys * key_width;
+    const bool all_keys_can_be_exact = estimated_keys <= MAX_RUNTIME_BLOOM_FILTER_BYTES / key_width;
+    const UInt64 exact_transport_bytes = all_keys_can_be_exact ? estimated_keys * key_width : MAX_RUNTIME_BLOOM_FILTER_BYTES;
     if (exact_transport_bytes > budget.geometry.exact_bytes_limit)
     {
         budget.geometry.exact_bytes_limit = exact_transport_bytes;
         budget.is_upsized = true;
     }
-    budget.geometry.exact_values_limit = std::max(budget.geometry.exact_values_limit, estimated_keys);
+
+    UInt64 exact_keys = estimated_keys;
+    if (const UInt64 bloom_filter_bytes = sentRuntimeBloomFilterBytesForKeys(
+            estimated_keys,
+            budget.geometry.bloom_filter_hash_functions,
+            budget.geometry.bloom_filter_bytes,
+            budget.geometry.max_ratio_of_set_bits_in_bloom_filter))
+    {
+        budget.geometry.bloom_filter_bytes = bloom_filter_bytes;
+        if (all_keys_can_be_exact)
+        {
+            /// `validateTransported` rejects an exact limit below the bloom filter size.
+            budget.geometry.exact_bytes_limit = std::max(budget.geometry.exact_bytes_limit, bloom_filter_bytes);
+        }
+        else
+        {
+            budget.geometry.exact_bytes_limit = bloom_filter_bytes;
+            exact_keys = bloom_filter_bytes / key_width;
+        }
+    }
+    budget.geometry.exact_values_limit = std::max(budget.geometry.exact_values_limit, exact_keys);
     return budget;
 }
 
@@ -251,22 +273,23 @@ bool siteAdmitsRuntimeFilterTransport(
     {
         LOG_TRACE(
             getLogger("joinRuntimeFilter"),
-            "Runtime-filter transport of '{}' refused at '{}': {} bytes upsized exact budget, but the site rows are "
-            "unknown",
+            "Runtime-filter transport of '{}' refused at '{}': {} estimated build keys need an upsized exact budget, but the site rows "
+            "are unknown",
             producer.getFilterName(),
             site.node->step->getName(),
-            budget.geometry.exact_bytes_limit);
+            estimated_keys);
         return false;
     }
     LOG_TRACE(
         getLogger("joinRuntimeFilter"),
         "Runtime-filter transport of '{}' admitted at '{}': {} estimated build keys, {} exact bytes budget, {} exact "
-        "values limit",
+        "values limit, {} bloom filter bytes",
         producer.getFilterName(),
         site.node->step->getName(),
         estimated_keys,
         budget.geometry.exact_bytes_limit,
-        budget.geometry.exact_values_limit);
+        budget.geometry.exact_values_limit,
+        budget.geometry.bloom_filter_bytes);
     return true;
 }
 
