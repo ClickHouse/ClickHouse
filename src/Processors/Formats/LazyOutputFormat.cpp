@@ -51,7 +51,12 @@ Chunk LazyOutputFormat::getChunk(UInt64 milliseconds)
 
 void LazyOutputFormat::consume(Chunk chunk)
 {
-    /// This is the only producer, so a free place stays free.
+    enqueue(std::move(chunk));
+}
+
+void LazyOutputFormat::enqueue(Chunk chunk)
+{
+    /// This is the only producer (results and previews are both pushed by the format), so a free place stays free.
     std::optional<CPULeaseParkGuard> park;
     if (queue.size() >= queue.maxFill())
         park.emplace();

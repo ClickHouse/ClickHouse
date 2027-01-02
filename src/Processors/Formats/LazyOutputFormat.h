@@ -82,13 +82,15 @@ protected:
         /// example from another input of `IMergingTransformBase` after it has pushed its output.
         if (finalized || !need_write_prefix)
             return;
-        (void)(queue.emplace(std::move(chunk)));
+        enqueue(std::move(chunk));
     }
 
     void consumeTotals(Chunk chunk) override { totals = std::move(chunk); }
     void consumeExtremes(Chunk chunk) override { extremes = std::move(chunk); }
 
 private:
+    /// Queues a chunk of the result or a preview, parking the CPU lease while the queue is full.
+    void enqueue(Chunk chunk);
 
     ConcurrentBoundedQueue<Chunk> queue;
     const bool with_query_result_previews;
