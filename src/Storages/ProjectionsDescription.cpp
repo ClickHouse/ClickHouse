@@ -144,6 +144,7 @@ ProjectionDescription ProjectionDescription::clone() const
     other.name = name;
     other.type = type;
     other.required_columns = required_columns;
+    other.reads_column_only_to_count_rows = reads_column_only_to_count_rows;
     other.stored_expressions = stored_expressions;
     other.sample_block = sample_block;
     other.sample_block_for_keys = sample_block_for_keys;
@@ -295,6 +296,7 @@ std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
         | std::views::filter([&](const auto & name) { return !ephemeral_columns.contains(name); })
         | std::ranges::to<Names>();
     /// one column is needed to count the rows
+    result.reads_column_only_to_count_rows = source_columns.empty();
     if (result.required_columns.empty())
         result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);
 

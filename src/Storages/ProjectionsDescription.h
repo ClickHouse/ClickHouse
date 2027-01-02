@@ -56,6 +56,9 @@ struct ProjectionDescription
     /// Columns which are required for query_ast.
     Names required_columns;
 
+    /// The query reads no columns, so the only column of `required_columns` just counts the rows: its values do not matter.
+    bool reads_column_only_to_count_rows = false;
+
     [[nodiscard]] Names getRequiredColumns() const { return required_columns; }
 
     /// Stored columns that are expressions, not columns of the table. An expression can have the name of a column of the table.

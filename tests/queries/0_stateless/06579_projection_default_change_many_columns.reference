@@ -1,0 +1,9 @@
+--- a column that the projection does not compute from
+2
+--- a column that it reads through the defaults of other columns
+1
+--- other ways to name a column: a subcolumn, a quoted name with a dot, a member of a Nested table
+n.a	[1]
+n.b.c	[2]
+other	2
+tup	tuple(tuple(1))

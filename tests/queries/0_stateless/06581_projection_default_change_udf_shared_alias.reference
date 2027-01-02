@@ -1,0 +1,5 @@
+2	3	3
+other	2
+v_alias	((id + 4 AS v) * 1)
+w_alias	((id + 5 AS w) * 1)
+x	((id + 2 AS shared) * 1)

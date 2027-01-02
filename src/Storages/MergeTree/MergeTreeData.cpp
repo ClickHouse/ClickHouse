@@ -18,6 +18,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/checkStackSize.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -32,6 +33,8 @@
 #include <AggregateFunctions/AggregateFunctionCount.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/MatcherNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
@@ -118,6 +121,7 @@
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/TypeMismatchStrictness.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -128,6 +132,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTFunction.h>
@@ -207,6 +212,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadFuzzer.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -7413,14 +7419,19 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
     }
 }
 
-/// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
-/// table. keep_alias_columns=false expands ALIAS chains to their base columns.
-Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+/// A stored expression resolved by the query analyzer over a fake table with the columns of the table.
+struct ResolvedStoredExpression
 {
-    if (!ast)
-        return {};
+    /// The columns of `expression` refer to it, but do not own it.
+    QueryTreeNodePtr table_node;
+    QueryTreeNodePtr expression;
+    ContextMutablePtr context;
+};
 
-    auto analysis_context = Context::createCopy(context);
+ResolvedStoredExpression resolveStoredExpression(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    /// The expression is stored: the query that defined it was checked against its settings, the current one is not.
+    auto analysis_context = createContextForStoredDefinition(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
     if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
@@ -7433,16 +7444,525 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
     analyzer.resolve(expression, table_node, analysis_context);
+    return {std::move(table_node), std::move(expression), std::move(analysis_context)};
+}
 
+/// Source columns that `expression`, which is `resolved` or a part of it, reads. ALIAS chains are expanded to their base columns;
+/// with `with_alias_columns`, the ALIAS columns of the chains are returned too.
+Names collectSourceColumnNames(QueryTreeNodePtr expression, const ResolvedStoredExpression & resolved, bool with_alias_columns)
+{
     auto global_planner_context
         = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
-    auto planner_context = std::make_shared<PlannerContext>(analysis_context, global_planner_context, SelectQueryOptions{});
-    collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
+    auto planner_context = std::make_shared<PlannerContext>(resolved.context, global_planner_context, SelectQueryOptions{});
+    /// An ALIAS column that is kept is registered with its name, and the physical columns its expression reads as read columns.
+    collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/ with_alias_columns);
 
-    /// ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
-    if (const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node))
-        return table_expression_data->getColumnNames();
-    return {};
+    /// Without `with_alias_columns`, ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
+    const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(resolved.table_node);
+    if (!table_expression_data)
+        return {};
+    Names result = table_expression_data->getColumnNames();
+    for (const auto & [alias_column, _] : table_expression_data->getAliasColumnExpressions())
+        result.push_back(alias_column);
+    return result;
+}
+
+/// Source columns a stored expression reads, resolved against `columns`. ALIAS chains are expanded to their base columns.
+Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    if (!ast)
+        return {};
+
+    const auto resolved = resolveStoredExpression(ast, columns, context);
+    return collectSourceColumnNames(resolved.expression, resolved, /*with_alias_columns=*/ false);
+}
+
+/// Calls `callback` for every alias defined in an expression that another expression of the same list can use, with the node that
+/// has the alias, which the callback can replace. An alias inside a lambda is visible only there, but the lambda can have one.
+void forEachSharedAlias(ASTPtr & ast, const std::function<void(const String & alias, ASTPtr & node)> & callback)
+{
+    checkStackSize();
+
+    auto * function = ast->as<ASTFunction>();
+    if (function && function->arguments && function->name != "lambda")
+        for (auto & argument : function->arguments->children)
+            forEachSharedAlias(argument, callback);
+
+    if (const auto alias = ast->tryGetAlias(); !alias.empty())
+        callback(alias, ast);
+}
+
+bool isLambda(const ASTPtr & ast)
+{
+    const auto * function = ast->as<ASTFunction>();
+    return function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2;
+}
+
+/// The number of parameters of a lambda, which is `lambda(tuple(x, y), body)`.
+size_t getNumberOfLambdaParameters(const ASTPtr & lambda)
+{
+    const auto & parameters = lambda->as<ASTFunction &>().arguments->children[0];
+    const auto * tuple = parameters->as<ASTFunction>();
+    return tuple && tuple->arguments ? tuple->arguments->children.size() : 1;
+}
+
+/// The names that an expression could take from the aliases of another one. Only the analyzer knows whether it does.
+/// The stored expression names a SQL UDF that is passed to a higher-order function, as in `arrayMap(f, [id])`, but does not have
+/// its body, which can use such an alias too: the names of the body are returned with it, except for the parameters of the UDF.
+NameSet getNamesOfPossibleAliases(const ASTPtr & expression)
+{
+    NameSet result;
+    /// The bodies of the SQL UDFs are appended while the list is walked, each once.
+    ASTs expressions{expression};
+    NameSet added_functions;
+    for (size_t i = 0; i < expressions.size(); ++i)
+    {
+        const ASTPtr ast = expressions[i];
+        NameSet names;
+        VectorWithMemoryTracking<const IAST *> to_visit{ast.get()};
+        auto add_name = [&](const String & name)
+        {
+            if (!names.insert(name).second || added_functions.contains(name))
+                return;
+            const auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+            const auto * function_query = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
+            if (function_query && isLambda(function_query->function_core))
+            {
+                added_functions.insert(name);
+                expressions.push_back(function_query->function_core);
+            }
+        };
+
+        while (!to_visit.empty())
+        {
+            const auto * node = to_visit.back();
+            to_visit.pop_back();
+            if (const auto * identifier = node->as<ASTIdentifier>())
+            {
+                add_name(identifier->name());
+                /// `t.2` is an element of the alias `t`.
+                add_name(identifier->name_parts.front());
+            }
+            else if (const auto * function = node->as<ASTFunction>())
+            {
+                add_name(function->name);
+            }
+            for (const auto & child : node->children)
+                to_visit.push_back(child.get());
+        }
+
+        /// The first expression is the default, the others are the SQL UDFs.
+        if (i > 0)
+        {
+            const auto & parameters = ast->as<ASTFunction &>().arguments->children[0];
+            const auto * tuple = parameters->as<ASTFunction>();
+            for (const auto & parameter : tuple && tuple->arguments ? tuple->arguments->children : ASTs{parameters})
+                if (const auto * identifier = parameter->as<ASTIdentifier>())
+                    names.erase(identifier->name());
+        }
+        result.insert(names.begin(), names.end());
+    }
+    return result;
+}
+
+constexpr std::string_view SHARED_ALIAS_MARKER = "__shared_alias_of_column ";
+
+/// Marks an expression as defined in the default of a column, keeping its value, its type and whether it is constant.
+ASTPtr markDefinedInDefault(ASTPtr ast, const String & column_name)
+{
+    auto marked = makeASTFunction("tuple", std::move(ast), make_intrusive<ASTLiteral>(String(SHARED_ALIAS_MARKER) + column_name));
+    return makeASTFunction("tupleElement", std::move(marked), make_intrusive<ASTLiteral>(UInt64(1)));
+}
+
+/// The columns of the marks in a resolved expression.
+void collectMarks(const QueryTreeNodePtr & node, NameSet & column_names)
+{
+    checkStackSize();
+
+    if (const auto * constant = node->as<ConstantNode>())
+    {
+        const auto value = constant->getValue();
+        if (value.getType() == Field::Types::String && value.safeGet<String>().starts_with(SHARED_ALIAS_MARKER))
+            column_names.insert(value.safeGet<String>().substr(SHARED_ALIAS_MARKER.size()));
+        /// A constant expression is folded.
+        if (constant->hasSourceExpression())
+            collectMarks(constant->getSourceExpression(), column_names);
+    }
+
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectMarks(child, column_names);
+}
+
+/// The aliases that the defaults of a table define and an expression of another default can use.
+struct SharedAliases
+{
+    /// The aliases by the column whose default defines them.
+    MapWithMemoryTracking<String, NameSet> aliases_by_column;
+    /// The number of parameters of the aliases that name a lambda, directly or by another alias of it: `(v -> v + 1) AS inc`,
+    /// `arrayMap(inc AS inc2, [id])`.
+    UnorderedMapWithMemoryTracking<String, size_t> lambda_arities;
+};
+
+SharedAliases getSharedAliases(const ColumnsDescription & columns)
+{
+    SharedAliases result;
+    VectorWithMemoryTracking<std::pair<String, String>> identifier_aliases;
+    for (const auto & column : columns)
+    {
+        /// The callback does not change the expression.
+        ASTPtr expression = column.default_desc.expression;
+        if (!expression)
+            continue;
+        forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
+        {
+            result.aliases_by_column[column.name].insert(alias);
+            if (isLambda(node))
+                result.lambda_arities.emplace(alias, getNumberOfLambdaParameters(node));
+            else if (const auto * identifier = node->as<ASTIdentifier>())
+                identifier_aliases.emplace_back(alias, identifier->name());
+        });
+    }
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (const auto & [alias, name] : identifier_aliases)
+            if (const auto it = result.lambda_arities.find(name); it != result.lambda_arities.end())
+                changed |= result.lambda_arities.emplace(alias, it->second).second;
+    }
+    return result;
+}
+
+/// Calls `callback` for every name that an expression can use for a column or for an alias of another default: an identifier
+/// `a.b.c` can be the column `a.b.c`, a subcolumn of `a.b` or of `a`, and have a name of a table before the column.
+/// Returns false if the expression can read columns that it does not name, as `*` does, or as a SQL UDF does with the columns that
+/// its body reads, either called or passed by its bare name to a higher-order function: `arrayMap(f, [id])`.
+bool forEachPossibleName(const ASTPtr & ast, const std::function<void(const String & name)> & callback)
+{
+    const auto & user_defined_functions = UserDefinedSQLFunctionFactory::instance();
+    VectorWithMemoryTracking<const IAST *> to_visit{ast.get()};
+    while (!to_visit.empty())
+    {
+        const auto * node = to_visit.back();
+        to_visit.pop_back();
+        if (const auto * identifier = node->as<ASTIdentifier>())
+        {
+            const auto & name = identifier->name();
+            if (!identifier->compound() && user_defined_functions.has(name))
+                return false;
+            for (size_t begin = 0; begin != String::npos;)
+            {
+                const size_t first_dot = name.find('.', begin);
+                for (size_t end = first_dot; end != String::npos; end = name.find('.', end + 1))
+                    callback(name.substr(begin, end - begin));
+                callback(name.substr(begin));
+                begin = first_dot == String::npos ? String::npos : first_dot + 1;
+            }
+        }
+        else if (const auto * function = node->as<ASTFunction>())
+        {
+            if (user_defined_functions.has(function->name))
+                return false;
+            callback(function->name); /// A lambda can have an alias.
+        }
+        else if (!node->as<ASTLiteral>() && !node->as<ASTExpressionList>())
+            return false;
+
+        for (const auto & child : node->children)
+            to_visit.push_back(child.get());
+    }
+    return true;
+}
+
+/// The columns `changed_columns`, and the columns whose default expressions may read them, directly or in turn. It only compares
+/// names, so it can return too many columns, such as one whose lambda has a parameter with the name of a changed column, but
+/// does not miss any. It is linear in the number of columns, while `defaultSourceColumns` analyzes one column over the whole table.
+NameSet getColumnsPossiblyComputedFrom(
+    const NameSet & changed_columns, const ColumnsDescription & columns, const SharedAliases & all_aliases)
+{
+    UnorderedMapWithMemoryTracking<String, Names> columns_by_name;
+    NameSet result = changed_columns;
+    Names to_visit(changed_columns.begin(), changed_columns.end());
+    auto add_column = [&](const String & column_name)
+    {
+        if (result.insert(column_name).second)
+            to_visit.push_back(column_name);
+    };
+
+    for (const auto & column : columns)
+    {
+        const auto & expression = column.default_desc.expression;
+        if (expression && !forEachPossibleName(expression, [&](const String & name) { columns_by_name[name].push_back(column.name); }))
+            add_column(column.name);
+    }
+
+    auto add_columns_that_use = [&](const String & name)
+    {
+        if (const auto it = columns_by_name.find(name); it != columns_by_name.end())
+            for (const auto & column_name : it->second)
+                add_column(column_name);
+    };
+
+    while (!to_visit.empty())
+    {
+        const String column_name = std::move(to_visit.back());
+        to_visit.pop_back();
+
+        add_columns_that_use(column_name);
+        /// An expression can read the members of a `Nested` table by its name.
+        for (size_t dot = column_name.find('.'); dot != String::npos; dot = column_name.find('.', dot + 1))
+            add_columns_that_use(column_name.substr(0, dot));
+        if (const auto it = all_aliases.aliases_by_column.find(column_name); it != all_aliases.aliases_by_column.end())
+            for (const auto & alias : it->second)
+                add_columns_that_use(alias);
+    }
+    return result;
+}
+
+/// The columns that the default expression of a column reads, resolved as the reader resolves it: without the parameters of lambdas
+/// and the aliases inside the expression, which may have the names of columns, and with the members of a `Nested` table that the
+/// expression reads by its name, such as `n` of `toString(n)`.
+/// The defaults of a table are validated and evaluated as one list, so an expression can use an alias defined in the default of
+/// another column: `x DEFAULT (id + 1 AS a) * 2, y DEFAULT a`. The defaults that define such aliases are resolved in one list with it,
+/// with the aliases marked: an alias that the expression uses brings the mark into it, and the column that defines the alias is
+/// returned too, as a change of its default can change the alias. The other defaults are left out: two of them can define equal
+/// aliases, which is an error in one list.
+/// The evaluation adds the `ALIAS` columns that the expressions read to the list as `expression AS column`, so their expressions
+/// can use such aliases as well: they are added so too, marked with the column, instead of being expanded by the analyzer in a
+/// scope of their own, which does not see the aliases of the list.
+Names defaultSourceColumns(
+    const String & column_name, const ColumnsDescription & columns, const SharedAliases & all_aliases, const ContextPtr & context)
+{
+    const auto & default_expression = columns.get(column_name).default_desc.expression;
+    if (!default_expression)
+        return {};
+
+    ASTPtr expression_list = make_intrusive<ASTExpressionList>();
+    expression_list->children.push_back(default_expression->clone());
+
+    NameSet known_aliases;
+    forEachSharedAlias(expression_list->children.front(), [&](const String & alias, ASTPtr &) { known_aliases.insert(alias); });
+
+    const auto & [shared_aliases, lambda_arities] = all_aliases;
+
+    /// Marks the aliases that the expression of `defining_column` defines.
+    auto mark_shared_aliases = [&](ASTPtr & expression, const String & defining_column)
+    {
+        forEachSharedAlias(expression, [&](const String & alias, ASTPtr & node)
+        {
+            known_aliases.insert(alias);
+            if (isLambda(node))
+            {
+                auto & body = node->as<ASTFunction &>().arguments->children[1];
+                body = markDefinedInDefault(body, defining_column);
+                return;
+            }
+
+            const auto * identifier = node->as<ASTIdentifier>();
+            const auto lambda_arity = identifier ? lambda_arities.find(identifier->name()) : lambda_arities.end();
+            if (lambda_arity != lambda_arities.end())
+            {
+                /// Another name of a lambda is not a value: wrap it into a lambda that calls it, with the marked result.
+                auto parameters = makeASTFunction("tuple");
+                auto call = makeASTFunction(identifier->name());
+                for (size_t i = 0; i < lambda_arity->second; ++i)
+                {
+                    const String parameter = "__shared_alias_parameter_" + toString(i);
+                    parameters->arguments->children.push_back(make_intrusive<ASTIdentifier>(parameter));
+                    call->arguments->children.push_back(make_intrusive<ASTIdentifier>(parameter));
+                }
+                node = makeASTFunction("lambda", std::move(parameters), markDefinedInDefault(std::move(call), defining_column));
+            }
+            else
+            {
+                node->setAlias("");
+                node = markDefinedInDefault(node, defining_column);
+            }
+            node->setAlias(alias);
+        });
+    };
+
+    auto is_alias_column = [&](const String & name)
+    {
+        const auto * column = columns.tryGet(name);
+        return column && column->default_desc.kind == ColumnDefaultKind::Alias && column->default_desc.expression;
+    };
+
+    NameSet added_columns{column_name};
+    auto add_column = [&](const String & defining_column)
+    {
+        if (!added_columns.insert(defining_column).second)
+            return;
+
+        auto expression = columns.get(defining_column).default_desc.expression->clone();
+        mark_shared_aliases(expression, defining_column);
+        if (is_alias_column(defining_column))
+        {
+            const auto & type = columns.get(defining_column).type;
+            expression = makeASTFunction("_CAST", std::move(expression), make_intrusive<ASTLiteral>(type->getName()));
+            expression = markDefinedInDefault(std::move(expression), defining_column);
+            expression->setAlias(defining_column);
+            known_aliases.insert(defining_column);
+        }
+        expression_list->children.push_back(std::move(expression));
+    };
+
+    /// The list grows while it is walked.
+    size_t next_expression = 0;
+    while (next_expression < expression_list->children.size())
+    {
+        const auto names = getNamesOfPossibleAliases(expression_list->children[next_expression]);
+        ++next_expression;
+
+        for (const auto & name : names)
+            if (!known_aliases.contains(name) && is_alias_column(name))
+                add_column(name);
+
+        for (const auto & [defining_column, aliases] : shared_aliases)
+        {
+            if (added_columns.contains(defining_column))
+                continue;
+            const bool can_be_used = std::ranges::any_of(aliases, [&](const auto & alias)
+            {
+                return names.contains(alias) && !known_aliases.contains(alias)
+                    && !columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, alias) && !columns.hasNested(alias);
+            });
+            if (can_be_used)
+                add_column(defining_column);
+        }
+    }
+
+    /// The evaluation resolves the list over the columns that it does not compute, so with `prefer_column_name_to_alias` as well, the
+    /// name of an `ALIAS` column of the list is its expression in the list.
+    ColumnsDescription columns_outside_list;
+    for (const auto & column : columns)
+        if (!added_columns.contains(column.name) || !is_alias_column(column.name))
+            columns_outside_list.add(column);
+
+    const auto resolved = resolveStoredExpression(expression_list, columns_outside_list, context);
+    const auto & expression = resolved.expression->as<ListNode &>().getNodes().front();
+
+    NameSet defining_columns;
+    collectMarks(expression, defining_columns);
+    Names result = collectSourceColumnNames(expression, resolved, /*with_alias_columns=*/ true);
+    result.insert(result.end(), defining_columns.begin(), defining_columns.end());
+    return result;
+}
+
+/// Whether a part that does not store the column computes the same values from both defaults. `DEFAULT` and `MATERIALIZED` differ
+/// only for an `INSERT`, so a change between them with the same expression keeps the values.
+bool computesSameMissingValues(ColumnDefault lhs, ColumnDefault rhs)
+{
+    for (auto * column_default : {&lhs, &rhs})
+        if (column_default->kind == ColumnDefaultKind::Materialized)
+            column_default->kind = ColumnDefaultKind::Default;
+    return lhs == rhs;
+}
+
+/// The columns of `old_columns` for which a part that does not store them computes other values after the ALTER.
+NameSet getColumnsWithChangedDefaults(
+    const AlterCommands & commands, const ColumnsDescription & old_columns, const ColumnsDescription & new_columns)
+{
+    /// `RENAME COLUMN` renames the column and the identifiers of the expressions that read it, which keeps the values:
+    /// compare the new expression with the old one renamed so. The ALTER cannot rename a column twice or transitively.
+    /// An ignored `RENAME COLUMN IF EXISTS`, such as one of a subcolumn, renames nothing.
+    std::vector<RenameColumnData> renames;
+    for (const auto & command : commands)
+        if (command.type == AlterCommand::RENAME_COLUMN && !command.ignore)
+            renames.push_back(RenameColumnData{command.column_name, command.rename_to});
+
+    NameSet result;
+    for (const auto & old_column : old_columns)
+    {
+        String new_name = old_column.name;
+        ColumnDefault renamed_default = old_column.default_desc;
+        if (renamed_default.expression)
+            renamed_default.expression = renamed_default.expression->clone();
+        for (auto & rename : renames)
+        {
+            if (new_name == rename.column_name)
+                new_name = rename.rename_to;
+            if (renamed_default.expression)
+            {
+                RenameColumnVisitor rename_visitor(rename);
+                rename_visitor.visit(renamed_default.expression);
+            }
+        }
+
+        /// A dropped column is checked by the other checks of the ALTER.
+        const auto * new_column = new_columns.tryGet(new_name);
+        if (new_column && !computesSameMissingValues(renamed_default, new_column->default_desc))
+            result.insert(old_column.name);
+    }
+    return result;
+}
+
+/// A part that does not store a column, as a part written before `ADD COLUMN`, reads the column computed from its `DEFAULT` or
+/// `MATERIALIZED` expression, and a projection built for the part (by `MATERIALIZE PROJECTION` or a merge) stores the values
+/// computed so. A change of the expression creates no mutation, so the projection would keep the values of the old expression,
+/// while a query that reads the parent part computes the new one. Reject such a change for the columns that a projection
+/// computes from, and for the columns that their expressions read in turn, as a change of an `ALIAS` column is rejected.
+void checkAlterKeepsDefaultsOfProjectionColumns(
+    const AlterCommands & commands,
+    const StorageInMemoryMetadata & old_metadata,
+    const StorageInMemoryMetadata & new_metadata,
+    const ContextPtr & context)
+{
+    const auto & old_columns = old_metadata.getColumns();
+
+    /// The other ALTERs must not depend on whether the stored expressions can be analyzed in this query.
+    const NameSet changed_columns = getColumnsWithChangedDefaults(commands, old_columns, new_metadata.getColumns());
+    if (changed_columns.empty())
+        return;
+
+    /// The parts drop the data of such a projection, also if the ALTER adds another projection with its name.
+    NameSet dropped_projections;
+    for (const auto & command : commands)
+        if (command.type == AlterCommand::DROP_PROJECTION && !command.ignore && !command.clear && !command.partition)
+            dropped_projections.insert(command.projection_name);
+
+    const auto all_aliases = getSharedAliases(old_columns);
+    const NameSet columns_to_check = getColumnsPossiblyComputedFrom(changed_columns, old_columns, all_aliases);
+
+    /// Several projections can compute from the same column.
+    UnorderedMapWithMemoryTracking<String, Names> source_columns;
+    for (const auto & projection : old_metadata.getProjections())
+    {
+        /// A projection that only counts rows reads a column, but not its values.
+        if (dropped_projections.contains(projection.name) || projection.reads_column_only_to_count_rows)
+            continue;
+
+        NameSet visited;
+        Names to_visit = projection.getRequiredColumns();
+        while (!to_visit.empty())
+        {
+            const String name = std::move(to_visit.back());
+            to_visit.pop_back();
+
+            /// A subcolumn is computed with its column. A name that is not a column, such as a virtual column, is skipped.
+            const auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+            if (!column)
+                continue;
+            const String column_name = column->getNameInStorage();
+            if (!visited.insert(column_name).second || !columns_to_check.contains(column_name))
+                continue;
+
+            if (changed_columns.contains(column_name))
+                throw Exception(
+                    ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "ALTER of the default expression of column {} is forbidden because projection '{}' computes from the column: "
+                    "a part that does not store the column computes it from the expression, and the projection would keep the "
+                    "values of the old expression. Drop the projection first to run this change",
+                    backQuoteIfNeed(column_name),
+                    projection.name);
+
+            auto it = source_columns.find(column_name);
+            if (it == source_columns.end())
+                it = source_columns.emplace(column_name, defaultSourceColumns(column_name, old_columns, all_aliases, context)).first;
+            const auto & names = it->second;
+            to_visit.insert(to_visit.end(), names.begin(), names.end());
+        }
+    }
 }
 
 /// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
@@ -7903,6 +8423,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// With the strict setting every build of this ALTER already ran in the mode of loading.
     if (is_initial_alter && (!shouldThrowOnVariantTypeMismatch() || !shouldThrowOnDynamicTypeMismatch()))
         checkKeysIndicesAndProjectionsBuildAsLoaded(new_metadata, local_context->getGlobalContext());
+
+    if (is_initial_alter)
+        checkAlterKeepsDefaultsOfProjectionColumns(commands, old_metadata, new_metadata, local_context);
     /// All stored arrays of a `Nested` structure share one stream of sizes. Converting a stored column into one of them
     /// writes its sizes into that stream, and the stored arrays of the other members would be read with them.
     if (share_nested_offsets && is_initial_alter)
