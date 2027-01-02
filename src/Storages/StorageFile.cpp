@@ -4369,6 +4369,76 @@ std::shared_ptr<ISource> StorageFile::createLazyRowsSource(
 }
 
 
+/// Claims `path` for one writer of a format that does not support appends: opens it, creating it if needed, and takes
+/// an exclusive `flock` on it. Returns the descriptor if the lock is acquired and the file is empty, and -1 if the
+/// path is occupied: the file is not empty, another writer holds the lock, or it is something we cannot write to,
+/// such as a directory or a read-only file left by a previous export. The lock lives as long as the descriptor, so a
+/// concurrent writer - in this or another process - does not take the same file while it is written, even if it is
+/// still empty.
+static int claimFileForWrite(const String & path)
+{
+    /// An existing nonempty file or a non-regular file is occupied; skip it without requiring write access to it.
+    struct stat stat_buf{};
+    if (0 == ::stat(path.c_str(), &stat_buf) && (!S_ISREG(stat_buf.st_mode) || stat_buf.st_size != 0))
+        return -1;
+
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0)
+    {
+        int saved_errno = errno;
+        /// The path appeared as a directory or an unwritable file after the check above, or it is an empty
+        /// read-only file. It is occupied. A failure to create a missing file is a genuine error.
+        if (saved_errno == EISDIR || ((saved_errno == EACCES || saved_errno == EPERM) && 0 == ::stat(path.c_str(), &stat_buf)))
+            return -1;
+        ErrnoException::throwFromPathWithErrno(ErrorCodes::CANNOT_OPEN_FILE, path, saved_errno, "Cannot open file {}", path);
+    }
+
+    bool claimed = false;
+    SCOPE_EXIT(
+    {
+        if (!claimed)
+        {
+            [[maybe_unused]] int err = ::close(fd);
+        }
+    });
+
+    if (0 != ::flock(fd, LOCK_EX | LOCK_NB))
+    {
+        if (errno == EWOULDBLOCK)
+            return -1;
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
+    }
+
+    if (0 != ::fstat(fd, &stat_buf))
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat file {}", path);
+
+    if (stat_buf.st_size != 0)
+        return -1;
+
+    claimed = true;
+    return fd;
+}
+
+/// Claims the first free file among `path` and `name.N.ext` names with N starting from `first_index`, see
+/// `claimFileForWrite`. Returns the claimed path and its descriptor.
+static std::pair<String, int> claimFirstFreeFileForWrite(const String & path, size_t first_index)
+{
+    int fd = claimFileForWrite(path);
+    if (fd >= 0)
+        return {path, fd};
+
+    auto pos = path.find_first_of('.', path.find_last_of('/'));
+    size_t index = first_index;
+    while (true)
+    {
+        String new_path = path.substr(0, pos) + "." + std::to_string(index) + (pos == std::string::npos ? "" : path.substr(pos));
+        ++index;
+        fd = claimFileForWrite(new_path);
+        if (fd >= 0)
+            return {new_path, fd};
+    }
+}
+
 class StorageFileSink final : public SinkToStorage, WithContext
 {
 public:
@@ -4383,7 +4453,8 @@ public:
         const std::optional<FormatSettings> & format_settings_,
         const String & format_name_,
         const ContextPtr & context_,
-        int flags_)
+        int flags_,
+        int * claimed_fd_ = nullptr)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock())), WithContext(context_)
         , metadata_snapshot(metadata_snapshot_)
         , table_name_for_log(table_name_for_log_)
@@ -4396,7 +4467,7 @@ public:
         , format_settings(format_settings_)
         , flags(flags_)
     {
-        initialize();
+        initialize(claimed_fd_);
     }
 
     StorageFileSink(
@@ -4578,7 +4649,8 @@ public:
         const std::optional<FormatSettings> & format_settings_,
         const String & format_name_,
         ContextPtr context_,
-        int flags_)
+        int flags_,
+        bool claim_files_)
         : PartitionedSink(partition_strategy_, context_, std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
         , path(std::move(path_))
         , metadata_snapshot(metadata_snapshot_)
@@ -4589,6 +4661,7 @@ public:
         , format_settings(format_settings_)
         , context(context_)
         , flags(flags_)
+        , claim_files(claim_files_)
         , lock(std::move(lock_))
     {
     }
@@ -4603,6 +4676,25 @@ public:
         checkCreationIsAllowedResolvingDotDot(context, context->getUserFilesPath(), filepath, /*can_be_directory=*/ true);
 
         fs::create_directories(pathFromString(filepath).parent_path());
+
+        /// See the same in `StorageFile::write`: concurrent inserts into the same partition must not write
+        /// into the same file of a format that does not support appends.
+        int claimed_fd = -1;
+        SCOPE_EXIT(
+        {
+            if (claimed_fd >= 0)
+            {
+                [[maybe_unused]] int err = ::close(claimed_fd);
+            }
+        });
+        if (claim_files)
+        {
+            String claimed_path;
+            /// The other names differ from the checked `filepath` only by a numeric suffix in the file name.
+            std::tie(claimed_path, claimed_fd) = claimFirstFreeFileForWrite(filepath, 1);
+            filepath = std::move(claimed_path);
+        }
+
         return std::make_shared<StorageFileSink>(
             metadata_snapshot,
             table_name_for_log,
@@ -4614,7 +4706,8 @@ public:
             format_settings,
             format_name,
             context,
-            flags);
+            flags,
+            &claimed_fd);
     }
 
     void onPipelineFinished() override
@@ -4635,6 +4728,7 @@ private:
 
     ContextPtr context;
     int flags;
+    bool claim_files;
     RWLockImpl::LockHolder lock;
 };
 
@@ -4648,43 +4742,6 @@ void StorageFile::throwIfReadOnly() const
 void StorageFile::checkInsertIsAllowed(ContextPtr) const
 {
     throwIfReadOnly();
-}
-
-/// Claims `path` for one writer of a format that does not support appends: opens it, creating it if needed, and takes
-/// an exclusive `flock` on it. Returns the descriptor if the lock is acquired and the file is empty, and -1 if the
-/// file is not empty or another writer holds the lock. The lock lives as long as the descriptor, so a concurrent
-/// writer - in this or another process - does not take the same file while it is written, even if it is still empty.
-static int claimFileForWrite(const String & path)
-{
-    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0)
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
-
-    bool claimed = false;
-    SCOPE_EXIT(
-    {
-        if (!claimed)
-        {
-            [[maybe_unused]] int err = ::close(fd);
-        }
-    });
-
-    if (0 != ::flock(fd, LOCK_EX | LOCK_NB))
-    {
-        if (errno == EWOULDBLOCK)
-            return -1;
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
-    }
-
-    struct stat stat_buf{};
-    if (0 != ::fstat(fd, &stat_buf))
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat file {}", path);
-
-    if (stat_buf.st_size != 0)
-        return -1;
-
-    claimed = true;
-    return fd;
 }
 
 SinkToStoragePtr StorageFile::write(
@@ -4709,6 +4766,12 @@ SinkToStoragePtr StorageFile::write(
     bool has_wildcards = path_for_partitioned_write.contains(PartitionedSink::PARTITION_ID_WILDCARD);
     const auto * insert_query = dynamic_cast<const ASTInsertQuery *>(query.get());
     bool is_partitioned_implementation = insert_query && insert_query->partition_by && has_wildcards;
+
+    const auto & settings = context->getSettingsRef();
+    /// Formats that do not support appends need a separate empty file for each writer, see `claimFileForWrite`.
+    bool claim_files = !settings[Setting::engine_file_truncate_on_insert]
+        && settings[Setting::engine_file_allow_create_multiple_files]
+        && !FormatFactory::instance().checkIfFormatSupportAppend(format_name, context, format_settings);
 
     if (is_partitioned_implementation)
     {
@@ -4736,7 +4799,8 @@ SinkToStoragePtr StorageFile::write(
             format_settings,
             format_name,
             context,
-            flags);
+            flags,
+            claim_files);
     }
 
     auto lock = lockRwlock(RWLockImpl::Write, context);
@@ -4761,34 +4825,23 @@ SinkToStoragePtr StorageFile::write(
         path = paths.front();
         fs::create_directories(pathFromString(path).parent_path());
 
-        const auto & settings = context->getSettingsRef();
         if (!settings[Setting::engine_file_truncate_on_insert]
             && !FormatFactory::instance().checkIfFormatSupportAppend(format_name, context, format_settings))
         {
-            if (settings[Setting::engine_file_allow_create_multiple_files])
+            if (claim_files)
             {
                 /// Take the first file that is empty and not being written: the base path, then `name.N.ext` names.
                 /// A check of the size or existence followed by a later open is racy: concurrent
                 /// `INSERT INTO FUNCTION file` queries each get their own StorageFile, so they don't share
                 /// the lock above, and could pick the same file and overwrite or corrupt each other's data.
-                claimed_fd = claimFileForWrite(path);
-                if (claimed_fd < 0)
+                String claimed_path;
+                std::tie(claimed_path, claimed_fd) = claimFirstFreeFileForWrite(path, paths.size());
+                if (claimed_path != path)
                 {
-                    auto pos = path.find_first_of('.', path.find_last_of('/'));
-                    size_t index = paths.size();
-                    String new_path;
-                    do
-                    {
-                        new_path = path.substr(0, pos) + "." + std::to_string(index) + (pos == std::string::npos ? "" : path.substr(pos));
-                        ++index;
-                        claimed_fd = claimFileForWrite(new_path);
-                    }
-                    while (claimed_fd < 0);
-
-                    path = new_path;
+                    path = claimed_path;
                     std::lock_guard paths_lock{paths_mutex};
-                    if (std::find(paths.begin(), paths.end(), new_path) == paths.end())
-                        path_to_publish = std::move(new_path);
+                    if (std::find(paths.begin(), paths.end(), claimed_path) == paths.end())
+                        path_to_publish = std::move(claimed_path);
                 }
             }
             else
