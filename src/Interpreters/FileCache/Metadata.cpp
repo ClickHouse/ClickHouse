@@ -15,6 +15,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <filesystem>
 #include <unordered_set>
+#include <unistd.h>
 #include <Interpreters/FileCache/FileSegmentInfo.h>
 
 namespace fs = std::filesystem;
@@ -45,6 +46,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int FILECACHE_ACCESS_DENIED;
     extern const int CANNOT_RMDIR;
+    extern const int CANNOT_UNLINK;
     extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
@@ -263,6 +265,64 @@ std::string KeyMetadata::getFileSegmentPath(const FileSegment & file_segment) co
 std::string KeyMetadata::getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const
 {
     return cache_metadata->getFileSegmentPath(key, offset, segment_kind, *origin, size);
+}
+
+namespace
+{
+
+/// Returns 0 or the `errno` of the failed `unlink`.
+int unlinkWithTimer(const std::string & path)
+{
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheRemoveFileMicroseconds);
+    return 0 == ::unlink(path.c_str()) ? 0 : errno;
+}
+
+void removeFileOfFileSegmentImpl(const std::string & path, const FileSegment & file_segment, bool can_be_broken, const LoggerPtr & log)
+{
+    if (file_segment.getDownloadedSize() == 0)
+    {
+        chassert(!fs::exists(path));
+        return;
+    }
+
+    const int unlink_errno = unlinkWithTimer(path);
+    if (unlink_errno == 0)
+    {
+        /// Readers open the file with these flags, with or without `O_DIRECT`:
+        /// drop both entries, so that nothing reads from the descriptor of a deleted file.
+        const int flags_for_local_read = file_segment.getFlagsForLocalRead();
+        OpenedFileCache::instance().remove(path, flags_for_local_read);
+        OpenedFileCache::instance().remove(path, flags_for_local_read | O_DIRECT);
+
+        LOG_TEST(log, "Removed file segment at path: {}", path);
+    }
+    else if (unlink_errno != ENOENT && unlink_errno != ENOTDIR)
+    {
+        ErrnoException::throwFromPathWithErrno(ErrorCodes::CANNOT_UNLINK, path, unlink_errno, "Cannot remove file {}", path);
+    }
+    else if (!can_be_broken)
+    {
+#ifdef DEBUG_OR_SANITIZER_BUILD
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected path {} to exist", path);
+#else
+        LOG_WARNING(log, "Expected path {} to exist", path);
+#endif
+    }
+}
+
+}
+
+void KeyMetadata::removeFileOfFileSegment(const FileSegment & file_segment, bool can_be_broken) const
+{
+    try
+    {
+        removeFileOfFileSegmentImpl(getFileSegmentPath(file_segment), file_segment, can_be_broken, logger());
+    }
+    catch (...)
+    {
+        tryLogCurrentException(logger());
+        chassert(false);
+    }
 }
 
 LoggerPtr KeyMetadata::logger() const
@@ -1484,57 +1544,34 @@ KeyMetadata::iterator LockedKey::removeFileSegmentImpl(
     if (file_segment->queue_iterator && invalidate_queue_entry)
         file_segment->queue_iterator->invalidate();
 
-    try
-    {
-        file_segment->detach(segment_lock, *this);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        chassert(false);
-        /// Do not rethrow, we must delete the file below.
-    }
-
-    try
-    {
-        const auto path = key_metadata->getFileSegmentPath(*file_segment);
-        if (file_segment->downloaded_size == 0)
-        {
-            chassert(!fs::exists(path));
-        }
-        else if (fs::exists(path))
-        {
-            {
-                ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheRemoveFileMicroseconds);
-                fs::remove(path);
-            }
-
-            /// Clear OpenedFileCache to avoid reading from incorrect file descriptor.
-            int flags = file_segment->getFlagsForLocalRead();
-            /// Files are created with flags from file_segment->getFlagsForLocalRead()
-            /// plus optionally O_DIRECT is added, depends on query setting, so remove both.
-            OpenedFileCache::instance().remove(path, flags);
-            OpenedFileCache::instance().remove(path, flags | O_DIRECT);
-
-            LOG_TEST(key_metadata->logger(), "Removed file segment at path: {}", path);
-        }
-        else if (!can_be_broken)
-        {
-#ifdef DEBUG_OR_SANITIZER_BUILD
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected path {} to exist", path);
-#else
-            LOG_WARNING(key_metadata->logger(), "Expected path {} to exist, while removing {}:{}",
-                        path, getKey(), file_segment->offset());
-#endif
-        }
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        chassert(false);
-    }
+    detachFileSegment(*file_segment, segment_lock);
+    key_metadata->removeFileOfFileSegment(*file_segment, can_be_broken);
 
     return key_metadata->erase(it);
+}
+
+void LockedKey::detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock & segment_lock) const
+{
+    try
+    {
+        file_segment.detach(segment_lock, *this);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        chassert(false);
+        /// Do not rethrow, the caller must still erase the file segment.
+    }
+}
+
+void LockedKey::detachAndEraseFileSegment(const FileSegment & file_segment)
+{
+    auto it = key_metadata->find(file_segment.offset());
+    if (it == key_metadata->end() || it->second->file_segment.get() != &file_segment)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Key {} does not hold this file segment at offset {}", getKey(), file_segment.offset());
+
+    detachFileSegment(*it->second->file_segment, file_segment.lock());
+    key_metadata->erase(it);
 }
 
 bool LockedKey::addToDownloadQueue(size_t offset, const FileSegmentGuard::Lock &)
