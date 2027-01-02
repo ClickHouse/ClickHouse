@@ -1,6 +1,6 @@
 SET allow_experimental_time_series_table = 1;
 
--- The generated samples tables use `Delta`, `T64`, and `ZSTD(3)` for the timestamps of the `samples` column (a codec of a subcolumn)
+-- The generated samples tables use `Delta`, `T64`, and `Default` for the timestamps of the `samples` column (a codec of a subcolumn)
 -- and for the `bucket`, `min_time` and `max_time` columns, and preserve the timestamps, including fractional seconds.
 CREATE TABLE ts_t64 ENGINE = TimeSeries;
 SELECT name, type, if(name = 'samples', subcolumn_codecs['timestamp'], compression_codec) AS timestamp_codec, count()
@@ -70,7 +70,7 @@ DROP TABLE ts_t64;
 CREATE TABLE ts_t64_source ENGINE = TimeSeries;
 CREATE TABLE ts_t64 AS ts_t64_source ENGINE = TimeSeries
 SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64))),
-                       CODEC samples.timestamp (Delta, T64, ZSTD(3)), CODEC samples.value (ALP, ZSTD(4)));
+                       CODEC samples.timestamp (Delta, T64, Default), CODEC samples.value (ALP, Default));
 DROP TABLE ts_t64_source;
 SELECT type, subcolumn_codecs, count()
 FROM system.columns

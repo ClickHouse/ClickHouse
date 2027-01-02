@@ -1139,6 +1139,8 @@ void registerStorageTimeSeries(StorageFactory & factory)
     const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
     const String small_tags_granules_version = std::to_string(TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES);
     const String last_large_tags_granules_version = std::to_string(TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES - 1);
+    const String default_codec_of_samples_version = std::to_string(TimeSeriesVersion::MIN_WITH_DEFAULT_CODEC_OF_SAMPLES);
+    const String last_zstd_codec_of_samples_version = std::to_string(TimeSeriesVersion::MIN_WITH_DEFAULT_CODEC_OF_SAMPLES - 1);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1294,7 +1296,7 @@ This is equivalent to declaring the `samples` column of the samples table in the
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
 SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp UInt32, value Float32))),
-                       CODEC samples.timestamp (Delta, T64, ZSTD(3)), CODEC samples.value (ALP, ZSTD(4)))
+                       CODEC samples.timestamp (Delta, T64, Default), CODEC samples.value (ALP, Default))
 ```
 
 If both forms are used in the same `CREATE TABLE` statement, the declared types must match.
@@ -1377,10 +1379,19 @@ The _samples_ table must have columns:
 | `max_time` | [x] | `SimpleAggregateFunction(max, DateTime64(3))` | `SimpleAggregateFunction(max, ...)` of the type of the timestamps | The maximum timestamp of the samples in the row |
 
 The `samples` column the engine creates itself gets time-series compression codecs declared for the elements of its tuples, as codecs for subcolumns:
-`CODEC samples.timestamp (Delta, T64, ZSTD(3))` and `CODEC samples.value (ALP, ZSTD(4))`; the subcolumns of the generated `histograms` column get
+`CODEC samples.timestamp (Delta, T64, Default)` and `CODEC samples.value (ALP, Default)`; the subcolumns of the generated `histograms` column get
 codecs in the same form, see the example in [Creation](#creation).
 Near-monotonic timestamps barely compress under generic codecs and can otherwise dominate the on-disk size of the samples table. The `bucket`, `min_time` and `max_time` columns the engine
-creates itself get the codec of the timestamps, `CODEC(Delta, T64, ZSTD(3))`: they dominate the size of the rows with few samples.
+creates itself get the codec of the timestamps, `CODEC(Delta, T64, Default)`: they dominate the size of the rows with few samples.
+
+`Default` is the default codec of the part: `LZ4` if the part is expected to be smaller than 100 MiB, `ZSTD(3)` otherwise.
+The server setting [compression](/reference/settings/server-settings/settings/other#compression) and the `MergeTree` setting
+`default_compression_codec` of the inner table can change it.
+The engine uses `Default` since ClickHouse version 27.1, for tables of [version](#schema-versioning) )DOCS_MD" + default_codec_of_samples_version + R"DOCS_MD( and later.
+Tables of versions 11 to )DOCS_MD" + last_zstd_codec_of_samples_version + R"DOCS_MD( got `ZSTD(3)` for the timestamps and `ZSTD(4)` for the values.
+To keep `ZSTD(4)` for the values, declare the `samples` column with the codecs
+`CODEC samples.timestamp (Delta, T64, Default)` and `CODEC samples.value (ALP, ZSTD(4))`: a declared column gets no generated codecs.
+
 Tables of [version](#schema-versioning) 10 and earlier store one sample per row in the columns `timestamp` and `value`, and the columns the engine
 created itself got the codecs `timestamp CODEC(Delta, T64, ZSTD(3))` and `value CODEC(ALP, ZSTD(3))`.
 An inner table whose engine doesn't apply column codecs, such as `File` or `Memory`, gets no generated codecs.
@@ -1537,11 +1548,11 @@ SAMPLES INNER COLUMNS
     `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
-    `bucket` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
-    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
-    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
-    CODEC `samples.timestamp` (Delta, T64, ZSTD(3)),
-    CODEC `samples.value` (ALP, ZSTD(4)),
+    `bucket` DateTime64(3) CODEC(Delta, T64, Default),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta, T64, Default),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta, T64, Default),
+    CODEC `samples.timestamp` (Delta, T64, Default),
+    CODEC `samples.value` (ALP, Default),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
 SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 720, index_granularity_bytes = 262144
@@ -1550,11 +1561,11 @@ RECENT SAMPLES INNER COLUMNS
     `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
-    `bucket` DateTime64(3) CODEC(Delta, T64, ZSTD(3)),
-    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
-    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta, T64, ZSTD(3)),
-    CODEC `samples.timestamp` (Delta, T64, ZSTD(3)),
-    CODEC `samples.value` (ALP, ZSTD(4)),
+    `bucket` DateTime64(3) CODEC(Delta, T64, Default),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta, T64, Default),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta, T64, Default),
+    CODEC `samples.timestamp` (Delta, T64, Default),
+    CODEC `samples.value` (ALP, Default),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
 RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
@@ -1594,11 +1605,11 @@ CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
     `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
-    `bucket` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
-    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
-    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
-    CODEC `samples.timestamp` (Delta(8), T64, ZSTD(3)),
-    CODEC `samples.value` (ALP, ZSTD(4))
+    `bucket` DateTime64(3) CODEC(Delta(8), T64, Default),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta(8), T64, Default),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta(8), T64, Default),
+    CODEC `samples.timestamp` (Delta(8), T64, Default),
+    CODEC `samples.value` (ALP, Default)
     -- the codecs of the subcolumns of `histograms` as in `SAMPLES INNER COLUMNS` above, `Delta` with the byte size: `Delta(8)`, `Delta(4)`
 )
 ENGINE = AggregatingMergeTree
@@ -1613,11 +1624,11 @@ CREATE TABLE default.`.inner_id.recentsamples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxx
     `id` Tuple(UInt64, UUID),
     `samples` SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64))),
     `histograms` SimpleAggregateFunction(timeSeriesGroupArray, )DOCS_MD" + histograms_type + R"DOCS_MD(),
-    `bucket` DateTime64(3) CODEC(Delta(8), T64, ZSTD(3)),
-    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
-    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta(8), T64, ZSTD(3)),
-    CODEC `samples.timestamp` (Delta(8), T64, ZSTD(3)),
-    CODEC `samples.value` (ALP, ZSTD(4))
+    `bucket` DateTime64(3) CODEC(Delta(8), T64, Default),
+    `min_time` SimpleAggregateFunction(min, DateTime64(3)) CODEC(Delta(8), T64, Default),
+    `max_time` SimpleAggregateFunction(max, DateTime64(3)) CODEC(Delta(8), T64, Default),
+    CODEC `samples.timestamp` (Delta(8), T64, Default),
+    CODEC `samples.value` (ALP, Default)
     -- the codecs of the subcolumns of `histograms` as in `SAMPLES INNER COLUMNS` above, `Delta` with the byte size: `Delta(8)`, `Delta(4)`
 )
 ENGINE = AggregatingMergeTree
@@ -1694,7 +1705,7 @@ The same can be done by declaring the `samples` column of the samples table:
 ```sql
 CREATE TABLE my_table ENGINE=TimeSeries
 SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32))),
-                       CODEC samples.timestamp (Delta, T64, ZSTD(3)), CODEC samples.value (ALP, ZSTD(4)))
+                       CODEC samples.timestamp (Delta, T64, Default), CODEC samples.value (ALP, Default))
 ```
 
 Specifying inner columns without codecs means using the default codec for them:
@@ -1935,7 +1946,8 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
 | )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
-| )DOCS_MD" + small_tags_granules_version + R"DOCS_MD( | The default of [`tags_index_granularity`](#settings) is 1024 instead of 8192: a row of the inner [tags](#tags-table) table is one time series in one time bucket, so a selector matching a few of the time series of a bucket reads fewer rows. The default of [`samples_index_granularity`](#settings) is 720 instead of 256, which reduces the CPU time of remote-write inserts into the inner [samples](#samples-table) table and of its merges. Tables of earlier versions keep their defaults. New tables get this version since ClickHouse 27.1 |
+| )DOCS_MD" + small_tags_granules_version + R"DOCS_MD( | The default of [`tags_index_granularity`](#settings) is 1024 instead of 8192: a row of the inner [tags](#tags-table) table is one time series in one time bucket, so a selector matching a few of the time series of a bucket reads fewer rows. The default of [`samples_index_granularity`](#settings) is 720 instead of 256, which reduces the CPU time of remote-write inserts into the inner [samples](#samples-table) table and of its merges. Tables of earlier versions keep their defaults |
+| )DOCS_MD" + default_codec_of_samples_version + R"DOCS_MD( | The generated codecs of the timestamps and values in the [samples](#samples-table) and [recent samples](#recent-samples-table) tables end in `Default`, in earlier versions they end in `ZSTD`. New tables get this version since ClickHouse 27.1 |
 
 # Functions {#functions}
 

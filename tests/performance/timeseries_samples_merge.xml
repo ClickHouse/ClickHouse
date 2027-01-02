@@ -1,0 +1,32 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+    </settings>
+
+    <!-- A merge of a small part of the inner samples table: most merges of a remote write workload are like this. -->
+
+    <!-- A fixed UUID gives the inner table a known name. UUIDs need an Atomic database. -->
+    <create_query>CREATE DATABASE IF NOT EXISTS timeseries_samples_merge_db ENGINE = Atomic</create_query>
+    <create_query>
+        CREATE TABLE timeseries_samples_merge_db.ts UUID '7e5a0000-0000-4000-8000-000000000003' ENGINE = TimeSeries
+        SETTINGS recent_samples_ttl_seconds = 0
+    </create_query>
+
+    <!-- 50000 series with a sample every 15 seconds of one hour: 60% counters, 30% gauges with two decimals, 10% flags. -->
+    <fill_query>
+        INSERT INTO timeseries_samples_merge_db.ts (metric_name, tags, samples)
+        SELECT
+            'metric_' || toString(number % 100),
+            map('instance', toString(number)),
+            arrayMap(step -> (toDateTime64(1766300401 + step * 15, 3) + toIntervalMillisecond(number % 14000),
+                multiIf(number % 10 &lt; 6, toFloat64((number % 97 + 1) * (step + 1000)),
+                        number % 10 &lt; 9, round(100 * sin((number + step) / 50.0) + number % 1000, 2),
+                        toFloat64(number % 2))), range(240))
+        FROM numbers(50000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE timeseries_samples_merge_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000003` FINAL</fill_query>
+
+    <query>OPTIMIZE TABLE timeseries_samples_merge_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000003` FINAL</query>
+
+    <drop_query>DROP DATABASE IF EXISTS timeseries_samples_merge_db SYNC</drop_query>
+</test>

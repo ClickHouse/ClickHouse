@@ -15,6 +15,8 @@
 
 #include <gtest/gtest.h>
 
+#include <boost/algorithm/string/replace.hpp>
+
 #include <algorithm>
 #include <functional>
 #include <utility>
@@ -215,9 +217,9 @@ namespace
         "CODEC `histograms.negative_float.index` (Delta, ZSTD(3)), CODEC `histograms.negative_float.count` (ZSTD(3)), "
         "CODEC `histograms.custom_values` (ZSTD(3))";
     /// The codecs declared for the elements of the generated `samples` column; the declarations follow the columns in the column list.
-    const String DEFAULT_SAMPLES_CODECS = ", CODEC `samples.timestamp` (Delta, T64, ZSTD(3)), CODEC `samples.value` (ALP, ZSTD(4))";
+    const String DEFAULT_SAMPLES_CODECS = ", CODEC `samples.timestamp` (Delta, T64, Default), CODEC `samples.value` (ALP, Default)";
     /// The codec of the generated `bucket`, `min_time` and `max_time` columns: the same as for the timestamps.
-    const String DEFAULT_TIMESTAMP_CODEC = " CODEC(Delta, T64, ZSTD(3))";
+    const String DEFAULT_TIMESTAMP_CODEC = " CODEC(Delta, T64, Default)";
     const String DEFAULT_SAMPLES_COLUMNS = "`id` " + DEFAULT_ID_TYPE + ", `samples` " + DEFAULT_SAMPLES_TYPE + ", `histograms` " + DEFAULT_HISTOGRAMS_TYPE
         + ", `bucket` DateTime64(3)" + DEFAULT_TIMESTAMP_CODEC
         + ", `min_time` SimpleAggregateFunction(min, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC
@@ -1524,6 +1526,69 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesSubcolumnCodecs)
         normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples " + DEFAULT_SAMPLES_TYPE + ", CODEC samples (ZSTD(5)))"));
     EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains(", CODEC `samples` (ZSTD(5))")) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "SAMPLES").contains("CODEC `samples.")) << definition;
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesCodecsOfEarlierVersions)
+{
+    /// The generated codecs of the versions storing buckets of samples before MIN_WITH_DEFAULT_CODEC_OF_SAMPLES (see TimeSeriesVersion.h).
+    const String zstd_timestamp_codec = " CODEC(Delta, T64, ZSTD(3))";
+    const String zstd_samples_codecs = ", CODEC `samples.timestamp` (Delta, T64, ZSTD(3)), CODEC `samples.value` (ALP, ZSTD(4))";
+
+    auto expect_codecs = [](const String & definition, const String & target, const String & timestamp_type, const String & timestamp_codec, const String & samples_codecs)
+    {
+        const String columns = extractInnerColumns(definition, target);
+        EXPECT_TRUE(columns.contains(
+            ", `bucket` " + timestamp_type + timestamp_codec
+            + ", `min_time` SimpleAggregateFunction(min, " + timestamp_type + ")" + timestamp_codec
+            + ", `max_time` SimpleAggregateFunction(max, " + timestamp_type + ")" + timestamp_codec + samples_codecs)) << target << ": " << definition;
+    };
+
+    const String latest_definition = normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries");
+    const String float32_samples_type = "SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float32)))";
+
+    for (UInt64 version = TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES; version < TimeSeriesVersion::MIN_WITH_DEFAULT_CODEC_OF_SAMPLES; ++version)
+    {
+        const String definition = normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + versionSetting(version));
+        EXPECT_FALSE(definition.contains("Default)")) << definition;
+        EXPECT_EQ(normalizeExistingTable(definition), definition);
+
+        /// A copy gets the generated codecs of its own version.
+        const String copy = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", definition);
+        const String copy_of_latest = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + versionSetting(version), latest_definition);
+        EXPECT_FALSE(copy_of_latest.contains("Default)")) << copy_of_latest;
+
+        for (const String target : {"SAMPLES", "RECENT SAMPLES"})
+        {
+            expect_codecs(definition, target, "DateTime64(3)", zstd_timestamp_codec, zstd_samples_codecs);
+            expect_codecs(copy, target, "DateTime64(3)", DEFAULT_TIMESTAMP_CODEC, DEFAULT_SAMPLES_CODECS);
+            expect_codecs(copy_of_latest, target, "DateTime64(3)", zstd_timestamp_codec, zstd_samples_codecs);
+        }
+
+        /// The samples of the copy have another type, so the columns of its recent samples table must be generated again, not copied.
+        const String copy_with_another_type = normalizeNewTableAs(
+            "CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples " + float32_samples_type + ")", definition);
+        EXPECT_TRUE(extractInnerColumns(copy_with_another_type, "RECENT SAMPLES").contains("`samples` " + float32_samples_type + ", ")) << copy_with_another_type;
+        expect_codecs(copy_with_another_type, "RECENT SAMPLES", "DateTime64(6)", DEFAULT_TIMESTAMP_CODEC, DEFAULT_SAMPLES_CODECS);
+    }
+
+    /// The codecs of the earlier versions are kept if they are declared for a table of the latest version.
+    const String declared_codecs = ", CODEC `samples.timestamp` (Delta, T64, Default), CODEC `samples.value` (ALP, ZSTD(4))";
+    const String src = normalizeNewTable(
+        "CREATE TABLE db.src ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples " + DEFAULT_SAMPLES_TYPE + ", "
+        "CODEC samples.timestamp (Delta, T64, Default), CODEC samples.value (ALP, ZSTD(4)))");
+    const String copy = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", src);
+    for (const auto & definition : {src, copy})
+    {
+        EXPECT_TRUE(extractInnerColumns(definition, "SAMPLES").contains(declared_codecs + DEFAULT_HISTOGRAMS_CODECS)) << definition;
+        EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), DEFAULT_SAMPLES_COLUMNS) << definition;
+    }
+
+    /// A stored definition is not changed.
+    String stored_definition = boost::replace_all_copy(latest_definition, "(Delta, T64, Default)", "(Delta, T64, ZSTD(3))");
+    boost::replace_all(stored_definition, "(ALP, Default)", "(ALP, ZSTD(4))");
+    EXPECT_NE(stored_definition, latest_definition);
+    EXPECT_EQ(normalizeExistingTable(stored_definition), stored_definition);
 }
 
 

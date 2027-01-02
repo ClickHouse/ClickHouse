@@ -1,0 +1,24 @@
+-- FirstApplicable(ALP, ZSTD(3))
+2000	99900	99900	99900	2997000
+a	['ALP, ZSTD']
+d	['Delta, ZSTD']
+f	['ALP']
+u	['Delta, ZSTD']
+-- FirstApplicable(Multiple(ALP, LZ4), ZSTD(3))
+2000	99900	99900	99900	2997000
+a	['ALP, LZ4']
+d	['Delta, LZ4']
+f	['ALP, LZ4']
+u	['Delta, ZSTD']
+-- FirstApplicable(FPC, ZSTD(3))
+2000	99900	99900	99900	2997000
+a	['ALP, ZSTD']
+d	['Delta, ZSTD']
+f	['FPC']
+u	['Delta, ZSTD']
+-- FirstApplicable(Multiple(ALP, AES_128_GCM_SIV), ZSTD(3))
+2000	99900	99900	99900	2997000
+a	['ALP, AES_128_GCM_SIV']
+d	['Delta, AES_128_GCM_SIV']
+f	['ALP, AES_128_GCM_SIV']
+u	['Delta, ZSTD']
