@@ -1,0 +1,69 @@
+{
+    "current-schema-id" : 0,
+    "current-snapshot-id" : -1,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 2,
+    "last-column-id" : 3,
+    "last-partition-id" : 999,
+    "last-sequence-number" : 0,
+    "last-updated-ms" : 1797500802533,
+    "location" : "/warehouse/descending_statistics/",
+    "metadata-log" : [
+
+    ],
+    "partition-specs" : [
+        {
+            "fields" : [
+
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "a",
+                    "required" : true,
+                    "type" : "long"
+                },
+                {
+                    "id" : 2,
+                    "name" : "b",
+                    "required" : true,
+                    "type" : "long"
+                },
+                {
+                    "id" : 3,
+                    "name" : "c",
+                    "required" : true,
+                    "type" : "long"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+
+    ],
+    "snapshots" : [
+
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "8cd94716-5316-4a2e-8447-78778a1127bd"
+}
