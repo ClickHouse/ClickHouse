@@ -19,6 +19,7 @@ namespace Setting
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const SettingsBool adaptive_aggregator_disable_thaw;
     extern const SettingsBool adaptive_aggregator_combine_rows;
+    extern const SettingsUInt64 aggregation_direct_index_max_cells;
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_aggregate_expressions;
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
@@ -138,6 +139,7 @@ AggregationSettings getAggregationSettings(const ContextPtr & query_context)
         .adaptive_aggregator_disable_thaw = settings[Setting::adaptive_aggregator_disable_thaw],
         .adaptive_aggregator_combine_rows = settings[Setting::adaptive_aggregator_combine_rows],
         .use_aggregation_memory_tracker = settings[Setting::use_aggregation_memory_tracker],
+        .aggregation_direct_index_max_cells = settings[Setting::aggregation_direct_index_max_cells],
         .max_threads = getEffectiveMaxThreads(*query_context),
         .tmp_data_scope = std::move(tmp_data_scope),
     };

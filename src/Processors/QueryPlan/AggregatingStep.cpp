@@ -84,6 +84,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_nullable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool use_aggregation_memory_tracker;
+    extern const QueryPlanSerializationSettingsUInt64 aggregation_direct_index_max_cells;
 }
 
 namespace Setting
@@ -1564,6 +1565,8 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     settings[QueryPlanSerializationSetting::enable_software_prefetch_in_aggregation] = aggregation_settings.enable_prefetch;
     settings[QueryPlanSerializationSetting::optimize_group_by_constant_keys] = aggregation_settings.optimize_group_by_constant_keys;
     settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = aggregation_settings.min_hit_rate_to_use_consecutive_keys_optimization;
+    /// Not gated on the version: a peer that does not know the name skips it, and the setting changes only the speed.
+    settings[QueryPlanSerializationSetting::aggregation_direct_index_max_cells] = aggregation_settings.aggregation_direct_index_max_cells;
 
     settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation] = aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled();
     settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = aggregation_settings.stats_collecting_params.max_entries_for_hash_table_stats;
@@ -1939,6 +1942,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         .adaptive_aggregator_disable_thaw = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         .adaptive_aggregator_combine_rows = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
         .use_aggregation_memory_tracker = ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
+        .aggregation_direct_index_max_cells = ctx.settings[QueryPlanSerializationSetting::aggregation_direct_index_max_cells],
         .tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk(),
     };
 

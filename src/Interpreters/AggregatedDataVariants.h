@@ -70,6 +70,8 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// Stats can be used to disable the cache in case of a lot of misses.
     ColumnsHashing::LastElementCacheStats consecutive_keys_cache_stats;
 
+    ColumnsHashing::DirectIndexStats direct_index_stats;
+
     // Disable consecutive key optimization for Uint8/16, because they use a FixedHashMap
     // and the lookup there is almost free, so we don't need to cache the last lookup result
     std::unique_ptr<AggregationMethodOneNumber<UInt8, AggregatedDataWithUInt8Key, false>>           key8;

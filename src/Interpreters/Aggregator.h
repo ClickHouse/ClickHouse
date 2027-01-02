@@ -894,6 +894,7 @@ private:
         ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
         LastElementCacheStats & consecutive_keys_cache_stats,
+        ColumnsHashing::DirectIndexStats & direct_index_stats,
         bool no_more_keys,
         bool all_keys_are_const,
         AggregateDataPtr overflow_row,
@@ -910,9 +911,22 @@ private:
         ColumnRawPtrs & key_columns,
         AggregateFunctionInstruction * aggregate_instructions,
         LastElementCacheStats & consecutive_keys_cache_stats,
+        ColumnsHashing::DirectIndexStats & direct_index_stats,
         bool no_more_keys,
         bool all_keys_are_const,
         AggregateDataPtr overflow_row,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    template <typename Method>
+    bool executeImplByDirectIndex(
+        Method & method,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        const ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        UInt64 max_cells,
+        ColumnsHashing::DirectIndexStats & direct_index_stats,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     template <typename Method, typename State>
@@ -1038,7 +1052,8 @@ private:
         size_t row_end,
         bool no_more_keys,
         AggregateDataPtr overflow_row,
-        size_t prefetch_look_ahead) const;
+        size_t prefetch_look_ahead,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
     /// Registers keys without building aggregate states; shared by the set methods and by the
     /// no-aggregates fast path of the map methods.

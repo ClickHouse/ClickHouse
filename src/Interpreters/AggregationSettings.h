@@ -107,6 +107,9 @@ struct AggregationSettings
 
     bool use_aggregation_memory_tracker = true;
 
+    /// 0, the default for merges and internal aggregations, disables it.
+    UInt64 aggregation_direct_index_max_cells = 0;
+
     /// The resources of the server that executes the aggregation. They are not serialized: the reader of a plan takes its own.
     /// Zero threads mean the `max_threads` of that server.
     size_t max_threads = 0;

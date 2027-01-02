@@ -5906,6 +5906,10 @@ Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of 
 )", 0, adaptive_aggregator_combine_arg_min_max, \
         {"27.1", true, true, "Renamed from `adaptive_aggregator_combine_arg_min_max`, which is now an alias of it, because the setting also combines the rows of other aggregate functions that do not need them on their own, as with any, count, or uniq of repeated values."}, \
         {"26.12", false, true, "New setting to combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, max or min by the same column. At the time the setting was named `adaptive_aggregator_combine_arg_min_max`, which is now an alias of it."}) \
+    DECLARE(UInt64, aggregation_direct_index_max_cells, 65536, R"(
+For `GROUP BY` of two or more integer keys (including `Date`, `DateTime`, `Enum` and `Bool`) of 3 to 16 bytes together, with aggregate functions, a block whose keys span at most this many combinations (the product of the ranges of the key values within the block) and repeat often enough is aggregated through an array indexed by each row's combination, so that the hash table is looked up once per distinct key of the block instead of once per row. The results are the same. 0 disables it.
+)", 0, \
+        {"27.1", 0, 65536, "New setting to aggregate blocks of narrow-range integer `GROUP BY` keys through a directly indexed array. `compatibility` with versions before 27.1 disables it."}) \
     DECLARE(Bool, read_in_order_use_buffering, true, R"(
 Use buffering before merging while reading in order of primary key. It increases the parallelism of query execution
 )", 0, \

@@ -65,6 +65,13 @@ struct LastElementCacheStats
     }
 };
 
+/// Of one hash table: the blocks in a row that `DirectIndex` refused, and the blocks skipped since.
+struct DirectIndexStats
+{
+    size_t failed_blocks = 0;
+    size_t skipped_blocks = 0;
+};
+
 /// The rows of the block a hashing state will be asked about. A `SubRangeState` skips whole-column
 /// precomputation outside them, so a caller building one state per sub-range of a block does not pay
 /// whole-block work per sub-range; a state that hashes rows ahead of the asked ones stops at `end`;
