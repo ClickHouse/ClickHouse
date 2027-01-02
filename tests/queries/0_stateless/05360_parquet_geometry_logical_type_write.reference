@@ -55,7 +55,9 @@ pg	Polygon
 mls	MultiLineString					
 mpg	MultiPolygon					
 mpt	MultiPoint					
-geom	Nullable(String)					
+geom	Geometry					
+--- default: mixed Geometry round trip
+0
 id	true	1	false
 pt	true	1	false
 ls	true	1	false
@@ -72,6 +74,7 @@ mls	None
 mpg	None
 mpt	None
 geom	None
+geom None
 ls None
 mls None
 mpg None

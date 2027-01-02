@@ -360,7 +360,10 @@ static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
 /// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
 /// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
 /// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
-/// it is compared with. A comparison of such a pair decides nothing in the rewrites.
+/// it is compared with. A `Date` compared with a `DateTime` is converted to the time point of its midnight, and two dates
+/// can have the same one in a time zone that skipped a day (`2011-12-30` and `2011-12-31` in `Pacific/Apia`), so a date
+/// converted from the time point does not stand for every date equal to it. A comparison of such a pair decides nothing
+/// in the rewrites.
 static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
 {
     const auto expression = removeNullable(removeLowCardinality(expression_type));
@@ -371,7 +374,19 @@ static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_
         return expression->equals(*constant);
     if (which_expression.isString())
         return which_constant.isString();
+    if (which_expression.isDateOrDate32())
+        return !which_constant.isDateTimeOrDateTime64();
     return true;
+}
+
+/// A `DateTime` compared with a `Date` or a `Date32` can be compared in a time zone other than the one of the `DateTime`
+/// (a `Date32` makes the comparison use `DateTime64` in the session time zone), while the rewrites convert the date to the
+/// midnight in the time zone of the `DateTime`. So two bounds that the rewrites find equal can be different time points.
+static bool isDateComparedWithDateTime(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const WhichDataType which_expression(removeNullable(removeLowCardinality(expression_type)));
+    const WhichDataType which_constant(removeNullable(removeLowCardinality(constant_type)));
+    return which_expression.isDateTimeOrDateTime64() && which_constant.isDateOrDate32();
 }
 
 /// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
@@ -607,6 +622,15 @@ static bool isGreaterThanCompare(ComparisonFunction f)
     return f == ComparisonFunction::GREATER || f == ComparisonFunction::GREATER_OR_EQUALS;
 }
 
+/// Types whose every pair of values is ordered by the comparison functions, so `NOT (a < b)` is `a >= b`.
+/// A float is not one of them because of NaN, and a composite type can hold a float or a NULL.
+static bool isTotallyOrderedType(const DataTypePtr & type)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    return which.isInteger() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
+}
+
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
 {
     switch (f)
@@ -660,6 +684,27 @@ static ComparisonFunction strengthenComparison(ComparisonFunction f)
     }
 }
 
+/// The comparison that is true exactly where `f` is not, for values that are ordered and are not NULL or NaN.
+static ComparisonFunction negateComparisonFunction(ComparisonFunction f)
+{
+    switch (f)
+    {
+    case ComparisonFunction::EQUALS:
+        return ComparisonFunction::NOT_EQUALS;
+    case ComparisonFunction::NOT_EQUALS:
+        return ComparisonFunction::EQUALS;
+    case ComparisonFunction::LESS:
+        return ComparisonFunction::GREATER_OR_EQUALS;
+    case ComparisonFunction::GREATER_OR_EQUALS:
+        return ComparisonFunction::LESS;
+    case ComparisonFunction::GREATER:
+        return ComparisonFunction::LESS_OR_EQUALS;
+    case ComparisonFunction::LESS_OR_EQUALS:
+        return ComparisonFunction::GREATER;
+    }
+    UNREACHABLE();
+}
+
 /// Result of comparing two filters on the same expression.
 enum class ValueComparisonResult
 {
@@ -698,12 +743,18 @@ struct ComparisonFilterInfo
     bool modified = false;
 };
 
-/// A `Bool` column constant may be stored as `Types::Bool` (strict conversion) or as an integer
-/// Field (boundary folding); unify so that map lookups agree with `accurateEquals`/`accurateLess`.
-static Field canonicalizeNotEqualsKey(const Field & value)
+/// Use a single `Field` type per expression so map lookups agree with `accurateEquals` and `accurateLess`.
+static Field canonicalizeNotEqualsKey(const Field & value, const DataTypePtr & expr_type)
 {
+    /// A `Bool` constant may come from strict conversion or integer boundary folding.
     if (value.getType() == Field::Types::Bool)
         return Field(static_cast<UInt64>(value.safeGet<bool>()));
+
+    /// A `DateTime` literal stores unsigned seconds, while converting a `Date` to midnight gives
+    /// signed seconds. All `DateTime` values fit in `Int64`, which also preserves pre-epoch bounds.
+    if (value.getType() == Field::Types::UInt64 && isDateTime(removeNullable(expr_type)))
+        return Field(static_cast<Int64>(value.safeGet<UInt64>()));
+
     return value;
 }
 
@@ -1352,7 +1403,7 @@ static AddComparisonFilterResult addComparisonFilter(
     }
 
     auto & not_equals_filters = filters.not_equals_filters;
-    Field key = canonicalizeNotEqualsKey(*new_filter.converted_value);
+    Field key = canonicalizeNotEqualsKey(*new_filter.converted_value, expr_type);
     auto erase_not_equals = [&](auto first, auto last)
     {
         for (auto it = first; it != last; ++it)
@@ -2462,6 +2513,11 @@ public:
 
         if (function_node->getFunctionName() == "or")
         {
+            tryOptimizeOrCompareChain(node);
+            /// Folded to a constant or to its only operand.
+            function_node = node->as<FunctionNode>();
+            if (!function_node || function_node->getFunctionName() != "or")
+                return;
             tryReplaceOrEqualsChainWithIn(node);
             return;
         }
@@ -3727,6 +3783,173 @@ private:
 
         auto and_function_resolver = FunctionFactory::instance().get("and", getContext());
         function_node.resolveAsFunction(and_function_resolver);
+    }
+
+    /** Prune redundant comparisons of the same expression with constants in an OR chain, and detect a chain that
+      * is always true. Controlled by `optimize_redundant_comparisons`, like the rewrite of AND chains.
+      *
+      * `a OR b` is `NOT (NOT a AND NOT b)`, so the operands are negated and given to the analysis of AND chains:
+      *   - a negated operand that is redundant there is an operand that another one covers: `x < 3 OR x < 7` -> `x < 7`;
+      *   - a contradiction there is a chain that covers every value: `x > 5 OR x <= 5` -> `1`;
+      *   - a tightened bound there is a widened one here: `x < 3 OR x = 3` -> `x <= 3`.
+      * The negation of a comparison is a comparison only for a type whose values are all ordered, see `isTotallyOrderedType`.
+      */
+    void tryOptimizeOrCompareChain(QueryTreeNodePtr & node)
+    {
+        auto & function_node = node->as<FunctionNode &>();
+        chassert(function_node.getFunctionName() == "or");
+
+        if (!getSettings()[Setting::optimize_redundant_comparisons] || function_node.getResultType()->isNullable())
+            return;
+
+        /// An operand of the type `Nothing`, such as the argument of a lambda over an empty array, makes the chain
+        /// a `Nothing` as well. It holds no value: neither a constant nor a chain without an operand has this type.
+        if (isNothing(function_node.getResultType()))
+            return;
+
+        /// With filled-in keys the chain is kept as it is outside of filters: with other operands it could become
+        /// equal to a key and read the filled-in value instead of computing its own.
+        if (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get()))
+            return;
+
+        /// The comparison of a node with the expression on the left, e.g. `greater` for `3 < x`.
+        const auto get_comparison = [](const QueryTreeNodePtr & comparison)
+        {
+            const auto & function = comparison->as<FunctionNode &>();
+            const auto comparison_function = toComparisonFunction(function.getFunctionName());
+            chassert(comparison_function);
+            const bool constant_on_left = function.getArguments().getNodes()[0]->as<ConstantNode>() != nullptr;
+            return constant_on_left ? flipComparisonFunction(*comparison_function) : *comparison_function;
+        };
+
+        /// The negated comparisons, by expression.
+        ComparisonFilterMap filter_map;
+        IndexedNodes all_operands;
+        bool is_always_true = false;
+        bool has_comparison_that_can_throw = false;
+        size_t argument_index = 0;
+        for (const auto & argument : function_node.getArguments())
+        {
+            const auto * argument_function = argument->as<FunctionNode>();
+            const ConstantNode * constant = nullptr;
+            QueryTreeNodePtr expression;
+            if (argument_function && toComparisonFunction(argument_function->getFunctionName())
+                && !isNullableOrLowCardinalityNullable(argument->getResultType()))
+            {
+                const auto & function_arguments = argument_function->getArguments().getNodes();
+                const auto * lhs_constant = function_arguments[0]->as<ConstantNode>();
+                const auto * rhs_constant = function_arguments[1]->as<ConstantNode>();
+                if (lhs_constant && !rhs_constant && !lhs_constant->getValue().isNull())
+                {
+                    constant = lhs_constant;
+                    expression = function_arguments[1];
+                }
+                else if (rhs_constant && !lhs_constant && !rhs_constant->getValue().isNull())
+                {
+                    constant = rhs_constant;
+                    expression = function_arguments[0];
+                }
+            }
+
+            /// Like in AND chains, operands with non-deterministic or aggregate functions are kept as they are.
+            if (!constant || !isTotallyOrderedType(expression->getResultType())
+                || !isConstantComparedInTypeOfExpression(expression->getResultType(), constant->getResultType())
+                || isDateComparedWithDateTime(expression->getResultType(), constant->getResultType())
+                || hasNonDeterministicFunction(expression) || hasAggregateFunctionNodes(expression))
+            {
+                /// A comparison with a constant that does not convert to the type of the expression can throw,
+                /// which a chain that is folded to a constant would hide.
+                if (constant && !tryConvertToColumnType(constant, removeLowCardinality(expression->getResultType()), getContext()))
+                    has_comparison_that_can_throw = true;
+
+                all_operands.emplace_back(argument_index, argument);
+                ++argument_index;
+                continue;
+            }
+
+            ComparisonFilterInfo negated_filter{constant, negateComparisonFunction(get_comparison(argument)), argument, {}, argument_index};
+            if (addComparisonFilter(filter_map, expression, std::move(negated_filter), /*enable_pruning=*/ true, getContext())
+                == AddComparisonFilterResult::ALWAYS_FALSE)
+                is_always_true = true;
+            ++argument_index;
+        }
+
+        if (is_always_true)
+        {
+            /// A comparison with a constant that does not convert to the type of the expression can throw, and the
+            /// constant would hide it. The checks are the ones of the AND chain that folds to `false`.
+            if (has_comparison_that_can_throw)
+                return;
+
+            for (const auto & entry : filter_map)
+                for (const auto & filter : entry.second.opaque_filters)
+                    if (!filter.converted_value)
+                        return;
+
+            if (isNothing(function_node.getResultType()) || hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"))
+                return;
+
+            node = std::make_shared<ConstantNode>(1u, function_node.getResultType());
+            return;
+        }
+
+        /// The negated comparisons that are left become operands again.
+        bool any_modified = false;
+        const auto add_operand = [&](ComparisonFilterInfo & negated_filter, bool analyzed)
+        {
+            /// Unless the analysis changed the comparison, the operand is the node that was written.
+            const auto comparison = negateComparisonFunction(negated_filter.function);
+            if (analyzed && (negated_filter.modified || negated_filter.constant_rewritten || get_comparison(negated_filter.original_node) != comparison))
+            {
+                negated_filter.function = comparison;
+                rebuildComparisonNode(negated_filter, getContext());
+                any_modified = true;
+            }
+            all_operands.emplace_back(negated_filter.original_index, std::move(negated_filter.original_node));
+        };
+
+        for (auto & [_, filters] : filter_map)
+        {
+            for (auto & filter : filters.range_filters)
+                add_operand(filter, true);
+            for (auto & [value, filter] : filters.not_equals_filters)
+                add_operand(filter, true);
+            for (auto & filter : filters.opaque_filters)
+                add_operand(filter, false);
+        }
+
+        if (all_operands.size() == function_node.getArguments().getNodes().size() && !any_modified)
+            return;
+
+        /// Every comparison is always false and there is nothing else.
+        if (all_operands.empty())
+        {
+            node = std::make_shared<ConstantNode>(0u, function_node.getResultType());
+            return;
+        }
+
+        std::sort(all_operands.begin(), all_operands.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
+
+        QueryTreeNodes or_operands;
+        or_operands.reserve(all_operands.size());
+        for (auto & [_, operand] : all_operands)
+            or_operands.push_back(std::move(operand));
+
+        if (or_operands.size() == 1)
+        {
+            /// A comparison is 0 or 1, as the function is; any other operand stays inside the function.
+            const auto * operand_function = or_operands[0]->as<FunctionNode>();
+            if (operand_function && toComparisonFunction(operand_function->getFunctionName())
+                && or_operands[0]->getResultType()->equals(*function_node.getResultType()))
+            {
+                node = std::move(or_operands[0]);
+                return;
+            }
+            or_operands.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(0), function_node.getResultType()));
+        }
+
+        function_node.getArguments().getNodes() = std::move(or_operands);
+        function_node.resolveAsFunction(FunctionFactory::instance().get("or", getContext()));
     }
 
     void tryReplaceOrEqualsChainWithIn(QueryTreeNodePtr & node)
