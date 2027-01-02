@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Settings.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/AdaptiveAggregation/MultiPassTopK/MultiPassTopK.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
@@ -65,8 +66,16 @@ bool isSafeCandidateAggregate(const PositionalAggregateDescription & aggregate)
 /// outside the passes.
 bool isRepeatable(const ActionsDAG & dag)
 {
-    if (isSensitiveToEvaluationCount(dag) || dag.hasArrayJoin())
+    if (isSensitiveToEvaluationCount(dag) || dag.hasArrayJoin() || dag.hasBlockDependentFunctions())
         return false;
+
+    /// Query-scope determinism allows `dictGet` and `joinGet`. A reload between passes can move
+    /// a row from a candidate to another group and count it twice. Check the functions inside
+    /// lambdas too, including lambdas folded into constant columns.
+    for (const auto & node : dag.getNodes())
+        if (!allNodeFunctions(node, [](const IFunctionBase & function) { return function.isDeterministic(); }))
+            return false;
+
     bool only_literal_sets = true;
     forEachFutureSet(dag, [&](const FutureSetPtr & set)
         { only_literal_sets &= typeid_cast<const FutureSetFromTuple *>(set.get()) != nullptr; });

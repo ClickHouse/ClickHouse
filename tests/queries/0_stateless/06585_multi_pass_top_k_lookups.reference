@@ -1,0 +1,14 @@
+1056
+0	12672	0
+1	4224	4224
+1	10560	4224
+0	6336	0
+1056
+1056
+16896
+topk_lookup_01_plain	1
+topk_lookup_02_before	0
+topk_lookup_03_after	0
+topk_lookup_04_prewhere	0
+topk_lookup_05_lambda	0
+topk_lookup_06_block	0

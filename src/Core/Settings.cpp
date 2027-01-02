@@ -5911,6 +5911,8 @@ Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of 
     DECLARE(Bool, adaptive_aggregator_top_k, true, R"(
 Enables the multi-pass top-K strategy of the adaptive aggregator (see [enable_adaptive_aggregator](#enable_adaptive_aggregator)) for `GROUP BY ... ORDER BY <aggregate> DESC LIMIT n` over a `MergeTree` table, where the aggregate is `count`, `uniqExact` or `uniqExactIf`.
 
+Each pass must assign a row to the same group and apply the same filters. If an expression evaluated before aggregation calls `dictGet` or `joinGet`, the query uses ordinary aggregation because the lookup can change between passes.
+
 The strategy collects the results of all candidate groups together. Other aggregates in the query must also be counts of the kinds above, or return a number and accept an empty group, such as `sum` or `avg`. Queries with `groupArray` or `mannWhitneyUTest`, for example, use ordinary aggregation.
 
 The ordinary aggregation builds a state for every key, although the query returns only the top `n`. The strategy instead finds the keys that may enter the top, aggregates only their rows, and checks that no other key can enter the top. The result is always exact.
