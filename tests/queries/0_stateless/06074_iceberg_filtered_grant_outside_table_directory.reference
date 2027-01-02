@@ -79,6 +79,10 @@ ACCESS_DENIED
 -- local, a path relative to the user files
 rel
 ACCESS_DENIED
+-- local, a grant covering the metadata but not the data file
+ACCESS_DENIED
+ACCESS_DENIED
+42	42	1
 -- a table created from the function does not check the grant for its files
 created
 secret
