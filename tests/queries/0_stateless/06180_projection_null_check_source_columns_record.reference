@@ -1,0 +1,23 @@
+insert
+0	3	6
+1	1
+attach
+0	3	6
+1	1
+mutation
+0	3	6	9
+1	1
+merge
+1
+0	3	6
+1	1
+1
+nullable when written
+0	6
+0	6
+1	2
+0	6
+1	1
+fetch
+0	3
+1	1
