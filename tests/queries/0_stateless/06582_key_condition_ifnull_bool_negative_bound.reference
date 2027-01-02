@@ -1,0 +1,8 @@
+partition ifNull	2
+partition coalesce	2
+order by ifNull	2
+minmax coalesce	2
+partition ifNull > -0.5	2
+order by ifNull = 2	0
+partition ifNull >= 1	1
+order by ifNull < 1	1
