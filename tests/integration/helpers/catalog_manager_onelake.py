@@ -70,7 +70,9 @@ class OneLakeCatalogManager(CatalogManager):
         self._catalog = SqlCatalog(
             "e2e_onelake",
             **{
-                "uri": f"sqlite:///{self._local_db}/catalog.db",
+                # SQLite admits one writer at a time: concurrent `create_table`
+                # callers wait for the write lock as long as a test may run.
+                "uri": f"sqlite:///{self._local_db}/catalog.db?timeout=900",
                 "warehouse": warehouse_uri,
                 "adls.account-name": "onelake",
                 "adls.account-host": ONELAKE_BLOB_HOST,
