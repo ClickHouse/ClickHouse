@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the fail points of the replication queue of `ReplicatedMergeTree` and `system.replication_queue`
 # Tag no-parallel: mt_background_executor_pretend_busy and replicated_queue_fail_next_entry are
 #   server-global failpoints (the first one refuses every background task while it is enabled), and
 #   the test asserts a server-wide ProfileEvent delta.

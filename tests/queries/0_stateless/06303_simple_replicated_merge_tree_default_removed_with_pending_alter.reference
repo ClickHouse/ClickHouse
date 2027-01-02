@@ -1,0 +1,59 @@
+removed	1	0
+removed	2	0
+removed	1	0
+removed	2	0
+removed	1	0
+removed	2	0
+removed, one part has the column	1	0
+removed, one part has the column	2	50
+removed, one part has the column	1	0
+removed, one part has the column	2	50
+removed, one part has the column	1	0
+removed, one part has the column	2	50
+added	1	15
+added	2	25
+added	1	15
+added	2	25
+added	1	15
+added	2	25
+materialized	1	8
+materialized	2	9
+materialized	1	8
+materialized	2	9
+materialized	1	8
+materialized	2	9
+widened	1	300
+widened	2	300
+widened	1	300
+widened	2	300
+widened	1	300
+widened	2	300
+widened, parts	1
+later column	1	16
+later column	2	18
+later column	1	16
+later column	2	18
+later column	1	16
+later column	2	18
+later column, parts	1
+argument of another type	1	65534
+argument of another type	2	65534
+argument of another type	1	65534
+argument of another type	2	65534
+argument of another type	1	65534
+argument of another type	2	65534
+argument of another type, parts	1
+argument with another expression	1	3
+argument with another expression	2	4
+argument with another expression	1	3
+argument with another expression	2	4
+argument with another expression	1	3
+argument with another expression	2	4
+argument with another expression, parts	1
+widened, one part has the column	1	300
+widened, one part has the column	2	50
+widened, one part has the column	1	300
+widened, one part has the column	2	50
+widened, one part has the column	1	300
+widened, one part has the column	2	50
+widened, one part has the column, parts	1

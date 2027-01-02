@@ -1,0 +1,8 @@
+before merge	1	[11]
+before merge	2	[21]
+after merge	1	[11]
+after merge	2	[21]
+after mutations	1	[11]
+after mutations	2	[21]
+merged after mutations	1	[11]
+merged after mutations	2	[21]

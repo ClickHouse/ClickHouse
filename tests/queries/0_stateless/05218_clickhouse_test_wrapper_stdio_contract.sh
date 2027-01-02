@@ -123,6 +123,7 @@ def make_case(name):
         replicated_database=False,
         secure=False,
         shared_catalog=False,
+        simple_replicated_merge_tree=False,
         testcase_basename=name + ".sh",
         testcase_client="clickhouse-client",
         testcase_database="database_" + name,

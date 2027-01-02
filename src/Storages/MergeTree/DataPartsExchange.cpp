@@ -136,7 +136,7 @@ bool isProjectionNameSafe(const std::string & projection_name)
 }
 
 
-Service::Service(StorageReplicatedMergeTree & data_)
+Service::Service(MergeTreeData & data_)
     : data(data_)
     , log(getLogger(data.getStorageID().getNameForLogs() + " (Replicated PartsService)"))
 {}
@@ -398,7 +398,14 @@ MergeTreeData::DataPartPtr Service::findPart(const String & name)
     /// determine the local state of the part, so queries for the parts in these states are completely normal.
     MergeTreeData::DataPartPtr part;
 
-    part = data.getPartIfExists(name, {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
+    part = data.getPartIfExists(name, {MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
+
+    if (!part)
+    {
+        /// The part can be on its way to the working set.
+        data.waitForPartBeingAdded(name, /*until_in_working_set=*/ false);
+        part = data.getPartIfExists(name, {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
+    }
 
     if (!part)
         throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "No part {} in table {}", name, data.getStorageID().getNameForLogs());
@@ -428,7 +435,7 @@ MergeTreeData::DataPartPtr Service::findPart(const String & name)
     return part;
 }
 
-Fetcher::Fetcher(StorageReplicatedMergeTree & data_)
+Fetcher::Fetcher(MergeTreeData & data_)
     : data(data_)
     , log(getLogger(data.getStorageID().getNameForLogs() + " (Fetcher)"))
 {}

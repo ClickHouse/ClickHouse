@@ -1,4 +1,5 @@
--- Tags: long, replica, no-shared-merge-tree
+-- Tags: long, replica, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: a replica stores a duplicate of a block that was inserted on another replica if it does not have that part yet
 -- no-shared-merge-tree: not possible to stop replicated sends
 
 DROP TABLE IF EXISTS r1;

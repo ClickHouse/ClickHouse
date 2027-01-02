@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-shared-merge-tree, no-fasttest
+# Tags: no-shared-merge-tree, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: zero-copy replication is not supported
 
 set -euo pipefail
 

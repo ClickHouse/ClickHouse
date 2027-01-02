@@ -1,3 +1,6 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
+
 DROP TABLE IF EXISTS t_lwu_on_fly SYNC;
 SET enable_lightweight_update = 1;
 

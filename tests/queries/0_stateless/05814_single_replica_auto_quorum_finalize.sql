@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `select_sequential_consistency` is not supported
 -- Exactly controlled registered replicas are required for `insert_quorum = 'auto'`.
 
 CREATE TABLE auto_quorum_r1 (p UInt8, id UInt64)

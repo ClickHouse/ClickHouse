@@ -1,0 +1,49 @@
+The server is stopped between the transaction of an INSERT and the move of its parts
+parts in Keeper	3
+rows on r1	1
+parts in Keeper	3
+rows on r2	2
+r1	1	1
+r1	1	2
+r1	2	3
+r1	1_0_0_0	1
+r1	1_1_1_0	1
+r1	2_2_2_0	1
+lost parts	0
+rows on r1	3
+r2	1_0_0_0	1
+r2	1_1_1_0	1
+r2	2_2_2_0	1
+The result of the transaction of an INSERT remains unknown, and the transaction was committed
+parts in Keeper	4
+r1	1	1
+r1	1	2
+r1	2	3
+r1	3	4
+r1	1_0_0_0	1
+r1	1_1_1_0	1
+r1	2_2_2_0	1
+r1	3_3_3_0	1
+rows on r1	4
+The result of the transaction of an INSERT remains unknown, and the transaction was not committed
+parts in Keeper	4
+rows on r1	4
+rows on r1	5
+r2	1	1
+r2	1	2
+r2	2	3
+r2	3	4
+r2	3	5
+lost parts	0
+The parts of an INSERT into many partitions are in the temporary directories
+rows on r1	0
+rows on r1	150	11175
+lost parts	0
+rows on r2	150	11175
+Another replica stores the same data, mutates it, and it is removed
+records for r1	1
+r2	4	6
+r1	4	6
+records for r1	0
+rows on r1	156
+lost parts	0

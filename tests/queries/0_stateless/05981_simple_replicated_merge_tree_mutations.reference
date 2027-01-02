@@ -1,0 +1,31 @@
+UPDATE from one replica, the mutation is done on all replicas
+r1	7	20
+r2	7	20
+DELETE from another replica
+r1	15	105
+r2	15	105
+The data inserted after a mutation is not mutated
+r2	100	a
+r2	300	a
+Lightweight DELETE
+r1	16	205
+r2	16	205
+A mutation with IN PARTITION
+r1	0	0	9
+r1	1	7	7
+r2	0	0	9
+r2	1	7	7
+The mutations in system.mutations
+r1	(UPDATE value = \'b\' WHERE (key % 3) = 0)	1	0
+r1	(DELETE WHERE key >= 15)	1	0
+r1	(UPDATE _row_exists = 0 WHERE key = 300)	1	0
+r1	(UPDATE value = \'c\' IN PARTITION ID \'1\' WHERE 1)	1	0
+r2	(UPDATE value = \'b\' WHERE (key % 3) = 0)	1	0
+r2	(DELETE WHERE key >= 15)	1	0
+r2	(UPDATE _row_exists = 0 WHERE key = 300)	1	0
+r2	(UPDATE value = \'c\' IN PARTITION ID \'1\' WHERE 1)	1	0
+1
+A mutation that cannot be executed is killed
+r1	16	16
+r2	16	16
+Mutations that give different results on different replicas are not allowed

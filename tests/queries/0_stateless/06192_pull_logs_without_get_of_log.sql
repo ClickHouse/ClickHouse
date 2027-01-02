@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: the test checks the requests of `ReplicatedMergeTree` to its replication log, and there is no replication log
 -- no-shared-merge-tree: no replication log in ZooKeeper
 
 DROP TABLE IF EXISTS t SYNC;

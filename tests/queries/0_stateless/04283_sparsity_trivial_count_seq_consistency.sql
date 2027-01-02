@@ -1,4 +1,5 @@
--- Tags: zookeeper, no-parallel-replicas, no-shared-merge-tree, no-replicated-database
+-- Tags: zookeeper, no-parallel-replicas, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `select_sequential_consistency` is not supported
 -- Tag no-replicated-database: explicit replicas of the same table in one database give different counts
 
 -- `ReplicatedMergeTree::totalRows` honors `select_sequential_consistency` by

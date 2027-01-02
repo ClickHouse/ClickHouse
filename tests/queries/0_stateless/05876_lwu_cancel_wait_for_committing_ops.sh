@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # A one-shot server-global failpoint in `ReplicatedMergeTreeSink`: run alone, no replicated database.
 
 # A lightweight `UPDATE` with `update_sequential_consistency` waits for inserting ops that allocated a

@@ -1,0 +1,3 @@
+default of a missing column	1	100	1
+condition with the previous type	1	2	UInt16
+value made convertible	1	1	UInt8

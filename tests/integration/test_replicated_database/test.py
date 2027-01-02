@@ -27,6 +27,8 @@ KEEPER_FEATURE_FLAGS = [
     "list_with_stat_and_data",
     "check_stat",
     "filtered_list",
+    # `SimpleReplicatedMergeTree` allocates block numbers with the `Increment` request.
+    "increment",
     "try_remove",
 ]
 
@@ -1684,7 +1686,7 @@ def test_alter_rename(started_cluster):
     assert "PROJECTION" in res
 
 
-@pytest.mark.parametrize("engine", ["ReplicatedMergeTree"])
+@pytest.mark.parametrize("engine", ["ReplicatedMergeTree", "SimpleReplicatedMergeTree"])
 def test_create_alter_sleeping(started_cluster, engine):
     competing_node.query("DROP DATABASE IF EXISTS create_alter_sleeping")
     dummy_node.query("DROP DATABASE IF EXISTS create_alter_sleeping")
@@ -1702,7 +1704,10 @@ def test_create_alter_sleeping(started_cluster, engine):
         CREATE TABLE create_alter_sleeping.t (n int) ENGINE={engine} ORDER BY n;
         ALTER TABLE create_alter_sleeping.t ADD INDEX n_idx n TYPE minmax GRANULARITY 10;
         """,
-        settings={"distributed_ddl_task_timeout": 0},
+        settings={
+            "distributed_ddl_task_timeout": 0,
+            "enable_simple_replicated_merge_tree": 1,
+        },
     )
 
     dummy_node.start_clickhouse()

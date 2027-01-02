@@ -1,0 +1,7 @@
+The connection is lost while a new INSERT is waiting for the quorum
+r1	1
+r2	1
+The connection is lost while a repeated INSERT is waiting for the quorum of the data that is already inserted
+The INSERT is repeated
+r1	1
+r2	1

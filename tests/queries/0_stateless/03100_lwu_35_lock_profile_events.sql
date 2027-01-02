@@ -1,3 +1,6 @@
+-- Tags: no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
+
 DROP TABLE IF EXISTS t_lwu_lock_profile_events SYNC;
 
 CREATE TABLE t_lwu_lock_profile_events (id UInt64)

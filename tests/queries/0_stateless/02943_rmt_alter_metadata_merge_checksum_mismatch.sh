@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-shared-merge-tree, no-fasttest
+# Tags: no-parallel, no-shared-merge-tree, no-fasttest, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the fail points of `ReplicatedMergeTree`
 # Tag no-parallel: failpoint is in use
 # Tag no-shared-merge-tree: looks like it tests a specific behaviour of ReplicatedMergeTree with failpoints
 

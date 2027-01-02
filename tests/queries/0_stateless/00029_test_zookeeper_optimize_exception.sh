@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper
+# Tags: zookeeper, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test checks the message of the exception of `OPTIMIZE` that cannot assign a merge
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

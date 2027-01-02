@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-shared-catalog, no-random-merge-tree-settings
+# Tags: no-shared-catalog, no-random-merge-tree-settings, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the identifiers of mutations, and the identifier of a mutation of this engine is its block number
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

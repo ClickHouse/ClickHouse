@@ -1,0 +1,9 @@
+parts	all_0_0_0
+parts	all_1_1_0
+parts	all_2_2_0
+r1	0
+r2	0
+detached on r1	all_0_0_0
+detached on r1	all_2_2_0
+detached on r2	all_0_0_0
+detached on r2	all_2_2_0

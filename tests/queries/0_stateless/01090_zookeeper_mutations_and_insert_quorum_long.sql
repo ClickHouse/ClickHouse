@@ -1,6 +1,7 @@
--- Tags: long, zookeeper, no-replicated-database, no-async-insert
+-- Tags: long, zookeeper, no-replicated-database, no-async-insert, no-simple-replicated-merge-tree
 -- Tag no-replicated-database: Fails due to additional replicas or shards
 -- Tag no-async-insert: async inserts with quorum inserts are only have sence with enabled quorum_parallel setting
+-- Tag no-simple-replicated-merge-tree: sequential quorum inserts (`insert_quorum_parallel = 0`) are not supported
 
 DROP TABLE IF EXISTS mutations_and_quorum1 SYNC;
 DROP TABLE IF EXISTS mutations_and_quorum2 SYNC;

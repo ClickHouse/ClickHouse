@@ -1,0 +1,8 @@
+The second replica has the source parts of the merged part
+r1	1	2
+r2	2	2
+The replica is created again with the same name
+r1	2
+r2	0
+r1	2
+r2	2

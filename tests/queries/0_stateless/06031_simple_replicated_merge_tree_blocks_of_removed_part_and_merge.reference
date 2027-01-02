@@ -1,0 +1,6 @@
+parts in the common set	all_0_0_0
+parts in the common set	all_2_2_0
+parts after the merge	all_0_2_1
+rows after the merge	[1,3]
+rows after the removed data is inserted again	[1,2,3]
+rows after the data is inserted once more	[1,2,3]

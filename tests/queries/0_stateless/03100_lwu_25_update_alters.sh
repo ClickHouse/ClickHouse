@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-shared-merge-tree, long, no-parallel
+# Tags: no-shared-merge-tree, long, no-parallel, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

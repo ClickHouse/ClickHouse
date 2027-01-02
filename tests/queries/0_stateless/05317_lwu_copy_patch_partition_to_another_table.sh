@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper
+# Tags: zookeeper, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 
 # Patch parts carry data versions allocated from the block numbers of their own table. A copy in another table
 # made updates there fail with "Found patch part ... that intersects mutation with version ...".

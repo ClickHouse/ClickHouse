@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-ordinary-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test writes the nodes of a replica of `ReplicatedMergeTree` to Keeper
 # Tag no-shared-merge-tree: the test hand-crafts the ZooKeeper nodes of a ReplicatedMergeTree replica.
 # Tag no-replicated-database: the test creates an explicit second replica of one table.
 # Tag no-ordinary-database: the test creates a table with an explicit UUID.

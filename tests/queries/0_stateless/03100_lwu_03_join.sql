@@ -1,4 +1,5 @@
--- Tags: no-parallel-replicas, no-replicated-database, long
+-- Tags: no-parallel-replicas, no-replicated-database, long, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- no-parallel-replicas: profile events may differ with parallel replicas.
 -- no-replicated-database: fails due to additional shard.
 -- patch_parts_version is pinned because the set of patch-apply profile events differs between versions.

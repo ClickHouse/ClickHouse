@@ -1,7 +1,8 @@
--- Tags: replica, no-shared-merge-tree, no-replicated-database
+-- Tags: replica, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
 -- - replica: uses ReplicatedMergeTree
 -- - no-shared-merge-tree: relies on two explicit replicas + sequential quorum + STOP FETCHES to keep quorum unsatisfied
 -- - no-replicated-database: creates two explicit replicas (r1, r2) sharing one ZooKeeper path
+-- - no-simple-replicated-merge-tree: sequential quorum inserts (`insert_quorum_parallel = 0`) are not supported
 
 -- A quorum INSERT must honor the query time limit / cancellation while waiting for quorum, instead of blocking
 -- for the whole insert_quorum_timeout. See ReplicatedMergeTreeSink::waitForQuorum: the quorum watch is only
