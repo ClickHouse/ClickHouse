@@ -5,4 +5,4 @@ HAVING	r ⋈ p
 window	r ⋈ (p)
 LEFT JOIN	r ⋈ (p)
 ANY JOIN	r ⋈ (p)
-cross join	r ⋈ (p)
+cross join	m2 ⋈ (m1 ⋈ r)

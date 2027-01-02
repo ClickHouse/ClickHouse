@@ -153,6 +153,12 @@ public:
     /// `tryAddJoinRuntimeFilter`.
     [[nodiscard]] bool isRuntimeFilterDeclinedForSmallProbe() const { return runtime_filter_declined_small_probe; }
     void setRuntimeFilterDeclinedForSmallProbe() { runtime_filter_declined_small_probe = true; }
+
+    /// Whether `mergeFilterIntoJoinCondition` moved a range from a `WHERE` above this join into its condition.
+    /// The `Filter` it replaced kept the join above from being evaluated on the rows that the range rejects,
+    /// so the join order optimizer flattens this join only into a group that is safe on those rows.
+    [[nodiscard]] bool hasMergedRangeConditions() const { return merged_range_conditions; }
+    void setHasMergedRangeConditions() { merged_range_conditions = true; }
     void setRuntimeFilterKeepsMatchingRows() { runtime_filter_keeps_matching_rows = true; }
 
     /// Whether the runtime filter pass installed `BuildRuntimeFilterStep` / `__applyFilter` for this join.
@@ -338,6 +344,9 @@ protected:
     /// The runtime filter pass of this host added a filter that passes mostly the rows which match.
     /// Not serialized: a host adds its own.
     bool runtime_filter_keeps_matching_rows = false;
+
+    /// See `hasMergedRangeConditions`. Not serialized: the join order is chosen before a plan is sent.
+    bool merged_range_conditions = false;
 
     /// The sender estimated the right side below `min_rows_for_packed_string_keys_in_hash_join`. Set only on a step taken
     /// over the wire, which has no row estimate. A host with no row estimate of its own follows it.

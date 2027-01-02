@@ -305,6 +305,10 @@ struct QueryGraphBuilder
     /// above it, see `canFlattenThroughExpression`.
     bool below_null_supplying = false;
 
+    /// Whether a join or an expression above this (sub)graph in the same group is unsafe to evaluate on more rows,
+    /// see `canFlattenMergedRangeConditions`.
+    bool above_unsafe_on_more_rows = false;
+
     explicit QueryGraphBuilder(std::shared_ptr<BuilderContext> context_)
         : context(std::move(context_)) {}
 
@@ -469,6 +473,34 @@ static bool isFlattenableChildJoin(const JoinOperator & join_operator, bool for_
     return kind_allowed && strictness_allowed;
 }
 
+/// Whether the conditions of a join may be evaluated on rows that a join below it would reject. Flattening a join that
+/// received a range from a `WHERE` (see `JoinStepLogical::hasMergedRangeConditions`) lets reordering evaluate the
+/// conditions of the joins above it before that range: a stateful key sees more rows, and a key that can throw sees
+/// the rows the range was written to reject.
+static bool joinConditionsSafeOnMoreRows(const JoinStepLogical & join_step)
+{
+    const auto & join_operator = join_step.getJoinOperator();
+    auto is_safe = [](const JoinActionRef & condition) { return canBeMovedToTheFrontOfAndChain(condition.getNode()); };
+    return std::ranges::all_of(join_operator.expression, is_safe) && std::ranges::all_of(join_operator.residual_filter, is_safe);
+}
+
+/// The same for an expression between two joins, which is merged into the flattened group of tables.
+static bool expressionSafeOnMoreRows(const ActionsDAG & dag)
+{
+    return std::ranges::all_of(dag.getOutputs(), canBeMovedToTheFrontOfAndChain);
+}
+
+/// A child join with a merged range is flattened only when everything above it in the group is safe on more rows.
+static bool canFlattenMergedRangeConditions(
+    const JoinStepLogical & child_join_step, bool above_unsafe_on_more_rows, const ExpressionStep * expression_above_join)
+{
+    if (!child_join_step.hasMergedRangeConditions())
+        return true;
+    if (above_unsafe_on_more_rows)
+        return false;
+    return !expression_above_join || expressionSafeOnMoreRows(expression_above_join->getExpression());
+}
+
 /// Whether the given input of a join step may be flattened into the group of tables to reorder.
 /// Without a conflict detector only the preserved side of an outer join can: `join_kinds` describes
 /// a null-supplying side of a single relation only. For the conflict detector either side of an
@@ -572,7 +604,7 @@ static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & 
 
 static size_t addChildQueryGraph(
     QueryGraphBuilder & graph, QueryPlan::Node * node, QueryPlan::Nodes & nodes, const String & label, int join_steps_limit,
-    bool below_null_supplying)
+    bool below_null_supplying, bool above_unsafe_on_more_rows)
 {
     auto * join_node = node;
     /// The expression between a flattened join and the join above it.
@@ -611,10 +643,14 @@ static size_t addChildQueryGraph(
             /// type changes being applied at the wrong step and the exception
             /// "Cannot fold actions for projection".
             allow_child_join_kind = allow_child_join_kind && child_join_step->typeChangingSides().empty();
+            allow_child_join_kind = allow_child_join_kind
+                && canFlattenMergedRangeConditions(*child_join_step, above_unsafe_on_more_rows, expression_above_join);
             if (graph.hasCompatibleSettings(*child_join_step) && join_steps_limit > 1 && allow_child_join_kind)
             {
                 QueryGraphBuilder child_graph(graph.context);
                 child_graph.below_null_supplying = below_null_supplying;
+                child_graph.above_unsafe_on_more_rows = above_unsafe_on_more_rows
+                    || (expression_above_join && !expressionSafeOnMoreRows(expression_above_join->getExpression()));
                 buildQueryGraph(child_graph, *join_node, nodes, join_steps_limit);
 
                 if (expression_above_join)
@@ -859,6 +895,7 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
         && isFlattenableJoinSide(join_kind, JoinTableSide::Right, for_conflict_detector);
     const bool lhs_below_null_supplying = query_graph.below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Left);
     const bool rhs_below_null_supplying = query_graph.below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Right);
+    const bool children_above_unsafe_on_more_rows = query_graph.above_unsafe_on_more_rows || !joinConditionsSafeOnMoreRows(*join_step);
 
     /// Check if flattening children would cause column name clashes between sides.
     if (allow_left_subgraph || allow_right_subgraph)
@@ -871,13 +908,16 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
             {
                 bool merge_expression_into_join = query_graph.context->optimization_settings.merge_expression_into_join;
                 auto * expr = typeid_cast<ExpressionStep *>(check->step.get());
+                const ExpressionStep * peeled_expression = nullptr;
                 if (expr && readsOnlyHeaderColumns(*expr)
                     && canFlattenThroughExpression(expr->getExpression(), merge_expression_into_join, below_null_supplying))
                 {
                     check = check->children[0];
+                    peeled_expression = expr;
                 }
                 auto * js = typeid_cast<JoinStepLogical *>(check->step.get());
-                if (js && !js->isOptimized() && check->children.size() == 2)
+                if (js && !js->isOptimized() && check->children.size() == 2
+                    && canFlattenMergedRangeConditions(*js, children_above_unsafe_on_more_rows, peeled_expression))
                 {
                     for (auto * child : check->children)
                         for (const auto & col : *child->step->getOutputHeader())
@@ -902,14 +942,16 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
     }
 
     size_t lhs_count = addChildQueryGraph(
-        query_graph, lhs_plan, nodes, lhs_label, allow_left_subgraph ? join_steps_limit - 1 : 0, lhs_below_null_supplying);
+        query_graph, lhs_plan, nodes, lhs_label, allow_left_subgraph ? join_steps_limit - 1 : 0, lhs_below_null_supplying,
+        children_above_unsafe_on_more_rows);
     const size_t lhs_outputs_count = query_graph.expression_actions.getActionsDAG()->getOutputs().size();
 
     if (lhs_count == 1 && inputHeadersShareColumnName(*join_step))
         allow_right_subgraph = false;
 
     size_t rhs_count = addChildQueryGraph(
-        query_graph, rhs_plan, nodes, rhs_label, allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, rhs_below_null_supplying);
+        query_graph, rhs_plan, nodes, rhs_label, allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, rhs_below_null_supplying,
+        children_above_unsafe_on_more_rows);
 
     size_t total_inputs = query_graph.inputs.size();
 
@@ -1899,7 +1941,8 @@ static void collectJoinGraphRelationHeaders(
     bool merge_expression_into_join,
     JoinGraphColumns & columns,
     bool allow_semi_anti_children,
-    bool below_null_supplying);
+    bool below_null_supplying,
+    bool above_unsafe_on_more_rows);
 
 /// Appends the outputs of a join or an expression that are computed, not passed through from its inputs.
 static void addComputedColumns(const ActionsDAG::NodeRawConstPtrs & outputs, JoinGraphColumns & columns)
@@ -1922,7 +1965,8 @@ static void collectJoinGraphRelationHeadersForJoin(
     bool merge_expression_into_join,
     JoinGraphColumns & columns,
     bool allow_semi_anti_children,
-    bool below_null_supplying = false)
+    bool below_null_supplying = false,
+    bool above_unsafe_on_more_rows = false)
 {
     const auto * join_step = typeid_cast<const JoinStepLogical *>(join_node.step.get());
     if (!join_step || join_node.children.size() != 2)
@@ -1936,13 +1980,15 @@ static void collectJoinGraphRelationHeadersForJoin(
 
     const auto join_kind = join_step->getJoinOperator().kind;
     const auto type_changing_sides = join_step->typeChangingSides();
+    const bool children_above_unsafe_on_more_rows = above_unsafe_on_more_rows || !joinConditionsSafeOnMoreRows(*join_step);
 
     const bool allow_left_subgraph = !type_changing_sides.contains(JoinTableSide::Left)
         && isFlattenableJoinSide(join_kind, JoinTableSide::Left, allow_semi_anti_children);
     const size_t lhs_before = columns.relation_headers.size();
     collectJoinGraphRelationHeaders(
         join_node.children[0], allow_left_subgraph ? join_steps_limit - 1 : 0, join_settings, merge_expression_into_join, columns,
-        allow_semi_anti_children, below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Left));
+        allow_semi_anti_children, below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Left),
+        children_above_unsafe_on_more_rows);
     const size_t lhs_count = columns.relation_headers.size() - lhs_before;
 
     const bool allow_right_subgraph = !type_changing_sides.contains(JoinTableSide::Right)
@@ -1950,7 +1996,8 @@ static void collectJoinGraphRelationHeadersForJoin(
         && !(lhs_count == 1 && inputHeadersShareColumnName(*join_step));
     collectJoinGraphRelationHeaders(
         join_node.children[1], allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, join_settings, merge_expression_into_join, columns,
-        allow_semi_anti_children, below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Right));
+        allow_semi_anti_children, below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Right),
+        children_above_unsafe_on_more_rows);
 }
 
 /// Mirrors `addChildQueryGraph`: either flattens a child join into multiple relations, or treats
@@ -1962,7 +2009,8 @@ static void collectJoinGraphRelationHeaders(
     bool merge_expression_into_join,
     JoinGraphColumns & columns,
     bool allow_semi_anti_children,
-    bool below_null_supplying)
+    bool below_null_supplying,
+    bool above_unsafe_on_more_rows)
 {
     /// Peeling must match `addChildQueryGraph`, see `canFlattenThroughExpression`.
     const auto * effective = node;
@@ -1980,7 +2028,8 @@ static void collectJoinGraphRelationHeaders(
     {
         /// Keep in sync with `addChildQueryGraph`.
         const bool allow_child_join_kind = isFlattenableChildJoin(child_join_step->getJoinOperator(), allow_semi_anti_children)
-            && child_join_step->typeChangingSides().empty();
+            && child_join_step->typeChangingSides().empty()
+            && canFlattenMergedRangeConditions(*child_join_step, above_unsafe_on_more_rows, peeled_expression);
 
         if (child_join_step->getJoinSettings() == join_settings && join_steps_limit > 1 && allow_child_join_kind)
         {
@@ -1989,7 +2038,8 @@ static void collectJoinGraphRelationHeaders(
                 addComputedColumns(peeled_expression->getExpression().getOutputs(), columns);
             collectJoinGraphRelationHeadersForJoin(
                 *effective, join_steps_limit, join_settings, merge_expression_into_join, columns, allow_semi_anti_children,
-                below_null_supplying);
+                below_null_supplying,
+                above_unsafe_on_more_rows || (peeled_expression && !expressionSafeOnMoreRows(peeled_expression->getExpression())));
             return;
         }
     }

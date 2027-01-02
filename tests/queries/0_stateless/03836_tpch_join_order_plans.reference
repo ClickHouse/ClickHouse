@@ -461,21 +461,18 @@ Expression (Project names)
       Sorting
         JoinLogical (Shuffle HashJoin  swapped)
           Expression ((Create the result of IN for the matched rows + (Project names + (Projection + WHERE))))
-            ShuffleExchange
-              JoinLogical (Shuffle HashJoin )
-                Filter (WHERE)
-                  JoinLogical (Shuffle HashJoin  swapped)
-                    Expression (Change column names to column identifiers)
-                      ShuffleExchange
-                        ReadFromMergeTree (ParallelRead default.partsupp)
-                    Expression ((Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection))))
-                      Aggregating
-                        Expression ((Before GROUP BY + (WHERE + (Renaming correlated columns to equivalent expressions in subquery + Change column names to column identifiers))))
-                          ShuffleExchange
-                            ReadFromMergeTree (ParallelRead default.lineitem)
-                Expression (((Create the result of IN for the matched rows + (Project names + Projection)) + (WHERE + Change column names to column identifiers)))
+            JoinLogical (Broadcast HashJoin )
+              JoinLogical (Shuffle HashJoin (by __table1.ps_suppkey)  swapped)
+                Expression (Change column names to column identifiers)
                   ShuffleExchange
-                    ReadFromMergeTree (ParallelRead default.part)
+                    ReadFromMergeTree (ParallelRead default.partsupp)
+                Expression ((Create renaming actions for scalar subquery + (Create correlated subquery result alias + (Project names + Projection))))
+                  Aggregating
+                    Expression ((Before GROUP BY + (WHERE + (Renaming correlated columns to equivalent expressions in subquery + Change column names to column identifiers))))
+                      ShuffleExchange
+                        ReadFromMergeTree (ParallelRead default.lineitem)
+              Expression (((Create the result of IN for the matched rows + (Project names + Projection)) + (WHERE + Change column names to column identifiers)))
+                ReadFromMergeTree (ReplicatedRead default.part)
           ShuffleExchange
             JoinLogical (Broadcast HashJoin )
               Expression (Change column names to column identifiers)
