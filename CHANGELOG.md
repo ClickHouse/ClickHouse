@@ -1,7 +1,7 @@
 ### Watch all release presentations and videos at [ClickHouse Theater](https://presentations.clickhouse.com/) and [YouTube Playlist](https://www.youtube.com/playlist?list=PL0Z2YDlm0b3jAlSy1JxyP8zluvXaN3nxU).
 
 ### Table of Contents
-**[ClickHouse release v26.12, FIXME](#2612)**<br/>
+**[ClickHouse release v26.12, 2026-12-19](#2612)**<br/>
 **[ClickHouse release v26.11, 2026-11-24](#2611)**<br/>
 **[ClickHouse release v26.10, 2026-10-22](#2610)**<br/>
 **[ClickHouse release v26.9, 2026-09-21](#269)**<br/>
@@ -25,7 +25,7 @@
 
 # 2026 Changelog
 
-### <a id="2612"></a> ClickHouse release 26.12, FIXME (in progress)
+### <a id="2612"></a> ClickHouse release 26.12, 2026-12-19
 
 #### Backward Incompatible Change
 * The default `clickhouse/clickhouse-server` Docker image is now built `FROM scratch`. It contains only the statically linked ClickHouse binary and the few system files it needs, with no shell, package manager, coreutils, or C library. The entrypoint logic is built into the binary as `clickhouse docker-init` and supports the same environment variables. `*.sh` init scripts and `docker exec ... bash` need a statically linked shell to be mounted into the container, e.g. `-v /bin/busybox:/bin/sh:ro`. The previous Ubuntu-based image is published with the `-ubuntu` tag suffix. [#129069](https://github.com/ClickHouse/ClickHouse/pull/129069) ([Alexey Milovidov](https://github.com/alexey-milovidov)). The `-distroless` variants of the server and Keeper images are no longer published, and existing tags stop receiving updates. Use the default server image or the new `clickhouse/clickhouse-keeper:latest-scratch` image instead. These images start as root and switch to the `clickhouse` user; use `--user 101:101` to start unprivileged as before. [#140073](https://github.com/ClickHouse/ClickHouse/pull/140073) ([Alexey Milovidov](https://github.com/alexey-milovidov)).
