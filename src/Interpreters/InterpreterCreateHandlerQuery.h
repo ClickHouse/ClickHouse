@@ -8,6 +8,7 @@ namespace DB
 {
 
 class ASTCreateHandlerQuery;
+class DefinerHolds;
 
 /// Handles both CREATE HANDLER and ALTER HANDLER (the AST carries the is_alter flag).
 class InterpreterCreateHandlerQuery : public IInterpreter, WithMutableContext
@@ -25,8 +26,9 @@ public:
     /// its DEFINER and SQL SECURITY. The `CREATE_HANDLER` privilege itself is not checked here.
     /// `mode` is `LoadingStrictnessLevel::RESTORE` for a statement read from a backup: it is checked as if the user
     /// who restores it had written it, except that its definer is not required to exist (users are restored on their own).
+    /// `definer_holds` holds the `<user>:definer` clone the definer resolves to until the handler is stored.
     static void checkAccessAndPrepareToStore(
-        ASTCreateHandlerQuery & create, const ContextMutablePtr & current_context, LoadingStrictnessLevel mode);
+        ASTCreateHandlerQuery & create, const ContextMutablePtr & current_context, LoadingStrictnessLevel mode, DefinerHolds & definer_holds);
 
     /// Whether the user of `current_context` has full access. The hosts of an `ON CLUSTER` query cannot check the query of a
     /// handler against the initiating user, so `CREATE HANDLER ... ON CLUSTER`, `ALTER HANDLER ... ON CLUSTER` and
