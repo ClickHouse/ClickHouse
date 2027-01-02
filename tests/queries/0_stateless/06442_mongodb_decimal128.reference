@@ -68,12 +68,12 @@ price = 1.23	[4,5]	[4,5]
 price < 1.235	[4,5,6,11,13,14]	[4,5,6,11,13,14]
 price IN (80, NULL)	[1,2,3,8]	[1,2,3,8]
 --- What is sent to MongoDB: the operators, the limit and the sort
-WHERE id > 1 ORDER BY id LIMIT 2: $gt sort limit
+WHERE id > 1 ORDER BY id LIMIT 2: $or $gt $lt $gte $type
 WHERE price > 1 LIMIT 2: $and $not $lt
 WHERE price = 1 LIMIT 2: $and $not $lt $not $gt
 WHERE price != 1 LIMIT 2:
-WHERE price > 1 AND id < 5 LIMIT 2: $and $and $not $lt $lt
-WHERE price = 1 OR id = 7 LIMIT 2: $or $and $not $lt $not $gt $eq
+WHERE price > 1 AND id < 5 LIMIT 2: $and $and $not $lt $or $lt $lt $gte $in $type $exists $type
+WHERE price = 1 OR id = 7 LIMIT 2: $or $and $not $lt $not $gt $or $gt $lt $lt $gte $type
 WHERE price > 1 ORDER BY id LIMIT 2: $and $not $lt
 ORDER BY price, id LIMIT 3:
 ORDER BY id, price LIMIT 3:

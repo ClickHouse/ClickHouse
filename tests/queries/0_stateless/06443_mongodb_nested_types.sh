@@ -231,7 +231,8 @@ for line in open(sys.argv[1]):
         print({name: command[name] for name in ('filter', 'sort', 'limit') if command.get(name)})" "$WORK_DIR/log"
 }
 
-# These are sent as before.
+# A `String` column gets a superset filter, which also keeps the values the reader converts to text, so
+# the `LIMIT` stays local. A sort is never sent: the order of the converted values can differ.
 NUMBERS="mongodb('127.0.0.1:${PORT}', 'db', 'numbers', '', '', 'x Int32, s String')"
 sent "SELECT x FROM ${NUMBERS} WHERE s = 'row 3' LIMIT 1" | sed "s/${PORT}/PORT/"
 sent "SELECT x FROM ${NUMBERS} ORDER BY s DESC LIMIT 1" | sed "s/${PORT}/PORT/"
