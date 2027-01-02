@@ -38,7 +38,8 @@ public:
     /// Parameters:
     /// `encrypted_in_backup` specify if this file is encrypted in the backup, so it shouldn't be encrypted again while restoring to an encrypted disk.
     void copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                        DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) override;
+                        DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                        const CopyFileToDiskWrapper & wrapper) override;
 
     /// Buffered ranged copy, inherited by every reader that has no native ranged copy. `file_size` is unused:
     /// reading through buffers has no size precondition.

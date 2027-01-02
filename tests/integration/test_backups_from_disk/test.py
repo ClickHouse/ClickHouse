@@ -91,7 +91,8 @@ def get_error_counts_delta(before):
 
 def replace_file_in_backup(bname, file_in_backup, transform):
     """Replaces the content of `file_in_backup` in the backup `bname` on the "backups" disk with
-    `transform(original content)`, keeping the backup otherwise consistent."""
+    `transform(original content)`, keeping the backup otherwise consistent. The part's `checksums.txt`
+    is not updated, so a RESTORE that must reach the part's loader sets `check_parts = 0`."""
     file_path = f"{BACKUPS_DISK_ROOT}/{bname}/{file_in_backup}"
     backup_metadata_path = f"{BACKUPS_DISK_ROOT}/{bname}/.backup"
     # Transfer the file base64-encoded: the helper strips the command output, and the byte-exact
@@ -133,7 +134,8 @@ def test_restore_table_with_broken_part(started_cluster):
 
     # First try to restore with the setting `restore_broken_parts_as_detached` set to false.
     err = node.query_and_get_error(f"RESTORE TABLE default.tbl AS tbl FROM Disk('backups', '{backup_name}')")
-    assert "data.bin doesn't exist" in err
+    # The part's files are compared with its `checksums.txt` before the part is loaded.
+    assert "No file data.bin in data part" in err
     assert "while restoring part all_2_2_0" in err
 
     # A broken part in a backup means the backup is damaged, not that the data this server owns is
@@ -447,7 +449,7 @@ def test_restore_part_written_by_newer_server(started_cluster):
     node.query("DROP TABLE tbl_newer_format SYNC")
     errors_before = get_error_counts()
 
-    err = node.query_and_get_error(f"RESTORE TABLE tbl_newer_format FROM Disk('backups', '{bname}')")
+    err = node.query_and_get_error(f"RESTORE TABLE tbl_newer_format FROM Disk('backups', '{bname}') SETTINGS check_parts = 0")
     assert "field_added_by_a_newer_server" in err
     assert f"while restoring part {part}" in err
     assert "Code: 600" in err
@@ -482,7 +484,7 @@ def test_restore_part_with_malformed_serialization_json(started_cluster):
     node.query("DROP TABLE tbl_malformed_json SYNC")
     errors_before = get_error_counts()
 
-    err = node.query_and_get_error(f"RESTORE TABLE tbl_malformed_json FROM Disk('backups', '{bname}')")
+    err = node.query_and_get_error(f"RESTORE TABLE tbl_malformed_json FROM Disk('backups', '{bname}') SETTINGS check_parts = 0")
     assert f"while restoring part {part}" in err
     assert "Code: 601" in err
     assert "BACKUP_DAMAGED" in err
@@ -491,7 +493,7 @@ def test_restore_part_with_malformed_serialization_json(started_cluster):
     # Such a part is broken, so it can be restored as detached.
     node.query("DROP TABLE IF EXISTS tbl_malformed_json SYNC")
     result = node.query(
-        f"RESTORE TABLE tbl_malformed_json FROM Disk('backups', '{bname}') SETTINGS restore_broken_parts_as_detached = true"
+        f"RESTORE TABLE tbl_malformed_json FROM Disk('backups', '{bname}') SETTINGS restore_broken_parts_as_detached = true, check_parts = 0"
     )
     assert result.split("\t")[1].strip() == "RESTORED"
     assert node.query("SELECT count() FROM tbl_malformed_json") == "0\n"

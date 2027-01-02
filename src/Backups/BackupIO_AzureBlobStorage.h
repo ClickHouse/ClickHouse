@@ -52,7 +52,8 @@ public:
         bool encrypted_in_backup,
         DiskPtr destination_disk,
         const String & destination_path,
-        WriteMode write_mode) override;
+        WriteMode write_mode,
+        const CopyFileToDiskWrapper & wrapper) override;
 
     [[nodiscard]] std::map<String, String> getSerializedSettings() const override;
 

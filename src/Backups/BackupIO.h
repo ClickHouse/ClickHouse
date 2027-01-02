@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Backups/IBackup.h>
 #include <Core/Types.h>
 /// Complete type needed: readFileForPackedMember returns a std::unique_ptr to it inline.
 #include <IO/ReadBufferFromFileBase.h>
@@ -42,8 +43,10 @@ public:
     /// (especially for S3 where it can use CopyObject to copy objects inside S3 instead of downloading and uploading them).
     /// Parameters:
     /// `encrypted_in_backup` specify if this file is encrypted in the backup, so it shouldn't be encrypted again while restoring to an encrypted disk.
+    /// `wrapper`: see `IBackup::copyFileToDisk`.
     virtual void copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                                DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) = 0;
+                                DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                                const CopyFileToDiskWrapper & wrapper) = 0;
 
     /// Copies exactly `[offset, offset + size)` of `path_in_backup`, whose full size is `file_size`.
     /// Separate from copyFileToDisk() because the whole-object fast paths (a server-side copy, fs::copy) carry

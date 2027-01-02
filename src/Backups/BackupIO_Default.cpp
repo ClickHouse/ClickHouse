@@ -126,7 +126,8 @@ BackupReaderDefault::BackupReaderDefault(const ReadSettings & read_settings_, co
 }
 
 void BackupReaderDefault::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                                         DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
+                                         DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                                         const CopyFileToDiskWrapper & wrapper)
 {
     LOG_TRACE(log, "Copying file {} to disk {} through buffers", path_in_backup, destination_disk->getName());
 
@@ -139,7 +140,10 @@ void BackupReaderDefault::copyFileToDisk(const String & path_in_backup, size_t f
     else
         write_buffer = destination_disk->writeFile(destination_path, buf_size, write_mode, write_settings);
 
-    copyData(*read_buffer, *write_buffer, file_size);
+    WriteBuffer & out = (wrapper && !encrypted_in_backup) ? wrapper(*write_buffer) : *write_buffer;
+    copyData(*read_buffer, out, file_size);
+    if (&out != write_buffer.get())
+        out.finalize();
     write_buffer->finalize();
 }
 

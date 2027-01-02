@@ -24,7 +24,8 @@ public:
     std::unique_ptr<ReadBufferFromFileBase> readFileForPackedMember(const String & file_name) override;
 
     void copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
-                        DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) override;
+                        DiskPtr destination_disk, const String & destination_path, WriteMode write_mode,
+                        const CopyFileToDiskWrapper & wrapper) override;
 
 private:
     const std::filesystem::path root_path;
