@@ -17,6 +17,7 @@
 #include <Common/assert_cast.h>
 #include <Common/HashTable/Hash.h>
 #include <base/arithmeticOverflow.h>
+#include <base/unaligned.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <algorithm>
@@ -56,6 +57,33 @@ namespace
         temporary->getDataPtr() = IColumn::mutate(std::move(nested));
         temporary->filter(filt);
         nested = std::move(temporary->getDataPtr());
+    }
+
+    /// Elements of an empty tuple, of a tuple of them, or of a dummy column hold no data: they compare equal, have no size and add nothing to a hash.
+    bool elementsHoldNoData(const IColumn & data)
+    {
+        if (data.isDummy())
+            return true;
+        const auto * tuple = typeid_cast<const ColumnTuple *>(&data);
+        return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsHoldNoData(*column); });
+    }
+
+    /// Walking a short array costs less than the check, which runs for every row.
+    bool elementsCanBeSkipped(size_t array_size, const IColumn & data)
+    {
+        return array_size > 4 && elementsHoldNoData(data);
+    }
+
+    /// Elements of an empty tuple, of a dummy column, of a `Nullable` of them without a null map, or of a tuple of them
+    /// take no memory and all serialize to the same bytes.
+    bool elementsSerializeToSameBytes(const IColumn & data)
+    {
+        if (data.isDummy())
+            return true;
+        if (const auto * nullable = typeid_cast<const ColumnNullable *>(&data))
+            return !nullable->hasNullMap() && elementsSerializeToSameBytes(nullable->getNestedColumn());
+        const auto * tuple = typeid_cast<const ColumnTuple *>(&data);
+        return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsSerializeToSameBytes(*column); });
     }
 }
 
@@ -112,7 +140,8 @@ ColumnPtr gatherArrayRows(
             const size_t size = offsets_data[row] - offset;
             if (size == 1)
             {
-                *out++ = static_cast<Index>(offset);
+                *out = static_cast<Index>(offset);
+                ++out;
                 continue;
             }
             for (size_t j = 0; j < size; ++j)
@@ -483,7 +512,7 @@ void ColumnArray::insertData(const char * pos, size_t length)
     if (length)
     {
         const char * end = pos + length;
-        for (; pos + field_size <= end; pos += field_size, ++elems)
+        for (; static_cast<size_t>(end - pos) >= field_size; pos += field_size, ++elems)
             data->insertData(pos, field_size);
 
         if (pos != end)
@@ -501,9 +530,32 @@ ColumnArray::serializeValueIntoArena(size_t n, Arena & arena, char const *& begi
     size_t offset = offsetAt(n);
 
     char * pos = arena.allocContinue(sizeof(array_size), begin);
-    memcpy(pos, &array_size, sizeof(array_size));
+    unalignedStoreLittleEndian<size_t>(pos, array_size);
 
     std::string_view res(pos, sizeof(array_size));
+
+    /// An array can hold up to 2^64 - 1 such elements.
+    if (array_size > 1 && elementsSerializeToSameBytes(getData()))
+    {
+        auto element = getData().serializeValueIntoArena(offset, arena, begin, settings);
+        size_t rest_size = 0;
+        if (common::mulOverflow(array_size - 1, element.size(), rest_size))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                "Cannot serialize an array of {} elements of {} bytes each: its size does not fit in 64 bits",
+                array_size, element.size());
+
+        char * rest = arena.allocContinue(rest_size, begin);
+        const char * first = rest - element.size();
+        for (size_t copied = 0; copied < rest_size;)
+        {
+            const size_t bytes = std::min(element.size() + copied, rest_size - copied);
+            memcpy(rest + copied, first, bytes);
+            copied += bytes;
+        }
+
+        const size_t total_size = res.size() + element.size() + rest_size;
+        return {rest + rest_size - total_size, total_size};
+    }
 
     for (size_t i = 0; i < array_size; ++i)
     {
@@ -519,7 +571,7 @@ char * ColumnArray::serializeValueIntoMemory(size_t n, char * memory, const ICol
     size_t array_size = sizeAt(n);
     size_t offset = offsetAt(n);
 
-    memcpy(memory, &array_size, sizeof(array_size));
+    unalignedStoreLittleEndian<size_t>(memory, array_size);
     memory += sizeof(array_size);
     for (size_t i = 0; i < array_size; ++i)
         memory = getData().serializeValueIntoMemory(offset + i, memory, settings);
@@ -532,6 +584,10 @@ std::optional<size_t> ColumnArray::getSerializedValueSize(size_t n, const IColum
 
     size_t pos = offsets_data[static_cast<ssize_t>(n) - 1];
     size_t end = offsets_data[n];
+
+    /// Not summed: there can be up to 2^64 - 1 such elements, and `serializeValueIntoArena` writes them at once.
+    if (pos != end && elementsSerializeToSameBytes(getData()))
+        return std::nullopt;
 
     size_t res = sizeof(offsets_data[0]);
     for (; pos < end; ++pos)
@@ -563,6 +619,9 @@ void ColumnArray::updateHashWithValue(size_t n, SipHash & hash) const
     size_t offset = offsetAt(n);
 
     hash.update(array_size);
+    /// An array of empty tuples can hold up to 2^64 - 1 of them in no memory.
+    if (elementsCanBeSkipped(array_size, getData()))
+        return;
     for (size_t i = 0; i < array_size; ++i)
         getData().updateHashWithValue(offset + i, hash);
 }
@@ -786,6 +845,8 @@ int ColumnArray::compareAtImpl(size_t n, size_t m, const IColumn & rhs_, int nan
     size_t lhs_size = sizeAt(n);
     size_t rhs_size = rhs.sizeAt(m);
     size_t min_size = std::min(lhs_size, rhs_size);
+    if (elementsCanBeSkipped(min_size, getData()))
+        min_size = 0;
     for (size_t i = 0; i < min_size; ++i)
     {
         int res = 0;
@@ -921,6 +982,8 @@ size_t ColumnArray::byteSizeAt(size_t n) const
         /// Per-value accounting can include overhead beyond the contiguous payload.
         return res + array_size * getData().byteSizeAt(pos);
     }
+    if (elementsCanBeSkipped(array_size, getData()))
+        return res;
 
     for (; pos < end; ++pos)
         res += getData().byteSizeAt(pos);
@@ -1611,7 +1674,8 @@ void ColumnArray::filterString(FilterView filt)
             }
 
             prev_res_offset += array_size;
-            src_offsets[prev_res_array_offset++] = prev_res_offset;
+            src_offsets[prev_res_array_offset] = prev_res_offset;
+            ++prev_res_array_offset;
         }
 
         if (array_size)
@@ -1696,7 +1760,8 @@ void ColumnArray::filterTuple(FilterView filt)
         if (filt[i])
         {
             current_offset += res_offsets[i] - prev_offset;
-            res_offsets[offset_size++] = current_offset;
+            res_offsets[offset_size] = current_offset;
+            ++offset_size;
         }
         prev_offset = res_offsets[i];
     }
@@ -1811,7 +1876,8 @@ void ColumnArray::filterGeneric(FilterView filt)
         if (filt[i])
         {
             current_offset += res_offsets[i] - prev_offset;
-            res_offsets[offset_size++] = current_offset;
+            res_offsets[offset_size] = current_offset;
+            ++offset_size;
         }
 
         prev_offset = res_offsets[i];
@@ -2262,7 +2328,7 @@ void ColumnArray::takeExactDynamicStructureFrom(const IColumn & source)
     data->takeExactDynamicStructureFrom(source_array->getData());
 }
 
-void ColumnArray::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnArray::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
@@ -2281,7 +2347,7 @@ void ColumnArray::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<C
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Data column is invalid");
 
-    data->takeOrCalculateStatisticsFrom(nested_source_columns);
+    data->takeOrCalculateStatisticsFrom(nested_source_columns, settings);
 }
 
 ColumnPlanes ColumnArray::getPlanes() const

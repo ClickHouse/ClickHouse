@@ -7,8 +7,9 @@ OneLake, Databricks authentication and their catalog-specific metadata) is check
   materialized views over them, and writes into the Iceberg table. It is then restarted on the new binary with the
   same metadata: everything must load, return the same results, and accept new writes and DDL.
 * An old and a new server form one cluster: parallel replicas over a catalog table and `icebergS3Cluster` must
-  return the single-node result, an Iceberg table written by one version must be readable by the other, and a
-  distributed `INSERT ... SELECT FROM s3Cluster` must apply the `DEFAULT` expressions of the destination.
+  return the single-node result, a file must not be split for an old replica, an Iceberg table written by one version
+  must be readable by the other, and a distributed `INSERT ... SELECT FROM s3Cluster` must apply the `DEFAULT`
+  expressions of the destination.
 
 The old version is the release line that ClickHouse Cloud services upgrade from, taken from the public
 `clickhouse/clickhouse-server` image: the private Cloud builds are not published as images, and the data lake code
@@ -271,6 +272,77 @@ def test_mixed_version_reads(started_cluster, catalog_table):
 
     for node in (node_old, node_new):
         node.query(f"DROP DATABASE {database}")
+
+
+def test_mixed_version_no_split_for_old_replica(started_cluster):
+    """A file is not split when a replica of the cluster is old.
+
+    The old version keeps the row count of `count()` and the query condition cache per file, so a part of a file would
+    give wrong results. Each replica reads whole files, and the initiator reads no footer to split them.
+    """
+    suffix = uuid.uuid4().hex[:8]
+    path = f"{MINIO_URL}/iceberg-data/no_split_{suffix}/"
+    credentials = f"'{minio_access_key}', '{minio_secret_key}'"
+    node_new.query(
+        f"CREATE TABLE no_split_{suffix} (id Int64, s String) ENGINE = IcebergS3('{path}', {credentials}) "
+        "SETTINGS output_format_parquet_row_group_size = 1500"
+    )
+    for i in range(2):
+        node_new.query(
+            f"INSERT INTO no_split_{suffix} SELECT number + {i} * 5000, toString(number) FROM numbers(5000)",
+            settings={"allow_insert_into_iceberg": 1, "max_insert_threads": 1},
+        )
+    files_metadata = f"s3('{path}data/*.parquet', {credentials}, 'ParquetMetadata')"
+    files = int(node_new.query(f"SELECT count() FROM {files_metadata}"))
+    row_groups = int(node_new.query(f"SELECT sum(num_row_groups) FROM {files_metadata}"))
+    assert row_groups > files
+
+    settings = {"cluster_table_function_split_granularity": "bucket", "cluster_table_function_buckets_batch_size": 1, "use_parquet_metadata_cache": 1}
+    check = "SELECT count(), sum(id), sum(length(s))"
+    expected = node_new.query(f"{check} FROM icebergS3('{path}', {credentials})")
+    expected_count = node_new.query(f"SELECT count() FROM s3('{path}data/*.parquet', {credentials}, 'Parquet')")
+    for cluster_name in ("only_old", "mixed_replicas"):
+        query_id = f"no_split_{suffix}_{cluster_name}"
+        assert (
+            node_new.query(
+                f"{check} FROM icebergS3Cluster('{cluster_name}', '{path}', {credentials})",
+                query_id=query_id,
+                settings=settings,
+            )
+            == expected
+        ), cluster_name
+
+        # The second run reads the row count of each file from the cache of the old replica.
+        for _ in range(2):
+            assert (
+                node_new.query(
+                    f"SELECT count() FROM s3Cluster('{cluster_name}', '{path}data/*.parquet', {credentials}, 'Parquet')",
+                    settings=settings,
+                )
+                == expected_count
+            ), cluster_name
+
+        for node in (node_new, node_old):
+            node.query("SYSTEM FLUSH LOGS")
+        footers = int(
+            node_new.query(
+                "SELECT ProfileEvents['ParquetMetadataCacheMisses'] + ProfileEvents['ParquetMetadataCacheHits'] "
+                f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+            )
+        )
+        assert footers == 0, cluster_name
+        tasks = sum(
+            int(
+                node.query(
+                    "SELECT sum(ProfileEvents['EngineFileLikeReadFiles']) FROM system.query_log "
+                    f"WHERE initial_query_id = '{query_id}' AND NOT is_initial_query AND type = 'QueryFinish'"
+                )
+            )
+            for node in (node_new, node_old)
+        )
+        assert tasks == files, cluster_name
+
+    node_new.query(f"DROP TABLE no_split_{suffix}")
 
 
 def test_mixed_version_insert_select_defaults(started_cluster):

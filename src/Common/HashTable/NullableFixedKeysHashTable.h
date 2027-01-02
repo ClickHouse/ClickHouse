@@ -14,8 +14,9 @@
 #include <bit>
 #include <cstring>
 #include <limits>
-#include <utility>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 
 
 template <typename Narrow, typename TMapped, typename NarrowHash, typename Allocator, size_t bits_for_bucket>
@@ -387,7 +388,7 @@ public:
     }
 
     template <typename Func>
-    void ALWAYS_INLINE forEachMapped([[maybe_unused]] Func && func)
+    void ALWAYS_INLINE forEachMapped(Func && func)
     {
         if constexpr (is_set)
             return;
@@ -438,13 +439,10 @@ public:
         func(lhs.subs[1], rhs.subs[1]);
     }
 
-    /// The key classes in `forEachCellWithHash` order: the keys without a NULL, then the keys with one.
-    static constexpr size_t NUM_SUBMAPS = 2;
+    /// The cell types in `forEachCellWithHash` order: the keys without a NULL, then the keys with one.
+    using CellsByKeyClass = std::tuple<typename T0::cell_type, typename T0::cell_type>;
 
-    template <size_t key_class>
-    using SubmapCell = typename T0::cell_type;
-
-    /// `key_class` is a `std::integral_constant`, and `hash` is what `hash` computes for the cell's key.
+    /// Calls `func(key_class, cell, hash)` for every cell. The key class is a compile-time index into `CellsByKeyClass`.
     template <typename Func>
     void ALWAYS_INLINE forEachCellWithHash(Func && func)
     {
@@ -455,9 +453,9 @@ public:
     }
 
     template <size_t key_class>
-    static Key ALWAYS_INLINE iteratedKey(const SubmapCell<key_class> & cell)
+    static Key ALWAYS_INLINE iteratedKey(const std::tuple_element_t<key_class, CellsByKeyClass> & cell)
     {
-        return Key{SubmapCell<key_class>::getKey(cell.getValue()), static_cast<UInt8>(key_class)};
+        return Key{cell.getKey(), static_cast<UInt8>(key_class)};
     }
 
     void ALWAYS_INLINE emplaceIteratedKey(const Key & key, LookupResult & it, bool & inserted, size_t hash_value)

@@ -80,6 +80,8 @@ public:
     TypeIndex getDataType() const override { return nested_column->getDataType(); }
     MutableColumnPtr cloneResized(size_t new_size) const override;
     MutableColumnPtr cloneEmpty() const override;
+    /// A copy with only the rows of the nested column the indexes refer to, if they are at most a quarter of them, else nullptr.
+    MutableColumnPtr cloneReferencedRowsIfFew() const;
     size_t size() const override { return indexes.getIndexes()->size(); }
     bool isDefaultAt(size_t n) const override;
     bool isNullAt(size_t n) const override;
@@ -205,7 +207,7 @@ public:
     void chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
     void fixDynamicStructure() override { nested_column->fixDynamicStructure(); }
     bool hasStatistics() const override { return nested_column->hasStatistics(); }
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
+    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings) override;
 
     const ColumnIndex & getIndexes() const { return indexes; }
     ColumnIndex & getIndexes() { return indexes; }

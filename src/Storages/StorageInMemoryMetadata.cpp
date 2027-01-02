@@ -12,6 +12,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
@@ -32,6 +33,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsBool use_query_condition_cache;
     extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
@@ -237,6 +239,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
     new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
     new_context->setIsExplain(context->isExplain());
+    if (context->isExplainWhatIf())
+        new_context->setExplainWhatIf();
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
@@ -342,6 +346,10 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
     restrictSQLSecurityOverriddenSettings(*new_context);
+
+    disableQueryConditionCacheIfSaltChanged(
+        *new_context, queryConditionCacheSettingsSalt(context->getSettingsRef()), context->getSettingsRef()[Setting::use_query_condition_cache]);
+
     return new_context;
 }
 
@@ -896,8 +904,8 @@ Field StorageInMemoryMetadata::getSettingChange(const String & setting_name) con
 
     const auto settings_changes_ast = getSettingsChanges();
     const auto & changes = settings_changes_ast->as<const ASTSetQuery &>().changes;
-    auto it = std::ranges::find_if(changes, [&setting_name](const SettingChange & change) { return change.name == setting_name; });
-    return it != changes.end() ? it->value : Field();
+    auto it = std::ranges::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == setting_name; });
+    return it != changes.rend() ? it->value : Field();
 }
 
 const SelectQueryDescription & StorageInMemoryMetadata::getSelectQuery() const

@@ -169,6 +169,14 @@ public:
 
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
 
+    std::unique_ptr<BlockAllocation> allocateUniqueKeyBlock(
+        IMergeTreeDataPart & part, const std::vector<DeduplicationHash> & deduplication_hashes, const MergeTreeTransactionPtr & txn) override;
+    void publishUniqueKeyPart(
+        MutableDataPartPtr & part,
+        const std::vector<DeduplicationHash> & deduplication_hashes,
+        const MergeTreeTransactionPtr & txn,
+        const ContextPtr & context) override;
+
     /// Called when the deferred fsync of an inserted part failed, see `DeferredPartsSync`. Its data may not be durable,
     /// so the part is moved to `detached` with the prefix `fsync-failed`, and it is removed from the deduplication log,
     /// so that a retry of the insert writes the data again, even after a restart of the server.
@@ -327,12 +335,14 @@ private:
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).
       * The merge runs on this thread for the query of `query_thread_group`, which gets the counters of the merge.
       * Returns true if merge is finished successfully.
+      * `deduplicate_metadata_snapshot` is the structure `deduplicate_by_columns` were resolved and the projections checked against.
       */
     bool merge(
             bool aggressive,
             const String & partition_id,
             bool final, bool deduplicate,
             const Names & deduplicate_by_columns,
+            const StorageMetadataPtr & deduplicate_metadata_snapshot,
             bool cleanup,
             const MergeTreeTransactionPtr & txn,
             const ThreadGroupPtr & query_thread_group,
@@ -398,11 +408,14 @@ private:
     friend class MergeTreeMergePredicate;
     friend struct PlainCommittingBlockHolder;
 
+    /// `metadata_snapshot` is re-read when the selection waits for running merges (`OPTIMIZE ... FINAL`).
+    /// If `deduplicate_metadata_snapshot` is set, no merge is selected when the columns or projections of `metadata_snapshot` differ from it.
     std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> selectPartsToMerge(
-        const StorageMetadataPtr & metadata_snapshot,
+        StorageMetadataPtr & metadata_snapshot,
         bool aggressive,
         const String & partition_id,
         bool final,
+        const StorageMetadataPtr & deduplicate_metadata_snapshot,
         TableLockHolder & table_lock_holder,
         std::unique_lock<std::mutex> & lock,
         const MergeTreeTransactionPtr & txn,
@@ -421,6 +434,9 @@ private:
     /// Returns 0 if there is no such mutation in active status.
     UInt64 getCurrentMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
     UInt64 getNextMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
+
+    /// Whether none of `mutation_ids` was removed from `current_mutations_by_version`, e.g. by `KILL MUTATION`.
+    bool areMutationsRegistered(const Strings & mutation_ids) const;
 
     /// A merge writes its result with the column names of the current metadata, so it materializes
     /// every pending metadata mutation (`RENAME COLUMN`, `DROP COLUMN`) by itself. Returns the
@@ -465,6 +481,12 @@ private:
 
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr context) override;
+
+    /// Throws if the table has a non-adaptive part, in any state or detached. Such a part takes its granule size from
+    /// `index_granularity` whenever it is loaded, so the setting cannot change under it. Called under
+    /// `lockOperationsWithParts`, which `ATTACH`, `REPLACE` and `MOVE PARTITION` hold.
+    void checkNoNonAdaptivePartsForGranularityChange() const;
+
     bool partIsAssignedToBackgroundOperation(const DataPartPtr & part) const override;
     /// Update mutation entries after part mutation execution. May reset old
     /// errors if mutation was successful. Otherwise update last_failed* fields
@@ -590,13 +612,14 @@ private:
     /// cleanup iteration re-checks it to fail closed even when the stop callback is delayed.
     bool canRunDestructiveCleanup() const override;
 
+    /// Makes the result `part` of a merge or mutation Active under `txn`, retiring `source_parts`.
+    void publishUniqueKeyMerge(
+        MutableDataPartPtr & part, const DataPartsVector & source_parts, const MergeTreeTransactionPtr & txn);
+
     friend class MergeTreeSink;
     friend class MergeTreeSinkPatch;
     friend class MergeTreeData;
     friend class MergePlainMergeTreeTask;
-    /// Publishes a unique-key merge, so it needs the same reach as `MergePlainMergeTreeTask`:
-    /// the rename runs inside the commit's critical section.
-    friend class UniqueKeyTxnCommit;
     friend class MutatePlainMergeTreeTask;
     friend class MergeTreeCleanupThread;
 
@@ -611,7 +634,9 @@ private:
             std::lock_guard lock(mutex);
             if (it == parts.end())
                 return nullptr;
-            return *(it++);
+            DataPartPtr res = *it;
+            ++it;
+            return res;
         }
 
         size_t size() const override

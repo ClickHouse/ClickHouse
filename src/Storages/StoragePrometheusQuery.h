@@ -8,7 +8,7 @@
 namespace DB
 {
 
-/// Represents a storage for table function prometheusQuery().
+/// Represents a storage for table function `prometheusQuery`.
 class StoragePrometheusQuery : public StorageWithCommonVirtualColumns
 {
 public:
@@ -18,16 +18,11 @@ public:
         PrometheusQueryEvaluationSettings evaluation_settings;
     };
 
-    static Configuration getConfiguration(ASTs & args, const ContextPtr & context, bool over_range);
-
     StoragePrometheusQuery(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);
 
     std::string getName() const override { return "PrometheusQuery"; }
 
     static VirtualColumnsDescription createVirtuals();
-
-    /// Sets the settings the SQL generated from a PromQL query relies on in the context the query is executed with.
-    static void applySettingsForPrometheusQuery(Context & context);
 
     void readImpl(
         QueryPlan & query_plan,

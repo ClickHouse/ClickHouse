@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <base/pathToString.h>
 #include <memory>
 #include <Columns/ColumnConst.h>
@@ -38,6 +39,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/intExp.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -98,6 +100,8 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool add_implicit_is_deleted_column_constraint_for_replacing_engine;
+    extern const MergeTreeSettingsBool add_implicit_sign_column_constraint_for_collapsing_engine;
     extern const MergeTreeSettingsBool assign_part_uuids;
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
     extern const MergeTreeSettingsBool fsync_after_insert;
@@ -123,6 +127,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_PARTS;
     extern const int NOT_ENOUGH_SPACE;
@@ -130,6 +135,42 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// Rejects invalid values of the `sign` column of `CollapsingMergeTree` and `VersionedCollapsingMergeTree` and of the
+/// `is_deleted` column of `ReplacingMergeTree`. The insert-time merge (`optimize_on_insert`) rejects them too, except for
+/// `VersionedCollapsingMergeTree`, but it can be disabled, and background merges keep such rows or fail on them.
+void checkSignAndIsDeletedColumns(const Block & block, const MergeTreeData::MergingParams & merging_params, const MergeTreeSettings & settings)
+{
+    if ((merging_params.mode == MergeTreeData::MergingParams::Collapsing
+            || merging_params.mode == MergeTreeData::MergingParams::VersionedCollapsing)
+        && settings[MergeTreeSetting::add_implicit_sign_column_constraint_for_collapsing_engine])
+    {
+        const auto column = block.getColumnOrSubcolumnByName(merging_params.sign_column).column->convertToFullIfWrapped();
+        const auto & signs = assert_cast<const ColumnInt8 &>(*column).getData();
+        bool all_valid = true;
+        for (const Int8 sign : signs)
+            all_valid &= (sign == 1) | (sign == -1);
+        if (!all_valid)
+        {
+            const Int8 sign = *std::ranges::find_if(signs, [](Int8 value) { return value != 1 && value != -1; });
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect data: Sign = {} (must be 1 or -1).", static_cast<Int32>(sign));
+        }
+    }
+    else if (merging_params.mode == MergeTreeData::MergingParams::Replacing && !merging_params.is_deleted_column.empty()
+        && settings[MergeTreeSetting::add_implicit_is_deleted_column_constraint_for_replacing_engine])
+    {
+        const auto column = block.getColumnOrSubcolumnByName(merging_params.is_deleted_column).column->convertToFullIfWrapped();
+        const auto & values = assert_cast<const ColumnUInt8 &>(*column).getData();
+        UInt8 all_bits = 0;
+        for (const UInt8 value : values)
+            all_bits |= value;
+        if (all_bits > 1)
+        {
+            const UInt8 value = *std::ranges::find_if(values, [](UInt8 v) { return v > 1; });
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect data: is_deleted = {} (must be 1 or 0).", static_cast<UInt32>(value));
+        }
+    }
+}
 
 bool isOptimizeRowOrderExplicitlySet(const SettingsChanges & settings_changes)
 {
@@ -357,7 +398,7 @@ void updateTTLInfoConst(
 
 /// Computes ttls and updates ttl infos
 void updateTTL(
-    const ContextPtr context,
+    const ContextPtr & context,
     const TTLDescription & ttl_entry,
     IMergeTreeDataPart::TTLInfos & ttl_infos,
     MergeTreeDataPartTTLInfo & ttl_info,
@@ -365,6 +406,7 @@ void updateTTL(
     bool update_part_min_max_ttls,
     bool zero_ttl_never_expires)
 {
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto expr_and_set = ttl_entry.buildExpression(context);
     for (auto & subquery : expr_and_set.sets->getSubqueries())
         subquery->buildSetInplace(context);
@@ -467,6 +509,7 @@ void MergeTreeTemporaryPart::cancel()
         stream.stream->cancel();
         stream.finalizer.cancel();
     }
+    unique_key_index_writer.reset();
 
     /// The part is trying to delete leftovers here
     part.reset();
@@ -474,6 +517,13 @@ void MergeTreeTemporaryPart::cancel()
 
 void MergeTreeTemporaryPart::finalize()
 {
+    /// Before `checksums.txt`, so a crash cannot leave the checksum durable while the SST is not.
+    if (unique_key_index_writer)
+    {
+        unique_key_index_writer->waitFinished();
+        unique_key_index_writer.reset();
+    }
+
     for (auto & stream : streams)
         stream.finalizer.finish();
 
@@ -639,7 +689,7 @@ BlocksWithPartition MergeTreeDataWriter::splitBlockIntoParts(
 Block MergeTreeDataWriter::mergeBlock(
     Block && block,
     const StorageMetadataPtr & metadata_snapshot,
-    SortDescription sort_description,
+    const SortDescription & sort_description_by_names,
     IColumn::Permutation *& permutation,
     const MergeTreeData::MergingParams & merging_params)
 {
@@ -661,6 +711,11 @@ Block MergeTreeDataWriter::mergeBlock(
     /// duplicate rows of a materialized view block. Merging algorithms do not expect an empty input.
     if (block_size == 0)
         return *header;
+
+    /// A plain `MergeTree` merges nothing here, and its sorting key can name subcolumns, which the block does not have.
+    PositionalSortDescription sort_description;
+    if (merging_params.mode != MergeTreeData::MergingParams::Ordinary)
+        sort_description = bindSortDescription(sort_description_by_names, *header);
 
     auto get_merging_algorithm = [&]() -> std::shared_ptr<IMergingAlgorithm>
     {
@@ -912,6 +967,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     ExpressionActionsPtr expr_after_merge;
     if (optimize_on_insert)
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         is_computed_before_merge = [&](const String & name) { return block.has(name); };
         expr_after_merge = data.getSkipIndicesExpression(metadata_snapshot, indices, std::not_fn(is_computed_before_merge));
     }
@@ -919,6 +975,8 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// If we need to calculate some columns to sort.
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
+        /// The table's expressions are computed in the time zone of background merges, which recompute them.
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, indices, is_computed_before_merge);
         addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
         expr->execute(block);
@@ -972,10 +1030,15 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         perm_ptr = &perm;
     }
 
+    if (!new_part_info.isPatch())
+        checkSignAndIsDeletedColumns(block, data.merging_params, *data_settings);
+
     if (optimize_on_insert)
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterMergingBlocksMicroseconds);
         block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
+        data.merging_params.checkNestedArraySizes(block, columns, *data_settings);
 
         /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
         /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
@@ -985,6 +1048,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
 
     if (expr_after_merge)
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         /// Sorting key expressions and subcolumns computed before the merge are computed again from the merged rows,
         /// as in a background merge.
         for (const auto * output : expr_after_merge->getActionsDAG().getOutputs())
@@ -1262,14 +1326,14 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     Block permuted_columns_cache;
     out->writeWithPermutation(block, perm_ptr, &permuted_columns_cache);
 
-    /// Write the `unique_key_index.sst` in one step: `writeDenseIndexOnInsert`
+    /// Write the `unique_key_index.sst`: `writeDenseIndexOnInsert`
     /// records its checksum in `gathered_data.checksums` (so it is covered by
-    /// `CHECK TABLE`, part-size accounting, backup and fetches) and finalizes +
-    /// optionally fsyncs the file inline - before `checksums.txt` is written,
-    /// so a crash cannot leave the checksum durable while the SST is not.
+    /// `CHECK TABLE`, part-size accounting, backup and fetches) and starts its
+    /// upload; `MergeTreeTemporaryPart::finalize` waits for it.
+    std::unique_ptr<SSTIndexWriter> unique_key_index_writer;
     if (metadata_snapshot->hasUniqueKey())
     {
-        SSTIndexWriter::writeDenseIndexOnInsert(
+        unique_key_index_writer = SSTIndexWriter::writeDenseIndexOnInsert(
             *data_part_storage,
             unique_keys,
             gathered_data.checksums,
@@ -1288,6 +1352,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
 
             Block projection_block;
             {
+                SessionTimezoneBlockerInThread session_timezone_blocker;
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
                 Block projection_input;
                 for (const auto & name : projection.required_columns)
@@ -1343,6 +1408,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         (*data_settings)[MergeTreeSetting::fsync_after_insert] && !defer_fsync);
 
     temp_part->part = new_data_part;
+    temp_part->unique_key_index_writer = std::move(unique_key_index_writer);
     temp_part->streams.emplace_back(MergeTreeTemporaryPart::Stream{.stream = std::move(out), .finalizer = std::move(finalizer)});
     if (metadata_snapshot->hasUniqueKey() && perm_ptr)
         temp_part->sort_permutation = std::move(perm);
@@ -1420,6 +1486,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     /// If we need to calculate some columns to sort.
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, {});
         addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
         expr->execute(block);

@@ -7,6 +7,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Functions/FunctionsComparison.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/convertFieldToType.h>
@@ -177,11 +179,34 @@ VortexExpressionPtr makeNot(const VortexExpressionPtr & child)
 
 }
 
+const FormatSettings * getComparisonFormatSettings(std::span<const ActionsDAG * const> filters)
+{
+    const ComparisonParams * params = nullptr;
+    for (const auto * filter : filters)
+    {
+        for (const auto & node : filter->getNodes())
+        {
+            if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base
+                || !comparisonOperatorFromFunctionName(node.function_base->getName()))
+                continue;
+            const ComparisonParams * node_params = node.function_base->getComparisonParams();
+            if (!node_params)
+                return nullptr;
+            if (!params)
+                params = node_params;
+            else if (node_params->format_settings_hash != params->format_settings_hash
+                || node_params->format_settings.date_time_input_format != params->format_settings.date_time_input_format)
+                return nullptr;
+        }
+    }
+    return params ? &params->format_settings : nullptr;
+}
+
 VortexExpressionConverter::VortexExpressionConverter(
     const Block & header_,
     const ArrowIPC::ArrowSchema & file_schema_,
     const FormatSettings & format_settings_,
-    const FormatSettings & comparison_format_settings_,
+    const FormatSettings * comparison_format_settings_,
     const ColumnNameMap * file_column_names_)
     : header(header_)
     , file_schema(file_schema_)
@@ -629,7 +654,9 @@ VortexExpressionPtr VortexExpressionConverter::tryConvertTopKThreshold(const For
         return nullptr;
     /// Floating-point values the scan orders differently, see `makeFloatComparison`.
     const DataTypePtr & type = header_column->type;
-    if (!type->equals(*tracker->getDataType()) || !(isNativeInteger(type) || isDateOrDate32OrDateTimeOrDateTime64(type)))
+    /// Both Utf8 and Binary compare bytes. The scan filters individual rows and cannot apply a collation.
+    const bool string_threshold = isString(type) && top_k_filter.filter_rows && !tracker->getCollator();
+    if (!type->equals(*tracker->getDataType()) || !(isNativeInteger(type) || isDateOrDate32OrDateTimeOrDateTime64(type) || string_threshold))
         return nullptr;
     const bool date_time_seconds = isDateTime(type) && fileType(field->type) == FileType::Timestamp
         && field->type.unit == ArrowIPC::flatbuf::TimeUnit_SECOND;
@@ -758,7 +785,9 @@ VortexExpressionPtr VortexExpressionConverter::convertComparison(const RPNBuilde
     /// `'20200101'` as different timestamps. A string the comparison cannot parse is not pushed.
     if (constant_type && isString(constant_type) && !isString(column->cmp_type))
     {
-        value = tryConvertFieldToType(value, *column->cmp_type, constant_type.get(), comparison_format_settings);
+        if (!comparison_format_settings)
+            return nullptr;
+        value = tryConvertFieldToType(value, *column->cmp_type, constant_type.get(), *comparison_format_settings);
         if (value.isNull())
             return nullptr;
         value_type = column->cmp_type;
@@ -929,8 +958,10 @@ VortexExpressionPtr VortexExpressionConverter::convertLike(const RPNBuilderFunct
     if (!node.getArgumentAt(1).tryGetConstant(pattern, pattern_type) || pattern.getType() != Field::Types::String)
         return nullptr;
 
+    /// A non-string haystack (with `allow_implicit_string_conversion_in_like`) is matched by its
+    /// textual representation, which a range over the column's own values does not express.
     auto column = resolveColumn(node.getArgumentAt(0), TypeMatch::Required);
-    if (!column)
+    if (!column || !isString(column->cmp_type))
         return nullptr;
 
     /// `NOT LIKE` is exact only with a perfect prefix.

@@ -81,7 +81,11 @@ public:
     [[nodiscard]] const Key & current() const { return *position; }
 
     /// Takes the current key and returns whether the chain has another.
-    bool advance() { return ++position != end || readBatch(); } /// Reads the next batch when this one ends
+    bool advance()
+    {
+        ++position;
+        return position != end || readBatch(); /// Reads the next batch when this one ends
+    }
 
     /// Passes the keys that the merge has not taken, which ascend without repeats, to `out`, and returns
     /// false once `out` stops the merge.

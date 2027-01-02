@@ -72,6 +72,8 @@ public:
 
     DictionaryKeyType getKeyType() const override { return DictionaryKeyType::Complex; }
 
+    DictionarySpecialKeyType getSpecialKeyType() const override { return DictionarySpecialKeyType::Pattern; }
+
     void convertKeyColumns(Columns & key_columns, DataTypes & key_types) const override;
 
     ColumnPtr getColumn(
@@ -205,7 +207,7 @@ private:
         const Attribute & attribute, const Columns & key_columns, ValueSetter && set_value, IColumn::Filter & default_mask) const;
 
     template <typename T>
-    void setAttributeValueImpl(Attribute & attribute, const T value); /// NOLINT
+    void setAttributeValueImpl(Attribute & attribute, const T & value);
 
     void setAttributeValue(Attribute & attribute, const Field & value);
 

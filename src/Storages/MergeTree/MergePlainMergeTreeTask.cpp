@@ -137,7 +137,7 @@ void MergePlainMergeTreeTask::prepare()
     if (metadata_snapshot->hasUniqueKey())
     {
         const MergeTreeTransactionPtr query_txn = txn_holder.getTransaction() ? nullptr : txn;
-        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE", future_part->parts);
+        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE");
         txn = txn_holder.getTransaction();
     }
 
@@ -204,8 +204,11 @@ void MergePlainMergeTreeTask::finish()
             {.transaction = txn_holder,
             .source_parts = future_part->parts,
             .merged_part = new_part,
-            .read_snapshot = merge_task->getDeleteBitmapSnapshot(),
-            .merged_part_offsets = merge_task->getUniqueKeyMergedPartOffsets()});
+            .merge_task = merge_task.get(),
+            .publish = [&](const MergeTreeTransactionPtr & commit_txn)
+            {
+                storage.publishUniqueKeyMerge(new_part, future_part->parts, commit_txn);
+            }});
         /// Committed or rolled back already, so the commit below is the stock path's alone.
         txn_holder = {};
     }

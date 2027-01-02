@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for SAMPLE Clause'
 sidebarTitle: 'SAMPLE'
-slug: /sql-reference/statements/select/sample
 title: 'SAMPLE'
 doc_type: 'reference'
 ---
@@ -53,10 +52,10 @@ In a `SAMPLE k` clause, the sample is taken from the `k` fraction of data. The e
 SELECT
     Title,
     count() * 10 AS PageViews
-FROM hits_distributed
+FROM datasets.metrica_hits
 SAMPLE 0.1
 WHERE
-    CounterID = 34
+    CounterID = 170282
 GROUP BY Title
 ORDER BY PageViews DESC LIMIT 1000
 ```
@@ -75,28 +74,28 @@ When using the `SAMPLE n` clause, you do not know which relative percent of data
 
 The `_sample_factor` column contains relative coefficients that are calculated dynamically. This column is created automatically when you [create](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table) a table with the specified sampling key. The usage examples of the `_sample_factor` column are shown below.
 
-Let's consider the table `visits`, which contains the statistics about site visits. The first example shows how to calculate the number of page views:
+Let's consider the table `datasets.metrica_visits`, which contains the statistics about site visits. The first example shows how to calculate the number of page views:
 
 ```sql
 SELECT sum(PageViews * _sample_factor)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 The next example shows how to calculate the total number of visits:
 
 ```sql
 SELECT sum(_sample_factor)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 The example below shows how to calculate the average session duration. Note that you do not need to use the relative coefficient to calculate the average values.
 
 ```sql
 SELECT avg(Duration)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 ## SAMPLE K OFFSET M {#sample-k-offset-m}

@@ -48,7 +48,7 @@ AggregatedDataVariants::~AggregatedDataVariants()
 }
 
 template <typename Method>
-auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
+static auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
 {
     if constexpr (requires { Method::Data::keeps_keys_with_null_apart; })
     {
@@ -119,7 +119,7 @@ size_t AggregatedDataVariants::size() const
 }
 
 template <typename Method>
-size_t sizeWithEmptyStringOf(const Method & method)
+static size_t sizeWithEmptyStringOf(const Method & method)
 {
     if constexpr (is_keys_and_packed_string<typename Method::Data::key_type>)
         return method.data.sizeWithEmptyString();
@@ -357,24 +357,11 @@ AggregatedDataVariants::Type AggregatedDataVariants::serializedMethodOfKeysAndPa
     }
 }
 
-void AggregatedDataVariants::resetToSingleLevel()
+void AggregatedDataVariants::replaceWithEmpty()
 {
-    chassert(!hasData());
-    switch (type)
-    {
-#define M(NAME) \
-        case Type::NAME ## _two_level: \
-            init(Type::NAME); \
-            (NAME ## _two_level).reset(); \
-            break;
-
-        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
-
-    #undef M
-
-        default:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong data variant passed.");
-    }
+    init(type);
+    aggregates_pools = Arenas(1, std::make_shared<Arena>());
+    aggregates_pool = aggregates_pools.back().get();
 }
 
 void AggregatedDataVariants::convertToTwoLevel()
@@ -486,10 +473,9 @@ HashMethodContextPtr AggregatedDataVariants::createCache(Type type, const HashMe
     }
 }
 
-AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
-    const Block & header, const Names & keys, Sizes & out_key_sizes)
+AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(const DataTypes & key_types, Sizes & out_key_sizes)
 {
-    const size_t keys_size = keys.size();
+    const size_t keys_size = key_types.size();
 
     /// If no keys. All aggregating to single row.
     if (keys_size == 0)
@@ -501,10 +487,8 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
     bool has_nullable_key = false;
     bool has_low_cardinality = false;
 
-    for (const auto & key : keys)
+    for (DataTypePtr type : key_types)
     {
-        DataTypePtr type = header.getByName(key).type;
-
         if (type->lowCardinality())
         {
             has_low_cardinality = true;
@@ -557,7 +541,7 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
     /// strings of up to 15 bytes inline after 32 bits and of up to 11 bytes otherwise (see
     /// `KeysAndPackedString`). The string key is the one with value size 0. With a nullable key, a byte of
     /// null flags follows the values, with one bit per key. The Aggregator may remap this to a serialized
-    /// method (see `Params::enable_fixed_and_packed_string_keys`). `LowCardinality` keys take these methods
+    /// method (see `AggregationMethods::enable_fixed_and_packed_string_keys`). `LowCardinality` keys take these methods
     /// as well (see `HashMethodKeysAndPackedString`): with another method, the shards of a distributed query
     /// that store a column as `String` and as `LowCardinality(String)` would number the two-level buckets
     /// differently and return a group once per numbering.
@@ -734,7 +718,7 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
 
     /// If single string key - will use hash table with 16-byte packed string references. Strings that do not fit
     /// inline are stored separately in Arena. The Aggregator may remap this to the legacy `key_string` method
-    /// (see `Params::enable_packed_string_keys`).
+    /// (see `AggregationMethods::enable_packed_string_keys`).
     if (keys_size == 1 && isString(types_removed_nullable[0]))
     {
         if (has_low_cardinality)
