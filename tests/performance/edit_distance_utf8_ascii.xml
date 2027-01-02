@@ -1,0 +1,10 @@
+<test>
+    <!-- `editDistanceUTF8` and `editDistanceRatioUTF8` of ASCII strings use the byte implementation. -->
+    <query>SELECT avg(editDistanceUTF8(randomPrintableASCII(20), randomPrintableASCII(100))) FROM numbers(500000)</query>
+    <query>SELECT avg(editDistanceUTF8(randomPrintableASCII(100), randomPrintableASCII(101))) FROM numbers(300000)</query>
+    <query>SELECT avg(editDistanceUTF8(randomPrintableASCII(300), randomPrintableASCII(300))) FROM numbers(30000)</query>
+    <query>SELECT avg(editDistanceRatioUTF8(randomPrintableASCII(20), randomPrintableASCII(60))) FROM numbers(1000000)</query>
+    <query>SELECT sum(editDistanceUTF8(toString(intHash32(number)), toString(intHash32(number + 1)))) FROM numbers(2000000)</query>
+    <!-- Non-ASCII strings still take the UTF-8 path; the check for ASCII must not slow them down. -->
+    <query>SELECT avg(editDistanceUTF8(randomStringUTF8(20), randomStringUTF8(100))) FROM numbers(200000)</query>
+</test>

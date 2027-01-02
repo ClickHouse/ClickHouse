@@ -6,6 +6,7 @@
 #include <Functions/FunctionsStringSimilarity.h>
 #include <Common/BitHelpers.h>
 #include <Common/PODArray.h>
+#include <Common/StringUtils.h>
 #include <Common/TargetSpecific.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/iota.h>
@@ -674,6 +675,17 @@ struct ByteEditDistanceImpl
                 ErrorCodes::TOO_LARGE_STRING_SIZE,
                 "The string size is too big for function editDistance, should be at most {}",
                 max_string_size);
+
+        /// An ASCII string is valid UTF-8 whose code points are its bytes, so for two ASCII strings the UTF8 variant
+        /// gives the same distance and length as the byte variant. Use it to skip the decoding of both strings into
+        /// code points and the hash map of pattern masks. Check the shorter string first, which is cheaper to reject.
+        if constexpr (is_utf8)
+        {
+            const auto * shorter = reinterpret_cast<const UInt8 *>(haystack_size <= needle_size ? haystack : needle);
+            const auto * longer = reinterpret_cast<const UInt8 *>(haystack_size <= needle_size ? needle : haystack);
+            if (isAllASCII(shorter, std::min(haystack_size, needle_size)) && isAllASCII(longer, std::max(haystack_size, needle_size)))
+                return ByteEditDistanceImpl<false>::process(haystack, haystack_size, needle, needle_size, max_length);
+        }
 
         PaddedPODArray<UInt32> haystack_utf8;
         PaddedPODArray<UInt32> needle_utf8;
