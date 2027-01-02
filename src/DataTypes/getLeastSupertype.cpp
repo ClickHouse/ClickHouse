@@ -1113,6 +1113,19 @@ DataTypePtr promoteBoolForComparison(DataTypePtr common_type, const DataTypes & 
     return common_type;
 }
 
+DataTypePtr getLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right)
+{
+    const DataTypes types{left, right};
+    return promoteBoolForComparison(getLeastSupertype(types), types);
+}
+
+DataTypePtr tryGetLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right)
+{
+    const DataTypes types{left, right};
+    auto supertype = tryGetLeastSupertype(types);
+    return supertype ? promoteBoolForComparison(std::move(supertype), types) : nullptr;
+}
+
 template<>
 DataTypePtr getLeastSupertype<LeastSupertypeOnError::Dynamic>(const DataTypes & types)
 {

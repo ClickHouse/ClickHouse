@@ -62,6 +62,11 @@ DataTypePtr tryGetLeastSupertype(const DataTypes & types);
 /// in that place, so that a `Bool` and an integer are compared by value, as `=` does.
 DataTypePtr promoteBoolForComparison(DataTypePtr common_type, const DataTypes & types);
 
+/// The common type in which two values are compared, see `promoteBoolForComparison`.
+DataTypePtr getLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right);
+/// Same as above but return nullptr instead of throwing exception.
+DataTypePtr tryGetLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right);
+
 /// True if `getLeastSupertype(types, true)` and `getLeastSupertypeOrVariant(types, true)` resolve `types` to the lossy
 /// numeric supertype, i.e. there is no lossless common type and the lossy fallback applies.
 bool usesLossyNumericSupertype(const DataTypes & types);

@@ -1,0 +1,5 @@
+primary key	3	3	0	0
+partition key	3	3	0	0
+minmax index	3	3	0	0
+nullable primary key	3	3	0	0
+nullable primary key, null-safe	0	0	4	4

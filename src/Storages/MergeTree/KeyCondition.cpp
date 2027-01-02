@@ -2640,6 +2640,43 @@ static std::optional<FieldRef> applyFunction(const FunctionBasePtr & func, size_
     return FieldRef(field.columns, field.row_idx, result_idx);
 }
 
+/// Whether a cast into `cast_type` changed a value of `column` as a comparison sees it: a cast into `Bool`
+/// turns every nonzero number into `true`, while a comparison treats a `Bool` facing a number as `UInt8`.
+static bool castChangedComparedValue(
+    const ColumnPtr & column, const DataTypePtr & type, const ColumnPtr & cast_column, const DataTypePtr & cast_type)
+{
+    if (!anyInTypeTree(*cast_type, [](const IDataType & node) { return isBool(node.getPtr()) || isSimpleAggregateFunctionOfBool(node); }))
+        return false;
+
+    const DataTypePtr compared_type = tryGetLeastSupertypeForComparison(type, cast_type);
+    if (!compared_type)
+    {
+        /// Without a common type, tuples are compared element by element and a string is parsed into the other type.
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+        const auto * cast_tuple_type = typeid_cast<const DataTypeTuple *>(cast_type.get());
+        if (tuple_type && cast_tuple_type && tuple_type->getElements().size() == cast_tuple_type->getElements().size())
+        {
+            const ColumnPtr full = column->convertToFullIfWrapped();
+            const ColumnPtr cast_full = cast_column->convertToFullIfWrapped();
+            const auto & tuple_column = assert_cast<const ColumnTuple &>(*full);
+            const auto & cast_tuple_column = assert_cast<const ColumnTuple &>(*cast_full);
+            for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
+                if (castChangedComparedValue(
+                        tuple_column.getColumnPtr(i), tuple_type->getElement(i), cast_tuple_column.getColumnPtr(i), cast_tuple_type->getElement(i)))
+                    return true;
+            return false;
+        }
+        return !isStringOrFixedString(removeNullable(type));
+    }
+
+    const ColumnPtr compared = castColumn({column, type, ""}, compared_type)->convertToFullColumnIfConst();
+    const ColumnPtr cast_compared = castColumn({cast_column, cast_type, ""}, compared_type)->convertToFullColumnIfConst();
+    for (size_t i = 0, size = compared->size(); i < size; ++i)
+        if (compared->compareAt(i, i, *cast_compared, 1) != 0)
+            return true;
+    return false;
+}
+
 /// Whether `CAST` from `from_type` to `to_type` may pair the elements of two named tuples, at any depth, by name in
 /// another order than by position, as a comparison pairs them: the converted constant of `Tuple(b String, a String)`
 /// is no longer the value compared with a key `Tuple(a String, b String)`. A `Dynamic` or `Variant` may hold any
@@ -2721,6 +2758,8 @@ static bool applyFunctionChainToColumn(
     if (castMayReorderTupleElements(result_type, in_argument_type))
         return false;
 
+    const ColumnPtr source_column = result_column;
+    const DataTypePtr source_type = result_type;
     if (canBeSafelyCast(result_type, in_argument_type))
     {
         result_column = castColumnAccurate({result_column, result_type, ""}, in_argument_type);
@@ -2756,6 +2795,9 @@ static bool applyFunctionChainToColumn(
         result_column = result_column_nullable.getNestedColumnPtr();
         result_type = removeNullable(in_argument_type);
     }
+
+    if (castChangedComparedValue(source_column, source_type, result_column, result_type))
+        return false;
 
     for (const auto & func : functions)
     {
@@ -3869,8 +3911,14 @@ static bool convertColumnForDeterministicDag(
     /// all (`Array`, `Tuple`), decline - this helper also transforms whole set columns, where one such
     /// element would drag the representable ones along. The caller then reads more instead of pruning by
     /// a value the key space does not hold.
-    if (!input_type->equals(*dag.input_type) && !castColumnWithoutNulls(input_column, input_type, dag.input_type, out_cast_is_exact))
-        return false;
+    if (!input_type->equals(*dag.input_type))
+    {
+        const ColumnPtr source_column = input_column;
+        const DataTypePtr source_type = input_type;
+        if (!castColumnWithoutNulls(input_column, input_type, dag.input_type, out_cast_is_exact)
+            || castChangedComparedValue(source_column, source_type, input_column, input_type))
+            return false;
+    }
 
     out_column = input_column;
     out_type = input_type;
@@ -4627,6 +4675,9 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (canBeSafelyCast(set_element_type, key_column_type))
         {
             transformed_set_columns[set_element_index] = castColumn({set_column, set_element_type, {}}, key_column_type);
+            /// A `Bool` key can hold a byte other than 0 and 1, which equals the element but not its cast into `Bool`.
+            if (castChangedComparedValue(set_column, set_element_type, transformed_set_columns[set_element_index], key_column_type))
+                return false;
             continue;
         }
 
@@ -7474,7 +7525,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
 
             if (!float_literal_was_rewritten)
             {
-                DataTypePtr common_type = tryGetLeastSupertype(DataTypes{key_expr_type_not_null, const_type});
+                DataTypePtr common_type = tryGetLeastSupertypeForComparison(key_expr_type_not_null, const_type);
                 if (!common_type)
                     return std::nullopt;
 
