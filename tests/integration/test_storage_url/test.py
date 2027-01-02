@@ -1118,10 +1118,11 @@ def test_stored_url_wildcard_table_with_forbidden_authorization():
             True,
             id="engine",
         ),
+        # A column list keeps the table function in the definition.
         # Without a structure argument the table is a proxy that keeps the storage it built on first use.
         pytest.param(
             "url_headers_table_function",
-            "CREATE TABLE {table_name} AS url("
+            "CREATE TABLE {table_name} (c1 Nullable(Int64)) AS url("
             "'http://resolver:8087/data/2025/part1.tsv', 'TSV', headers('Authorization'='Bearer probe'))",
             False,
             id="table_function",
@@ -1611,8 +1612,9 @@ def test_stored_s3_tables_with_forbidden_header_after_reload():
     auth = "headers('Authorization'='Bearer probe')"
     tables = {
         "s3_reload_engine": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
+        # A column list keeps the table function in the definition.
         # Without a structure argument the table is a proxy that keeps the storage it built on first use.
-        "s3_reload_function": f"AS s3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
+        "s3_reload_function": f"(c1 Nullable(Int64)) AS s3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
         "s3_reload_disk": f"(x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = disk(type = s3, endpoint = '{disk_endpoint}', "
         f"access_key_id = '{cluster.minio_access_key}', secret_access_key = '{cluster.minio_secret_key}', header = 'X-Probe: 1')",
     }
@@ -1694,13 +1696,13 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         "s3_restart_format": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
         # Without a format: every load detects it from the data.
         "s3_restart_auto": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/no_extension/part1', NOSIGN, {auth})",
-        # With a structure argument the table builds its storage at load.
-        "s3_restart_function": f"AS s3('http://resolver:8087/data/no_extension/part1', NOSIGN, 'auto', 'x UInt64', {auth})",
-        "s3_restart_glob": f"AS s3('{minio_url}/glob/*', {minio}, 'auto', 'x UInt64', {probe})",
+        # A column list keeps the table function in the definition. With a structure argument the table builds its storage at load.
+        "s3_restart_function": f"(x UInt64) AS s3('http://resolver:8087/data/no_extension/part1', NOSIGN, 'auto', 'x UInt64', {auth})",
+        "s3_restart_glob": f"(x UInt64) AS s3('{minio_url}/glob/*', {minio}, 'auto', 'x UInt64', {probe})",
         # The hive partitioning of a glob is discovered on first use.
         "s3_restart_hive": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', {auth})",
         # A table function lists its glob at load, and on first use when that listing fails.
-        "s3_restart_hive_function": f"AS s3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', 'x UInt64', {auth})",
+        "s3_restart_hive_function": f"(x UInt64) AS s3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', 'x UInt64', {auth})",
         "s3_restart_truncate": f"(x UInt64) ENGINE = S3('{minio_url}/truncate.tsv', {minio}, 'TSV', {probe})",
     }
     if node1.with_remote_database_disk:

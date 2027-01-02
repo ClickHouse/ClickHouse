@@ -44,14 +44,15 @@ function check_loaded()
     ${client} --query "SELECT '$table', count() FROM system.tables WHERE database = currentDatabase() AND name = '$table'"
 }
 
+# A column list keeps the table function in the definition.
 ${client} --query "
     INSERT INTO FUNCTION s3('${s3}/noext', 'test', 'testtest', 'TSV', 'x UInt64') VALUES (1), (2);
     INSERT INTO FUNCTION azureBlobStorage('${az}', 'cont', '${name}/noext', 'TSV', 'auto', 'x UInt64') VALUES (1), (2);
     CREATE NAMED COLLECTION ${nc_s3} AS url = '${s3}/noext', access_key_id = 'test', secret_access_key = 'testtest', format = 'TSV';
     CREATE NAMED COLLECTION ${nc_az} AS connection_string = '${az}', container = 'cont', blob_path = '${name}/noext', format = 'TSV';
     CREATE TABLE t_engine (x UInt64) ENGINE = S3(${nc_s3});
-    CREATE TABLE t_function AS s3(${nc_s3}, structure = 'x UInt64');
-    CREATE TABLE t_lazy AS s3(${nc_s3});
+    CREATE TABLE t_function (x UInt64) AS s3(${nc_s3}, structure = 'x UInt64');
+    CREATE TABLE t_lazy (c1 Nullable(Int64)) AS s3(${nc_s3});
     CREATE TABLE t_columns (x Nullable(UInt64)) AS s3(${nc_s3}, structure = 'x UInt64');
     CREATE TABLE t_azure (x UInt64) ENGINE = AzureBlobStorage(${nc_az});
     SELECT 'created', * FROM t_engine ORDER BY ALL;
