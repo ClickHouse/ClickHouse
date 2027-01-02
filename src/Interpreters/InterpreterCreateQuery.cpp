@@ -5177,6 +5177,18 @@ BlockIO InterpreterCreateQuery::execute()
             if (create.storage && create.storage->engine)
                 checkDatabaseEngineArgumentsAreDeterministic(*create.storage->engine, getContext());
 
+            /// The checks of the engine that need the user, such as its settings constraints. After the access that the query
+            /// needs, which `executeQueryOnCluster` checks too, so that a user who may not create the database gets that error.
+            if (create.storage && create.storage->engine && !create.attach_short_syntax)
+            {
+                const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(create.storage->engine->name);
+                if (features && features->check_definition_fn)
+                {
+                    getContext()->checkAccess(getRequiredAccess());
+                    features->check_definition_fn(*create.storage, getContext(), /*get_named_collection=*/ {}, /*is_on_cluster=*/ true);
+                }
+            }
+
             return executeQueryOnCluster(create);
         }
     }
