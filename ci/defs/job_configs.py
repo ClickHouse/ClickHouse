@@ -237,6 +237,13 @@ darwin_fast_test_digest_config = Job.CacheDigestConfig(
     ],
 )
 
+# The clang-tidy builds also depend on the clang-tidy configuration, which is not an input of the other builds.
+tidy_build_digest_config = Job.CacheDigestConfig(
+    include_paths=build_digest_config.include_paths + ["./.clang-tidy"],
+    exclude_paths=build_digest_config.exclude_paths,
+    with_git_submodules=True,
+)
+
 # The limited clang-tidy check is configured exactly like the full tidy build, so
 # it shares the build digest, and adds the files that decide what it reports or
 # whether it runs: its own selection logic, the config-time skip in
@@ -564,7 +571,7 @@ class JobConfigs:
     )
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
-    tidy_build_arm_jobs = common_build_job_config.parametrize(
+    tidy_build_arm_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{BuildTypes.ARM_TIDY}, {i}/{TIDY_SHARDS}",
@@ -575,7 +582,7 @@ class JobConfigs:
             for i in range(1, TIDY_SHARDS + 1)
         ]
     )
-    tidy_build_amd_jobs = common_build_job_config.parametrize(
+    tidy_build_amd_jobs = common_build_job_config.set_digest_config(tidy_build_digest_config).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.AMD_TIDY,
             provides=[],

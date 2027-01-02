@@ -49,7 +49,7 @@ public:
         String lookback_delta_param;
     };
 
-    /// Execute an instant query (/api/v1/query) or range query (/api/v1/query_range)
+    /// Execute an instant query (/api/v1/query) or range query (/api/v1/query_range) by reading from the table function `prometheusQuery`.
     void executePromQLQuery(
         WriteBuffer & response,
         const Params & params,
@@ -131,13 +131,14 @@ private:
         const String & tag_name = {});
 
     /// Executes a generated SQL query and writes its result to the response; every endpoint uses it.
-    /// `write_header` is called once, after the first non-empty block is pulled, so an exception thrown before that
-    /// still produces the correct error response. `write_block` is called for each non-empty block, then `write_footer` once.
+    /// `write_header` is called once with the header of the result (its columns without rows), after the first non-empty block
+    /// is pulled, so an exception thrown before that still produces the correct error response.
+    /// `write_block` is called for each non-empty block, then `write_footer` once.
     /// The result is read to the end, so the query result cache can store it.
     void executeSQLQueryAndWriteResponse(
         const ASTPtr & sql_query,
         const ContextMutablePtr & query_context,
-        const std::function<void()> & write_header,
+        const std::function<void(const Block &)> & write_header,
         const std::function<void(const Block &)> & write_block,
         const std::function<void()> & write_footer,
         QueryFinishCallback query_finish_callback);

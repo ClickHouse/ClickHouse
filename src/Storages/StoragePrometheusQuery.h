@@ -24,13 +24,6 @@ public:
 
     static VirtualColumnsDescription createVirtuals();
 
-    /// Sets the settings the SQL generated from a PromQL query relies on in the context the query is executed with.
-    static void applySettingsForPrometheusQuery(Context & context);
-
-    /// Whether the generated SQL may keep the tags in a materialized CTE (see PrometheusQueryEvaluationSettings::materialize_tags)
-    /// if it's executed with `context`. A materialized CTE is filled on one server, so a query reading it isn't distributed.
-    static bool canMaterializeTags(const Context & context);
-
     void readImpl(
         QueryPlan & query_plan,
         const Names & column_names,
