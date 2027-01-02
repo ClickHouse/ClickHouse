@@ -798,7 +798,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                                      create.as_table_function->ptr(),
                                      table_function_context,
                                      /*is_replayed_definition=*/ false,
-                                     LoadingStrictnessLevel::RESTORE))
+                                     LoadingStrictnessLevel::RESTORE,
+                                     /*is_restore_with_known_structure=*/ create.columns_list && create.columns_list->columns
+                                         && !create.columns_list->columns->children.empty()))
                             required_access.push_back(std::move(*access));
                     }
 

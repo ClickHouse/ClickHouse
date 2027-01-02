@@ -126,8 +126,10 @@ public:
     /// A definition that cannot be a table is refused. `is_replayed_definition` is passed on to
     /// `ITableFunction::setReplayedDefinition`: a definition the server stored itself has to load under the rules it was
     /// accepted by. `mode` is passed on to `ITableFunction::setLoadingStrictnessLevel`.
+    /// `is_restore_with_known_structure`: see `ITableFunction::checkCanBeUsedToCreateTable`.
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
-        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition, LoadingStrictnessLevel mode);
+        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition, LoadingStrictnessLevel mode,
+        bool is_restore_with_known_structure);
 
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires
     /// `INHERIT TABLE SECRETS` on the source, unless the user can see the secrets (see `canDisplaySecrets`).
