@@ -148,6 +148,7 @@ namespace DB
     REGULAR(distributed_cache_wait_gap_buffered_on_seek) \
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
+    PAUSEABLE(file_cache_pause_eviction_after_removing_files) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
     PAUSEABLE(file_cache_pause_key_removal_after_deleting_directory) \
     PAUSEABLE(file_cache_pause_cleanup_of_emptied_key) \
