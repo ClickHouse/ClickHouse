@@ -40,6 +40,9 @@ public:
     /// Allows NULLs as a way to specify that some tags don't have values.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
+    /// The default value of a `LowCardinality` dictionary is an empty string, which isn't a valid tag name.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }

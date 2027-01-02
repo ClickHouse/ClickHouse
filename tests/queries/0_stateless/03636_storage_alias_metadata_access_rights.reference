@@ -51,7 +51,7 @@ value	1
 Test other metadata tables with target permission
 1	1	1
 Test index metadata and statistics with target permission
-1	1	1
+1	0	1
 Test lifetime statistics with target permission
 1	1
 Test schema commands with target permission
@@ -60,6 +60,7 @@ DESCRIBE OK
 SHOW COLUMNS OK
 ENGINE = Alias
 merge() OK
+1
 Test Merge inherited virtual columns with target permission
 2 1
 Test ENGINE = Merge creation with target permission

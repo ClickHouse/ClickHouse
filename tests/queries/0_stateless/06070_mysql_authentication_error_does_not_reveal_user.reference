@@ -1,1 +1,13 @@
 every user got the generic authentication error
+wrong native answer: #2 switch to sha256_password with 21 bytes, #4 error 516: <user>: Authentication failed: password is incorrect, or there is no user with such name
+empty native answer: #2 switch to sha256_password with 21 bytes, #4 error 516: <user>: Authentication failed: password is incorrect, or there is no user with such name
+caching_sha2_password answer: #2 switch to sha256_password with 21 bytes, #4 error 516: <user>: Authentication failed: password is incorrect, or there is no user with such name
+answer without a plugin name: #2 switch to sha256_password with 21 bytes, #4 error 516: <user>: Authentication failed: password is incorrect, or there is no user with such name
+public key request: #2 switch to sha256_password with 21 bytes, #4 more data, #6 error 516: <user>: Authentication failed: password is incorrect, or there is no user with such name
+malformed native answer: #2 error 516: <user>: Authentication failed: password is incorrect, or there is no user with such name
+one login each: #2 switch to sha256_password with 21 bytes, #4 error 516: <user>: Authentication failed: password is incorrect, or there is no user with such name
+failed logins in session_log: double_sha1 1, plaintext 1, sha256 1
+double_sha1 with the correct native answer: #2 OK
+plaintext with the correct native answer: #2 OK
+double_sha1 with the correct answer without a plugin name: #2 OK
+no_password with an empty answer: #2 OK

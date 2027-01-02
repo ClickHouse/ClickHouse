@@ -163,6 +163,23 @@ int executeCommand(char * const argv[])
     /// that hands the buffer to another program: `EDITOR`.
     throw std::runtime_error(fmt::format("Running '{}' is not implemented on Windows", argv[0]));
 #else
+    /// Job control: an editor suspends itself on Ctrl+Z with `kill(0, SIGTSTP)` (vim does), and that hits
+    /// the whole process group, us included. Our own SIGTSTP handler only dumps stack traces and returns,
+    /// so the client kept blocking in `waitpid` on a stopped child and the terminal hung. Use the default
+    /// action while the child runs: both processes stop together, the shell gets the terminal back,
+    /// and `fg` resumes both.
+    struct sigaction default_tstp{};
+    /// glibc and the Emscripten libc define `sa_handler` as a self-referential macro.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+    default_tstp.sa_handler = SIG_DFL;
+#pragma clang diagnostic pop
+    sigemptyset(&default_tstp.sa_mask);
+    struct sigaction saved_tstp{};
+    if (0 != sigaction(SIGTSTP, &default_tstp, &saved_tstp))
+        throw std::runtime_error(fmt::format("Cannot reset SIGTSTP handler: {}", errnoToString()));
+    SCOPE_EXIT({ sigaction(SIGTSTP, &saved_tstp, nullptr); });
+
 #if defined(OS_DARWIN)
     /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
     /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.
@@ -706,10 +723,14 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
     bool is_ai_chat = false;
     first_line_prompt = first_prompt;
 
-    SCOPE_EXIT({ reading_continuation_line = false; });
+    SCOPE_EXIT({
+        reading_continuation_line = false;
+        previous_lines->clear();
+    });
     while (true)
     {
         reading_continuation_line = !line.empty();
+        *previous_lines = line.empty() ? String{} : line + '\n';
         const auto status = readOneLine(need_next_line ? second_prompt : first_prompt);
         if (!status)
             break;
@@ -911,15 +932,18 @@ LineReader::LineReader(Options && options)
     /// length 2 -> predict the tokens that begin with `co` after `SELECT `). The returned words are
     /// unique and ordered most likely first; `Suggest` relies on that order for its ranking.
     ///
+    /// The model predicts the next token of the query, so it is given the lines of the query that
+    /// were entered before this one as well (see `previous_lines`).
+    ///
     /// The callback is kept by `suggest`, which outlives this reader, so it captures the model and
     /// not the reader.
     if (autocomplete)
     {
         suggest.setCompletionsCallback(
-            [model = autocomplete](const String & prefix, size_t prefix_length) -> Suggest::Words
+            [model = autocomplete, lines = previous_lines](const String & prefix, size_t prefix_length) -> Suggest::Words
             {
                 const size_t context_length = prefix.size() - std::min(prefix_length, prefix.size());
-                return model->predictNextTokens(prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
+                return model->predictNextTokens(*lines + prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
             });
     }
 
@@ -1045,9 +1069,11 @@ LineReader::LineReader(Options && options)
                 /// a word that is being typed. `context_size` becomes 0: there is nothing to
                 /// overwrite, so accepting inserts the whole predicted token. The completion snapshot
                 /// is filled exactly as below, so acceptance reuses it.
-                if (autocomplete)
+                /// Nothing is predicted in a line that is empty, also when it continues a query:
+                /// the hints would be there at every prompt.
+                if (autocomplete && !context.empty())
                 {
-                    auto predictions = autocomplete->predictNextTokens(context);
+                    auto predictions = autocomplete->predictNextTokens(*previous_lines + context);
                     if (!predictions.empty())
                     {
                         context_size = 0;

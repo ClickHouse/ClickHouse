@@ -46,7 +46,7 @@ namespace DB::ErrorCodes
     extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -76,7 +76,14 @@ public:
     {
         UInt64 result = 0;
         for (size_t i = 0; i < count; ++i)
-            result = (result << 8) | (pos < size ? data[pos++] : 0);
+        {
+            result <<= 8;
+            if (pos < size)
+            {
+                result |= data[pos];
+                ++pos;
+            }
+        }
         return result;
     }
 

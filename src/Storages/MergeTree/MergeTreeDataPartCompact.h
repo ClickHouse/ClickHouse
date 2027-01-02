@@ -88,8 +88,6 @@ protected:
 
     ColumnSize getUnlistedColumnSize(const String & column_name) const override;
 
-    std::vector<ColumnSize> calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const override;
-
 private:
      /// Loads marks index granularity into memory
      void loadIndexGranularity() override;

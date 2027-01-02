@@ -1,0 +1,9 @@
+no_domains_element
+refused to start: 1, timed out: 0
+NO_ELEMENTS_IN_CONFIG 1, KEEPER_EXCEPTION 0
+empty_domains_element
+refused to start: 1, timed out: 0
+NO_ELEMENTS_IN_CONFIG 1, KEEPER_EXCEPTION 0
+one_domain_element
+refused to start: 1, timed out: 0
+NO_ELEMENTS_IN_CONFIG 0, KEEPER_EXCEPTION 1
