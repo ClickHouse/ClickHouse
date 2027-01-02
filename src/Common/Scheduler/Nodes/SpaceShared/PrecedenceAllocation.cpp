@@ -123,9 +123,10 @@ void PrecedenceAllocation::approveDecrease()
     SCHED_DBG("{} -- approveDecrease(child={}, id={}, size={})",
         getPath(), approved_child.basename, decrease->allocation.id, decrease->size);
     apply(*decrease);
-    chassert(approved_child.isRunning());
+    // An uncounted removal (a zero-size allocation that never grew) leaves the child's running allocations as they are
+    chassert(approved_child.isRunning() || !decrease->counted);
     // Check if we are removing the last running allocation of the child
-    if (decrease->removing_allocation && approved_child.allocations == 1)
+    if (decrease->removing_allocation && decrease->counted && approved_child.allocations == 1)
         running_children.erase(running_children.iterator_to(approved_child));
     decrease = nullptr;
     approved_child.approveDecrease();
