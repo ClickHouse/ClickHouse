@@ -474,7 +474,7 @@ struct StatisticsAggregate
     /// min/max as Float64 for any column type; such values are rejected as potentially lossy.
     Field::Types::Which expected_field_type = Field::Types::Null;
 
-    const AggregateDescription * aggregate = nullptr;
+    AggregateDescription aggregate = {};
 
     /// The aggregates skip NULLs, so over a `Nullable` column a part is answered from the values of
     /// its non-NULL rows, and needs the NULL count that `basic` statistics record.
@@ -530,10 +530,10 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
     if (!use_min_max && !use_sum_avg)
         return {};
 
-    if (!aggregating.getParams().keys.empty())
+    if (!aggregating.getDescription().keys.empty())
         return {};
 
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     if (aggregates.empty())
         return {};
 
@@ -568,7 +568,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
         const bool is_count = typeid_cast<const AggregateFunctionCount *>(aggregate.function.get());
         if (is_count && aggregate.argument_names.empty())
         {
-            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = &aggregate});
+            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = aggregate});
             continue;
         }
 
@@ -676,7 +676,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
             .kind = kind,
             .column_name = column->name,
             .expected_field_type = expected_field_type,
-            .aggregate = &aggregate,
+            .aggregate = aggregate,
             .is_nullable = is_nullable,
             .counts_null_map = counts_null_map});
     }
@@ -707,8 +707,8 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     size_t max_set_size_for_match,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
-    const auto & keys = aggregating.getParams().keys;
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const Names keys = aggregating.getKeyNames();
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     const auto metadata = reading.getStorageMetadata();
     Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
 
@@ -1152,7 +1152,7 @@ static Block makeBlockFromStatistics(
     for (size_t i = 0; i < stats_aggregates.size(); ++i)
     {
         const auto & stats_aggregate = stats_aggregates[i];
-        const auto & function = stats_aggregate.aggregate->function;
+        const auto & function = stats_aggregate.aggregate.function;
 
         auto column = ColumnAggregateFunction::create(function);
         Arena & arena = column->createOrGetArena();
@@ -1185,8 +1185,8 @@ static Block makeBlockFromStatistics(
 
         block.insert(ColumnWithTypeAndName(
             std::move(column),
-            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
-            stats_aggregate.aggregate->column_name));
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate.parameters),
+            stats_aggregate.aggregate.column_name));
     }
 
     return block;
@@ -1261,7 +1261,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
         return reject_all("this kind of aggregation cannot be served by a projection");
 
     /// A merge-only step already consumes aggregate states; requesting projection merge mode for it again makes no sense.
-    if (aggregating && aggregating->getParams().only_merge)
+    if (aggregating && aggregating->getDescription().only_merge)
         return reject_all("the aggregation only merges states");
 
     if (auto can_use = canUseProjectionForReadingStep(reading); !can_use)
