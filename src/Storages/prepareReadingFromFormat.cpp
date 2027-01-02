@@ -500,6 +500,13 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
         if (!info.format_header.has(col.name))
             new_info.columns_description.add(ColumnDescription(col.name, col.type));
 
+    /// Keep the hints only of the columns that remain in `columns_description`: `deserialize` rejects
+    /// hints of the columns absent from it, such as the ones consumed only by prewhere.
+    new_info.serialization_hints = SerializationInfoByName(info.serialization_hints.getSettings());
+    for (const auto & [name, hint] : info.serialization_hints)
+        if (new_info.columns_description.has(name))
+            new_info.serialization_hints.emplace(name, hint);
+
     /// `PREWHERE` reads the whole map.
     auto copy_maps_not_read_by_prewhere = [&](const NameSet & maps, NameSet & result)
     {
@@ -603,6 +610,8 @@ std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFo
         info.format_header.erase(name);
         if (info.columns_description.has(name))
             info.columns_description.remove(name);
+        /// `deserialize` rejects hints of the columns absent from `columns_description`.
+        info.serialization_hints.erase(name);
     }
     std::erase_if(info.requested_columns, [&](const NameAndTypePair & column) { return to_remove.contains(column.name); });
     info.prewhere_info = std::move(prewhere_info);
