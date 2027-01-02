@@ -230,7 +230,7 @@ std::string_view ColumnNullable::getDataAt(size_t n) const
 void ColumnNullable::updateHashWithValue(size_t n, SipHash & hash) const
 {
     const auto arr = tryGetNullMapData();
-    const UInt8 is_null = arr ? (*arr)[n] : 0;
+    const UInt8 is_null = arr && (*arr)[n] != 0;
     hash.update(is_null);
     if (is_null == 0)
         nested_column->updateHashWithValue(n, hash);
@@ -420,7 +420,7 @@ void ColumnNullable::insertData(const char * pos, size_t length)
 std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const
 {
     const auto arr = tryGetNullMapData();
-    const UInt8 is_null = arr ? (*arr)[n] : 0;
+    const UInt8 is_null = arr && (*arr)[n] != 0;
 
     /// First serialize the NULL map byte.
     auto * pos = arena.allocContinue(1, begin);
@@ -440,7 +440,7 @@ std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena
 char * ColumnNullable::serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const
 {
     const auto arr = tryGetNullMapData();
-    const UInt8 is_null = arr ? (*arr)[n] : 0;
+    const UInt8 is_null = arr && (*arr)[n] != 0;
 
     *memory = is_null;
     ++memory;
@@ -468,8 +468,7 @@ void ColumnNullable::deserializeAndInsertFromArena(ReadBuffer & in, const IColum
     readBinaryLittleEndian<UInt8>(val, in);
 
     /// A row of `Nullable(Nothing)` is NULL even if the data has a value for it, which is still read.
-    /// Other columns keep the flag byte as it is: the serialized key of a row is made from it.
-    const UInt8 null_flag = onlyNull() ? UInt8{1} : val;
+    const UInt8 null_flag = val != 0 || onlyNull();
     if (null_flag)
         materializeNullMap();
 
@@ -1759,7 +1758,8 @@ bool ColumnNullable::hasOnlyTypeDefaults() const
         return empty();
     if (data->empty())
         return true;
-    return memoryIsByte(data->data(), 0, data->size(), 1);
+    /// Every row is NULL, the type default here, exactly when no null-map byte is zero.
+    return memchr(data->data(), 0, data->size()) == nullptr;
 }
 
 ColumnPlanes ColumnNullable::getPlanes() const

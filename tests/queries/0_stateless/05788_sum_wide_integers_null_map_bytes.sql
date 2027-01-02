@@ -1,19 +1,26 @@
--- With short-circuit evaluation disabled, `if` with a `NULL` branch reuses its condition as the null map, so a NULL may
--- be marked by any nonzero byte. The inputs below are [1, NULL], and the value hidden under the NULL must be ignored.
-SET short_circuit_function_evaluation = 'disable', optimize_rewrite_aggregate_function_with_if = 0;
+-- A NULL may be marked by any nonzero byte of the null map, and Native input keeps the bytes a sender wrote. Each column
+-- below holds [1, NULL] with the null map bytes 0 and 2, and the value 2 hidden under the NULL must be ignored.
+CREATE TABLE t_wide (i128 Nullable(Int128), u128 Nullable(UInt128), i256 Nullable(Int256), u256 Nullable(UInt256), d128 Nullable(Decimal(38, 0)), d256 Nullable(Decimal(76, 0))) ENGINE = Memory;
+INSERT INTO t_wide SELECT * FROM format(Native, concat('\x06\x02',
+    '\x04i128\x10Nullable(Int128)', '\x00\x02', '\x01', repeat('\x00', 15), '\x02', repeat('\x00', 15),
+    '\x04u128\x11Nullable(UInt128)', '\x00\x02', '\x01', repeat('\x00', 15), '\x02', repeat('\x00', 15),
+    '\x04i256\x10Nullable(Int256)', '\x00\x02', '\x01', repeat('\x00', 31), '\x02', repeat('\x00', 31),
+    '\x04u256\x11Nullable(UInt256)', '\x00\x02', '\x01', repeat('\x00', 31), '\x02', repeat('\x00', 31),
+    '\x04d128\x18Nullable(Decimal(38, 0))', '\x00\x02', '\x01', repeat('\x00', 15), '\x02', repeat('\x00', 15),
+    '\x04d256\x18Nullable(Decimal(76, 0))', '\x00\x02', '\x01', repeat('\x00', 31), '\x02', repeat('\x00', 31)));
 
 SELECT
-    sum(if(toUInt8(number * 2), NULL, toInt128(number + 1))),
-    sum(if(toUInt8(number * 2), NULL, toUInt128(number + 1))),
-    sum(if(toUInt8(number * 2), NULL, toInt256(number + 1))),
-    sum(if(toUInt8(number * 2), NULL, toUInt256(number + 1))),
-    sum(if(toUInt8(number * 2), NULL, toDecimal128(number + 1, 0))),
-    sum(if(toUInt8(number * 2), NULL, toDecimal256(number + 1, 0))),
-    sumWithOverflow(if(toUInt8(number * 2), NULL, toInt256(number + 1))),
-    avg(if(toUInt8(number * 2), NULL, toInt256(number + 1))),
-    avg(if(toUInt8(number * 2), NULL, toDecimal128(number + 1, 0))),
-    avg(if(toUInt8(number * 2), NULL, toDecimal256(number + 1, 0)))
-FROM numbers(2);
+    sum(i128),
+    sum(u128),
+    sum(i256),
+    sum(u256),
+    sum(d128),
+    sum(d256),
+    sumWithOverflow(i256),
+    avg(i256),
+    avg(d128),
+    avg(d256)
+FROM t_wide;
 
 -- For `sumIf` any nonzero condition byte means true, so the row with a condition byte of 2 must be added.
 SELECT
