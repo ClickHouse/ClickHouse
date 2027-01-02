@@ -46,6 +46,8 @@ public:
 
     std::string getName() const override { return "TimeSeries"; }
 
+    bool copyHasOwnData() const override;
+
     std::shared_ptr<const TimeSeriesSettings> getStorageSettings() const { return storage_settings.get(); }
 
     /// Returns the schema version of this table (the `version` setting, see TimeSeriesVersion.h).

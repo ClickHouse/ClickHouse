@@ -726,6 +726,7 @@ void registerStorageRedis(StorageFactory & factory)
     StorageFactory::StorageFeatures features{
         .supports_sort_order = true,
         .supports_parallel_insert = true,
+        .copy_has_own_data = false,
         .source_access_type = AccessTypeObjects::Source::REDIS,
         .named_collection_argument = true,
     };

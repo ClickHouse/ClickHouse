@@ -1,0 +1,10 @@
+inner tables	0
+two refreshes	1
+two refreshes	2
+after CREATE OR REPLACE	1
+after CREATE OR REPLACE	2
+refresh of TimeSeries	[1]
+refresh of TimeSeries	[2]
+two refreshes, Buffer	1
+two refreshes, Buffer	2
+restored	v

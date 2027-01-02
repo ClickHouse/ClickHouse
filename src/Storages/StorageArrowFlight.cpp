@@ -361,6 +361,7 @@ void registerStorageArrowFlight(StorageFactory & factory)
         arrowFlightSecretArguments(),
         {
             .supports_schema_inference = true,
+            .copy_has_own_data = false,
             .source_access_type = AccessTypeObjects::Source::ARROW_FLIGHT,
             .named_collection_argument = true,
         },

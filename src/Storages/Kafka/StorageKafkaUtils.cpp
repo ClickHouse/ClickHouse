@@ -440,6 +440,7 @@ void registerStorageKafka(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .parses_background_data_as_definer = true,
+            .copy_has_own_data = false,
             .source_access_type = AccessTypeObjects::Source::KAFKA,
             .named_collection_argument = true,
             .has_builtin_setting_fn = KafkaSettings::hasBuiltin,

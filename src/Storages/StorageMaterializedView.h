@@ -32,6 +32,7 @@ public:
 
     std::string getName() const override { return "MaterializedView"; }
     bool isView() const override { return true; }
+    bool copyHasOwnData() const override;
     bool isRemote() const override;
     bool readRequiresAnalyzedQuery() const override;
 

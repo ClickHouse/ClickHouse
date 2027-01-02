@@ -278,6 +278,27 @@ namespace
         table_expr.stream_settings = stream_settings;
         table_expr.children.push_back(stream_settings);
     }
+
+    [[noreturn]] void throwRefreshCannotReplaceRows(const String & target_engine)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Refreshable materialized view without APPEND cannot replace the rows of a target with the engine {}: "
+            "they are kept in another table, in an external database, in a message queue or in Keeper. "
+            "Use APPEND, or a table engine that stores its own data, for example MergeTree",
+            target_engine);
+    }
+
+    void checkRefreshCanReplaceRows(const StoragePtr & target)
+    {
+        if (const auto * target_view = dynamic_cast<const StorageMaterializedView *>(target.get()); target_view && target_view->isRefreshable())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Refreshable materialized view without APPEND cannot have another refreshable materialized view ({}) as its target: "
+                "the target's own refresh would overwrite the result or add rows to it. Use another target, for example a MergeTree table",
+                target->getStorageID().getNameForLogs());
+
+        if (!target->copyHasOwnData())
+            throwRefreshCannotReplaceRows(target->getName());
+    }
 }
 
 StorageMaterializedView::StorageMaterializedView(
@@ -412,13 +433,23 @@ StorageMaterializedView::StorageMaterializedView(
 
         if (is_fresh_definition && !fixed_uuid)
         {
+            /// A context with a parent table means that a refresh creates this view, as the copy of its target.
+            const bool check_target_keeps_own_rows = !is_restore_from_backup && !local_context->getParentTable();
+
             /// Sanity-check the table engine.
             String inner_engine;
             if (has_inner_table)
             {
                 auto * storage = query.getTargetInnerEngine(ViewTarget::To);
                 if (storage && storage->engine)
+                {
                     inner_engine = storage->engine->name;
+
+                    /// Checked before the inner table is created, so that a refused `CREATE` has nothing to drop: a concurrent
+                    /// `EXCHANGE TABLES` can give its name to another table, and `DROP` of a `RabbitMQ` table deletes the queue.
+                    if (check_target_keeps_own_rows && !StorageFactory::instance().copyHasOwnData(*storage->engine))
+                        throwRefreshCannotReplaceRows(inner_engine);
+                }
             }
             else
             {
@@ -430,7 +461,11 @@ StorageMaterializedView::StorageMaterializedView(
 
                 StoragePtr inner_table = DatabaseCatalog::instance().tryGetTable(to_table_id, getContext());
                 if (inner_table)
+                {
                     inner_engine = inner_table->getName();
+                    if (check_target_keeps_own_rows)
+                        checkRefreshCanReplaceRows(unwrapStorageProxy(inner_table));
+                }
             }
             if (!inner_engine.empty())
             {
@@ -1471,6 +1506,19 @@ void StorageMaterializedView::shutdown(bool)
 bool StorageMaterializedView::canCreateOrDropOtherTables() const
 {
     return refresher && refresher->canCreateOrDropOtherTables();
+}
+
+bool StorageMaterializedView::copyHasOwnData() const
+{
+    /// A copy of a view with `TO` writes to the same table.
+    if (!has_inner_table)
+        return false;
+
+    /// A copy creates its inner table from the definition of this view, also when the inner table of this view is detached.
+    auto view_id = getStorageID();
+    auto create_query = DatabaseCatalog::instance().getDatabase(view_id.database_name)->getCreateTableQuery(view_id.table_name, getContext());
+    const auto * storage = create_query->as<const ASTCreateQuery &>().getTargetInnerEngine(ViewTarget::To);
+    return storage && storage->engine && StorageFactory::instance().copyHasOwnData(*storage->engine);
 }
 
 StoragePtr StorageMaterializedView::getTargetTable() const

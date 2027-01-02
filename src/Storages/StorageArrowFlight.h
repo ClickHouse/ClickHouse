@@ -47,6 +47,7 @@ public:
         ContextPtr context_);
 
     String getName() const override { return "ArrowFlight"; }
+    bool copyHasOwnData() const override { return false; }
 
     using StorageWithCommonVirtualColumns::read;
 

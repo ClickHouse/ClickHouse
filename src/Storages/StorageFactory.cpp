@@ -927,6 +927,17 @@ const StorageFactory::StorageFeatures & StorageFactory::getStorageFeatures(const
     return it->second.features;
 }
 
+bool StorageFactory::copyHasOwnData(const ASTFunction & engine) const
+{
+    if (engine.name == "Buffer" && engine.arguments && engine.arguments->children.size() > 1)
+    {
+        /// A saved expression is evaluated again for each copy and can give another table then.
+        const auto * destination_table = engine.arguments->children[1]->as<ASTLiteral>();
+        return destination_table && destination_table->value == Field(String{});
+    }
+    return getStorageFeatures(engine.name).copy_has_own_data;
+}
+
 bool StorageFactory::parsesBackgroundDataAsDefiner(const String & storage_name) const
 {
     auto it = storages.find(storage_name);

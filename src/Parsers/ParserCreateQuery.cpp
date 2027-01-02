@@ -3745,6 +3745,16 @@ Periodically runs the corresponding query and stores its result into a table.
 * If `APPEND INCREMENTAL` is specified, each refresh runs the query over only the rows committed to the source table since the previous refresh, and appends the result. The source table cannot be dropped, renamed or exchanged (including by `CREATE OR REPLACE TABLE`), and its database cannot be dropped or renamed, while the view exists.
 * Otherwise, each refresh atomically replaces the table's previous contents.
 
+Without `APPEND`, a refresh fills a copy of the target table and exchanges the two, so the target must store its own rows. Since version 27.1, `CREATE` fails if the `TO` table or the `ENGINE` is one of these:
+* a table in an external database, for example `MySQL`, `PostgreSQL`, `SQLite`, `ODBC`, `JDBC` or `Redis`
+* a message queue: `Kafka`, `NATS`, `Pulsar` or `RabbitMQ`, where the messages of earlier refreshes stay
+* a `KeeperMap` table
+* a table that keeps its rows in other tables: `Alias`, `Buffer` with a destination, `Distributed`, or `TimeSeries` with external tables
+* a materialized view with its own `TO` table
+* another refreshable materialized view, because its own refresh overwrites the result or adds rows to it
+
+Use `APPEND` with such a target. For a refreshable materialized view, use another target instead. Views created before version 27.1 still refresh as before, so their rows can be wrong. To fix such a view, recreate it with `APPEND` or with another target.
+
 Differences from regular non-refreshable materialized views:
 * No insert trigger. When new data is inserted into the table specified in `SELECT`, it's *not* automatically pushed to the refreshable materialized view. Instead, data insertion only takes place during the periodic or manual refresh runs.
 * No restrictions on the `SELECT` query. Table functions (e.g. `url()`), views, UNION, JOIN, are all allowed. `APPEND INCREMENTAL` is the one exception: it requires a single plain `MergeTree` source table with `enable_block_number_column = 1` and `enable_block_offset_column = 1`, and rejects `JOIN`, `UNION`, subqueries, views, and table functions.

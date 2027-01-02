@@ -57,6 +57,7 @@ public:
     void drop() override;
 
     std::string getName() const override { return "KeeperMap"; }
+    bool copyHasOwnData() const override { return false; }
     Names getPrimaryKey() const override { return {primary_key}; }
 
     Chunk getByKeys(const ColumnsWithTypeAndName & keys, const Names &, PaddedPODArray<UInt8> & null_map, IColumn::Offsets & /* out_offsets */) const override;

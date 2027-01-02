@@ -2019,6 +2019,31 @@ def test_rabbitmq_detach_after_failed_truncate_keeps_queue(rabbitmq_cluster, db,
     instance.query(f"DROP TABLE {table}")
 
 
+def test_rabbitmq_refused_refreshable_view_keeps_queue(rabbitmq_cluster, db, unique):
+    # Dropping a table with this `rabbitmq_queue_base` deletes the queue and its messages, so the
+    # refused CREATE must not create the inner table at all.
+    _prequeue(rabbitmq_cluster, unique, ["message"])
+
+    error = instance.query_and_get_error(
+        f"""
+        CREATE MATERIALIZED VIEW {db}.view REFRESH EVERY 1 YEAR (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_queue_base = '{unique}'
+            EMPTY AS SELECT toUInt64(1) AS key
+        """
+    )
+    assert "BAD_ARGUMENTS" in error and "Refreshable materialized view without APPEND" in error, error
+
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    _, _, body = connection.channel().basic_get(queue=unique, auto_ack=True)
+    assert body == b"message"
+    connection.close()
+
+
 def test_rabbitmq_queue_settings(rabbitmq_cluster, db, unique):
     instance.query(
         f"""

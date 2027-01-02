@@ -152,6 +152,11 @@ public:
     /// each row, which is not necessarily the name of this storage.
     virtual bool readsFromOtherTables() const { return false; }
 
+    /// Returns true if a table created with the CREATE query of this table has its own rows. Then filling such a copy
+    /// and exchanging the two tables replaces the rows, as a refreshable materialized view without `APPEND` does.
+    /// Returns false if the copy would write to the same external database, message queue or other tables.
+    virtual bool copyHasOwnData() const { return !isExternalDatabase() && !isMessageQueue() && !readsFromOtherTables() && !isView(); }
+
     /// Storages whose rows this storage returns as its own on read, e.g. the target of `Alias`.
     /// Their row policies apply to reads from this storage as well, so only a wrapper that exposes
     /// the target's schema unchanged and reads it in the caller's context may list one here.
