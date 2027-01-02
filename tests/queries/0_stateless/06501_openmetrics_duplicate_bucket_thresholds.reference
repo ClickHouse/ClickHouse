@@ -1,0 +1,6 @@
+# TYPE h histogram
+h_bucket{le="1"} 1 1
+h_bucket{le="+Inf"} 3 1
+h_bucket{le="1.0"} 2 2
+h_bucket{le="+Inf"} 4 2
+# EOF
