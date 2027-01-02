@@ -26,6 +26,7 @@
 #include <Storages/StorageFile.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTIdentifier.h>
@@ -293,7 +294,12 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
 
             if (try_results.empty()
                 || try_results.front().entry->getWorkerClusterFunctionProtocolVersion() < DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_TABLE_READS)
+            {
+                /// This skip is not reported as the `DistributedShardsSkipped` event.
+                if (auto process_list_element = context->getProcessListElementSafe())
+                    process_list_element->addSkippedShard();
                 continue;
+            }
 
             connection = std::move(try_results.front().entry);
         }
@@ -307,7 +313,11 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
                 /*skip_unavailable_endpoints=*/true);
 
             if (try_results.empty())
+            {
+                if (auto process_list_element = context->getProcessListElementSafe())
+                    process_list_element->addSkippedShard();
                 continue;
+            }
 
             connection = std::move(try_results.front());
         }
