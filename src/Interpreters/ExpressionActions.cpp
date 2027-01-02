@@ -646,17 +646,33 @@ static bool shortCircuitParentAcceptsAnyArgumentValues(const ActionsDAG::Node * 
 ///   with no difference but the time (`canBeExecutedOnMoreRows`, the property of the arguments that
 ///   `orderArgumentsByStatistics` may move). The arguments that follow the node are executed on the same rows either
 ///   way: those passed by all preceding arguments.
+/// The answer for a parent does not depend on the argument, except for its position, so it is computed once per parent
+/// (`ShortCircuitParentEagerExecutionInfo`): otherwise, checking every argument of a wide `and` or `or` would rescan the
+/// preceding arguments and the planning would be quadratic.
+struct ShortCircuitParentEagerExecutionInfo
+{
+    /// Is the parent not a short-circuit function, or does it accept any values of its arguments?
+    bool accepts_any_argument_values = true;
+    /// The arguments up to and including the first one that cannot be executed on more rows (all of them if there is none).
+    /// An argument can be switched to eager execution if its first occurrence is among them.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> arguments_up_to_first_unsafe;
+};
+
+using ShortCircuitParentEagerExecutionCache = std::unordered_map<const ActionsDAG::Node *, ShortCircuitParentEagerExecutionInfo>;
+
 static bool shortCircuitParentForbidsEagerExecution(
     const ActionsDAG::Node * node,
     const ActionsDAGReverseInfo & reverse_info,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
-    std::unordered_map<const ActionsDAG::Node *, bool> & can_be_executed_on_more_rows_cache)
+    std::unordered_map<const ActionsDAG::Node *, bool> & can_be_executed_on_more_rows_cache,
+    ShortCircuitParentEagerExecutionCache & short_circuit_parent_cache)
 {
     for (const auto * parent : reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents)
     {
         if (parent->type == ActionsDAG::ActionType::ALIAS)
         {
-            if (shortCircuitParentForbidsEagerExecution(parent, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache))
+            if (shortCircuitParentForbidsEagerExecution(
+                    parent, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache, short_circuit_parent_cache))
                 return true;
             continue;
         }
@@ -666,16 +682,24 @@ static bool shortCircuitParentForbidsEagerExecution(
             || !parent->function_base->isShortCircuit(short_circuit_settings, parent->children.size()))
             continue;
 
-        if (!shortCircuitParentAcceptsAnyArgumentValues(parent))
-            return true;
-
-        for (const auto * argument : parent->children)
+        auto [it, inserted] = short_circuit_parent_cache.try_emplace(parent);
+        auto & info = it->second;
+        if (inserted)
         {
-            if (argument == node)
-                break;
-            if (!canBeExecutedOnMoreRows(argument, lazy_executed_nodes, can_be_executed_on_more_rows_cache))
-                return true;
+            info.accepts_any_argument_values = shortCircuitParentAcceptsAnyArgumentValues(parent);
+            if (info.accepts_any_argument_values)
+            {
+                for (const auto * argument : parent->children)
+                {
+                    info.arguments_up_to_first_unsafe.insert(argument);
+                    if (!canBeExecutedOnMoreRows(argument, lazy_executed_nodes, can_be_executed_on_more_rows_cache))
+                        break;
+                }
+            }
         }
+
+        if (!info.accepts_any_argument_values || !info.arguments_up_to_first_unsafe.contains(node))
+            return true;
     }
     return false;
 }
@@ -772,6 +796,7 @@ void ExpressionActions::linearizeActions(
 
     std::unordered_map<const Node *, bool> has_order_sensitive_functions_cache;
     std::unordered_map<const Node *, bool> can_be_executed_on_more_rows_cache;
+    ShortCircuitParentEagerExecutionCache short_circuit_parent_cache;
 
     /// There are independent queues for arrayJoin and other actions.
     /// We delay creation of arrayJoin as long as we can, so that they will be executed closer to end.
@@ -856,7 +881,8 @@ void ExpressionActions::linearizeActions(
         action.can_be_executed_eagerly = settings.enable_adaptive_short_circuit_lazy_execution
             && canBeExecutedOnMoreRows(node, lazy_executed_nodes, can_be_executed_on_more_rows_cache)
             && !(action.is_lazy_executed
-                 && shortCircuitParentForbidsEagerExecution(node, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache));
+                 && shortCircuitParentForbidsEagerExecution(
+                     node, reverse_info, lazy_executed_nodes, can_be_executed_on_more_rows_cache, short_circuit_parent_cache));
         if (reorderable_short_circuit_arguments.contains(node))
             action.short_circuit_argument_statistics = std::make_shared<ShortCircuitArgumentStatistics>();
         if (auto it = short_circuit_eager_arguments.find(node); it != short_circuit_eager_arguments.end())
