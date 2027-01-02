@@ -1,0 +1,9 @@
+initial: 00000
+grant_a: 11011
+revoke_a: 00000
+grant_b: 00111
+revoke_b: 00000
+user_grant: 11111
+user_revoke: 00000
+before_role_revoke: 11011
+after_role_revoke: 00000

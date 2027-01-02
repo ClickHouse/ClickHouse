@@ -481,7 +481,8 @@ void ContextAccess::setUser(const UserPtr & user_) const
                     return;
                 std::lock_guard lock{ptr->mutex};
                 ptr->setRolesInfo(roles_info_);
-            });
+            },
+            params.authentication_grants ? std::nullopt : params.user_id);
         enabled_roles = std::move(new_enabled_roles);
     }
 
@@ -544,17 +545,26 @@ void ContextAccess::setRolesInfo(const std::shared_ptr<const EnabledRolesInfo> &
 
 void ContextAccess::calculateAccessRights() const
 {
-    auto mixed_access = mixAccessRightsFromUserAndRoles(*user, *roles_info);
+    const auto settings = access_control->getImplicitExpansionSettings();
+    const auto & cache = subscription_for_roles_changes.access_cache;
+    if (auto cached = cache.find(user, roles_info, settings))
+    {
+        access = std::move(cached->access);
+        access_with_implicit = std::move(cached->access_with_implicit);
+    }
+    else
+    {
+        auto mixed_access = mixAccessRightsFromUserAndRoles(*user, *roles_info);
 
-    /// The GRANTS clause of the authentication method the user logged in with limits the access rights
-    /// of the session to the intersection with the specified elements. Note that the intersection also erases
-    /// all the grant options, because the elements of the GRANTS clause never have them.
-    if (params.authentication_grants)
-        mixed_access.makeIntersection(AccessRights{*params.authentication_grants});
+        /// The authentication method's `GRANTS` clause also removes grant options.
+        if (params.authentication_grants)
+            mixed_access.makeIntersection(AccessRights{*params.authentication_grants});
 
-    access = std::make_shared<AccessRights>(std::move(mixed_access));
-    access_with_implicit = std::make_shared<AccessRights>(
-        addImplicitAccessRights(*access, access_control->getImplicitExpansionSettings(), params.authentication_grants != nullptr));
+        access = std::make_shared<AccessRights>(std::move(mixed_access));
+        access_with_implicit = std::make_shared<AccessRights>(
+            addImplicitAccessRights(*access, settings, params.authentication_grants != nullptr));
+        cache.store(user, roles_info, settings, access, access_with_implicit);
+    }
 
     if (trace_log)
     {

@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <Access/AccessRights.h>
 #include <Access/ContextAccessParams.h>
+#include <Access/EnabledRoles.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/QuotaUsage.h>
 #include <Core/UUID.h>
@@ -23,7 +24,6 @@ namespace DB
 struct User;
 using UserPtr = std::shared_ptr<const User>;
 struct EnabledRolesInfo;
-class EnabledRoles;
 class EnabledRowPolicies;
 class EnabledQuota;
 class EnabledSettings;
@@ -251,7 +251,7 @@ private:
     mutable scope_guard subscription_for_user_change TSA_GUARDED_BY(mutex);
     mutable scope_guard subscription_for_initial_user_change TSA_GUARDED_BY(mutex);
     mutable std::shared_ptr<const EnabledRoles> enabled_roles TSA_GUARDED_BY(mutex);
-    mutable scope_guard subscription_for_roles_changes TSA_GUARDED_BY(mutex);
+    mutable EnabledRoles::Subscription subscription_for_roles_changes TSA_GUARDED_BY(mutex);
     mutable std::shared_ptr<const EnabledRolesInfo> roles_info TSA_GUARDED_BY(mutex);
     mutable std::shared_ptr<const AccessRights> access TSA_GUARDED_BY(mutex);
     mutable std::shared_ptr<const AccessRights> access_with_implicit TSA_GUARDED_BY(mutex);
