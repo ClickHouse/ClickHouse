@@ -99,6 +99,7 @@ namespace DB
     ONCE(smt_lightweight_snapshot_table_path_session_expired) \
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
+    PAUSEABLE_ONCE(mt_column_defaultness_stats_pause_after_parts_snapshot) \
     ONCE(smt_merge_task_sleep_in_prepare) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
@@ -273,6 +274,7 @@ namespace DB
     ONCE(framing_pump_logs_throw) \
     ONCE(framing_exception_packet_throw) \
     ONCE(framing_throw_after_final_progress) \
+    PAUSEABLE(autocomplete_pause_before_parsing_history_query) \
     ONCE(local_connection_receive_packet_throw) \
     ONCE(write_buffer_valid_utf8_finalize_throw) \
     ONCE(http_output_finalize_throw) \
@@ -289,7 +291,7 @@ namespace DB
     ONCE(delta_kernel_fail_literal_visitor) \
     REGULAR(delta_kernel_force_credentials_fingerprint_drift) \
     ONCE(delta_kernel_force_stale_token_error) \
-    REGULAR(object_storage_force_refresh_callback_success) \
+    REGULAR(delta_kernel_force_credentials_refresh_success) \
     REGULAR(refresh_mv_skip_attach_feature_flag_check) \
     REGULAR(refresh_mv_force_scheduling_feature_flags_missing) \
     REGULAR(refresh_mv_force_coordination_version_conflict) \
@@ -456,6 +458,7 @@ namespace DB
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \
+    REGULAR(merge_task_cancel_before_finalize_part) \
     PAUSEABLE(rmt_mutate_task_pause_in_prepare) \
     PAUSEABLE(rmt_mutate_task_pause_before_rename_part) \
     PAUSEABLE(rmt_mutate_task_pause_after_temporary_part_released) \
@@ -669,7 +672,7 @@ namespace DB
     PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
     REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
-    ONCE(spilling_hash_join_halving_does_not_fit) \
+    ONCE(hash_join_throw_before_round_block_insert) \
     ONCE(stored_columns_index_throw_on_add) \
     ONCE(grpc_call_start_thread_fail) \
     REGULAR(smt_force_takeover_predicate_true) \

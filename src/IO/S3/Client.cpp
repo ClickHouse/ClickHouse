@@ -12,10 +12,10 @@
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
 #include <Common/CurrentThread.h>
-#include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -57,6 +57,7 @@
 #include <Common/logger_useful.h>
 #include <Common/OpenSSLHelpers.h>
 #include <IO/S3Common.h>
+#include <IO/WriteHelpers.h>
 
 #include <aws/core/http/HttpClient.h>
 #include <aws/core/http/HttpRequest.h>
@@ -105,11 +106,6 @@ namespace CurrentMetrics
 
 namespace DB
 {
-namespace FailPoints
-{
-    extern const char s3_prefetch_before_retry[];
-}
-
 namespace Setting
 {
     extern const SettingsBool s3_use_adaptive_timeouts;
@@ -120,6 +116,12 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_REDIRECTS;
+}
+
+namespace FailPoints
+{
+    extern const char s3_send_request_throw_expired_token[];
+    extern const char s3_prefetch_before_retry[];
 }
 
 namespace S3
@@ -144,7 +146,6 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
     : config(config_)
     , log(getLogger("S3ClientRetryStrategy"))
 {
-    chassert(config.max_delay_ms <= (1.0 + config.jitter_factor) * config.initial_delay_ms * (1ul << 31l));
     chassert(config.jitter_factor >= 0 && config.jitter_factor <= 1);
 }
 
@@ -283,11 +284,13 @@ std::unique_ptr<Client> Client::create(
     const PocoHTTPClientConfiguration & client_configuration,
     Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
     const ClientSettings & client_settings,
-    const std::shared_ptr<ClientCache> & shared_cache)
+    const std::shared_ptr<ClientCache> & shared_cache,
+    StorageCredentialsProviderPtr storage_credentials_provider)
 {
     verifyClientConfiguration(client_configuration);
     return std::unique_ptr<Client>(
-        new Client(max_redirects_, std::move(sse_kms_config_), credentials_provider, client_configuration, sign_payloads, client_settings, shared_cache));
+        new Client(max_redirects_, std::move(sse_kms_config_), credentials_provider, client_configuration, sign_payloads, client_settings, shared_cache,
+            std::move(storage_credentials_provider)));
 }
 
 std::unique_ptr<Client> Client::clone() const
@@ -336,7 +339,7 @@ std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
     endpoint.setHost(fmt::format("s3.{}.amazonaws.com", region));
 
     S3::URI result;
-    result.endpoint = endpoint.getScheme() + "://" + endpoint.getAuthority();
+    result.endpoint = S3::URI::makeEndpoint(endpoint);
     result.bucket = bucket;
     result.is_virtual_hosted_style = use_virtual_addressing;
     result.uri = endpoint;
@@ -356,9 +359,11 @@ Client::Client(
     const PocoHTTPClientConfiguration & client_configuration_,
     Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads_,
     const ClientSettings & client_settings_,
-    const std::shared_ptr<ClientCache> & shared_cache)
+    const std::shared_ptr<ClientCache> & shared_cache,
+    StorageCredentialsProviderPtr storage_credentials_provider_)
     : Aws::S3::S3Client(credentials_provider_, client_configuration_, sign_payloads_, client_settings_.use_virtual_addressing)
     , credentials_provider(credentials_provider_)
+    , storage_credentials_provider(std::move(storage_credentials_provider_))
     , client_configuration(client_configuration_)
     , sign_payloads(sign_payloads_)
     , client_settings(client_settings_)
@@ -411,6 +416,7 @@ Client::Client(
                         other.client_settings.use_virtual_addressing)
     , initial_endpoint(other.initial_endpoint)
     , credentials_provider(other.credentials_provider)
+    , storage_credentials_provider(other.storage_credentials_provider)
     , client_configuration(client_configuration_)
     , sign_payloads(other.sign_payloads)
     , client_settings(other.client_settings)
@@ -451,6 +457,62 @@ Aws::Auth::AWSCredentials Client::getCredentials() const
 bool Client::checkIfCredentialsChanged(const Aws::S3::S3Error & error) const
 {
     return error.GetExceptionName() == "AuthenticationRequired" || error.GetExceptionName() == "ExpiredToken";
+}
+
+UInt64 Client::getStorageCredentialsGeneration() const
+{
+    return storage_credentials_provider ? storage_credentials_provider->getGeneration() : 0;
+}
+
+bool Client::refreshCredentialsIfRejected(const Aws::S3::S3Error & error, UInt64 generation) const
+{
+    if (!storage_credentials_provider || !isCredentialsRejectedError(error))
+        return false;
+
+    LOG_INFO(log, "S3 rejected the credentials (HTTP status {}, error '{}'), refreshing them",
+        static_cast<int>(error.GetResponseCode()), error.GetExceptionName());
+    return storage_credentials_provider->refreshRejected(generation);
+}
+
+std::optional<String> Client::getCredentialsIdentityForCacheKey() const
+{
+    /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
+    /// (with a bearer token), so the identity is not known.
+    if (!client_configuration.http_client.empty())
+        return std::nullopt;
+
+    SipHash hash;
+    auto update = [&](std::string_view value)
+    {
+        hash.update(value);
+        hash.update('\0');
+    };
+
+    /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
+    /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
+    const auto credentials = getCredentials();
+    update(credentials.GetAWSAccessKeyId());
+    update(credentials.GetAWSSecretKey());
+    update(credentials.GetSessionToken());
+    for (const auto & header : client_configuration.extra_headers)
+    {
+        update(header.name);
+        update(header.value);
+    }
+
+    /// It is sent as an `Authorization` header too, but it is not in `extra_headers`.
+    if (client_configuration.bearer_token_provider)
+    {
+        const auto token = std::get<BearerToken>(client_configuration.bearer_token_provider->get().value);
+        /// An empty token does not authenticate, so it must not give one identity to all such readers.
+        if (token.empty())
+            return std::nullopt;
+        update("Authorization");
+        update("Bearer");
+        update(token.token);
+    }
+
+    return DB::toString(hash.get128());
 }
 
 bool Client::checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const
@@ -510,7 +572,10 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
 {
     /// One exit for all attempts (initial, wrong-region, redirected), so a killed query is reported
     /// as a cancellation instead of the stale S3/network outcome.
+    const auto credentials_generation = getStorageCredentialsGeneration();
     auto outcome = headObjectInternal(request);
+    if (!outcome.IsSuccess() && refreshCredentialsIfRejected(outcome.GetError(), credentials_generation))
+        outcome = headObjectInternal(request);
     if (!outcome.IsSuccess())
         CurrentThread::checkIfNotCancelled();
     return outcome;
@@ -665,7 +730,19 @@ Model::ListObjectsOutcome Client::ListObjects(ListObjectsRequest & request) cons
 Model::GetObjectOutcome Client::GetObject(GetObjectRequest & request) const
 {
     return processRequestResult(
-        doRequest(request, [this](Model::GetObjectRequest & req) { return GetObject(req); }));
+        doRequest(request, [this](Model::GetObjectRequest & req) -> Model::GetObjectOutcome
+        {
+            /// Simulates `ExpiredToken` from S3 for all kinds of reads.
+            fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
+            {
+                return Aws::Client::AWSError<Aws::S3::S3Errors>(
+                    Aws::S3::S3Errors::UNKNOWN,
+                    "ExpiredToken",
+                    "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.",
+                    /*isRetryable*/ false);
+            });
+            return GetObject(req);
+        }));
 }
 
 Model::AbortMultipartUploadOutcome Client::AbortMultipartUpload(AbortMultipartUploadRequest & request) const
@@ -934,14 +1011,17 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
+    /// New credentials may not help, e.g. with `AccessDenied`, so they are requested only once for a request.
+    bool credentials_refreshed = false;
     size_t attempt = 0;
     if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
         ReadCancellationScope::check();
 
+    auto credentials_generation = getStorageCredentialsGeneration();
     for (auto result = request_fn(request); ; ++attempt)
     {
-        chassert(attempt >= expired_token_retries);
-        const size_t effective_redirect_attempt = attempt - expired_token_retries;
+        chassert(attempt >= expired_token_retries + credentials_refreshed);
+        const size_t effective_redirect_attempt = attempt - expired_token_retries - credentials_refreshed;
         if (effective_redirect_attempt > max_redirects)
             break;
 
@@ -960,6 +1040,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
                     ReadCancellationScope::check();
                 }
             }
+            credentials_generation = getStorageCredentialsGeneration();
             result = request_fn(request);
         }
         if (result.IsSuccess())
@@ -984,7 +1065,13 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
         CurrentThread::checkIfNotCancelled();
 
-        if (checkIfCredentialsChanged(error))
+        if (!credentials_refreshed && refreshCredentialsIfRejected(error, credentials_generation))
+        {
+            credentials_refreshed = true;
+            continue;
+        }
+
+        if (!storage_credentials_provider && checkIfCredentialsChanged(error))
         {
             if (error.GetExceptionName() != "ExpiredToken")
             {
@@ -1774,6 +1861,9 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
     /// Only after the credentials providers have taken their copies of the configuration: their
     /// requests are helper traffic and must not be reported as the connection of a logged request.
     client_configuration.publish_connection_info = true;
+    /// The token is for the storage only, so it must not get into the requests of those providers either.
+    if (usesBearerToken(credentials_configuration.credentials_provider))
+        client_configuration.bearer_token_provider = credentials_configuration.credentials_provider;
 
     /// Disable per-thread retry loops if global retry coordination is in use.
     if (client_configuration.s3_slow_all_threads_after_retryable_error)
@@ -1797,7 +1887,8 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
         client_settings.is_s3express_bucket ? Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::RequestDependent
                                             : Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
         client_settings,
-        shared_cache);
+        shared_cache,
+        credentials_configuration.credentials_provider);
 }
 
 PocoHTTPClientConfiguration ClientFactory::createClientConfiguration( // NOLINT
@@ -1874,7 +1965,9 @@ Model::PutObjectOutcome Client::putObjectWithGOOG4Signature(const Model::PutObje
     const String payload_sha256 = encodeSHA256(body);
     const String payload_hash = hexString(payload_sha256.data(), payload_sha256.size());
 
-    const Poco::URI endpoint(initial_endpoint.c_str());
+    /// Only the host and the port of the endpoint, without user information.
+    Poco::URI endpoint(initial_endpoint.c_str());
+    endpoint.setUserInfo("");
     const String host = endpoint.getAuthority();
     const String path = fmt::format("/{}/{}", request.GetBucket(), request.GetKey());
 

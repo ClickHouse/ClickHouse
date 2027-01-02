@@ -120,6 +120,7 @@ void registerOutputFormatJSONCompactEachRowWithProgress(FormatFactory & factory)
     });
 
     factory.setContentType("JSONCompactEachRowWithProgress", "application/json; charset=UTF-8");
+    factory.markOutputFormatWritesProgress("JSONCompactEachRowWithProgress");
 
     factory.registerOutputFormat("JSONCompactStringsEachRowWithProgress", [](
             WriteBuffer & buf,
@@ -133,6 +134,7 @@ void registerOutputFormatJSONCompactEachRowWithProgress(FormatFactory & factory)
     });
 
     factory.setContentType("JSONCompactStringsEachRowWithProgress", "application/json; charset=UTF-8");
+    factory.markOutputFormatWritesProgress("JSONCompactStringsEachRowWithProgress");
 
     factory.setDocumentation("JSONCompactEachRowWithProgress", Documentation{
         .description = R"DOCS_MD(
