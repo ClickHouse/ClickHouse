@@ -1,0 +1,7 @@
+empty-field-name: 400
+field-line-without-a-colon: 400
+cut-inside-the-field-name: 400
+cut-after-the-colon: 400
+cut-inside-the-field-value: 400
+framing-field-with-trailing-ows: 200 1
+server-alive: 1

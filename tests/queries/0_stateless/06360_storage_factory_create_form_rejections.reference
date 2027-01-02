@@ -1,0 +1,8 @@
+view_as_parsed NO_ERROR
+view_with_engine INCORRECT_QUERY
+dictionary_as_parsed NO_ERROR
+dictionary_with_engine INCORRECT_QUERY
+temporary_table_as_table_function INCORRECT_QUERY
+parametric_engine FUNCTION_CANNOT_HAVE_PARAMETERS
+engine_view INCORRECT_QUERY
+engine_materialized_view INCORRECT_QUERY

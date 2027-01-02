@@ -1,0 +1,13 @@
+1	z	String	str_z
+2	3	UInt64	num_3
+3	a	String	str_a
+4	1	UInt64	num_1
+7	1	String	str_1
+5
+1	String	str_z
+2	UInt64	num_3
+3	String	str_a
+4	UInt64	num_1
+5	String	no match
+6	UInt64	no match
+7	String	str_1

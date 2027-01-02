@@ -1,0 +1,12 @@
+--- a complete SET ends the statement and is executed ---
+mysql
+--- a complete SET closed by a semicolon is executed too ---
+postgresql
+--- a SET with trailing input stays a ClickHouse SET and is rejected as a whole ---
+SYNTAX_ERROR
+postgresql
+--- input longer than max_query_size is rejected before the transpiler, not after it ---
+SYNTAX_ERROR
+NOT_IMPLEMENTED
+--- foreign SQL within the limit is transpiled and executed ---
+quick brown fox

@@ -1,0 +1,6 @@
+the Common Name of the certificate names the user
+by_common_name
+no Common Name: the Subject Alt Name names the user
+by_subject_alt_name
+no Common Name: a user that only a Common Name names is not authenticated
+AUTHENTICATION_FAILED

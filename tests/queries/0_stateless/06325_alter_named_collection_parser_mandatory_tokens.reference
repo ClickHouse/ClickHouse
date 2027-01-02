@@ -1,0 +1,9 @@
+name	1
+ON without CLUSTER	1
+cluster	1
+SET without a pair	1
+SET comma without a pair	1
+DELETE without a key	1
+DELETE comma without a key	1
+ALTER NAMED COLLECTION IF EXISTS c ON CLUSTER test_shard_localhost SET a = \'2\' OVERRIDABLE, b = \'3\' NOT OVERRIDABLE	1
+ALTER NAMED COLLECTION `1` ON CLUSTER test_shard_localhost DELETE a, b	1

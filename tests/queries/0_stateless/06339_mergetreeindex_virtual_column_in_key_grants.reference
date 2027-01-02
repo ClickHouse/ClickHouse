@@ -1,0 +1,11 @@
+-- the table has no parts, so the index has no granules; the grant on the key column y reads it
+0
+0
+-- the key output _part_offset is computed from a virtual column, so no source column authorizes it
+0
+-- the key output plus(x, _part_offset) is computed from x, so it needs the grant on x
+ACCESS_DENIED
+0
+-- a user without any grant on the table cannot read the index either
+ACCESS_DENIED
+ACCESS_DENIED

@@ -1,0 +1,8 @@
+a key of two attributes is rejected
+a key that is neither a simple polygon nor a multi polygon is rejected
+range_min and range_max are rejected, with a source that is not ClickHouse
+range_min and range_max are rejected, with a ClickHouse source on another server
+a simple polygon of tuple points, read with the async executor
+square	1
+none	0
+1	0

@@ -1,0 +1,10 @@
+patterns that re2 rejects
+valid patterns
+Zx]b	Zx]b
+Zx]b
+Zzb	Zzb
+Zzb
+Zab	Zab
+Zab
+Za{x}	Za{x}
+Za{x}

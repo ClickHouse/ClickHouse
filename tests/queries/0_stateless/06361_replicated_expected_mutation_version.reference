@@ -1,0 +1,12 @@
+quorum insert unknown
+quorum rows	1
+all rows	2
+quorum postponed
+quorum	1	101
+quorum	2	200
+quorum pending	1
+barrier	1	10	1000
+barrier parts	2	1
+patch	1	101
+limit	1	21
+limit parts	3	1
