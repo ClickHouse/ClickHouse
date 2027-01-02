@@ -5034,13 +5034,16 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 size_t received_parts = 0;
                 for (auto & [replica_address, parts_on_replica] : distributed_index_analysis)
                 {
-                    size_t replica_granules_received = 0;
-                    for (const auto & [_, marks] : parts_on_replica)
-                        replica_granules_received += marks.getNumberOfMarks();
-
                     size_t replica_granules_send = 0;
-                    for (const auto & [part, _] : parts_on_replica)
-                        replica_granules_send += parts_ranges_map.at(std::string(part))->getMarksCount();
+                    size_t replica_granules_received = 0;
+                    for (auto & [part, marks] : parts_on_replica)
+                    {
+                        const auto & part_ranges = *parts_ranges_map.at(std::string(part));
+                        replica_granules_send += part_ranges.getMarksCount();
+                        /// The replicas analyze whole parts, but this read may be restricted to a subset of the marks.
+                        marks = intersectMarkRanges(marks, part_ranges.ranges);
+                        replica_granules_received += marks.getNumberOfMarks();
+                    }
 
                     size_t num_parts_send = parts_on_replica.size();
                     std::erase_if(parts_on_replica, [&](const auto & ranges) { return ranges.second.empty(); });

@@ -53,37 +53,6 @@ namespace FailPoints
     extern const char index_read_result_pause_before_runtime_filters[];
 }
 
-namespace
-{
-
-/// Index analysis may merge two selected ranges across a gap of up to `min_marks_for_seek` marks, because reading
-/// the gap is cheaper than seeking past it, even when the gap lies between two input ranges. Here the result only
-/// tells which marks of the input are selected, and the marks between two input ranges were excluded before
-/// (for example, the exact ranges of the exact count optimization), so keep only the marks of the input.
-/// Both sequences are sorted and non-intersecting.
-MarkRanges intersectWithInput(const MarkRanges & ranges, const MarkRanges & input)
-{
-    MarkRanges res;
-    const auto * input_it = input.begin();
-    for (const auto & range : ranges)
-    {
-        while (input_it != input.end() && input_it->end <= range.begin)
-            ++input_it;
-
-        for (const auto * it = input_it; it != input.end() && it->begin < range.end; ++it)
-        {
-            MarkRange intersection(std::max(range.begin, it->begin), std::min(range.end, it->end));
-            if (!res.empty() && res.back().end == intersection.begin)
-                res.back().end = intersection.end;
-            else
-                res.push_back(intersection);
-        }
-    }
-    return res;
-}
-
-}
-
 MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     UsefulSkipIndexes skip_indexes_,
     IndexReadTasks index_read_tasks_,
@@ -285,7 +254,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             log,
             kept_reader);
 
-        ranges = intersectWithInput(filtered_ranges, ranges);
+        ranges = std::move(filtered_ranges);
         if (ranges.getNumberOfMarks() < total_granules)
             add_used_index(index_and_condition.index->index.name);
         else if (rpn_template_for_part && index_and_condition.index->getDeserializedFormat(*part_info, index_and_condition.index->getFileName()))
@@ -303,9 +272,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
     if (rpn_template_for_part)
     {
-        ranges = intersectWithInput(MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
+        ranges = MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
-                            partial_eval_results, reader_settings, log), ranges);
+                            partial_eval_results, reader_settings, log);
 
         if (ranges.getNumberOfMarks() < total_granules)
             for (const auto & index_name : indexes_without_own_drops)
@@ -371,7 +340,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                         global_row_index_key_expression);
                 }
 
-                ranges = intersectWithInput(MergeTreeDataSelectExecutor::markRangesFromPKRange(
+                ranges = MergeTreeDataSelectExecutor::markRangesFromPKRange(
                     *part_info,
                     ranges,
                     input.part_starting_offset_in_query,
@@ -384,7 +353,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     context->getSettingsRef(),
                     log,
                     /*stop_at_first_match=*/false,
-                    context->getProcessListElementSafe().get()), ranges);
+                    context->getProcessListElementSafe().get());
                 total_granules = ranges.getNumberOfMarks();
             }
 
@@ -428,7 +397,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     no_disjunctions,
                     context->getProcessListElementSafe(),
                     log);
-                ranges = intersectWithInput(filtered_ranges, ranges);
+                ranges = std::move(filtered_ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
                     add_used_index(index_helper->index.name);
                 total_granules = ranges.getNumberOfMarks();

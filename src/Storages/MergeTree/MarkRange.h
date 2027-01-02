@@ -61,6 +61,9 @@ std::string toString(const MarkRanges & ranges);
 
 void assertSortedAndNonIntersecting(const MarkRanges & ranges);
 
+/// Marks that are in both `lhs` and `rhs`. Both must be sorted and non-intersecting.
+MarkRanges intersectMarkRanges(const MarkRanges & lhs, const MarkRanges & rhs);
+
 /// Lineage information: from which table, part and mark range does the chunk come from?
 /// This information is needed by the query condition cache.
 class MarkRangesInfo : public ChunkInfoCloneable<MarkRangesInfo>

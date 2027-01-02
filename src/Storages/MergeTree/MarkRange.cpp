@@ -82,6 +82,27 @@ void assertSortedAndNonIntersecting(const MarkRanges & ranges)
             toString(ranges));
 }
 
+MarkRanges intersectMarkRanges(const MarkRanges & lhs, const MarkRanges & rhs)
+{
+    MarkRanges res;
+    const auto * rhs_it = rhs.begin();
+    for (const auto & range : lhs)
+    {
+        while (rhs_it != rhs.end() && rhs_it->end <= range.begin)
+            ++rhs_it;
+
+        for (const auto * it = rhs_it; it != rhs.end() && it->begin < range.end; ++it)
+        {
+            MarkRange intersection(std::max(range.begin, it->begin), std::min(range.end, it->end));
+            if (!res.empty() && res.back().end == intersection.begin)
+                res.back().end = intersection.end;
+            else
+                res.push_back(intersection);
+        }
+    }
+    return res;
+}
+
 size_t MarkRanges::getNumberOfMarks() const
 {
     size_t result = 0;
