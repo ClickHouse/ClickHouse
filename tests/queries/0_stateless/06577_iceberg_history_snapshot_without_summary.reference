@@ -1,0 +1,8 @@
+--- table, operation, summary is not empty, is an ancestor of the current snapshot ---
+ice	UNKNOWN	0	1
+ice	APPEND	1	1
+--- rows of the Delta Lake table in the same database ---
+0
+--- the Iceberg table still reads both of its rows ---
+1
+2

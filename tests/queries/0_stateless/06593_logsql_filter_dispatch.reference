@@ -1,0 +1,17 @@
+equals: 1
+not equals: 3
+regexp: 1
+negated regexp: 3
+word: 2
+exact: 1
+re: 2
+le_field: 3
+lt_field: 2
+_time as a word: 1
+_stream as a word: 1
+_stream_id as a word: 1
+_stream as a field: 2
+value_type as a word: 1
+value_type as a filter: NOT_IMPLEMENTED
+stream filter on a field: SYNTAX_ERROR
+trailing and: SYNTAX_ERROR

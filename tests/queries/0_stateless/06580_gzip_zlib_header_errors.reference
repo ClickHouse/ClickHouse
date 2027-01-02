@@ -1,0 +1,5 @@
+gzip valid	4	6
+zlib valid	4	6
+gzip id2 restored	4	6
+gzip cm restored	4	6
+zlib fcheck restored	4	6

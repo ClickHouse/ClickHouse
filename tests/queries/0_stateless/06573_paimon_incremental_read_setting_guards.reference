@@ -1,0 +1,2 @@
+t_paimon_off	/clickhouse/tables/{table}/cursor	rep_{table}
+t_paimon_on	/clickhouse/tables/t_paimon_on/cursor	rep_t_paimon_on
