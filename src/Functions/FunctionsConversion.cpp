@@ -614,9 +614,17 @@ FunctionCast::WrapperType FunctionCast::createAggregateFunctionWrapper(
 
     if (cast_type == CastType::accurateOrNull && requested_result_is_nullable)
         return createToNullableColumnWrapper();
-    else
-        throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
-            from_type_untyped->getName(), to_type->getName());
+
+    /// The state version is ignored here: a difference in the version alone is converted above.
+    const auto * from_type = checkAndGetDataType<DataTypeAggregateFunction>(from_type_untyped.get());
+    if (from_type && from_type->getNameWithoutVersion() == to_type->getNameWithoutVersion())
+        throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+            "Conversion from {} to {} is not supported: the source states are {}, the target states are {}",
+            from_type->getName(), to_type->getName(),
+            from_type->getFunction()->getNormalizedStateType()->getName(), to_type->getFunction()->getNormalizedStateType()->getName());
+
+    throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
+        from_type_untyped->getName(), to_type->getName());
 }
 
 namespace
@@ -4952,8 +4960,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 
     /// Only an identical type is an identity cast. equals is not enough: it ignores custom names (Bool vs UInt8)
     /// and time zones, also inside a container, where a leaf may still need a conversion. Such a type goes
-    /// through its regular wrapper, which reuses the columns that need no conversion.
-    if (from_type->getName() == to_type->getName())
+    /// through its regular wrapper, which reuses the columns that need no conversion. The name is not enough
+    /// either: for an AggregateFunction it has the declared argument types, not the function that owns the states.
+    if (from_type->getName() == to_type->getName() && from_type->equals(*to_type))
     {
         /// The state variant of an AggregateFunction is not part of its name.
         if (typeid_cast<const DataTypeAggregateFunction *>(from_type.get()))

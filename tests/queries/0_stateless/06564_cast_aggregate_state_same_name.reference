@@ -1,0 +1,2 @@
+the source states are AggregateFunction(max, UInt32), the target states are AggregateFunction(max, UInt8)
+the source states are AggregateFunction(uniq, UInt32), the target states are AggregateFunction(uniq, UInt8)
