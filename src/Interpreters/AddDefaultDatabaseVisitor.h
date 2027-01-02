@@ -6,6 +6,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryWithTableAndOutput.h>
@@ -24,6 +25,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
@@ -141,12 +143,26 @@ public:
                 continue;
             }
 
+            /// A default expression sees the default expressions of the other columns as if they were aliases.
+            auto & defaults = alias_scopes.emplace_back();
+            if (keep_ambiguous_names)
+            {
+                for (const auto & declaration : declarations->children)
+                    if (const auto * column = declaration->as<ASTColumnDeclaration>(); column && column->getDefaultExpression())
+                        defaults.insert(column->name);
+            }
+
             for (auto & declaration : declarations->children)
             {
+                const auto * column = declaration->as<ASTColumnDeclaration>();
+                const bool hides_own_name = column && alias_scopes.back().erase(column->name);
                 addAliasScope(*declaration);
                 visit(declaration);
                 alias_scopes.pop_back();
+                if (hides_own_name)
+                    alias_scopes.back().insert(column->name);
             }
+            alias_scopes.pop_back();
         }
     }
 
@@ -173,7 +189,7 @@ public:
     /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
     void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
 
-    /// Leave the names that may be something else: a visible alias, a name declared by `WITH` and, after `IN`, a column.
+    /// Leave the names that may be something else: an expression, a name declared by `WITH` and, after `IN`, a column.
     void keepAmbiguousNames() { keep_ambiguous_names = true; }
 
 private:
@@ -201,7 +217,7 @@ private:
     mutable std::unordered_set<String> expression_aliases;
     mutable UnorderedSetWithMemoryTracking<String> table_aliases;
     /// The aliases of expressions and the arguments of lambdas in each enclosing select query, lambda and column declaration,
-    /// the nearest last.
+    /// and the columns with a default expression, the nearest last.
     mutable VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<String>> alias_scopes;
     /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
     /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
@@ -485,9 +501,15 @@ private:
         collectScopeAliases(scope, aliases);
     }
 
-    bool isVisibleAlias(const String & name) const
+    /// The analyzer looks for an expression before it takes the name for a dictionary, see `QueryAnalyzer::tryResolveIdentifier`.
+    bool isNameOfExpression(const String & name) const
     {
-        return std::ranges::any_of(alias_scopes, [&](const auto & aliases) { return aliases.contains(name); });
+        if (!keep_ambiguous_names)
+            return false;
+        if (std::ranges::any_of(alias_scopes, [&](const auto & aliases) { return aliases.contains(name); }))
+            return true;
+        const auto function = FunctionFactory::instance().tryGet(name, context);
+        return function && function->allowsOmittingParentheses();
     }
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
@@ -658,7 +680,7 @@ private:
                             if (identifier->isParam())
                                 continue;
 
-                            if (isVisibleAlias(identifier->name()))
+                            if (isNameOfExpression(identifier->name()))
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
