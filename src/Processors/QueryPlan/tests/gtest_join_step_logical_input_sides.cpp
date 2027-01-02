@@ -60,7 +60,8 @@ std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String
     JoinOperator join_operator;
     if (assign_constant_to_right)
     {
-        auto & actions_dag = *actions.getActionsDAG();
+        const auto actions_dag_ptr = actions.getActionsDAG();
+        auto & actions_dag = *actions_dag_ptr;
         auto constant_type = make_intrusive<DataTypeUInt8>();
         const auto & constant = actions_dag.addColumn(constant_type->createColumnConst(1, 1), constant_type, "constant");
         join_operator.expression.emplace_back(&actions_dag.addAlias(constant, "constant_alias"), actions);
@@ -269,7 +270,8 @@ TEST_F(JoinStepLogicalInputSides, InputOfAnotherTypeThanItsColumnIsRefused)
 TEST(JoinExpressionActionsSources, AssignmentReachesNodesAfterRepeatedOne)
 {
     JoinExpressionActions actions(*makeHeader("l"), *makeHeader("r"));
-    auto & dag = *actions.getActionsDAG();
+    const auto dag_ptr = actions.getActionsDAG();
+    auto & dag = *dag_ptr;
     auto type = make_intrusive<DataTypeUInt8>();
     const auto * u = &dag.addColumn(type->createColumnConst(1, 1), type, "u");
     const auto * v = &dag.addColumn(type->createColumnConst(1, 1), type, "v");

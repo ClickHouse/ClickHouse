@@ -242,7 +242,7 @@ namespace
         /// The refresh resumes from the cursor that the read gives in the snapshot of the query, and only
         /// a `MergeTree` read gives it. A source of another engine that supports STREAM (e.g. a queue) would be
         /// read from the beginning on every refresh, appending the same rows again.
-        const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
+        const auto merge_tree = castStorage<const MergeTreeData>(source, DeferredTable::Load);
         if (!merge_tree)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Incremental refresh source table {} has engine {}; only MergeTree tables are supported",

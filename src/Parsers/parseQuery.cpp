@@ -478,7 +478,7 @@ static ASTInsertQuery * getInsertAST(const ASTPtr & ast)
     /// Either it is INSERT or EXPLAIN INSERT.
     if (auto * explain = ast->as<ASTExplainQuery>())
     {
-        if (auto explained_query = explain->getExplainedQuery())
+        if (const auto & explained_query = explain->getExplainedQuery())
         {
             return explained_query->as<ASTInsertQuery>();
         }

@@ -12648,7 +12648,7 @@ void MergeTreeData::movePartitionToTable(const PartitionCommand & command, Conte
     if (dest_storage->getStorageID() == this->getStorageID())
         return;
 
-    auto * dest_storage_merge_tree = castStorage<MergeTreeData>(dest_storage, DeferredTable::Load).get();
+    auto dest_storage_merge_tree = castStorage<MergeTreeData>(dest_storage, DeferredTable::Load);
     if (!dest_storage_merge_tree)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Cannot move partition from table {} to table {} with storage {}",
@@ -12800,7 +12800,7 @@ Pipe MergeTreeData::alterPartition(
                 auto resolved = query_context->resolveStorageID({command.from_database, command.from_table});
                             auto from_storage = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(resolved, query_context));
 
-                auto * from_storage_merge_tree = castStorage<MergeTreeData>(from_storage, DeferredTable::Load).get();
+                auto from_storage_merge_tree = castStorage<MergeTreeData>(from_storage, DeferredTable::Load);
                 if (!from_storage_merge_tree)
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "Cannot replace partition from table {} with storage {} to table {}",
@@ -13828,7 +13828,7 @@ MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context)
     auto shared_lock_holder = std::make_optional<DataPartsSharedLock>(readLockParts());
     std::optional<DataPartsLock> lock_holder;
 
-    if (const auto * txn = local_context->getCurrentTransaction().get())
+    if (const auto txn = local_context->getCurrentTransaction())
     {
         /// In case of transactions we cannot use shared version
         auto parts = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::Outdated}, *shared_lock_holder);
@@ -13865,7 +13865,7 @@ MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context)
 DataPartsVector MergeTreeData::getVisibleDataPartsVectorUnlocked(ContextPtr local_context, const DataPartsLock & lock) const
 {
     DataPartsVector res;
-    if (const auto * txn = local_context->getCurrentTransaction().get())
+    if (const auto txn = local_context->getCurrentTransaction())
     {
         res = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::Outdated}, lock);
         filterVisibleDataParts(res, txn->getSnapshot(), txn->tid);
@@ -16299,7 +16299,8 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
-                const auto & range = part->getMinMaxIndex()->hyperrectangle[i];
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & range = minmax_index->hyperrectangle[i];
                 if (isUnusableComputedBound(range.left, range.right, range.left))
                     return {};
                 auto & min_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos]);
@@ -16312,7 +16313,8 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
-                const auto & range = part->getMinMaxIndex()->hyperrectangle[i];
+                const auto minmax_index = part->getMinMaxIndex();
+                const auto & range = minmax_index->hyperrectangle[i];
                 if (isUnusableComputedBound(range.left, range.right, range.right))
                     return {};
                 auto & max_column = assert_cast<ColumnAggregateFunction &>(*partition_minmax_count_columns[pos]);

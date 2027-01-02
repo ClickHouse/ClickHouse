@@ -124,11 +124,14 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
     }
 
     /// Ensure all input groups have statistics first (bottom-up derivation)
+    VectorWithMemoryTracking<GroupPtr> input_groups;
+    input_groups.reserve(expression->inputs.size());
     for (const auto & input : expression->inputs)
     {
         auto input_group = memo.getGroup(input.group_id);
         if (!input_group->statistics.has_value())
             deriveStatistics(input.group_id);
+        input_groups.push_back(std::move(input_group));
     }
 
     /// Returns the statistics of the expression's input #index; throws if the expression has
@@ -138,7 +141,7 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
         if (index >= expression->inputs.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Expression '{}' has {} inputs, statistics derivation needs input #{}",
                 expression->getName(), expression->inputs.size(), index);
-        return *memo.getGroup(expression->inputs[index].group_id)->statistics;
+        return *input_groups[index]->statistics;
     };
 
     if (const auto * join_step = typeid_cast<const JoinStepLogical *>(plan_step))

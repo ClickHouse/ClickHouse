@@ -6230,7 +6230,8 @@ Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) 
             columns_to_keep.insert(input->result_name);
     }
 
-    const auto & virtuals = getStorageMetadata()->virtuals;
+    const auto metadata = getStorageMetadata();
+    const auto & virtuals = metadata->virtuals;
 
     Names columns_to_remove;
     for (const auto & column_name : all_column_names)
@@ -8605,7 +8606,8 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
 
 ReadFromMergeTree::LazilyReadablePositions ReadFromMergeTree::getLazilyReadablePositions(const ColumnPruning & pruning) const
 {
-    const auto & virtuals = getStorageMetadata()->virtuals;
+    const auto metadata = getStorageMetadata();
+    const auto & virtuals = metadata->virtuals;
 
     VectorWithMemoryTracking<size_t> positions;
     Names column_names;
@@ -9238,7 +9240,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     StorageID table_id(database_name, table_name);
     auto storage_ptr = DatabaseCatalog::instance().getTable(table_id, ctx.context);
 
-    auto * merge_tree = castStorage<MergeTreeData>(storage_ptr, DeferredTable::Load).get();
+    auto merge_tree = castStorage<MergeTreeData>(storage_ptr, DeferredTable::Load);
     if (!merge_tree)
         throw Exception(ErrorCodes::UNKNOWN_TABLE,
             "Table {} is not a MergeTree table", table_id.getNameForLogs());

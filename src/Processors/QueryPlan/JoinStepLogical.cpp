@@ -459,7 +459,8 @@ VectorWithMemoryTracking<size_t> JoinStepLogical::getOutputPositionsWithNameClas
 JoinStepLogical::UnneededColumnsPlan
 JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
-    const auto & actions_dag = *expression_actions.getActionsDAG();
+    const auto actions_dag_ptr = expression_actions.getActionsDAG();
+    const auto & actions_dag = *actions_dag_ptr;
 
     UnneededColumnsPlan plan;
 
@@ -592,7 +593,8 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
 {
     const auto plan = analyzeUnneededColumns(unneeded_output_positions);
 
-    auto & actions_dag = *expression_actions.getActionsDAG();
+    const auto actions_dag_ptr = expression_actions.getActionsDAG();
+    auto & actions_dag = *actions_dag_ptr;
     auto & dag_outputs = actions_dag.getOutputs();
 
     /// A dropped output goes away, and is erased from `actions_after_join` as well, unless an output that stays is the
@@ -4382,7 +4384,8 @@ QueryPlanStepPtr JoinStepLogical::clone() const
 void JoinStepLogical::addConditions(ActionsDAG actions_dag)
 {
     ActionsDAG::NodeRawConstPtrs conditions;
-    auto & dag = *expression_actions.getActionsDAG();
+    const auto dag_ptr = expression_actions.getActionsDAG();
+    auto & dag = *dag_ptr;
     const size_t inputs_before = dag.getInputs().size();
     dag.mergeNodes(std::move(actions_dag), &conditions);
     /// `mergeNodes` imports an input that matches no node of the join by name. Such an input reads no column.

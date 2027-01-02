@@ -2907,7 +2907,7 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
 template <ArrayElementExceptionMode mode>
 ColumnPtr FunctionArrayElement<mode>::executeQBit(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
 {
-    const auto & qbit_type = assert_cast<const DataTypeQBit &>(*removeNullable(arguments[0].type));
+    const auto & qbit_type = assert_cast<const DataTypeQBit &>(removeNullable(*arguments[0].type));
 
     switch (qbit_type.getElementType()->getTypeId())
     {
@@ -2934,7 +2934,7 @@ template <typename T>
         uint8_t,
         std::conditional_t<sizeof(T) == 2, UInt16, std::conditional_t<sizeof(T) == 4, UInt32, UInt64>>>;
 
-    const auto & qbit_type = assert_cast<const DataTypeQBit &>(*removeNullable(arguments[0].type));
+    const auto & qbit_type = assert_cast<const DataTypeQBit &>(removeNullable(*arguments[0].type));
     const size_t dimension = qbit_type.getDimension();
     const size_t stride = qbit_type.getStride();
     const size_t element_size = qbit_type.getElementSize();
@@ -3096,7 +3096,7 @@ template <typename T>
     if (checkAndGetDataType<DataTypeArray>(arguments[1].type.get()))
         return executeQBitWithArrayIndex<T>(arguments, input_rows_count);
 
-    const auto & qbit_type = assert_cast<const DataTypeQBit &>(*removeNullable(arguments[0].type));
+    const auto & qbit_type = assert_cast<const DataTypeQBit &>(removeNullable(*arguments[0].type));
     const size_t dimension = qbit_type.getDimension();
     const size_t stride = qbit_type.getStride();
     const size_t element_size = qbit_type.getElementSize();
