@@ -113,7 +113,7 @@ SELECT count(), sum(k) FROM mv7_definer; -- { serverError INCORRECT_DATA }
 "
 
 # `DESCRIBE` of a `Merge` table over `Merge` tables that read each other works, without walking every path through
-# them first. Each statement over them recurses until the stack overflows, so there is only one.
+# them first.
 $CLIENT -m -q "
 CREATE TABLE cyc8 (k Int32) ENGINE = Memory;
 CREATE TABLE cyc8_m1 (k Int32) ENGINE = Merge(currentDatabase(), '^cyc8');
@@ -121,10 +121,7 @@ CREATE TABLE cyc8_m2 (k Int32) ENGINE = Merge(currentDatabase(), '^cyc8');
 CREATE TABLE cyc8_m3 (k Int32) ENGINE = Merge(currentDatabase(), '^cyc8');
 CREATE TABLE t_merge8 (k Int32) ENGINE = Merge(currentDatabase(), '^cyc8_m1\$');
 DESCRIBE TABLE t_merge8;
-DROP TABLE t_merge8;
-DROP TABLE cyc8_m1;
-DROP TABLE cyc8_m2;
-DROP TABLE cyc8_m3;
+DROP TABLE t_merge8, cyc8_m1, cyc8_m2, cyc8_m3, cyc8;
 "
 
 # The deadline is checked between the children's refreshes, as between their plans: a query past it refreshes none.
@@ -134,4 +131,10 @@ SELECT sum(k) FROM t_merge9 SETTINGS max_execution_time = 0.000001, timeout_over
 SYSTEM FLUSH LOGS query_log;
 SELECT 'metadata parses past the deadline', ProfileEvents['IcebergMetadataJSONParses'] FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05431_deadline' AND type != 'QueryStart';
+"
+
+$CLIENT -q "
+DROP TABLE mv3, rmv4, mv7, mv7_definer, src;
+DROP TABLE t_merge1, t_merge2, t_tf5, t_merge7, t_merge9, t_ok7, t_lake7;
+DROP TABLE t_lake1, t_lake2, t_lake3, t_lake4, t_lake5, t_writer1, t_writer2, t_writer3, t_writer4, t_writer5;
 "

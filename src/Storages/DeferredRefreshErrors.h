@@ -31,6 +31,7 @@ public:
 private:
     /// Matched by the storage object, which a `RENAME` keeps. A database that builds a new object on every lookup, like
     /// `DataLakeCatalog`, never matches: such an object loads its metadata in `read` and fails there.
+    /// For a lazily loaded table it is the loaded storage, which the database can put in place of the proxy at any lookup.
     struct KeptError
     {
         std::weak_ptr<const IStorage> storage;

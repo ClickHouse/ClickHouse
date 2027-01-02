@@ -1,6 +1,7 @@
 #include <Storages/DeferredRefreshErrors.h>
 
 #include <Interpreters/Context.h>
+#include <Storages/StorageProxy.h>
 #include <Common/Exception.h>
 #include <base/scope_guard.h>
 
@@ -66,18 +67,20 @@ void DeferredRefreshErrors::refresh(const ContextPtr & context, const StoragePtr
     }
     catch (...)
     {
-        /// Tables that read each other recurse until the stack overflows. Keeping that error at every level would walk
-        /// every path through them, so only the outermost refresh keeps it.
+        /// A walk over tables that read each other ends with this error. Keeping it at every level would walk every path
+        /// through them, so only the outermost refresh keeps it.
         const int code = getCurrentExceptionCode();
         if (isQueryOuterGuardError(code) || (code == ErrorCodes::TOO_DEEP_RECURSION && nesting > 1))
             throw;
 
+        /// Before `mutex` is locked: this can wait for the table to be loaded.
+        const StoragePtr loaded_table = resolveStorageProxy(table);
         std::lock_guard lock(mutex);
         removeFinishedQueries();
         auto it = std::ranges::find_if(queries, [&](const QueryErrors & errors) { return errors.query.lock() == query; });
         if (it == queries.end())
             it = queries.insert(queries.end(), QueryErrors{query, {}});
-        it->errors.push_back({table, std::current_exception()});
+        it->errors.push_back({loaded_table, std::current_exception()});
         has_queries = true;
         return;
     }
@@ -95,6 +98,7 @@ void DeferredRefreshErrors::rethrow(const ContextPtr & context, const StoragePtr
     if (!query || !has_queries)
         return;
 
+    const StoragePtr loaded_table = resolveStorageProxy(table);
     std::exception_ptr error;
     {
         std::lock_guard lock(mutex);
@@ -104,7 +108,7 @@ void DeferredRefreshErrors::rethrow(const ContextPtr & context, const StoragePtr
             if (errors.query.lock() != query)
                 continue;
             for (const auto & kept : errors.errors)
-                if (kept.storage.lock() == table)
+                if (kept.storage.lock() == loaded_table)
                     error = kept.error;
         }
     }
