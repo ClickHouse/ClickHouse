@@ -7,6 +7,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Core/Settings.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
 
 namespace DB
@@ -17,6 +18,7 @@ namespace Setting
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool group_by_use_nulls_with_totals;
     extern const SettingsBool join_use_nulls;
+    extern const SettingsBool use_query_condition_cache;
 }
 
 namespace ErrorCodes
@@ -37,6 +39,17 @@ void inheritSettingsDifferFromEnclosingScope(ContextMutablePtr & context, const 
 
     context = Context::createCopy(context);
     context->setSettingsDifferFromEnclosingScope(true);
+}
+
+/// A CTE keeps the context of the query that defines it, also where a scope with other settings references it.
+void disableQueryConditionCacheIfParentScopeDiffers(Context & node_context, const IdentifierResolveScope * parent_scope)
+{
+    if (!parent_scope || !parent_scope->context)
+        return;
+
+    const auto & parent_settings = parent_scope->context->getSettingsRef();
+    disableQueryConditionCacheIfSaltChanged(
+        node_context, queryConditionCacheSettingsSalt(parent_settings), parent_settings[Setting::use_query_condition_cache]);
 }
 
 }
@@ -69,6 +82,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         if (!allow_compound_table_identifier_qualification)
             union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
         inheritSettingsDifferFromEnclosingScope(union_node->getMutableContext(), parent_scope);
+        disableQueryConditionCacheIfParentScopeDiffers(*union_node->getMutableContext(), parent_scope);
 
         context = union_node->getContext();
     }
@@ -79,6 +93,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         if (!allow_compound_table_identifier_qualification)
             query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
         inheritSettingsDifferFromEnclosingScope(query_node->getMutableContext(), parent_scope);
+        disableQueryConditionCacheIfParentScopeDiffers(*query_node->getMutableContext(), parent_scope);
 
         context = query_node->getContext();
         /// WITH TOTALS keys are reported as NULL in the totals row, so they must be
