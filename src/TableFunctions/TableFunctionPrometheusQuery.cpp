@@ -15,6 +15,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
 #include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
@@ -171,10 +172,13 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
     /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
     context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
 
-    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
-    checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
-    UInt64 time_series_version = time_series_storage->getVersion();
+    auto time_series_storage = DatabaseCatalog::instance().getTable(time_series_storage_id, context);
+    auto distributed_target = resolvePrometheusQueryTarget(*time_series_storage, context);
+    /// The shard-local tables' versions are checked by the selector on each shard.
+    if (!distributed_target)
+        checkTimeSeriesVersionSupportedByPromQL(*storagePtrToTimeSeries(time_series_storage));
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+    UInt64 time_series_version = outerSamplesVersion(*time_series_storage, *time_series_metadata);
     auto table_timestamp_type = splitTimeSeriesType(
         time_series_metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(time_series_version)).type).first;
 
@@ -244,6 +248,7 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
 
     config.promql_query = std::make_shared<PrometheusQueryTree>(std::move(promql_query));
     evaluation_settings.time_series_storage_id = std::move(time_series_storage_id);
+    evaluation_settings.distributed = std::move(distributed_target);
     evaluation_settings.time_series_version = time_series_version;
     evaluation_settings.time_zone = getPromQLResultTimeZone(table_timestamp_type, time_parameter_types);
     evaluation_settings.table_timestamp_type = std::move(table_timestamp_type);
@@ -292,7 +297,7 @@ void registerTableFunctionPrometheusQuery(TableFunctionFactory & factory)
 
     factory.registerFunction<TableFunctionPrometheusQuery>(
         {.description = R"DOCS_MD(
-Evaluates a prometheus query using data from a TimeSeries table, either at one evaluation time or over a range of evaluation times.
+Evaluates a prometheus query using data from a TimeSeries table, or from a Distributed table over per-shard TimeSeries tables (samples are selected on every shard and the query is evaluated on the initiator), either at one evaluation time or over a range of evaluation times.
 
 `prometheusQueryRange` is an alias of this function.
 
@@ -306,8 +311,8 @@ prometheusQuery(database, table, query, ...)
 
 ## Arguments {#arguments}
 
-- `database` - The name of the database where a TimeSeries table is located. Optional, the current database by default.
-- `table` - The name of a TimeSeries table: a string `'time_series_table'` or `'db_name.time_series_table'`, or an identifier `db_name.time_series_table`.
+- `database` - The name of the database where the table is located. Optional, the current database by default.
+- `table` - The name of a TimeSeries table, or of a Distributed table over per-shard TimeSeries tables: a string `'time_series_table'` or `'db_name.time_series_table'`, or an identifier `db_name.time_series_table`.
   The name is not split at a dot when `database` is specified.
 - `query` - A query written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/).
 - `time` - The evaluation timestamp, with millisecond or finer precision. To evaluate a query at the current time, use `time = now()`.

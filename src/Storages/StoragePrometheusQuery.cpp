@@ -12,6 +12,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 
 
 namespace DB
@@ -34,6 +35,8 @@ void applySettingsForPrometheusQuery(Context & context)
         context.setSetting("enable_materialized_cte", true);
 
     context.setSetting("empty_result_for_aggregation_by_empty_set", false);
+    /// Generated subqueries share per-query state; their cached results cannot be reused in another query.
+    context.setSetting("query_cache_for_subqueries", false);
 
     /// The column `histogram` of an instant vector over a table storing native histograms has a `Nullable(Tuple)` type (see
     /// getResultColumns), which `CAST` rejects without the setting.
@@ -75,14 +78,19 @@ void StoragePrometheusQuery::readImpl(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
-    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(config.evaluation_settings.time_series_storage_id, context));
-    checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
+    auto time_series_storage = DatabaseCatalog::instance().getTable(config.evaluation_settings.time_series_storage_id, context);
+    /// Resolved again: a table created AS this function is read later, and by another user.
+    auto evaluation_settings = config.evaluation_settings;
+    evaluation_settings.distributed = resolvePrometheusQueryTarget(*time_series_storage, context);
+    if (evaluation_settings.distributed)
+        checkPrometheusQueryDistributedRead(time_series_storage->getStorageID(), context);
+    else
+        checkTimeSeriesVersionSupportedByPromQL(*storagePtrToTimeSeries(time_series_storage));
 
     LOG_DEBUG(log, "Building SQL to evaluate promql: {}", *config.promql_query);
 
     /// These settings are taken from the query reading the table: a table created `AS prometheusQuery(...)`
     /// is read by other queries than the one which created it.
-    auto evaluation_settings = config.evaluation_settings;
     const auto & settings = context->getSettingsRef();
     evaluation_settings.max_points_per_series = settings[Setting::promql_max_points_per_series];
     evaluation_settings.push_down_label_matchers = settings[Setting::promql_push_down_label_matchers];
@@ -96,6 +104,9 @@ void StoragePrometheusQuery::readImpl(
     /// Isolate the settings required by generated PromQL from the outer query.
     auto query_context = Context::createCopy(context);
     applySettingsForPrometheusQuery(*query_context);
+    /// The shards get the query text; a serialized plan would resolve the shard-local table here.
+    if (evaluation_settings.distributed)
+        query_context->setSetting("serialize_query_plan", false);
 
     InterpreterSelectQueryAnalyzer interpreter(select_query, query_context, options, column_names);
     interpreter.addStorageLimits(*query_info.storage_limits);

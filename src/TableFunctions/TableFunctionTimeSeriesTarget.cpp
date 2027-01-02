@@ -1,5 +1,6 @@
 #include <TableFunctions/TableFunctionTimeSeriesTarget.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Common/quoteString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -7,6 +8,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
@@ -73,7 +75,7 @@ void TableFunctionTimeSeriesTarget<target_kind>::parseArguments(const ASTPtr & a
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
     /// Finding the target table reads the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does.
     checkSourceTableAccess(context, time_series_storage_id, AccessType::SHOW_COLUMNS);
-    target_table_type_name = getTargetTable(context)->getName();
+    target_table_type_name = getTargetTableWithAccess(context, AccessType::SHOW_COLUMNS)->getName();
 }
 
 
@@ -82,6 +84,20 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTable(const Cont
 {
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     return time_series_storage->getTargetTable(target_kind, context);
+}
+
+
+template <ViewTarget::Kind target_kind>
+StoragePtr TableFunctionTimeSeriesTarget<target_kind>::getTargetTableWithAccess(const ContextPtr & context, AccessType access_type) const
+{
+    checkSourceTableAccess(context, time_series_storage_id, access_type);
+    /// The planner applies the filters of the returned target, not those of the TimeSeries table, so a read refuses them.
+    if (access_type == AccessType::SELECT)
+        checkTimeSeriesSelectorSource(time_series_storage_id, context);
+    auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
+    auto target_table = time_series_storage->getTargetTable(target_kind, context);
+    checkTimeSeriesTargetAccess(*time_series_storage, target_kind, target_table, access_type, context);
+    return target_table;
 }
 
 
@@ -97,15 +113,16 @@ StoragePtr TableFunctionTimeSeriesTarget<target_kind>::executeImpl(
         ContextPtr context,
         const String & /* table_name */,
         ColumnsDescription /* cached_columns */,
-        bool /* is_insert_query */) const
+        bool is_insert_query) const
 {
-    return getTargetTable(context);
+    return getTargetTableWithAccess(context, is_insert_query ? AccessType::INSERT : AccessType::SELECT);
 }
 
 template <ViewTarget::Kind target_kind>
 ColumnsDescription TableFunctionTimeSeriesTarget<target_kind>::getActualTableStructure(ContextPtr context, bool /* is_insert_query */) const
 {
-    auto metadata_snapshot = getTargetTable(context)->getInMemoryMetadataPtr(context, false);
+    /// DESCRIBE passes `is_insert_query` as true, so the structure needs what DESCRIBE of a table needs.
+    auto metadata_snapshot = getTargetTableWithAccess(context, AccessType::SHOW_COLUMNS)->getInMemoryMetadataPtr(context, false);
     return metadata_snapshot->columns;
 }
 

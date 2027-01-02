@@ -26,6 +26,7 @@
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
+#include <Storages/TimeSeries/resolvePrometheusQueryTarget.h>
 #include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -115,6 +116,10 @@ StorageTimeSeriesSelector::ReturnColumns parseReturnColumns(std::string_view str
         if (str == toString(return_columns))
             return return_columns;
     }
+
+    /// Distributed reads request `id_timestamp_value_checked` so shards without the source policy check refuse the query.
+    if (str == "id_timestamp_value_checked")
+        return StorageTimeSeriesSelector::ReturnColumns::IDTimestampValue;
 
     /// The previous names of these values, to be removed in 27.2.
     using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
@@ -251,6 +256,7 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
     auto [table_timestamp_type, table_value_type] = splitTimeSeriesType(
         time_series_metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion())).type);
     auto tags_target = time_series_storage->getTargetTable(ViewTarget::Tags, context);
+    checkTimeSeriesTargetAccess(*time_series_storage, ViewTarget::Tags, tags_target, AccessType::SHOW_COLUMNS, context);
     auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
     DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
 
@@ -490,6 +496,8 @@ The values starting with `id` return the column `id` with the identifiers of the
   when it has no float samples there.
 - `'id_timestamp_value'` - the columns `timestamp` and `value` with one float sample per row. It is the layout of the tables
   before version 11; a table of version 11 or later should be read with `'id_samples'`, see the note about the conversion below.
+  PromQL over a `Distributed` table requests `'id_timestamp_value_checked'` for the same columns.
+  Servers that predate the source table row policy check reject this value.
 - `'id_tags'` - the column `tags` of type `Map(String, String)` with the tags of a time series (including `__name__`) sorted by name,
   instead of the samples. The function returns one row per time series and reads no samples, so it filters the time series
   by the time ranges stored for them and can return a time series without samples in the specified interval:
