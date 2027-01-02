@@ -674,7 +674,10 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         format_settings);
 
     std::shared_ptr<std::atomic<UInt64>> min_worker_cluster_function_protocol_version;
-    if (local_context->getSettingsRef()[Setting::cluster_table_function_split_granularity] == ObjectStorageGranularityLevel::BUCKET)
+    /// Dataset formats (e.g. `Lance`) produce synthetic tasks that carry their own snapshot and fragment metadata.
+    /// They are not physical objects in `configuration->format`, so they cannot be split into buckets.
+    if (local_context->getSettingsRef()[Setting::cluster_table_function_split_granularity] == ObjectStorageGranularityLevel::BUCKET
+        && !configuration->supportsDistributedReadWithExplicitSchema())
     {
         min_worker_cluster_function_protocol_version = std::make_shared<std::atomic<UInt64>>(0);
         iterator = std::make_shared<ObjectIteratorSplitByBuckets>(

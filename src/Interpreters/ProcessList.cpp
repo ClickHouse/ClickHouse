@@ -696,6 +696,20 @@ void QueryStatus::ExecutorHolder::remove()
     executor = nullptr;
 }
 
+void QueryStatus::requestCancellationCallbacks() noexcept
+{
+    try
+    {
+        cancellation_source.request_stop();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(
+            getLogger("ProcessList"),
+            "Query cancellation callback failed");
+    }
+}
+
 CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::exception_ptr & exception)
 {
     {
@@ -711,6 +725,8 @@ CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::except
         /// Only ever read (copied) after this, so it must not alias an object a caller still decorates.
         cancellation_exception = exception ? copyMutableException(exception) : nullptr;
     }
+
+    requestCancellationCallbacks();
 
     std::vector<ExecutorHolderPtr> executors_snapshot;
 

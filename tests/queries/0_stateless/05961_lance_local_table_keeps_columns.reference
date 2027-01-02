@@ -1,0 +1,42 @@
+A table with a subset of the columns of the dataset keeps its columns
+score	id
+Nullable(Float32)	Int32
+10	1
+\N	2
+30	3
+score	id
+Nullable(Float32)	Int32
+10	1
+\N	2
+30	3
+2
+UNKNOWN_IDENTIFIER
+The columns are reloaded from the dataset on request
+id	name	score
+Int32	String	Nullable(Float32)
+1	a	10
+2	b	\N
+3	c	30
+A table does not follow the schema changes of the dataset
+id	name	score	tag	_data_lake_snapshot_version
+Int32	String	Nullable(Float32)	Nullable(String)	Nullable(UInt64)
+1	a	10	x	1
+2	b	\N	\N	1
+3	c	30	z	1
+3	4
+1	a
+2	b
+3	c
+2
+Column `tag` does not exist in version 4 of the Lance dataset
+Column `tag` does not exist in version 4 of the Lance dataset
+Column `tag` does not exist in version 4 of the Lance dataset
+Column `score` has type `Nullable(Float32)` in the table, but type `Nullable(Float64)` in version 4 of the Lance dataset
+Column `score` has type `Nullable(Float32)` in the table, but type `Nullable(Float64)` in version 4 of the Lance dataset
+Column `score` has type `Nullable(Float32)` in the table, but type `Nullable(Float64)` in version 4 of the Lance dataset
+UNKNOWN_IDENTIFIER
+id	name	score	extra
+Int32	String	Nullable(Float64)	Int64
+1	a	10	100
+2	b	\N	200
+3	c	30	300
