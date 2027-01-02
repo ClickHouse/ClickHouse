@@ -87,12 +87,20 @@ void TableFunctionPrometheusQuery::parseArguments(const ASTPtr & ast_function, C
     }
 
     /// The syntax before 27.1, to be removed in 27.2: the times are positional. A call in the current syntax always has a named time.
-    if (named_args.empty() && (positional_args.size() >= 3) && (positional_args.size() <= 6))
+    const bool is_previous_syntax = named_args.empty() && (positional_args.size() >= 3) && (positional_args.size() <= 6);
+    if (is_previous_syntax)
     {
-        const Strings time_names = (positional_args.size() <= 4) ? Strings{"time"} : Strings{"start_time", "end_time", "step"};
-        const size_t num_other_args = positional_args.size() - time_names.size();
-        for (size_t i = 0; i != time_names.size(); ++i)
-            named_args.emplace(time_names[i], positional_args[num_other_args + i]);
+        const size_t num_other_args = (positional_args.size() <= 4) ? (positional_args.size() - 1) : (positional_args.size() - 3);
+        if (num_other_args == positional_args.size() - 1)
+        {
+            named_args.emplace("time", positional_args[num_other_args]);
+        }
+        else
+        {
+            named_args.emplace("start_time", positional_args[num_other_args]);
+            named_args.emplace("end_time", positional_args[num_other_args + 1]);
+            named_args.emplace("step", positional_args[num_other_args + 2]);
+        }
         positional_args.resize(num_other_args);
     }
 
