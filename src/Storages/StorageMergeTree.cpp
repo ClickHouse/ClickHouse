@@ -3231,6 +3231,8 @@ void StorageMergeTree::loadDeduplicationLog()
         /// (a mutation keeps the level and increases the mutation version). A merge of a single part has this shape too:
         /// `OPTIMIZE ... FINAL` after a delete-to-empty mutation makes an empty part from an empty one. So a covered part
         /// without rows is not taken for a drop (a merge that removes every row of a part with rows by TTL still is).
+        /// An empty part is kept as well when it is a merge of the outdated parts inside its range, which are still
+        /// present: a `SummingMergeTree`, `CollapsingMergeTree` or TTL merge can remove all the rows of several parts.
         /// The block ids
         /// of a drop not recorded in the log because of a lost leadership are kept, as they were before this
         /// reconciliation existed, only when the covered part was mutated and has already been removed, or was empty.
@@ -3243,9 +3245,69 @@ void StorageMergeTree::loadDeduplicationLog()
             /// Only the outdated parts with rows: a part that covers an empty one with the level above by one is also
             /// what a merge of that single empty part produces (`OPTIMIZE ... FINAL` after a delete-to-empty mutation).
             SetWithMemoryTracking<MergeTreePartInfo> non_empty_outdated_part_infos;
+            std::unordered_map<String, VectorWithMemoryTracking<MergeTreePartInfo>> outdated_part_infos_by_partition;
             for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
+            {
                 if (part->rows_count != 0)
                     non_empty_outdated_part_infos.insert(part->info);
+                outdated_part_infos_by_partition[part->info.getPartitionId()].push_back(part->info);
+            }
+
+            /// Whether the empty part is the result of a merge of the outdated parts that it covers, for example of a
+            /// `SummingMergeTree` merge that cancelled all rows. The sources of a merge are the outermost outdated parts
+            /// inside its range, if they are still present: together they span the same block range, and the merge has
+            /// the level above the highest of them by one and their highest mutation version. A covering part of a drop
+            /// has the level above by one of the single part that it covers, so it has this shape only with that part,
+            /// which `is_covering_part_of_non_empty_outdated_part` recognizes, or with the sources of a merge that
+            /// produced that part when the part itself is already removed: then its level is above theirs by two.
+            /// When the covered part was a result of a mutation of a part with the same range, the level is the same,
+            /// but the mutation version is newer than that of the sources. A merge that applied patch parts has a newer
+            /// mutation version too, and is not recognized here; it is kept by the mutation version below.
+            auto is_merge_of_outdated_parts = [&](const MergeTreePartInfo & info)
+            {
+                auto it = outdated_part_infos_by_partition.find(info.getPartitionId());
+                if (it == outdated_part_infos_by_partition.end())
+                    return false;
+
+                VectorWithMemoryTracking<const MergeTreePartInfo *> covered;
+                for (const auto & outdated : it->second)
+                    if (outdated != info && info.contains(outdated))
+                        covered.push_back(&outdated);
+
+                bool found = false;
+                Int64 min_block = 0;
+                Int64 max_block = 0;
+                UInt32 max_level = 0;
+                Int64 max_mutation = 0;
+                for (const auto * source : covered)
+                {
+                    bool outermost = std::ranges::none_of(covered, [&](const MergeTreePartInfo * other)
+                    {
+                        return *other != *source && other->contains(*source);
+                    });
+                    if (!outermost)
+                        continue;
+
+                    if (!found)
+                    {
+                        min_block = source->min_block;
+                        max_block = source->max_block;
+                        max_level = source->level;
+                        max_mutation = source->mutation;
+                        found = true;
+                    }
+                    else
+                    {
+                        min_block = std::min(min_block, source->min_block);
+                        max_block = std::max(max_block, source->max_block);
+                        max_level = std::max(max_level, source->level);
+                        max_mutation = std::max(max_mutation, source->mutation);
+                    }
+                }
+
+                return found && min_block == info.min_block && max_block == info.max_block
+                    && max_level + 1 == info.level && max_mutation == info.mutation;
+            };
 
             auto is_covering_part_of_non_empty_outdated_part = [&](const MergeTreePartInfo & info)
             {
@@ -3267,8 +3329,9 @@ void StorageMergeTree::loadDeduplicationLog()
                             return false;
                         if (part->rows_count != 0)
                             return true;
-                        return part->info.mutation > logged_part.getDataVersion()
-                            && !is_covering_part_of_non_empty_outdated_part(part->info);
+                        if (is_covering_part_of_non_empty_outdated_part(part->info))
+                            return false;
+                        return is_merge_of_outdated_parts(part->info) || part->info.mutation > logged_part.getDataVersion();
                     });
                 }
 

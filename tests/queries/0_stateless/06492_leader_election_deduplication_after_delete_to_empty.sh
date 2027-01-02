@@ -22,10 +22,12 @@ disk="disk(name = '${disk_name}', type = s3_plain_rewritable, metadata_snapshot_
 # The outdated parts are kept: the last case needs them at the takeover.
 function create_table()
 {
+    local engine="${1:-MergeTree}"
+    local columns="${2:-x UInt64}"
     $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE IF EXISTS elected;
 
-    CREATE TABLE elected (x UInt64) ENGINE = MergeTree ORDER BY x PARTITION BY x >= 1000
+    CREATE TABLE elected (${columns}) ENGINE = ${engine} ORDER BY x PARTITION BY x >= 1000
     SETTINGS disk = ${disk}, leader_election = 1, leader_election_heartbeat_interval = 3, leader_election_session_timeout = 10,
         non_replicated_deduplication_window = 100, remove_empty_parts = 0, max_bytes_to_merge_at_max_space_in_pool = 1,
         old_parts_lifetime = 3600;
@@ -38,7 +40,7 @@ function wait_for_leader()
 {
     while clickhouse_test_time_left; do
         probe=$((probe + 1))
-        $CLICKHOUSE_CLIENT -q "INSERT INTO elected VALUES (${probe})" 2>/dev/null && break
+        $CLICKHOUSE_CLIENT -q "INSERT INTO elected (x) VALUES (${probe})" 2>/dev/null && break
         sleep 1
     done
 }
@@ -102,5 +104,20 @@ $CLICKHOUSE_CLIENT -q "SELECT active, level, rows FROM system.parts WHERE databa
 insert_block
 takeover
 insert_block
+
+# A merge of several parts can remove all their rows without a mutation: the rows of a `SummingMergeTree` with the
+# sums of zero. The empty part is not a drop either.
+echo '-- two inserts cancelled by a SummingMergeTree merge, a retry, a takeover, a retry'
+create_table SummingMergeTree "x UInt64, v Int64"
+wait_for_leader
+$CLICKHOUSE_CLIENT -q "INSERT INTO elected VALUES (1, 1)"
+$CLICKHOUSE_CLIENT -q "INSERT INTO elected VALUES (1, -1)"
+$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE elected PARTITION 0 FINAL"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND active AND partition = '0' AND rows = 0"
+$CLICKHOUSE_CLIENT -q "INSERT INTO elected VALUES (1, 1)"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(v) FROM elected WHERE x < 1000"
+takeover
+$CLICKHOUSE_CLIENT -q "INSERT INTO elected VALUES (1, 1)"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(v) FROM elected WHERE x < 1000"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE elected"

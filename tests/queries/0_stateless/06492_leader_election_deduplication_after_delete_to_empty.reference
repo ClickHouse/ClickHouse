@@ -18,3 +18,7 @@
 1	1	0
 0
 0
+-- two inserts cancelled by a SummingMergeTree merge, a retry, a takeover, a retry
+1
+0	0
+0	0
