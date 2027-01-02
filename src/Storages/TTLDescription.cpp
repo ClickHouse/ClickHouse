@@ -28,9 +28,6 @@
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -1326,16 +1323,6 @@ static bool isIdentifierOfColumn(const ASTPtr & ast, const String & name)
 {
     const auto * identifier = ast->as<ASTIdentifier>();
     return identifier && identifier->name() == name;
-}
-
-static void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names)
-{
-    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
-        return;
-    if (ast->as<ASTFunction>())
-        names.insert(ast->getColumnName());
-    for (const auto & child : ast->children)
-        collectFunctionColumnNames(child, names);
 }
 
 /// `required_source_columns`, when given, receives the columns of `columns` that the AST refers to. Note

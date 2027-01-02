@@ -5366,8 +5366,7 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
 
             if (inserted)
             {
-                ASTPtr expr_list = index.expression_list_ast->clone();
-                for (const auto & expr : expr_list->children)
+                for (const auto & expr : index.getExpressionsInWrittenBlock())
                     indices_recalc_expr_list->children.push_back(expr->clone());
             }
         }

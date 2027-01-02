@@ -962,7 +962,6 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         *data_settings);
 
     /// The engine merge below would aggregate skip index inputs like data columns, so they are computed from the merged rows.
-    /// An expression named like an inserted column stays before the merge, where its result replaces that column.
     std::function<bool(const String &)> is_computed_before_merge;
     ExpressionActionsPtr expr_after_merge;
     if (optimize_on_insert)

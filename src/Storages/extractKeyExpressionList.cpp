@@ -5,6 +5,8 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Interpreters/misc.h>
 #include <Common/checkStackSize.h>
@@ -63,6 +65,16 @@ namespace DB
 
         for (const auto & child : ast.children)
             checkExpressionDoesntContainMatchers(*child);
+    }
+
+    void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names)
+    {
+        if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+            return;
+        if (ast->as<ASTFunction>())
+            names.insert(ast->getColumnName());
+        for (const auto & child : ast->children)
+            collectFunctionColumnNames(child, names);
     }
 
     ASTPtr extractKeyExpressionList(const ASTPtr & node)

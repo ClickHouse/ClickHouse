@@ -2377,12 +2377,13 @@ ExpressionActionsPtr getCombinedIndicesExpression(
 
     for (const auto & index : indices)
     {
-        /// `column_names` are the analyzed result names, one per expression.
-        const auto & index_exprs = index->index.expression_list_ast->children;
-        chassert(index_exprs.size() == index->index.column_names.size());
+        /// The analyzed result names, one per expression.
+        const Names index_names = index->index.getColumnNamesInWrittenBlock();
+        const ASTs index_exprs = index->index.getExpressionsInWrittenBlock();
+        chassert(index_exprs.size() == index_names.size());
         for (size_t i = 0; i < index_exprs.size(); ++i)
         {
-            const auto & name = index->index.column_names[i];
+            const auto & name = index_names[i];
             if ((!use_index_expression || use_index_expression(name)) && !key_dag_outputs.contains(name))
                 combined_expr_list->children.push_back(index_exprs[i]->clone());
         }

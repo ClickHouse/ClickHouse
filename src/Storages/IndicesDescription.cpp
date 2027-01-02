@@ -24,6 +24,8 @@
 #include <Common/Exception.h>
 #include <Common/SessionTimezoneBlockerInThread.h>
 
+#include <algorithm>
+
 namespace DB
 {
 namespace ErrorCodes
@@ -175,6 +177,7 @@ IndexDescription::IndexDescription(const IndexDescription & other)
     , granularity(other.granularity)
     , is_implicitly_created(other.is_implicitly_created)
     , escape_filenames(other.escape_filenames)
+    , is_calculated_by_writer(other.is_calculated_by_writer)
 {
     if (other.expression)
         expression = other.expression->clone();
@@ -215,6 +218,7 @@ IndexDescription & IndexDescription::operator=(const IndexDescription & other)
     granularity = other.granularity;
     is_implicitly_created = other.is_implicitly_created;
     escape_filenames = other.escape_filenames;
+    is_calculated_by_writer = other.is_calculated_by_writer;
     return *this;
 }
 
@@ -328,6 +332,17 @@ ASTPtr replaceAliasesInExpressionList(ASTPtr index_expression, const ColumnsDesc
     return expr_list;
 }
 
+/// Aliases inside a subquery are local to it.
+void collectAliases(const ASTPtr & ast, NameSet & names)
+{
+    if (const String alias = ast->tryGetAlias(); !alias.empty())
+        names.insert(alias);
+    if (ast->as<ASTSubquery>())
+        return;
+    for (const auto & child : ast->children)
+        collectAliases(child, names);
+}
+
 }
 
 ASTPtr IndexDescription::getExpandedExpressionList(const ASTPtr & definition_ast, const ColumnsDescription & columns, ContextPtr context)
@@ -370,6 +385,11 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
 
     expression_list_ast = expr_list->clone();
 
+    NameSet result_names;
+    collectFunctionColumnNames(expression_list_ast, result_names);
+    collectAliases(expression_list_ast, result_names);
+    is_calculated_by_writer = std::ranges::any_of(result_names, [&](const auto & result_name) { return columns.hasPhysical(result_name); });
+
     /// The index is computed in the time zone of background merges, so its `DateTime` types have this time zone, as in `KeyDescription`.
     SessionTimezoneBlockerInThread session_timezone_blocker;
     expression = analyzeExpressionToActions(
@@ -379,6 +399,38 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
         true);
 
     sample_block = expression->getSampleBlock();
+}
+
+Names IndexDescription::getColumnNamesInWrittenBlock() const
+{
+    return is_calculated_by_writer ? expression->getRequiredColumns() : column_names;
+}
+
+ASTs IndexDescription::getExpressionsInWrittenBlock() const
+{
+    if (!is_calculated_by_writer)
+        return expression_list_ast->children;
+
+    ASTs result;
+    for (const auto & required_column : expression->getRequiredColumns())
+        result.push_back(make_intrusive<ASTIdentifier>(required_column));
+    return result;
+}
+
+Block IndexDescription::calculateForWriter(const Block & written_block) const
+{
+    /// As in `initExpressionInfo`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
+
+    Block result;
+    for (const auto & required_column : expression->getRequiredColumns())
+        result.insert(written_block.getByName(required_column));
+    /// An expression such as `materialize(1) + 1` reads no column.
+    if (result.columns() == 0)
+        result.setRowsWithoutColumns(written_block.rows());
+    expression->execute(result);
+    materializeBlockInplace(result);
+    return result;
 }
 
 Field getFieldFromIndexArgumentAST(const ASTPtr & ast)
@@ -486,7 +538,7 @@ ExpressionActionsPtr IndicesDescription::getSingleExpressionForIndices(const Col
 {
     ASTPtr combined_expr_list = make_intrusive<ASTExpressionList>();
     for (const auto & index : *this)
-        for (const auto & index_expr : index.expression_list_ast->children)
+        for (const auto & index_expr : index.getExpressionsInWrittenBlock())
             combined_expr_list->children.push_back(index_expr->clone());
 
     return analyzeExpressionToActions(combined_expr_list, columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()), context);

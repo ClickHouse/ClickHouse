@@ -3,12 +3,23 @@
 1
 1
 2
+2
 c0 AS x, c1	(c0) AS a
 1	(c0) AS s
 1	c0 AS x, c1
 Int32
 ['c0','d2','c3']
 ['auto_minmax_index_b','auto_minmax_index_c0','auto_minmax_index_c1']
+7	77	777
+8	88	888
+9	99	999
+x = 8	1	1
+x * 10 = 80	1	1
+7	77	777
+8	88	888
+9	99	999
+x = 8	1	1
+x * 10 = 80	1	1
 1
 1
 1

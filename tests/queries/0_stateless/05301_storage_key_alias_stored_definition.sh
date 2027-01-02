@@ -24,6 +24,7 @@ SET allow_deprecated_syntax_for_merge_tree = 1;
 CREATE TABLE db.t4 (d Date, c0 UInt64, c1 UInt64) ENGINE = MergeTree(d, (c0, c1), 8192);
 INSERT INTO db.t4 VALUES ('2100-01-01', 1, 1);
 CREATE TABLE db.t5 (c0 Int64, c1 Int64, a Int64 ALIAS c1 * 2) ENGINE = MergeTree ORDER BY c0 SETTINGS add_minmax_index_for_numeric_columns = 1;
+CREATE TABLE db.t6 (x UInt64, b UInt64, c UInt64, INDEX i x TYPE minmax GRANULARITY 1, INDEX j x * 10 TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
 "
 
 metadata_file=$(grep -rl 'ENGINE = MergeTree' "${WORKING_DIR}" --include='t.sql')
@@ -34,11 +35,14 @@ metadata_file4=$(grep -rl 'ENGINE = MergeTree' "${WORKING_DIR}" --include='t4.sq
 sed -i 's/MergeTree(d, (c0, c1), 8192)/MergeTree(d, (c0 AS x, c1), 8192)/' "${metadata_file4}"
 metadata_file5=$(grep -rl 'ENGINE = MergeTree' "${WORKING_DIR}" --include='t5.sql')
 sed -i 's/ALIAS c1 \* 2/ALIAS (c1 * 2 AS k1)/' "${metadata_file5}"
+metadata_file6=$(grep -rl 'ENGINE = MergeTree' "${WORKING_DIR}" --include='t6.sql')
+sed -i 's/INDEX i x /INDEX i (x AS b) /; s/INDEX j x \* 10 /INDEX j (x * 10 AS c) /' "${metadata_file6}"
 # Without this the load below would run against an unmodified definition, i.e. assert nothing.
 grep -c -F -e 'PRIMARY KEY (c0 AS a)' -e 'ORDER BY (c0 AS x, c1)' -e 'TTL (d AS e) + ' -e 'INDEX i (c1 AS b) ' "${metadata_file}"
 grep -c -F -e 'Int64 TTL (d AS e) + ' -e 'CHECK (c0 AS k0) >= 0' -e 'SAMPLE BY (c0 AS s)' "${metadata_file2}"
 grep -c -F -e 'MergeTree(d, (c0 AS x, c1), 8192)' "${metadata_file4}"
 grep -c -F -e 'ALIAS (c1 * 2 AS k1)' "${metadata_file5}"
+grep -c -F -e 'INDEX i (x AS b) ' -e 'INDEX j (x * 10 AS c) ' "${metadata_file6}"
 
 $CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
 SELECT count() FROM db.t;
@@ -65,6 +69,21 @@ ALTER TABLE db.t2 RENAME COLUMN IF EXISTS missing TO c3;
 SELECT groupArray(name) FROM system.columns WHERE database = 'db' AND table = 't2';
 ALTER TABLE db.t5 RENAME COLUMN a TO b;
 SELECT arraySort(groupArray(name)) FROM system.data_skipping_indices WHERE database = 'db' AND table = 't5';
+"
+
+# An alias in a stored index can be the name of a stored column: the column keeps its values, and the index describes the expression.
+select_t6="
+SELECT x, b, c FROM db.t6 ORDER BY x;
+SELECT 'x = 8', (SELECT count() FROM db.t6 WHERE x = 8), (SELECT count() FROM db.t6 WHERE x = 8 SETTINGS use_skip_indexes = 0);
+SELECT 'x * 10 = 80', (SELECT count() FROM db.t6 WHERE x * 10 = 80), (SELECT count() FROM db.t6 WHERE x * 10 = 80 SETTINGS use_skip_indexes = 0);
+"
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+SET use_query_condition_cache = 0;
+INSERT INTO db.t6 VALUES (7, 77, 777), (8, 88, 888);
+INSERT INTO db.t6 VALUES (9, 99, 999);
+${select_t6}
+OPTIMIZE TABLE db.t6 FINAL;
+${select_t6}
 "
 
 # An ALTER that changes such a definition, or writes another one, may not keep the alias in it.

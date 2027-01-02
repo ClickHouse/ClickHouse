@@ -49,6 +49,9 @@ Block getIndexBlockAndPermute(const Block & block, const Names & names, const IC
         result.insert(i, src_column);
     }
 
+    if (result.columns() == 0)
+        result.setRowsWithoutColumns(block.rows());
+
     return result;
 }
 

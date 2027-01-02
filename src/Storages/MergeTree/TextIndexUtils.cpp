@@ -192,7 +192,10 @@ void BuildTextIndexTransform::aggregate(const Block & block)
         size_t pos = 0;
         auto & aggregator_text = typeid_cast<MergeTreeIndexAggregatorText &>(*aggregators[i]);
         const auto memory_usage_before_update = getCurrentThreadMemoryUsage();
-        aggregator_text.update(block, &pos, block.rows());
+        if (indexes[i]->index.is_calculated_by_writer)
+            aggregator_text.update(indexes[i]->index.calculateForWriter(block), &pos, block.rows());
+        else
+            aggregator_text.update(block, &pos, block.rows());
         const auto memory_usage_after_update = getCurrentThreadMemoryUsage();
 
         if (memory_usage_after_update > memory_usage_before_update)

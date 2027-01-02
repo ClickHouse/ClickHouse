@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Parsers/IAST_fwd.h>
 
 #include <functional>
@@ -19,4 +20,7 @@ namespace DB
     /// Throws BAD_ARGUMENTS if the AST contains wildcards or column matchers
     /// (`*`, `t.*`, `COLUMNS(...)`).
     void checkExpressionDoesntContainMatchers(const IAST & ast);
+
+    /// Adds the column names of all functions in the AST, nested ones included, except those inside subqueries.
+    void collectFunctionColumnNames(const ASTPtr & ast, NameSet & names);
 }
