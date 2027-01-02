@@ -63,7 +63,7 @@ public:
 
         /// The server replays a definition it stored itself: startup metadata loading (`is_metadata_replay`,
         /// which runs with mode `ATTACH`), `FORCE_ATTACH` or `FORCE_RESTORE`. Not a user `ATTACH DATABASE`.
-        bool isLoadingFromExistingMetadata() const;
+        [[nodiscard]] bool isLoadingFromExistingMetadata() const;
     };
 
     struct EngineFeatures
@@ -80,6 +80,9 @@ public:
         /// `READ`/`WRITE ON <SOURCE>` grants to implicit `TABLE_ENGINE` grants.
         /// Defaults to `std::nullopt` for non-source engines.
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
+        /// The first argument of the engine, if it is an identifier, names a named collection.
+        /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
+        bool named_collection_argument = false;
 
         /// Must be provided whenever `supports_settings` is set; `registerDatabase` enforces it.
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
@@ -105,20 +108,21 @@ public:
         .supports_table_overrides = false,
         .is_external = false,
         .source_access_type = std::nullopt,
+        .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
     }, Documentation documentation = {});
 
-    const DatabaseEngines & getDatabaseEngines() const { return database_engines; }
+    [[nodiscard]] const DatabaseEngines & getDatabaseEngines() const { return database_engines; }
 
     /// Features of a registered database engine, or nullptr if the engine is not registered.
-    const EngineFeatures * tryGetDatabaseEngineFeatures(const String & engine_name) const;
+    [[nodiscard]] const EngineFeatures * tryGetDatabaseEngineFeatures(const String & engine_name) const;
 
-    const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const String & engine_name) const;
+    [[nodiscard]] const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const String & engine_name) const;
 
     /// Returns true if the given database engine accesses external data sources.
-    bool isDatabaseExternal(const String & engine_name) const;
+    [[nodiscard]] bool isDatabaseExternal(const String & engine_name) const;
 
-    VectorWithMemoryTracking<String> getAllRegisteredNames() const override
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override
     {
         VectorWithMemoryTracking<String> result;
         auto getter = [](const auto & pair) { return pair.first; };

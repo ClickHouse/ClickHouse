@@ -85,7 +85,7 @@ public:
         WriteMode mode,
         const WriteSettings & settings) = 0;
 
-    using WriteBlobFunction = std::function<size_t(const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> & object_attributes)>;
+    using WriteBlobFunction = IDisk::WriteBlobFunction;
 
     /// Write a file using a custom function to write an object to the disk's object storage.
     virtual void writeFileUsingBlobWritingFunction(const String & path, WriteMode mode, WriteBlobFunction && write_blob_function) = 0;
@@ -126,9 +126,6 @@ public:
 
     /// Set last modified time to file or directory at `path`.
     virtual void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) = 0;
-
-    /// Just chmod.
-    virtual void chmod(const String & path, mode_t mode) = 0;
 
     /// Set file at `path` as read-only.
     virtual void setReadOnly(const std::string & path) = 0;

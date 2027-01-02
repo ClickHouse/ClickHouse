@@ -2,11 +2,11 @@
 #include <Databases/IDatabase.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DDLLoadingDependencyVisitor.h>
-#include <Databases/DatabaseOnDisk.h>
-#include <Parsers/ASTCreateQuery.h>
+#include <Databases/DatabasesCommon.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMetrics.h>
@@ -36,9 +36,9 @@ TablesLoader::TablesLoader(ContextMutablePtr global_context_, Databases database
     log = getLogger("TablesLoader");
 }
 
-LoadTaskPtrs TablesLoader::loadTablesAsync(LoadJobSet load_after)
+LoadTaskPtrs TablesLoader::loadTablesAsync(const LoadJobSet & load_after)
 {
-    bool need_resolve_dependencies = !global_context->getConfigRef().has("ignore_table_dependencies_on_metadata_loading");
+    bool need_resolve_dependencies = !global_context->getConfigRefSlow().has("ignore_table_dependencies_on_metadata_loading");
 
     /// Load all Lazy, MySQL, PostgreSQL, SQLite, etc databases first.
     /// Note that this loading is NOT async because it should be fast and it cannot have any dependencies
@@ -105,7 +105,7 @@ LoadTaskPtrs TablesLoader::loadTablesAsync(LoadJobSet load_after)
     return result;
 }
 
-LoadTaskPtrs TablesLoader::startupTablesAsync(LoadJobSet startup_after)
+LoadTaskPtrs TablesLoader::startupTablesAsync(const LoadJobSet & startup_after)
 {
     LoadTaskPtrs result;
     std::unordered_map<String, LoadTaskPtrs> startup_database; /// database name -> all its tables startup tasks
@@ -168,36 +168,12 @@ LoadTaskPtrs TablesLoader::startupTablesAsync(LoadJobSet startup_after)
 
 void TablesLoader::buildDependencyGraph()
 {
+    std::unordered_multimap<UUID, StorageID> time_series_by_inner_uuid;
+
     for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
     {
-        /// Metadata written before the table names were qualified at CREATE time can contain
-        /// unqualified names, which are repaired against the owning database when the definition is
-        /// attached. Both graphs have to describe the names the attached storage will actually use,
-        /// so repair a copy of the definition the same way here — otherwise a legacy bare
-        /// `dictGet('dict', ...)` or `x IN source` would be registered as `default.dict` /
-        /// `default.source`, leaving `check_table_dependencies` and
-        /// `check_referential_table_dependencies` guarding the wrong object and the loading edge
-        /// that the repair itself relies on missing.
-        ASTPtr ast = table_metadata.ast;
-        const bool is_dictionary = ast->as<const ASTCreateQuery &>().is_dictionary;
-        if (!is_dictionary)
-        {
-            ast = ast->clone();
-            qualifyNamesFromLegacyMetadata(ast->as<ASTCreateQuery &>(), table_name.database, global_context);
-        }
-
-        /// The names which are still unqualified after the repair have to be resolved the same way
-        /// in both graphs. A bare dictionary name is the case where the repair cannot do it on its
-        /// own: `ExternalDictionariesLoader::qualifyDictionaryNameWithDatabase` only qualifies a
-        /// name it already knows, and no DDL dictionary is registered yet while the graph is being
-        /// built, so the name stays bare here and is repaired later, when the definition is
-        /// attached. Resolving it against the database owning the table - like the loading graph
-        /// does - keeps the two graphs describing the same object, instead of guarding a
-        /// `default.dict` which does not exist. The definitions of the dictionaries are not
-        /// repaired, so they keep resolving against the default database of the server.
-        const String referential_database = is_dictionary ? global_context->getCurrentDatabase() : table_name.database;
-        auto new_ref_dependencies = getDependenciesFromCreateQuery(global_context, table_name, ast, referential_database, /*can_throw*/ false, /*validate_current_database*/ false);
-        auto new_loading_dependencies = getLoadingDependenciesFromCreateQuery(global_context, table_name, ast, table_name.database);
+        auto new_ref_dependencies = getDependenciesFromCreateQuery(global_context, table_name, table_metadata.ast, global_context->getCurrentDatabase(), /*can_throw*/ false, /*validate_current_database*/ false);
+        auto new_loading_dependencies = getLoadingDependenciesFromCreateQuery(global_context, table_name, table_metadata.ast);
 
         if (!new_ref_dependencies.dependencies.empty())
             referential_dependencies.addDependencies(table_name, new_ref_dependencies.dependencies);
@@ -213,6 +189,26 @@ void TablesLoader::buildDependencyGraph()
         /// We're adding `new_loading_dependencies` to the graph here even if they're empty because
         /// we need to have all tables from `metadata.parsed_tables` in the graph.
         all_loading_dependencies.addDependencies(table_name, new_loading_dependencies);
+
+        const auto & create_query = table_metadata.ast->as<const ASTCreateQuery &>();
+        if (create_query.is_time_series_table && create_query.targets)
+        {
+            for (const auto & target : create_query.targets->targets)
+                if (target.table_id.empty() && target.inner_uuid != UUIDHelpers::Nil)
+                    time_series_by_inner_uuid.emplace(target.inner_uuid, StorageID{table_name});
+        }
+    }
+
+    /// A `TimeSeries` table finds its inner tables by UUID, and such a lookup doesn't wait until a table is loaded.
+    /// So it must be started up after them, like a materialized view after its target.
+    if (!time_series_by_inner_uuid.empty())
+    {
+        for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
+        {
+            auto [begin, end] = time_series_by_inner_uuid.equal_range(table_metadata.ast->as<const ASTCreateQuery &>().uuid);
+            for (auto it = begin; it != end; ++it)
+                mv_to_dependencies.addDependency(it->second, StorageID{table_name});
+        }
     }
 
     referential_dependencies.log();

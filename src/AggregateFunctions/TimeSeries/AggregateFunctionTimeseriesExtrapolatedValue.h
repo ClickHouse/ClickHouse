@@ -43,6 +43,10 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
+
     /// Summary of a bucket or of the whole window: first/last sample, count and reset adjustment.
     /// The timestamps keep the type of the input columns, they are converted to the grid in `getResult`.
     struct Summary
@@ -98,8 +102,8 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
     {
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
 
-        /// `Summary::merge` is order-dependent (not commutative), so it must take the invertible running-sum path,
-        /// not the two-stacks path which combines values out of time order.
+        /// `Summary::merge` depends on the order, so it needs the running sum which the sliding sum keeps for a summary
+        /// with `unmerge`: only there the values are merged in time order.
         static_assert(decltype(sliding_sum)::is_invertible);
 
         GridScaleIntervalType window;
@@ -111,24 +115,27 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
             {
-                if (summary.count == 0)
+                for (const auto & [timestamp, value] : samples)
                 {
-                    summary.first_timestamp = timestamp;
-                    summary.first_value = value;
+                    if (summary.count == 0)
+                    {
+                        summary.first_timestamp = timestamp;
+                        summary.first_value = value;
+                    }
+                    else if constexpr (check_resets)
+                    {
+                        if (summary.last_value > value)
+                            summary.resets += static_cast<Float64>(summary.last_value);
+                    }
+                    summary.last_timestamp = timestamp;
+                    summary.last_value = value;
+                    ++summary.count;
                 }
-                else if constexpr (check_resets)
-                {
-                    if (summary.last_value > value)
-                        summary.resets += static_cast<Float64>(summary.last_value);
-                }
-                summary.last_timestamp = timestamp;
-                summary.last_value = value;
-                ++summary.count;
             });
             add(std::move(summary), bucket_end_timestamp);
         }
@@ -145,7 +152,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
             sliding_sum.removeBefore(cut_off);
         }
 
-        std::optional<ResultType> getResult(GridScaleTimestampType grid_timestamp) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType grid_timestamp) const
         {
             const Summary combined = sliding_sum.getCurrentSum();
 
@@ -221,10 +228,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
-    using Bucket = Samples;
-
-    static constexpr UInt16 FORMAT_VERSION = 5;
+    static constexpr UInt16 FORMAT_VERSION = 6;
 };
 
 
@@ -247,7 +251,7 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesExtrapolatedValue, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
+    Aggregator createAggregator() const
     {
         return Aggregator{Base::window, Base::grid_ticks_per_second, Base::column_to_grid_multiplier};
     }

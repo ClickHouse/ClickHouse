@@ -31,6 +31,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Общее количество адресов, признанных неисправными и заблокированных для создания соединений в пулах соединений
 
+### AddressToLineCacheBytes {#addresstolinecachebytes}
+
+Приблизительный объём памяти в байтах, занимаемой кэшем разрешённых местоположений в исходном коде (file:line:column), который используется для символизации трассировок стека.
+
+### AddressToLineCacheEntries {#addresstolinecacheentries}
+
+Количество адресов кода в кэше разрешённых местоположений в исходном коде (file:line:column), который используется для символизации трассировок стека в system.trace&#95;log, system.errors и system.error&#95;log.
+
 ### AggregatorThreads {#aggregatorthreads}
 
 Количество потоков в пуле потоков Aggregator.
@@ -42,6 +50,34 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### AggregatorThreadsScheduled {#aggregatorthreadsscheduled}
 
 Количество задач в очереди или выполняющихся задач в пуле потоков Aggregator.
+
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+Общий размер кэша результатов вызовов ИИ в байтах
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+Общее количество записей в кэше результатов вызовов ИИ
+
+### AIRequestThreads {#airequestthreads}
+
+Количество потоков в пуле потоков для запросов к AI.
+
+### AIRequestThreadsActive {#airequestthreadsactive}
+
+Количество потоков в пуле потоков AI-запросов, выполняющих задачу.
+
+### AIRequestThreadsScheduled {#airequestthreadsscheduled}
+
+Количество задач в очереди или выполняющихся задач в пуле потоков для AI-запросов.
+
+### AmberConnectionsStored {#amberconnectionsstored}
+
+Общее количество сеансов, хранящихся в пуле сеансов Amber
+
+### AmberConnectionsTotal {#amberconnectionstotal}
+
+Общее количество всех сеансов для Amber: как хранящихся в пуле, так и активно используемых в данный момент
 
 ### ASTFuzzerAccumulatedFragments {#astfuzzeraccumulatedfragments}
 
@@ -86,6 +122,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### AttachedReplicatedTable {#attachedreplicatedtable}
 
 Активные реплицируемые таблицы.
+
+### AttachedSharedTable {#attachedsharedtable}
+
+Активные таблицы SharedMergeTree.
 
 ### AttachedTable {#attachedtable}
 
@@ -359,6 +399,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Общее количество выделенных слотов CPU, которые не считаются конкурирующими (первый поток, если используется планировщик fair&#95;round&#95;robin)
 
+### ConcurrencyControlParked {#concurrencycontrolparked}
+
+Текущее число потоков, которые «припарковали» (освободили) свой слот CPU на время ожидания, не связанного с CPU, например блокирующего ввода-вывода или отсутствия задач для выполнения
+
 ### ConcurrencyControlPreempted {#concurrencycontrolpreempted}
 
 Общее число вытесненных потоков, ожидающих слот CPU
@@ -370,18 +414,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### ConcurrencyControlSoftLimit {#concurrencycontrolsoftlimit}
 
 Значение мягкого лимита на количество слотов CPU
-
-### ConcurrentHashJoinPoolThreads {#concurrenthashjoinpoolthreads}
-
-Количество потоков в пуле потоков, используемом для параллельного хеш-соединения.
-
-### ConcurrentHashJoinPoolThreadsActive {#concurrenthashjoinpoolthreadsactive}
-
-Количество потоков в пуле потоков параллельного хеш-соединения, выполняющих задачу.
-
-### ConcurrentHashJoinPoolThreadsScheduled {#concurrenthashjoinpoolthreadsscheduled}
-
-Количество задач в очереди или выполняющихся задач в пуле потоков для параллельного хеш-соединения.
 
 ### ConcurrentQueryAcquired {#concurrentqueryacquired}
 
@@ -595,21 +627,49 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество серверов Distributed Cache, зарегистрированных в текущей AZ
 
+### DistrCacheServerClientsSlowingDown {#distrcacheserverclientsslowingdown}
+
+Количество клиентов distributed cache с открытым окном замедления по результатам последнего сканирования зависших запросов
+
+### DistrCacheServerCommittedTemporaryFiles {#distrcacheservercommittedtemporaryfiles}
+
+Количество закоммиченных временных файлов, принадлежащих этому процессу сервера distributed cache
+
+### DistrCacheServerCommittedTemporaryFilesBytes {#distrcacheservercommittedtemporaryfilesbytes}
+
+Общий размер (в байтах) закоммиченных временных файлов, принадлежащих данному процессу сервера distributed cache
+
 ### DistrCacheServerConnections {#distrcacheserverconnections}
 
 Количество открытых соединений Distributed Cache с сервером ClickHouse
 
 ### DistrCacheServerRegistryConnections {#distrcacheserverregistryconnections}
 
-Количество активных соединений Distributed Cache с сервером ClickHouse (не помеченных как отменённые из-за ограничения)
+Количество клиентских соединений, учтённых в реестре сервера распределённого кэша, включая соединения, помеченные для закрытия
 
 ### DistrCacheServerS3CachedClients {#distrcacheservers3cachedclients}
 
 Количество кэшированных S3-клиентов Distributed Cache
 
+### DistrCacheServerStuckRequests {#distrcacheserverstuckrequests}
+
+Количество in-flight запросов к серверу distributed cache, ход выполнения которых не продвигался как минимум `distributed_cache_stuck_request_no_progress_timeout_ms` или которые выполнялись дольше `distributed_cache_max_request_processing_time_ms` и не завершились самостоятельно в течение одного интервала сканирования, по состоянию на момент последнего сканирования зависших запросов
+
 ### DistrCacheSharedLimitCount {#distrcachesharedlimitcount}
 
 Количество открытых соединений в соответствии с DistributedCache::ConnectionPool::SharedLimit
+
+### DistrCacheTemporaryDataActiveIds {#distrcachetemporarydataactiveids}
+
+Количество активных закоммиченных ID временных данных
+
+### DistrCacheTemporaryDataConnectionsBypassingPool {#distrcachetemporarydataconnectionsbypassingpool}
+
+Метрика клиента Distributed Cache. Количество соединений, открытых для временных данных в обход пула соединений
+
+### DistrCacheTemporaryDataServers {#distrcachetemporarydataservers}
+
+Количество серверов с закоммиченными временными данными
 
 ### DistrCacheUsedConnections {#distrcacheusedconnections}
 
@@ -711,6 +771,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество задач в очереди или активных задач в пуле потоков рукопожатия сервера распределённого обмена.
 
+### ExternalSetCacheBytes {#externalsetcachebytes}
+
+Общий размер (в байтах) блоков, хранящихся в кэшах множеств `IN` во внешней памяти
+
+### ExternalSetCacheCells {#externalsetcachecells}
+
+Общее количество блоков, хранящихся в кэшах множеств `IN` во внешней памяти
+
 ### FiberStackBytes {#fiberstackbytes}
 
 Суммарный размер выделенных на данный момент стеков файберов.
@@ -718,6 +786,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### FiberStacks {#fiberstacks}
 
 Количество выделенных в данный момент стеков файберов (файберы используются для асинхронного взаимодействия с удалёнными репликами).
+
+### FilesystemCacheCleanupHelperThreads {#filesystemcachecleanuphelperthreads}
+
+Количество вспомогательных потоков фоновой очистки файлового кэша, которая удаляет ключи без сегментов файла из метаданных кэша и с диска, а также пустые каталоги ключей, обнаруженные при запуске
+
+### FilesystemCacheCleanupHelperThreadsActive {#filesystemcachecleanuphelperthreadsactive}
+
+Количество вспомогательных потоков фоновой очистки файлового кэша, выполняющих задачу
+
+### FilesystemCacheCleanupHelperThreadsScheduled {#filesystemcachecleanuphelperthreadsscheduled}
+
+Количество заданий вспомогательных потоков фоновой очистки файлового кэша, находящихся в очереди или активных
 
 ### FilesystemCacheDelayedCleanupElements {#filesystemcachedelayedcleanupelements}
 
@@ -835,6 +915,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество задач в очереди или выполняющихся в глобальном пуле потоков.
 
+### GPUExpressionKernelCacheBytes {#gpuexpressionkernelcachebytes}
+
+Объём в байтах PTX-кода ядер, которые GPU-движок скомпилировал для выражений и хранит загруженными на устройстве.
+
+### GPUExpressionKernelCacheCount {#gpuexpressionkernelcachecount}
+
+Ядра, скомпилированные движком GPU для выражений и хранящиеся загруженными на устройстве.
+
 ### HashedDictionaryThreads {#hasheddictionarythreads}
 
 Число потоков в пуле потоков HashedDictionary.
@@ -846,6 +934,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### HashedDictionaryThreadsScheduled {#hasheddictionarythreadsscheduled}
 
 Количество задач в очереди или выполняющихся задач в пуле потоков HashedDictionary.
+
+### HashJoinDestroyThreads {#hashjoindestroythreads}
+
+Количество потоков в пуле потоков, используемом для уничтожения правой таблицы хеш-соединения.
+
+### HashJoinDestroyThreadsActive {#hashjoindestroythreadsactive}
+
+Количество потоков в пуле потоков для уничтожения правой таблицы хеш-соединения, выполняющих задачу.
+
+### HashJoinDestroyThreadsScheduled {#hashjoindestroythreadsscheduled}
+
+Количество задач в очереди или выполняющихся задач в пуле потоков для уничтожения правой таблицы хеш-соединения.
 
 ### HiveFilesCacheBytes {#hivefilescachebytes}
 
@@ -889,7 +989,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### IcebergCompactionCleanupTasks {#icebergcompactioncleanuptasks}
 
-Количество фоновых задач на удаление файлов данных, замещённых в результате компакции Iceberg, которые запланированы или всё ещё удерживаются таблицами Iceberg.
+Количество таблиц Iceberg с фоновой задачей, которая помечает их устаревшие снимки как истёкшие и удаляет файлы, на которые ссылаются только эти снимки. Задача включается настройкой `enable_cleanup_old_data_files_compaction`.
 
 ### IcebergCompactionMerge {#icebergcompactionmerge}
 
@@ -915,18 +1015,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество задач в очереди или выполняющихся задач в пуле потоков IcebergCompaction.
 
-### IcebergManifestDecodeThreads {#icebergmanifestdecodethreads}
-
-Количество потоков в пуле потоков, используемом для декодирования файлов манифеста данных Iceberg.
-
-### IcebergManifestDecodeThreadsActive {#icebergmanifestdecodethreadsactive}
-
-Количество потоков, выполняющих задачу, в пуле потоков, используемом для декодирования файлов манифеста данных Iceberg.
-
-### IcebergManifestDecodeThreadsScheduled {#icebergmanifestdecodethreadsscheduled}
-
-Количество задач в очереди или выполняющихся в пуле потоков, который используется для декодирования файлов манифеста данных Iceberg.
-
 ### IcebergMetadataFilesCacheBytes {#icebergmetadatafilescachebytes}
 
 Размер кэша метаданных Iceberg в байтах
@@ -934,6 +1022,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### IcebergMetadataFilesCacheFiles {#icebergmetadatafilescachefiles}
 
 Количество файлов, находящихся в кэше метаданных Iceberg
+
+### IcebergRESTCatalogWarehouseCacheEntries {#icebergrestcatalogwarehousecacheentries}
+
+Количество хранилищ в кэше хранилищ сервера REST-каталога Iceberg
+
+### IcebergRESTCatalogWarehouseCacheSize {#icebergrestcatalogwarehousecachesize}
+
+Размер кэша хранилищ на сервере REST-каталога Iceberg. Каждое хранилище учитывается как 1
 
 ### IcebergSchedulePoolSize {#icebergschedulepoolsize}
 
@@ -1043,10 +1139,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество активных консьюмеров Kafka, которым назначены партиции.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-Количество активных потоков librdkafka
-
 ### Продюсеры Kafka {#kafkaproducers}
 
 Количество созданных активных продюсеров Kafka
@@ -1098,6 +1190,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### KeeperOutstandingRequests {#keeperoutstandingrequests}
 
 Количество запросов в обработке
+
+### KeeperRaftThreadsWaitingForLogsPreprocessing {#keeperraftthreadswaitingforlogspreprocessing}
+
+Количество потоков цикла событий Raft, ожидающих завершения предварительной обработки локальных записей журнала после запуска. В цикле событий Raft также работают прослушивающий обработчик, таймеры выборов и сигналов жизнеспособности, и в нём же обрабатывается завершение каждого RPC-вызова, поэтому значение этой метрики должно оставаться равным нулю или единице.
 
 ### KeeperReadThreads {#keeperreadthreads}
 
@@ -1170,6 +1266,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### Потребность в резервировании памяти {#memoryreservationdemand}
 
 Общее количество байтов в ещё не выполненных запросах на увеличение резервирования памяти
+
+### MemoryReservationReclaimable {#memoryreservationreclaimable}
+
+Общий объём освобождаемой памяти
 
 ### MemoryTracking {#memorytracking}
 
@@ -1291,6 +1391,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество потоков, запланированных для фиксации снимка
 
+### MergeTreeStatisticsLoaderThreads {#mergetreestatisticsloaderthreads}
+
+Количество потоков в пуле потоков, используемом для загрузки статистики частей данных.
+
+### MergeTreeStatisticsLoaderThreadsActive {#mergetreestatisticsloaderthreadsactive}
+
+Количество потоков, выполняющих задачу, в пуле потоков для загрузки статистики частей данных.
+
+### MergeTreeStatisticsLoaderThreadsScheduled {#mergetreestatisticsloaderthreadsscheduled}
+
+Количество задач в очереди или выполняющихся задач в пуле потоков для загрузки статистики частей данных.
+
 ### MergeTreeSubcolumnsReaderThreads {#mergetreesubcolumnsreaderthreads}
 
 Количество потоков в пуле потоков, используемом для чтения подстолбцов в MergeTree.
@@ -1363,6 +1475,34 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество задач в очереди или в работе в пуле потоков AzureObjectStorage.
 
+### ObjectStorageExclusiveLeases {#objectstorageexclusiveleases}
+
+Количество эксклюзивных аренд (leases), например для компакции таблицы Iceberg, которые этот сервер в данный момент удерживает в объектном хранилище.
+
+### ObjectStorageGCSThreads {#objectstoragegcsthreads}
+
+Количество потоков в пуле потоков GCSObjectStorage.
+
+### ObjectStorageGCSThreadsActive {#objectstoragegcsthreadsactive}
+
+Количество потоков в пуле потоков GCSObjectStorage, выполняющих задачу.
+
+### ObjectStorageGCSThreadsScheduled {#objectstoragegcsthreadsscheduled}
+
+Количество заданий в очереди и активных заданий в пуле потоков GCSObjectStorage.
+
+### ObjectStorageParallelListingThreads {#objectstorageparallellistingthreads}
+
+Количество потоков в пуле потоков для параллельного получения списка объектов в объектном хранилище.
+
+### ObjectStorageParallelListingThreadsActive {#objectstorageparallellistingthreadsactive}
+
+Количество потоков в пуле потоков параллельного получения списка объектов в объектном хранилище, выполняющих задачу.
+
+### ObjectStorageParallelListingThreadsScheduled {#objectstorageparallellistingthreadsscheduled}
+
+Количество заданий в очереди или в процессе выполнения в пуле потоков параллельного получения списка объектов в объектном хранилище.
+
 ### ObjectStorageQueueMetadataCacheSizeBytes {#objectstoragequeuemetadatacachesizebytes}
 
 Размер кэша метаданных ObjectStorageQueue в байтах.
@@ -1399,6 +1539,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество задач в очереди или выполняющихся задач в пуле потоков S3ObjectStorage.
 
+### ObjectStorageSharedLeases {#objectstoragesharedleases}
+
+Количество ключей (например, считываемых снимков Iceberg), на которые запросы этого сервера в данный момент удерживают аренду в объектном хранилище.
+
 ### OpenFileForRead {#openfileforread}
 
 Количество файлов, открытых для чтения
@@ -1430,6 +1574,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### OutdatedPartsLoadingThreadsScheduled {#outdatedpartsloadingthreadsscheduled}
 
 Количество задач в очереди или выполняющихся задач в пуле потоков, отвечающем за загрузку устаревших частей данных.
+
+### PackedPartsBufferedBytes {#packedpartsbufferedbytes}
+
+Объём памяти (в байтах), выделенной под буферизованные данные записываемых упакованных частей данных. Данные, перемещённые во временные файлы, не учитываются.
 
 ### PageCacheBytes {#pagecachebytes}
 
@@ -1835,6 +1983,18 @@ materialized view Number с периодическим обновлением (R
 
 Сколько поврежденных записей о частях, помеченных на удаление, хранится в Keeper
 
+### SharedMergeTreeCacheHintsThreads {#sharedmergetreecachehintsthreads}
+
+Количество потоков в пуле потоков, заполняющем дисковый кэш метаданных частей SharedMergeTree при запуске таблицы.
+
+### SharedMergeTreeCacheHintsThreadsActive {#sharedmergetreecachehintsthreadsactive}
+
+Количество потоков в пуле потоков подсказок кэша метаданных SharedMergeTree, которые выполняют задачу.
+
+### SharedMergeTreeCacheHintsThreadsScheduled {#sharedmergetreecachehintsthreadsscheduled}
+
+Количество заданий, находящихся в очереди или выполняющихся в пуле потоков подсказок кэша метаданных SharedMergeTree.
+
 ### SharedMergeTreeCondemnedPartsInKeeper {#sharedmergetreecondemnedpartsinkeeper}
 
 Сколько записей о частях, помеченных на удаление, хранится в Keeper
@@ -1878,6 +2038,10 @@ materialized view Number с периодическим обновлением (R
 ### SharedMergeTreeOutdatedPartsInKeeper {#sharedmergetreeoutdatedpartsinkeeper}
 
 Сколько записей об устаревших частях хранится в Keeper
+
+### SharedMergeTreePartsUpdateLeaderLocksHeld {#sharedmergetreepartsupdateleaderlocksheld}
+
+Блокировки лидера обновления частей, которые удерживает или пытается получить эта реплика, — по одной на каждую таблицу SharedMergeTree, в которой она является лидером
 
 ### SharedMergeTreeThreads {#sharedmergetreethreads}
 
@@ -1923,6 +2087,18 @@ materialized view Number с периодическим обновлением (R
 
 Количество задач в очереди или выполняющихся задач в пуле потоков StartupSystemTables.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+Количество потоков в пуле, который отправляет запросы на аренду в сервис обнаружения воркеров без сохранения состояния.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+Количество потоков, выполняющих запрос, в пуле, который отправляет запросы на аренду в сервис обнаружения воркеров без сохранения состояния.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+Количество запросов аренды к сервису обнаружения воркеров без сохранения состояния, находящихся в очереди или выполняющихся.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 Количество воркеров без сохранения состояния, которые были вытеснены и ожидают удаления, по данным сервиса обнаружения воркеров без сохранения состояния.
@@ -1947,6 +2123,18 @@ materialized view Number с периодическим обновлением (R
 
 Количество воркеров без сохранения состояния, используемых в данный момент выполняющимися запросами.
 
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+Количество потоков в пуле, проверяющем доступность только что арендованных воркеров без сохранения состояния.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+Число потоков пула, проверяющего доступность только что арендованных воркеров без сохранения состояния, которые в данный момент выполняют проверку.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+Количество поставленных в очередь или выполняющихся проверок доступности только что арендованных воркеров без сохранения состояния.
+
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
 Количество задач выполнения запросов, активных в данный момент на воркере без сохранения состояния (принятых от тенанта и ещё не освобождённых).
@@ -1962,6 +2150,14 @@ materialized view Number с периодическим обновлением (R
 ### StatelessWorkerThreadsScheduled {#statelessworkerthreadsscheduled}
 
 Количество задач в очереди или выполняющихся задач в пуле потоков воркеров без сохранения состояния.
+
+### StatisticsCacheBytes {#statisticscachebytes}
+
+Общий размер кэша статистики в байтах. Хранит статистику столбцов для частей данных таблиц семейства MergeTree — по одной записи на каждую пару «часть — столбец».
+
+### StatisticsCacheCells {#statisticscachecells}
+
+Общее количество записей в кэше статистики (по одной на каждую пару «часть данных — столбец»)
 
 ### StorageBufferBytes {#storagebufferbytes}
 
@@ -2111,9 +2307,25 @@ materialized view Number с периодическим обновлением (R
 
 Количество соединений с TCP-сервером (клиенты, использующие нативный интерфейс), включая соединения между серверами для распределённых запросов
 
+### TCPServerThreads {#tcpserverthreads}
+
+Количество потоков в пуле потоков, обслуживающем соединения прослушивающих обработчиков на основе TCP: нативного протокола, HTTP, MySQL, PostgreSQL, межсерверного взаимодействия, Keeper и других серверов на базе `TCPServer`.
+
+### TCPServerThreadsActive {#tcpserverthreadsactive}
+
+Количество потоков в пуле потоков TCP-прослушивающих обработчиков, обслуживающих соединение.
+
+### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
+
+Количество задач, находящихся в очереди или активных, в пуле потоков прослушивающих обработчиков TCP. Каждая задача обслуживает одно соединение или сразу завершается, если её прослушивающий обработчик был остановлен до её запуска.
+
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 Число временных файлов, созданных при внешней агрегации
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+Количество временных файлов с объектами пакетов упакованной резервной копии, загруженных при выполнении RESTORE
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 
@@ -2123,9 +2335,21 @@ materialized view Number с периодическим обновлением (R
 
 Число временных файлов, созданных для JOIN
 
+### TemporaryFilesForLimitBy {#temporaryfilesforlimitby}
+
+Количество временных файлов, созданных для внешней секции LIMIT BY
+
 ### TemporaryFilesForMerge {#temporaryfilesformerge}
 
 Количество временных файлов для вертикального слияния
+
+### TemporaryFilesForPackedParts {#temporaryfilesforpackedparts}
+
+Количество временных файлов с буферизованными данными записываемых упакованных частей данных
+
+### TemporaryFilesForSet {#temporaryfilesforset}
+
+Количество временных файлов, созданных для множеств `IN` во внешней памяти
 
 ### TemporaryFilesForSort {#temporaryfilesforsort}
 
@@ -2207,6 +2431,18 @@ materialized view Number с периодическим обновлением (R
 
 Число созданных временных файлов
 
+### TransactionLogEntries {#transactionlogentries}
+
+Количество записей в журнале транзакций (`/log`) на момент последнего получения списка
+
+### TransactionsRunning {#transactionsrunning}
+
+Количество выполняющихся транзакций, начатых на этой реплике
+
+### TransactionWatermarkLag {#transactionwatermarklag}
+
+Разница между последним снимком транзакций и глобальной водяной меткой; показывает, на сколько CSN отстают данные, читаемые новыми транзакциями
+
 ### UDFDriverInvokerThreads {#udfdriverinvokerthreads}
 
 Количество потоков в пулах потоков, обслуживающих пайпы команд драйвера исполняемых UDF.
@@ -2235,6 +2471,14 @@ materialized view Number с периодическим обновлением (R
 
 Общее количество блоков кэша индекса UNIQUE KEY, кэшированных в памяти
 
+### UniqueKeySSTReaderCacheBytes {#uniquekeysstreadercachebytes}
+
+Общий размер кэша считывателей SST для UNIQUE KEY в байтах
+
+### UniqueKeySSTReaderCacheEntries {#uniquekeysstreadercacheentries}
+
+Общее количество кэшированных считывателей SST для UNIQUE KEY
+
 ### VectorSimilarityIndexCacheBytes {#vectorsimilarityindexcachebytes}
 
 Размер кэша индекса векторного сходства в байтах
@@ -2246,6 +2490,10 @@ materialized view Number с периодическим обновлением (R
 ### VersionInteger {#versioninteger}
 
 Версия сервера в виде одного целого числа по основанию 1000. Например, версия 11.22.33 преобразуется в 11022033.
+
+### WaitingQuery {#waitingquery}
+
+Количество запросов, ожидающих завершения асинхронной загрузки или запуска сервера; ограничивается настройкой сервера &#39;max&#95;waiting&#95;queries&#39;
 
 ### Запись {#write}
 

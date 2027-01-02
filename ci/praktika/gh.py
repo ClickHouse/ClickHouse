@@ -1,3 +1,4 @@
+import base64
 import dataclasses
 import html
 import json
@@ -28,6 +29,20 @@ def _elide(text, limit=_GH_DIAGNOSTIC_FIELD_LIMIT):
     if len(text) <= limit:
         return text
     return f"{text[:limit]}...(+{len(text) - limit} chars elided)"
+
+
+def _issue_search_query(terms):
+    """Build an ANDed GitHub search query: each multi-part name becomes a phrase of its parts."""
+    parts_list = []
+    for term in terms:
+        parts = [p for p in re.split(r"[^0-9A-Za-z]+", term) if p]
+        if len(parts) == 1:
+            parts_list.append(parts[0])
+        elif parts:
+            parts_list.append('"' + " ".join(parts) + '"')
+    if not parts_list:
+        raise ValueError(f"No searchable word in terms: {terms}")
+    return " ".join(parts_list)
 
 
 class GH:
@@ -126,7 +141,7 @@ class GH:
                 # head ref. Falling back to `repos/{repo}/commits/{sha}` would
                 # reintroduce the 300-entry cap this branch exists to avoid, so a
                 # large PR could silently lose changed test files and turn the
-                # merge-queue flaky check into a false green. Fail closed instead:
+                # merge-queue targeted checks into a false green. Fail closed instead:
                 # a merge-queue run always corresponds to exactly one PR, so a
                 # missing linked PR number is a real fault, not a skip condition.
                 raise RuntimeError(
@@ -218,7 +233,14 @@ class GH:
             # an all-zero `before` is a created branch: all of it is new
             print(f"WARNING: the push has no previous head [{before}], the changed files are unknown")
             return None
-        statuses = {}
+        # Record each path's newest and oldest per-commit status so the net status
+        # over `before..sha` has range semantics: existence at `sha` comes from the
+        # newest commit that touched the path, and the added-vs-modified distinction
+        # from the oldest (i.e. whether the path already existed at `before`). A
+        # plain tip-only status would, for a file added early and modified later,
+        # report "modified" and hide it from get_added_files.
+        newest = {}
+        oldest = {}
         commit = sha
         for _ in range(cls.PUSH_MAX_COMMITS):
             output = cls.get_output_with_retries(
@@ -234,12 +256,31 @@ class GH:
             if len(files) >= cls.COMMIT_FILES_LIMIT:
                 break
             for path, status in commit_statuses.items():
-                statuses.setdefault(path, status)
+                newest.setdefault(path, status)  # first seen == newest commit
+                oldest[path] = status  # last seen == oldest commit
             if parent == before:
-                return statuses
+                return cls._net_push_statuses(newest, oldest)
             commit = parent
         print(f"WARNING: failed to read all files of the push {before}..{sha}, the changed files are unknown")
         return None
+
+    @classmethod
+    def _net_push_statuses(cls, newest, oldest) -> Dict[str, str]:
+        """Collapse per-path newest/oldest per-commit statuses into the net status
+        over the pushed range. The newest commit decides whether the path still
+        exists at `sha`; the oldest decides whether it existed at `before`."""
+        S = cls.FileStatus
+        result = {}
+        for path, newest_status in newest.items():
+            if newest_status in (S.REMOVED, S.RENAMED_FROM):
+                result[path] = S.REMOVED
+            elif oldest[path] in (S.ADDED, S.COPIED):
+                result[path] = S.ADDED
+            elif oldest[path] == S.RENAMED:
+                result[path] = S.RENAMED
+            else:
+                result[path] = S.MODIFIED
+        return result
 
     @classmethod
     def get_changed_files(cls, strict=False) -> Optional[List[str]]:
@@ -707,6 +748,58 @@ class GH:
         return ""
 
     @classmethod
+    def api(
+        cls,
+        endpoint,
+        method="GET",
+        fields=None,
+        jq=None,
+        paginate=False,
+        strict=False,
+        retries=None,
+        verbose=False,
+        payload=None,
+    ):
+        """Run a REST ``gh api`` call with retries and return its stdout.
+
+        ``method`` is always passed as ``-X`` so ``fields`` stay query params on a
+        ``GET`` (``gh api`` switches to ``POST`` as soon as a field is present).
+        ``fields`` are sent as ``-f`` string params (no typed or ``@file`` forms).
+        Returns trimmed stdout ("" for a no-body response such as DELETE);
+        ``strict=True`` raises on persistent failure instead of returning "".
+        ``retries=1`` disables retrying, e.g. for a best-effort call whose
+        expected failure (a 404) is not transient. ``payload`` (a dict) is sent
+        as the JSON request body.
+        """
+        argv = ["gh", "api", "-X", method, endpoint]
+        for key, value in (fields or {}).items():
+            argv += ["-f", f"{key}={value}"]
+        if jq:
+            argv += ["--jq", jq]
+        if paginate:
+            argv.append("--paginate")
+        if payload is None:
+            return cls.get_output_with_retries(
+                argv, verbose=verbose, strict=strict, retries=retries
+            )
+        # A JSON body (nested objects, nulls, booleans) cannot be expressed with -f fields.
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:
+            json.dump(payload, f)
+            f.flush()
+            return cls.get_output_with_retries(
+                argv + ["--input", f.name], verbose=verbose, strict=strict, retries=retries
+            )
+
+    @classmethod
+    def api_json(cls, endpoint, paginate=False, **kwargs):
+        """``api`` that returns the parsed JSON response (None for an empty body) and
+        raises on persistent failure. With ``paginate``, the pages are joined into one list."""
+        out = cls.api(endpoint, paginate=paginate, strict=True, **kwargs)
+        if not out:
+            return None
+        return cls._json_loads_paginated(out) if paginate else json.loads(out)
+
+    @classmethod
     def _json_loads_paginated(cls, output):
         """Parse the output of a ``gh api --paginate`` call into a single list.
 
@@ -729,39 +822,6 @@ class GH:
             else:
                 result.append(page)
         return result
-
-    @classmethod
-    def api(
-        cls,
-        endpoint,
-        method="GET",
-        fields=None,
-        jq=None,
-        paginate=False,
-        strict=False,
-        retries=None,
-        verbose=False,
-    ):
-        """Run a REST ``gh api`` call with retries and return its stdout.
-
-        ``method`` is always passed as ``-X`` so ``fields`` stay query params on a
-        ``GET`` (``gh api`` switches to ``POST`` as soon as a field is present).
-        ``fields`` are sent as ``-f`` string params (no typed or ``@file`` forms).
-        Returns trimmed stdout ("" for a no-body response such as DELETE);
-        ``strict=True`` raises on persistent failure instead of returning "".
-        ``retries=1`` disables retrying, e.g. for a best-effort call whose
-        expected failure (a 404) is not transient.
-        """
-        argv = ["gh", "api", "-X", method, endpoint]
-        for key, value in (fields or {}).items():
-            argv += ["-f", f"{key}={value}"]
-        if jq:
-            argv += ["--jq", jq]
-        if paginate:
-            argv.append("--paginate")
-        return cls.get_output_with_retries(
-            argv, verbose=verbose, strict=strict, retries=retries
-        )
 
     @classmethod
     def _gh_graphql_json(cls, query, variables, verbose=False):
@@ -848,6 +908,92 @@ class GH:
                 break
             thread_cursor = page["pageInfo"]["endCursor"]
         return threads
+
+    @classmethod
+    def search_issues(cls, terms, repos=None, verbose=False):
+        """Search issues, open and closed, matching all terms.
+
+        ANDs the terms and turns each multi-part name into a phrase of its parts, because GitHub
+        search splits names on punctuation and `gh search issues` turns a quoted string into one
+        exact phrase.
+        """
+        query = _issue_search_query(terms)
+        if not repos:
+            repos = [_Environment.get().REPOSITORY]
+        issues = {}
+        for repo in repos:
+            argv = [
+                "gh", "api", "-X", "GET", "search/issues",
+                "-f", f"q={query} repo:{repo} type:issue",
+                "-f", "per_page=100",
+            ]  # fmt: skip
+            output = cls.get_output_with_retries(argv, verbose=verbose, strict=True)
+            result = json.loads(output)
+            # A partial result could omit the issue that tracks the defect.
+            if result["incomplete_results"]:
+                raise RuntimeError(f"Search for [{query}] in [{repo}] timed out with incomplete results")
+            if result["total_count"] > len(result["items"]):
+                raise RuntimeError(
+                    f"Search for [{query}] in [{repo}] matched {result['total_count']} issues, "
+                    f"more than the {len(result['items'])} returned; add a more specific --term"
+                )
+            for item in result["items"]:
+                issues.setdefault(
+                    item["html_url"],
+                    {
+                        "number": item["number"],
+                        "title": item["title"],
+                        "url": item["html_url"],
+                        "state": item["state"],
+                        "state_reason": item.get("state_reason"),
+                        "created_at": item["created_at"],
+                        "author": (item.get("user") or {}).get("login"),
+                        "repo": repo,
+                    },
+                )
+        return list(issues.values())
+
+    @classmethod
+    def list_pr_referencing_issues(cls, pr=None, repo=None, verbose=False):
+        """Return the issues, open and closed, whose body or comments link to a PR.
+
+        Reads the cross-reference events of the PR timeline, which GitHub records when the issue
+        is created, so unlike the search API it also returns issues created seconds ago.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+        owner, name = repo.split("/", 1)
+
+        query = (
+            "query($owner:String!,$name:String!,$pr:Int!,$after:String){"
+            "repository(owner:$owner,name:$name){"
+            "pullRequest(number:$pr){"
+            "timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){"
+            "pageInfo{hasNextPage endCursor}"
+            "nodes{... on CrossReferencedEvent{source{__typename "
+            "... on Issue{number title url state stateReason createdAt author{login}}"
+            "}}}}}}}"
+        )
+
+        issues = {}
+        cursor = None
+        while True:
+            variables = {"owner": owner, "name": name, "pr": int(pr)}
+            if cursor is not None:
+                variables["after"] = cursor
+            data = cls._gh_graphql_json(query, variables, verbose=verbose)
+            page = data["data"]["repository"]["pullRequest"]["timelineItems"]
+            for node in page["nodes"]:
+                source = node.get("source") or {}
+                if source.get("__typename") == "Issue":
+                    source.pop("__typename")
+                    issues[source["url"]] = source
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+        return list(issues.values())
 
     @classmethod
     def post_pr_line_comment(
@@ -974,6 +1120,73 @@ class GH:
             payload["commit_id"] = commit_id
         if body:
             payload["body"] = body
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, encoding="utf-8"
+        ) as f:
+            json.dump(payload, f)
+            payload_file = f.name
+        try:
+            cmd = (
+                f"gh api -X POST "
+                f'-H "Accept: application/vnd.github.v3+json" '
+                f'"/repos/{repo}/pulls/{pr}/reviews" '
+                f"--input {shlex.quote(payload_file)}"
+            )
+            return cls.do_command_with_retries(cmd)
+        finally:
+            os.unlink(payload_file)
+
+    @classmethod
+    def approve_pr(cls, body="", commit_id=None, pr=None, repo=None):
+        """Submit an ``APPROVE`` PR review. Unlike :meth:`post_pr_review`, this
+        is a deliberate approval event and carries no inline comments; the body
+        is optional (GitHub allows an empty-body APPROVE). Returns True on
+        success, False on API failure (does not raise)."""
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+
+        payload = {"event": "APPROVE"}
+        if commit_id:
+            payload["commit_id"] = commit_id
+        if body:
+            payload["body"] = body
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, encoding="utf-8"
+        ) as f:
+            json.dump(payload, f)
+            payload_file = f.name
+        try:
+            cmd = (
+                f"gh api -X POST "
+                f'-H "Accept: application/vnd.github.v3+json" '
+                f'"/repos/{repo}/pulls/{pr}/reviews" '
+                f"--input {shlex.quote(payload_file)}"
+            )
+            return cls.do_command_with_retries(cmd)
+        finally:
+            os.unlink(payload_file)
+
+    @classmethod
+    def request_changes_pr(cls, body, commit_id=None, pr=None, repo=None):
+        """Submit a ``REQUEST_CHANGES`` PR review. GitHub requires a non-empty
+        body for this event, so ``body`` is mandatory (unlike :meth:`approve_pr`).
+        The pending review holds the merge under branch protection until a later
+        APPROVE from the same identity dismisses it. Returns True on success,
+        False on API failure (does not raise)."""
+        if not body:
+            raise ValueError("request_changes_pr requires a non-empty body")
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+
+        payload = {"event": "REQUEST_CHANGES", "body": body}
+        if commit_id:
+            payload["commit_id"] = commit_id
 
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False, encoding="utf-8"
@@ -1233,25 +1446,31 @@ class GH:
         for tag, tag_body in comment_tags_and_bodies.items():
             start_tag = TAG_COMMENT_START.format(TAG=tag)
             end_tag = TAG_COMMENT_END.format(TAG=tag)
+            # A body of None reserves the section without touching it: an existing one is
+            # kept as-is, a missing one is created empty. Used to keep a section (e.g.
+            # the AI review) that another job owns, instead of wiping it on each update.
+            if comment_to_update and tag_body is None and start_tag in body and end_tag in body:
+                continue
+            section = "" if tag_body is None else tag_body
             if not comment_to_update:
-                body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                body += f"{start_tag}\n{section}\n{end_tag}\n"
             else:
                 if start_tag in body and end_tag in body:
                     rex = re.compile(
                         f"{re.escape(start_tag)}.*{re.escape(end_tag)}", re.DOTALL
                     )
-                    replacement = f"{start_tag}\n{tag_body}\n{end_tag}"
+                    replacement = f"{start_tag}\n{section}\n{end_tag}"
                     body, _ = rex.subn(lambda _: replacement, body)
                     if verbose:
                         print(
-                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
                 else:
                     body = body.removesuffix("\n") + "\n"
-                    body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                    body += f"{start_tag}\n{section}\n{end_tag}\n"
                     if verbose:
                         print(
-                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
 
         # Create temp file for body to avoid shell escaping issues
@@ -1507,6 +1726,54 @@ class GH:
         return Shell.get_output(cmd, verbose=True)
 
     @classmethod
+    def get_change_diff(cls, pr, head_sha="", repo=None, base_sha="") -> Dict[str, str]:
+        """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
+        the base branch. An empty `head_sha` is the current head of the pull request.
+        A non-empty `base_sha` replaces the base branch commit of the pull request,
+        e.g. the queue base of a merge-group commit.
+
+        Returns the unified diff as `diff` and the commits it is between: `head_sha`,
+        `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
+        (the commit the diff starts from). Raises if GitHub does not return them.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not base_sha or not head_sha:
+            metadata = json.loads(
+                cls.get_output_with_retries(
+                    f"gh api repos/{repo}/pulls/{pr}", strict=True
+                )
+            )
+            base_sha = base_sha or metadata["base"]["sha"]
+            head_sha = head_sha or metadata["head"]["sha"]
+        compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
+        merge_base_sha = cls.get_output_with_retries(
+            f"{compare} --jq .merge_base_commit.sha", strict=True
+        )
+        # A diff can contain terminal escape sequences (e.g. in the reference files of
+        # tests of terminal output), which a recent `gh` refuses to output without
+        # `--allow-escape-sequences`. An older `gh` has no such check and rejects the flag.
+        allow_escape_sequences = ""
+        if Shell.check("gh api --allow-escape-sequences --help > /dev/null 2>&1"):
+            allow_escape_sequences = " --allow-escape-sequences"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # Written to a file, so that the diff is not stripped as the output is.
+            diff_path = Path(tmp_dir) / "change.diff"
+            # GitHub generates a large diff in the background for a later request.
+            cls.get_output_with_retries(
+                f"{compare}{allow_escape_sequences} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                strict=True,
+                retries=6,
+            )
+            diff = diff_path.read_text(encoding="utf8", errors="replace")
+        return {
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "merge_base_sha": merge_base_sha,
+            "diff": diff,
+        }
+
+    @classmethod
     def update_pr_body(cls, new_body=None, body_file=None, pr=None, repo=None):
         if not repo:
             repo = _Environment.get().REPOSITORY
@@ -1533,6 +1800,93 @@ class GH:
                 -f body=\'{escaped_body}\''
 
         return cls.do_command_with_retries(cmd)
+
+    @classmethod
+    def commit_files_to_branch(cls, repo, base_branch, branch, files, message, base_sha=None, gitlinks=None):
+        """Overlay `files` (path -> bytes, or None to delete) and submodule pointers
+        `gitlinks` (path -> commit sha) onto a base commit as a
+        single commit on `branch` (created, or force-moved if it exists) in `repo`, via
+        the Git Data API - no clone. The base is `base_sha` when given, else the tip of
+        `base_branch`. Returns True when the new tree differs from the base (the branch
+        was written), False when every file already matches (no branch)."""
+        if base_sha is None:
+            base_sha = cls.api(f"/repos/{repo}/git/ref/heads/{base_branch}", jq=".object.sha", strict=True)
+        base_tree = cls.api(f"/repos/{repo}/git/commits/{base_sha}", jq=".tree.sha", strict=True)
+        tree = [{"path": path, "mode": "160000", "type": "commit", "sha": sha} for path, sha in (gitlinks or {}).items()]
+        for path, content in files.items():
+            if content is None:  # the Git Data API deletes a path given a null sha
+                tree.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+                continue
+            blob_sha = cls.api(
+                f"/repos/{repo}/git/blobs",
+                method="POST",
+                payload={"content": base64.b64encode(content).decode(), "encoding": "base64"},
+                jq=".sha",
+                strict=True,
+            )
+            tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob_sha})
+        new_tree = cls.api(
+            f"/repos/{repo}/git/trees",
+            method="POST",
+            payload={"base_tree": base_tree, "tree": tree},
+            jq=".sha",
+            strict=True,
+        )
+        if new_tree == base_tree:
+            return False
+        tip = cls.api(f"/repos/{repo}/git/ref/heads/{branch}", jq=".object.sha", retries=1)
+        if tip and cls.api(f"/repos/{repo}/git/commits/{tip}", jq=".tree.sha", strict=True) == new_tree:
+            return True
+        commit_sha = cls.api(
+            f"/repos/{repo}/git/commits",
+            method="POST",
+            payload={"message": message, "tree": new_tree, "parents": [base_sha]},
+            jq=".sha",
+            strict=True,
+        )
+        if tip:
+            cls.api(
+                f"/repos/{repo}/git/refs/heads/{branch}",
+                method="PATCH",
+                payload={"sha": commit_sha, "force": True},
+                strict=True,
+            )
+        else:
+            cls.api(
+                f"/repos/{repo}/git/refs",
+                method="POST",
+                payload={"ref": f"refs/heads/{branch}", "sha": commit_sha},
+                strict=True,
+            )
+        return True
+
+    @classmethod
+    def find_open_pr(cls, head, repo=None):
+        """Return {'number','html_url'} of the open PR whose head branch is
+        `head`, or None if there is none."""
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        owner = repo.split("/")[0]
+        found = cls.api_json(f"/repos/{repo}/pulls", fields={"head": f"{owner}:{head}", "state": "open"})
+        if found:
+            return {"number": found[0]["number"], "html_url": found[0]["html_url"]}
+        return None
+
+    @classmethod
+    def create_pull_request(cls, head, base, title, body, repo=None, draft=False):
+        """Open a PR from `head` into `base`, or return the existing open one from
+        `head`. Returns {'number','html_url'}."""
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        existing = cls.find_open_pr(head, repo=repo)
+        if existing:
+            return existing
+        pr = cls.api_json(
+            f"/repos/{repo}/pulls",
+            method="POST",
+            payload={"title": title, "head": head, "base": base, "body": body, "draft": bool(draft)},
+        )
+        return {"number": pr["number"], "html_url": pr["html_url"]}
 
     @classmethod
     def post_commit_status(cls, name, status, description, url, sha="", repo=""):
@@ -1689,9 +2043,13 @@ class GH:
         repo="",
         verbose=False,
         no_strict=False,
+        assignee="",
     ) -> Optional[str]:
         """
         Create a GitHub issue and return its URL.
+
+        `gh issue create --assignee` creates no issue when the login cannot be assigned, so the
+        assignee is set afterwards, and a failure to set it is not an error.
 
         Returns:
             Issue URL string on success, None on failure
@@ -1726,6 +2084,11 @@ class GH:
             )
             issue_url = Shell.get_output_or_raise(cmd, verbose=verbose)
             assert issue_url, "Failed to create issue"
+            if assignee:
+                cls.do_command_with_retries(
+                    f"gh issue edit {shlex.quote(issue_url)} --add-assignee {shlex.quote(assignee)}",
+                    verbose=verbose,
+                )
             return issue_url
         except Exception:
             if verbose:
@@ -2078,6 +2441,42 @@ class GH:
             return body
 
 
+class PR:
+    """A GitHub pull request, to grow into a full PR object as callers need more of it."""
+
+    def __init__(self, number, repo=None):
+        self.number = int(number)
+        self.repo = repo or _Environment.get().REPOSITORY
+        self.url = f"https://github.com/{self.repo}/pull/{self.number}"
+
+    @classmethod
+    def latest_merged(cls, head, repo=None):
+        """The newest merged PR from branch `head` (among its last 100 closed ones), or None."""
+        repo = repo or _Environment.get().REPOSITORY
+        prs = GH.api_json(
+            f"/repos/{repo}/pulls",
+            fields={"head": f"{repo.split('/')[0]}:{head}", "state": "closed",
+                    "sort": "created", "direction": "desc", "per_page": "100"},
+        )
+        return next((cls(pr["number"], repo) for pr in prs if pr["merged_at"]), None)
+
+    def close(self, delete_branch=False, strict=False):
+        """Close the PR, and delete its head branch when `delete_branch`. Returns whether it
+        succeeded; with `strict`, raises instead."""
+        out = GH.api(f"/repos/{self.repo}/pulls/{self.number}", method="PATCH", payload={"state": "closed"}, strict=strict)
+        if not out:
+            return False
+        if not delete_branch:
+            return True
+        head = json.loads(out)["head"]["ref"]
+        return GH.do_command_with_retries(f"gh api -X DELETE /repos/{self.repo}/git/refs/heads/{head}", strict=strict)
+
+    def get_changed_files(self):
+        """File paths the PR changes, as GitHub computes its diff."""
+        files = GH.api_json(f"/repos/{self.repo}/pulls/{self.number}/files", paginate=True)
+        return [f["filename"] for f in files]
+
+
 if __name__ == "__main__":
     import argparse
     import sys
@@ -2212,6 +2611,59 @@ if __name__ == "__main__":
         help="GraphQL node id of the review thread (from list-pr-review-threads)",
     )
 
+    referencing_parser = subparsers.add_parser(
+        "list-pr-referencing-issues",
+        help="List issues, open and closed, that link to a PR (prints JSON to stdout)",
+    )
+    referencing_parser.add_argument("--pr", type=int, default=None, help="PR number")
+    referencing_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
+    search_parser = subparsers.add_parser(
+        "search-issues",
+        help="Search open and closed issues for names, ANDed (prints JSON to stdout)",
+    )
+    search_parser.add_argument(
+        "--term",
+        action="append",
+        required=True,
+        dest="terms",
+        help="Name or word to search for, may be repeated; all must match",
+    )
+    search_parser.add_argument(
+        "--repo",
+        action="append",
+        default=None,
+        dest="repos",
+        help="Repository in owner/repo format, may be repeated",
+    )
+
+    issue_parser = subparsers.add_parser(
+        "create-issue",
+        help="Create an issue with the title and body read from files (prints its URL)",
+    )
+    issue_parser.add_argument(
+        "--title-file", required=True, dest="title_file", help="File with the issue title"
+    )
+    issue_parser.add_argument(
+        "--body-file", required=True, dest="body_file", help="File with the Markdown body"
+    )
+    issue_parser.add_argument(
+        "--label", action="append", default=[], dest="labels", help="Label, may be repeated"
+    )
+    issue_parser.add_argument(
+        "--assignee", default="", help="Login that gets the issue assigned (best effort)"
+    )
+    issue_parser.add_argument(
+        "--related",
+        default=None,
+        help="URL to add as a `Related:` line unless the body already contains it",
+    )
+    issue_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
     args = parser.parse_args()
 
     if args.command == "post-or-update":
@@ -2275,6 +2727,49 @@ if __name__ == "__main__":
     elif args.command == "unresolve-pr-review-thread":
         ok = GH.unresolve_pr_review_thread(args.thread_id)
         sys.exit(0 if ok else 1)
+    elif args.command == "list-pr-referencing-issues":
+        kwargs = {}
+        if args.pr is not None:
+            kwargs["pr"] = args.pr
+        if args.repo is not None:
+            kwargs["repo"] = args.repo
+        print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
+        sys.exit(0)
+    elif args.command == "search-issues":
+        try:
+            issues = GH.search_issues(args.terms, args.repos)
+        except RuntimeError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
+        print(json.dumps(issues, indent=2))
+        sys.exit(0)
+    elif args.command == "create-issue":
+        with open(args.title_file, "r", encoding="utf-8") as f:
+            title = " ".join(f.read().split())
+        with open(args.body_file, "r", encoding="utf-8") as f:
+            body = f.read()
+        if not title:
+            print(f"ERROR: Empty title in {args.title_file}")
+            sys.exit(1)
+        # Move the link to a line of its own at the end: GitHub does not link a URL in code or a comment.
+        if args.related:
+            related_line = r"^Related: " + re.escape(args.related) + r"[ \t]*$\n?"
+            body = re.sub(related_line, "", body, flags=re.MULTILINE)
+            body = body.rstrip() + f"\n\nRelated: {args.related}\n"
+        # `create_issue` truncates a longer body, which can cut the `Related:` line.
+        if len(body) > 65536:
+            print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
+            sys.exit(1)
+        url = GH.create_issue(
+            title=title,
+            body=body,
+            labels=args.labels,
+            repo=args.repo or "",
+            verbose=True,
+            assignee=args.assignee,
+        )
+        print(url)
+        sys.exit(0)
     else:
         parser.print_help()
         sys.exit(1)

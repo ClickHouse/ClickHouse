@@ -45,7 +45,6 @@ public:
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override;
     bool hasStaticStructure() const override;
     bool hasUnreplicatedTableDataOnDisk() const override;
-    void setPartitionBy(const ASTPtr & partition_by_) override;
 
     static void updateStructureAndFormatArgumentsIfNeeded(
         ASTs & args,
@@ -56,7 +55,7 @@ public:
         bool is_replayed_definition = false,
         bool replace_not_overridable = false)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0), true, nullptr, nullptr, nullptr, is_replayed_definition))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.
@@ -81,25 +80,34 @@ public:
         }
         else
         {
-            /// If arguments contain headers, just remove it and add to the end of arguments later.
+            /// If arguments contain `headers(...)` or `body(...)`, set them aside and reattach after structure/format injection.
             HTTPHeaderEntries tmp_headers;
-            size_t count = StorageURL::evalArgsAndCollectHeaders(args, tmp_headers, context);
-            ASTPtr headers_ast;
-            if (count != args.size())
+            StorageURL::Body tmp_body;
+            size_t count = StorageURL::evalArgsAndCollectHeadersAndBody(args, tmp_headers, tmp_body, context);
+            const size_t extra = args.size() - count;
+            chassert(extra <= 2);
+            ASTs extras;
+            extras.reserve(extra);
+            for (size_t i = 0; i < extra; ++i)
             {
-                chassert(count + 1 == args.size());
-                headers_ast = args.back();
+                extras.push_back(std::move(args.back()));
                 args.pop_back();
             }
 
             ITableFunctionFileLike::updateStructureAndFormatArgumentsIfNeeded(args, structure_, format_, context, with_structure);
 
-            if (headers_ast)
-                args.push_back(headers_ast);
+            for (auto it = extras.rbegin(); it != extras.rend(); ++it)
+                args.push_back(std::move(*it));
         }
     }
 
 protected:
+    /// Whether the caller's `READ ON URL` bounds what the workers of `cluster_name` fetch after a redirect: they run as
+    /// the cluster user unless an interserver secret carries the caller's identity, so a filter bounds nothing there.
+    static bool callerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name);
+    /// Throws `ACCESS_DENIED` when `callerGrantAppliesOnWorkers` is false.
+    static void checkCallerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name);
+
     void parseArguments(const ASTPtr & ast, ContextPtr context) override;
     void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override;
 
@@ -120,6 +128,11 @@ protected:
     /// Whether the structure is a `NOT OVERRIDABLE` "auto" of a named collection, so it cannot be sent to the nodes of a cluster.
     bool is_structure_not_overridable = false;
 
+    /// How the surface the user invoked is named when a glob in the URL generates more addresses
+    /// than allowed. `urlCluster` overrides it so that the shared code paths (schema inference,
+    /// the `StorageURL` constructed for a secondary query on a worker) report `urlCluster`.
+    virtual RemoteDescriptionCaller globCaller() const { return tableFunctionURLCaller(); }
+
 private:
     /// Build `delegate` for a non-URL scheme target by constructing and parsing the delegate
     /// table function (`file`, `s3`, `azureBlobStorage`, `hdfs`) from the already-parsed arguments.
@@ -127,12 +140,19 @@ private:
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
+    bool isWrapperWithResolvedFirstArgument(const String & function_name) const override { return function_name == "body"; }
+
+    void setResolvedSubqueryOfWrapper(const String & function_name, const QueryTreeNodePtr & subquery) override;
+
+    /// The subquery of `body(...)` resolved by the analyzer, see `setResolvedSubqueryOfWrapper`.
+    QueryTreeNodePtr resolved_body_query_tree;
+
     StoragePtr getStorage(
         const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr global_context,
-        const std::string & table_name, const String & compression_method_, bool is_insert_query) const override;
+        const std::string & table_name, const String & compression_method_, bool is_insert_query, const ColumnsDescription & cached_columns) const override;
 
     const char * getStorageEngineName() const override { return delegate_engine_name; }
-    const String & getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
+    String getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
 
     std::optional<String> tryGetFormatFromFirstArgument() override;
 };

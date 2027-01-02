@@ -83,7 +83,7 @@ public:
     using Base = IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>;
 
     explicit AggregateFunctionVarianceSimple(const DataTypes & argument_types_, StatisticsFunctionKind kind_)
-        : IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>(argument_types_, {}, std::make_shared<DataTypeNumber<ResultType>>())
+        : IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>(argument_types_, {}, make_intrusive<DataTypeNumber<ResultType>>())
         , src_scale(0), kind(kind_)
     {
         chassert(!argument_types_.empty());
@@ -91,19 +91,25 @@ public:
             src_scale = getDecimalScale(*argument_types_.front());
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return String(magic_enum::enum_name(kind));
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         if constexpr (StatFunc::num_args == 2)
-            this->data(place).add(
-                static_cast<ResultType>(static_cast<const ColVecT1 &>(*columns[0]).getData()[row_num]),
-                static_cast<ResultType>(static_cast<const ColVecT2 &>(*columns[1]).getData()[row_num]));
+        {
+            /// Fallback for pairs of types without a dedicated instantiation: the columns can be of any numeric type.
+            if constexpr (is_decimal<T1>)
+                this->data(place).add(columns[0]->getFloat64(row_num), columns[1]->getFloat64(row_num));
+            else
+                this->data(place).add(
+                    static_cast<ResultType>(static_cast<const ColVecT1 &>(*columns[0]).getData()[row_num]),
+                    static_cast<ResultType>(static_cast<const ColVecT2 &>(*columns[1]).getData()[row_num]));
+        }
         else
         {
             if constexpr (is_decimal<T1>)
@@ -353,6 +359,8 @@ AggregateFunctionPtr createAggregateFunctionStatisticsBinary(
     assertBinary(name, argument_types);
 
     AggregateFunctionPtr res(createWithTwoBasicNumericTypes<FunctionTemplate>(*argument_types[0], *argument_types[1], argument_types, kind));
+    if (!res && isNumber(argument_types[0]) && isNumber(argument_types[1]))
+        res.reset(new FunctionTemplate<Decimal256, Decimal256>(argument_types, kind));
     if (!res)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal types {} and {} of arguments for aggregate function {}",
             argument_types[0]->getName(), argument_types[1]->getName(), name);

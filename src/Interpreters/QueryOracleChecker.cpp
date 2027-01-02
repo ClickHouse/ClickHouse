@@ -46,6 +46,7 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/QueryFuzzer.h>
@@ -72,6 +73,7 @@ namespace Setting
 extern const SettingsBool ast_fuzzer_oracle;
 extern const SettingsBool enable_global_with_statement;
 extern const SettingsJoinStrictness join_default_strictness;
+extern const SettingsBool make_distributed_plan;
 extern const SettingsUInt64 max_expanded_ast_elements;
 extern const SettingsUInt64 max_parser_backtracks;
 extern const SettingsUInt64 max_parser_depth;
@@ -142,6 +144,7 @@ const std::unordered_set<String> & nonDeterministicFunctions()
         /// `anyRespectNulls` / `anyLastRespectNulls` are aliases; these are the
         /// names they are registered under and are equally valid in a query.
         "any_respect_nulls", "anyLast_respect_nulls",
+        "groupArray_respect_nulls",
         "uniqHLL12", "uniqCombined", "uniqCombined64", "uniqTheta",
         /// Approximate quantile/median functions: State/Merge gives different results
         /// than direct computation due to approximate merging algorithms. Block both
@@ -229,8 +232,7 @@ constexpr size_t MAX_ORACLE_QUERY_LENGTH = 10000;
 /// Maximum total output size from an oracle sub-query (bytes).
 constexpr size_t MAX_ORACLE_OUTPUT_SIZE = 10 * 1024 * 1024;
 
-/// Maximum row count for an oracle sub-query result. Caps memory before the
-/// post-execution size check in `executeAndCollect*` triggers.
+/// Maximum row count for an oracle sub-query result.
 constexpr size_t MAX_ORACLE_RESULT_ROWS = 10'000'000;
 
 /// Case-insensitive view of `nonDeterministicFunctions`. ClickHouse resolves
@@ -316,7 +318,8 @@ bool namesUnsafeFunctionAfterStripping(String name)
 }
 
 /// As above, but a name is also unsafe when the aggregate function it is an
-/// alias of is, or when it names an aggregate registered as order-dependent.
+/// alias of is, when it names an aggregate registered as order-dependent,
+/// or when it returns an aggregate function state.
 bool isOracleUnsafeFunctionName(String name)
 {
     /// Window functions are registered as order-dependent too; their order comes from `OVER`.
@@ -327,6 +330,10 @@ bool isOracleUnsafeFunctionName(String name)
     while (true)
     {
         if (nonDeterministicFunctionsLower().contains(Poco::toLower(name)))
+            return true;
+        /// A state serializes as written, e.g. the hash set of `-Distinct` in its cell order, which depends on
+        /// the order of the rows: equal states can differ as text. `-SimpleState` returns a plain value.
+        if (name.ends_with("State") && !name.ends_with("SimpleState"))
             return true;
         /// The raw spelling is tested first and separately, never replaced by
         /// the canonical one: the set is free to name a function by whichever
@@ -358,15 +365,13 @@ bool namesNonDeterministicRegularFunction(const String & name, const ContextPtr 
     if (UserDefinedSQLFunctionFactory::instance().tryGet(name))
         /// SQL UDF determinism is not introspectable — treat as non-deterministic.
         return true;
-    if (const auto udf_exec = UserDefinedExecutableFunctionFactory::tryGet(name, context))
-        if (!udf_exec->isDeterministic())
-            return true;
+    if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, context); is_deterministic && !*is_deterministic)
+        return true;
+
     return false;
 }
 
-/// Calls `f` on each sub-AST of `ast` until a call returns true, and returns whether one did.
-/// Besides `children`, these are the `lambda` and `parameters` of `ASTColumnsApplyTransformer`:
-/// its `clone` copies them by hand rather than through `cloneChildren`, so neither is a child.
+/// Calls `f` on each child of `ast` until a call returns true, and returns whether one did.
 template <typename F>
 bool anyChild(const ASTPtr & ast, F && f)
 {
@@ -374,14 +379,6 @@ bool anyChild(const ASTPtr & ast, F && f)
     {
         if (f(child))
             return true;
-    }
-    if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
-    {
-        for (const auto & member : {apply->lambda, apply->parameters})
-        {
-            if (member && f(member))
-                return true;
-        }
     }
     return false;
 }
@@ -404,7 +401,8 @@ std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToName
             continue;
         if (param == ast->children.end())
             return std::nullopt;
-        const auto it = query_parameters.find((*param++)->as<ASTQueryParameter &>().name);
+        const auto it = query_parameters.find((*param)->as<ASTQueryParameter &>().name);
+        ++param;
         if (it == query_parameters.end() || it->second.empty())
             return std::nullopt;
         part = it->second;
@@ -432,6 +430,10 @@ bool hasNonDeterministicFunctionsImpl(const ASTPtr & ast, const ContextPtr & con
 {
     if (!ast)
         return false;
+
+    /// `SHUFFLE` returns the rows in random order, and with `LIMIT` a random subset of them.
+    if (const auto * select = ast->as<ASTSelectQuery>(); select && select->shuffle)
+        return true;
 
     if (const auto * table_expr = ast->as<ASTTableExpression>())
     {
@@ -552,6 +554,32 @@ std::vector<String> splitIntoRows(const String & output)
     return rows;
 }
 
+/// Collects the formatted output of a query, throwing `TOO_MANY_BYTES` once it would exceed `limit` bytes.
+class LimitedStringWriteBufferImpl : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    explicit LimitedStringWriteBufferImpl(size_t limit_) : limit(limit_) {}
+
+    String & str()
+    {
+        finalize();
+        return value;
+    }
+
+private:
+    void nextImpl() override
+    {
+        if (value.size() + offset() > limit)
+            throw Exception(ErrorCodes::TOO_MANY_BYTES, "The output of an oracle sub-query exceeds {} bytes", limit);
+        value.append(working_buffer.begin(), offset());
+    }
+
+    const size_t limit;
+    String value;
+};
+
+using LimitedStringWriteBuffer = AutoCanceledWriteBuffer<LimitedStringWriteBufferImpl>;
+
 /// ARRAY JOIN multiplies rows (one input → many output), breaking partition identity.
 bool hasArrayJoin(const ASTSelectQuery & select)
 {
@@ -578,13 +606,15 @@ bool hasArrayJoin(const ASTSelectQuery & select)
 /// correctly detects this divergence but the divergence is allowed, so we
 /// must skip these queries (issue #105743).
 /// Scan every slot of an ASTSelectQuery that can host a window function:
-/// SELECT list, QUALIFY clause, and named WINDOW definitions. The bare
+/// SELECT list, `WITH` clause, QUALIFY clause, and named WINDOW definitions. The bare
 /// `hasWindowFunctionWithoutOrderBy(select.select())` we used previously
 /// missed `QUALIFY row_number() OVER () = 1` and `WINDOW w AS (...)` cases.
 bool hasWindowFunctionWithoutOrderBy(const ASTPtr & ast);
 bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
 {
     if (select.select() && hasWindowFunctionWithoutOrderBy(select.select()))
+        return true;
+    if (select.with() && hasWindowFunctionWithoutOrderBy(select.with()))
         return true;
     if (select.qualify() && hasWindowFunctionWithoutOrderBy(select.qualify()))
         return true;
@@ -915,6 +945,24 @@ bool hasWithTotalsAnywhere(const ASTPtr & ast)
     return anyChild(ast, [](const ASTPtr & child) { return hasWithTotalsAnywhere(child); });
 }
 
+/// True if any SELECT keeps a subset of its rows chosen by position.
+bool hasRowLimitAnywhere(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (const auto * select = ast->as<ASTSelectQuery>())
+        if (select->limitLength() || select->limitOffset() || select->limitBy() || select->limitAfter() || select->limitUntil())
+            return true;
+    return anyChild(ast, [](const ASTPtr & child) { return hasRowLimitAnywhere(child); });
+}
+
+/// A distributed plan feeds a `LIMIT` one stream per source task, so the rows it keeps can change with the query
+/// around it, and the oracle's rewritten reads of the same subquery can keep different rows.
+bool hasRowLimitInDistributedPlan(const ASTPtr & ast, const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::make_distributed_plan] && hasRowLimitAnywhere(ast);
+}
+
 /// True if any table expression in the query uses `FINAL`. FINAL's dedup is
 /// global over the table's row versions and is NOT distributive over a WHERE
 /// predicate: the TLP rewrites split rows into `p` / `NOT p` / `p IS NULL`
@@ -1090,7 +1138,7 @@ bool referencesDistributedTableAnywhere(const ASTPtr & ast, const ContextPtr & c
             database = context->getCurrentDatabase();
         try
         {
-            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->shortName()}, context);
+            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->getTableName()}, context);
             if (storage && storage->getName() == "Distributed")
                 return true;
         }
@@ -1127,7 +1175,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
             /// Resolve the name as a read resolves it: a temporary view lives in the session
             /// namespace, not a database, and a `{name:Identifier}` placeholder has no name
             /// until substitution. A name that does not resolve cannot be proven safe.
-            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
             if (!resolved)
                 return true;
 
@@ -1188,6 +1236,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
                         || hasWithTotalsAnywhere(definition)
                         || referencesSystemDatabaseAnywhere(definition, context->getCurrentDatabase())
                         || referencesDistributedTableAnywhere(definition, context)
+                        || hasRowLimitInDistributedPlan(definition, context)
                         || referencesUnscreenedDefinitionAnywhere(definition, context, depth + 1))
                         return true;
             }
@@ -1282,7 +1331,7 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
     if (const auto * table_id = ast->as<ASTTableIdentifier>();
         table_id && (table_id->compound() || !from_aliases.contains(table_id->shortName())))
     {
-        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
         if (auto storage = resolved ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
         {
             if (const auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load))
@@ -1372,8 +1421,8 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
 
     /// `SELECT * APPLY any` (or `APPLY x -> any(x)`) aggregates every expanded
     /// column, but the aggregate is not an `ASTFunction` in the AST: the
-    /// transformer keeps a bare function name (or a lambda that is not among its
-    /// children). Missing it routes an aggregating query into the non-aggregate
+    /// transformer keeps a bare function name (or a lambda, which is not a call
+    /// of an aggregate function). Missing it routes an aggregating query into the non-aggregate
     /// oracles, where a partition over an empty WHERE still yields the one row
     /// every aggregate returns on no input — a false mismatch. Record the
     /// transformer itself as an aggregate: `hasAggregates` then reports it, and
@@ -1393,6 +1442,15 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
     }
 
     forEachChild(ast, [&](const ASTPtr & child) { scanAggregatesSafe(child, out); });
+}
+
+/// The SELECT list may reference any `WITH` alias, so its aggregates and window functions count as the query's.
+SafeAggregateScan scanSelectListAndWith(const ASTSelectQuery & select)
+{
+    SafeAggregateScan data;
+    scanAggregatesSafe(select.with(), data);
+    scanAggregatesSafe(select.select(), data);
+    return data;
 }
 
 /// A sub-query runs on a thread group of its own context: code that takes the query context from the thread
@@ -1476,13 +1534,8 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select)
         return false;
 
     /// Window functions are never safe for oracle testing.
-    if (select.select())
-    {
-        SafeAggregateScan data;
-        scanAggregatesSafe(select.select(), data);
-        if (!data.window_functions.empty())
-            return false;
-    }
+    if (!scanSelectListAndWith(select).window_functions.empty())
+        return false;
 
     return true;
 }
@@ -1490,11 +1543,7 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select)
 
 bool QueryOracleChecker::hasAggregates(const ASTSelectQuery & select)
 {
-    if (!select.select())
-        return false;
-    SafeAggregateScan data;
-    scanAggregatesSafe(select.select(), data);
-    return !data.aggregates.empty();
+    return !scanSelectListAndWith(select).aggregates.empty();
 }
 
 
@@ -1636,8 +1685,7 @@ ContextMutablePtr QueryOracleChecker::makeOracleContext(const ContextMutablePtr 
     /// Cap result size so oracle sub-queries (especially TLP's UNION ALL of three
     /// partitions) cannot allocate unbounded memory. We use `result_overflow_mode=throw`
     /// — `break` would silently truncate the result before the cap fires, and the
-    /// caller's post-check on `output.size() > MAX_ORACLE_OUTPUT_SIZE` would then never
-    /// trip (the output sits at exactly the cap). The caller catches the resulting
+    /// caller's output cap would then never trip. The caller catches the resulting
     /// `TOO_MANY_ROWS` / `TOO_MANY_BYTES` exception and treats the query as skipped.
     oracle_context->setSetting("max_result_rows", Field(UInt64(MAX_ORACLE_RESULT_ROWS)));
     oracle_context->setSetting("max_result_bytes", Field(UInt64(MAX_ORACLE_OUTPUT_SIZE)));
@@ -1674,11 +1722,12 @@ QueryOracleChecker::executeAndCollectSortedRows(const String & query, const Cont
     /// ClickHouse handles all column serialization within the pipeline internally,
     /// writing formatted text directly to the output buffer.
     ReadBufferFromString istr(query);
-    WriteBufferFromOwnString ostr;
+    LimitedStringWriteBuffer ostr(MAX_ORACLE_OUTPUT_SIZE);
 
     try
     {
         executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true});
+        ostr.finalize();
     }
     catch (const Exception & e)
     {
@@ -1692,8 +1741,6 @@ QueryOracleChecker::executeAndCollectSortedRows(const String & query, const Cont
     }
 
     String output = ostr.str();
-    if (output.size() > MAX_ORACLE_OUTPUT_SIZE)
-        return std::nullopt; /// Belt-and-braces: still cap the formatted output.
 
     auto rows = splitIntoRows(output);
     std::sort(rows.begin(), rows.end());
@@ -1756,10 +1803,11 @@ QueryOracleChecker::executeWithSettings(
     auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
 
     ReadBufferFromString istr(query);
-    WriteBufferFromOwnString ostr;
+    LimitedStringWriteBuffer ostr(MAX_ORACLE_OUTPUT_SIZE);
     try
     {
         executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true});
+        ostr.finalize();
     }
     catch (const Exception & e)
     {
@@ -1769,8 +1817,6 @@ QueryOracleChecker::executeWithSettings(
     }
 
     String output = ostr.str();
-    if (output.size() > MAX_ORACLE_OUTPUT_SIZE)
-        return std::nullopt;
 
     auto rows = splitIntoRows(output);
     std::sort(rows.begin(), rows.end());
@@ -2014,13 +2060,8 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
         return false;
 
     /// Window functions are never safe for oracle testing.
-    if (select.select())
-    {
-        SafeAggregateScan data;
-        scanAggregatesSafe(select.select(), data);
-        if (!data.window_functions.empty())
-            return false;
-    }
+    if (!scanSelectListAndWith(select).window_functions.empty())
+        return false;
 
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
@@ -2463,7 +2504,8 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
             /// grouped queries (caught by 04658_ast_fuzzer_oracle_tlp_aggregate_counter).
             if (!dynamic_cast<const ASTWithAlias *>(group_expr.get()))
                 return false;
-            String g_alias = fmt::format("_g_{}", g_idx++);
+            String g_alias = fmt::format("_g_{}", g_idx);
+            ++g_idx;
             group_key_alias[group_expr->getTreeHash(/*ignore_aliases=*/true).low64] = g_alias;
             auto g_clone = group_expr->clone();
             g_clone->setAlias(g_alias);
@@ -2961,6 +3003,12 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
     if (hasWithTotalsAnywhere(query_ast))
     {
         LOG_TRACE(logger, "Oracle skip: WITH TOTALS (the totals row is not distributive over WHERE partitions)");
+        return false;
+    }
+
+    if (hasRowLimitInDistributedPlan(query_ast, context))
+    {
+        LOG_TRACE(logger, "Oracle skip: LIMIT/OFFSET in a query run as a distributed plan");
         return false;
     }
 

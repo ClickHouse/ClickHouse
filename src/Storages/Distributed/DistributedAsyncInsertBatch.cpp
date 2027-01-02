@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/Distributed/DistributedAsyncInsertBatch.h>
 #include <Storages/Distributed/DistributedAsyncInsertHelpers.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
@@ -18,6 +19,7 @@
 #include <Interpreters/Context.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/ReadHelpers.h>
 
 #include <fmt/ranges.h>
 #include <filesystem>
@@ -134,7 +136,30 @@ void DistributedAsyncInsertBatch::send(const SettingsChanges & settings_changes,
             e.addMessage(fmt::format("While sending a batch of {} files, files: {}",
                 files.size(),
                 fmt::join(files | std::ranges::views::take(8), "\n")));
-            throw;
+
+            /// Quarantine the files that have reached `background_insert_max_retries`,
+            /// the rest of the batch is retried as usual.
+            std::vector<std::string> exhausted_files;
+            for (const auto & file : files)
+                if (parent.registerFailedAttempt(file))
+                    exhausted_files.push_back(file);
+
+            if (exhausted_files.empty())
+                throw;
+
+            if (exhausted_files.size() == files.size())
+            {
+                batch_broken = true;
+            }
+            else
+            {
+                for (const auto & file : exhausted_files)
+                    parent.markAsBroken(file);
+                std::erase_if(files, [&](const std::string & file) { return std::ranges::find(exhausted_files, file) != exhausted_files.end(); });
+                /// The batch has changed, so it has to be re-created on the next attempt to send it.
+                serialize();
+                throw;
+            }
         }
     }
 
@@ -161,7 +186,7 @@ void DistributedAsyncInsertBatch::send(const SettingsChanges & settings_changes,
     total_rows = 0;
     total_bytes = 0;
 
-    std::filesystem::resize_file(parent.current_batch_file_path, 0);
+    std::filesystem::resize_file(pathFromString(parent.current_batch_file_path), 0);
 }
 
 void DistributedAsyncInsertBatch::serialize()
@@ -170,14 +195,14 @@ void DistributedAsyncInsertBatch::serialize()
     String tmp_file{parent.current_batch_file_path + ".tmp"};
 
     auto dir_sync_guard = parent.getDirectorySyncGuard(parent.relative_path);
-    if (std::filesystem::exists(tmp_file))
+    if (std::filesystem::exists(pathFromString(tmp_file)))
         LOG_ERROR(parent.log, "Temporary file {} exists. Unclean shutdown?", backQuote(tmp_file));
 
     {
         WriteBufferFromFile out{tmp_file, O_WRONLY | O_TRUNC | O_CREAT};
         for (const auto & file : files)
         {
-            UInt64 file_index = parse<UInt64>(std::filesystem::path(file).stem());
+            UInt64 file_index = parse<UInt64>(pathToGenericString(pathFromString(file).stem()));
             out << file_index << '\n';
         }
 
@@ -186,7 +211,7 @@ void DistributedAsyncInsertBatch::serialize()
             out.sync();
     }
 
-    std::filesystem::rename(tmp_file, parent.current_batch_file_path);
+    std::filesystem::rename(pathFromString(tmp_file), pathFromString(parent.current_batch_file_path));
 }
 
 bool DistributedAsyncInsertBatch::recoverBatch()
@@ -198,7 +223,7 @@ bool DistributedAsyncInsertBatch::recoverBatch()
         {
             UInt64 idx = 0;
             in >> idx >> "\n";
-            files.push_back(std::filesystem::absolute(fmt::format("{}/{}.bin", parent.path, idx)).string());
+            files.push_back(pathToGenericString(std::filesystem::absolute(pathFromString(fmt::format("{}/{}.bin", parent.path, idx)))));
         }
     }
 
@@ -211,7 +236,7 @@ bool DistributedAsyncInsertBatch::recoverBatch()
     /// hold an unsent file in front of a quarantined one. Never finalize a file that
     /// still exists here. Resending it may duplicate rows, deleting it loses them.
     auto first_existing_file = files.begin();
-    while (first_existing_file != files.end() && !fs::exists(*first_existing_file))
+    while (first_existing_file != files.end() && !fs::exists(pathFromString(*first_existing_file)))
     {
         LOG_WARNING(parent.log, "File {} does not exist, likely due abnormal shutdown", *first_existing_file);
         ++first_existing_file;
@@ -226,7 +251,7 @@ bool DistributedAsyncInsertBatch::recoverBatch()
     /// A missing file inside the surviving suffix cannot be recovered safely.
     for (const auto & file : files)
     {
-        if (!fs::exists(file))
+        if (!fs::exists(pathFromString(file)))
         {
             LOG_WARNING(parent.log, "File {} does not exist, likely due abnormal shutdown", file);
             return false;
@@ -272,6 +297,7 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
 {
     IConnectionPool::Entry connection;
     std::unique_ptr<RemoteInserter> remote;
+    Settings insert_settings;
     bool compression_expected = false;
 
     /// Since the batch is sent as a whole (in case of failure, the whole batch
@@ -294,7 +320,7 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
 
             if (!remote)
             {
-                Settings insert_settings = *distributed_header.insert_settings;
+                insert_settings = *distributed_header.insert_settings;
                 insert_settings.applyChanges(settings_changes);
 
                 auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(insert_settings);
@@ -315,7 +341,9 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
                     distributed_header.client_info);
                 remote->initialize();
             }
-            writeRemoteConvert(distributed_header, *remote, compression_expected, in, parent.log);
+            writeRemoteConvert(
+                distributed_header, *remote, compression_expected, in, insert_settings,
+                parent.storage.getContext(), parent.log);
         }
 
         if (remote)
@@ -382,7 +410,9 @@ void DistributedAsyncInsertBatch::sendSeparateFiles(const SettingsChanges & sett
                     distributed_header.client_info);
                 remote.initialize();
 
-                writeRemoteConvert(distributed_header, remote, compression_expected, in, parent.log);
+                writeRemoteConvert(
+                    distributed_header, remote, compression_expected, in, insert_settings,
+                    parent.storage.getContext(), parent.log);
                 remote.onFinish();
 
                 auto dir_sync_guard = parent.getDirectorySyncGuard(parent.relative_path);

@@ -2,17 +2,13 @@
 
 -- Exercises the adaptive aggregator under memory pressure: past the external-aggregation
 -- threshold the producers write their staged records to the session's spill streams, which the
--- merge reads back bucket by bucket, and when a producer spills its table as well (a learning table
--- that holds enough memory, a frozen table whose states keep growing, or a thawed one on the
--- baseline path), the merge goes external and the staged records are merged next to the ordinary
--- spilled parts. A threshold of one byte keeps the producers spilling for the whole query. Every
--- cell compares the same query with the feature off (and no forced spilling) and on.
+-- merge reads back bucket by bucket, and into the same streams the groups of their tables: of a
+-- learning or thawed table that holds enough memory, and of a frozen table whose states keep
+-- growing. A threshold of one byte keeps the producers spilling for the whole query. Every cell
+-- compares the same query with the feature off (and no forced spilling) and on.
 
-SET max_threads = 4;
 SET max_block_size = 8192;
 SET adaptive_aggregator_freeze_threshold = 128;
-SET group_by_two_level_threshold = 10000000;
-SET group_by_two_level_threshold_bytes = 500000000;
 SET collect_hash_table_stats_during_aggregation = 0;
 
 SELECT 'Count-only value staging under constant pressure';
@@ -47,15 +43,14 @@ SELECT
     =
     (SELECT count(), sum(s) FROM (SELECT number % 200000 AS g, sum(number) AS s FROM numbers_mt(600000) GROUP BY g SETTINGS enable_adaptive_aggregator = 1, max_bytes_before_external_group_by = 20000000));
 
--- Few groups whose states own heap memory: one block of sets takes a table over the byte bound of
--- the freeze, so it freezes before the constant pressure writes it as a learning table, and as the
--- states keep growing, the frozen tables are written to disk as ordinary parts, which the external
--- merge reads back.
-SELECT 'Frozen tables of growing states spill as ordinary parts';
+-- Few groups whose states own heap memory: a byte bound of one byte, which the cells of any table
+-- exceed, freezes a table at the end of its first block, before the constant pressure writes it as a
+-- learning table, and as the states keep growing, the frozen tables are written to disk.
+SELECT 'Frozen tables of growing states spill';
 SELECT
     (SELECT count(), sum(u) FROM (SELECT toUInt64(number % 50) AS g, uniqExact(number) AS u FROM numbers_mt(400000) GROUP BY g SETTINGS enable_adaptive_aggregator = 0))
     =
-    (SELECT count(), sum(u) FROM (SELECT toUInt64(number % 50) AS g, uniqExact(number) AS u FROM numbers_mt(400000) GROUP BY g SETTINGS enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold_bytes = 10000, max_bytes_before_external_group_by = 1));
+    (SELECT count(), sum(u) FROM (SELECT toUInt64(number % 50) AS g, uniqExact(number) AS u FROM numbers_mt(400000) GROUP BY g SETTINGS enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold_bytes = 1, max_bytes_before_external_group_by = 1));
 
 -- A key freeze threshold far above the key count, with the byte bound disabled, keeps every
 -- producer learning for the whole query. Over the threshold its table is written to disk once it

@@ -2,7 +2,8 @@
 
 #include <Storages/IndicesDescription.h>
 #include <Storages/ProjectionsDescription.h>
-#include <Interpreters/StorageID.h>
+#include <Interpreters/Context_fwd.h>
+#include <Parsers/StorageID.h>
 
 #include <mutex>
 #include <vector>
@@ -19,14 +20,13 @@ public:
 
     void clear();
 
-    std::vector<IndexDescription> getForTable(const StorageID & table_id) const;
-
     struct Entry
     {
         StorageID table_id;
         IndexDescription index;
-        const String & name() const { return index.name; }
+        [[nodiscard]] const String & name() const { return index.name; }
     };
+    std::vector<Entry> getForTable(const StorageID & table_id) const;
     std::vector<Entry> getAll() const;
 
     bool addProjection(const StorageID & table_id, const ProjectionDescription & projection, bool if_not_exists);
@@ -34,20 +34,22 @@ public:
 
     void clearProjections();
 
-    std::vector<ProjectionDescription> getProjectionsForTable(const StorageID & table_id) const;
-
     struct ProjectionEntry
     {
         StorageID table_id;
         ProjectionDescription projection;
-        const String & name() const { return projection.name; }
+        [[nodiscard]] const String & name() const { return projection.name; }
     };
+    std::vector<ProjectionEntry> getProjectionsForTable(const StorageID & table_id) const;
     std::vector<ProjectionEntry> getAllProjections() const;
 
 private:
+    /// erases the entries whose table the catalog no longer has, such as a dropped or detached table; under `mutex`
+    void forgetObjectsOfGoneTables() const;
+
     mutable std::mutex mutex;
-    std::vector<Entry> entries;
-    std::vector<ProjectionEntry> projection_entries;
+    mutable std::vector<Entry> entries;
+    mutable std::vector<ProjectionEntry> projection_entries;
 };
 
 }

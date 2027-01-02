@@ -1,0 +1,169 @@
+---
+title: 'Como monitorar o ClickHouse em busca de partes de dados corrompidas e perdidas'
+sidebarTitle: 'Monitorar partes corrompidas e perdidas'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts
+description: 'Acompanhe a coluna reason de system.detached_parts para identificar partes que o servidor separou por estarem corrompidas e a coluna lost_part_count de system.replicas para identificar partes que nenhuma réplica possui.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['System Tables', 'Troubleshooting', 'Server Admin']
+keywords: ['broken parts', 'detached parts', 'system.detached_parts', 'lost_part_count', 'ReplicatedDataLoss', 'CHECK TABLE']
+---
+
+Quando o ClickHouse encontra uma parte de dados de uma tabela `MergeTree` que não consegue usar, ele não a exclui: em vez disso, move a parte para o diretório `detached` da tabela e registra o motivo. Monitore dois pontos:
+
+* [`system.detached_parts`](/pt-BR/reference/system-tables/detached_parts), em que a coluna `reason` indica por que cada parte foi desanexada;
+* a coluna `lost_part_count` de [`system.replicas`](/pt-BR/reference/system-tables/replicas), que contabiliza as partes de tabelas replicadas que nenhuma réplica conseguiu fornecer.
+
+## Partes desanexadas por motivo {#detached-parts-by-reason}
+
+```sql
+SELECT
+    database,
+    table,
+    reason,
+    count() AS parts,
+    formatReadableSize(sum(bytes_on_disk)) AS size
+FROM system.detached_parts
+GROUP BY
+    database,
+    table,
+    reason
+ORDER BY
+    database,
+    table,
+    reason;
+```
+
+A saída a seguir é de uma tabela de teste em que uma partição foi desanexada com `ALTER TABLE ... DETACH PARTITION` e uma parte tinha um arquivo truncado quando a tabela foi carregada:
+
+```text
+   ┌─database─┬─table──┬─reason──────────┬─parts─┬─size──────┐
+1. │ default  │ events │                 │     1 │ 12.11 KiB │
+2. │ default  │ events │ broken-on-start │     1 │ 5.57 KiB  │
+   └──────────┴────────┴─────────────────┴───────┴───────────┘
+```
+
+Um `reason` vazio significa que um usuário desanexou a parte, o que não é um problema. Os motivos `attaching`, `deleting` e `tmp-fetch` também não indicam problema: eles marcam um diretório que está sendo processado por uma consulta `ATTACH PART`, `DROP DETACHED PART` ou `FETCH PARTITION`, e o prefixo desaparece quando a consulta termina. Qualquer outro valor significa que o próprio servidor desanexou a parte. Para um alerta, conte apenas esses casos:
+
+```sql
+SELECT count() AS unexpected_detached_parts
+FROM system.detached_parts
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch');
+```
+
+```text
+   ┌─unexpected_detached_parts─┐
+1. │                         1 │
+   └───────────────────────────┘
+```
+
+`reason` é `NULL` para um diretório em `detached` cujo nome não é um nome de parte válido; por isso, a consulta usa `coalesce` para contabilizar também esses diretórios. Para ver as partes em si:
+
+```sql
+SELECT
+    database,
+    table,
+    name,
+    reason,
+    disk,
+    modification_time
+FROM system.detached_parts
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch')
+ORDER BY modification_time DESC;
+```
+
+Duas métricas assíncronas fornecem um número mais aproximado sem exigir uma consulta: [`NumberOfDetachedParts`](/pt-BR/reference/system-tables/asynchronous_metrics#numberofdetachedparts) é o número total de partes desanexadas e `NumberOfDetachedByUserParts` é o número de partes desanexadas por usuários. A diferença entre elas não corresponde ao resultado da consulta do alerta: ela inclui os diretórios de operações em andamento e deixa de fora os diretórios cujo nome não é um nome de parte válido.
+
+## O que os motivos significam {#what-the-reasons-mean}
+
+O `reason` é o prefixo do nome do diretório em `detached`, por exemplo, `broken-on-start_202602_2_2_0`.
+
+| `reason`                                                | Significado                                                                                                                                                 |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| vazio                                                   | Um usuário desanexou a parte com `ALTER TABLE ... DETACH PARTITION` ou `DETACH PART`.                                                                       |
+| `broken-on-start`                                       | A parte não pôde ser carregada quando a tabela foi iniciada, por exemplo, porque um arquivo está ausente ou tem o tamanho errado.                           |
+| `broken`                                                | Tabela replicada: a parte falhou em uma verificação enquanto o servidor estava em execução. A réplica obtém uma cópia íntegra de outra réplica.             |
+| `covered-by-broken`                                     | Tabela replicada: uma parte coberta por uma parte corrompida, desanexada junto com ela.                                                                     |
+| `unexpected`, `ignored`                                 | Tabela replicada: uma parte que existe em disco, mas não está registrada no ClickHouse Keeper, ou uma parte desatualizada que foi separada.                 |
+| `noquorum`                                              | Tabela replicada: uma parte gravada por um insert que não atingiu o quórum.                                                                                 |
+| `clone`                                                 | Tabela replicada: uma parte local que a réplica de origem não possui, salva quando uma réplica perdida foi restaurada a partir de outra réplica.            |
+| `merge-not-byte-identical`, `mutate-not-byte-identical` | Tabela replicada com a configuração `detach_not_byte_identical_parts`: o resultado de uma mesclagem ou mutação que difere do resultado nas outras réplicas. |
+| `broken-from-backup`                                    | Uma parte corrompida encontrada em um backup pelo `RESTORE` com a configuração `restore_broken_parts_as_detached`.                                          |
+
+Os prefixos `attaching`, `deleting` e `tmp-fetch` indicam diretórios de operações em andamento; por isso, a consulta de alerta os ignora.
+
+O que acontece com os dados depende do motor:
+
+* Uma tabela `MergeTree` non-replicated não tem outra cópia. As linhas de uma parte desanexada ficam ausentes dos resultados da consulta; para recuperá-las, restaure os dados a partir de um backup ou insira-os novamente. O servidor verifica as partes dessa tabela ao carregá-la. Uma parte danificada posteriormente permanece na tabela, as consultas que leem os dados danificados falham e o [`CHECK TABLE`](/pt-BR/reference/statements/check-table) reporta a parte.
+* Uma tabela `ReplicatedMergeTree` baixa a parte de outra réplica. Se nenhuma réplica a tiver, a parte é perdida: o servidor a substitui por uma parte vazia, registra `Part ... is lost forever.` no log e incrementa `lost_part_count`.
+
+Se, na inicialização, houver mais partes corrompidas de uma mesma tabela do que o permitido por [`max_suspicious_broken_parts`](/pt-BR/reference/settings/merge-tree-settings/max-suspicious-broken-parts#max_suspicious_broken_parts), o servidor não as desanexa: o carregamento da tabela falha com a exceção `TOO_MANY_UNEXPECTED_DATA_PARTS`, para que você possa investigar primeiro.
+
+## Partes perdidas de tabelas replicadas {#lost-parts-of-replicated-tables}
+
+```sql
+SELECT
+    database,
+    table,
+    lost_part_count
+FROM system.replicas
+WHERE lost_part_count > 0;
+```
+
+`lost_part_count` é o número de partes perdidas por todas as réplicas da tabela desde a sua criação. Ele é armazenado no ClickHouse Keeper, portanto persiste após restarts, e o valor armazenado nunca diminui: configure o alerta para um aumento, e não para um valor diferente de zero. A coluna está disponível a partir do ClickHouse 23.4.
+
+O servidor lê o valor do ClickHouse Keeper sempre que você consulta a coluna e exibe `0` quando não consegue fazê-lo, ou seja, enquanto `is_session_expired` for `1` ou `zookeeper_exception` não estiver vazio. Após uma breve indisponibilidade do ClickHouse Keeper, a coluna volta de `0` para o valor armazenado, o que não representa uma nova perda. Ignore as amostras coletadas nesse estado (`WHERE NOT is_session_expired AND zookeeper_exception = ''`) e compare cada amostra com o maior valor observado anteriormente, e não com a amostra anterior.
+
+O contador [`ReplicatedDataLoss`](/pt-BR/reference/system-tables/events#replicateddataloss) em `system.events` contabiliza o mesmo evento em um único servidor, mas é redefinido quando o servidor passa por um restart:
+
+```sql
+SELECT
+    event,
+    value
+FROM system.events
+WHERE event IN ('ReplicatedDataLoss', 'ReplicatedPartChecksFailed');
+```
+
+Em um servidor saudável, esta consulta não retorna nenhuma linha: `system.events` lista apenas os contadores com valor maior que zero.
+
+## Verificar uma tabela sob demanda {#check-a-table-on-demand}
+
+`CHECK TABLE` verifica os checksums de todas as partes de uma tabela e retorna uma linha para cada parte:
+
+```sql
+CHECK TABLE events
+SETTINGS check_query_single_value_result = 0;
+```
+
+```text
+   ┌─part_path────┬─is_passed─┬─message─┐
+1. │ 202601_1_1_0 │         1 │         │
+   └──────────────┴───────────┴─────────┘
+```
+
+Uma parte danificada tem `is_passed = 0` e o texto da exceção, como `CHECKSUM_DOESNT_MATCH`, em `message`. A consulta lê todos os dados da tabela; por isso, execute-a sob demanda, e não como uma verificação periódica.
+
+## Remover partes desanexadas {#remove-detached-parts}
+
+O servidor não usa partes desanexadas, mas elas continuam ocupando espaço em disco. Quando uma parte desanexada não for mais necessária, remova-a:
+
+```sql
+ALTER TABLE events
+    DROP DETACHED PART 'broken-on-start_202602_2_2_0'
+SETTINGS allow_drop_detached = 1;
+```
+
+[`DROP DETACHED PART`](/pt-BR/reference/statements/alter/partition#drop-detached-partitionpart) é rejeitado, a menos que a configuração [`allow_drop_detached`](/pt-BR/reference/settings/session-settings/allow#allow_drop_detached) esteja habilitada.
+
+## Monitorar todos os servidores de um cluster {#monitor-all-servers-of-a-cluster}
+
+`system.detached_parts` e `system.events` descrevem o servidor que executa a consulta. Para abranger todas as réplicas, leia essas tabelas por meio de [`clusterAllReplicas`](/pt-BR/reference/functions/table-functions/cluster) e adicione o host ao resultado, substituindo `default` pelo nome do seu cluster:
+
+```sql
+SELECT
+    hostName() AS host,
+    count() AS unexpected_detached_parts
+FROM clusterAllReplicas('default', system.detached_parts)
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch')
+GROUP BY host;
+```

@@ -35,7 +35,7 @@ private:
     void syncAfterError() override;
     void readPrefix() override;
 
-    bool supportsCountRows() const override { return true; }
+    bool supportsCountRows() const override;
 
     std::unique_ptr<PeekableReadBuffer> buf;
     bool ignore_spaces;
@@ -47,6 +47,8 @@ public:
     CustomSeparatedFormatReader(PeekableReadBuffer & buf_, bool ignore_spaces_, const FormatSettings & format_settings_);
 
     using EscapingRule = FormatSettings::EscapingRule;
+
+    void setDataTypes(const DataTypes & types) override;
 
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
@@ -83,9 +85,10 @@ public:
     bool checkForSuffixImpl(bool check_eof);
     void skipSpaces() { if (ignore_spaces) skipWhitespaceIfAny(*buf, true); }
 
-    EscapingRule getEscapingRule() const override { return format_settings.custom.escaping_rule; }
+    [[nodiscard]] EscapingRule getEscapingRule() const override { return format_settings.custom.escaping_rule; }
 
     void setReadBuffer(ReadBuffer & in_) override;
+    void resetState();
 
 private:
     enum class ReadFieldMode : uint8_t
@@ -103,9 +106,18 @@ private:
 
     void updateFormatSettings(bool is_last_column);
 
+    template <typename Output>
+    void readEscapedBeforeEndOfRow(Output & out);
+
+    bool isInsideCSVTuple(bool is_last);
+
     PeekableReadBuffer * buf;
     bool ignore_spaces;
+    const bool needs_row_end_lookup;
+    const bool is_row_end_exact;
     size_t columns = 0;
+    const char default_csv_delimiter;
+    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
 class CustomSeparatedSchemaReader final : public FormatWithNamesAndTypesSchemaReader
@@ -114,13 +126,15 @@ public:
     CustomSeparatedSchemaReader(ReadBuffer & in_, bool with_names_, bool with_types_, bool ignore_spaces_, const FormatSettings & format_setting_);
 
 private:
-    bool allowVariableNumberOfColumns() const override { return format_settings.custom.allow_variable_number_of_columns; }
+    [[nodiscard]] bool allowVariableNumberOfColumns() const override { return format_settings.custom.allow_variable_number_of_columns; }
 
     std::optional<DataTypes> readRowAndGetDataTypesImpl() override;
 
     std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> readRowAndGetFieldsAndDataTypes() override;
 
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformFinalTypeIfNeeded(DataTypePtr & type) override;
 
     PeekableReadBuffer buf;
     CustomSeparatedFormatReader reader;

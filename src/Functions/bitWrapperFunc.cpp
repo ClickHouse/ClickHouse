@@ -23,7 +23,7 @@ struct BitWrapperFuncImpl
     static constexpr const bool allow_string_or_fixed_string = false;
     static constexpr auto signature = "(Integer) -> UInt8";
 
-    static ResultType NO_SANITIZE_UNDEFINED apply(A a [[maybe_unused]])
+    static ResultType NO_SANITIZE_UNDEFINED apply(A a)
     {
         // Should be a logical error, but this function is callable from SQL.
         // Need to investigate this.
@@ -50,9 +50,9 @@ public:
 
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionBitWrapperFunc>(context_); }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 };
 

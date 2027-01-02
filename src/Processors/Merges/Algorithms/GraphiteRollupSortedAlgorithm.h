@@ -24,7 +24,7 @@ public:
     GraphiteRollupSortedAlgorithm(
         SharedHeader header,
         size_t num_inputs,
-        SortDescription description_,
+        PositionalSortDescription description_,
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_,
         std::optional<size_t> max_dynamic_subcolumns_,
@@ -35,10 +35,10 @@ public:
     /// holds raw pointers into params.patterns and its destructor accesses them.
     ~GraphiteRollupSortedAlgorithm() override;
 
-    const char * getName() const override { return "GraphiteRollupSortedAlgorithm"; }
+    [[nodiscard]] const char * getName() const override { return "GraphiteRollupSortedAlgorithm"; }
     Status merge() override;
 
-    MergedStats getMergedStats() const override { return merged_data->getMergedStats(); }
+    [[nodiscard]] MergedStats getMergedStats() const override { return merged_data->getMergedStats(); }
 
     struct ColumnsDefinition
     {
@@ -66,9 +66,9 @@ public:
                             Graphite::RollupRule next_rule, ColumnsDefinition & def);
         void insertRow(time_t time, RowRef & row, ColumnsDefinition & def);
         void accumulateRow(RowRef & row, ColumnsDefinition & def);
-        bool wasGroupStarted() const { return was_group_started; }
+        [[nodiscard]] bool wasGroupStarted() const { return was_group_started; }
 
-        const Graphite::RollupRule & currentRule() const { return current_rule; }
+        [[nodiscard]] const Graphite::RollupRule & currentRule() const { return current_rule; }
         void allocMemForAggregates(size_t size, size_t alignment) { place_for_aggregate_state.reset(size, alignment); }
 
     private:
@@ -114,7 +114,7 @@ private:
     time_t current_time = 0;
     time_t current_time_rounded = 0;
 
-    UInt32 selectPrecision(const Graphite::Retentions & retentions, time_t time) const;
+    [[nodiscard]] UInt32 selectPrecision(const Graphite::Retentions & retentions, time_t time) const;
 
     /// Insert the values into the resulting columns, which will not be changed in the future.
     void startNextGroup(SortCursor & cursor, Graphite::RollupRule next_rule);

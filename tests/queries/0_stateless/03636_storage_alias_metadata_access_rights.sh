@@ -31,7 +31,9 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     PARTITION BY id % 2
     ORDER BY id
     SAMPLE BY id
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+    -- The test asserts the exact count of the table's skip indices in system.data_skipping_indices,
+    -- which an implicit min-max index on the numeric column `id` would inflate.
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
     ALTER TABLE test_table_access MODIFY COMMENT 'target table comment';
     INSERT INTO test_table_access SELECT number + 1, randomString(4096) FROM numbers(2);
 
@@ -271,6 +273,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "DESCRIBE 
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "SHOW COLUMNS FROM test_alias_access FORMAT Null; SELECT 'SHOW COLUMNS OK';"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SHOW CREATE TABLE test_alias_access FORMAT TSVRaw;" | grep -o "ENGINE = Alias" | uniq
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "DESCRIBE merge(currentDatabase(), '^test_alias_access\$') FORMAT Null; SELECT 'merge() OK';"
+${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT countIf(notEmpty(expr)) FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'test_alias_access';"
 
 echo "Test Merge inherited virtual columns with target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "DESCRIBE TABLE test_merge_explicit SETTINGS describe_include_virtual_columns = 1;" | awk -F'\t' '$NF == 1 { own += ($1 == "_database" || $1 == "_table"); target += ($1 == "_partition_value") } END { print own+0, target+0 }'

@@ -1,6 +1,8 @@
 -- DPsub with `query_plan_join_order_use_interesting_orders` picks `full_sorting_merge` for joins of inputs sorted by the join key.
 -- The tables are small; the statistics hint below gives the sizes the plans are chosen for.
 
+-- Disable force_primary_key_reverse_order: Query plan output depends on sort direction
+SET force_primary_key_reverse_order = 0;
 SET enable_analyzer = 1;
 SET query_plan_optimize_join_order_algorithm = 'dpsub';
 SET query_plan_join_order_use_interesting_orders = 1;
@@ -48,6 +50,13 @@ DROP TABLE IF EXISTS two_sorted_a;
 DROP TABLE IF EXISTS two_sorted_b;
 DROP TABLE IF EXISTS tenant_a;
 DROP TABLE IF EXISTS tenant_b;
+DROP TABLE IF EXISTS large;
+DROP TABLE IF EXISTS mid1;
+DROP TABLE IF EXISTS mid2;
+DROP TABLE IF EXISTS mid3;
+DROP TABLE IF EXISTS no_ndv_a;
+DROP TABLE IF EXISTS no_ndv_b;
+DROP TABLE IF EXISTS no_ndv_c;
 
 CREATE TABLE sorted1 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE sorted2 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
@@ -76,6 +85,13 @@ CREATE TABLE two_sorted_a (k UInt64, s UInt64, v UInt64) ENGINE = MergeTree ORDE
 CREATE TABLE two_sorted_b (k UInt64, s UInt64, v UInt64) ENGINE = MergeTree ORDER BY (k, s);
 CREATE TABLE tenant_a (tenant UInt64, k UInt64, s UInt64, v UInt64) ENGINE = MergeTree ORDER BY (tenant, k);
 CREATE TABLE tenant_b (tenant UInt64, k UInt64, s UInt64, v UInt64) ENGINE = MergeTree ORDER BY (tenant, k);
+CREATE TABLE large (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE mid1 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE mid2 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE mid3 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE no_ndv_a (k UInt64, s UInt64) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE no_ndv_b (k UInt64, s UInt64) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE no_ndv_c (k UInt64, s UInt64) ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO sorted1 SELECT number, number FROM numbers(1000);
 INSERT INTO sorted2 SELECT number, number FROM numbers(1000);
@@ -104,6 +120,13 @@ INSERT INTO two_sorted_a SELECT number % 2, intHash64(number), number FROM numbe
 INSERT INTO two_sorted_b SELECT number % 2, intHash64(number), number FROM numbers(1000);
 INSERT INTO tenant_a SELECT 1, number % 2, intHash64(number), number FROM numbers(1000);
 INSERT INTO tenant_b SELECT 1, number % 2, intHash64(number), number FROM numbers(1000);
+INSERT INTO large SELECT number, number FROM numbers(1000);
+INSERT INTO mid1 SELECT number, number FROM numbers(1000);
+INSERT INTO mid2 SELECT number, number FROM numbers(1000);
+INSERT INTO mid3 SELECT number, number FROM numbers(1000);
+INSERT INTO no_ndv_a SELECT number, number FROM numbers(1000);
+INSERT INTO no_ndv_b SELECT number, number FROM numbers(1000);
+INSERT INTO no_ndv_c SELECT number, number FROM numbers(1000);
 
 -- A merge join pays a fixed cost, so it wins only for inputs of millions of rows. `build_narrow` covers a hundredth of the
 -- probe key range, `build_wide` and `build_small` all of it. `two_*` and `tenant_*` have two values of `k`.
@@ -112,6 +135,13 @@ SET param__internal_join_table_stat_hints = '{
     "sorted2": { "cardinality": 50000000, "distinct_keys": { "k": 50000000 } },
     "sorted3": { "cardinality": 50000000, "distinct_keys": { "k": 50000000 } },
     "sorted4": { "cardinality": 50000000, "distinct_keys": { "k": 50000000 } },
+    "large": { "cardinality": 30000000, "distinct_keys": { "k": 30000000 } },
+    "mid1": { "cardinality": 4000000, "distinct_keys": { "k": 4000000 } },
+    "mid2": { "cardinality": 4000000, "distinct_keys": { "k": 4000000 } },
+    "mid3": { "cardinality": 4000000, "distinct_keys": { "k": 4000000 } },
+    "no_ndv_a": { "cardinality": 10000000 },
+    "no_ndv_b": { "cardinality": 1000000 },
+    "no_ndv_c": { "cardinality": 50000000 },
     "unsorted1": { "cardinality": 50000000, "distinct_keys": { "k": 50000000 } },
     "unsorted2": { "cardinality": 50000000, "distinct_keys": { "k": 50000000 } },
     "tiny": { "cardinality": 10, "distinct_keys": { "k": 10 } },
@@ -161,6 +191,18 @@ SELECT countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%So
 FROM (EXPLAIN PLAN sorting = 1
     SELECT sum(sorted1.k + sorted2.k + sorted3.k + sorted4.k) FROM sorted1 JOIN sorted2 ON sorted1.k = sorted2.k
         JOIN sorted3 ON sorted2.k = sorted3.k JOIN sorted4 ON sorted3.k = sorted4.k);
+
+SELECT '-- the large table alone joins cheaper with a hash join, but merging it keeps the result sorted for the other joins: only merge joins';
+SELECT countIf(explain LIKE '%FullSortingMergeJoin%'), countIf(explain LIKE '%HashJoin%')
+FROM (EXPLAIN PLAN
+    SELECT count() FROM large JOIN mid1 ON large.k = mid1.k JOIN mid2 ON mid1.k = mid2.k JOIN mid3 ON mid2.k = mid3.k);
+
+SELECT '-- no distinct counts, so a join keeps the rows of its larger input: the largest table is joined last';
+SELECT extract(explain, 'no_ndv_[abc]') FROM (EXPLAIN PLAN
+    SELECT count() FROM no_ndv_a JOIN no_ndv_b ON no_ndv_a.k = no_ndv_b.k JOIN no_ndv_c ON no_ndv_b.s = no_ndv_c.s)
+WHERE explain LIKE '%ReadFromMergeTree%'
+ORDER BY position(explain, 'ReadFromMergeTree')
+LIMIT 1;
 
 SELECT '-- two large sorted tables and a tiny one: joining the tiny one first beats merging the large ones, no merge join';
 SELECT countIf(explain LIKE '%Algorithm:%'), countIf(explain LIKE '%FullSortingMergeJoin%')
@@ -267,7 +309,7 @@ SETTINGS join_algorithm = 'parallel_hash,full_sorting_merge';
 SELECT '-- join_algorithm set explicitly to its default: the optimizer still chooses, a merge join';
 SELECT if(explain LIKE '%Algorithm:%', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join'), replaceRegexpAll(explain, '^[│└├─ ]+', '')) FROM (EXPLAIN PLAN sorting = 1 SELECT sum(sorted1.v + sorted2.v) FROM sorted1 JOIN sorted2 ON sorted1.k = sorted2.k)
 WHERE explain LIKE '%Algorithm:%'
-SETTINGS join_algorithm = 'direct,parallel_hash,hash,ie_join';
+SETTINGS join_algorithm = 'direct,parallel_hash,hash,inequality';
 
 SELECT '-- the setting is off: hash join';
 SELECT if(explain LIKE '%Algorithm:%', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join'), replaceRegexpAll(explain, '^[│└├─ ]+', '')) FROM (EXPLAIN PLAN sorting = 1 SELECT sum(sorted1.v + sorted2.v) FROM sorted1 JOIN sorted2 ON sorted1.k = sorted2.k)
@@ -325,3 +367,10 @@ DROP TABLE two_sorted_a;
 DROP TABLE two_sorted_b;
 DROP TABLE tenant_a;
 DROP TABLE tenant_b;
+DROP TABLE large;
+DROP TABLE mid1;
+DROP TABLE mid2;
+DROP TABLE mid3;
+DROP TABLE no_ndv_a;
+DROP TABLE no_ndv_b;
+DROP TABLE no_ndv_c;

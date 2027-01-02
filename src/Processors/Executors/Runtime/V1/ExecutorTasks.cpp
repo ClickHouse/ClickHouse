@@ -3,6 +3,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Common/Exception.h>
+#include <Common/Stopwatch.h>
 
 namespace DB
 {
@@ -91,7 +92,7 @@ void ExecutorTasks::tryWakeUpAnyOtherThreadWithTasks(ExecutionThreadContext & se
     }
 }
 
-void ExecutorTasks::tryWakeUpAnyOtherThreadWithTasksInQueue(ExecutionThreadContext & self, TaskQueue<IProcessor> & queue, std::unique_lock<std::mutex> & lock)
+void ExecutorTasks::tryWakeUpAnyOtherThreadWithTasksInQueue(ExecutionThreadContext & self, TaskQueue<ExecutingGraph::Node> & queue, std::unique_lock<std::mutex> & lock)
 {
     size_t next_thread = self.thread_number + 1 >= use_threads ? 0 : (self.thread_number + 1);
     auto thread_to_wake = queue.getAnyThreadWithTasks(next_thread);
@@ -117,9 +118,11 @@ void ExecutorTasks::tryGetTask(ExecutionThreadContext & context)
         if (num_threads == 1)
         {
             auto res = async_task_queue.tryGetReadyTask(lock);
+            context.last_async_poll_ns = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
             if (res)
             {
-                context.setTask(static_cast<IProcessor *>(res.data));
+                has_async_tasks.store(!async_task_queue.empty(), std::memory_order_relaxed);
+                context.setTask(static_cast<ExecutingGraph::Node *>(res.data));
                 return;
             }
             if (res.hasNotification(PollingQueue::Notification::Finish) || res.hasNotification(PollingQueue::Notification::Spill))
@@ -173,7 +176,9 @@ void ExecutorTasks::tryGetTask(ExecutionThreadContext & context)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty task was returned from async task queue");
             }
 
-            context.setTask(static_cast<IProcessor *>(res.data));
+            has_async_tasks.store(!async_task_queue.empty(), std::memory_order_relaxed);
+            context.last_async_poll_ns = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+            context.setTask(static_cast<ExecutingGraph::Node *>(res.data));
             return;
         }
     #endif
@@ -193,7 +198,9 @@ void ExecutorTasks::pushTasks(Queue & queue, Queue & async_queue, ExecutionThrea
 {
     /// Take local task from queue if has one.
     if (!queue.empty() && !has_fast_tasks.load(std::memory_order_relaxed)
-        && context.num_scheduled_local_tasks < ExecutionThreadContext::max_scheduled_local_tasks)
+        && context.num_scheduled_local_tasks < ExecutionThreadContext::max_scheduled_local_tasks
+        && !(num_threads == 1 && (!async_queue.empty() || has_async_tasks.load(std::memory_order_relaxed))
+            && clock_gettime_ns(CLOCK_MONOTONIC_COARSE) - context.last_async_poll_ns >= ExecutionThreadContext::max_ns_without_async_poll))
     {
         ++context.num_scheduled_local_tasks;
         context.setTask(queue.front());
@@ -217,10 +224,11 @@ void ExecutorTasks::pushTasks(Queue & queue, Queue & async_queue, ExecutionThrea
 #if defined(OS_LINUX) || defined(OS_DARWIN)
         while (!async_queue.empty() && !finished)
         {
-            auto [fd, events, timeout_ms] = async_queue.front()->scheduleForEvent();
+            auto [fd, events, timeout_ms] = async_queue.front()->processor()->scheduleForEvent();
             async_task_queue.addTask(context.thread_number, async_queue.front(), fd, events, timeout_ms);
             async_queue.pop();
         }
+        has_async_tasks.store(!async_task_queue.empty(), std::memory_order_relaxed);
 #endif
 
         while (!queue.empty() && !finished)
@@ -309,7 +317,7 @@ void ExecutorTasks::init(size_t num_threads_, size_t use_threads_, const SlotAll
     }
 }
 
-size_t ExecutorTasks::fill(Queue & queue, [[maybe_unused]] Queue & async_queue)
+size_t ExecutorTasks::fill(Queue & queue, Queue & async_queue)
 {
     std::lock_guard lock(mutex);
 
@@ -318,7 +326,7 @@ size_t ExecutorTasks::fill(Queue & queue, [[maybe_unused]] Queue & async_queue)
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     while (!async_queue.empty())
     {
-        auto [fd, events, timeout_ms] = async_queue.front()->scheduleForEvent();
+        auto [fd, events, timeout_ms] = async_queue.front()->processor()->scheduleForEvent();
         async_task_queue.addTask(next_thread, async_queue.front(), fd, events, timeout_ms);
         async_queue.pop();
 
@@ -329,6 +337,7 @@ size_t ExecutorTasks::fill(Queue & queue, [[maybe_unused]] Queue & async_queue)
         if (next_thread >= use_threads)
             next_thread = 0;
     }
+    has_async_tasks.store(!async_task_queue.empty(), std::memory_order_relaxed);
 #endif
 
     while (!queue.empty())
@@ -461,12 +470,12 @@ void ExecutorTasks::processAsyncTasks()
             if (!task)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty task was returned from async task queue");
 
-            auto * processor = static_cast<IProcessor *>(task.data);
-            processor->onAsyncJobReady();
+            auto * node = static_cast<ExecutingGraph::Node *>(task.data);
+            node->processor()->onAsyncJobReady();
 
             if (fast_task_queue.empty())
                 has_fast_tasks = true;
-            fast_task_queue.push(processor, task.thread_num);
+            fast_task_queue.push(node, task.thread_num);
 
             /// Wake up a thread to process the task, preferably thread that should process this task
             if (!threads_queue.empty() && !finished)

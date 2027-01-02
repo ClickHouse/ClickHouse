@@ -1,0 +1,120 @@
+---
+title: 'Por que o PostgreSQL mostra mais conexões do ClickHouse do que o valor de postgresql_connection_pool_size?'
+sidebarTitle: 'Conexões do PostgreSQL acima do tamanho do pool'
+slug: /resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size
+description: 'O tamanho de pool de 16 se aplica a um único pool, e cada tabela PostgreSQL, banco de dados, dicionário e réplica do ClickHouse tem seu próprio pool. Saiba como contar os pools e reduzir as conexões.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Sources', 'Settings', 'Troubleshooting']
+keywords: ['PostgreSQL', 'postgresql_connection_pool_size', 'pool de conexões', 'too many connections', 'pg_stat_activity']
+---
+
+[`postgresql_connection_pool_size`](/pt-BR/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_size) (padrão `16`) limita as conexões de um único pool, e não do servidor do ClickHouse como um todo.
+O ClickHouse cria um pool separado para cada tabela, banco de dados e dicionário que aponta para o PostgreSQL, e cada servidor do ClickHouse tem seu próprio conjunto de pools.
+O PostgreSQL enxerga a soma de todos eles.
+
+## O que tem seu próprio pool {#what-has-its-own-pool}
+
+| Objeto no ClickHouse                     | Pools                                                          |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| Tabela com `ENGINE = PostgreSQL`         | Um por tabela                                                  |
+| Banco de dados com `ENGINE = PostgreSQL` | Um por banco de dados, compartilhado por todas as suas tabelas |
+| Dicionário com `SOURCE(POSTGRESQL(...))` | Um por dicionário                                              |
+| Função de tabela `postgresql`            | Um novo a cada chamada                                         |
+
+Outros dois fatores multiplicam esse número:
+
+* **Endereços do PostgreSQL.** Se um objeto especifica vários hosts do PostgreSQL (`host1|host2` no endereço ou várias entradas `replica` em uma fonte de dados de dicionário), ele mantém um pool de `postgresql_connection_pool_size` conexões para cada endereço.
+* **Réplicas do ClickHouse.** Cada servidor do ClickHouse mantém seus próprios pools. Em um cluster, assim como em um Serviço do ClickHouse Cloud com várias réplicas, cada réplica que executa consultas no PostgreSQL abre suas próprias conexões.
+
+Portanto, o limite superior é `pool size x pools x PostgreSQL addresses x ClickHouse replicas`.
+Por exemplo, cinco tabelas `PostgreSQL` com o tamanho de pool padrão em três réplicas podem manter até 5 x 16 x 3 = 240 conexões.
+
+## Como um pool abre e mantém conexões {#how-a-pool-opens-and-keeps-connections}
+
+* Um pool começa vazio. Uma consulta usa uma conexão para cada tabela PostgreSQL da qual lê ou na qual faz insert. Uma nova conexão só é aberta quando todas as conexões do pool estão em uso.
+* Quando a consulta termina, a conexão volta ao pool e permanece aberta para a próxima consulta. O pool não fecha conexões idle; assim, ele mantém tantas conexões quanto o maior número de consultas que o usaram simultaneamente, até o limite do tamanho do pool. Essas conexões aparecem como sessões idle no PostgreSQL.
+* Quando todas as conexões de um pool estão em uso, a consulta aguarda até que uma conexão fique livre: [`postgresql_connection_pool_wait_timeout`](/pt-BR/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_wait_timeout) milissegundos (padrão `5000`) por tentativa, com [`postgresql_connection_pool_retries`](/pt-BR/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_retries) tentativas (padrão `2`) antes de falhar.
+* Se o ClickHouse encontrar uma conexão em pool fechada ou com falha, ele abre uma nova no lugar dela. Se a conexão antiga tiver sido perdida na rede sem que o PostgreSQL fosse notificado, o PostgreSQL pode continuar exibindo a sessão antiga até que os próprios mecanismos de keepalive ou de tempo limite de sessão dele a removam.
+
+## Contar os pools e as conexões {#count-the-pools-and-the-connections}
+
+A consulta a seguir lista as tabelas e os dicionários que têm um pool no servidor em que ela é executada.
+Neste exemplo, o servidor tem duas tabelas `PostgreSQL` e um dicionário com uma fonte de dados PostgreSQL:
+
+```sql
+SELECT
+    database,
+    name,
+    engine
+FROM system.tables
+WHERE (engine = 'PostgreSQL'
+        AND database NOT IN (SELECT name FROM system.databases WHERE engine = 'PostgreSQL'))
+    OR (engine = 'Dictionary' AND create_table_query ILIKE '%SOURCE(POSTGRESQL(%')
+ORDER BY database, name;
+```
+
+```text
+   ┌─database─┬─name─────────────┬─engine─────┐
+1. │ default  │ pg_customers     │ PostgreSQL │
+2. │ default  │ pg_orders        │ PostgreSQL │
+3. │ default  │ pg_products_dict │ Dictionary │
+   └──────────┴──────────────────┴────────────┘
+```
+
+A subconsulta deixa de fora as tabelas de bancos de dados com o motor `PostgreSQL`. Essas tabelas também informam o motor de tabela `PostgreSQL`, mas compartilham o pool único do respectivo banco de dados. Conte cada um desses bancos de dados apenas uma vez; eles são listados por `SELECT name FROM system.databases WHERE engine = 'PostgreSQL'`.
+
+No PostgreSQL, conte as sessões do usuário com o qual o ClickHouse se conecta, agrupadas por endereço do cliente e por estado:
+
+```sql
+SELECT client_addr, state, count(*) AS connections
+FROM pg_stat_activity
+WHERE usename = 'pg_user'
+GROUP BY client_addr, state
+ORDER BY connections DESC;
+```
+
+## Reduza o número de conexões {#reduce-the-number-of-connections}
+
+**Diminua o tamanho do pool de uma tabela.** A partir do ClickHouse 26.7, o motor de tabela `PostgreSQL` aceita as configurações de pool em uma cláusula `SETTINGS`. Como `ALTER TABLE ... MODIFY SETTING` não é compatível com esse motor, recrie a tabela existente:
+
+```sql
+CREATE OR REPLACE TABLE pg_orders
+(
+    id Int32,
+    amount Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', 'pg_password')
+SETTINGS
+    postgresql_connection_pool_size = 4,
+    postgresql_connection_pool_auto_close_connection = 1;
+
+SHOW CREATE TABLE pg_orders;
+```
+
+```text
+CREATE TABLE default.pg_orders
+(
+    `id` Int32,
+    `amount` Float64
+)
+ENGINE = PostgreSQL('postgres-host:5432', 'shop', 'orders', 'pg_user', '[HIDDEN]')
+SETTINGS postgresql_connection_pool_size = 4, postgresql_connection_pool_auto_close_connection = 1
+```
+
+A função de tabela `postgresql` aceita as mesmas configurações como último argumento, por exemplo `SETTINGS postgresql_connection_pool_size = 2`.
+Uma tabela criada sem a cláusula adota as configurações no nível da consulta `postgresql_connection_pool_*` que estiverem em vigor no momento da sua criação.
+
+Um banco de dados `PostgreSQL` e um dicionário não armazenam as configurações de pool em suas definições. Quando o servidor os carrega após um restart, eles adotam as configurações no nível da consulta do perfil de configurações padrão do servidor; portanto, altere o tamanho do pool nesse perfil. No caso de uma tabela ou de um banco de dados criado a partir de uma [coleção nomeada](/pt-BR/concepts/features/configuration/server-config/named-collections#named-collections-for-accessing-postgresql-database), a própria coleção também pode conter as configurações de pool.
+
+**Encerre conexões idle.** Com [`postgresql_connection_pool_auto_close_connection`](/pt-BR/reference/settings/session-settings/postgresql-connection#postgresql_connection_pool_auto_close_connection) definido como `1`, a conexão é encerrada quando a consulta a devolve ao pool, de modo que nenhuma sessão idle fica aberta no PostgreSQL. Em contrapartida, cada consulta abre uma nova conexão com o PostgreSQL.
+
+**Use menos pools.** Todas as tabelas de um [banco de dados `PostgreSQL`](/pt-BR/reference/engines/database-engines/postgresql) compartilham o pool do banco de dados; assim, usar um único banco de dados, em vez de muitas tabelas `PostgreSQL` separadas, exige apenas um pool em vez de vários.
+
+Um pool menor faz com que consultas concorrentes sobre o mesmo objeto esperem umas pelas outras; por isso, dimensione-o de acordo com o número de consultas que leem do PostgreSQL simultaneamente.
+
+## Páginas relacionadas {#related-pages}
+
+* [Motor de tabela `PostgreSQL`](/pt-BR/reference/engines/table-engines/integrations/postgresql#settings): as configurações do pool e seus valores padrão
+* [Função de tabela `postgresql`](/pt-BR/reference/functions/table-functions/postgresql)
+* [Fonte de dados de dicionário PostgreSQL](/pt-BR/reference/statements/create/dictionary/sources/postgresql)

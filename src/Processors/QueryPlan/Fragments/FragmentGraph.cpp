@@ -1,16 +1,11 @@
 #include <Processors/QueryPlan/Fragments/FragmentGraph.h>
 
-#include <Processors/QueryPlan/BroadcastReceiveStep.h>
-#include <Processors/QueryPlan/BroadcastSendStep.h>
-#include <Processors/QueryPlan/GatherReceiveStep.h>
-#include <Processors/QueryPlan/GatherSendStep.h>
-#include <Processors/QueryPlan/ShuffleReceiveStep.h>
-#include <Processors/QueryPlan/ShuffleSendStep.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/Exception.h>
-#include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <cmath>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -41,13 +36,6 @@ const ExchangeDescription & findDescription(const DistributedQueryPlan & distrib
     return it->second;
 }
 
-bool isExchangeEndpointStep(const IQueryPlanStep & step)
-{
-    return typeid_cast<const ShuffleSendStep *>(&step) || typeid_cast<const GatherSendStep *>(&step)
-        || typeid_cast<const BroadcastSendStep *>(&step) || typeid_cast<const ShuffleReceiveStep *>(&step)
-        || typeid_cast<const GatherReceiveStep *>(&step) || typeid_cast<const BroadcastReceiveStep *>(&step);
-}
-
 /// A fragment is a stage of the executor, so it always has a plan.
 void checkNotEmpty(const QueryPlan & plan, const String & stage_name)
 {
@@ -62,7 +50,7 @@ std::optional<UInt64> getEstimatedRows(const QueryPlan & plan)
     const auto * node = plan.getRootNode();
     if (!node)
         return std::nullopt;
-    if (!node->cost_estimation && isExchangeEndpointStep(*node->step) && node->children.size() == 1)
+    if (!node->cost_estimation && QueryPlanOptimizations::isExchangeEndpointStep(*node->step) && node->children.size() == 1)
         node = node->children.front();
     if (!node->cost_estimation)
         return std::nullopt;
@@ -77,10 +65,31 @@ FragmentExchange::Kind getExchangeKind(const ExchangeDescription & description)
         return FragmentExchange::Kind::Broadcast;
     if (description.exchange_step_name == "GatherExchange")
         return FragmentExchange::Kind::Gather;
+    /// The result of a common subplan, written once to files: each reader task reads some of the file buckets.
+    if (description.exchange_step_name == "CommonBufferExchange")
+        return FragmentExchange::Kind::Any;
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected exchange step '{}' of exchange {}",
         description.exchange_step_name, description.name);
 }
 
+}
+
+String toString(FragmentExchange::Kind kind)
+{
+    switch (kind)
+    {
+        case FragmentExchange::Kind::Hash:
+            return "hash";
+        case FragmentExchange::Kind::Broadcast:
+            return "broadcast";
+        case FragmentExchange::Kind::Gather:
+            return "gather";
+        case FragmentExchange::Kind::Any:
+            return "any";
+        case FragmentExchange::Kind::SetValues:
+            return "set values";
+    }
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected kind of exchange {}", static_cast<int>(kind));
 }
 
 const QueryFragment & FragmentGraph::getFragment(UInt32 id) const
@@ -105,9 +114,9 @@ namespace
 /// The indexes of the fragments of a valid graph in a topological order, producers first, and the producers of each.
 struct TopologicalOrder
 {
-    std::vector<size_t> order;
+    VectorWithMemoryTracking<size_t> order;
     /// Fragment index -> the indexes of the fragments it reads from.
-    std::vector<std::vector<size_t>> producers;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> producers;
 };
 
 /// The index of the fragment with the given id in `fragments`, which is sorted by id; nullopt when absent.
@@ -128,19 +137,28 @@ TopologicalOrder sortTopologically(const FragmentGraph & graph)
     const size_t num_fragments = graph.fragments.size();
 
     /// Strictly ascending ids: unique, and sorted as the binary searches of `getFragment` and `getExchange` need.
+    /// An exchange read by several fragments has one edge per reader, so the edges are unique by id and reader.
     for (size_t i = 1; i < num_fragments; ++i)
         if (graph.fragments[i - 1].id >= graph.fragments[i].id)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Fragments {} (id {}) and {} (id {}) are not in strictly ascending order of ids",
                 graph.fragments[i - 1].stage_name, graph.fragments[i - 1].id, graph.fragments[i].stage_name, graph.fragments[i].id);
     for (size_t i = 1; i < graph.exchanges.size(); ++i)
-        if (graph.exchanges[i - 1].id >= graph.exchanges[i].id)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Exchanges {} (id {}) and {} (id {}) are not in strictly ascending order of ids",
-                graph.exchanges[i - 1].name, graph.exchanges[i - 1].id, graph.exchanges[i].name, graph.exchanges[i].id);
+    {
+        const auto & previous = graph.exchanges[i - 1];
+        const auto & current = graph.exchanges[i];
+        if (std::tie(previous.id, previous.to) >= std::tie(current.id, current.to))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Exchanges {} (id {}, to {}) and {} (id {}, to {}) are not in strictly ascending order of ids and readers",
+                previous.name, previous.id, previous.to, current.name, current.id, current.to);
+        if (previous.id == current.id && (previous.name != current.name || previous.from != current.from))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Exchanges {} and {} from fragments {} and {} have the same id {}",
+                previous.name, current.name, previous.from, current.from, current.id);
+    }
 
     TopologicalOrder result;
     result.producers.resize(num_fragments);
-    std::vector<size_t> in_degree(num_fragments, 0);
-    std::vector<std::vector<size_t>> consumers(num_fragments);
+    VectorWithMemoryTracking<size_t> in_degree(num_fragments, 0);
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> consumers(num_fragments);
     for (const auto & exchange : graph.exchanges)
     {
         auto producer = findFragmentIndex(graph, exchange.from);
@@ -162,9 +180,14 @@ TopologicalOrder sortTopologically(const FragmentGraph & graph)
             result.order.push_back(i);
 
     for (size_t pos = 0; pos < result.order.size(); ++pos)
+    {
         for (size_t consumer : consumers[result.order[pos]])
-            if (--in_degree[consumer] == 0)
+        {
+            --in_degree[consumer];
+            if (in_degree[consumer] == 0)
                 result.order.push_back(consumer);
+        }
+    }
 
     if (result.order.size() != num_fragments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The fragment graph has a cycle");
@@ -179,12 +202,12 @@ void validateFragmentGraph(const FragmentGraph & graph)
     sortTopologically(graph);
 }
 
-std::vector<std::vector<UInt32>> computeLevels(const FragmentGraph & graph)
+VectorWithMemoryTracking<VectorWithMemoryTracking<UInt32>> computeLevels(const FragmentGraph & graph)
 {
     const auto sorted = sortTopologically(graph);
 
     /// A fragment is one level above its deepest producer.
-    std::vector<size_t> level_of(graph.fragments.size(), 0);
+    VectorWithMemoryTracking<size_t> level_of(graph.fragments.size(), 0);
     size_t max_level = 0;
     for (size_t i : sorted.order)
     {
@@ -194,7 +217,7 @@ std::vector<std::vector<UInt32>> computeLevels(const FragmentGraph & graph)
     }
 
     /// The fragments are sorted by id, so every level comes out ascending.
-    std::vector<std::vector<UInt32>> levels(max_level + 1);
+    VectorWithMemoryTracking<VectorWithMemoryTracking<UInt32>> levels(max_level + 1);
     for (size_t i = 0; i < graph.fragments.size(); ++i)
         levels[level_of[i]].push_back(graph.fragments[i].id);
     return levels;
@@ -260,7 +283,8 @@ FragmentGraph buildFragmentGraph(const DistributedQueryPlan & distributed_plan)
         }
     }
 
-    std::sort(graph.exchanges.begin(), graph.exchanges.end(), [](const auto & lhs, const auto & rhs) { return lhs.id < rhs.id; });
+    std::sort(graph.exchanges.begin(), graph.exchanges.end(),
+        [](const auto & lhs, const auto & rhs) { return std::tie(lhs.id, lhs.to) < std::tie(rhs.id, rhs.to); });
 
     validateFragmentGraph(graph);
     return graph;

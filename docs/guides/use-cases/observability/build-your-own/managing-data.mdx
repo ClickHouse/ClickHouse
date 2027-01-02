@@ -1,20 +1,17 @@
 ---
 title: 'Managing data'
-description: 'Managing data for Observability'
-slug: /observability/managing-data
-keywords: ['observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'Grafana', 'OTel']
+description: 'Managing observability data in ClickHouse with partitions, TTL, storage tiers, and schema changes'
+keywords: ['observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'ClickStack', 'OTel', 'TTL', 'partitions']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { Image } from "/snippets/components/Image.jsx";
-
 Deployments of ClickHouse for Observability invariably involve large datasets, which need to be managed. ClickHouse offers a number of features to assist with data management.
 
 <Tip>
-**ClickStack ships an optimized default schema**
+**Data management in ClickStack**
 
-**ClickStack provides out-of-the-box schemas for logs, traces, and metrics** that incorporate the latest ClickHouse features (text indexes for full-text and map-key search, materialized columns and ALIAS arrays for direct-read filtering, block-number row lookups) and have been benchmarked to deliver strong out-of-the-box performance for logging and trace workloads. Use them as a reference point for your own design.
+The [ClickStack default schema](/guides/use-cases/observability/build-your-own/schema-design#clickstack-default-schema) already applies the recommendations on this page: tables are partitioned by day, expire data after 30 days by default with `ttl_only_drop_parts` enabled, and use `ZSTD(3)` compression. For ClickStack-specific steps, see [Managing ClickStack](/clickstack/managing/overview), including [Managing TTL](/clickstack/managing/ttl).
 
 - Canonical DDL: [Tables and schemas used by ClickStack](/clickstack/ingesting-data/schemas).
 - Optimization recipes: [ClickStack performance tuning](/clickstack/managing/performance-tuning). Many of the recommendations on that page (materialized columns, skip indexes, primary key choice, projections, materialized views) apply directly to a build-your-own setup.
@@ -26,9 +23,17 @@ Partitioning in ClickHouse allows data to be logically separated on disk accordi
 
 Partitioning is specified on a table when it is initially defined via the `PARTITION BY` clause. This clause can contain a SQL expression on any column/s, the results of which will define which partition a row is sent to.
 
-<Image img="/images/use-cases/observability/observability-14.webp" alt="Partitions" size="md"/>
+<div className="ch-image-md">
 
-The data parts are logically associated (via a common folder name prefix) with each partition on the disk and can be queried in isolation. For the example below, default `otel_logs` schema partitions by day using the expression `toDate(Timestamp)`. As rows are inserted into ClickHouse, this expression will be evaluated against each row and routed to the resulting partition if it exists (if the row is the first for a day, the partition will be created).
+<Frame>
+
+![Partitions](/images/use-cases/observability/observability-14.webp)
+
+</Frame>
+
+</div>
+
+The data parts are logically associated (via a common folder name prefix) with each partition on the disk and can be queried in isolation. For the example below, the ClickStack `otel_logs` schema partitions by day using the expression `toDate(Timestamp)`. As rows are inserted into ClickHouse, this expression will be evaluated against each row and routed to the resulting partition if it exists (if the row is the first for a day, the partition will be created). The excerpt below shows the relevant clauses. For the full schema, see [ClickStack default schema](/guides/use-cases/observability/build-your-own/schema-design#clickstack-default-schema).
 
 ```sql
 CREATE TABLE default.otel_logs
@@ -37,7 +42,7 @@ CREATE TABLE default.otel_logs
 )
 ENGINE = MergeTree
 PARTITION BY toDate(Timestamp)
-ORDER BY (ServiceName, SeverityText, toUnixTimestamp(Timestamp), TraceId)
+ORDER BY (toStartOfFiveMinutes(Timestamp), ServiceName, Timestamp)
 ```
 
 A [number of operations](/reference/statements/alter/partition) can be performed on partitions, including [backups](/reference/statements/alter/partition#freeze-partition), [column manipulations](/reference/statements/alter/partition#clear-column-in-partition), mutations [altering](/reference/statements/alter/partition#update-in-partition)/[deleting](/reference/statements/alter/partition#delete-in-partition) data by row) and [index clearing (e.g. secondary indices)](/reference/statements/alter/partition#clear-index-in-partition).
@@ -88,10 +93,10 @@ WHERE `table` = 'otel_logs'
 We may have another table, `otel_logs_archive`, which we use to store older data. Data can be moved to this table efficiently by partition (this is just a metadata change).
 
 ```sql
-CREATE TABLE otel_logs_archive AS otel_logs
+CREATE TABLE otel_logs_archive AS otel_logs;
 --move data to archive table
 ALTER TABLE otel_logs
-        (MOVE PARTITION tuple('2019-01-26') TO TABLE otel_logs_archive
+        (MOVE PARTITION tuple('2019-01-26') TO TABLE otel_logs_archive);
 --confirm data has been moved
 SELECT
         Timestamp::Date AS day,
@@ -142,7 +147,7 @@ Furthermore, data can be efficiently deleted by partition. This is far more reso
 
 ```sql
 ALTER TABLE otel_logs
-        (DROP PARTITION tuple('2019-01-25'))
+        (DROP PARTITION tuple('2019-01-25'));
 
 SELECT
         Timestamp::Date AS day,
@@ -185,7 +190,9 @@ TTL can be specified at either the table or column level in ClickHouse.
 
 ### Table level TTL {#table-level-ttl}
 
-The default schema for both logs and traces includes a TTL to expire data after a specified period. This is specified in the ClickHouse exporter under a `ttl` key e.g.
+The ClickStack default schema for logs, traces, metrics, and sessions includes a TTL to expire data after a specified period, 30 days by default. For example, the logs table uses the clause `TTL toDateTime(Timestamp) + ${LOGS_TTL}`, where the collector substitutes the configured retention when it creates the table. Set `HYPERDX_OTEL_EXPORTER_TABLES_TTL` on the ClickStack collector to change the retention for all tables, or override it for each data type with `HYPERDX_OTEL_EXPORTER_LOGS_TTL`, `HYPERDX_OTEL_EXPORTER_TRACES_TTL`, `HYPERDX_OTEL_EXPORTER_METRICS_TTL`, and `HYPERDX_OTEL_EXPORTER_SESSIONS_TTL`. To change the TTL of tables that already exist, see [Modifying TTL](/clickstack/managing/ttl#modifying-ttl).
+
+If you use the ClickHouse exporter from the contrib distribution, the TTL is specified under a `ttl` key e.g.
 
 ```yaml
 exporters:
@@ -198,7 +205,7 @@ This syntax currently supports [Golang Duration syntax](https://pkg.go.dev/time#
 
 ```sql
 PARTITION BY toDate(Timestamp)
-ORDER BY (ServiceName, SpanName, toUnixTimestamp(Timestamp), TraceId)
+ORDER BY (...)
 TTL toDateTime(Timestamp) + toIntervalDay(4)
 SETTINGS ttl_only_drop_parts = 1
 ```
@@ -211,13 +218,13 @@ By default, data with an expired TTL is removed when ClickHouse [merges data par
 TTLs aren't applied immediately but rather on a schedule, as noted above. The MergeTree table setting `merge_with_ttl_timeout` sets the minimum delay in seconds before repeating a merge with delete TTL. The default value is 14400 seconds (4 hours). But that is just the minimum delay, it can take longer until a TTL merge is triggered. If the value is too low, it will perform many off-schedule merges that may consume a lot of resources. A TTL expiration can be forced using the command `ALTER TABLE my_table MATERIALIZE TTL`.
 </Info>
 
-**Important: We recommend using the setting [`ttl_only_drop_parts=1`](/reference/settings/merge-tree-settings/other#ttl_only_drop_parts) ** (applied by the default schema). When this setting is enabled, ClickHouse drops a whole part when all rows in it are expired. Dropping whole parts instead of partial cleaning TTL-d rows (achieved through resource-intensive mutations when `ttl_only_drop_parts=0`) allows having shorter `merge_with_ttl_timeout` times and lower impact on system performance. If data is partitioned by the same unit at which you perform TTL expiration e.g. day, parts will naturally only contain data from the defined interval. This will ensure `ttl_only_drop_parts=1` can be efficiently applied.
+**Important: We recommend using the setting [`ttl_only_drop_parts=1`](/reference/settings/merge-tree-settings/other#ttl_only_drop_parts)** (applied by the default schema). When this setting is enabled, ClickHouse drops a whole part when all rows in it are expired. Dropping whole parts instead of partial cleaning TTL-d rows (achieved through resource-intensive mutations when `ttl_only_drop_parts=0`) allows having shorter `merge_with_ttl_timeout` times and lower impact on system performance. If data is partitioned by the same unit at which you perform TTL expiration e.g. day, parts will naturally only contain data from the defined interval. This will ensure `ttl_only_drop_parts=1` can be efficiently applied.
 
 ### Column level TTL {#column-level-ttl}
 
 The above example expires data at the table level. You can also expire data at the column level. As data ages, this can be used to drop columns whose value in investigations doesn't justify their resource overhead to retain. For example, we recommend retaining the `Body` column in case new dynamic metadata is added that hasn't been extracted at insert time, e.g., a new Kubernetes label. After a period e.g. 1 month, it might be obvious that this additional metadata isn't useful - thus limiting the value in retaining the `Body` column.
 
-Below, we show how the `Body` column can be dropped after 30 days.
+Below, we show how the `Body` column can be dropped after 30 days. This example, like the other `otel_logs_v2` examples on this page, uses a custom schema for the example dataset, rather than the ClickStack default schema.
 
 ```sql
 CREATE TABLE otel_logs_v2
@@ -231,12 +238,12 @@ ORDER BY (ServiceName, Timestamp)
 ```
 
 <Note>
-Specifying a column level TTL requires users to specify their own schema. This can't be specified in the OTel collector.
+Specifying a column level TTL requires users to specify their own schema or modify the default one. This can't be specified in the OTel collector. To add a column level TTL to a ClickStack table, see [Column level TTL](/clickstack/managing/ttl#column-level-ttl).
 </Note>
 
 ## Recompressing data {#recompressing-data}
 
-The default codec works well for observability datasets. As well as being able to specify a codec on schema creation, the compression can be configured to change after a set period. This may be appropriate if a codec or compression algorithm improves compression but causes poorer query performance. This tradeoff might be acceptable on older data, which is queried less frequently, but not for recent data, which is subject to more frequent use in investigations.
+The default codec works well for observability datasets, and the ClickStack schema applies `ZSTD(3)` to most columns. As well as being able to specify a codec on schema creation, the compression can be configured to change after a set period. This may be appropriate if a codec or compression algorithm improves compression but causes poorer query performance. This tradeoff might be acceptable on older data, which is queried less frequently, but not for recent data, which is subject to more frequent use in investigations.
 
 An example of this is shown below, where we compress the data using `ZSTD(3)` after 4 days instead of deleting it.
 
@@ -259,7 +266,7 @@ CREATE TABLE default.otel_logs_v2
         `RefererDomain` String,
         `RequestPage` String,
         `SeverityText` LowCardinality(String),
-        `SeverityNumber` UInt8,
+        `SeverityNumber` UInt8
 )
 ENGINE = MergeTree
 ORDER BY (ServiceName, Timestamp)
@@ -269,7 +276,7 @@ TTL Timestamp + INTERVAL 4 DAY RECOMPRESS CODEC(ZSTD(3))
 <Info>
 **Evaluate performance**
 
-We recommend users always evaluate both the insert and query performance impact of different compression levels and algorithms. For example, delta codecs can be helpful in the compression of timestamps. However, if these are part of the primary key then filtering performance can suffer.
+We recommend users always evaluate both the insert and query performance impact of different compression levels and algorithms. For example, delta codecs can be helpful in the compression of timestamps, which is why the ClickStack schema applies `Delta` to `Timestamp`. If you change the codecs of columns in the primary key, test the impact on filtering performance.
 </Info>
 
 Further details and examples on configuring TTL can be found [here](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-multiple-volumes). Examples such as how TTLs can be added and modified for tables and columns, can be found [here](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl). For how TTLs enable storage hierarchies such as hot-warm architectures, see [Storage tiers](#storage-tiers).
@@ -294,13 +301,19 @@ Log and trace schemas will invariably change over the lifetime of a system e.g. 
 
 In order to avoid downtime during schema changes, users have several options, which we present below.
 
+<Tip>
+**Schema changes in ClickStack**
+
+With the ClickStack default schema, the most common change is to promote a frequently queried attribute to a materialized column with `ALTER TABLE ... ADD COLUMN`. ClickStack uses the new column automatically, even for queries on the original attribute path. See [Materialize frequently queried attributes](/clickstack/managing/performance-tuning#materialize-frequently-queried-attributes).
+</Tip>
+
 ### Use default values {#use-default-values}
 
 Columns can be added to the schema using [`DEFAULT` values](/reference/statements/create/table#default). The specified default will be used if it isn't specified during the INSERT.
 
 Schema changes can be made prior to modifying any materialized view transformation logic or OTel collector configuration, which causes these new columns to be sent.
 
-Once the schema has been changed, you can reconfigure OTel collectors. Assuming users are using the recommended process outlined in ["Extracting structure with SQL"](/guides/use-cases/observability/build-your-own/schema-design#extracting-structure-with-sql), where OTel collectors send their data to a Null table engine with a materialized view responsible for extracting the target schema and sending the results to a target table for storage, the view can be modified using the [`ALTER TABLE ... MODIFY QUERY` syntax](/reference/statements/alter/view). Suppose we have the target table below with its corresponding materialized view (similar to that used in "Extracting structure with SQL") to extract the target schema from the OTel structured logs:
+Once the schema has been changed, you can reconfigure OTel collectors. Assuming users are using the process outlined in ["Extracting structure with SQL"](/guides/use-cases/observability/build-your-own/schema-design#extracting-structure-with-sql), where OTel collectors send their data to a Null table engine with a materialized view responsible for extracting the target schema and sending the results to a target table for storage, the view can be modified using the [`ALTER TABLE ... MODIFY QUERY` syntax](/reference/statements/alter/view). Suppose we have the target table below with its corresponding materialized view (similar to that used in "Extracting structure with SQL") to extract the target schema from the OTel structured logs:
 
 ```sql
 CREATE TABLE default.otel_logs_v2
@@ -323,7 +336,7 @@ CREATE TABLE default.otel_logs_v2
         `SeverityNumber` UInt8
 )
 ENGINE = MergeTree
-ORDER BY (ServiceName, Timestamp)
+ORDER BY (ServiceName, Timestamp);
 
 CREATE MATERIALIZED VIEW otel_logs_mv TO otel_logs_v2 AS
 SELECT
@@ -353,7 +366,7 @@ ALTER TABLE otel_logs_v2
         (ADD COLUMN `Size` UInt64 DEFAULT JSONExtractUInt(Body, 'size'))
 ```
 
-In the above example, we specify the default as the `size` key in `LogAttributes` (this will be 0 if it doesn't exist). This means queries that access this column for rows that don't have the value inserted must access the Map and will, therefore, be slower. We could easily also specify this as a constant, e.g. 0, reducing the cost of subsequent queries against rows that don't have the value. Querying this table shows the value is populated as expected from the Map:
+In the above example, we specify the default as the `size` key extracted from the JSON in the `Body` column (this will be 0 if it doesn't exist), since `otel_logs_v2` doesn't have the `LogAttributes` map. This means queries that access this column for rows that don't have the value inserted must parse `Body` and will, therefore, be slower. We could easily also specify this as a constant, e.g. 0, reducing the cost of subsequent queries against rows that don't have the value. Querying this table shows the value is populated as expected from the `Body` column:
 
 ```sql
 SELECT Size
@@ -431,7 +444,7 @@ Should users wish to avoid using the `merge` function and expose a table to end 
 
 ```sql
 CREATE TABLE otel_logs_merged
-ENGINE = Merge('default', 'otel_logs_v[2|3]')
+ENGINE = Merge('default', 'otel_logs_v[2|3]');
 
 SELECT Status, count() AS c
 FROM otel_logs_merged
@@ -456,9 +469,9 @@ This can be updated whenever a new table is added using the `EXCHANGE` table syn
 
 ```sql
 CREATE TABLE otel_logs_merged_temp
-ENGINE = Merge('default', 'otel_logs_v[2|3|4]')
+ENGINE = Merge('default', 'otel_logs_v[2|3|4]');
 
-EXCHANGE TABLE otel_logs_merged_temp AND otel_logs_merged
+EXCHANGE TABLE otel_logs_merged_temp AND otel_logs_merged;
 
 SELECT Status, count() AS c
 FROM otel_logs_merged

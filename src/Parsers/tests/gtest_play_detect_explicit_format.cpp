@@ -13,11 +13,10 @@
   * `programs/server/play.html`.
   *
   * The Web UI decides whether a query has a real `FORMAT` clause - to know whether the page's
-  * default format applies (and hence whether to request extremes) and whether to opt out of framing
-  * for `JSONCompactColumns`. The download handler additionally strips only that real clause span, so
-  * the download's `default_format` applies while the rest of the query stays byte-for-byte intact
-  * (a raw regex would rewrite a `FORMAT ...` that is only text or ordinary SQL and download the
-  * result of a different query).
+  * default format applies (and hence whether to request extremes). The download handler
+  * additionally strips only that real clause span, so the download's `default_format` applies
+  * while the rest of the query stays byte-for-byte intact (a raw regex would rewrite a
+  * `FORMAT ...` that is only text or ordinary SQL and download the result of a different query).
   *
   * The detection tokenizes the query with the ClickHouse `Lexer` (compiled to WebAssembly from
   * `src/Parsers/Lexer.cpp` - the very same source exercised here) and counts `FORMAT` only as a real
@@ -30,7 +29,7 @@
   * `SELECT 'FORMAT JSONCompactColumns'`, and - crucially - by a column named `format` in the query
   * body, e.g. `SELECT format JSONCompactColumns FROM values('format UInt8', (1))` (a column aliased
   * as `JSONCompactColumns`). Either would be taken as a real clause and silently drop the page's own
-  * `EventStream` request. Walking the lexer tokens with the trailing-clause constraint ignores such
+  * request for extremes. Walking the lexer tokens with the trailing-clause constraint ignores such
   * occurrences.
   *
   * There is no JavaScript/WebAssembly runtime in CI, so we cannot run the browser code directly.
@@ -44,6 +43,9 @@
   * `expectStrip`), pinning the agreement of the two paths - the regex heuristic this replaced took
   * `WITH 1 AS format SELECT format JSONCompactColumns SETTINGS max_threads = 1` and
   * `SELECT 1 -- FORMAT JSON` for a real trailing clause.
+  *
+  * `detectIntoOutfile` (the `PlayDetectIntoOutfile` cases) is ported here too: it walks the same
+  * tokens to find a real `INTO OUTFILE 'file'` clause.
   */
 
 namespace
@@ -246,7 +248,7 @@ std::vector<Tok> tokensBeforeInlineInsertPayload(const std::vector<Tok> & tokens
                 /// The `EXPLAIN` kinds of `ParserExplainQuery`, spelled as individual words.
                 static const std::vector<std::string> explain_kind_words = {
                     "ast", "syntax", "query", "tree", "pipeline", "plan", "estimate", "table", "override",
-                    "current", "transaction", "analyze", "whatif"};
+                    "current", "transaction", "analyze", "whatif", "substrait"};
                 if (std::find(explain_kind_words.begin(), explain_kind_words.end(), lower) != explain_kind_words.end())
                     continue;
                 /// The optional settings list between the kind and the explained query: each entry
@@ -338,11 +340,41 @@ std::string stripExplicitFormat(const std::string & query, const std::vector<Tok
     return query.substr(0, clause->start) + query.substr(clause->end);
 }
 
+/// Faithful port of `detectIntoOutfile` from play.html: a real `INTO OUTFILE 'file'` clause is a
+/// `BareWord` `into` at bracket depth 0, immediately followed by a `BareWord` `outfile` and a
+/// string literal or a heredoc. The page sends such a query unframed and saves its result as a file.
+bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
+{
+    const std::vector<Tok> tokens = tokensBeforeInlineInsertPayload(all_tokens);
+    int depth = 0;
+    for (size_t i = 0; i + 2 < tokens.size(); ++i)
+    {
+        const Tok & t = tokens[i];
+        if (isOpeningBracket(t.type))
+        {
+            ++depth;
+        }
+        else if (isClosingBracket(t.type))
+        {
+            if (depth > 0)
+                --depth;
+        }
+        else if (
+            depth == 0 && t.type == DB::TokenType::BareWord && toLower(t.text) == "into"
+            && tokens[i + 1].type == DB::TokenType::BareWord && toLower(tokens[i + 1].text) == "outfile"
+            && (tokens[i + 2].type == DB::TokenType::StringLiteral || tokens[i + 2].type == DB::TokenType::HereDoc))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Every case runs through BOTH tokenizations: the real `DB::Lexer` (the WASM path) and the fallback
 /// tokenizer (the no-WebAssembly path). The regex heuristic the fallback replaced reintroduced
 /// exactly the context bugs the walk fixes - `WITH 1 AS format SELECT format JSONCompactColumns
 /// SETTINGS max_threads = 1` and `SELECT 1 -- FORMAT JSON` both looked like a real trailing clause,
-/// so the page suppressed its own framing or the download stripped bytes out of ordinary SQL.
+/// so the page did not request extremes or the download stripped bytes out of ordinary SQL.
 /// Running the same walk over fallback tokens keeps the two paths in agreement by construction, and
 /// these assertions pin it for the whole corpus (negatives included).
 void expectFormat(const std::string & query, const std::optional<std::string> & expected)
@@ -355,6 +387,12 @@ void expectStrip(const std::string & query, const std::string & expected)
 {
     EXPECT_EQ(stripExplicitFormat(query, tokenizeSignificant(query)), expected) << "query: " << query;
     EXPECT_EQ(stripExplicitFormat(query, fallbackTokenizeSignificant(query)), expected) << "fallback tokenizer, query: " << query;
+}
+
+void expectIntoOutfile(const std::string & query, bool expected)
+{
+    EXPECT_EQ(detectIntoOutfile(tokenizeSignificant(query)), expected) << "query: " << query;
+    EXPECT_EQ(detectIntoOutfile(fallbackTokenizeSignificant(query)), expected) << "fallback tokenizer, query: " << query;
 }
 
 }
@@ -411,8 +449,8 @@ TEST(PlayDetectExplicitFormat, QuotedFormatNameIsARealClause)
 {
     /// The reported bug: the server parses the format name with an identifier parser, so a quoted
     /// spelling of the name is a real clause. A detector that requires a bare word would miss it:
-    /// the page would then add its own framing (losing e.g. the chart path of `JSONCompactColumns`)
-    /// and the download would fail to strip the clause. The reported name is unquoted, while the
+    /// the page would then request extremes for a query with a format of its own, and the download
+    /// would fail to strip the clause. The reported name is unquoted, while the
     /// stripped span covers the quotes.
     expectFormat("SELECT 1 FORMAT `JSON`", "JSON");
     expectFormat("SELECT * FROM system.numbers LIMIT 1 FORMAT `JSONCompactColumns`", "JSONCompactColumns");
@@ -433,8 +471,8 @@ TEST(PlayDetectExplicitFormat, NoLexerFallbackRunsTheSameWalk)
 {
     /// The reported bug: a browser without WebAssembly used to fall back to a raw regex, which
     /// reintroduced exactly the context bugs the token walk fixes - an aliased identifier or a
-    /// comment mention looked like a real trailing clause, so the page suppressed its own
-    /// `EventStream` framing and the download stripped bytes out of ordinary SQL. The fallback now
+    /// comment mention looked like a real trailing clause, so the page did not request
+    /// extremes and the download stripped bytes out of ordinary SQL. The fallback now
     /// runs the SAME walk over `fallbackTokenize`'s tokens (`expectFormat` / `expectStrip` above
     /// exercise every corpus case through it); these are the reported false positives, pinned
     /// explicitly.
@@ -453,7 +491,7 @@ TEST(PlayDetectExplicitFormat, NoLexerFallbackRunsTheSameWalk)
 TEST(PlayDetectExplicitFormat, StringLiteralIsNotAFormatClause)
 {
     /// The reported bug: a `FORMAT` mention inside a string literal must not be treated as a real
-    /// clause, otherwise the page opts out of its own framing.
+    /// clause, otherwise the page does not request extremes.
     expectFormat("SELECT 'FORMAT JSONCompactColumns'", std::nullopt);
     expectFormat("SELECT 'FORMAT JSON' AS x", std::nullopt);
 }
@@ -555,4 +593,39 @@ TEST(PlayDetectExplicitFormat, LargeQueryIsTokenizedWithoutALimit)
     expectFormat("SELECT '" + padding + " FORMAT JSON' AS s", std::nullopt);
     /// The strip is span-based, so it removes only that far-away clause.
     expectStrip("SELECT 1 /* " + padding + " */ FORMAT JSON", "SELECT 1 /* " + padding + " */ ");
+}
+
+TEST(PlayDetectIntoOutfile, RealClause)
+{
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv'", true);
+    expectIntoOutfile("select 1 into outfile 'a.csv'", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv';", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' FORMAT TSV", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' COMPRESSION 'gzip' LEVEL 3 FORMAT TSV", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' AND STDOUT", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' APPEND", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' TRUNCATE", true);
+    expectIntoOutfile("SELECT 1 UNION ALL SELECT 2 INTO OUTFILE 'a.tsv' SETTINGS max_threads = 1", true);
+    expectIntoOutfile("SELECT (1) INTO OUTFILE 'a.csv'", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE $$a.csv$$", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE $f$a.csv$f$", true);
+}
+
+TEST(PlayDetectIntoOutfile, NotAClause)
+{
+    expectIntoOutfile("", false);
+    expectIntoOutfile("SELECT 1", false);
+    expectIntoOutfile("SELECT 1 AS into", false);
+    /// A mention in a string literal or a comment.
+    expectIntoOutfile("SELECT 'INTO OUTFILE a.csv'", false);
+    expectIntoOutfile("SELECT 1 -- INTO OUTFILE 'a.csv'\n", false);
+    expectIntoOutfile("SELECT 1 /* INTO OUTFILE 'a.csv' */", false);
+    expectIntoOutfile("SELECT $$INTO OUTFILE 'a.csv'$$", false);
+    /// Only the top-level query has output options.
+    expectIntoOutfile("SELECT * FROM (SELECT 1 INTO OUTFILE 'a.csv')", false);
+    /// A table named `outfile` is not followed by a string literal.
+    expectIntoOutfile("INSERT INTO outfile VALUES (1)", false);
+    expectIntoOutfile("INSERT INTO outfile SELECT 'a.csv'", false);
+    /// Inline insert payload is data, not SQL.
+    expectIntoOutfile("INSERT INTO FUNCTION null('line String') FORMAT LineAsString\nSELECT 1 INTO OUTFILE 'a.csv'", false);
 }

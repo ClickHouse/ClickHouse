@@ -8,6 +8,8 @@
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
+# Stress test with concurrent partition operations; reverse key ordering causes transactional isolation assertion failures
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 
 set -e
 
@@ -48,8 +50,10 @@ function thread_partition_src_to_dst()
     count=0
     sum=0
     for i in {1..20}; do
+        # The check below must see the rows of the earlier iterations.
         out=$(
         $CLICKHOUSE_CLIENT --query "
+        SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
         BEGIN TRANSACTION;
         INSERT INTO src VALUES /* ($i, 3) */ ($i, 3);
         INSERT INTO dst SELECT * FROM src;

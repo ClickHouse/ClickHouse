@@ -60,7 +60,9 @@ public:
     {
         if (pos == end && !nextChunk())
             throwUnexpectedEnd();
-        return static_cast<UInt8>(*pos++);
+        const UInt8 byte = static_cast<UInt8>(*pos);
+        ++pos;
+        return byte;
     }
 
     void readBytes(char * to, size_t n);
@@ -121,12 +123,12 @@ public:
     /// Finishes the stream and returns its size in bytes.
     size_t finish();
 
-    const std::string & getOutput() const { return output; }
+    [[nodiscard]] const std::string & getOutput() const { return output; }
 
     /// Clears the stream to start a new stripe.
     void reset();
 
-    size_t estimateSize() const { return output.size() + buffer.size(); }
+    [[nodiscard]] size_t estimateSize() const { return output.size() + buffer.size(); }
 
 private:
     void flushChunk();

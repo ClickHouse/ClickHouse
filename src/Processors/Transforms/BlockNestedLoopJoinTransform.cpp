@@ -5,13 +5,14 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/Defines.h>
+#include <Interpreters/JoinUtils.h>
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <utility>
 
 namespace ProfileEvents
@@ -211,7 +212,7 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
     SharedHeader probe_header_,
     SharedHeader output_header_,
     BlockNestedLoopJoinDataPtr data_,
-    BlockNestedLoopPredicate predicate_,
+    BoundJoinPredicate predicate_,
     size_t max_block_size_,
     size_t max_block_bytes_,
     JoinAnalyzeMode analyze_mode_,
@@ -237,9 +238,14 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
             "Block nested loop join output header [{}] is not the concatenation of its inputs [{}] and [{}]",
             output_header->dumpStructure(), probe_header->dumpStructure(), data->getHeader()->dumpStructure());
 
+    /// The condition gets its inputs in the order of its required columns.
+    ActionsDAG::InputPositions identity_positions;
     for (const auto & required_column : predicate.actions->getRequiredColumnsWithTypes())
+    {
+        identity_positions.emplace_back(predicate_input_header.columns());
         predicate_input_header.insert(ColumnWithTypeAndName(nullptr, required_column.type, required_column.name));
-    predicate_input_positions = predicate.actions->getInputPositions(predicate_input_header);
+    }
+    predicate_input_positions = predicate.actions->getInputPositions(predicate_input_header, identity_positions);
     set_spillables.add(predicate.actions->getActionsDAG());
 }
 
@@ -311,7 +317,7 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
         walk.probe_row_matched.resize_fill(walk.probe_num_rows, 0);
 
     walk.active_probe_rows.resize_exact(walk.probe_num_rows);
-    std::iota(walk.active_probe_rows.begin(), walk.active_probe_rows.end(), UInt64(0));
+    iota(walk.active_probe_rows.data(), walk.active_probe_rows.size(), UInt64(0));
 }
 
 void BlockNestedLoopProbeTransform::work()
@@ -438,7 +444,7 @@ size_t BlockNestedLoopProbeTransform::matchNextTile()
         /// in the walk against the `j`-th build row of the tile. A build row's index into the
         /// block's columns is its position in the block, so the first row's indexes are the
         /// sub-range itself and every later row repeats them.
-        std::iota(build_values.begin(), build_values.begin() + tile_build_rows, UInt64(walk.build_row_cursor));
+        iota(build_values.data(), tile_build_rows, UInt64(walk.build_row_cursor));
         for (size_t i = 0; i < tile_probe_rows; ++i)
         {
             const size_t offset = i * tile_build_rows;
@@ -455,7 +461,7 @@ size_t BlockNestedLoopProbeTransform::matchNextTile()
     condition_inputs.reserve(predicate.inputs.size());
     for (const auto & source : predicate.inputs)
     {
-        const bool from_probe = source.side == 0;
+        const bool from_probe = source.side == JoinTableSide::Left;
         const auto & column = from_probe ? walk.probe_columns[source.position] : block.columns[source.position];
         if (from_probe && probe_window_is_range)
             condition_inputs.push_back(tile_probe_rows == walk.probe_num_rows
@@ -623,7 +629,10 @@ void BlockNestedLoopProbeTransform::dropMatchedProbeRows()
     size_t kept = 0;
     for (auto probe_row : walk.active_probe_rows)
         if (!walk.probe_row_matched[probe_row])
-            walk.active_probe_rows[kept++] = probe_row;
+        {
+            walk.active_probe_rows[kept] = probe_row;
+            ++kept;
+        }
     walk.active_probe_rows.resize(kept);
 }
 
@@ -760,6 +769,17 @@ void BlockNestedLoopProbeTransform::dropEmittedPairs()
     walk.matched_rows_offset = 0;
 }
 
+/// `rows` copies of the type default, which for an `Enum` is its smallest value rather than the column's zero.
+static MutableColumnPtr createDefaultsColumn(const DataTypePtr & type, size_t rows)
+{
+    auto column = type->createColumn();
+    if (type->isDefaultInsertTrivial())
+        column->insertManyDefaults(rows);
+    else
+        JoinCommon::addDefaultValues(*column, type, rows);
+    return column;
+}
+
 Chunk BlockNestedLoopProbeTransform::takeUnmatchedProbeRows()
 {
     auto indexes = ColumnUInt64::create();
@@ -785,11 +805,7 @@ Chunk BlockNestedLoopProbeTransform::takeUnmatchedProbeRows()
     /// The default of the column type, which is NULL where `addToNullableIfNeeded` made the padded
     /// side's columns `Nullable` in the pre-join actions.
     for (const auto & column_with_type : *data->getHeader())
-    {
-        auto padded = column_with_type.type->createColumn();
-        padded->insertManyDefaults(unmatched.size());
-        result.push_back(std::move(padded));
-    }
+        result.push_back(createDefaultsColumn(column_with_type.type, unmatched.size()));
 
     ProfileEvents::increment(ProfileEvents::JoinResultRowCount, unmatched.size());
 
@@ -917,11 +933,7 @@ Chunk BlockNestedLoopUnmatchedBuildRowsTransform::generate()
         /// The default of the column type, which is NULL where `addToNullableIfNeeded` made the
         /// padded side's columns `Nullable` in the pre-join actions.
         for (size_t i = 0; i < num_probe_columns; ++i)
-        {
-            auto padded = header.getByPosition(i).type->createColumn();
-            padded->insertManyDefaults(unmatched.size());
-            result.push_back(std::move(padded));
-        }
+            result.push_back(createDefaultsColumn(header.getByPosition(i).type, unmatched.size()));
         for (const auto & column : block->columns)
             result.push_back(column->index(*indexes, 0));
 
@@ -947,17 +959,13 @@ BlockNestedLoopTotalsTransform::BlockNestedLoopTotalsTransform(
 }
 
 /// The totals value of the column at `position` of `source`, or the type's default when `source`
-/// does not reach that far. `arrayJoin` in the totals expression can make the row count differ
-/// from one, so the result is always cut back to a single row.
+/// does not reach that far.
 static ColumnPtr totalsColumnAt(const Block & source, size_t position, const DataTypePtr & type)
 {
     if (position >= source.columns())
         return type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
 
-    auto column = source.getByPosition(position).column->convertToFullColumnIfConst();
-    if (column->size() != 1)
-        column = column->cloneResized(1);
-    return column;
+    return JoinCommon::totalsColumnToSingleRow(source.getByPosition(position).column, type)->convertToFullColumnIfConst();
 }
 
 void BlockNestedLoopTotalsTransform::transform(Chunk & chunk)

@@ -13,7 +13,6 @@ SET max_threads = 4;
 SET group_by_two_level_threshold = 1;
 SET group_by_two_level_threshold_bytes = 1;
 SET max_block_size = 4096;
-SET max_rows_to_group_by = 0;
 SET query_plan_enable_optimizations = 1;
 SET query_plan_push_down_limit = 1;
 
@@ -100,7 +99,7 @@ SELECT 'max(s) DESC (String values)';
 SELECT k, max(s) AS m FROM threshold_top_k GROUP BY k ORDER BY m DESC LIMIT 5 SETTINGS query_plan_aggregation_bucket_top_k = 1;
 SELECT k, max(s) AS m FROM threshold_top_k GROUP BY k ORDER BY m DESC LIMIT 5 SETTINGS query_plan_aggregation_bucket_top_k = 0;
 
--- Shapes the optimization must not break (it is skipped for them, but the results must stay correct).
+-- These queries check the result with a filter, a tie breaker and totals.
 SELECT 'HAVING';
 SELECT k, count() AS c FROM threshold_top_k GROUP BY k HAVING c < 100 ORDER BY c DESC LIMIT 5 SETTINGS query_plan_aggregation_bucket_top_k = 1;
 

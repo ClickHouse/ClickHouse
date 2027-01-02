@@ -1,0 +1,6 @@
+CREATE TABLE oracle_table (`ID` Int64, `NAME` Nullable(String)) ENGINE = Oracle(\'127.0.0.1:1\', \'service\', \'employees\', \'user\', \'[HIDDEN]\') SETTINGS fetch_size = 100, read_write_timeout = 60
+Oracle
+SETTINGS connect_timeout = 3, fetch_size = 100)
+SETTINGS connect_timeout = 3, fetch_size = 100)
+oracle
+Oracle
