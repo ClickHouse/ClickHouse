@@ -104,7 +104,8 @@ public:
         LoadingStrictnessLevel mode,
         bool is_restore_from_backup = false,
         bool check_defaults_over_virtual_columns = true,
-        bool reject_always_failing_defaults = false);
+        bool reject_always_failing_defaults = false,
+        bool share_nested_offsets = true);
     static ConstraintsDescription
     getConstraintsDescription(
         const ASTExpressionList * constraints,

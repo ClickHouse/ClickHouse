@@ -2930,6 +2930,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         markContextForStoredDefinition(execution_context);
                         /// The analyzer expands an `ALIAS`: one set by this `ALTER` can read a column that a later command adds.
                         ColumnsDescription checked_columns = all_columns;
+                        /// A default stored by an older version can name `n` of independent `n.a`, `n.b`.
+                        checked_columns.setSharesNestedOffsets(true);
                         for (const auto & checked_column : all_columns)
                             if (new_default_columns.contains(checked_column.name) && checked_column.default_desc.kind == ColumnDefaultKind::Alias)
                                 checked_columns.modify(checked_column.name, [](ColumnDescription & description) { description.default_desc = {}; });
@@ -3254,12 +3256,15 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
+    /// A replayed `ALTER` was checked by its initiator.
+    const bool defaults_share_nested_offsets = isSecondaryDDLReplay(context) || table->sharesNestedOffsets();
     validateColumnsDefaultsAndGetSampleBlock(
         default_expr_list,
         all_columns.getAll(),
         context,
         insert_time_default_columns,
-        reject_always_failing_defaults);
+        reject_always_failing_defaults,
+        defaults_share_nested_offsets);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
     /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
@@ -3271,7 +3276,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             all_columns.getAll(),
             stored_defaults_context,
             insert_time_default_columns,
-            reject_always_failing_defaults);
+            reject_always_failing_defaults,
+            defaults_share_nested_offsets);
     }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
@@ -3281,7 +3287,13 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     {
         auto background_context = Context::createCopy(context);
         background_context->setAnalyzingBackgroundExpressions(true);
-        validateColumnsDefaultsAndGetSampleBlock(background_default_expr_list, all_columns.getAll(), background_context, {});
+        validateColumnsDefaultsAndGetSampleBlock(
+            background_default_expr_list,
+            all_columns.getAll(),
+            background_context,
+            /*insert_time_default_columns=*/{},
+            /*reject_always_failing_defaults=*/false,
+            defaults_share_nested_offsets);
     }
 }
 

@@ -524,7 +524,13 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
     {
         auto column_ttl_defaults = make_intrusive<ASTExpressionList>();
         column_ttl_defaults->children = expressions->column_ttl_defaults;
-        validateColumnsDefaultsAndGetSampleBlock(column_ttl_defaults, columns.getAll(), context);
+        validateColumnsDefaultsAndGetSampleBlock(
+            column_ttl_defaults,
+            columns.getAll(),
+            context,
+            /*insert_time_default_columns=*/{},
+            /*reject_always_failing_defaults=*/false,
+            columns.sharesNestedOffsets());
     }
 
     TTLTableDescription::getTTLForTableFromAST(expressions->table_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
@@ -832,6 +838,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     else
         columns = args.columns;
 
+    columns.setSharesNestedOffsets(MergeTreeSettings::sharesNestedOffsets(args.storage_def, context));
     metadata.setColumns(columns);
     metadata.setComment(args.comment);
 

@@ -55,11 +55,11 @@ EXPLAIN QUERY TREE SELECT n.c FROM (SELECT n FROM t_nested ARRAY JOIN n);
 
 DROP TABLE t_nested;
 
-SELECT '-- unused subcolumn with mismatched array sizes is not read, same as the top-level query';
+SELECT '-- share_nested_offsets = 0: the arrays are independent, so n is not a Nested';
 DROP TABLE IF EXISTS t_mismatch;
 CREATE TABLE t_mismatch (`n.a` Array(Int64), `n.b` Array(Int64), `n.c` Array(Int64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
 INSERT INTO t_mismatch VALUES ([1, 2], [3, 4], [5]), ([7], [8], [9, 10, 11]);
-SELECT n.a, n.b FROM t_mismatch ARRAY JOIN n ORDER BY 1;
-SELECT * FROM (SELECT n.a, n.b FROM t_mismatch ARRAY JOIN n) ORDER BY 1;
-SELECT * FROM (SELECT n.a, n.c FROM t_mismatch ARRAY JOIN n) ORDER BY 1; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT n.a, n.b FROM t_mismatch ARRAY JOIN n ORDER BY 1; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT * FROM (SELECT n.a, n.b FROM t_mismatch ARRAY JOIN n) ORDER BY 1; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT * FROM (SELECT n.a, n.c FROM t_mismatch ARRAY JOIN n) ORDER BY 1; -- { serverError UNKNOWN_IDENTIFIER }
 DROP TABLE t_mismatch;

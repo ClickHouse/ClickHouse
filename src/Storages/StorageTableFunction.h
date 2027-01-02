@@ -77,6 +77,12 @@ public:
     /// Reported by the table function itself, so that the check does not execute it.
     bool hasUnreplicatedTableDataOnDisk() const override { return has_unreplicated_table_data_on_disk; }
     bool supportsReplication() const override { return false; }
+    /// Answered without executing the table function: DDL asks it, while a read resolves it first in `getStorageSnapshot`.
+    bool sharesNestedOffsets() const override
+    {
+        auto storage = nestedIfResolved();
+        return !storage || storage->sharesNestedOffsets();
+    }
 
     /// A table function that has not been resolved yet holds no data and has started no background
     /// activity, so size and lock queries have a correct answer that does not require resolving it.

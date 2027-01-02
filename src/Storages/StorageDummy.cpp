@@ -44,6 +44,7 @@ StorageDummy::StorageDummy(
     : StorageWithCommonVirtualColumns(table_id_)
     , original_storage_snapshot(original_storage_snapshot_)
     , supports_replication(supports_replication_)
+    , share_nested_offsets(original_storage_snapshot_ ? original_storage_snapshot_->storage.sharesNestedOffsets() : columns_.sharesNestedOffsets())
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);

@@ -295,6 +295,7 @@ ColumnsDescription & ColumnsDescription::operator=(const ColumnsDescription & ot
     {
         columns = other.columns;
         subcolumns = other.subcolumns;
+        share_nested_offsets = other.share_nested_offsets;
         invalidateGetCache();
     }
     return *this;
@@ -306,6 +307,7 @@ ColumnsDescription & ColumnsDescription::operator=(ColumnsDescription && other) 
     {
         columns = std::move(other.columns);
         subcolumns = std::move(other.subcolumns);
+        share_nested_offsets = other.share_nested_offsets;
         /// Steal the cache from `other`: it is consistent with the columns we just moved.
         /// Lock `*this` only; `other` is moved-from and has no concurrent users by contract.
         std::lock_guard lock(get_cache_mutex);
@@ -1910,7 +1912,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     ContextPtr context,
     bool get_sample_block,
     const NameSet & insert_time_default_columns,
-    bool reject_always_failing_defaults)
+    bool reject_always_failing_defaults,
+    bool share_nested_offsets)
 {
     chassert(get_sample_block || !reject_always_failing_defaults);
     if (!default_expr_list || default_expr_list->children.empty())
@@ -1947,6 +1950,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     detectRecursiveDefaultCycles(default_expr_list, default_column_names);
 
     ColumnsDescription fake_column_descriptions(all_columns);
+    fake_column_descriptions.setSharesNestedOffsets(share_nested_offsets);
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
     auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
 
@@ -2026,7 +2030,8 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(
     ContextPtr context,
     bool get_sample_block,
     const NameSet & insert_time_default_columns,
-    bool reject_always_failing_defaults)
+    bool reject_always_failing_defaults,
+    bool share_nested_offsets)
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -2042,7 +2047,13 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(
     try
     {
         return validateDefaultsWithAnalyzer(
-            default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns, reject_always_failing_defaults);
+            default_expr_list,
+            all_columns,
+            context,
+            get_sample_block,
+            insert_time_default_columns,
+            reject_always_failing_defaults,
+            share_nested_offsets);
     }
     catch (Exception & ex)
     {
@@ -2061,7 +2072,8 @@ void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList &
         context,
         /*get_sample_block=*/false,
         insert_time_default_columns,
-        /*reject_always_failing_defaults=*/false);
+        /*reject_always_failing_defaults=*/false,
+        /*share_nested_offsets=*/true);
 }
 
 Block validateColumnsDefaultsAndGetSampleBlock(
@@ -2069,7 +2081,8 @@ Block validateColumnsDefaultsAndGetSampleBlock(
     const NamesAndTypesList & all_columns,
     ContextPtr context,
     const NameSet & insert_time_default_columns,
-    bool reject_always_failing_defaults)
+    bool reject_always_failing_defaults,
+    bool share_nested_offsets)
 {
     auto result = validateColumnsDefaultsAndGetSampleBlockImpl(
         default_expr_list,
@@ -2077,7 +2090,8 @@ Block validateColumnsDefaultsAndGetSampleBlock(
         context,
         /*get_sample_block=*/true,
         insert_time_default_columns,
-        reject_always_failing_defaults);
+        reject_always_failing_defaults,
+        share_nested_offsets);
     chassert(result.has_value());
     return std::move(*result);
 }

@@ -269,6 +269,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     const NamesAndTypesList & available_columns,
     const ContextPtr & context,
     bool build_subquery_sets,
+    bool share_nested_offsets,
     const std::optional<Names> & identifier_typo_hint_columns = {})
 {
     /// Ensure the AST is an expression list, because QueryNode projection expects a ListNode.
@@ -359,6 +360,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     }
 
     ColumnsDescription columns_description(columns_for_dummy);
+    columns_description.setSharesNestedOffsets(share_nested_offsets);
     auto storage = std::make_shared<StorageDummy>(StorageID{"_analyze_expression_db", "_analyze_expression_table"}, columns_description);
 
     /// `StorageDummy` adds its own `_table` and `_database` virtual columns.  They are not inputs of
@@ -655,9 +657,10 @@ ActionsDAG analyzeExpressionToActionsDAG(
     bool add_aliases,
     bool project_result,
     bool build_subquery_sets,
-    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets)
+    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets,
+    bool share_nested_offsets)
 {
-    auto core = buildExpressionCoreDAG(expression_ast, available_columns, context, build_subquery_sets);
+    auto core = buildExpressionCoreDAG(expression_ast, available_columns, context, build_subquery_sets, share_nested_offsets);
     if (unbuilt_subquery_sets)
         *unbuilt_subquery_sets = std::move(core.unbuilt_subquery_sets);
     auto & actions = core.actions;
@@ -760,10 +763,18 @@ ExpressionActionsPtr analyzeExpressionToActions(
     const ContextPtr & context,
     bool add_aliases,
     CompileExpressions compile_expressions,
-    bool build_subquery_sets)
+    bool build_subquery_sets,
+    bool share_nested_offsets)
 {
     auto dag = analyzeExpressionToActionsDAG(
-        expression_ast, available_columns, context, add_aliases, /* project_result */ true, build_subquery_sets);
+        expression_ast,
+        available_columns,
+        context,
+        add_aliases,
+        /* project_result */ true,
+        build_subquery_sets,
+        /* unbuilt_subquery_sets */ nullptr,
+        share_nested_offsets);
     /// Match ExpressionAnalyzer::getActions(add_aliases, remove_unused_result=true) which constructs
     /// ExpressionActions with project_inputs = add_aliases && remove_unused_result. With the default
     /// project_result=true in the DAG, remove_unused_result is effectively true here.
@@ -775,10 +786,11 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
     const NamesAndTypesList & available_columns,
     const ContextPtr & context,
     CompileExpressions compile_expressions,
-    const std::optional<Names> & identifier_typo_hint_columns)
+    const std::optional<Names> & identifier_typo_hint_columns,
+    bool share_nested_offsets)
 {
     auto core = buildExpressionCoreDAG(
-        expression_ast, available_columns, context, /* build_subquery_sets */ true, identifier_typo_hint_columns);
+        expression_ast, available_columns, context, /* build_subquery_sets */ true, share_nested_offsets, identifier_typo_hint_columns);
     auto & actions = core.actions;
 
     if (actions.getOutputs().empty() && core.ast_column_names_no_aliases.empty())

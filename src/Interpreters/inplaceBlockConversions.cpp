@@ -704,6 +704,7 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
+    fake_column_descriptions.setSharesNestedOffsets(columns.sharesNestedOffsets());
     /// The analyzer builds a `Nested` prefix (`n` for `n.a`, `n.b`) from these columns in their order, which must be the table's.
     for (const auto & column : columns)
         if (const auto * in_header = header.findByName(column.name))

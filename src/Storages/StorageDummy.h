@@ -37,6 +37,7 @@ public:
     }
 
     bool supportsSubcolumns() const override { return true; }
+    bool sharesNestedOffsets() const override { return share_nested_offsets; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
     bool canMoveConditionsToPrewhere() const override
     {
@@ -70,6 +71,7 @@ private:
     /// The original storage snapshot which is replaced during planning. See collectFiltersForAnalysis for example.
     StorageSnapshotPtr original_storage_snapshot;
     const bool supports_replication;
+    const bool share_nested_offsets;
 };
 
 class ReadFromDummy final : public SourceStepWithFilter

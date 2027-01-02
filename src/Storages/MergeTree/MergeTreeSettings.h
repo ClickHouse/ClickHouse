@@ -140,6 +140,8 @@ struct MergeTreeSettings
     static bool isReadonlySetting(const String & name);
     static void checkCanSet(std::string_view name, const Field & value);
     static bool isPartFormatSetting(const String & name);
+    /// The value of `share_nested_offsets` for a table with this definition, before the table exists. True for other engines.
+    static bool sharesNestedOffsets(const ASTStorage * storage_def, const ContextPtr & context);
 
     static bool isDiskSettingChanged(const SettingsChanges & old_changes, const SettingsChanges & new_changes);
     static void resolveDiskSetting(

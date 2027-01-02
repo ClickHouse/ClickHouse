@@ -192,6 +192,7 @@ class StorageProjectionSource final : public IStorage
 public:
     StorageProjectionSource(const ColumnsDescription & columns_description, VirtualColumnsDescription virtuals)
         : IStorage({DatabaseCatalog::SYSTEM_DATABASE, "one"})
+        , share_nested_offsets(columns_description.sharesNestedOffsets())
     {
         StorageInMemoryMetadata storage_metadata;
         storage_metadata.setColumns(columns_description);
@@ -208,7 +209,12 @@ public:
 
     bool supportsSubcolumns() const override { return true; }
 
+    bool sharesNestedOffsets() const override { return share_nested_offsets; }
+
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+
+private:
+    const bool share_nested_offsets;
 };
 
 /// Collects processed data from the projection pipeline into a single chunk,
@@ -657,6 +663,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     result.with_block_offset = result.sample_block.has(BlockOffsetColumn::name);
 
     ColumnsDescription metadata_columns;
+    metadata_columns.setSharesNestedOffsets(columns.sharesNestedOffsets());
     for (const auto & column_with_type_name : result.sample_block)
     {
         if (column_with_type_name.column && isColumnConst(*column_with_type_name.column))

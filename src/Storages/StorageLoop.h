@@ -32,6 +32,7 @@ namespace DB
         bool readsFromOtherTables() const override { return true; }
 
         bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return false; }
+        bool sharesNestedOffsets() const override { return inner_storage->sharesNestedOffsets(); }
 
     private:
         StoragePtr inner_storage;

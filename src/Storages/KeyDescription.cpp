@@ -192,7 +192,7 @@ KeyDescription KeyDescription::getKeyFromAST(
         /// `columns` and `virtuals`, so by default a typo may be resolved to any of them; a caller
         /// that accepts less narrows the suggestions down.
         auto analyzed = analyzeExpressionToActionsAndSampleBlock(
-            expr, all_columns, context, CompileExpressions::no, hint_columns);
+            expr, all_columns, context, CompileExpressions::no, hint_columns, columns.sharesNestedOffsets());
         /// In expression we also need to store source columns
         result.expression = std::move(analyzed.expression);
         /// In sample block we use just key columns

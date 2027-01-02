@@ -1,0 +1,15 @@
+A table with such a default loads, INSERT fails
+0
+UNKNOWN_IDENTIFIER
+The columns can be repaired one at a time
+1	[3]	['x','y']	[3]
+A table with such a projection loads without the projection, which can be dropped
+1
+0
+0
+1	[3]	['x','y']
+Merge resolves such an ALIAS with the setting of each table, not of the first one
+UNKNOWN_IDENTIFIER
+A table with such a key or skip index does not load
+UNKNOWN_IDENTIFIER
+UNKNOWN_IDENTIFIER

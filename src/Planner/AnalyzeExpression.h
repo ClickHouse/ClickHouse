@@ -38,6 +38,7 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 ///
 /// When `build_subquery_sets` is false and `unbuilt_subquery_sets` is not null, it receives the
 /// unbuilt sets, for a caller that plans a step to build them (see `addDelayedCreatingSetsStep`).
+/// `share_nested_offsets` is `ColumnsDescription::sharesNestedOffsets` of the table that `available_columns` belong to.
 ActionsDAG analyzeExpressionToActionsDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,
@@ -45,7 +46,8 @@ ActionsDAG analyzeExpressionToActionsDAG(
     bool add_aliases = false,
     bool project_result = true,
     bool build_subquery_sets = true,
-    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets = nullptr);
+    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets = nullptr,
+    bool share_nested_offsets = true);
 
 /// Same but returns ExpressionActionsPtr (wraps ActionsDAG in ExpressionActions).
 ExpressionActionsPtr analyzeExpressionToActions(
@@ -54,7 +56,8 @@ ExpressionActionsPtr analyzeExpressionToActions(
     const ContextPtr & context,
     bool add_aliases = false,
     CompileExpressions compile_expressions = CompileExpressions::no,
-    bool build_subquery_sets = true);
+    bool build_subquery_sets = true,
+    bool share_nested_offsets = true);
 
 struct AnalyzedExpressionWithSampleBlock
 {
@@ -82,6 +85,7 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
     const NamesAndTypesList & available_columns,
     const ContextPtr & context,
     CompileExpressions compile_expressions = CompileExpressions::no,
-    const std::optional<Names> & identifier_typo_hint_columns = {});
+    const std::optional<Names> & identifier_typo_hint_columns = {},
+    bool share_nested_offsets = true);
 
 }

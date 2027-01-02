@@ -1771,7 +1771,11 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     for (const auto & row_policy : row_policy_filter_ptr->policies)
                         modified_context->getQueryContext()->addUsedRowPolicy(row_policy->getFullName().toString());
 
-                row_policy_data_opt = RowPolicyData(row_policy_filter_ptr, storage_metadata_snapshot, modified_context);
+                row_policy_data_opt = RowPolicyData(
+                    row_policy_filter_ptr,
+                    storage_metadata_snapshot,
+                    modified_context,
+                    nested_storage_snapshot->storage.sharesNestedOffsets());
                 row_policy_data_opt->extendNames(real_column_names);
                 for (auto & required_column : row_policy_data_opt->getRequiredColumnsNames())
                     child_dependency_names.insert(std::move(required_column));
@@ -1794,14 +1798,16 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             ///    path, corrupting the cache).
             /// The cache key includes the database name because getModifiedQueryInfo injects
             /// a _database constant into the query tree (analyzer path), so tables in
-            /// different databases must not share cached entries.
+            /// different databases must not share cached entries. It includes `sharesNestedOffsets`
+            /// because the ALIAS columns of a child table are resolved with it.
             bool can_cache = query_info.table_expression
                 && !row_policy_data_opt
                 && common_processed_stage == QueryProcessingStage::FetchColumns
                 && !storage->readRequiresAnalyzedQuery()
                 && !storage->isView();
             auto structure_key = can_cache
-                ? (std::get<0>(table) + "\n" + storage_metadata_snapshot->getColumns().toString(false))
+                ? (std::get<0>(table) + "\n" + (nested_storage_snapshot->storage.sharesNestedOffsets() ? "1" : "0") + "\n"
+                   + storage_metadata_snapshot->getColumns().toString(false))
                 : String{};
             auto cache_it = can_cache ? query_info_cache.find(structure_key) : query_info_cache.end();
 
@@ -2810,7 +2816,8 @@ bool occursOutsideLambdaArguments(const ASTPtr & ast, const String & name, const
 
 ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter_ptr,
     StorageMetadataPtr storage_metadata,
-    ContextPtr local_context)
+    ContextPtr local_context,
+    bool share_nested_offsets)
     : storage_metadata_snapshot(std::move(storage_metadata))
 {
     auto storage_columns = storage_metadata_snapshot->getColumns();
@@ -2857,7 +2864,14 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
     /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
     /// `addStorageFilter` build it as an ordered set and prune granules.
     actions_dag = analyzeExpressionToActionsDAG(
-        expr, needed_columns, local_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
+        expr,
+        needed_columns,
+        local_context,
+        /* add_aliases */ false,
+        /* project_result */ true,
+        /* build_subquery_sets */ false,
+        &subquery_sets,
+        share_nested_offsets);
 
     /// The filter column is dropped from the stream after filtering, so it must be a dedicated
     /// column that does not coincide with a data column. Wrap the policy predicate in a

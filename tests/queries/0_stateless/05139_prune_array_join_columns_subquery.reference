@@ -248,10 +248,4 @@ QUERY id: 0
                         COLUMN id: 16, column_name: n.a, result_type: Array(Int64), source_id: 10
                         COLUMN id: 17, column_name: n.b, result_type: Array(Int64), source_id: 10
                         COLUMN id: 18, column_name: n.c, result_type: Array(Int64), source_id: 10
--- unused subcolumn with mismatched array sizes is not read, same as the top-level query
-1	3
-2	4
-7	8
-1	3
-2	4
-7	8
+-- share_nested_offsets = 0: the arrays are independent, so n is not a Nested

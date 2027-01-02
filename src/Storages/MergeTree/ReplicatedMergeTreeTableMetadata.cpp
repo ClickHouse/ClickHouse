@@ -525,6 +525,7 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
 {
     StorageInMemoryMetadata new_metadata = old_metadata;
     new_metadata.columns = new_columns;
+    new_metadata.columns.setSharesNestedOffsets(old_metadata.columns.sharesNestedOffsets());
     const bool columns_changed = new_metadata.columns != old_metadata.columns;
 
     if (!empty())
@@ -574,13 +575,13 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
         }
 
         if (skip_indices_changed)
-            new_metadata.secondary_indices = IndicesDescription::parse(new_skip_indices, new_columns, new_metadata.escape_index_filenames, context);
+            new_metadata.secondary_indices = IndicesDescription::parse(new_skip_indices, new_metadata.columns, new_metadata.escape_index_filenames, context);
 
         if (constraints_changed)
             new_metadata.constraints = ConstraintsDescription::parse(new_constraints);
 
         if (projections_changed)
-            new_metadata.projections = ProjectionsDescription::parse(new_projections, new_columns, &new_metadata.partition_key, context);
+            new_metadata.projections = ProjectionsDescription::parse(new_projections, new_metadata.columns, &new_metadata.partition_key, context);
 
         if (ttl_table_changed)
         {

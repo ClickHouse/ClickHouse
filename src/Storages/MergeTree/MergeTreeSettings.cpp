@@ -20,11 +20,13 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 
 #include <cmath>
+#include <ranges>
 #include <boost/program_options.hpp>
 #include <fmt/ranges.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 
 #include "config.h"
@@ -4248,5 +4250,21 @@ void MergeTreeSettings::checkCanSet(std::string_view name, const Field & value)
 bool MergeTreeSettings::isPartFormatSetting(const String & name)
 {
     return name == "min_bytes_for_wide_part" || name == "min_rows_for_wide_part" || name == "min_level_for_wide_part";
+}
+
+bool MergeTreeSettings::sharesNestedOffsets(const ASTStorage * storage_def, const ContextPtr & context)
+{
+    if (!storage_def || !storage_def->engine || !storage_def->engine->name.ends_with("MergeTree"))
+        return true;
+
+    /// The last value wins, as in `applyChanges`.
+    if (storage_def->settings)
+        for (const auto & change : storage_def->settings->changes | std::views::reverse)
+            if (resolveName(change.name) == "share_nested_offsets")
+                return castValueUtil(change.name, change.value).safeGet<bool>();
+
+    const bool replicated = storage_def->engine->name.starts_with("Replicated");
+    const auto & server_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
+    return server_settings[MergeTreeSetting::share_nested_offsets];
 }
 }

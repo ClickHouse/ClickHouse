@@ -377,7 +377,10 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
         expr_list,
         columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
         context,
-        true);
+        /* add_aliases */ true,
+        CompileExpressions::no,
+        /* build_subquery_sets */ true,
+        columns.sharesNestedOffsets());
 
     sample_block = expression->getSampleBlock();
 }
