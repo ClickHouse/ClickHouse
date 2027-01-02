@@ -5,7 +5,7 @@ SET serialize_query_plan = 1, prefer_localhost_replica = 0;
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (id UInt64, status String, flag UInt8, version UInt64) ENGINE = ReplacingMergeTree(version) ORDER BY id;
 SYSTEM STOP MERGES t;
-INSERT INTO t VALUES (1, 'new', 1, 1), (2, 'new', 1, 1), (3, 'new', 1, 1);
+INSERT INTO t VALUES (1, 'new', 1, 1), (2, 'new', 1, 1), (3, 'new', 1, 1), (4, 'paid', 0, 1);
 -- the new version of row 1 does not pass the conditions
 INSERT INTO t VALUES (1, 'paid', 0, 2);
 
@@ -35,7 +35,7 @@ SELECT 'row policy', count() FROM cluster('test_shard_localhost', currentDatabas
 DROP TABLE IF EXISTS t_merge;
 CREATE TABLE t_merge AS t ENGINE = Merge(currentDatabase(), '^t$');
 SELECT count() FROM cluster('test_shard_localhost', currentDatabase(), t_merge) FINAL PREWHERE status = 'new'; -- { serverError ILLEGAL_PREWHERE }
-SELECT count() FROM remote('127.0.0.2', merge(currentDatabase(), '^t$')) FINAL PREWHERE status = 'new'; -- { serverError ILLEGAL_PREWHERE }
+SELECT count() FROM remote('127.0.0.2', merge({CLICKHOUSE_DATABASE:String}, '^t$')) FINAL PREWHERE status = 'new'; -- { serverError ILLEGAL_PREWHERE }
 
 DROP ROW POLICY policy ON mv;
 DROP TABLE t_merge, mv, src, t_dist, t;
