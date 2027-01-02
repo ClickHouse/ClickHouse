@@ -59,7 +59,6 @@ struct SortCursorImpl
         UInt8 index_size = 0;
         bool dictionary_has_null = false;
         const IColumn * dictionary_values = nullptr;
-        /// `SortColumnOrder::direction` and `SortColumnOrder::nulls_direction` of the sort column.
         int direction = 1;
         int nulls_direction = 1;
     };
@@ -682,8 +681,8 @@ template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursorWit
 /// algorithms: Replacing/Summing/Aggregating/Collapsing/VersionedCollapsing/Graphite).
 /// Mirrors the cursor selection in `SortQueueVariants`: a single-column description without
 /// a collation would get a specialized cursor with a cheap comparator there, so such merges
-/// should keep the heap container even though the cursor type says otherwise. The same holds for
-/// a single `Tuple` column, which `SortQueueVariants` merges through the generic `SortCursor`.
+/// should keep the heap container even though the cursor type says otherwise.
+/// A single `Tuple` column keeps the heap too, although it is merged through the generic `SortCursor`.
 inline bool sortDescriptionCompareIsExpensive(const PositionalSortDescription & description)
 {
     if (description.size() > 1)
