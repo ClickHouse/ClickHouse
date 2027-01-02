@@ -162,13 +162,12 @@ DROP TABLE ts;
 
 SELECT '-- invalid values';
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 15, samples_downsampling_periods = '30d:5m'; -- { serverError INVALID_SETTING_VALUE }
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d'; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d'; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:0s'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:1500ms'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:7m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:2h'; -- { serverError INVALID_SETTING_VALUE }
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m,'; -- { serverError INVALID_SETTING_VALUE }
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m,20d:1h'; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m,'; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m,60d:12m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '4d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:5m'

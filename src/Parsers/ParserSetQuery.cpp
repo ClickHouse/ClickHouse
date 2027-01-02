@@ -115,17 +115,35 @@ static bool isMapFunction(IParser::Pos pos)
     return pos->type == TokenType::OpeningRoundBracket;
 }
 
-class ParserLiteralOrMap : public IParserBase
+class ParserSettingValue : public IParserBase
 {
 public:
 protected:
-    [[nodiscard]] const char * getName() const override { return "literal or map"; }
+    [[nodiscard]] const char * getName() const override { return "setting value"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override
     {
         {
             ParserLiteral literal;
             if (literal.parse(pos, node, expected))
                 return true;
+        }
+
+        /// An array of literals: `['a', 'b']`.
+        if (pos->type == TokenType::OpeningSquareBracket)
+        {
+            /// `ParserArrayOfLiterals` does not accept an empty array.
+            Pos after_opening_bracket = pos;
+            ++after_opening_bracket;
+            if (after_opening_bracket->type == TokenType::ClosingSquareBracket)
+            {
+                pos = after_opening_bracket;
+                ++pos;
+                node = make_intrusive<ASTLiteral>(Array{});
+                return true;
+            }
+
+            ParserArrayOfLiterals array_of_literals;
+            return array_of_literals.parse(pos, node, expected);
         }
 
         /// A map is written either as `{'key': 'value', ...}`
@@ -225,7 +243,7 @@ static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Ex
 /// Parse a value written as a call of the function `disk`: SETTINGS disk = disk(type = 's3', path = '', ...)
 static bool parseDiskFunction(IParser::Pos & pos, Field & value, Expected & expected)
 {
-    /// `map(...)` is read by `ParserLiteralOrMap`. It is not tried as a function here,
+    /// `map(...)` is read by `ParserSettingValue`. It is not tried as a function here,
     /// so that a mistake inside of it is reported where it is, and not at the end of the function call.
     if (isMapFunction(pos))
         return false;
@@ -246,7 +264,7 @@ static bool parseDiskFunction(IParser::Pos & pos, Field & value, Expected & expe
 bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & pos, Expected & expected)
 {
     ParserCompoundIdentifier name_p;
-    ParserLiteralOrMap literal_or_map_p;
+    ParserSettingValue value_p;
     ParserToken s_eq(TokenType::Equals);
     ParserSetQuery set_p(true);
 
@@ -265,7 +283,7 @@ bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & p
         return true;
     }
 
-    if (!literal_or_map_p.parse(pos, value, expected))
+    if (!value_p.parse(pos, value, expected))
         return false;
 
     tryGetIdentifierNameInto(name, change.name);
@@ -278,7 +296,7 @@ bool ParserSetQuery::parseNameValuePairWithParameterOrDefault(
     SettingChange & change, String & default_settings, ParserSetQuery::Parameter & parameter, IParser::Pos & pos, Expected & expected, bool enable_shorthand_syntax)
 {
     ParserCompoundIdentifier name_p;
-    ParserLiteralOrMap value_p;
+    ParserSettingValue value_p;
     ParserToken s_eq(TokenType::Equals);
 
     ASTPtr node;
@@ -387,7 +405,7 @@ bool ParserSetQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             ParserToken eq(TokenType::Equals);
             eq.ignore(pos, expected); // optional, for PostgreSQL compatibility
             ASTPtr value_node;
-            ParserLiteralOrMap literal_parser;
+            ParserSettingValue literal_parser;
 
             if (!literal_parser.parse(pos, value_node, expected))
                 return false;
