@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/TypeTree.h>
+#include <Common/ByteMatchMask.h>
 #include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/isValidUTF8.h>
@@ -23,6 +24,8 @@
 #include <base/scope_guard.h>
 
 #include <Common/logger_useful.h>
+
+#include <bit>
 
 namespace DB
 {
@@ -140,15 +143,91 @@ namespace JSONUtils
         return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size);
     }
 
+    /// For `skipRowForJSONEachRowImpl` inside a row (`balance` > 0): passes the whole 64-byte blocks left in the buffer and updates
+    /// `quotes` and `balance` as its loop does. Returns true if the row ends, `in` is after the end then.
+    template <const char opening_bracket, const char closing_bracket>
+    static bool skipBlocksOfRow(ReadBuffer & in, bool & quotes, Int64 & balance)
+    {
+        char * pos = in.position();
+        const char * const end = in.buffer().end();
+        /// All ones if the block starts inside a string.
+        UInt64 starts_in_string = quotes ? ~UInt64{0} : 0;
+        UInt64 prev_escaped = 0;
+
+        for (; end - pos >= 64; pos += 64)
+        {
+            const UInt64 backslashes = byteMatchMask64(pos, '\\');
+            const UInt64 quote_bytes = byteMatchMask64(pos, '"');
+            const bool whole_block_in_string = starts_in_string && !(backslashes | quote_bytes);
+            UInt64 openings = whole_block_in_string ? 0 : byteMatchMask64(pos, opening_bracket);
+            UInt64 closings = whole_block_in_string ? 0 : byteMatchMask64(pos, closing_bracket);
+
+            if (!(backslashes | quote_bytes | openings | closings))
+            {
+                /// A long string or a run of numbers: the search of the next symbol in the loop passes it faster.
+                pos += 64;
+                prev_escaped = 0;
+                break;
+            }
+
+            const UInt64 escaped = escapedBytesMask(backslashes, prev_escaped);
+            const UInt64 in_string = prefixXor(quote_bytes & ~escaped) ^ starts_in_string;
+            openings &= ~(in_string | escaped);
+            closings &= ~(in_string | escaped);
+
+            if (balance > std::popcount(closings))
+            {
+                balance += std::popcount(openings) - std::popcount(closings);
+            }
+            else
+            {
+                for (UInt64 brackets = openings | closings; brackets; brackets &= brackets - 1)
+                {
+                    const int i = std::countr_zero(brackets);
+                    balance += ((openings >> i) & 1) ? 1 : -1;
+                    if (balance == 0)
+                    {
+                        in.position() = pos + i + 1;
+                        quotes = false;
+                        return true;
+                    }
+                }
+            }
+
+            starts_in_string = static_cast<UInt64>(static_cast<Int64>(in_string) >> 63);
+        }
+
+        /// If the last byte is a backslash, the loop handles it with the byte it escapes, which can be in the next buffer.
+        in.position() = pos - prev_escaped;
+        quotes = starts_in_string != 0;
+        return false;
+    }
+
     template <const char opening_bracket, const char closing_bracket>
     void skipRowForJSONEachRowImpl(ReadBuffer & in)
     {
+        static constexpr size_t min_row_bytes_for_blocks = 16;
+
         /// Signed: a stray closing bracket in malformed input takes the depth below zero, and the
         /// `balance == 0` test below then behaves as it did when this wrapped.
         Int64 balance = 0;
         bool quotes = false;
+        const size_t row_start = in.count();
+
+        /// The usual first byte of a row: no search for it.
+        if (!in.eof() && *in.position() == opening_bracket)
+        {
+            ++in.position();
+            balance = 1;
+        }
+
         while (!in.eof())
         {
+            /// Not for a short row: the masks would be mostly of the next rows.
+            if (quotes && balance > 0 && in.count() - row_start >= min_row_bytes_for_blocks
+                && skipBlocksOfRow<opening_bracket, closing_bracket>(in, quotes, balance))
+                return;
+
             if (quotes)
             {
                 auto * pos = find_first_symbols<'\\', '"'>(in.position(), in.buffer().end());
