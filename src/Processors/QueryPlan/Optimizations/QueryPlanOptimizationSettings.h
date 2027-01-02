@@ -200,6 +200,7 @@ struct QueryPlanOptimizationSettings
     bool distributed_plan_can_share_subplan_results = false;
     bool push_limit_by_into_sort;
     bool push_down_limit_below_limit_by;
+    bool window_top_k_prefilter;
 
     /// --- Third-pass optimizations (Processors/QueryPlan/QueryPlan.cpp)
     bool build_sets = true; /// this one doesn't have a corresponding setting

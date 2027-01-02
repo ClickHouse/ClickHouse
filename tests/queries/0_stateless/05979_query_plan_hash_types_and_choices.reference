@@ -4,6 +4,7 @@ different_lazy_materialization	2	2	0
 different_prewhere	2	2	0
 different_rollup_cube	2	2	0
 different_shared_constant	2	2	0
+different_window_top_k_prefilter	2	2	0
 same_decimal_precision	2	1	0
 same_decimal_scale	2	1	0
 same_final	2	1	0
@@ -14,3 +15,4 @@ same_rollup	2	1	0
 same_shared_constant_rewritten	2	1	0
 same_time_precision	2	1	0
 same_time_zone	2	1	0
+same_window_top_k_prefilter	2	1	0
