@@ -202,6 +202,13 @@ private:
 
     MultiVersion<BlocksWithCounts> data;
 
+    /// The column sizes of one state of the data. Computing them walks every block, and the planner asks for them
+    /// in every query with a filter. The state is held weakly, so that the cache does not keep replaced data alive.
+    /// The cache outlives the query that fills it, so it is the server's memory (see `ServerOwnedMemoryScope`).
+    mutable std::mutex column_sizes_mutex;
+    mutable std::weak_ptr<const BlocksWithCounts> column_sizes_data TSA_GUARDED_BY(column_sizes_mutex);
+    mutable std::shared_ptr<const ColumnSizeByName> column_sizes TSA_GUARDED_BY(column_sizes_mutex);
+
     mutable std::mutex mutex;
 
     bool delay_read_for_global_subqueries = false;
