@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <optional>
 #include <Core/Types.h>
 #include <Core/NamesAndTypes.h>
@@ -356,6 +357,8 @@ public:
     /// So the REST catalog is transactional.
     /// The Glue catalog does not support such operation.
     [[nodiscard]] virtual bool isTransactional() const { return false; }
+
+    virtual void setVendedCredentialsCacheTTL(std::chrono::seconds /*ttl*/) {}
 
     /// Asks the catalog for the credentials for writes. `nullptr` if it does not vend separate ones, so the credentials of
     /// `TableMetadata` are for writes too. Throws if the catalog vends separate ones, but gave none for this table.

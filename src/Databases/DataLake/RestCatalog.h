@@ -10,7 +10,12 @@
 #include <IO/HTTPHeaderEntries.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Interpreters/Context_fwd.h>
+#include <base/defines.h>
+#include <chrono>
 #include <filesystem>
+#include <map>
+#include <mutex>
+#include <optional>
 #include <unordered_set>
 #include <Poco/JSON/Object.h>
 
@@ -24,6 +29,18 @@ namespace DataLake
 
 /// Parses "Name: value" into a header entry.
 DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header);
+
+/// Vended credentials of a table as they are parsed from a response of the catalog, and kept in the cache.
+struct VendedStorageCredentials
+{
+    std::optional<DB::StorageCredentials> credentials;
+    std::string endpoint;
+    /// Until when the credentials may be reused from the cache. Unlike `StorageCredentials::expires_at`, the epoch if
+    /// the credentials are temporary but their expiration is not known, so that they are not cached.
+    std::optional<std::chrono::system_clock::time_point> expires_at;
+    std::string table_uuid{};
+    std::string location{};
+};
 
 class RestCatalog : public ICatalog, public DB::WithContext
 {
@@ -109,8 +126,14 @@ public:
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
     /// Loads the table again to get new vended credentials. `std::nullopt` if the catalog gives none.
-    std::optional<DB::StorageCredentials> fetchVendedCredentials(const String & namespace_name, const String & table_name) const;
+    /// Throws if the table UUID or its location are not the expected ones, if they are given.
+    std::optional<DB::StorageCredentials> fetchVendedCredentials(
+        const String & namespace_name,
+        const String & table_name,
+        const std::optional<String> & expected_table_uuid = std::nullopt,
+        const std::optional<String> & expected_location = std::nullopt) const;
 
+    void setVendedCredentialsCacheTTL(std::chrono::seconds ttl) override;
     void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
 
     struct Config
@@ -199,6 +222,17 @@ protected:
     const DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode;
     mutable MultiVersion<AccessToken> access_token;
 
+    static constexpr size_t credentials_cache_cleanup_threshold = 1000;
+
+    static constexpr std::chrono::seconds credentials_expiry_safety_window{60};
+    mutable std::mutex credentials_cache_mutex;
+    std::chrono::seconds vended_credentials_cache_ttl TSA_GUARDED_BY(credentials_cache_mutex){std::chrono::seconds::zero()};
+
+    mutable std::map<std::pair<std::string, std::string>, VendedStorageCredentials> credentials_cache
+        TSA_GUARDED_BY(credentials_cache_mutex);
+    /// Cache size at which expired entries are purged; doubles with the live size to keep insertion amortized O(log n).
+    mutable size_t credentials_cache_next_cleanup_size TSA_GUARDED_BY(credentials_cache_mutex) = credentials_cache_cleanup_threshold;
+
     Poco::Net::HTTPBasicCredentials credentials{};
 
     /// `catalog_state` is the snapshot the caller derived the endpoint from, so that one
@@ -249,7 +283,8 @@ protected:
     bool getTableMetadataImpl(
         const std::string & namespace_name,
         const std::string & table_name,
-        TableMetadata & result) const;
+        TableMetadata & result,
+        bool allow_credentials_cache = true) const;
 
     /// Load catalog config (special http handler) utilizing information from catalog_state and auth_headers.
     /// `catalog_state.config` must not have a `uri`: the config is always requested from `base_url`.
@@ -271,7 +306,17 @@ protected:
 
     class VendedCredentialsSource;
 
-    std::pair<std::optional<DB::StorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
+    VendedStorageCredentials getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
+
+    /// Returns nothing if `state_snapshot` is no longer the current state.
+    std::optional<VendedStorageCredentials> tryGetCachedCredentials(
+        const std::string & namespace_name, const std::string & table_name, const CatalogStateVersion & state_snapshot) const;
+
+    void cacheCredentials(
+        const std::string & namespace_name,
+        const std::string & table_name,
+        const VendedStorageCredentials & parsed,
+        const CatalogStateVersion & state_snapshot) const;
 
     AccessToken retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const;
 

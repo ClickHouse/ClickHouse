@@ -35,6 +35,7 @@
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
@@ -588,9 +589,19 @@ public:
     {
         /// A storage that uses the server's identity follows the restriction of the accessing session
         /// (see `AzureObjectStorage::applyNewSettings`), so a cached engine is rebuilt when it changes.
+        /// Catalog-vended SAS tokens rotate (see `AzureObjectStorage::tryRefreshCredentialsViaCallback`), and the engine
+        /// keeps the token it was built with, so a rotation must rebuild it as well.
+        const auto connection_params = object_storage->getAzureBlobStorageConnectionParams();
         SipHash hash;
-        hash.update(object_storage->getAzureBlobStorageConnectionParams()->forbid_implicit_credentials);
+        hash.update(connection_params->forbid_implicit_credentials);
+        hash.update(connection_params->endpoint.sas_auth);
         return hash.get128();
+    }
+
+    bool refreshCredentials() override
+    {
+        auto * azure_object_storage = dynamic_cast<DB::AzureObjectStorage *>(object_storage.get());
+        return azure_object_storage && azure_object_storage->tryRefreshCredentialsViaCallback();
     }
 
     /// The Azure object storage resolves a key inside the container and the endpoint prefix of the table. The table's

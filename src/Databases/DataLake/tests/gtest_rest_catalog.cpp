@@ -996,6 +996,22 @@ TEST(RestCatalog, VendedCredentialsHaveExpiration)
     }
 }
 
+TEST(RestCatalog, CredentialsRefreshRejectsChangedLocation)
+{
+    RestCatalogTestServer server(CatalogShape::TopLevelTable);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context, DB::DatabaseDataLakeSnapshotLoadingMode::REFS);
+
+    /// The same location (up to a trailing slash) is accepted.
+    EXPECT_FALSE(catalog->fetchVendedCredentials("namespace", "snapshots_table", std::nullopt, "s3://bucket/snapshots_table/"));
+
+    /// The storage was built for another location: credentials vended for the new one must not be handed to it.
+    EXPECT_THROW(
+        (void)catalog->fetchVendedCredentials("namespace", "snapshots_table", std::nullopt, "s3://bucket/old_location"),
+        DB::Exception);
+}
+
 TEST(RestCatalog, LoadTableFollowsSnapshotLoadingModeOfCatalogConfig)
 {
     /// The catalog's `overrides` win over the setting, which wins over the catalog's `defaults`.

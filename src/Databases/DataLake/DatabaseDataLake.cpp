@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <limits>
 #include <memory>
 #include <Databases/DataLake/DatabaseDataLake.h>
 #include <Access/ContextAccess.h>
@@ -104,6 +106,7 @@ namespace DatabaseDataLakeSetting
     extern const DatabaseDataLakeSettingsString oauth_server_uri;
     extern const DatabaseDataLakeSettingsBool oauth_server_use_request_body;
     extern const DatabaseDataLakeSettingsBool vended_credentials;
+    extern const DatabaseDataLakeSettingsUInt64 vended_credentials_cache_ttl;
     extern const DatabaseDataLakeSettingsString aws_access_key_id;
     extern const DatabaseDataLakeSettingsSecretString aws_secret_access_key;
     extern const DatabaseDataLakeSettingsString region;
@@ -675,6 +678,16 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
         rest_catalog->setVendedCredentials(settings[DatabaseDataLakeSetting::vended_credentials].value);
     else if (auto unity_catalog = std::dynamic_pointer_cast<DataLake::UnityV2Catalog>(catalog))
         unity_catalog->setVendedCredentials(settings[DatabaseDataLakeSetting::vended_credentials].value);
+
+    /// The catalog is rebuilt whenever the database settings change (see `getCatalog`), so applying the TTL here is enough.
+    if (catalog)
+    {
+        /// The setting is `UInt64`, but `std::chrono::seconds` is signed: clamp huge values instead of letting them wrap to negative
+        /// (which the catalog would treat as "caching disabled").
+        const UInt64 ttl_seconds = settings[DatabaseDataLakeSetting::vended_credentials_cache_ttl].value;
+        constexpr auto max_ttl_seconds = static_cast<UInt64>(std::numeric_limits<std::chrono::seconds::rep>::max());
+        catalog->setVendedCredentialsCacheTTL(std::chrono::seconds(static_cast<std::chrono::seconds::rep>(std::min(ttl_seconds, max_ttl_seconds))));
+    }
 
     return catalog;
 }
@@ -2781,6 +2794,7 @@ The following settings are supported:
 | `storage_endpoint`      | Endpoint URL for the underlying storage. If it is not set, an S3 table uses the endpoint that the catalog vends with the table (with `vended_credentials`), or else the `s3.endpoint` from the `overrides` or `defaults` of the Iceberg REST catalog configuration. |
 | `oauth_server_uri`      | URI of the OAuth2 authorization server for authentication                               |
 | `vended_credentials`    | Boolean indicating whether to use vended credentials from the catalog (supports AWS S3 and Azure ADLS Gen2) |
+| `vended_credentials_cache_ttl` | Maximum cache entry lifetime (in seconds) for vended credentials (REST catalogs only). Default `300`; `0` disables caching. |
 | `aws_access_key_id`     | AWS access key ID for S3/Glue access (if not using vended credentials)                  |
 | `aws_secret_access_key` | AWS secret access key for S3/Glue access (if not using vended credentials)              |
 | `aws_role_arn`          | ARN of the IAM role to assume for AWS/Glue access. When set, ClickHouse uses AWS STS `AssumeRole` with base credentials from `aws_access_key_id` and `aws_secret_access_key` when both are provided, or from the default AWS credential chain otherwise (the role must trust the identity the server runs under). |
