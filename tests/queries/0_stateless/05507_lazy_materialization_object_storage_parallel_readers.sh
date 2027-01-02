@@ -47,6 +47,8 @@ WIDE="SELECT k, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10 FROM ${TABLE} ORDER BY t
 NESTED="SELECT k, t FROM ${TABLE} ORDER BY ts, k LIMIT 100"
 ARRAY="SELECT k, a FROM ${TABLE} ORDER BY ts, k LIMIT 100"
 MAP="SELECT k, m FROM ${TABLE} ORDER BY ts, k LIMIT 100"
+# A sort by the keys of `m` reads only them (1 leaf column) in the main pass.
+MAP_KEYS="SELECT k, t FROM ${TABLE} ORDER BY cityHash64(m.keys), k LIMIT 100"
 
 # No limit on the LIMIT of lazy materialization; `max_threads` is lowered neither when the server is short of free memory
 # nor to the fair share of CPU slots of a busy server (`max_threads = 16` is `auto` on a server with 16 cores).
@@ -100,6 +102,7 @@ for threads in 04 16; do
 done
 run_counted 16_array 16 "$ARRAY"
 run_counted 16_map 16 "$MAP"
+run_counted 16_map_keys 16 "$MAP_KEYS"
 # The ratio lowers the stream budget of the main read as `max_streams_for_files_processing_in_cluster_functions` does in
 # `*Cluster` functions (both arrive as the `num_streams` of the read step), so no cluster is needed.
 run_counted 16_narrow_streams 16 "$NARROW" --max_streams_to_max_threads_ratio=0.25
