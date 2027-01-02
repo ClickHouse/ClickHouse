@@ -63,7 +63,8 @@ inline UInt64 adaptiveSumBoundToKey(UInt64 bound, bool signed_keys)
     return std::min<UInt64>(bound, std::numeric_limits<Int64>::max()) + (1ULL << 63);
 }
 
-/// A producer's bins for top-K pruning. Narrow row counters keep the bins in cache. A saturated counter
+/// A producer's bins for top-K pruning. Narrow row counters keep the bins in cache: a byte per bin takes the
+/// rows and moves them to the wider counter of the bin when it would overflow. A saturated counter
 /// leaves its bin unbounded so the merge cannot discard a group by undercounting it. For `min`, `max`
 /// and `avg`, each bin holds the best rank seen so far. These ranks take 64 bits, so there are fewer bins
 /// (see `adaptive_extreme_bin_shift`).
@@ -77,7 +78,10 @@ public:
     {
         chassert(!isAllocated());
         if (bound == BucketTopK::Bound::Count)
+        {
             row_counts = std::make_unique<UInt16[]>(adaptive_count_bins);
+            recent_rows = std::make_unique<UInt8[]>(adaptive_count_bins);
+        }
         else if (bound == BucketTopK::Bound::Maximum)
             extremes = std::make_unique<UInt64[]>(adaptive_extreme_bins);
         else
@@ -140,8 +144,11 @@ public:
     {
         UInt64 rows = 0;
         for (size_t bin = 0; bin < adaptive_count_bins; ++bin)
-            if (row_counts[bin] < bound && row_counts[bin] != std::numeric_limits<UInt16>::max())
-                rows += row_counts[bin];
+        {
+            const UInt16 count = rowCount(bin);
+            if (count < bound && count != std::numeric_limits<UInt16>::max())
+                rows += count;
+        }
         return rows;
     }
 
@@ -150,33 +157,74 @@ public:
     void appendNonEmpty(std::vector<UInt64> & counts) const
     {
         for (size_t bin = 0; bin < adaptive_count_bins; ++bin)
-            if (row_counts[bin])
-                counts.push_back(row_counts[bin]);
+            if (const UInt16 count = rowCount(bin))
+                counts.push_back(count);
     }
 
     /// Adds the rows of a contribution to the bin of its group's hash.
     ALWAYS_INLINE void add(UInt64 hash, UInt64 contribution)
     {
-        UInt16 & bin = row_counts[adaptiveCountBin(hash)];
-        bin = static_cast<UInt16>(std::min<UInt64>(UInt64{bin} + contribution, std::numeric_limits<UInt16>::max()));
+        addRows(recent_rows.get(), row_counts.get(), hash, contribution);
+    }
+
+    /// Adds the rows of `size` records: `multiplicities[i]` rows for record `i`, or one row each when
+    /// `multiplicities` is null.
+    void addBatch(const UInt64 * hashes, const UInt32 * multiplicities, size_t size)
+    {
+        /// A store through `UInt8 *` may alias the members, so the loop keeps the pointers in locals.
+        UInt8 * const recent = recent_rows.get();
+        UInt16 * const counts = row_counts.get();
+        for (size_t i = 0; i < size; ++i)
+            addRows(recent, counts, hashes[i], multiplicities ? multiplicities[i] : 1);
     }
 
     /// Takes `rows` rows out of the bin of `hash`. The caller guarantees that `add` put them there. A
-    /// saturated bin holds an unknown number of rows, so it stays saturated. Any other bin never saturated,
-    /// so it holds every row added to it, and the rows come out exactly.
+    /// saturated counter may have lost rows, so it stays saturated. Any other bin holds every row added to it, and
+    /// the rows come out exactly.
     ALWAYS_INLINE void remove(UInt64 hash, UInt64 rows)
     {
-        UInt16 & bin = row_counts[adaptiveCountBin(hash)];
-        if (bin == std::numeric_limits<UInt16>::max())
+        const size_t bin = adaptiveCountBin(hash);
+        if (row_counts[bin] == std::numeric_limits<UInt16>::max())
             return;
-        chassert(bin >= rows);
-        bin = static_cast<UInt16>(bin - rows);
+        const UInt64 from_recent = std::min<UInt64>(rows, recent_rows[bin]);
+        recent_rows[bin] = static_cast<UInt8>(recent_rows[bin] - from_recent);
+        rows -= from_recent;
+        chassert(row_counts[bin] >= rows);
+        row_counts[bin] = static_cast<UInt16>(row_counts[bin] - rows);
+    }
+
+    /// Moves all rows to `row_counts`, which the merge reads. The bins take no rows after this.
+    void finishRowCounts()
+    {
+        for (size_t bin = 0; bin < adaptive_count_bins; ++bin)
+            row_counts[bin] = rowCount(bin);
+        recent_rows.reset();
     }
 
 private:
     friend class AdaptiveTopKPruning;
 
+    static ALWAYS_INLINE void addRows(UInt8 * recent, UInt16 * counts, UInt64 hash, UInt64 rows)
+    {
+        const size_t bin = adaptiveCountBin(hash);
+        rows += recent[bin];
+        if (rows > std::numeric_limits<UInt8>::max()) [[unlikely]]
+        {
+            counts[bin] = static_cast<UInt16>(std::min<UInt64>(counts[bin] + rows, std::numeric_limits<UInt16>::max()));
+            rows = 0;
+        }
+        recent[bin] = static_cast<UInt8>(rows);
+    }
+
+    /// The rows of a bin, or the largest counter value when it holds at least that many.
+    [[nodiscard]] UInt16 rowCount(size_t bin) const
+    {
+        return static_cast<UInt16>(std::min<UInt32>(UInt32{row_counts[bin]} + recent_rows[bin], std::numeric_limits<UInt16>::max()));
+    }
+
+    /// The rows of a bin are the sum of its two counters. `finishRowCounts` frees `recent_rows`.
     std::unique_ptr<UInt16[]> row_counts;
+    std::unique_ptr<UInt8[]> recent_rows;
     std::unique_ptr<UInt64[]> extremes;
     std::unique_ptr<UInt32[]> sums;
     size_t sums_records = 0;
