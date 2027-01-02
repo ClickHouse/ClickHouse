@@ -2489,6 +2489,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 auto & row_level_filter = table_expression_query_info.row_level_filter;
                 auto & prewhere_info = table_expression_query_info.prewhere_info;
                 const auto & prewhere_actions = table_expression_data.getPrewhereFilterActions();
+                const auto & prewhere_shared_values = table_expression_data.getPrewhereSharedValues();
                 const auto & columns_names = table_expression_data.getColumnNames();
 
                 std::vector<std::pair<FilterDAGInfo, DescriptionHolderPtr>> where_filters;
@@ -2537,7 +2538,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     }
 
                     /// Check if prewhere filter column should be removed
-                    const bool keep_for_query = std::ranges::contains(columns_names, prewhere_column_name);
+                    const bool keep_for_query = std::ranges::contains(columns_names, prewhere_column_name)
+                        || prewhere_shared_values.contains(prewhere_column_name);
                     const bool keep_for_filters = columns_needed_by_other_filters.contains(prewhere_column_name);
                     const bool remove_prewhere_column = !keep_for_query && !keep_for_filters;
 
@@ -2554,7 +2556,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     prewhere_info->prewhere_actions = prewhere_actions->clone();
                     prewhere_info->prewhere_column_name = prewhere_actions->getOutputs().at(0)->result_name;
                     /// Do not remove prewhere column if it is needed later
-                    bool keep_prewhere_column = std::ranges::contains(columns_names, prewhere_info->prewhere_column_name);
+                    bool keep_prewhere_column = std::ranges::contains(columns_names, prewhere_info->prewhere_column_name)
+                        || prewhere_shared_values.contains(prewhere_info->prewhere_column_name);
                     prewhere_info->remove_prewhere_column = !keep_prewhere_column;
                     prewhere_info->need_filter = true;
                 }
@@ -3133,6 +3136,18 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             "the query remotely, so the filter cannot be applied. Define the policy on the underlying "
                             "tables instead",
                             storage->getStorageID().getNameForLogs());
+
+                    /// Read up to `FetchColumns`, a remote table (`Distributed` under `Merge`) returns only its own columns.
+                    if (prewhere_info && table_expression_data.isRemote() && till_stage == QueryProcessingStage::FetchColumns)
+                    {
+                        const auto & prewhere_column_name = prewhere_info->prewhere_column_name;
+                        std::erase_if(prewhere_info->prewhere_actions.getOutputs(), [&](const auto * output)
+                        {
+                            return output->result_name != prewhere_column_name && prewhere_shared_values.contains(output->result_name);
+                        });
+                        if (prewhere_shared_values.contains(prewhere_column_name))
+                            prewhere_info->remove_prewhere_column = true;
+                    }
                 }
 
                 if (select_query_options.build_logical_plan)
@@ -3545,7 +3560,14 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             {
                 /// Create step which reads from empty source if storage has no data.
                 const auto & column_names = table_expression_data.getColumnNames();
-                auto read_nothing = ReadNothingStep::create(storage_snapshot, column_names, table_expression_query_info.table_expression_modifiers);
+                ColumnsWithTypeAndName prewhere_columns;
+                if (const auto & prewhere_actions = table_expression_data.getPrewhereFilterActions())
+                    for (const auto * output : prewhere_actions->getOutputs())
+                        if (table_expression_data.getPrewhereSharedValues().contains(output->result_name))
+                            prewhere_columns.emplace_back(output->result_type, output->result_name);
+
+                auto read_nothing = ReadNothingStep::create(
+                    storage_snapshot, column_names, prewhere_columns, table_expression_query_info.table_expression_modifiers);
                 read_nothing->setStepDescription("Read from NullSource");
                 query_plan.addStep(std::move(read_nothing));
                 query_plan.setMaxThreads(max_threads_execute_query);
@@ -3653,7 +3675,14 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 const auto * column_identifier = table_expression_data.getColumnIdentifierOrNull(output_node->result_name);
-                if (!column_identifier)
+                const auto & prewhere_shared_values = table_expression_data.getPrewhereSharedValues();
+                const auto shared_value = prewhere_shared_values.find(output_node->result_name);
+                if (!column_identifier && shared_value != prewhere_shared_values.end())
+                {
+                    for (const auto & name : shared_value->second)
+                        updated_actions_dag_outputs.push_back(&rename_actions_dag.addAlias(*output_node, name));
+                }
+                else if (!column_identifier)
                 {
                     /// This is needed only for distributed over distributed case with plan serialization as well.
                     /// StorageDistributed::read apparently returns column identifiers instead of column names for

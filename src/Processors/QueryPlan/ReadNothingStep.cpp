@@ -15,9 +15,16 @@
 namespace DB
 {
 
-static Block makeTableExpressionHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const std::optional<TableExpressionModifiers> & modifiers)
+static Block makeTableExpressionHeader(
+    const StorageSnapshotPtr & storage_snapshot,
+    const Names & column_names,
+    const ColumnsWithTypeAndName & additional_columns,
+    const std::optional<TableExpressionModifiers> & modifiers)
 {
     auto header = storage_snapshot->getSampleBlockForColumns(column_names);
+
+    for (const auto & column : additional_columns)
+        header.insert(column);
 
     if (modifiers && modifiers->hasStream())
         if (const auto type = tryGetTimeAttributeType(*modifiers->getStreamSettings(), storage_snapshot))
@@ -38,9 +45,13 @@ std::unique_ptr<ReadNothingStep> ReadNothingStep::create(SharedHeader header)
 }
 
 std::unique_ptr<ReadNothingStep> ReadNothingStep::create(
-    const StorageSnapshotPtr & storage_snapshot, const Names & column_names, std::optional<TableExpressionModifiers> table_expression_modifiers)
+    const StorageSnapshotPtr & storage_snapshot,
+    const Names & column_names,
+    const ColumnsWithTypeAndName & additional_columns,
+    std::optional<TableExpressionModifiers> table_expression_modifiers)
 {
-    auto header = std::make_shared<const Block>(makeTableExpressionHeader(storage_snapshot, column_names, table_expression_modifiers));
+    auto header = std::make_shared<const Block>(
+        makeTableExpressionHeader(storage_snapshot, column_names, additional_columns, table_expression_modifiers));
     return std::unique_ptr<ReadNothingStep>(new ReadNothingStep(std::move(header), std::move(table_expression_modifiers)));
 }
 
