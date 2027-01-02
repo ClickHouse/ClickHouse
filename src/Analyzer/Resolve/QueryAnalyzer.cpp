@@ -7758,9 +7758,13 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         {
             /// No common columns — degrade to CROSS JOIN (standard SQL behavior).
             join_node_typed.setKind(JoinKind::Cross);
+            join_node_typed.setStrictness(JoinStrictness::All);
             join_node_typed.setNatural(false);
             return;
         }
+
+        if (join_node_typed.getKind() == JoinKind::Full && join_node_typed.getStrictness() == JoinStrictness::Any)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ANY FULL JOINs are not implemented");
 
         join_node_typed.getJoinExpression() = std::make_shared<ListNode>(std::move(using_nodes));
         join_node_typed.setUsingJoinExpression();

@@ -531,6 +531,9 @@ bool convertLogicalJoinToPhysical(
 
 void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 
+/// The input that `node` returns under an alias or with a changed type (`toNullable`, `CAST`), or null if `node` is another expression.
+const ActionsDAG::Node * tryTrackInputColumn(const ActionsDAG::Node * node);
+
 /// Marks a logical join whose inputs are both stored sorted by one of its equality keys.
 void markJoinInputsSortedByKey(QueryPlan::Node & node);
 

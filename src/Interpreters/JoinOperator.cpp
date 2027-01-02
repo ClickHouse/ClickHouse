@@ -482,10 +482,10 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
 
     auto kind = deserializeJoinKind(in);
     auto strictness = deserializeJoinStrictness(in);
-    /// `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join.
+    /// `ASOF` needs a join condition, a join with a condition has a strictness, and only a `LEFT` or a `RIGHT` join is `SEMI` or `ANTI`.
     const bool has_condition = !isCrossOrComma(kind) && !isPaste(kind);
     if (strictness == (has_condition ? JoinStrictness::Unspecified : JoinStrictness::Asof)
-        || (isFull(kind) && strictness == JoinStrictness::Anti))
+        || (!isLeftOrRight(kind) && (strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} join with {} strictness", toString(kind), toString(strictness));
     auto locality = deserializeJoinLocality(in);
 
@@ -496,6 +496,9 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
     /// Version 1 of the `Join` step added the set operation.
     if (step_version >= 1)
         result.set_operation = deserializeJoinSetOperation(in);
+    if (!canExecuteSetOperation(kind, strictness, result.set_operation))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "A {} {} join cannot execute {}", toString(strictness), toString(kind), toString(result.set_operation));
 
     return result;
 }

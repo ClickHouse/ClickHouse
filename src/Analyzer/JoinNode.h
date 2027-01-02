@@ -163,6 +163,11 @@ public:
         return strictness;
     }
 
+    void setStrictness(JoinStrictness strictness_value)
+    {
+        strictness = strictness_value;
+    }
+
     /// Get join kind
     [[nodiscard]] JoinKind getKind() const
     {

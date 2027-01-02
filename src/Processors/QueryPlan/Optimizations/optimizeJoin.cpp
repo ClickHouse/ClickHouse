@@ -1123,34 +1123,34 @@ static VectorWithMemoryTracking<DPJoinEntry *> getJoinTreePostOrderSequence(DPJo
     return result;
 }
 
-/// Find single input node that is parent of the node
-/// Only aliases and cast/toNullable functions are allowed in the path, otherwise an logical error is thrown
-static const ActionsDAG::Node * trackInputColumn(const ActionsDAG::Node * node)
+const ActionsDAG::Node * tryTrackInputColumn(const ActionsDAG::Node * node)
 {
     while (!node->children.empty())
     {
-
         if (node->type == ActionsDAG::ActionType::FUNCTION)
         {
             const auto & function_name = node->function_base->getName();
             if (function_name != "toNullable" && function_name != "_CAST" && function_name != "CAST")
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} is a function '{}', expected toNullable or CAST",
-                    node->result_name, function_name);
+                return nullptr;
         }
+        else if (node->type != ActionsDAG::ActionType::ALIAS)
+            return nullptr;
 
-        size_t non_const_children = 0;
+        const ActionsDAG::Node * non_const_child = nullptr;
         for (const auto * child_node : node->children)
         {
             if (child_node->type == ActionsDAG::ActionType::COLUMN)
                 continue;
-            node = child_node;
-            non_const_children++;
+            if (non_const_child)
+                return nullptr;
+            non_const_child = child_node;
         }
 
-        if (non_const_children != 1)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} has {} non const children, expected 1", node->result_name, non_const_children);
+        if (!non_const_child)
+            return nullptr;
+        node = non_const_child;
     }
-    return node;
+    return node->type == ActionsDAG::ActionType::INPUT ? node : nullptr;
 }
 
 constexpr bool isSwapOnlyJoinKind(JoinKind kind)
@@ -1649,7 +1649,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                     continue;
                 for (const auto * new_input : new_inputs)
                 {
-                    const auto * input_node = trackInputColumn(new_input);
+                    const auto * input_node = tryTrackInputColumn(new_input);
+                    if (!input_node)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "Output {} of a join is not an input with a changed type", new_input->result_name);
                     auto it = input_node_map.find(input_node);
                     if (it == input_node_map.end())
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} not found in inputs of dag {}", input_node->result_name, global_actions_dag->dumpDAG());

@@ -1322,7 +1322,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                 if (result_join_strictness == JoinStrictness::Any)
                     result_join_strictness = JoinStrictness::RightAny;
             }
-            else if (result_join_strictness == JoinStrictness::Any && result_join_kind == JoinKind::Full)
+            /// For a `NATURAL JOIN` this is checked in `QueryAnalyzer::resolveJoin`: without common columns it is a `CROSS JOIN`.
+            else if (result_join_strictness == JoinStrictness::Any && result_join_kind == JoinKind::Full && !table_join.is_natural)
             {
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ANY FULL JOINs are not implemented");
             }

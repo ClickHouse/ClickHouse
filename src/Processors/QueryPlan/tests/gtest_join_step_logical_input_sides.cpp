@@ -60,6 +60,7 @@ std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String
     JoinOperator join_operator;
     if (assign_constant_to_right)
     {
+        join_operator.kind = JoinKind::Inner;
         auto & actions_dag = *actions.getActionsDAG();
         auto constant_type = make_intrusive<DataTypeUInt8>();
         const auto & constant = actions_dag.addColumn(constant_type->createColumnConst(1, 1), constant_type, "constant");
@@ -67,9 +68,10 @@ std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String
         join_operator.expression.back().setSourceRelations(BitSet().set(1));
     }
 
+    auto outputs = actions.getActionsDAG()->getOutputs();
     QueryPlanSerializationSettings plan_settings;
     return std::make_unique<JoinStepLogical>(
-        left_header, right_header, std::move(join_operator), std::move(actions), ActionsDAG::NodeRawConstPtrs{},
+        left_header, right_header, std::move(join_operator), std::move(actions), std::move(outputs),
         JoinSettings(plan_settings, current_version), SortingStep::Settings(plan_settings));
 }
 
@@ -207,7 +209,7 @@ TEST_F(JoinStepLogicalInputSides, SlotsOfRepeatedNameSurviveRoundTrip)
 
     QueryPlanSerializationSettings plan_settings;
     const JoinStepLogical step(
-        left_header, right_header, JoinOperator{}, std::move(actions), ActionsDAG::NodeRawConstPtrs{},
+        left_header, right_header, JoinOperator{}, std::move(actions), ActionsDAG::NodeRawConstPtrs{second_x},
         JoinSettings(plan_settings, current_version), SortingStep::Settings(plan_settings));
 
     const auto bytes = serializeStep(step, current_version);

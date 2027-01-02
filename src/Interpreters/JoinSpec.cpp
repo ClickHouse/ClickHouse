@@ -59,12 +59,7 @@ void JoinSpec::validate() const
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "A {} JOIN has the ASOF inequality {} and {} clauses", toString(strictness), toString(asof), clauses.size());
 
-    /// `INTERSECT DISTINCT` is `INNER ANY`. `EXCEPT DISTINCT` is `LEFT ANTI`, or `RIGHT ANTI` after a swap of the inputs.
-    const bool is_valid_set_operation = set_operation == JoinSetOperation::None
-        || (set_operation == JoinSetOperation::IntersectDistinct && kind == JoinKind::Inner && strictness == JoinStrictness::Any)
-        || (set_operation == JoinSetOperation::ExceptDistinct && strictness == JoinStrictness::Anti
-            && (kind == JoinKind::Left || kind == JoinKind::Right));
-    if (!is_valid_set_operation)
+    if (!canExecuteSetOperation(kind, strictness, set_operation))
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "A {} {} JOIN cannot execute the set operation {}", toString(strictness), toString(kind), toString(set_operation));
 
