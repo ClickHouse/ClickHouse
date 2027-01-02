@@ -90,7 +90,6 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
     ReplacementLookup && replacement_lookup,
     bool single_output_condition_node);
 
-/// Whether the column is the set of an `IN` that is not built yet.
 bool isNotReadySet(const IColumn & column)
 {
     const auto * column_const = typeid_cast<const ColumnConst *>(&column);
@@ -3096,9 +3095,8 @@ void ActionsDAG::removeTrivialWrappers()
         }
     }
 
-    /// A function can fail or return another value when an argument becomes a constant, so `materialize` stays over a constant
-    /// of the header. It can come from a function of a full column, e.g. `length` of a `FixedString`.
-    /// Over an unknown argument it stays too: `IN` returns a constant when its set is empty, and the set can be built later.
+    /// A function of a full column can return a constant, e.g. `length` of a `FixedString`, or `IN` when its set is empty.
+    /// The result of `IN` is unknown until its set is built.
     if (!materialize_nodes.empty())
     {
         IntermediateExecutionResult node_to_column;

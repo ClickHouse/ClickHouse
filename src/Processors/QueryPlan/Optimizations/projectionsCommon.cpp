@@ -246,7 +246,6 @@ static std::string_view stripTableQualifier(std::string_view name)
 /// Compare the structure because the analyzer adds table qualifiers and literal type suffixes to query column names.
 static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
 {
-    /// `materialize` does not change the value.
     while ((node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
         || (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base && node->function_base->getName() == "materialize"))
         node = node->children.front();
