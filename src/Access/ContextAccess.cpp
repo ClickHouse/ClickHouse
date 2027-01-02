@@ -1070,6 +1070,8 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
     {
         if (element.anyParameter())
             return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags);
+        if (element.hasFilter())
+            return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags, element.parameter, element.filter);
 
         return checkAccessImpl<throw_if_denied, grant_option, wildcard>(privileges_info, element.access_flags, element.parameter);
     }

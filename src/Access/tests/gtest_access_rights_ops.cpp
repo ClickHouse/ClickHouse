@@ -1636,3 +1636,39 @@ TEST(AccessFlags, LessOperatorHighBits)
     ASSERT_TRUE(select_and_drop_db < select_and_drop_tbl);
     ASSERT_FALSE(select_and_drop_tbl < select_and_drop_db);
 }
+
+TEST(AccessRights, FilteredSourcePrivilegeIsGrantedAndGrantOption)
+{
+    AccessRightsElement filtered_read;
+    filtered_read.access_flags = AccessType::READ;
+    filtered_read.parameter = "S3";
+    filtered_read.filter = "s3://bucket/.*";
+
+    AccessRightsElement other_filtered_read = filtered_read;
+    other_filtered_read.filter = "s3://other/.*";
+
+    AccessRightsElement unfiltered_read;
+    unfiltered_read.access_flags = AccessType::READ;
+    unfiltered_read.parameter = "S3";
+
+    AccessRights rights;
+    rights.grant(filtered_read);
+
+    ASSERT_TRUE(rights.isGranted(filtered_read));
+    ASSERT_FALSE(rights.isGranted(other_filtered_read));
+    ASSERT_FALSE(rights.isGranted(unfiltered_read));
+    ASSERT_FALSE(rights.hasGrantOption(filtered_read));
+
+    rights.revoke(filtered_read);
+    ASSERT_FALSE(rights.isGranted(filtered_read));
+
+    rights.grantWithGrantOption(filtered_read);
+    ASSERT_TRUE(rights.isGranted(filtered_read));
+    ASSERT_TRUE(rights.hasGrantOption(filtered_read));
+    ASSERT_FALSE(rights.hasGrantOption(unfiltered_read));
+
+    AccessRights full_s3;
+    full_s3.grantWithGrantOption(unfiltered_read);
+    ASSERT_TRUE(full_s3.isGranted(filtered_read));
+    ASSERT_TRUE(full_s3.hasGrantOption(filtered_read));
+}

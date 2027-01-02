@@ -1728,6 +1728,8 @@ bool AccessRights::isGrantedImplHelper(const AccessRightsElement & element) cons
     {
         if (element.anyParameter())
             return isGrantedImpl<grant_option, wildcard>(element.access_flags);
+        if (element.hasFilter())
+            return isGrantedImpl<grant_option, wildcard>(element.access_flags, element.parameter, element.filter);
 
         return isGrantedImpl<grant_option, wildcard>(element.access_flags, element.parameter);
     }
