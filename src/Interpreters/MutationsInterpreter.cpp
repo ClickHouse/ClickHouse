@@ -11,6 +11,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TreeRewriter.h>
@@ -985,7 +986,17 @@ static void validateUpdateColumns(
 {
     auto storage_snapshot = source.getStorageSnapshot(metadata_snapshot, context, false);
     NameSet key_columns = getKeyColumns(source, metadata_snapshot);
-    NameSet key_storage_columns = source.getMergeTreeData() ? metadata_snapshot->getStorageColumnsRequiredForKeys() : NameSet{};
+    NameSet key_storage_columns;
+    if (source.getMergeTreeData())
+    {
+        key_storage_columns = metadata_snapshot->getStorageColumnsRequiredForKeys();
+    }
+    else if (auto key_value_storage = castStorage<IKeyValueEntity>(source.getStorage(), DeferredTable::Load))
+    {
+        /// An update in such a storage does not remove the row under the old key.
+        const auto primary_key = key_value_storage->getPrimaryKey();
+        key_storage_columns.insert(primary_key.begin(), primary_key.end());
+    }
 
     const auto & storage_columns = storage_snapshot->metadata->columns;
     const auto & virtual_columns = storage_snapshot->metadata->virtuals;

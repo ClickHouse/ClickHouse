@@ -308,6 +308,36 @@ def test_update(started_cluster):
         )
 
 
+def test_update_source_of_materialized_key(started_cluster):
+    client = get_redis_connection()
+    address = get_address_for_ch()
+    table = "test_update_source_of_materialized_key"
+    client.flushall()
+    drop_table(table)
+
+    node.query(
+        f"""
+        CREATE TABLE {table} (x UInt32, k UInt32 MATERIALIZED x * 10, v String)
+        Engine=Redis('{address}', 0, 'clickhouse') PRIMARY KEY (k);
+
+        INSERT INTO {table} VALUES (1, 'a'), (2, 'b');
+        """
+    )
+
+    # The recomputed key is free in the first update and belongs to another row in the second one.
+    for x in (99, 2):
+        with pytest.raises(QueryRuntimeException, match="CANNOT_UPDATE_COLUMN"):
+            node.query(f"ALTER TABLE {table} UPDATE x = {x} WHERE x = 1")
+
+    node.query(f"ALTER TABLE {table} UPDATE v = 'c' WHERE x = 1")
+
+    rows = node.query(f"SELECT x, k, v FROM {table} ORDER BY k, x FORMAT TSV")
+    assert TSV.toMat(rows) == [["1", "10", "c"], ["2", "20", "b"]]
+
+    client.flushall()
+    drop_table(table)
+
+
 def test_delete(started_cluster):
     client = get_redis_connection()
     address = get_address_for_ch()
