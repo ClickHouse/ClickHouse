@@ -1,0 +1,16 @@
+A lambda function with a tensor element passed by its alias to a function that binds a name of the element
+[2,3]
+[2,3]
+`formatRow` serializes `FixedArray` without the sizes
+[5]
+([5,6],'a')
+x\nFixedArray(2, UInt8)\n[1,2]
+The key condition does not match an expression that depends on the names of the arguments
+1
+An element that does not fit in `Values` is an error with `input_format_null_as_default`
+[1,2]
+Quoted `FixedArray` in `Values` without interpreting expressions
+[1,2]
+`ARRAY JOIN` of a `FixedArray` column with a Nested-like sibling column
+1
+2
