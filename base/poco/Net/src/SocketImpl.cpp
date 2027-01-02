@@ -15,6 +15,7 @@
 #include "Poco/Net/SocketImpl.h"
 #include "Poco/Net/NetException.h"
 #include "Poco/Net/StreamSocketImpl.h"
+#include "Poco/Net/WaitUntilDeadline.h"
 #include "Poco/NumberFormatter.h"
 #include "Poco/Timestamp.h"
 #include "Poco/ErrorHandler.h"
@@ -32,7 +33,6 @@
 
 #if defined(POCO_HAVE_FD_POLL)
 #include <poll.h>
-#include "Poco/Net/WaitUntilDeadline.h"
 #endif
 
 
@@ -715,9 +715,7 @@ bool SocketImpl::pollImpl(Poco::Timespan& remainingTime, int mode)
 	int rc;
 	do
 	{
-		struct timeval tv;
-		tv.tv_sec  = (long) remainingTime.totalSeconds();
-		tv.tv_usec = (long) remainingTime.useconds();
+		auto tv = socketTimeoutToTimeval(remainingTime);
 		Poco::Timestamp start;
 		rc = ::select(int(sockfd) + 1, &fdRead, &fdWrite, &fdExcept, &tv);
 		if (rc < 0 && (errorCode = lastError()) == POCO_EINTR)
@@ -789,8 +787,7 @@ int SocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
 		struct timeval * tvPtr = nullptr;
 		if (timeout.totalMicroseconds() >= 0)
 		{
-			tv.tv_sec = static_cast<long>(timeout.totalSeconds());
-			tv.tv_usec = static_cast<long>(timeout.useconds());
+			tv = socketTimeoutToTimeval(timeout);
 			tvPtr = &tv;
 		}
 
@@ -1080,13 +1077,13 @@ void SocketImpl::setOption(int level, int option, const IPAddress& value)
 void SocketImpl::setOption(int level, int option, const Poco::Timespan& value)
 {
 #if defined(_WIN32)
-	DWORD timeout = static_cast<DWORD>(value.totalMilliseconds());
+	/// Round up because a zero socket timeout disables the timeout altogether.
+	const auto milliseconds = value.totalMilliseconds() + (value.microseconds() > 0);
+	const auto timeout = static_cast<DWORD>(
+		std::min<Poco::Timespan::TimeDiff>(milliseconds, std::numeric_limits<DWORD>::max()));
 	setRawOption(level, option, &timeout, sizeof(timeout));
 #else
-	struct timeval tv;
-	tv.tv_sec  = (long) value.totalSeconds();
-	tv.tv_usec = (long) value.useconds();
-
+	const auto tv = socketTimeoutToTimeval(value);
 	setRawOption(level, option, &tv, sizeof(tv));
 #endif
 }

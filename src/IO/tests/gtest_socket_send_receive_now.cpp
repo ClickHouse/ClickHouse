@@ -248,6 +248,22 @@ TEST(SocketTimeout, PollWithTheLargestTimeoutReturnsWhenReady)
 }
 
 
+#if defined(__linux__)
+/// `getReceiveTimeout` returns the cached value. Read the kernel option to catch a truncation
+/// to just one second when converting to `timeval`. Whole seconds avoid rounding to kernel ticks.
+TEST(SocketTimeout, LargeReceiveTimeoutReachesTheKernel)
+{
+    LoopbackPair pair;
+    const Poco::Timespan timeout(4'294'967'297 * Poco::Timespan::SECONDS);
+    pair.socket().setReceiveTimeout(timeout);
+
+    Poco::Timespan actual;
+    pair.socket().getOption(SOL_SOCKET, SO_RCVTIMEO, actual);
+    EXPECT_EQ(actual.totalMicroseconds(), timeout.totalMicroseconds());
+}
+#endif
+
+
 /// A wait that ends ready leaves the remaining time as is: a TLS socket charges its waits itself.
 TEST(SocketTimeout, ReadyPollLeavesTheRemainingTime)
 {

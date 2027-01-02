@@ -13,6 +13,18 @@
 namespace Poco {
 namespace Net {
 
+/// `Timespan::totalSeconds` returns an `int`. Keep the full seconds for Unix socket options
+/// and clamp them for `select` on Windows, where `tv_sec` is only 32 bits wide.
+inline timeval socketTimeoutToTimeval(const Poco::Timespan & timeout)
+{
+	timeval tv;
+	using Seconds = decltype(tv.tv_sec);
+	const auto seconds = timeout.totalMicroseconds() / Poco::Timespan::SECONDS;
+	tv.tv_sec = static_cast<Seconds>(std::min<Poco::Timespan::TimeDiff>(seconds, std::numeric_limits<Seconds>::max()));
+	tv.tv_usec = timeout.useconds();
+	return tv;
+}
+
 /// Calls `wait(timeoutMs)` (`poll` or `epoll_wait`) until a descriptor is ready, it fails with an error other than
 /// `EINTR`, or `remainingTime` has passed on the monotonic clock (the call can return 0 early). Returns the last result
 /// and writes the time left to `remainingTime`. Zero is a single readiness probe, a negative time waits indefinitely.
