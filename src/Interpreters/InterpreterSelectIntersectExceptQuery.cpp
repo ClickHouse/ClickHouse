@@ -205,12 +205,6 @@ BlockIO InterpreterSelectIntersectExceptQuery::execute()
     return res;
 }
 
-void InterpreterSelectIntersectExceptQuery::ignoreWithTotals()
-{
-    for (auto & interpreter : nested_interpreters)
-        interpreter->ignoreWithTotals();
-}
-
 void registerInterpreterSelectIntersectExceptQuery(InterpreterFactory & factory);
 void registerInterpreterSelectIntersectExceptQuery(InterpreterFactory & factory)
 {

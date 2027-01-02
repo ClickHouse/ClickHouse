@@ -265,7 +265,7 @@ Chunk FileLogSource::generateImpl()
     auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
 
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())
-        result_block.insert(column);
+        result_block.insertUnique(column);
 
     auto converting_dag = ActionsDAG::makeConvertingActions(
         result_block.cloneEmpty().getColumnsWithTypeAndName(),

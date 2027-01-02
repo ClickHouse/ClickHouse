@@ -1,5 +1,6 @@
 #include <Common/Exception.h>
 #include <Common/filesystemHelpers.h>
+#include <Compression/CachedCompressedReadBuffer.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -8,6 +9,7 @@
 #include <IO/ByteRangeSet.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/UncompressedCache.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
 #include <base/unaligned.h>
@@ -20,6 +22,12 @@
 #include <random>
 #include <vector>
 
+
+namespace CurrentMetrics
+{
+    extern const Metric UncompressedCacheBytes;
+    extern const Metric UncompressedCacheCells;
+}
 
 namespace DB::ErrorCodes
 {
@@ -308,6 +316,221 @@ TEST(CompressedReadBufferFromFile, readBigNoneBlockChecksumMismatchIsReported)
         EXPECT_NE(read_big_message.find(fmt::format("single bit flip in data block at byte {}, bit 0", 9 + data_offset)), std::string::npos)
             << read_big_message;
         EXPECT_EQ(read_big_message, error_message(false));
+    }
+}
+
+namespace
+{
+
+class TrackingBoundedFileBuffer final : public ReadBufferFromFileBase
+{
+public:
+    explicit TrackingBoundedFileBuffer(
+        String data_,
+        size_t & set_bound_calls_,
+        size_t & set_end_calls_,
+        size_t & set_request_map_calls_,
+        std::optional<size_t> & last_bound_)
+        : ReadBufferFromFileBase(DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0)
+        , data(std::move(data_))
+        , set_bound_calls(set_bound_calls_)
+        , set_end_calls(set_end_calls_)
+        , set_request_map_calls(set_request_map_calls_)
+        , last_bound(last_bound_)
+    {
+    }
+
+    String getFileName() const override { return "tracking_bounded_file"; }
+    bool supportsRightBoundedReads() const override { return true; }
+
+    void setReadUntilPosition(size_t position) override
+    {
+        ++set_bound_calls;
+        read_until = position;
+        last_bound = position;
+    }
+
+    void setReadUntilEnd() override
+    {
+        ++set_end_calls;
+        read_until.reset();
+        last_bound.reset();
+    }
+
+    void setRequestMap(ByteRangeSet /* ranges */) override
+    {
+        ++set_request_map_calls;
+    }
+
+    off_t seek(off_t off, int whence) override
+    {
+        if (whence == SEEK_SET)
+            file_offset = static_cast<size_t>(off);
+        else if (whence == SEEK_CUR)
+            file_offset = static_cast<size_t>(static_cast<off_t>(file_offset) + off);
+        resetWorkingBuffer();
+        return static_cast<off_t>(file_offset);
+    }
+
+    off_t getPosition() override { return static_cast<off_t>(file_offset) - available(); }
+    size_t getFileOffsetOfBufferEnd() const override { return file_offset; }
+
+private:
+    bool nextImpl() override
+    {
+        const size_t limit = std::min(data.size(), read_until.value_or(data.size()));
+        if (file_offset >= limit)
+            return false;
+        const size_t to_read = std::min(limit - file_offset, internal_buffer.size());
+        std::memcpy(internal_buffer.begin(), data.data() + file_offset, to_read);
+        working_buffer = Buffer(internal_buffer.begin(), internal_buffer.begin() + to_read);
+        file_offset += to_read;
+        return true;
+    }
+
+    String data;
+    std::optional<size_t> read_until;
+    size_t file_offset = 0;
+    size_t & set_bound_calls;
+    size_t & set_end_calls;
+    size_t & set_request_map_calls;
+    std::optional<size_t> & last_bound;
+};
+
+}
+
+TEST(CachedCompressedReadBuffer, LazyReadUntilPositionAvoidsOpeningFileOnCacheHit)
+{
+    const String block0(4096, 'A');
+    const String block1(4096, 'B');
+
+    String compressed_file;
+    size_t block1_offset = 0;
+    {
+        WriteBufferFromString raw_out(compressed_file);
+        CompressedWriteBuffer comp_out(raw_out, CompressionCodecFactory::instance().get("LZ4", {}));
+        comp_out.write(block0.data(), block0.size());
+        comp_out.next();
+        block1_offset = raw_out.count();
+        comp_out.write(block1.data(), block1.size());
+        comp_out.finalize();
+        raw_out.finalize();
+    }
+
+    UncompressedCache cache(
+        "SLRU",
+        CurrentMetrics::UncompressedCacheBytes,
+        CurrentMetrics::UncompressedCacheCells,
+        16 * 1024 * 1024,
+        0.5);
+    const String cache_path = "lazy_read_until_test.bin";
+
+    /// Warm block0 in `UncompressedCache`.
+    {
+        size_t bound_calls = 0;
+        size_t end_calls = 0;
+        size_t request_map_calls = 0;
+        std::optional<size_t> last_bound;
+        CachedCompressedReadBuffer warm_buf(
+            cache_path,
+            [&] { return std::make_unique<TrackingBoundedFileBuffer>(compressed_file, bound_calls, end_calls, request_map_calls, last_bound); },
+            &cache);
+        warm_buf.setReadUntilPosition(block1_offset);
+        String out(block0.size(), '\0');
+        warm_buf.readStrict(out.data(), out.size());
+        EXPECT_EQ(out, block0);
+        EXPECT_EQ(bound_calls, 1u);
+        ASSERT_TRUE(last_bound.has_value());
+        EXPECT_EQ(*last_bound, block1_offset);
+    }
+
+    /// Cache hit on block0 with `setReadUntilPosition` / `setReadUntilEnd` / `setRequestMap`
+    /// must NOT invoke `file_in_creator`.
+    {
+        size_t creator_calls = 0;
+        size_t bound_calls = 0;
+        size_t end_calls = 0;
+        size_t request_map_calls = 0;
+        std::optional<size_t> last_bound;
+        CachedCompressedReadBuffer hit_buf(
+            cache_path,
+            [&]
+            {
+                ++creator_calls;
+                return std::make_unique<TrackingBoundedFileBuffer>(compressed_file, bound_calls, end_calls, request_map_calls, last_bound);
+            },
+            &cache);
+
+        ByteRangeSet ranges;
+        ranges.add({0, block1_offset});
+        hit_buf.setRequestMap(std::move(ranges));
+        hit_buf.setReadUntilPosition(block1_offset);
+        hit_buf.seek(0, 0);
+        static_cast<ReadBuffer &>(hit_buf).prefetch(DEFAULT_PREFETCH_PRIORITY);
+        EXPECT_EQ(creator_calls, 0u);
+        String out0(block0.size(), '\0');
+        hit_buf.readStrict(out0.data(), out0.size());
+        EXPECT_EQ(out0, block0);
+        EXPECT_EQ(creator_calls, 0u);
+
+        /// Changing bounds while still serving cached data also stays lazy.
+        hit_buf.setReadUntilEnd();
+        hit_buf.seek(0, 0);
+        String out0_again(block0.size(), '\0');
+        hit_buf.readStrict(out0_again.data(), out0_again.size());
+        EXPECT_EQ(out0_again, block0);
+        EXPECT_EQ(creator_calls, 0u);
+
+        /// Cache miss on block1 must open `file_in` once and replay the latest pending bound and request map.
+        hit_buf.seek(block1_offset, 0);
+        String out1(block1.size(), '\0');
+        hit_buf.readStrict(out1.data(), out1.size());
+        EXPECT_EQ(out1, block1);
+        EXPECT_EQ(creator_calls, 1u);
+        EXPECT_EQ(bound_calls, 0u);
+        EXPECT_EQ(end_calls, 1u);
+        EXPECT_EQ(request_map_calls, 1u);
+        EXPECT_FALSE(last_bound.has_value());
+    }
+
+    /// Pending `setReadUntilPosition` is applied on cache miss even when `prefetch` initializes `file_in` first,
+    /// and a bounded EOF past `read_until_position` does not poison `UncompressedCache`.
+    {
+        UncompressedCache fresh_cache(
+            "SLRU",
+            CurrentMetrics::UncompressedCacheBytes,
+            CurrentMetrics::UncompressedCacheCells,
+            16 * 1024 * 1024,
+            0.5);
+        size_t creator_calls = 0;
+        size_t bound_calls = 0;
+        size_t end_calls = 0;
+        size_t request_map_calls = 0;
+        std::optional<size_t> last_bound;
+        CachedCompressedReadBuffer bounded_buf(
+            cache_path,
+            [&]
+            {
+                ++creator_calls;
+                return std::make_unique<TrackingBoundedFileBuffer>(compressed_file, bound_calls, end_calls, request_map_calls, last_bound);
+            },
+            &fresh_cache);
+
+        bounded_buf.setReadUntilPosition(block1_offset);
+        bounded_buf.seek(block1_offset, 0);
+        EXPECT_TRUE(bounded_buf.eof());
+        EXPECT_EQ(creator_calls, 1u);
+        EXPECT_EQ(bound_calls, 1u);
+        ASSERT_TRUE(last_bound.has_value());
+        EXPECT_EQ(*last_bound, block1_offset);
+
+        /// Expanding to EOF and re-seeking to block1 must read real data (cache was not poisoned).
+        bounded_buf.setReadUntilEnd();
+        bounded_buf.seek(block1_offset, 0);
+        String out1(block1.size(), '\0');
+        bounded_buf.readStrict(out1.data(), out1.size());
+        EXPECT_EQ(out1, block1);
+        EXPECT_EQ(end_calls, 1u);
     }
 }
 

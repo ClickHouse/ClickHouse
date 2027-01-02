@@ -18,8 +18,7 @@
 2
 0
 0
--- the selectors given by name, and as a constant expression
-2
+-- the selectors as a constant expression
 3
 -- wrong selectors
 -- a table with bucketed tags
