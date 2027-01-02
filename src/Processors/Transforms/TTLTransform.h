@@ -73,9 +73,9 @@ private:
     };
     UnorderedMapWithMemoryTracking<String, ExpiredColumnData> expired_columns_data;
 
-    /// A `MATERIALIZED` column whose expression reads a column that a column TTL resets to its default.
-    /// Its stored value describes the pre-expiry data, so it is recomputed once the TTL algorithms that
-    /// reset the columns it reads have run.
+    /// A `MATERIALIZED` column whose expression reads a column that a column TTL resets to its default
+    /// or that `TTL ... GROUP BY ... SET` assigns. Its stored value describes the data before that, so it is
+    /// recomputed once the columns it reads have their new values.
     struct DependentMaterializedColumn
     {
         String name;

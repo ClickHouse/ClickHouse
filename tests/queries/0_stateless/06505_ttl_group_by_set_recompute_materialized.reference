@@ -1,0 +1,38 @@
+merge
+2020-01-01	1	30	60
+2020-01-01	2	30	60
+2100-01-01	3	5	777
+65	897
+65	897
+1
+2
+2020-01-01	1	30	60
+2020-01-01	2	30	60
+2100-01-01	3	5	777
+mutation
+2020-01-01	1	30	60
+2020-01-01	2	30	60
+2100-01-01	3	5	777
+65	897
+65	897
+1
+2
+chain, result types, ALIAS, subcolumn
+30	(30,30)	31	310	30	\N	131	31
+MATERIALIZED columns in SET
+30	32	320	30
+key column
+1	2100-01-01 02:00:00	2010-01-01
+1	2100-01-02 03:00:00	2010-01-02
+source with a column TTL
+1	10
+subcolumn in the sorting key
+30	(30,30)	31
+subcolumn in the sorting key and a column TTL
+30	(30,30)	5	31	35
+later rule reads the column in SET
+60	120	(1200,0)	1200
+later rule reads the column in its TTL expression
+60	2100-01-01
+later rule reads another column
+1	10	2	10

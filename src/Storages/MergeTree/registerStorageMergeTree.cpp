@@ -2346,6 +2346,14 @@ TTL time_column + INTERVAL 1 MONTH DELETE WHERE column = 'value'
 
 If a column is not part of the `GROUP BY` expression and is not set explicitly in the `SET` clause, in result row it contains an occasional value from the grouped rows (as if aggregate function `any` is applied to it).
 
+Since version 27.1, a `MATERIALIZED` column that reads a column assigned in `SET` is calculated from the new values instead. To keep a value from the grouped rows, assign the column in `SET`, for example `m = any(m)`. This has no effect if the column also reads a column with its own `TTL`.
+
+These columns are not recalculated:
+
+- a column that a table key reads;
+- a column whose expression is non-deterministic or reads an `EPHEMERAL` column;
+- an array of a `Nested` column, if the `share_nested_offsets` setting is enabled.
+
 **Examples**
 
 #### Creating a table with `TTL`: {#creating-a-table-with-ttl-1}

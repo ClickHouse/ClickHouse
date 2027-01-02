@@ -107,9 +107,11 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     const Block & header_,
     const NamesAndTypesList & part_columns_,
     const MergeTreeData & storage_,
-    const StorageMetadataPtr & metadata_snapshot_)
+    const StorageMetadataPtr & metadata_snapshot_,
+    DependentColumnsRecomputer recompute_dependent_columns_)
     : ITTLAlgorithm(ttl_expressions_, addImplicitlyAggregatedColumns(description_, header_, storage_.getContext()), old_ttl_info_, current_time_, force_)
     , header(header_)
+    , recompute_dependent_columns(std::move(recompute_dependent_columns_))
     , group_by_columns(bindColumnNames(description.group_by_keys, header))
 {
     set_columns.reserve(description.set_parts.size());
@@ -502,7 +504,9 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
                 columns_of_rows[set_columns[i]]
                     = agg_block.getByName(description.set_parts[i].expression_result_column_name).column->convertToFullColumnIfConst();
 
-            const Block aggregated_rows = header.cloneWithColumns(columns_of_rows);
+            Block aggregated_rows = header.cloneWithColumns(columns_of_rows);
+
+            recompute_dependent_columns(aggregated_rows);
 
             if (!nested_array_columns.empty())
             {
@@ -516,8 +520,8 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             if (!deleted_row_of_run.empty() && isDeletedRowWrittenFirst(aggregated_rows))
                 appendDeletedRowOfRun(result_columns);
 
-            for (size_t i = 0; i < columns_of_rows.size(); ++i)
-                result_columns[i]->insertRangeFrom(*columns_of_rows[i], 0, aggregated_rows.rows());
+            for (size_t i = 0; i < aggregated_rows.columns(); ++i)
+                result_columns[i]->insertRangeFrom(*aggregated_rows.getByPosition(i).column, 0, aggregated_rows.rows());
         }
 
         appendDeletedRowOfRun(result_columns);

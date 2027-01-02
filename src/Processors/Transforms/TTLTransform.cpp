@@ -2,6 +2,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
@@ -21,6 +22,8 @@
 #include <Processors/TTL/TTLDeleteAlgorithm.h>
 #include <Processors/TTL/TTLUpdateInfoAlgorithm.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+
+#include <ranges>
 
 namespace DB
 {
@@ -161,6 +164,10 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
             if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
                 unrecomputable_columns.insert(column.name);
 
+    Block stored_columns;
+    for (const auto & column : storage_columns.getAllPhysical())
+        stored_columns.insert({column.type->createColumn(), column.type, column.name});
+
     VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> levels(number_of_levels);
     for (const auto & column : storage_columns)
     {
@@ -172,6 +179,15 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
         /// A non-deterministic expression would also change the rows the TTL did not touch.
         if (!expression || expression->getActionsDAG().hasNonDeterministic())
             continue;
+
+        /// A merge calculates the sorting key before the TTL, so the block may have a separate column named after a subcolumn,
+        /// with the value from before `SET`.
+        auto dag = expression->getActionsDAG().clone();
+        auto extracting_subcolumns_dag
+            = createSubcolumnsExtractionActions(stored_columns, dag.getRequiredColumnsNames(), context, &storage_columns);
+        if (!extracting_subcolumns_dag.getNodes().empty())
+            expression = std::make_shared<ExpressionActions>(
+                ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(dag)), expression->getSettings());
 
         levels[level_of[column.name]].push_back(
             {column.name, expression, std::move(result_column_name), expression->getRequiredColumns()});
@@ -272,13 +288,6 @@ TTLTransform::TTLTransform(
             getExpressions(where_ttl, subqueries_for_sets, context), where_ttl,
             old_ttl_infos.rows_where_ttl[where_ttl.result_column], current_time_, force_));
 
-    /// `consume` adds the expired columns to the block before the algorithms run.
-    for (const auto & group_by_ttl : metadata_snapshot_->getGroupByTTLs())
-        algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
-                getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,
-                old_ttl_infos.group_by_ttl[group_by_ttl.result_column], current_time_, force_,
-                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_));
-
     const auto column_ttls = metadata_snapshot_->getColumnTTLs();
 
     const NameSet key_columns = metadata_snapshot_->getStorageColumnsRequiredForKeys();
@@ -311,6 +320,62 @@ TTLTransform::TTLTransform(
         for (const auto & level : recompute_levels)
             for (const auto & dependent : level)
                 recomputed_columns.insert(dependent.name);
+    }
+
+    const auto & group_by_ttls = metadata_snapshot_->getGroupByTTLs();
+
+    /// The columns that the `GROUP BY` rules after `rule` read, and the columns that these are recomputed from.
+    auto get_columns_read_by_later_rules = [&](size_t rule)
+    {
+        NameSet names;
+        auto add = [&](const NamesAndTypesList & required_columns)
+        {
+            for (const auto & required : required_columns)
+                if (auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, required.name))
+                    names.insert(column->getNameInStorage());
+        };
+
+        for (size_t i = rule + 1; i < group_by_ttls.size(); ++i)
+        {
+            add(group_by_ttls[i].expression_columns);
+            for (const auto & set_part : group_by_ttls[i].set_parts)
+                add(set_part.expression_source_columns);
+        }
+
+        for (const auto & level : recompute_levels | std::views::reverse)
+            for (const auto & dependent : level)
+                if (names.contains(dependent.name))
+                    names.insert(dependent.required_columns.begin(), dependent.required_columns.end());
+
+        return names;
+    };
+
+    /// `consume` adds the expired columns to the block before the algorithms run.
+    for (size_t rule = 0; rule < group_by_ttls.size(); ++rule)
+    {
+        const auto & group_by_ttl = group_by_ttls[rule];
+
+        NameSet set_columns;
+        for (const auto & set_part : group_by_ttl.set_parts)
+            set_columns.insert(set_part.column_name);
+
+        /// `SET` decides the value of its own columns. `recompute_stages` recompute theirs once the column TTLs have run,
+        /// which is too late for the columns that a later rule reads.
+        NameSet columns_to_leave_alone = set_columns;
+        const NameSet read_by_later_rules = get_columns_read_by_later_rules(rule);
+        for (const auto & name : recomputed_columns)
+            if (!read_by_later_rules.contains(name))
+                columns_to_leave_alone.insert(name);
+
+        algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
+                getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,
+                old_ttl_infos.group_by_ttl[group_by_ttl.result_column], current_time_, force_,
+                getOutputPort().getHeader(), data_part->getColumns(), storage_, metadata_snapshot_,
+                [levels = analyzeDependentMaterializedColumns(storage_, metadata_snapshot_, set_columns, columns_to_leave_alone)](Block & rows)
+                {
+                    for (const auto & level : levels)
+                        recomputeDependentColumns(rows, level);
+                }));
     }
 
     auto add_column_ttl_algorithm = [&](const String & name, const TTLDescription & description)

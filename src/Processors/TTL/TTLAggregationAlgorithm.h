@@ -7,6 +7,7 @@
 #include <Core/SortDescription.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <functional>
 #include <optional>
 
 namespace DB
@@ -17,6 +18,9 @@ namespace DB
 class TTLAggregationAlgorithm final : public ITTLAlgorithm
 {
 public:
+    /// Recomputes, in a block of aggregated rows, the `MATERIALIZED` columns that read the columns assigned in `SET`.
+    using DependentColumnsRecomputer = std::function<void(Block &)>;
+
     TTLAggregationAlgorithm(
         const TTLExpressions & ttl_expressions_,
         const TTLDescription & description_,
@@ -26,7 +30,8 @@ public:
         const Block & header_,
         const NamesAndTypesList & part_columns_,
         const MergeTreeData & storage_,
-        const StorageMetadataPtr & metadata_snapshot_);
+        const StorageMetadataPtr & metadata_snapshot_,
+        DependentColumnsRecomputer recompute_dependent_columns_);
 
     void execute(Block & block) override;
     void finalize(const MutableDataPartPtr & data_part) const override;
@@ -57,6 +62,7 @@ private:
 
     /// The names of the TTL description are resolved in the constructor: the `ColumnNumbers` below are positions in `header`.
     const Block header;
+    const DependentColumnsRecomputer recompute_dependent_columns;
     ColumnNumbers group_by_columns;
     /// The columns that the parts of `description.set_parts` assign. With `group_by_columns` they are all columns of `header`.
     ColumnNumbers set_columns;
