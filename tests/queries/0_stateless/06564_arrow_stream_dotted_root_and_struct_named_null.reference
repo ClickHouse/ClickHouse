@@ -1,0 +1,15 @@
+dotted top-level field
+abcdefghijklmnop
+('6162:6364:6566:6768:696a:6b6c:6d6e:6f70')	abcdefghijklmnop
+abcdefghijklmnop	('6162:6364:6566:6768:696a:6b6c:6d6e:6f70')
+('abcdefghijklmnop')	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+6162:6364:6566:6768:696a:6b6c:6d6e:6f70	('abcdefghijklmnop')
+nullable struct field named NULL
+(\'visible\')	0
+\N	1
+(\'visible\')	0
+(\'\')	0
+(\'visible\')	0
+\N	1
+(\'visible\')	0
+\N	1

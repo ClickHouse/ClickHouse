@@ -1,0 +1,31 @@
+a field named as the null map of another field
+(3,7,\'abcdefghijklmnop\')	7
+(0,0,\'\')	0
+(3,7,\'abcdefghijklmnop\')	7	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(0,0,\'\')	0	::
+6162:6364:6566:6768:696a:6b6c:6d6e:6f70	7	(3,7,\'abcdefghijklmnop\')
+::	0	(0,0,\'\')
+such a field that reads raw bytes
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\',\'abcdefghijklmnop\')	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(\'\',\'\',\'\')	::
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\',\'abcdefghijklmnop\')	6162:6364:6566:6768:696a:6b6c:6d6e:6f70	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(\'\',\'\',\'\')	::	::
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\',\'abcdefghijklmnop\')	6162:6364:6566:6768:696a:6b6c:6d6e:6f70	706f:6e6d:6c6b:6a69:6867:6665:6463:6261
+(\'\',\'\',\'\')	::	::
+a field spelled exactly as the null map of another field
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\')	abcdefghijklmnop
+(\'\',\'\')	
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\')	abcdefghijklmnop	706f:6e6d:6c6b:6a69:6867:6665:6463:6261
+(\'\',\'\')		::
+the size of a string field
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\')	16
+(\'\',\'\')	0
+(\'ponmlkjihgfedcba\',\'abcdefghijklmnop\')	16	706f:6e6d:6c6b:6a69:6867:6665:6463:6261
+(\'\',\'\')	0	::
+null struct row with a valid nullable child
+(\'abcdefghijklmnop\')	0
+(\'\')	0
+(\'abcdefghijklmnop\')	0	6162:6364:6566:6768:696a:6b6c:6d6e:6f70
+(\'\')	0	::
+6162:6364:6566:6768:696a:6b6c:6d6e:6f70	0	(\'abcdefghijklmnop\')
+::	0	(\'\')

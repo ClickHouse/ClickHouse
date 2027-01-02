@@ -1,0 +1,23 @@
+a field named NULL
+(7,\'abcdefghijklmnop\')	7
+(0,\'\')	0
+(7,\'abcdefghijklmnop\')	('abcdefghijklmnop')	7
+(0,\'\')	('')	0
+7	('abcdefghijklmnop')	(7,\'abcdefghijklmnop\')
+0	('')	(0,\'\')
+(7,\'abcdefghijklmnop\')	('6162:6364:6566:6768:696a:6b6c:6d6e:6f70')	7
+(0,\'\')	('::')	0
+('abcdefghijklmnop')	7
+('')	0
+('abcdefghijklmnop')	0.0.0.7
+('')	0.0.0.0
+('abcdefghijklmnop')	abcdefghijklmnop
+('')	
+a field named s.NULL
+(3,7)	7
+(0,0)	0
+(3,7)	(3)	7
+(0,0)	(0)	0
+no such field
+(\'abcdefghijklmnop\')	('abcdefghijklmnop')	0
+(\'\')	('')	0
