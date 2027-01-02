@@ -35,6 +35,21 @@ ReadFromFormatInfo makeInfo(NameSet columns_added_after_format)
     return info;
 }
 
+/// The read of a Delta Lake table with column mapping `k_old` -> physical `k`, `k` -> physical `v`.
+ReadFromFormatInfo makeInfoWithColumnsReadUnderOtherNames(NameSet columns_read_under_other_names)
+{
+    auto type = DB::make_intrusive<DataTypeInt64>();
+    NamesAndTypesList physical{{"v", type}, {"k", type}};
+
+    ReadFromFormatInfo info;
+    info.source_header = Block({{type, "k"}, {type, "k_old"}});
+    info.format_header = Block({{type, "v"}, {type, "k"}});
+    info.columns_description = ColumnsDescription(physical);
+    info.requested_columns = physical;
+    info.columns_read_under_other_names = std::move(columns_read_under_other_names);
+    return info;
+}
+
 String serialize(const ReadFromFormatInfo & info, UInt64 step_version)
 {
     WriteBufferFromOwnString out;
@@ -86,4 +101,34 @@ TEST(ReadFromFormatInfoSerialization, CurrentStepVersionRoundTrips)
     }
 
     EXPECT_NE(serialize(makeInfo({}), legacy_step_version), serialize(makeInfo({}), current_step_version));
+}
+
+TEST(ReadFromFormatInfoSerialization, KeepsColumnsReadUnderOtherNames)
+{
+    /// Ten names: the size of the set is written as the byte '\n'.
+    NameSet ten_names;
+    for (size_t i = 0; i < 10; ++i)
+        ten_names.insert("c" + std::to_string(i));
+
+    for (const UInt64 step_version : {legacy_step_version, current_step_version})
+        for (const NameSet & names : {NameSet{"k", "k_old"}, ten_names})
+            EXPECT_EQ(
+                deserialize(serialize(makeInfoWithColumnsReadUnderOtherNames(names), step_version), step_version)
+                    .columns_read_under_other_names,
+                names);
+}
+
+TEST(ReadFromFormatInfoSerialization, NoTrailerWithoutColumnsReadUnderOtherNames)
+{
+    for (const UInt64 step_version : {legacy_step_version, current_step_version})
+    {
+        const String without = serialize(makeInfoWithColumnsReadUnderOtherNames({}), step_version);
+        const String with = serialize(makeInfoWithColumnsReadUnderOtherNames({"k", "k_old"}), step_version);
+
+        EXPECT_TRUE(deserialize(without, step_version).columns_read_under_other_names.empty());
+        ASSERT_GT(with.size(), without.size());
+        EXPECT_TRUE(with.starts_with(without.substr(0, without.size() - 1)));
+        EXPECT_TRUE(without.ends_with('\n'));
+        EXPECT_TRUE(with.ends_with('\n'));
+    }
 }
