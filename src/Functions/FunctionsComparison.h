@@ -1254,6 +1254,10 @@ struct ComparisonParams
     void updateHash(SipHash & hash) const;
 };
 
+/// The resolver of the comparison `name` (`equals`, `notEquals`, `less`, `greater`, `lessOrEquals`, `greaterOrEquals`)
+/// with `params`, or nullptr for another name.
+FunctionOverloadResolverPtr createComparisonOverloadResolver(std::string_view name, const ComparisonParams & params);
+
 template <template <typename, typename> class Op, typename Name, bool is_null_safe_cmp_mode = false>
 class FunctionComparison final : public IFunction
 {
@@ -1263,6 +1267,16 @@ public:
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionComparison>(context ? ComparisonParams(context) : ComparisonParams()); }
 
     explicit FunctionComparison(ComparisonParams params_) : params(std::move(params_)) {}
+
+    [[nodiscard]] const ComparisonParams & getParams() const { return params; }
+
+    [[nodiscard]] FunctionOverloadResolverPtr createRelatedComparison(std::string_view related_name) const override
+    {
+        if constexpr (is_null_safe_cmp_mode)
+            return nullptr;
+        else
+            return createComparisonOverloadResolver(related_name, params);
+    }
 
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForNulls() const override { return is_null_safe_cmp_mode ? false : true; }
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForVariant() const override { return is_null_safe_cmp_mode ? false : params.use_variant_default_implementation; }

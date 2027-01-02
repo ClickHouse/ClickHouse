@@ -550,6 +550,12 @@ public:
     /// or nullptr if the function does not support it.
     virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
 
+    /// For a comparison, a resolver of the comparison `name` (`equals`, `notEquals`, `less`, `greater`, `lessOrEquals`,
+    /// `greaterOrEquals`) built with the same settings, or nullptr if the function does not support it. A rewrite that
+    /// replaces a comparison of a predicate with another one (e.g. `not(a != b)` with `a = b`) uses it to keep the
+    /// settings of the replaced comparison, such as how it reads a string constant as a `DateTime`.
+    virtual FunctionOverloadResolverPtr createRelatedComparison(std::string_view /*name*/) const { return nullptr; }
+
 private:
     mutable const FunctionCreator * factory_handle = nullptr;
 };
@@ -831,6 +837,9 @@ public:
     /// support it. For a function that its own resolver creates for the argument types; a function that the factory creates
     /// for any argument types is reused as is.
     [[nodiscard]] virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
+
+    /// See `IFunctionBase::createRelatedComparison`.
+    [[nodiscard]] virtual FunctionOverloadResolverPtr createRelatedComparison(std::string_view /*name*/) const { return nullptr; }
 
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing

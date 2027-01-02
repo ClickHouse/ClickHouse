@@ -932,6 +932,18 @@ static bool isTrivialCast(const ActionsDAG::Node & node, bool value_is_truth_tes
     return false;
 }
 
+/// The resolver of the comparison `name` that replaces the comparison `source` of the predicate. It is built with the settings
+/// of `source` rather than of `context`, the scan's: they differ e.g. for a `WHERE` of an outer query pushed down into a subquery
+/// with its own `cast_string_to_date_time_mode`, and a skip index has to read a constant the same way as the executed comparison.
+static FunctionOverloadResolverPtr getReplacingComparison(const String & name, const ActionsDAG::Node & source, const ContextPtr & context)
+{
+    if (source.function_base)
+        if (auto related = source.function_base->createRelatedComparison(name))
+            return related;
+    /// Not a comparison with its own settings (e.g. `in`, `like`, `isNotDistinctFrom`).
+    return FunctionFactory::instance().get(name, context);
+}
+
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
@@ -1072,7 +1084,7 @@ static const ActionsDAG::Node * tryRewriteCoalesceComparison(
     const auto & const_cloned = cloneDAGWithInversionPushDown(*const_node, inverted_dag, inputs_mapping, context, false, /* boolean_context */ false);
 
     const String canonical_op_str{canonical_op};
-    auto op_func = FunctionFactory::instance().get(canonical_op_str, context);
+    auto op_func = getReplacingComparison(canonical_op_str, node, context);
     auto make_cmp = [&](const ActionsDAG::Node * lhs) -> const ActionsDAG::Node &
     {
         const auto & cmp_node = inverted_dag.addFunction(op_func, {lhs, &const_cloned}, "");
@@ -1436,7 +1448,7 @@ static const ActionsDAG::Node * tryRewriteNullIfComparison(
     if (!sentinel_node->result_type->equals(*const_node->result_type) || !col_node->result_type->equals(*const_node->result_type) || sentinel_field == const_field)
         return nullptr;
 
-    auto function_builder = FunctionFactory::instance().get(String(canonical_op), context);
+    auto function_builder = getReplacingComparison(String(canonical_op), node, context);
     if (!function_builder)
         return nullptr;
 
@@ -1883,7 +1895,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     && !isFloatComparison(name, children))
                 {
                     const auto & func_name = it->second;
-                    auto function_builder = FunctionFactory::instance().get(func_name, context);
+                    auto function_builder = getReplacingComparison(func_name, node, context);
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
                     if (boolean_context)

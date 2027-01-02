@@ -195,6 +195,7 @@ public:
     }
 
     FunctionOverloadResolverPtr recreateOverloadResolver() const override;
+    FunctionOverloadResolverPtr createRelatedComparison(std::string_view name) const override { return function->createRelatedComparison(name); }
 
 private:
     bool canBeAppliedTwice(const ColumnsWithTypeAndName & sample_columns) const;
