@@ -11305,7 +11305,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Performance Comparison (arm_release, master_head, iceberg_s3, 3/3)' --workflow "PR" --ci --timestamp
 
   parser_memory_check:
-    runs-on: [self-hosted, pr-arm-small]
+    runs-on: [self-hosted, pr-arm-tiny]
     needs:
       - build_arm_debug
       - build_arm_tidy_1_4
@@ -11351,7 +11351,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Parser memory check' --workflow "PR" --ci --timestamp
 
   storage_memory_check:
-    runs-on: [self-hosted, pr-arm-small]
+    runs-on: [self-hosted, pr-arm-tiny]
     needs:
       - build_arm_debug
       - build_arm_tidy_1_4
@@ -11715,7 +11715,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'PromQL Compliance' --workflow "PR" --ci --timestamp
 
   build_profile_diff:
-    runs-on: [self-hosted, pr-arm-small]
+    runs-on: [self-hosted, pr-arm-tiny]
     needs:
       - build_arm_release
       - build_arm_tidy_1_4
