@@ -968,6 +968,38 @@ def test_bytea(started_cluster):
     cursor.execute("DROP TABLE test_bytea")
 
 
+def test_complex_key_with_null(started_cluster):
+    conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        database=True,
+        port=started_cluster.postgres_port,
+    )
+    cursor = conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_null_key")
+    cursor.execute("CREATE TABLE test_null_key (k1 text, k2 integer, v integer)")
+    cursor.execute("INSERT INTO test_null_key VALUES ('a', 1, 10), ('a', NULL, 20), ('b', 2, 40)")
+
+    keys = "[('a', 1), ('a', NULL), ('absent', NULL), ('b', 2)]"
+    for source, expected in (
+        ("TABLE 'test_null_key'", "10\n20\n0\n40\n"),
+        # `v < 30` applies to every requested key.
+        ("QUERY 'SELECT k1, k2, v FROM test_null_key WHERE v < 30 AND {condition}'", "10\n20\n0\n0\n"),
+    ):
+        node1.query(
+            f"""
+            CREATE OR REPLACE DICTIONARY test.dict_null_key (k1 Nullable(String), k2 Nullable(Int32), v Int32)
+            PRIMARY KEY k1, k2
+            SOURCE(POSTGRESQL(HOST '{started_cluster.postgres_ip}' PORT {started_cluster.postgres_port}
+                USER 'postgres' PASSWORD '{pg_pass}' DB 'postgres_database' {source}))
+            LAYOUT(COMPLEX_KEY_DIRECT())
+            """
+        )
+        assert node1.query(f"SELECT dictGet('test.dict_null_key', 'v', arrayJoin({keys}))") == expected
+
+    node1.query("DROP DICTIONARY test.dict_null_key")
+    cursor.execute("DROP TABLE test_null_key")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

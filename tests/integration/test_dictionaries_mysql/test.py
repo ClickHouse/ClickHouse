@@ -329,6 +329,34 @@ def test_mysql_dict_complex_key_with_special_chars(started_cluster):
     execute_mysql_query(mysql_connection, "DROP TABLE test.test_mysql_escape;")
 
 
+def test_mysql_dict_complex_key_with_null(started_cluster):
+    mysql_connection = get_mysql_conn(started_cluster)
+    execute_mysql_query(mysql_connection, "DROP TABLE IF EXISTS test.test_null_key")
+    execute_mysql_query(mysql_connection, "CREATE TABLE test.test_null_key (k1 VARCHAR(10), k2 Integer, v Integer)")
+    execute_mysql_query(
+        mysql_connection, "INSERT INTO test.test_null_key VALUES ('a', 1, 10), ('a', NULL, 20), ('b', 2, 40)"
+    )
+
+    keys = "[('a', 1), ('a', NULL), ('absent', NULL), ('b', 2)]"
+    for source, expected in (
+        ("DB 'test' TABLE 'test_null_key'", "10\n20\n0\n40\n"),
+        # `v < 30` applies to every requested key.
+        ("QUERY 'SELECT k1, k2, v FROM test.test_null_key WHERE v < 30 AND {condition}'", "10\n20\n0\n0\n"),
+    ):
+        instance.query(
+            f"""
+            CREATE OR REPLACE DICTIONARY dict_null_key (k1 Nullable(String), k2 Nullable(Int32), v Int32)
+            PRIMARY KEY k1, k2
+            SOURCE(MYSQL(HOST 'mysql80' PORT 3306 USER 'root' PASSWORD '{mysql_pass}' {source}))
+            LAYOUT(COMPLEX_KEY_DIRECT())
+            """
+        )
+        assert instance.query(f"SELECT dictGet('dict_null_key', 'v', arrayJoin({keys}))") == expected
+
+    instance.query("DROP DICTIONARY dict_null_key")
+    execute_mysql_query(mysql_connection, "DROP TABLE test.test_null_key")
+
+
 def test_predefined_connection_configuration(started_cluster):
     mysql_connection = get_mysql_conn(started_cluster)
 

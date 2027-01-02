@@ -4,6 +4,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <Common/Hex.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -15,6 +17,8 @@
 #include <Dictionaries/DictionaryStructure.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -23,6 +27,13 @@ static inline void writeParenthesisedString(const String & s, WriteBuffer & buf)
     writeChar('(', buf);
     writeString(s, buf);
     writeChar(')', buf);
+}
+
+static VectorWithMemoryTracking<size_t> makeKeyIndexes(size_t beg, size_t end)
+{
+    VectorWithMemoryTracking<size_t> key_indexes(end - beg);
+    iota(key_indexes.data(), key_indexes.size(), beg);
+    return key_indexes;
 }
 
 namespace ErrorCodes
@@ -444,8 +455,14 @@ std::string ExternalQueryBuilder::composeLoadKeysQuery(
 
     writeString(query, out);
 
+    /// The condition can be an `OR`, and the query can have an `AND` next to the placeholder. CQL has no parentheses around conditions.
+    const bool need_parentheses = method != CASSANDRA_SEPARATE_PARTITION_KEY;
     WriteBufferFromOwnString condition_value_buffer;
+    if (need_parentheses)
+        writeChar('(', condition_value_buffer);
     composeKeysCondition(key_columns, requested_rows, method, partition_key_prefix, condition_value_buffer);
+    if (need_parentheses)
+        writeChar(')', condition_value_buffer);
     const auto & condition_value = condition_value_buffer.str();
 
     auto query_copy = query;
@@ -468,8 +485,15 @@ void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size
 
         const auto & key_description = (*dict_struct.key)[i];
 
-        /// key_i=value_i
         writeQuoted(key_description.name, out);
+
+        /// CQL has no `IS NULL`, and the primary key columns of Cassandra are never NULL.
+        if (method == AND_OR_CHAIN && key_columns[i]->isNullAt(row))
+        {
+            writeString(" IS NULL", out);
+            continue;
+        }
+
         writeString("=", out);
         writeKeyValue(i, *key_columns[i], row, method, out);
     }
@@ -477,9 +501,9 @@ void ExternalQueryBuilder::composeKeyCondition(const Columns & key_columns, size
 
 
 void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows,
-                                               LoadKeysMethod method, WriteBuffer & out, size_t beg, size_t end) const
+                                               LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const
 {
-    composeKeyTupleDefinition(out, beg, end);
+    composeKeyTupleDefinition(out, key_indexes);
     writeString(" IN (", out);
 
     bool first = true;
@@ -489,14 +513,73 @@ void ExternalQueryBuilder::composeInWithTuples(const Columns & key_columns, cons
             writeString(", ", out);
 
         first = false;
-        composeKeyTuple(key_columns, row, method, out, beg, end);
+        composeKeyTuple(key_columns, row, method, out, key_indexes);
     }
 
     writeString(")", out);
 }
 
 
-void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t beg, size_t end) const
+void ExternalQueryBuilder::composeInWithTuplesOrNulls(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows,
+                                                      LoadKeysMethod method, WriteBuffer & out) const
+{
+    /// `IN` does not match NULL, so a key with NULL is matched by `IN` on its other columns and `IS NULL`.
+    /// Rows with NULL in the same columns share one `IN`: a condition per row would exceed `max_ast_elements`.
+    MapWithMemoryTracking<VectorWithMemoryTracking<size_t>, VectorWithMemoryTracking<size_t>> rows_by_non_null_keys;
+    VectorWithMemoryTracking<size_t> non_null_keys;
+    bool has_null = false;
+    for (const auto row : requested_rows)
+    {
+        non_null_keys.clear();
+        for (size_t i = 0; i < key_columns.size(); ++i)
+            if (!key_columns[i]->isNullAt(row))
+                non_null_keys.push_back(i);
+
+        has_null |= non_null_keys.size() != key_columns.size();
+        rows_by_non_null_keys[non_null_keys].push_back(row);
+    }
+
+    if (!has_null)
+    {
+        composeInWithTuples(key_columns, requested_rows, method, out, makeKeyIndexes(0, key_columns.size()));
+        return;
+    }
+
+    bool first_group = true;
+    for (const auto & [key_indexes, rows] : rows_by_non_null_keys)
+    {
+        if (!first_group)
+            writeString(" OR ", out);
+
+        first_group = false;
+        writeChar('(', out);
+
+        bool first = true;
+        if (!key_indexes.empty())
+        {
+            composeInWithTuples(key_columns, rows, method, out, key_indexes);
+            first = false;
+        }
+
+        for (size_t i = 0; i < key_columns.size(); ++i)
+        {
+            if (std::ranges::binary_search(key_indexes, i))
+                continue;
+
+            if (!first)
+                writeString(" AND ", out);
+
+            first = false;
+            writeQuoted((*dict_struct.key)[i].name, out);
+            writeString(" IS NULL", out);
+        }
+
+        writeChar(')', out);
+    }
+}
+
+
+void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const
 {
     if (!dict_struct.key)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Composite key required for method");
@@ -504,7 +587,7 @@ void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t b
     writeChar('(', out);
 
     auto first = true;
-    for (size_t i = beg; i < end; ++i)
+    for (const auto i : key_indexes)
     {
         if (!first)
             writeString(", ", out);
@@ -517,12 +600,12 @@ void ExternalQueryBuilder::composeKeyTupleDefinition(WriteBuffer & out, size_t b
 }
 
 
-void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, size_t beg, size_t end) const
+void ExternalQueryBuilder::composeKeyTuple(const Columns & key_columns, size_t row, LoadKeysMethod method, WriteBuffer & out, const VectorWithMemoryTracking<size_t> & key_indexes) const
 {
     writeString("(", out);
 
     auto first = true;
-    for (size_t i = beg; i < end; ++i)
+    for (const auto i : key_indexes)
     {
         if (!first)
             writeString(", ", out);
@@ -629,7 +712,7 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
     }
     else if (method == IN_WITH_TUPLES || method == CLICKHOUSE_IN_WITH_TUPLES)
     {
-        composeInWithTuples(key_columns, requested_rows, method, out, 0, key_columns.size());
+        composeInWithTuplesOrNulls(key_columns, requested_rows, method, out);
     }
     else /* if (method == CASSANDRA_SEPARATE_PARTITION_KEY) */
     {
@@ -644,7 +727,7 @@ void ExternalQueryBuilder::composeKeysCondition(const Columns & key_columns, con
         if (partition_key_prefix && partition_key_prefix < key_columns.size())
             writeString(" AND ", out);
         if (partition_key_prefix < key_columns.size())
-            composeInWithTuples(key_columns, requested_rows, method, out, partition_key_prefix, key_columns.size());
+            composeInWithTuples(key_columns, requested_rows, method, out, makeKeyIndexes(partition_key_prefix, key_columns.size()));
     }
 
     if (!where.empty() && method != CASSANDRA_SEPARATE_PARTITION_KEY)
