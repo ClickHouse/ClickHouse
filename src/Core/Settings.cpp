@@ -12739,6 +12739,11 @@ Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
     \
+    DECLARE_WITH_ALIAS(Bool, enable_database_materialized_mysql, false, R"(
+Allow to create databases with `Engine = MaterializedMySQL(...)`.
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_mysql, \
+        {"27.1", false, false, "The `MaterializedMySQL` database engine is implemented again; the setting which allowed the previous implementation, `allow_experimental_database_materialized_mysql`, is an alias."}) \
+    \
     DECLARE(Bool, enable_database_overlay, true, R"(
 Allow to create databases with `Engine = Overlay(...)`.
 
@@ -13645,7 +13650,6 @@ grouping lanes on the device as there are readers, up to eight.
     MAKE_OBSOLETE(M, Bool, iceberg_engine_ignore_schema_evolution, false, \
         {"24.1", false, false, "Allow to ignore schema evolution in Iceberg table engine"}) \
     MAKE_OBSOLETE(M, Float, parallel_replicas_single_task_marks_count_multiplier, 2) \
-    MAKE_OBSOLETE(M, Bool, allow_experimental_database_materialized_mysql, false) \
     MAKE_OBSOLETE(M, Bool, allow_experimental_shuffle_query, true, \
         {"27.1", false, true, "The `SHUFFLE` clause is production-ready."}, \
         {"26.11", false, false, "New setting to enable the experimental `SHUFFLE` clause in `SELECT` queries."}) \

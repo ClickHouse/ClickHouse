@@ -205,7 +205,7 @@ void Connection::connect(
         throw ConnectionFailed("ssl_key_passphrase is set but no client key was given", 0);
 
     transport->setCancellable(true);
-    SCOPE_EXIT(transport->setCancellable(false));
+    SCOPE_EXIT(transport->setCancellable(is_interruptible));
 
     try
     {
@@ -906,7 +906,7 @@ bool Connection::ping()
 
     /// A ping can wait for the network like a connect.
     transport->setCancellable(true);
-    SCOPE_EXIT(transport->setCancellable(false));
+    SCOPE_EXIT(transport->setCancellable(is_interruptible));
 
     const bool in_transaction = (server_status & ServerStatus::IN_TRANS) != 0;
 
@@ -940,6 +940,45 @@ bool Connection::ping()
 Query Connection::query(const std::string & str)
 {
     return Query(this, str);
+}
+
+std::string_view Connection::readPacket()
+{
+    if (!is_connected || !transport->isOpen())
+        throw ConnectionLost(describeError("Cannot read a packet: not connected to the MySQL server"), CR_SERVER_GONE_ERROR);
+
+    transport->setCancellable(true);
+    SCOPE_EXIT(transport->setCancellable(is_interruptible));
+
+    std::string_view packet;
+    try
+    {
+        packet = channel->readPacket();
+    }
+    catch (const TransportError & e)
+    {
+        abandon();
+        throw ConnectionLost(describeError(fmt::format("Lost connection to server ({})", e.message())), CR_SERVER_LOST);
+    }
+    catch (...)
+    {
+        abandon();
+        throw;
+    }
+
+    /// The caller reads the rest of the response itself, see `readPacket` in the header.
+    state = State::Ready;
+
+    if (!packet.empty() && marker(packet) == PacketMarker::ERROR)
+        throwServerError(packet);
+
+    return packet;
+}
+
+void Connection::setInterruptible()
+{
+    is_interruptible = true;
+    transport->setCancellable(true);
 }
 
 }
