@@ -91,6 +91,7 @@ public:
     bool poll(size_t timeout_microseconds) override;
 
     [[nodiscard]] const ReadBuffer & getSubBuffer() const { return *sub_buf; }
+    [[nodiscard]] ReadBuffer & getSubBuffer() { return *sub_buf; }
 
     [[nodiscard]] bool isReadingFromOwnMemory() const { return currentlyReadFromOwnMemory(); }
 

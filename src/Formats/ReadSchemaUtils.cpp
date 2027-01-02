@@ -143,6 +143,7 @@ static const VectorWithMemoryTracking<String> & getFormatsOrderForDetection()
         "Avro",
         "AvroConfluent",
         "Npy",
+        "NetCDF",
         "Native",
         "BSONEachRow",
         "Values",
