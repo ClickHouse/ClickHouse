@@ -35,7 +35,6 @@ $CLICKHOUSE_CLIENT -q "
         disk = disk(
             name = '04065_le_${CLICKHOUSE_DATABASE}',
             type = s3_plain_rewritable,
-            enable_hard_links = 0,
             metadata_snapshot_enabled = 0,
             endpoint = 'http://localhost:11111/test/04065_le_${CLICKHOUSE_DATABASE}/',
             access_key_id = clickhouse,
@@ -58,5 +57,13 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM test_leader_election_s3"
 
 # Verify data correctness.
 $CLICKHOUSE_CLIENT -q "SELECT sum(x) FROM test_leader_election_s3"
+
+# Mutations run on the leader. The disk has hard links enabled (the default), and in the directory of a
+# `leader_election` table a hard link is made as a copy, so the files that a mutation does not change are copied
+# into the new part. Follower-side rejection of writes is covered by the integration test.
+$CLICKHOUSE_CLIENT -q "ALTER TABLE test_leader_election_s3 DELETE WHERE x = 1 SETTINGS mutations_sync = 1"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE test_leader_election_s3 UPDATE s = 'x' WHERE x = 2 SETTINGS mutations_sync = 1"
+
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(x), countIf(s = 'x') FROM test_leader_election_s3"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE test_leader_election_s3"
