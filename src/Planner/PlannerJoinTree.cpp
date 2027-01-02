@@ -3017,8 +3017,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             /// view's own storage, so repeat it here for the table the read is actually handed to. For
                             /// `SQL SECURITY NONE` the override context has already dropped the invoker's key, so the
                             /// check is a no-op there.
-                            const auto & underlying_dist_cluster = *underlying_dist->as<const StorageDistributed &>().getCluster();
-                            if (inner_context->canUseParallelReplicasCustomKeyForCluster(underlying_dist_cluster))
+                            const auto underlying_dist_cluster = underlying_dist->as<const StorageDistributed &>().getCluster();
+                            if (inner_context->canUseParallelReplicasCustomKeyForCluster(*underlying_dist_cluster))
                             {
                                 auto custom_key_ast = parseCustomKeyForTable(
                                     inner_context->getSettingsRef()[Setting::parallel_replicas_custom_key], *inner_context);
@@ -3961,7 +3961,8 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     /// hash table read as is, so it cannot be filtered at all.
     bool right_table_has_row_policy = !right_join_tree_query_plan.used_row_policies.empty();
 
-    PreparedJoinStorage prepared_join = tryGetStorageInTableJoin(join_node.getRightTableExpressionNode(), planner_context);
+    PreparedJoinStorage prepared_join
+        = tryGetStorageInTableJoin(join_node.getRightTableExpressionNode(), right_join_tree_query_plan.query_plan, planner_context);
     if (prepared_join.storage_join && right_table_has_row_policy)
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot join table {} with the Join engine because a row policy is applied on it",
@@ -3993,9 +3994,12 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());
-        auto join_lookup_step = std::make_unique<JoinStepLogicalLookup>(std::move(right_join_tree_query_plan.query_plan), std::move(prepared_join), use_nulls);
-        right_join_tree_query_plan.query_plan = {};
-        right_join_tree_query_plan.query_plan.addStep(std::move(join_lookup_step));
+        QueryPlan lookup_plan;
+        /// The target of an `Alias` is locked only by the replaced plan.
+        lookup_plan.takeResourcesFrom(right_join_tree_query_plan.query_plan);
+        lookup_plan.addStep(std::make_unique<JoinStepLogicalLookup>(
+            std::move(right_join_tree_query_plan.query_plan), std::move(prepared_join), use_nulls));
+        right_join_tree_query_plan.query_plan = std::move(lookup_plan);
     }
     else
     {

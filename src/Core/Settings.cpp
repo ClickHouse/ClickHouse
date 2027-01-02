@@ -13269,7 +13269,7 @@ Sets the evaluation time to be used with promql dialect, as a Unix timestamp in 
         {"25.8", Field{"auto"}, Field{"auto"}, "New experimental setting. At the time the setting was named `evaluation_time`, which is now an alias of it."}) \
     \
     DECLARE(UInt64, promql_max_points_per_series, 11000, R"(
-Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`). As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit. The [prometheusQuery](/reference/functions/table-functions/prometheusQuery) table function is not limited.
+Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`) and in the [prometheusQuery](/reference/functions/table-functions/prometheusQuery) table function evaluating a query over a range. As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit.
 )", PRIVATE_PREVIEW, \
         {"26.11", 0, 11000, "New setting to limit the resolution of a range query in the Prometheus HTTP API, as in Prometheus."}) \
     DECLARE(Bool, promql_push_down_label_matchers, true, R"(

@@ -3342,6 +3342,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const KeyCondition * checked_part_offset_condition = part_offset_condition;
     const KeyCondition * checked_total_offset_condition = total_offset_condition;
 
+    const String & part_name = part.isProjectionPart() ? fmt::format("{}.{}", part.getPartName(), part.getParentPartName()) : part.getPartName();
+
     auto check_in_range = [&](const MarkRange & range, BoolMask initial_mask = {})
     {
         auto check_key_condition = [&]() -> BoolMask
@@ -3456,6 +3458,17 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
                     }
                 }
             }
+
+            /// Nothing records the sorting key a part was written with, so its index can contradict the declared one.
+            if (key_order.compareTuples(index_left.data(), index_right.data(), used_key_size) > 0)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Part {} is not sorted by the sorting key declared by this table: in the declared order its primary key "
+                    "value at mark {} is greater than the value at mark {}",
+                    part_name,
+                    range.begin,
+                    range.end);
+
             return checked_key_condition->checkInRange(
                 used_key_size, index_left.data(), index_right.data(), key_types, initial_mask, &index_bounds);
         };
@@ -3513,7 +3526,6 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     bool key_condition_exact_range = !key_condition_useful || key_condition.matchesExactContinuousRange();
     bool part_offset_condition_exact_range = !part_offset_condition_useful || part_offset_condition->matchesExactContinuousRange();
     bool total_offset_condition_exact_range = !total_offset_condition_useful || total_offset_condition->matchesExactContinuousRange();
-    const String & part_name = part.isProjectionPart() ? fmt::format("{}.{}", part.getPartName(), part.getParentPartName()) : part.getPartName();
 
     if (!key_condition_exact_range || !part_offset_condition_exact_range || !total_offset_condition_exact_range)
     {

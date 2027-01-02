@@ -56,7 +56,9 @@ enum class DictionaryKeyType : uint8_t
 enum class DictionarySpecialKeyType : uint8_t
 {
     None,
-    Range
+    Range,
+    /// A stored key is an IP prefix or a polygon, and a lookup finds the one that contains a value.
+    Pattern
 };
 
 /**
