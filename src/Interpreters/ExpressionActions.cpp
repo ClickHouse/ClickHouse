@@ -1378,7 +1378,8 @@ Columns ExpressionActions::executeOnColumns(
     for (size_t i = 0; i < columns.size(); ++i)
     {
         const auto & structure = header.getByPosition(i);
-        inputs.emplace_back(std::move(columns[i]), structure.type, structure.name);
+        /// The `ColumnWithTypeAndName` constructor copies the pointer; the reference left in `columns` would keep the column alive.
+        inputs.emplace_back(nullptr, structure.type, structure.name).column = std::move(columns[i]);
     }
 
     ExecutionContext execution_context
