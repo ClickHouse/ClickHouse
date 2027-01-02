@@ -1,0 +1,78 @@
+--- A database in the directory 2024
+1	a
+4	c
+4	c
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+5	c
+./2024 ./2024/plain ./2024/plain/.d ./2024/plain/x ./2024/sym ./2024/t ./2024/t/.d ./2024/t/s ./2024/t/x ./2024/u ./2024/u/.d ./2024/u/s ./2024/u/x
+--- A database in the directory 2024.01
+1	a
+4	c
+4	c
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+5	c
+./2024.01 ./2024.01/plain ./2024.01/plain/.d ./2024.01/plain/x ./2024.01/sym ./2024.01/t ./2024.01/t/.d ./2024.01/t/s ./2024.01/t/x ./2024.01/u ./2024.01/u/.d ./2024.01/u/s ./2024.01/u/x
+--- A database in the directory 2024.01.02
+1	a
+4	c
+4	c
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+5	c
+./2024.01.02 ./2024.01.02/plain ./2024.01.02/plain/.d ./2024.01.02/plain/x ./2024.01.02/sym ./2024.01.02/t ./2024.01.02/t/.d ./2024.01.02/t/s ./2024.01.02/t/x ./2024.01.02/u ./2024.01.02/u/.d ./2024.01.02/u/s ./2024.01.02/u/x
+--- A database in the directory 17
+1	a
+4	c
+4	c
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+1	a
+2	b
+3	a
+5	c
+./17 ./17/plain ./17/plain/.d ./17/plain/x ./17/sym ./17/t ./17/t/.d ./17/t/s ./17/t/x ./17/u ./17/u/.d ./17/u/s ./17/u/x
+--- The same files as a table of a partitioned database: its symbols would be in the directory of that database
+year	Int32
+x	UInt8
+s	LowCardinality(String)
+2024	1
+1	a
+./2024 ./2024/sym ./2024/t ./2024/t/.d ./2024/t/s ./2024/t/x
+--- The directory of a table in a partition of a database
+100
+100
+2024-01-02	100	AAPL
+2024-01-02	100	AAPL
+2024-01-02	200	MSFT
+./2024.01.02 ./2024.01.02/trade ./2024.01.02/trade/.d ./2024.01.02/trade/size ./2024.01.02/trade/sym ./sym
+--- The directory of a table in a partition of a segmented database
+2024-01-02	100	AAPL
+./par.txt ./sym
+./2024.01.02 ./2024.01.02/trade ./2024.01.02/trade/.d ./2024.01.02/trade/size ./2024.01.02/trade/sym

@@ -1,0 +1,29 @@
+--- The file is not a column of the table
+date	Date32
+x	Nullable(Int64)
+6	15
+2024-01-01	0
+2024-01-01	2
+2024-01-01	4
+2024-01-02	1
+2024-01-02	3
+2024-01-02	5
+--- The conditions are on the names of the directories
+3	9
+0
+2	8
+2	6
+--- A table with a list of columns
+6	15
+2024-01-01	3
+2024-01-02	3
+--- The partition as a table of its own has the file
+1999-01-01	1
+--- An INSERT
+2024-01-01	4	12
+2024-01-02	3	9
+2024-01-03	1	7
+x	Nullable(Int64)
+it has a file of the column `date`, which is the column of the partitions. The queries do not read this file, and an INSERT does not write to it, so it would have fewer rows than the other columns of the table
+--- A table in a partition with nothing but this column
+8	28
