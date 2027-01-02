@@ -22,7 +22,7 @@ void ExecutorTasks::notifySpillRequested()
     if (finished)
         return;
     spill_requested.store(true, std::memory_order_release);
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     if (num_threads == 1)
         async_task_queue.notify(PollingQueue::Notification::Spill);
 #endif
@@ -114,7 +114,7 @@ void ExecutorTasks::tryGetTask(ExecutionThreadContext & context)
     {
         std::unique_lock lock(mutex);
 
-    #if defined(OS_LINUX) || defined(OS_DARWIN)
+    #if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
         if (num_threads == 1)
         {
             auto res = async_task_queue.tryGetReadyTask(lock);
@@ -164,7 +164,7 @@ void ExecutorTasks::tryGetTask(ExecutionThreadContext & context)
             return;
         }
 
-    #if defined(OS_LINUX) || defined(OS_DARWIN)
+    #if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
         if (num_threads == 1)
         {
             /// If we execute in single thread, wait for async tasks here.
@@ -221,7 +221,7 @@ void ExecutorTasks::pushTasks(Queue & queue, Queue & async_queue, ExecutionThrea
 
         const size_t pushed = queue.size() + async_queue.size();
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
         while (!async_queue.empty() && !finished)
         {
             auto [fd, events, timeout_ms] = async_queue.front()->processor()->scheduleForEvent();
@@ -323,7 +323,7 @@ size_t ExecutorTasks::fill(Queue & queue, Queue & async_queue)
 
     const size_t pushed = queue.size() + async_queue.size();
     size_t next_thread = 0;
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     while (!async_queue.empty())
     {
         auto [fd, events, timeout_ms] = async_queue.front()->processor()->scheduleForEvent();
@@ -456,7 +456,7 @@ void ExecutorTasks::resume(size_t)
 
 void ExecutorTasks::processAsyncTasks()
 {
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
     {
         /// Wait for async tasks.
         std::unique_lock lock(mutex);

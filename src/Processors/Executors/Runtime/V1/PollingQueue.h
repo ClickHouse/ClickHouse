@@ -16,7 +16,7 @@ namespace DB
 namespace Runtime::V1
 {
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
 /// This queue is used to poll descriptors. Generally, just a wrapper over epoll (kqueue on macOS).
 class PollingQueue

@@ -189,7 +189,7 @@ TEST(PipelineExecutor, RequestedThreadsDroppedWhenThreadGoesIdle)
     idle.join();
 }
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 namespace
 {
 

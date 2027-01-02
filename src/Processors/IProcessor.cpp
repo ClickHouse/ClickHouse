@@ -8,7 +8,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
 #include <sys/epoll.h>
 #elif defined(OS_DARWIN)
 #include <Common/Epoll.h> /// EPOLLIN/EPOLLERR compatibility flags for the kqueue-backed Epoll
@@ -90,7 +90,7 @@ int IProcessor::schedule()
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method 'schedule' is not implemented for {} processor", getName());
 }
 
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 std::tuple<int, uint32_t, Int64> IProcessor::scheduleForEvent()
 {
     return {schedule(), EPOLLIN | EPOLLERR, -1};

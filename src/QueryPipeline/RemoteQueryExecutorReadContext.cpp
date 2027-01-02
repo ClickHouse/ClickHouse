@@ -1,4 +1,4 @@
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
 #include <QueryPipeline/RemoteQueryExecutorReadContext.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -34,7 +34,7 @@ RemoteQueryExecutorReadContext::RemoteQueryExecutorReadContext(
     , suspend_when_query_sent(suspend_when_query_sent_)
     , read_packet_type_separately(read_packet_type_separately_)
 {
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
     if (-1 == pipe2(pipe_fd, O_NONBLOCK))
         throw ErrnoException(ErrorCodes::CANNOT_OPEN_FILE, "Cannot create pipe");
 #else

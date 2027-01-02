@@ -1,7 +1,7 @@
 #pragma once
-#if defined(OS_LINUX) || defined(OS_DARWIN)
+#if defined(OS_LINUX) || defined(OS_DARWIN) || defined(OS_SUNOS)
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_SUNOS)
 #include <sys/epoll.h>
 #else
 /// macOS has no epoll. We provide a minimal `epoll_event` / `EPOLL*` compatibility
