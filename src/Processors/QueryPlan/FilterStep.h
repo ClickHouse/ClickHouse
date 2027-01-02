@@ -2,6 +2,7 @@
 
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/ShortCircuitFunctionEvaluation.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/BoundActions.h>
 
@@ -20,6 +21,9 @@ struct FilterDAGOutputPruningResult
 
 /// Can the atom be evaluated before the atoms that precede it in the AND chain? See the definition.
 bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * node);
+
+/// Does short-circuit `and`/`or` execute the condition only after the conditions that precede it? See the definition.
+bool mustFollowPrecedingConditions(const ActionsDAG::Node * condition, ShortCircuitFunctionEvaluation short_circuit_function_evaluation);
 
 /// Implements WHERE, HAVING operations. See FilterTransform.
 class FilterStep : public ITransformingStep

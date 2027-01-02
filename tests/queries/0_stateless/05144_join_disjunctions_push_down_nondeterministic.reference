@@ -15,3 +15,21 @@ Filter column: or(and(equals(__table1.a, 1_UInt8), equals(__table2.x, 100_UInt8)
 deterministic
 500000
 500000
+condition that can throw
+1	0	2
+2	1	1
+1
+2
+1	5
+2	5
+1	1
+1
+2
+1
+1
+2
+1
+2
+2	0
+1
+2
