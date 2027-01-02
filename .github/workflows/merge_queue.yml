@@ -342,7 +342,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_release, targeted, 2/2)' --workflow "MergeQueueCI" --ci --timestamp
 
   docs_examples:
-    runs-on: [self-hosted, amd-medium]
+    runs-on: [self-hosted, amd-small]
     needs:
       - build_amd_release
       - config_workflow

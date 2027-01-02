@@ -53,17 +53,17 @@ CREATE TABLE ts_version_3 ENGINE = TimeSeries SETTINGS version = 3;
 CREATE TABLE ts_version_2 ENGINE = TimeSeries SETTINGS version = 2;
 CREATE TABLE ts_version_1 ENGINE = TimeSeries SETTINGS version = 1;
 CREATE TABLE ts_version_0 ENGINE = TimeSeries SETTINGS version = 0;
-SELECT count() FROM prometheusQuery(ts_version_0, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_1, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_2, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_3, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_4, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_5, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_6, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_7, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_8, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_9, 'up', 1000);
-SELECT count() FROM prometheusQuery(ts_version_10, 'up', 1000);
+SELECT count() FROM prometheusQuery(ts_version_0, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_1, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_2, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_3, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_4, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_5, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_6, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_7, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_8, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_9, 'up', time = 1000);
+SELECT count() FROM prometheusQuery(ts_version_10, 'up', time = 1000);
 
 SELECT '--- a table of version 0 is stored without the setting, as the servers before the setting wrote it ---';
 -- The stored definition has no version, but create_table_query prints it: a CREATE query without it gets the latest version.
