@@ -265,9 +265,14 @@ bool StatisticsPartPruner::hasStatisticsForPartPruning(const ColumnDescription *
     return statisticsHasMinMaxForPartPruning(column->statistics) || hasBasicStatsOnNullableType(*column);
 }
 
-StatisticsPartPruner::StatisticsPartPruner(const StorageMetadataPtr & metadata_, const ActionsDAG::Node & filter_node_, ContextPtr context_)
+StatisticsPartPruner::StatisticsPartPruner(
+    const StorageMetadataPtr & metadata_,
+    const ActionsDAG::Node & filter_node_,
+    ContextPtr context_,
+    std::optional<size_t> max_set_size_)
     : filter_dag(&filter_node_, context_, /* boolean_context */ true)
     , context(context_)
+    , max_set_size(max_set_size_)
 {
     if (!metadata_ || !filter_dag.dag)
         return;
@@ -358,7 +363,8 @@ KeyCondition * StatisticsPartPruner::getKeyConditionForEstimates(const NamesAndT
     /// read here.
     auto new_key_condition = std::make_unique<KeyCondition>(
         filter_dag, context, column_names, expression,
-        /* single_point_ */ false, /* skip_analysis_ */ false, /* require_ready_sets_ */ true);
+        /* single_point_ */ false, /* skip_analysis_ */ false, /* require_ready_sets_ */ true,
+        /* require_ready_sets_for_not_in_ */ false, /* preserve_direct_comparisons_ */ false, max_set_size);
 
     /// A statistic's min/max is aggregated the same way `getExtremes` is, so it skips NaN.
     /// Must run before `alwaysUnknownOrTrue()`, whose verdict this can change.
@@ -436,7 +442,11 @@ BoolMask StatisticsPartPruner::checkPartCanMatch(const Estimates & estimates)
         types.push_back(col_type);
     }
 
-    return key_condition->checkInHyperrectangle(hyperrectangle, types);
+    auto mask = key_condition->checkInHyperrectangle(hyperrectangle, types);
+    /// A relaxed atom must not prove that every row matches.
+    if (key_condition->isRelaxed())
+        mask.can_be_false = true;
+    return mask;
 }
 
 }

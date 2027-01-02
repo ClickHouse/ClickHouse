@@ -85,7 +85,8 @@ public:
         bool skip_analysis_ = false, /// Toggled by `use_primary_key` and `use_partition_key`; useful for testing.
         bool require_ready_sets_ = false, /// Analyse only already-built `IN` sets; never execute a subquery.
         bool require_ready_sets_for_not_in_ = false, /// The same, for `NOT IN` atoms only.
-        bool preserve_direct_comparisons_ = false);
+        bool preserve_direct_comparisons_ = false,
+        std::optional<size_t> max_set_size_ = std::nullopt);
 
     /// Same as above, but takes the key's KeyDescription. The condition honors the key's per-column
     /// sort directions (reverse flags; an empty vector means all-ascending, e.g. a partition key).
@@ -675,6 +676,8 @@ private:
         const bool require_ready_sets = false;
         /// The same, for `NOT IN` atoms only.
         const bool require_ready_sets_for_not_in = false;
+        /// If set, skip `IN` and `has` set atoms with more elements than this limit.
+        const std::optional<size_t> max_set_size;
     };
 
     /** Atom extraction maps predicates onto key columns in two opposite directions,

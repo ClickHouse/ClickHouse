@@ -20,7 +20,11 @@ std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_
 class StatisticsPartPruner
 {
 public:
-    StatisticsPartPruner(const StorageMetadataPtr & metadata, const ActionsDAG::Node & filter_node, ContextPtr context);
+    StatisticsPartPruner(
+        const StorageMetadataPtr & metadata,
+        const ActionsDAG::Node & filter_node,
+        ContextPtr context,
+        std::optional<size_t> max_set_size_ = std::nullopt);
 
     /// Whether the column has statistics that can be used for part pruning.
     static bool hasStatisticsForPartPruning(const ColumnDescription * column);
@@ -51,6 +55,7 @@ private:
 
     const ActionsDAGWithInversionPushDown filter_dag;
     const ContextPtr context;
+    const std::optional<size_t> max_set_size;
     std::map<String, DataTypePtr> stats_column_name_to_type_map;
     NameOrderedSet used_column_names;
     bool useless = true;

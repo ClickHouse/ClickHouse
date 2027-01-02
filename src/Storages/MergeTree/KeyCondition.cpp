@@ -2180,7 +2180,8 @@ KeyCondition::KeyCondition(
     bool skip_analysis_,
     bool require_ready_sets_,
     bool require_ready_sets_for_not_in_,
-    bool preserve_direct_comparisons_)
+    bool preserve_direct_comparisons_,
+    std::optional<size_t> max_set_size_)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
     , preserve_direct_comparisons(preserve_direct_comparisons_)
@@ -2230,7 +2231,8 @@ KeyCondition::KeyCondition(
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
         .columns_named_like_key_expressions = std::move(columns_named_like_key_expressions),
         .require_ready_sets = require_ready_sets_,
-        .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
+        .require_ready_sets_for_not_in = require_ready_sets_for_not_in_,
+        .max_set_size = max_set_size_};
 
     if (context->getSettingsRef()[Setting::analyze_index_with_space_filling_curves])
         getAllSpaceFillingCurves(info);
@@ -5183,6 +5185,9 @@ void KeyCondition::prepareSetAtomsForIn(
       * we need to convert set column to primary key column.
       */
     const auto set_columns = prepared_set->getSetElements();
+    if (info.max_set_size && !set_columns.empty() && set_columns.front()->size() > *info.max_set_size)
+        return;
+
     const auto set_types = future_set->getTypes();
 
     appendSetAtoms(set_columns, set_types, std::move(*analysis), allow_relaxed_pruning, group, /*has_element_type=*/ nullptr, prepared_set.get());
@@ -5281,6 +5286,9 @@ void KeyCondition::prepareSetAtomsForHas(
         group.atoms.emplace_back(func.getFunctionName() == "has" ? RPNElement::ALWAYS_FALSE : RPNElement::ALWAYS_TRUE);
         return;
     }
+
+    if (info.max_set_size && array_elements->size() > *info.max_set_size)
+        return;
 
     /// Neither a `Dynamic` element nor an unoccupied `Variant` alternative describes what the
     /// constant actually holds, so derive the checked type from the column instead of the declared
