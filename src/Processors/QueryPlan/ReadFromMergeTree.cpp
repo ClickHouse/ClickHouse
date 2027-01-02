@@ -710,7 +710,7 @@ ReadFromMergeTree::ReadFromMergeTree(
         query_info_.row_level_filter,
         query_info_.prewhere_info)), all_column_names_, query_info_, storage_snapshot_, context_)
     , data_settings(std::move(data_settings_))
-    , reader_settings(MergeTreeReaderSettings::createForQuery(context_, *data_settings, query_info_))
+    , reader_settings(MergeTreeReaderSettings::createForQuery(context_, *data_settings, query_info_, storage_snapshot_->metadata->getColumns()))
     , prepared_parts(std::move(parts_))
     , mutations_snapshot(std::move(mutations_))
     , all_column_names(std::move(all_column_names_))
@@ -887,7 +887,7 @@ static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node
 
 /// The WHERE key, valid if every PREWHERE conjunct but the join runtime filters is a WHERE conjunct: WHERE implies them.
 static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRuntimeFilteredPrewhere(
-    const ReadFromMergeTree & read_step, UInt64 settings_salt)
+    const ReadFromMergeTree & read_step, UInt64 query_condition_cache_salt)
 {
     const auto & query_info = read_step.getQueryInfo();
     const auto & filter_actions_dag = query_info.filter_actions_dag;
@@ -921,7 +921,8 @@ static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRunt
         return {};
 
     return std::make_pair(
-        queryConditionCacheHash(filter_actions_dag->getOutputs().front()->getHash(), settings_salt), filter_actions_dag->getNames()[0]);
+        queryConditionCacheHash(filter_actions_dag->getOutputs().front()->getHash(), query_condition_cache_salt),
+        filter_actions_dag->getNames()[0]);
 }
 
 /// A parallel replicas read pool reads what the coordinator assigns: let this replica's query condition cache narrow it.
@@ -4833,7 +4834,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     bool has_projections = metadata_snapshot->hasProjections() || projection_parts_exist || find_exact_ranges;
     bool support_projection_optimization = settings[Setting::parallel_replicas_support_projection] && (has_projections || find_exact_ranges);
 
-    auto reader_settings = MergeTreeReaderSettings::createForQuery(context_, *data_settings_, query_info_);
+    auto reader_settings = MergeTreeReaderSettings::createForQuery(context_, *data_settings_, query_info_, metadata_snapshot->getColumns());
     if (!allow_query_condition_cache_)
         reader_settings.use_query_condition_cache = false;
 
@@ -4904,6 +4905,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 result.sampling.use_sampling,
                 mutations_snapshot,
                 *indexes,
+                reader_settings.query_condition_cache_salt,
                 context_,
                 log);
         };
@@ -5120,7 +5122,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
                 if (hash)
                 {
-                    *hash = queryConditionCacheHash(*hash, reader_settings.query_condition_cache_settings_salt);
+                    *hash = queryConditionCacheHash(*hash, reader_settings.query_condition_cache_salt);
                     if (top_k_filter_info)
                         boost::hash_combine(*hash, top_k_filter_info->condition_hash);
                     condition_hash = hash;
@@ -7029,6 +7031,13 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
     if (!canRecordInQueryConditionCache(result.parts_with_ranges, result.sampling.use_sampling))
         reader_settings.use_query_condition_cache = false;
 
+    /// Not for a TopK read: the granules it drops depend on the sort column too, which may be outside the WHERE condition.
+    if (reader_settings.use_query_condition_cache && query_info.filter_actions_dag && !top_k_filter_info)
+    {
+        auto where_columns = query_info.filter_actions_dag->getRequiredColumnsNames();
+        reader_settings.query_condition_cache_where_columns = std::make_shared<const NameSet>(where_columns.begin(), where_columns.end());
+    }
+
     /// For a TopK read, granules fully filtered by the dynamic `__topKFilter` PREWHERE may be
     /// recorded in the query condition cache under a key salted with the TopK plan parameters,
     /// part set, and a deterministic post-PREWHERE filter that determines the running threshold (see
@@ -7051,7 +7060,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
 
     if (reader_settings.use_query_condition_cache && !top_k_filter_info)
         reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
-            = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_settings_salt);
+            = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_salt);
 
     /// At this point `query_info.prewhere_info` is final: query plan optimizations that update it have
     /// already run, and the deferred-after-FINAL case above has been applied.
@@ -8052,6 +8061,9 @@ void ReadFromMergeTree::setTopKColumn(const TopKFilterInfo & top_k_filter_info_)
     /// disables the cache both for index analysis (`selectRangesToReadImpl`) and for the reader
     /// (`initializePipeline` derives `reader_settings.use_query_condition_cache` from it).
     if (!context->getSettingsRef()[Setting::use_query_condition_cache_for_top_k])
+        disableQueryConditionCache();
+    /// The threshold depends on every part: a non-deterministic value read from one makes the entries of all parts unsound.
+    else if (computesColumnsNonDeterministically())
         disableQueryConditionCache();
 
     /// A TopK granule-skip decision recorded for one part is computed against the running

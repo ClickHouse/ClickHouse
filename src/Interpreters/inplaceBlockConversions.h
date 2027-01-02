@@ -65,6 +65,10 @@ NameToNameMap getNestedSizesSources(
 /// Adds a default to `Nested` members in `header` without one, sized by a member that has one, see `getNestedSizesSources`.
 void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
 
+/// The actions `performRequiredConversions` executes for `block`; nullopt if no column has to be converted.
+std::optional<ActionsDAG> requiredConversionsActions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
+    const ColumnsDescription & columns, bool forbid_default_defaults = false);
+
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
     const ColumnsDescription & columns, bool forbid_default_defaults = false);

@@ -12,6 +12,7 @@
 #if CLICKHOUSE_CLOUD
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
+#include <Storages/VirtualColumnUtils.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -31,6 +32,7 @@
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
@@ -51,6 +53,14 @@ namespace MergeTreeSetting
 namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
+
+    bool readsAnyOf(const ActionsDAG::Node & node, const NameSet & columns)
+    {
+        return !columns.empty() && anyReachableNode({&node}, [&](const ActionsDAG::Node * cur)
+        {
+            return cur->type == ActionsDAG::ActionType::INPUT && columns.contains(cur->result_name);
+        });
+    }
 
     /// The columns of the part without those that pending mutations drop, or nothing if none of them is in the `Nested`
     /// of a requested column. Other readers use the cached columns of the part.
@@ -552,6 +562,16 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & i
     ExpressionActionsPtr actions;
     if (dag)
     {
+        /// An input converted by `performRequiredConversions` may already hold a non-deterministic default.
+        NameSet non_deterministic_outputs;
+        for (const auto * output : dag->getOutputs())
+            if (!VirtualColumnUtils::isDeterministic(output) || readsAnyOf(*output, non_deterministic_default_columns))
+                non_deterministic_outputs.insert(output->result_name);
+
+        for (const auto & column : original_requested_columns)
+            if (non_deterministic_outputs.contains(column.name) || non_deterministic_outputs.contains(column.getNameInStorage()))
+                non_deterministic_default_columns.insert(column.name);
+
         dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
         actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
     }
@@ -670,6 +690,14 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             + " of type " + part_storage->getDiskType() + ")");
         throw;
     }
+}
+
+bool IMergeTreeReader::hasEvaluatedNonDeterministicDefaults(const NameSet * columns) const
+{
+    if (!columns)
+        return !non_deterministic_default_columns.empty();
+
+    return std::ranges::any_of(non_deterministic_default_columns, [&](const String & name) { return columns->contains(name); });
 }
 
 bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage, const NameAndTypePair & required_column) const
@@ -1323,9 +1351,18 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
         if (copy_block.empty())
             return;
 
-        DB::performRequiredConversions(copy_block, getColumns(),
-            data_part_info_for_read->getContext(),
-            storage_snapshot->metadata->getColumns());
+        const auto context = data_part_info_for_read->getContext();
+        auto dag = DB::requiredConversionsActions(
+            copy_block, getColumns(), context, storage_snapshot->metadata->getColumns());
+        if (dag)
+        {
+            for (const auto * output : dag->getOutputs())
+                if (!VirtualColumnUtils::isDeterministic(output))
+                    non_deterministic_default_columns.insert(output->result_name);
+
+            auto expression = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context));
+            expression->execute(copy_block);
+        }
 
         /// Move columns from block.
         name_and_type = getColumns().begin();

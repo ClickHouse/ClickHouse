@@ -763,13 +763,19 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
 }
 }
 
-void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context, const ColumnsDescription & columns, bool forbid_default_defaults)
+std::optional<ActionsDAG> requiredConversionsActions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
+    const ColumnsDescription & columns, bool forbid_default_defaults)
 {
     ASTPtr conversion_expr_list = convertRequiredExpressions(block, required_columns, columns, forbid_default_defaults);
     if (conversion_expr_list->children.empty())
-        return;
+        return {};
 
-    std::optional<ActionsDAG> dag = createExpressionsAnalyzer(block, conversion_expr_list, true, context, columns);
+    return createExpressionsAnalyzer(block, conversion_expr_list, true, context, columns);
+}
+
+void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context, const ColumnsDescription & columns, bool forbid_default_defaults)
+{
+    std::optional<ActionsDAG> dag = requiredConversionsActions(block, required_columns, context, columns, forbid_default_defaults);
 
     if (dag)
     {
