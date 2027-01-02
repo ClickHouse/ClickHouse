@@ -1,0 +1,21 @@
+-- the part of the first insert
+1	1
+-- the rename of the next part stops after the directory of its projection has got its new path
+FAULT_INJECTED
+-- nothing of that part is under its final name
+1	1
+-- the node is still the leader: the next insert is accepted at once
+2	2
+200
+2	0
+0
+-- the answer to the request that renames the directory of the part is lost: the rename is finished
+0
+3	3
+300
+3	0
+0
+-- and the table has the same after it is loaded again
+300
+3	0
+0
