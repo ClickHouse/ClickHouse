@@ -17,7 +17,9 @@ namespace DB
 class PlannerContext;
 using PlannerContextPtr = std::shared_ptr<PlannerContext>;
 
-PreparedJoinStorage tryGetStorageInTableJoin(const QueryTreeNodePtr & table_expression, const PlannerContextPtr & planner_context);
+/// `plan` is the plan that reads `table_expression`.
+PreparedJoinStorage tryGetStorageInTableJoin(
+    const QueryTreeNodePtr & table_expression, const QueryPlan & plan, const PlannerContextPtr & planner_context);
 
 std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     SharedHeader left_header,
