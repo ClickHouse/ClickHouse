@@ -55,7 +55,7 @@ BlockIO createHypotheticalProjection(
 {
     /// prepared and qualified with the database of the table, as for `ALTER TABLE ... ADD PROJECTION`, so the stored
     /// declaration does not depend on the session of the `EXPLAIN WHATIF` that validates it again
-    ASTPtr declaration = query.projection_decl->clone();
+    ASTPtr declaration = query.declaration->clone();
     InterpreterAlterQuery::prepareDefinitions(declaration, context);
     AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(declaration);
 
@@ -78,7 +78,7 @@ BlockIO createHypotheticalIndex(
     HypotheticalObjectStore & store,
     const ContextPtr & context)
 {
-    const auto & index_ast = query.index_decl->as<ASTIndexDeclaration &>();
+    const auto & index_ast = query.declaration->as<ASTIndexDeclaration &>();
 
     /// `IF NOT EXISTS` must short-circuit before building/validating the descriptor,
     /// matching `ALTER TABLE ... ADD INDEX IF NOT EXISTS`. The name is taken if a
@@ -93,7 +93,7 @@ BlockIO createHypotheticalIndex(
     }
 
     /// prepared and qualified with the database of the table, as for `ALTER TABLE ... ADD INDEX`
-    ASTPtr declaration = query.index_decl->clone();
+    ASTPtr declaration = query.declaration->clone();
     InterpreterAlterQuery::prepareDefinitions(declaration, context);
     AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).visit(declaration);
 

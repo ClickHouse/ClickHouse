@@ -64,26 +64,23 @@ bool ParserHypotheticalObjectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected
         query->object_name = object_name;
         query->children.push_back(object_name);
 
+        const String & name = object_name->as<ASTIdentifier &>().name();
+        ASTPtr declaration;
         if (query->object_kind == ASTHypotheticalObjectQuery::Projection)
         {
-            ASTPtr projection_decl;
-            if (!parseProjectionDeclarationBody(pos, expected, object_name->as<ASTIdentifier &>().name(), projection_decl))
+            if (!parseProjectionDeclarationBody(pos, expected, name, declaration))
                 return false;
-
-            query->projection_decl = projection_decl;
-            query->children.push_back(projection_decl);
         }
         else
         {
-            ASTPtr index_decl;
-            if (!parser_create_idx_decl.parse(pos, index_decl, expected))
+            if (!parser_create_idx_decl.parse(pos, declaration, expected))
                 return false;
 
-            index_decl->as<ASTIndexDeclaration &>().name = object_name->as<ASTIdentifier &>().name();
-
-            query->index_decl = index_decl;
-            query->children.push_back(index_decl);
+            declaration->as<ASTIndexDeclaration &>().name = name;
         }
+
+        query->declaration = declaration;
+        query->children.push_back(declaration);
     }
     else if (s_drop.ignore(pos, expected))
     {

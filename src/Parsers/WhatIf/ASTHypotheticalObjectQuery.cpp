@@ -22,10 +22,8 @@ ASTPtr ASTHypotheticalObjectQuery::clone() const
 
     if (object_name)
         res->set(res->object_name, object_name->clone());
-    if (index_decl)
-        res->set(res->index_decl, index_decl->clone());
-    if (projection_decl)
-        res->set(res->projection_decl, projection_decl->clone());
+    if (declaration)
+        res->set(res->declaration, declaration->clone());
 
     cloneTableOptions(*res);
     cloneOutputOptions(*res);
@@ -72,17 +70,16 @@ void ASTHypotheticalObjectQuery::formatQueryImpl(
     if (kind != Create)
         return;
 
+    chassert(declaration);
     if (is_projection)
     {
         /// the name is already printed, so print only the body, not the whole declaration
-        chassert(projection_decl);
-        projection_decl->as<const ASTProjectionDeclaration &>().formatBody(ostr, settings, state, frame);
+        declaration->as<const ASTProjectionDeclaration &>().formatBody(ostr, settings, state, frame);
         return;
     }
 
-    chassert(index_decl);
     ostr << " ";
-    index_decl->format(ostr, settings, state, frame);
+    declaration->format(ostr, settings, state, frame);
 }
 
 }

@@ -11359,15 +11359,15 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// CREATE/DROP HYPOTHETICAL INDEX and CREATE/DROP HYPOTHETICAL PROJECTION: mutate the
         /// embedded declaration exactly like the table-level one it mirrors, and toggle the
         /// IF [NOT] EXISTS flags.
-        if (hypo_object->index_decl)
-            if (auto * idx = hypo_object->index_decl->as<ASTIndexDeclaration>())
-                fuzzIndexDeclaration(*idx);
-        if (hypo_object->projection_decl)
-            if (auto * proj = hypo_object->projection_decl->as<ASTProjectionDeclaration>())
-                fuzzProjectionDeclaration(*proj);
+        auto * index_decl = hypo_object->declaration ? hypo_object->declaration->as<ASTIndexDeclaration>() : nullptr;
+        auto * projection_decl = hypo_object->declaration ? hypo_object->declaration->as<ASTProjectionDeclaration>() : nullptr;
+        if (index_decl)
+            fuzzIndexDeclaration(*index_decl);
+        if (projection_decl)
+            fuzzProjectionDeclaration(*projection_decl);
         /// `object_kind` only selects the keyword for a DROP, so it is always free to flip there.
-        /// A CREATE also prints the matching declaration, and only one of the two is ever set,
-        /// so flipping it would make the formatter assert on the missing one.
+        /// A CREATE also prints the declaration as the type that `object_kind` names, so flipping it
+        /// would make the formatter cast the declaration to the wrong type.
         if (hypo_object->kind != ASTHypotheticalObjectQuery::Create && fuzz_rand() % 20 == 0)
             hypo_object->object_kind = hypo_object->object_kind == ASTHypotheticalObjectQuery::Index
                 ? ASTHypotheticalObjectQuery::Projection
@@ -11377,8 +11377,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (fuzz_rand() % 20 == 0)
         {
             const bool has_decl = hypo_object->object_kind == ASTHypotheticalObjectQuery::Projection
-                ? hypo_object->projection_decl != nullptr
-                : hypo_object->index_decl != nullptr;
+                ? projection_decl != nullptr
+                : index_decl != nullptr;
 
             if (hypo_object->kind == ASTHypotheticalObjectQuery::Create)
                 hypo_object->kind = ASTHypotheticalObjectQuery::Drop;

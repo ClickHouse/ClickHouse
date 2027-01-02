@@ -34,9 +34,8 @@ public:
     Kind kind = Create;
     ObjectKind object_kind = Index;
 
-    ASTPtr index_decl;      /// ASTIndexDeclaration, for Create of an index
-    ASTPtr projection_decl; /// ASTProjectionDeclaration, for Create of a projection
-    ASTPtr object_name;     /// Index or projection name, for Create and Drop
+    ASTPtr declaration; /// ASTIndexDeclaration or ASTProjectionDeclaration by `object_kind`, for Create
+    ASTPtr object_name; /// Index or projection name, for Create and Drop
 
     bool if_not_exists{false};
     bool if_exists{false};
