@@ -369,7 +369,7 @@ String DataTypeObject::doGetName() const
         if (upper_path == "SKIP" || upper_path == "SHARED")
             out << backQuote(path) << " " << type->getName();
         else
-            out << backQuoteIfNeed(path) << " " << type->getName();
+            out << backQuoteIfNeedInTypeName(path) << " " << type->getName();
     }
 
     std::vector<String> sorted_skip_paths(paths_to_skip->getPaths().begin(), paths_to_skip->getPaths().end());
@@ -377,7 +377,7 @@ String DataTypeObject::doGetName() const
     for (const auto & skip_path : sorted_skip_paths)
     {
         write_separator();
-        out << "SKIP " << backQuoteIfNeed(skip_path);
+        out << "SKIP " << backQuoteIfNeedInTypeName(skip_path);
     }
 
     for (const auto & skip_regexp : paths_to_skip->getRegexps())
