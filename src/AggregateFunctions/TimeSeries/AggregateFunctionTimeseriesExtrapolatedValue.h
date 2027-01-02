@@ -190,37 +190,36 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
                 static_cast<Int128>(static_cast<Int64>(grid_timestamp))
                 - static_cast<Int128>(last_timestamp) * column_to_grid_multiplier);
 
-            const Float64 average_duration_between_samples = static_cast<Float64>(time_difference) / static_cast<Float64>(total_count - 1);
+            const auto sampled_interval = static_cast<Float64>(time_difference);
+            const auto num_intervals = static_cast<Float64>(total_count - 1);
+            const auto ticks_per_second = static_cast<Float64>(grid_ticks_per_second);
 
-            // If samples are close enough to the (lower or upper) boundary of the range, we extrapolate the
-            // rate all the way to the boundary in question. "Close enough" is up to 10% more than the average
-            // duration between samples within the range; otherwise we extrapolate by only half of the average
-            // duration between samples (our guess for where the series actually starts or ends).
-            const auto extrapolation_threshold = average_duration_between_samples * 1.1;
-            Float64 extrapolate_to_interval = static_cast<Float64>(time_difference);
+            // Extrapolate to each boundary if the gap is less than 1.1 times the average sample interval.
+            // Otherwise extrapolate by only half the average interval.
+            // Compare in seconds as Prometheus does. In microseconds, 30'000'000 * 1.1 rounds above 33'000'000.
+            // Keep the extrapolated durations in ticks to preserve rounding away from the threshold.
+            const auto extrapolation_threshold_seconds = sampled_interval / ticks_per_second / num_intervals * 1.1;
+            const auto half_average_duration = sampled_interval / num_intervals / 2;
 
-            if (duration_to_start >= extrapolation_threshold)
-                duration_to_start = average_duration_between_samples / 2;
+            if (duration_to_start / ticks_per_second >= extrapolation_threshold_seconds)
+                duration_to_start = half_average_duration;
 
             if (check_resets && value_difference > 0 && first_value >= 0)
             {
                 // Counters cannot be negative. If we have any slope at all we can extrapolate the zero point
                 // of the counter; if that is closer than duration_to_start, take it as the start, avoiding
                 // extrapolation to negative counter values.
-                Float64 duration_to_zero = static_cast<Float64>(time_difference) * (first_value / value_difference);
+                const Float64 duration_to_zero = sampled_interval * (first_value / value_difference);
                 duration_to_start = std::min(duration_to_zero, duration_to_start);
             }
 
-            extrapolate_to_interval += duration_to_start;
+            if (duration_to_end / ticks_per_second >= extrapolation_threshold_seconds)
+                duration_to_end = half_average_duration;
 
-            if (duration_to_end >= extrapolation_threshold)
-                duration_to_end = average_duration_between_samples / 2;
-            extrapolate_to_interval += duration_to_end;
-
-            Float64 factor = extrapolate_to_interval / static_cast<Float64>(time_difference);
+            Float64 factor = (sampled_interval + duration_to_start + duration_to_end) / sampled_interval;
 
             if constexpr (is_rate)
-                factor = factor * static_cast<Float64>(grid_ticks_per_second) / static_cast<Float64>(window);
+                factor = factor * ticks_per_second / static_cast<Float64>(window);
 
             value_difference *= factor;
 
