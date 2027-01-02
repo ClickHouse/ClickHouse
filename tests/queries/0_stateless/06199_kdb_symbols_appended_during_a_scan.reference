@@ -1,0 +1,17 @@
+--- The query that was reading the table of ClickHouse
+2024-01-01	A	64	2016
+2024-01-02	A	1	1000
+2024-01-02	B	1	2000
+It is done
+--- The query that was reading the table with a serialized list
+2024-01-01	['A']	64	2080000
+2024-01-02	['A','C']	1	2000
+2024-01-02	['A']	1	1000
+It is done
+--- The next queries
+2024-01-01	A	64	2016
+2024-01-02	A	1	1000
+2024-01-02	B	1	2000
+2024-01-01	['A']	64	2080000
+2024-01-02	['A']	1	1000
+2024-01-02	['A','C']	1	2000

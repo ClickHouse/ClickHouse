@@ -1,0 +1,34 @@
+--- The first column did not get the rows of the last INSERT: the other columns have 8 rows, and the table has 5
+count	5
+0	0	s0	str0	[0,1]
+1	10	s1	str1	[1,2]
+2	20	s2	str2	[2,3]
+3	30	s0	str3	[3,4]
+4	40	s1	str4	[4,5]
+b	5	100
+s	5	['s0','s0','s1','s1','s2']
+str	5	['str0','str1','str2','str3','str4']
+l	5	25
+WHERE	2	7
+WHERE, not moved	2	7
+PREWHERE	2	70
+small blocks	5	100	25
+table function	5	100
+after the INSERT that was refused	5	100
+--- The first column has 8 rows, and the column b has 5
+count	8
+a	8	28
+s	8	['s0','s0','s0','s1','s1','s1','s2','s2']
+--- All columns have 8 rows
+9	36	360	['s','s0','s1','s2']	35	72
+--- A table with a key: the rows that the first column does not have are not found by the order of the key
+all columns	20010	39999
+count	20000
+k	20000	19999
+k >= 19990	10	199945	19999
+k >= 19990, only k	10	19999
+k = 30000	0
+k = 30000, id	0	0
+k BETWEEN	5	19995	19999
+k > 100000	0
+k IN	2	20004

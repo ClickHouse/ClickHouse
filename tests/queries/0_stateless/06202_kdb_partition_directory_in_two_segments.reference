@@ -1,0 +1,22 @@
+--- A partition in two segments
+3	7
+--- A link to the partition of another segment
+The directories seg1/2024.01.02/t and seg2/2024.01.02/t of the kdb+ table t are one directory
+INCORRECT_DATA
+--- It is so for every query to the table
+The directories seg1/2024.01.02/t and seg2/2024.01.02/t of the kdb+ table t are one directory
+INCORRECT_DATA
+--- A link that is not a full path
+The directories seg1/2024.01.02/t and seg2/2024.01.02/t of the kdb+ table t are one directory
+INCORRECT_DATA
+--- A link to the directory of the table
+The directories seg1/2024.01.02/t and seg2/2024.01.02/t of the kdb+ table t are one directory
+INCORRECT_DATA
+--- An INSERT does not write there either
+--- Without the links
+3	7
+--- A link under another name is another partition
+2024-01-01	1
+2024-01-01	2
+2024-01-02	4
+2024-01-03	4

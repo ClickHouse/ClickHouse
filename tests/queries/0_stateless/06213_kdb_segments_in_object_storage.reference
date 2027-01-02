@@ -1,0 +1,66 @@
+--- A table whose partitions are in an object storage
+date	Date32
+sym	LowCardinality(String)
+id	Nullable(Int64)
+price	Float64
+note	String
+2024-01-02	20000	199990000	49997500	88890	7
+2024-01-03	20000	599990000	149997500	100000	7
+2024-01-04	20000	999990000	249997500	100000	7
+--- The same partitions in the local files
+2024-01-02	20000	199990000	49997500	88890	7
+2024-01-03	20000	599990000	149997500	100000	7
+2024-01-04	20000	999990000	249997500	100000	7
+--- Conditions, PREWHERE, the order of the rows of one source
+2024-01-03	S3	20002	5000.5	20002
+2024-01-03	S3	20009	5002.25	20009
+2024-01-03	S3	20016	5004	20016
+60000
+40000
+60	287
+60	287
+60000
+--- A table of the engine
+60000	1799970000	60000
+\N
+--- A compressed table with a key: its columns are read by pieces, and the rows of a key are searched for
+400000	79999800000	200016794982
+400000	79999800000	200016794982
+0	1
+123456	1
+399999	1
+10	200000	200009
+--- A partition of the storage without the table is passed by, and a table that only an old partition has is found
+400000	79999800000
+2023-12-31	400000
+2024-01-09	400000
+--- A database with a segment in the storage and a segment in a local directory
+2024-01-02	20000	199990000	7
+2024-01-03	20000	599990000	7
+2024-01-04	20000	999990000	7
+2024-01-05	20000	1399990000	7
+80000	3199960000	799990000	388890
+80000	3199960000	799990000	388890
+--- A database with two segments in the storage
+2024-01-02	20000	199990000	7
+2024-01-03	20000	599990000	7
+2024-01-04	40000	1599980000	7
+2024-01-05	20000	1399990000	7
+60000	2999970000
+--- The partitions of the storage are only read
+60000
+--- The schemes of the URL of a segment
+60000
+(INCORRECT_DATA)
+(INCORRECT_DATA)
+(INCORRECT_DATA)
+(INCORRECT_DATA)
+(NOT_IMPLEMENTED)
+(NOT_IMPLEMENTED)
+(NOT_IMPLEMENTED)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+0

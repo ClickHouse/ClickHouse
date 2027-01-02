@@ -1,0 +1,26 @@
+--- The tables in the local files
+3000	4498500	10890	5
+100000	4999950000	49855220
+1100000	604999450000
+--- The filesystem cache: the first read
+3000	4498500	10890	5
+100000	4999950000	49855220
+1100000	604999450000
+--- The filesystem cache: the second read
+3000	4498500	10890	5
+100000	4999950000	49855220
+1100000	604999450000
+name	queries	files_are_asked_from_the_storage	cache_is_written	cache_is_read
+filesystem_cache_cold	3	1	1	\N
+filesystem_cache_warm	3	0	0	1
+--- The userspace page cache: the first read
+3000	4498500	10890	5
+100000	4999950000	49855220
+1100000	604999450000
+--- The userspace page cache: the second read
+3000	4498500	10890	5
+100000	4999950000	49855220
+1100000	604999450000
+name	queries	files_are_asked_from_the_storage	cache_is_missed	cache_is_hit
+page_cache_cold	3	1	1	\N
+page_cache_warm	3	0	0	1

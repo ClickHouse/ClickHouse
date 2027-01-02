@@ -1,0 +1,10 @@
+--- The files in several blocks are read
+3000	4498500	name0000	name1999	2000	19890	str2999
+0	name0000	str0
+1999	name1999	str1999
+2000	name0000	str2000
+2999	name0999	str2999
+3000	4498500	2249250	6000
+--- The files that promise 128 GiB: empty
+--- The files that promise 128 GiB: small
+--- The files that promise 128 GiB: first

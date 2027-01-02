@@ -1,0 +1,7 @@
+--- The second query reads the granule that has rows for the condition
+10	2024-01-03	2024-01-03
+10	2024-01-03	2024-01-03
+--- A file is replaced in the storage: its partition is read again, and the other ones are not
+0
+0
+0

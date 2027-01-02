@@ -1,0 +1,35 @@
+--- The conditions in PREWHERE: the number of the rows, the sum of a column, the sum of the hashes of the rows, and if it is what a table in memory gives
+k = 3	(2000,13999000,15488532147737196936)	1
+id BETWEEN 5000 AND 5099	(100,504950,1276854417418714888)	1
+id % 1000 = 7	(20,190140,10055639767717130764)	1
+sym = \'s3\'	(2857,28567143,4757742905452560015)	1
+n IS NULL	(4000,39990000,1546083946940586216)	1
+n = 4	(1454,14536365,16687246928236983949)	1
+has(arr, 2)	(5000,50005000,4517127831313051540)	1
+str LIKE \'%99\'	(200,2001400,14806488743476818865)	1
+k = 3 AND sym = \'s3\' AND str LIKE \'%7\'	(28,195888,4014286210751641197)	1
+k = 3 OR id < 10	(2010,13999045,6966943946949086059)	1
+k IN (2, 5) AND NOT has(arr, 1)	(2000,15997000,18422779930265839726)	1
+id IN (SELECT number * 1000 FROM numbers(5))	(5,10000,14914983883341087230)	1
+k	(18000,197991000,8223652253228163961)	1
+n	(14545,145445449,2806396576445142205)	1
+1	(20000,199990000,7689386149157959617)	1
+0	(0,0,0)	1
+id < 0	(0,0,0)	1
+--- The same with other settings, and with the conditions in WHERE that are moved to PREWHERE or not
+17	of	17	t PREWHERE, enable_multiple_prewhere_read_steps = 0
+17	of	17	t PREWHERE, enable_multiple_prewhere_read_steps = 1, max_block_size = 1000, max_threads = 1
+17	of	17	t PREWHERE, max_block_size = 100, max_threads = 4
+17	of	17	t WHERE, optimize_move_to_prewhere = 1
+17	of	17	t WHERE, optimize_move_to_prewhere = 0
+--- PREWHERE and WHERE together, a column of the condition in the result, a limit
+2	285	1425
+5	286	1430
+7	s0	7	49	[0,1,2]
+1007	s6	6	7049	[0,1,2]
+2007	s5	5	14049	[0,1,2]
+10001	5	s5	2	70007	[0]
+0
+--- The table function
+286	2001857	1430
+286	2001857	1430
