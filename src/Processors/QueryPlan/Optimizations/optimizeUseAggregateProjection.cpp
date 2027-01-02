@@ -13,6 +13,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -474,7 +475,7 @@ struct StatisticsAggregate
     /// min/max as Float64 for any column type; such values are rejected as potentially lossy.
     Field::Types::Which expected_field_type = Field::Types::Null;
 
-    const AggregateDescription * aggregate = nullptr;
+    AggregateDescription aggregate = {};
 
     /// The aggregates skip NULLs, so over a `Nullable` column a part is answered from the values of
     /// its non-NULL rows, and needs the NULL count that `basic` statistics record.
@@ -530,10 +531,10 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
     if (!use_min_max && !use_sum_avg)
         return {};
 
-    if (!aggregating.getParams().keys.empty())
+    if (!aggregating.getDescription().keys.empty())
         return {};
 
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     if (aggregates.empty())
         return {};
 
@@ -568,7 +569,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
         const bool is_count = typeid_cast<const AggregateFunctionCount *>(aggregate.function.get());
         if (is_count && aggregate.argument_names.empty())
         {
-            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = &aggregate});
+            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = aggregate});
             continue;
         }
 
@@ -676,7 +677,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
             .kind = kind,
             .column_name = column->name,
             .expected_field_type = expected_field_type,
-            .aggregate = &aggregate,
+            .aggregate = aggregate,
             .is_nullable = is_nullable,
             .counts_null_map = counts_null_map});
     }
@@ -707,8 +708,8 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     size_t max_set_size_for_match,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
-    const auto & keys = aggregating.getParams().keys;
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const Names keys = aggregating.getKeyNames();
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     const auto metadata = reading.getStorageMetadata();
     Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
 
@@ -1152,7 +1153,7 @@ static Block makeBlockFromStatistics(
     for (size_t i = 0; i < stats_aggregates.size(); ++i)
     {
         const auto & stats_aggregate = stats_aggregates[i];
-        const auto & function = stats_aggregate.aggregate->function;
+        const auto & function = stats_aggregate.aggregate.function;
 
         auto column = ColumnAggregateFunction::create(function);
         Arena & arena = column->createOrGetArena();
@@ -1185,8 +1186,8 @@ static Block makeBlockFromStatistics(
 
         block.insert(ColumnWithTypeAndName(
             std::move(column),
-            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
-            stats_aggregate.aggregate->column_name));
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate.parameters),
+            stats_aggregate.aggregate.column_name));
     }
 
     return block;
@@ -1261,7 +1262,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
         return reject_all("this kind of aggregation cannot be served by a projection");
 
     /// A merge-only step already consumes aggregate states; requesting projection merge mode for it again makes no sense.
-    if (aggregating && aggregating->getParams().only_merge)
+    if (aggregating && aggregating->getDescription().only_merge)
         return reject_all("the aggregation only merges states");
 
     if (auto can_use = canUseProjectionForReadingStep(reading); !can_use)
@@ -1725,9 +1726,13 @@ UseProjectionsResult optimizeUseAggregateProjections(
         bool should_skip_projection_reading_on_remote_replicas = is_parallel_reading_on_remote_replicas && has_parent_parts;
         if (!projection_reading || should_skip_projection_reading_on_remote_replicas)
         {
-            Pipe pipe(std::make_shared<NullSource>(std::make_shared<const Block>(
-                proj_snapshot->getSampleBlockForColumns(best_candidate->dag.getRequiredColumnsNames()))));
-            projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+            auto empty_header = std::make_shared<const Block>(
+                proj_snapshot->getSampleBlockForColumns(best_candidate->dag.getRequiredColumnsNames()));
+            /// A distributed plan ships its steps, and a prepared source cannot be shipped.
+            if (optimization_settings.make_distributed_plan)
+                projection_reading = ReadNothingStep::create(std::move(empty_header));
+            else
+                projection_reading = std::make_unique<ReadFromPreparedSource>(Pipe(std::make_shared<NullSource>(std::move(empty_header))));
             /// The projection read that would have announced the base-table stream is gone (the stored
             /// projection selected no ranges, or reads only on the initiator). If no parent parts remain
             /// either, `reading` is detached below with nothing left to announce.
@@ -1788,6 +1793,48 @@ UseProjectionsResult optimizeUseAggregateProjections(
     const auto & projection_header = aggregate_projection_node->step->getOutputHeader();
 
     QueryPlan::Node * source_node = aggregate_projection_node;
+
+    /// `AggregatingProjectionStep` is not distributed. In a distributed plan, the parts without the projection are
+    /// aggregated partially instead, and a merge-only aggregation, which is distributed, merges their states with the
+    /// states of the projection:
+    ///
+    ///   Aggregating (merge-only)
+    ///     Union
+    ///       Aggregating (partial)
+    ///         ReadFromMergeTree (the parts without the projection)
+    ///       Expression
+    ///         ReadFromMergeTree (the projection parts)
+    if (aggregating && has_parent_parts && optimization_settings.make_distributed_plan)
+    {
+        auto & partial_aggregation_node = nodes.emplace_back();
+        partial_aggregation_node.step = aggregating->clone();
+        auto * partial_aggregation_step = typeid_cast<AggregatingStep *>(partial_aggregation_node.step.get());
+        partial_aggregation_step->setFinal(false);
+        partial_aggregation_step->setProduceResultsInBucketOrder(false);
+        partial_aggregation_step->setStepDescription("partial, the parts without the projection");
+        partial_aggregation_node.children = {node.children.front()};
+        const auto & partial_header = partial_aggregation_node.step->getOutputHeader();
+
+        auto & converting_node = nodes.emplace_back();
+        converting_node.step = std::make_unique<ExpressionStep>(
+            projection_header,
+            ActionsDAG::makeConvertingActions(
+                projection_header->getColumnsWithTypeAndName(),
+                partial_header->getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Name,
+                context));
+        converting_node.children = {source_node};
+
+        auto & union_node = nodes.emplace_back();
+        union_node.step = std::make_unique<UnionStep>(SharedHeaders{partial_header, converting_node.step->getOutputHeader()});
+        union_node.children = {&partial_aggregation_node, &converting_node};
+
+        aggregating->requestOnlyMergeForAggregateProjection(partial_header);
+        node.children.front() = &union_node;
+
+        result.applied_projection = std::move(selected_projection_name);
+        return result;
+    }
 
     if (aggregating)
     {

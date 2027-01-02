@@ -482,7 +482,7 @@ void MergingAggregatedBucketTransform::transform(Chunk & chunk)
 
     if (!required_sort_description.empty() && agg_chunk.chunk)
     {
-        auto header = params->params.getHeader(params->header, params->final);
+        auto header = params->getHeader();
         auto block = header.cloneWithColumns(agg_chunk.chunk.detachColumns());
         sortBlock(block, required_sort_description);
         agg_chunk.chunk = Chunk(block.getColumns(), block.rows());

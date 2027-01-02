@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Functions/FunctionFactory.h>
@@ -544,7 +545,7 @@ JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> &
     auto roots = kept_output_nodes;
     roots.insert(roots.end(), plan.extra_pruning_roots.begin(), plan.extra_pruning_roots.end());
     for (const auto & node : actions_dag.getNodes())
-        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
     auto surviving_nodes = findReachableNodes(roots, is_folded_constant);
@@ -826,7 +827,10 @@ void JoinStepLogicalLookup::optimize(const QueryPlanOptimizationSettings & optim
     if (optimized)
         return;
     optimized = true;
-    child_plan.optimize(optimization_settings);
+    auto child_optimization_settings = optimization_settings;
+    /// It builds a plan of the whole query, while the child plan is only a part of it.
+    child_optimization_settings.query_plan_with_parallel_replicas_builder = nullptr;
+    child_plan.optimize(child_optimization_settings);
 }
 
 /// Splitting `a AND b` into separate conditions loses the boolean conversion `AND` applied to each
@@ -2437,8 +2441,8 @@ static void constructBlockNestedLoopJoinStep(
         residual_filter_condition, nodes);
 }
 
-/// `INTERSECT` compares all columns, so a joined row has the same values on both sides. Outputs the probe side columns
-/// under the names of the build side ones, so nothing after the join changes.
+/// `INTERSECT` compares all columns, so a joined row has the same values on both sides, except for the sign of a float zero.
+/// Outputs the probe side columns, except for floats, under the names of the build side ones, so nothing after the join changes.
 static void outputFromProbe(
     const JoinOperator & join_operator, JoinExpressionActions & expression_actions, ActionsDAG::NodeRawConstPtrs & actions_after_join)
 {
@@ -2471,6 +2475,10 @@ static void outputFromProbe(
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "The output {} of the join that executes `INTERSECT` has no key with a probe side column of the same type",
                 output->result_name);
+
+        /// `-0.` matches `0.`, so only the build side row has the right sign of zero.
+        if (hasTypeThatCanContainFloat(output->result_type))
+            continue;
 
         const auto * from_probe = &dag->addAlias(*it->second, output->result_name);
         std::ranges::replace(dag->getOutputs(), output, from_probe);
@@ -4251,8 +4259,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                                 inputs[i]->result_name, toString(input_sides[i]));
             --unread->second;
         }
-        expression_actions = JoinExpressionActions(
-            *left_header, *right_header, std::move(actions_dag), input_sides, ctx.header_mismatch_error_code);
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
     }
     else
     {
@@ -4261,7 +4268,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), ctx.header_mismatch_error_code);
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
     }
 
     if (ctx.step_version >= 3 && (flags & JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS))
@@ -4278,10 +4285,6 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
-
-    /// The constructor checks the same, but with `LOGICAL_ERROR`.
-    if (expression_actions.getActionsDAG()->getOutputs().empty())
-        throw Exception(ctx.header_mismatch_error_code, "Deserialized JoinStepLogical has no output columns");
 
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);

@@ -316,6 +316,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_drop_detached;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
@@ -1267,7 +1268,9 @@ MergeTreeData::MergeTreeData(
                               (*settings)[MergeTreeSetting::check_sample_column_is_correct] && sanity_checks);
     }
 
-    checkColumnFilenamesForCollision(metadata_.getColumns(), *settings, sanity_checks);
+    /// `RESTORE` only logs a collision in a projection, so that a backup of an older table stays restorable.
+    checkColumnFilenamesForCollision(
+        metadata_, *settings, sanity_checks, /*throw_on_projection_error=*/ sanity_checks && mode != LoadingStrictnessLevel::RESTORE);
     checkTTLExpressions(metadata_, metadata_);
 
     /// UNIQUE KEY — sidecar lifecycle helper. Constructed unconditionally;
@@ -1752,8 +1755,10 @@ void MergeTreeData::checkProperties(
     const MergeTreeSettings * alter_effective_settings,
     bool is_projection) const
 {
+    const auto current_settings = getSettings();
+
     /// The settings the table will have after this operation, used by the checks that also run on load.
-    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *getSettings();
+    const MergeTreeSettings & effective_settings = alter_effective_settings ? *alter_effective_settings : *current_settings;
 
     if (!new_metadata.sorting_key.definition_ast && !allow_empty_sorting_key)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ORDER BY cannot be empty");
@@ -2066,7 +2071,7 @@ void MergeTreeData::checkProperties(
     /// `effective_settings` (no pending change). On the `checkAlterIsPossible` path it is the OLD
     /// (pre-`ALTER`) value, while `effective_settings` is the post-`ALTER` value; the difference
     /// lets us detect an `ALTER` that flips a gate from enabled to disabled.
-    const MergeTreeSettings & live_settings = *getSettings();
+    const MergeTreeSettings & live_settings = *current_settings;
 
     for (const auto & projection : new_metadata.projections)
     {
@@ -6862,14 +6867,14 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
     /// An explicit transaction, or `implicit_transaction=1`, is already the pin.
     if (auto txn = local_context->getCurrentTransaction())
     {
-        /// Delete bitmaps are kept for the snapshot a transaction registers when it begins, until it ends:
-        /// `SET TRANSACTION SNAPSHOT` registers nothing.
+        /// `SET TRANSACTION SNAPSHOT` refuses a snapshot below the watermark, except the reserved ones, and no delete
+        /// bitmaps are kept for those.
         const auto state = txn->getState();
         const CSN snapshot_csn = txn->getSnapshot();
-        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < txn->tid.start_csn)
+        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < Tx::MaxReservedCSN)
             throw Exception(ErrorCodes::INVALID_TRANSACTION,
-                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot is below its start",
-                txn->tid, getStorageID().getNameForLogs());
+                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot {} is a reserved one",
+                txn->tid, getStorageID().getNameForLogs(), snapshot_csn);
         return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid);
     }
 
@@ -6884,6 +6889,11 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
         snapshot_csn, txn->tid);
 
     return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid, std::move(pin));
+}
+
+std::unique_ptr<PartitionLock> MergeTreeData::createUniqueKeyPartitionLock(const String & /*partition_id*/)
+{
+    return std::make_unique<PartitionLock>();
 }
 
 UniqueKeyTxnManager & MergeTreeData::uniqueKeyTxnManager() const
@@ -6946,6 +6956,16 @@ void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
 
     DeleteBitmapFileOps::checkPack(*part);
     uniqueKeyTxnManager().deleteBitmapStore().loadPart(*part);
+}
+
+std::unique_ptr<BlockAllocation> MergeTreeData::allocateUniqueKeyBlock(IMergeTreeDataPart & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot write UNIQUE KEY part {}", getStorageID().getNameForLogs(), part.name);
+}
+
+void MergeTreeData::publishUniqueKeyPart(MutableDataPartPtr & part, const std::vector<DeduplicationHash> &, const MergeTreeTransactionPtr &, const ContextPtr &)
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} cannot publish UNIQUE KEY part {}", getStorageID().getNameForLogs(), part->name);
 }
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
@@ -7430,6 +7450,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     auto analysis_context = Context::createCopy(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
+    if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        analysis_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.
@@ -7595,6 +7617,34 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands, co
             "to keep every row of the part they rewrite are allowed.",
             magic_enum::enum_name(command.type));
     }
+}
+
+bool MergeTreeData::canAlterGranularitySettingForNewParts(const String & setting_name, const MergeTreeSettings & new_settings, ContextPtr local_context) const
+{
+    if (setting_name != "index_granularity" && setting_name != "index_granularity_bytes")
+        return false;
+
+    /// Replicated engines pin these in Keeper as immutable table-identity fields that every replica
+    /// must match, with no replicated path to change them; keep them readonly there.
+    if (supportsReplication())
+        return false;
+
+    /// A `Replicated` database applies the change to shared metadata on replicas that can hold different local parts
+    /// (e.g. after a non-replicated `ATTACH PARTITION ... FROM`), and retries a replay until it succeeds. The checks
+    /// below could pass on one replica and fail on another, stalling the database queue. Refuse uniformly instead.
+    /// Ordinary `ON CLUSTER` has no such transaction and needs none: each host's table is independent.
+    if (local_context->getZooKeeperMetadataTransaction())
+        return false;
+
+    /// New parts must be adaptive: a non-adaptive part takes its granule size from the live `index_granularity`.
+    /// Existing non-adaptive parts are checked from the parts themselves when the change is applied, not with
+    /// `has_non_adaptive_index_granularity_parts`, which stays set after such parts are gone.
+    if (!canUseAdaptiveGranularity())
+        return false;
+
+    /// Keep the table adaptive: with `index_granularity_bytes = 0` new parts get the non-adaptive mark
+    /// format. A RESET falls back to the configured default, which may be zero too.
+    return new_settings[MergeTreeSetting::index_granularity_bytes] != 0;
 }
 
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context, bool check_unfinished_mutation_reads) const
@@ -9124,7 +9174,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (check_unfinished_mutation_reads)
         checkAlterDoesntReorderInProgressMutationReads(commands, unfinished_mutations, old_metadata, new_metadata, local_context);
 
-    checkColumnFilenamesForCollision(new_metadata, /*throw_on_error=*/ true);
+    checkColumnFilenamesForCollision(new_metadata, /*throw_on_error=*/ true, /*throw_on_projection_error=*/ !isSecondaryDDLReplay(local_context));
 
     /// `checkAlterIsPossible` runs before `changeSettings`, so the live settings still hold the OLD
     /// values. Reconstruct the effective post-ALTER settings the same way the real settings-update
@@ -9410,6 +9460,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkSettingsChange(
             old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
             new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes,
+            *alter_effective_settings,
             local_context,
             disk_setting_changed);
 
@@ -9767,7 +9818,12 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
     return false;
 }
 
-void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
+void MergeTreeData::checkSettingsChange(
+    SettingsChanges current_changes,
+    SettingsChanges new_changes,
+    const MergeTreeSettings & new_settings,
+    ContextPtr local_context,
+    bool disk_setting_changed) const
 {
     MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     MergeTreeSettings::resolveDiskSetting(new_changes, local_context, /*is_loading_from_existing_metadata=*/!disk_setting_changed);
@@ -9783,9 +9839,20 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = changed_setting.name;
         const auto & new_value = changed_setting.value;
         MergeTreeSettings::checkCanSet(setting_name, new_value);
-        const Field * current_value = current_changes.tryGet(setting_name);
 
-        if (check_readonly && (!current_value || *current_value != new_value) && isReadonlySetting(setting_name))
+        /// A definition may state a setting more than once and the last occurrence is in effect, so a change is
+        /// compared with that one: the first could equal the new value while the effective one does not.
+        const Field * current_value = nullptr;
+        for (const auto & current_setting : current_changes)
+        {
+            if (current_setting.name == setting_name)
+                current_value = &current_setting.value;
+        }
+
+        if (check_readonly
+            && (!current_value || *current_value != new_value)
+            && isReadonlySetting(setting_name)
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -9822,7 +9889,8 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
         const auto & setting_name = current_setting.name;
         const Field * new_value = new_changes.tryGet(setting_name);
         /// Prevent unsetting readonly setting
-        if (check_readonly && isReadonlySetting(setting_name) && !new_value)
+        if (check_readonly && isReadonlySetting(setting_name) && !new_value
+            && !canAlterGranularitySettingForNewParts(setting_name, new_settings, local_context))
         {
             throw Exception(ErrorCodes::READONLY_SETTING, "Setting '{}' is readonly for storage '{}'", setting_name, getName());
         }
@@ -14195,6 +14263,8 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
     }
     /// Read table names as written, like `MutationsInterpreter` does for the commands.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
 
     /// The predicate comes from a serialized mutation command that was re-parsed, so its set
     /// operations (`UNION`/`INTERSECT`/`EXCEPT`) are not normalized yet and the analyzer would
@@ -16402,7 +16472,8 @@ UInt64 MergeTreeData::estimateNumberOfRowsToRead(
     return total_rows;
 }
 
-void MergeTreeData::checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const
+void MergeTreeData::checkColumnFilenamesForCollision(
+    const StorageInMemoryMetadata & metadata, bool throw_on_error, bool throw_on_projection_error) const
 {
     auto settings = getDefaultSettings();
     if (metadata.hasSettingsChanges())
@@ -16412,7 +16483,7 @@ void MergeTreeData::checkColumnFilenamesForCollision(const StorageInMemoryMetada
         settings->applyChangesLeavingDiskUnresolved(changes);
     }
 
-    checkColumnFilenamesForCollision(metadata.getColumns(), *settings, throw_on_error);
+    checkColumnFilenamesForCollision(metadata, *settings, throw_on_error, throw_on_projection_error);
 }
 
 namespace
@@ -16498,46 +16569,22 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     return {};
 }
 
+/// The arrays of a flattened Nested share the stream of their sizes, so they are checked as one column.
+NamesAndTypesList collectNestedColumns(const NamesAndTypesList & physical_columns)
+{
+    auto columns_list = Nested::collect(physical_columns);
+
+    /// `Nested::collect` drops a non-flattened Nested whose name prefix is a flattened Nested group, but its streams are still written.
+    auto collected_names = columns_list.getNameSet();
+    for (const auto & column : physical_columns)
+        if (isNested(column.type) && !collected_names.contains(column.name))
+            columns_list.push_back(column);
+
+    return columns_list;
 }
 
-void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const
+std::optional<String> findColumnFilenamesCollision(const NamesAndTypesList & columns_list, const MergeTreeSettings & settings)
 {
-    auto columns_list = columns.getAllPhysical();
-    if (settings[MergeTreeSetting::share_nested_offsets])
-    {
-        auto physical_columns = std::move(columns_list);
-        columns_list = Nested::collect(physical_columns);
-
-        /// `Nested::collect` drops a non-flattened Nested whose name prefix is a flattened Nested group, but its streams are still written.
-        auto collected_names = columns_list.getNameSet();
-        for (const auto & column : physical_columns)
-            if (isNested(column.type) && !collected_names.contains(column.name))
-                columns_list.push_back(column);
-
-        /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
-        /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
-        auto physical_names = physical_columns.getNameSet();
-        for (const auto & column : columns_list)
-        {
-            if (!isNested(column.type) || physical_names.contains(column.name))
-                continue;
-
-            const auto & member_names = assert_cast<const DataTypeNestedCustomName &>(*column.type->getCustomName()).getNames();
-            if (std::ranges::find(member_names, "size0") == member_names.end())
-                continue;
-
-            String message = fmt::format(
-                "Column '{}' is named like the array sizes the columns of Nested '{}' share (setting 'share_nested_offsets'). "
-                "Reading the array sizes of the other columns of '{}' fails until it is renamed",
-                Nested::concatenateName(column.name, "size0"), column.name, column.name);
-
-            if (throw_on_error)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
-
-            LOG_ERROR(log, "Table definition is incorrect. {}", message);
-        }
-    }
-
     /// A part may be written with any combination of these versions: the `Map` version depends on whether the part is
     /// inserted or merged, the JSON shared data version on the size of the part. A collision under any
     /// combination corrupts the parts written with it. Checked separately, as parts of different configurations never
@@ -16571,7 +16618,7 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     }
 
     if (!collision)
-        return;
+        return {};
 
     String message = collision->other_column.has_value()
         ? fmt::format(
@@ -16592,10 +16639,91 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
             : ". It may be a collision between a filename for one stream and a hash of filename for another stream"
               " (see setting 'replace_long_file_name_to_hash')";
 
-    if (throw_on_error)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
+    return message;
+}
 
-    LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", message);
+}
+
+void MergeTreeData::checkColumnFilenamesForCollision(
+    const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, bool throw_on_error, bool throw_on_projection_error) const
+{
+    const auto physical_columns = metadata.getColumns().getAllPhysical();
+    auto columns_list = physical_columns;
+    if (settings[MergeTreeSetting::share_nested_offsets])
+    {
+        columns_list = collectNestedColumns(physical_columns);
+
+        /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
+        /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
+        auto physical_names = physical_columns.getNameSet();
+        for (const auto & column : columns_list)
+        {
+            if (!isNested(column.type) || physical_names.contains(column.name))
+                continue;
+
+            const auto & member_names = assert_cast<const DataTypeNestedCustomName &>(*column.type->getCustomName()).getNames();
+            if (std::ranges::find(member_names, "size0") == member_names.end())
+                continue;
+
+            String message = fmt::format(
+                "Column '{}' is named like the array sizes the columns of Nested '{}' share (setting 'share_nested_offsets'). "
+                "Reading the array sizes of the other columns of '{}' fails until it is renamed",
+                Nested::concatenateName(column.name, "size0"), column.name, column.name);
+
+            if (throw_on_error)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
+
+            LOG_ERROR(log, "Table definition is incorrect. {}", message);
+        }
+    }
+
+    if (auto message = findColumnFilenamesCollision(columns_list, settings))
+    {
+        if (throw_on_error)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *message);
+
+        LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", *message);
+    }
+
+    for (const auto & projection : metadata.projections)
+    {
+        MergeTreeSettings projection_settings(settings);
+        projection_settings.applyChanges(projection.settings_changes, getContext(), /*is_loading_from_existing_metadata=*/ true);
+
+        const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
+        const bool share_nested_offsets = projection_settings[MergeTreeSetting::share_nested_offsets];
+
+        auto columns_to_check = projection_columns;
+        if (share_nested_offsets)
+        {
+            /// Only a column of the table can be a member of a Nested. An expression is stored under its text, which can have a dot too,
+            /// as in `arrayDistinct(n.a)`.
+            NamesAndTypesList table_columns;
+            NamesAndTypesList expressions;
+            for (const auto & column : projection_columns)
+                (projection.stored_expressions.contains(column.name) ? expressions : table_columns).push_back(column);
+
+            columns_to_check = collectNestedColumns(table_columns);
+            columns_to_check.splice(columns_to_check.end(), expressions);
+        }
+
+        auto message = findColumnFilenamesCollision(columns_to_check, projection_settings);
+        if (!message)
+            continue;
+
+        if (share_nested_offsets)
+        {
+            projection_settings[MergeTreeSetting::share_nested_offsets] = false;
+            if (!findColumnFilenamesCollision(projection_columns, projection_settings))
+                *message += ". The projection works in a table created with 'share_nested_offsets = 0'";
+        }
+
+        if (throw_on_projection_error)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection {} is incorrect. {}", backQuoteIfNeed(projection.name), *message);
+
+        LOG_ERROR(log, "Projection {} is incorrect. {}. Queries that use it can return wrong results. Drop it with "
+            "ALTER TABLE ... DROP PROJECTION", backQuoteIfNeed(projection.name), *message);
+    }
 }
 
 bool MergeTreeData::hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs)
@@ -16645,6 +16773,12 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (src_data->hasLeaderElection())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
+
+    /// The copied parts would leave behind the delete bitmaps that other parts hold for them, and a destination needs
+    /// its keys deduplicated.
+    if (src_snapshot->hasUniqueKey() || my_snapshot->hasUniqueKey())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "REPLACE, ATTACH or MOVE PARTITION from or to a table with UNIQUE KEY is not supported");
 
     const auto & my_columns = my_snapshot->getColumns();
     const auto & src_columns = src_snapshot->getColumns();
@@ -17793,7 +17927,7 @@ void collectReadNames(const QueryTreeNodePtr & node, bool in_subquery, const Col
         else
         {
             for (const auto & column : columns)
-                if (matcher_node->isMatchingColumn(column.name))
+                if (matcher_node->isMatchingColumn(column.name, column.name))
                     names.insert(column.name);
         }
     }
@@ -17810,6 +17944,15 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
 {
     if (!command.isDropOrRename() || unfinished_mutations.empty())
         return;
+
+    /// The dropped column name is compared with the real identifier names of the mutation command: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
 
     const auto throw_exception = throwAffectedByUnfinishedMutation;
 
@@ -17843,7 +17986,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     ASTPtr predicate(alter->predicate);
                     normalizeSetOperations(predicate, local_context);
 
-                    auto query_tree = buildQueryTree(predicate, local_context);
+                    auto query_tree = buildQueryTree(predicate, build_context);
                     auto identifiers = collectIdentifiersFullNames(query_tree);
 
                     if (identifiers.contains(command.column_name))
@@ -17861,7 +18004,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         ASTPtr assignment_expression = assignment.expression();
                         normalizeSetOperations(assignment_expression, local_context);
 
-                        auto query_tree = buildQueryTree(assignment_expression, local_context);
+                        auto query_tree = buildQueryTree(assignment_expression, build_context);
                         auto identifiers = collectIdentifiersFullNames(query_tree);
                         if (identifiers.contains(command.column_name))
                             throw_exception(mutation_name, action, "column", command.column_name);
@@ -17886,29 +18029,32 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     const auto & columns = metadata.getColumns();
     const auto table_id = getStorageID();
 
-    auto to_storage_name = [&](const String & name) -> String
+    auto to_storage_names = [&](const String & name) -> NameSet
     {
-        auto storage_name_of = [&](const String & column_name) -> std::optional<String>
-        {
-            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-                return column->getNameInStorage();
-            return std::nullopt;
-        };
-
-        if (auto storage_name = storage_name_of(name))
-            return *storage_name;
-
+        Names candidates{name};
         for (const auto & qualifier : {table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
             if (name.starts_with(qualifier))
-                if (auto storage_name = storage_name_of(name.substr(qualifier.size())))
-                    return *storage_name;
+                candidates.push_back(name.substr(qualifier.size()));
 
-        /// A dynamic subcolumn, such as `json.a.b`, is not in the description.
-        auto dot = name.find('.');
-        if (dot != String::npos && columns.hasPhysical(name.substr(0, dot)))
-            return name.substr(0, dot);
+        for (const auto & candidate : candidates)
+            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
+                return {column->getNameInStorage()};
 
-        return name;
+        NameSet result{name};
+        for (const auto & candidate : candidates)
+        {
+            /// The name of a flattened `Nested` reads all its members.
+            const String nested_prefix = candidate + ".";
+            for (const auto & column : columns)
+                if (column.name.starts_with(nested_prefix))
+                    result.insert(column.name);
+
+            /// A dynamic subcolumn, such as `json.a.b`, or a subcolumn of an `ALIAS` column is not in the description.
+            for (auto dot = candidate.find('.'); dot != String::npos; dot = candidate.find('.', dot + 1))
+                if (columns.has(candidate.substr(0, dot)))
+                    result.insert(candidate.substr(0, dot));
+        }
+        return result;
     };
 
     auto default_sources_of = [&](const String & column_name, const ASTPtr & expression) -> const NameSet &
@@ -17918,7 +18064,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         {
             NameSet sources;
             for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context))
-                sources.insert(to_storage_name(name));
+                sources.merge(to_storage_names(name));
             it = default_sources.emplace(column_name, std::move(sources)).first;
         }
         return it->second;
@@ -17927,22 +18073,33 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet read;
     NameSet updated;
 
+    /// The names are compared with real column names: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+
     auto add_identifiers = [&](ASTPtr expression)
     {
         normalizeSetOperations(expression, local_context);
-        collectReadNames(buildQueryTree(expression, local_context), /*in_subquery=*/ false, columns, read);
+        collectReadNames(buildQueryTree(expression, build_context), /*in_subquery=*/ false, columns, read);
     };
 
     /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.
     auto add_defaulted = [&](const String & name)
     {
-        auto storage_name = to_storage_name(name);
-        if (recalculated_columns.contains(storage_name))
-            return;
-        auto default_desc = columns.getDefault(storage_name);
-        if (default_desc && default_desc->expression
-            && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
-            read.insert(storage_name);
+        for (const auto & storage_name : to_storage_names(name))
+        {
+            if (recalculated_columns.contains(storage_name))
+                continue;
+            auto default_desc = columns.getDefault(storage_name);
+            if (default_desc && default_desc->expression
+                && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
+                read.insert(storage_name);
+        }
     };
 
     auto alter = command.ast();
@@ -18073,7 +18230,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet result;
     std::vector<String> to_expand;
     for (const auto & name : read)
-        to_expand.push_back(to_storage_name(name));
+        std::ranges::copy(to_storage_names(name), std::back_inserter(to_expand));
 
     while (!to_expand.empty())
     {
@@ -18102,11 +18259,23 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     if (unfinished_mutations.empty())
         return;
 
+    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+    auto is_array = [](const StorageInMemoryMetadata & metadata, const String & name)
+    {
+        auto column = metadata.getColumns().tryGetPhysical(name);
+        return column && isArray(column->type);
+    };
+
     NameSet dropped_columns;
     NameSet cleared_columns;
+    NameSet converted_arrays;
     const AlterCommand * read_set_change = nullptr;
     for (const AlterCommand & command : commands)
     {
+        if (command.type == AlterCommand::MODIFY_COLUMN && share_nested_offsets
+            && is_array(old_metadata, command.column_name) && !is_array(new_metadata, command.column_name))
+            converted_arrays.insert(command.column_name);
+
         if (command.type == AlterCommand::DROP_COLUMN)
         {
             dropped_columns.insert(command.column_name);
@@ -18127,13 +18296,21 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
                 if (mutation_command.type == MutationCommand::DROP_COLUMN && mutation_command.clear)
                     pending_cleared_columns.insert(mutation_command.column_name);
 
-    if (dropped_columns.empty() && pending_cleared_columns.empty())
+    if (dropped_columns.empty() && converted_arrays.empty() && pending_cleared_columns.empty())
         return;
 
-    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+    /// A part that does not store a member of a `Nested` reads it with the array sizes of another member.
+    auto gives_sizes_to = [&](const String & column, const String & read_column)
+    {
+        return share_nested_offsets && read_column != column
+            && Nested::extractTableName(read_column) == Nested::extractTableName(column)
+            && is_array(old_metadata, column)
+            && (is_array(old_metadata, read_column) || is_array(new_metadata, read_column));
+    };
+
     auto affects = [&](const String & read_column, const String & column)
     {
-        if (read_column == column)
+        if (read_column == column || gives_sizes_to(column, read_column))
             return true;
 
         /// Dropping a `Nested` group drops its members, as in `AlterConversions::isColumnDropped`.
@@ -18169,18 +18346,26 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     {
         for (const MutationCommand & mutation_command : mutation_commands)
         {
-            if (!dropped_columns.empty())
+            if (!dropped_columns.empty() || !converted_arrays.empty())
             {
                 auto old_read = getColumnsReadByMutationCommand(
                     mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
                 auto new_read = getColumnsReadByMutationCommand(
                     mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
 
-                for (const auto & column : dropped_columns)
-                    for (const auto * read : {&old_read, &new_read})
-                        for (const auto & read_column : *read)
+                for (const auto * read : {&old_read, &new_read})
+                {
+                    for (const auto & read_column : *read)
+                    {
+                        for (const auto & column : dropped_columns)
                             if (affects(read_column, column))
                                 throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", column);
+
+                        for (const auto & column : converted_arrays)
+                            if (gives_sizes_to(column, read_column))
+                                throwAffectedByUnfinishedMutation(mutation_name, "modify", "column", column);
+                    }
+                }
             }
 
             if (pending_cleared_columns.empty())

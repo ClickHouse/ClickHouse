@@ -1141,7 +1141,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_asan_ubsan, db disk, distributed plan, sequential, 3/3)' --workflow "BackportPR" --ci --timestamp
 
   unit_tests_arm_asan_ubsan:
-    runs-on: [self-hosted, arm-medium-cpu]
+    runs-on: [self-hosted, arm-medium]
     needs:
       - build_arm_asan_ubsan
       - config_workflow
@@ -1293,7 +1293,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_tsan, function_prop_fuzzer)' --workflow "BackportPR" --ci --timestamp
 
   unit_tests_arm_asan_ubsan_wyrd:
-    runs-on: [self-hosted, arm-medium-cpu]
+    runs-on: [self-hosted, arm-small]
     needs:
       - build_arm_asan_ubsan
       - config_workflow
@@ -1331,7 +1331,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Unit tests (arm_asan_ubsan, wyrd)' --workflow "BackportPR" --ci --timestamp
 
   unit_tests_arm_tsan_wyrd:
-    runs-on: [self-hosted, arm-medium-cpu]
+    runs-on: [self-hosted, arm-small]
     needs:
       - build_arm_tsan
       - config_workflow
