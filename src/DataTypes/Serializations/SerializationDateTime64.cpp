@@ -2,6 +2,7 @@
 #include <DataTypes/Serializations/SerializationDateTime64.h>
 
 #include <Columns/ColumnVector.h>
+#include <Core/DecimalFunctions.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -213,9 +214,33 @@ bool SerializationDateTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuf
 
 void SerializationDateTime64::serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    /// A Unix timestamp is a JSON number, which is read back as the same timestamp.
     if (settings.date_time_output_format == FormatSettings::DateTimeOutputFormat::UnixTimestamp)
     {
+        if (settings.json.preserve_literal_types && scale > 0)
+        {
+            /// Preserve fractional digits without passing through JSON Float64.
+            /// Best-effort readers need a calendar date outside their supported Unix
+            /// range. Use UTC so both occurrences of a local time stay distinct.
+            const auto value = assert_cast<const ColumnType &>(column).getData()[row_num];
+            const auto seconds = value.value / DecimalUtils::scaleMultiplier<Int64>(scale);
+            writeChar('"', ostr);
+            if ((value.value < 0 || seconds >= 10'000'000'000LL)
+                && settings.date_time_input_format != FormatSettings::DateTimeInputFormat::Basic)
+                writeDateTimeTextISO(value, scale, ostr, utc_time_zone);
+            else
+            {
+                /// The basic reader accepts signed timestamps, including -0.xxx.
+                /// Pad nonnegative seconds to avoid interpreting four digits as a year.
+                if (value.value >= 0)
+                {
+                    for (Int64 place = 1'000'000'000; place > 1 && place > seconds; place /= 10)
+                        writeChar('0', ostr);
+                }
+                writeDateTimeUnixTimestamp(value, scale, ostr);
+            }
+            writeChar('"', ostr);
+            return;
+        }
         serializeText(column, row_num, ostr, settings);
         return;
     }

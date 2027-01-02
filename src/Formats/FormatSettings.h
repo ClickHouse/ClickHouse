@@ -101,6 +101,10 @@ struct JSONFormatSettings
     bool write_map_as_array_of_tuples = false;
     bool read_map_as_array_of_tuples = false;
     bool json_type_escape_dots_in_keys = false;
+    /// Preserve floating-point and timestamp types when reconstructing a typed SQL literal.
+    bool preserve_literal_types = false;
+    /// Only when a declared JSON schema will restore omitted paths on the receiving shard.
+    bool omit_default_typed_descendants = false;
     size_t max_row_size_for_json_each_row = 0;
 };
 
@@ -713,7 +717,50 @@ struct FormatSettings : FormatSettingsEnums
         bool validate_geometry = true;
     } geojson{};
 
+    [[nodiscard]] const FormatSettings & getInferredJSONSettings() const &;
+    [[nodiscard]] const FormatSettings & getInferredJSONSettings() const && = delete;
 };
+
+/// Declared timestamps use Unix seconds or UTC text to disambiguate DST overlaps.
+/// Inferred members need a string so that a number is not mistaken for an integer.
+inline const FormatSettings & getJSONLiteralSettings(
+    bool inferred, FormatSettingsEnums::DateTimeInputFormat input_format = FormatSettingsEnums::DateTimeInputFormat::Basic)
+{
+    static const FormatSettings inferred_settings = []
+    {
+        FormatSettings settings;
+        settings.json.json_type_escape_dots_in_keys = true;
+        settings.json.preserve_literal_types = true;
+        return settings;
+    }();
+    static const FormatSettings typed_settings = []
+    {
+        auto settings = inferred_settings;
+        /// RapidJSON converts integer tokens outside the 64-bit range to Float64.
+        /// Only declared paths can read quoted numbers back without type inference.
+        settings.json.quote_64bit_integers = true;
+        settings.json.omit_default_typed_descendants = true;
+        settings.json.quote_decimals = true;
+        settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::UnixTimestamp;
+        return settings;
+    }();
+    if (inferred)
+        return inferred_settings;
+
+    /// Both best-effort readers accept the same UTC timestamps.
+    static const FormatSettings best_effort_settings = []
+    {
+        auto settings = typed_settings;
+        settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+        return settings;
+    }();
+    return input_format == FormatSettings::DateTimeInputFormat::Basic ? typed_settings : best_effort_settings;
+}
+
+inline const FormatSettings & FormatSettings::getInferredJSONSettings() const &
+{
+    return json.preserve_literal_types ? getJSONLiteralSettings(/*inferred=*/true) : *this;
+}
 
 /// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.
 [[nodiscard]] inline const FormatSettings & getDefaultFormatSettings()

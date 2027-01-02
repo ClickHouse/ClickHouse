@@ -74,6 +74,8 @@ namespace Setting
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool extremes;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
+    extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsSeconds max_execution_time;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
     extern const SettingsUInt64 parallel_replicas_mark_segment_size;
@@ -285,6 +287,8 @@ ASTPtr tryBuildAdditionalFilterAST(
     VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts,
     bool convert_sets_from_subqueries)
 {
+    const bool escape_dots = context && context->getSettingsRef()[Setting::json_type_escape_dots_in_keys];
+    const auto input_format = context ? context->getSettingsRef()[Setting::date_time_input_format] : FormatSettingsEnums::DateTimeInputFormat::Basic;
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ASTPtr> node_to_ast;
 
     /** Dropping a conjunct that cannot be converted weakens an `AND`, which is only sound where the
@@ -385,10 +389,10 @@ ASTPtr tryBuildAdditionalFilterAST(
         if (node->column)
         {
             ASTPtr literal;
-            if (constantNeedsExactLiteralSerialization(*node->column, *node->result_type))
-                /// Serialize decimal-backed constants (`Decimal`/`DateTime64`/`Time64`, incl. nested) and the
-                /// active member of a `Variant` exactly, so the shard cannot re-parse either into another type.
-                literal = columnConstantToExactLiteralAST(node->column, 0, node->result_type, /*date_time_as_numbers=*/true);
+            if (constantNeedsExactLiteralSerialization(*node->column, *node->result_type, escape_dots))
+                /// Preserve exact values, active `Variant` members and escaped `JSON` keys just as in `ConstantNode`.
+                literal = columnConstantToExactLiteralAST(
+                    node->column, 0, node->result_type, /*date_time_as_numbers=*/true, escape_dots, input_format);
             else
                 /// Other types keep their raw Field literal. In particular a DateTime serialized as local
                 /// date-time text would be ambiguous across DST overlaps in non-UTC time zones (two instants
@@ -442,7 +446,7 @@ ASTPtr tryBuildAdditionalFilterAST(
                 if (it != execution_name_to_projection_query_tree.end())
                     /// Append full expression as an AST.
                     /// We rely on plan optimization that the result is (expected to be) valid.
-                    res = it->second->toAST();
+                    res = it->second->toAST({.json_type_escape_dots_in_keys = escape_dots, .date_time_input_format = input_format});
             }
         }
 

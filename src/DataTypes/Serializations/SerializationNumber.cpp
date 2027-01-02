@@ -204,6 +204,20 @@ template <typename T>
 void SerializationNumber<T>::serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     auto x = assert_cast<const ColumnVector<T> &>(column).getData()[row_num];
+    if constexpr (is_floating_point<T>)
+    {
+        if (settings.json.preserve_literal_types && isFinite(x))
+        {
+            /// Keep integral floats distinguishable from integers on reparse.
+            /// SQL allows a trailing point, but JSON requires a digit after it.
+            DoubleConverter<false>::BufferType buffer;
+            const size_t length = writeFloatTextFastPath(x, buffer, /*force_decimal_point=*/true);
+            ostr.write(buffer, length);
+            if (buffer[length - 1] == '.')
+                writeChar('0', ostr);
+            return;
+        }
+    }
     writeJSONNumber(x, ostr, settings);
 }
 

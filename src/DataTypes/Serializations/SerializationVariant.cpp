@@ -1564,6 +1564,22 @@ bool SerializationVariant::tryDeserializeWholeTextImpl(DB::IColumn & column, con
     return tryDeserializeImpl(column, field, check_for_null, try_deserialize_variant, settings);
 }
 
+static const FormatSettings & getVariantJSONLiteralSettings()
+{
+    /// Variant tries numeric alternatives before timestamps. Keep timestamps textual,
+    /// but retain numeric quoting and typed path defaults for declared alternatives.
+    static const FormatSettings variant_settings = []
+    {
+        auto result = getJSONLiteralSettings(/*inferred=*/false);
+        /// The JSON type reads named tuples positionally. An object could select a Map
+        /// alternative first, including when both alternatives are nested in arrays.
+        result.json.write_named_tuples_as_objects = false;
+        result.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
+        return result;
+    }();
+    return variant_settings;
+}
+
 void SerializationVariant::serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
@@ -1571,7 +1587,15 @@ void SerializationVariant::serializeTextJSON(const IColumn & column, size_t row_
     if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
         SerializationNullable::serializeNullJSON(ostr);
     else
-        variant_serializations[global_discr]->serializeTextJSON(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, settings);
+    {
+        const bool typed_literal = settings.json.preserve_literal_types
+            && settings.date_time_output_format == FormatSettings::DateTimeOutputFormat::UnixTimestamp;
+        variant_serializations[global_discr]->serializeTextJSON(
+            col.getVariantByGlobalDiscriminator(global_discr),
+            col.offsetAt(row_num),
+            ostr,
+            typed_literal ? getVariantJSONLiteralSettings() : settings);
+    }
 }
 
 void SerializationVariant::serializeTextJSONPretty(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, size_t indent) const
