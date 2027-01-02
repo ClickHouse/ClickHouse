@@ -164,18 +164,22 @@ public:
     /// Adds the rows of a contribution to the bin of its group's hash.
     ALWAYS_INLINE void add(UInt64 hash, UInt64 contribution)
     {
-        addRows(recent_rows.get(), row_counts.get(), hash, contribution);
+        const size_t bin = adaptiveCountBin(hash);
+        UInt64 rows = recent_rows[bin] + contribution;
+        if (rows > std::numeric_limits<UInt8>::max()) [[unlikely]]
+        {
+            row_counts[bin] = static_cast<UInt16>(std::min<UInt64>(row_counts[bin] + rows, std::numeric_limits<UInt16>::max()));
+            rows = 0;
+        }
+        recent_rows[bin] = static_cast<UInt8>(rows);
     }
 
     /// Adds the rows of `size` records: `multiplicities[i]` rows for record `i`, or one row each when
     /// `multiplicities` is null.
     void addBatch(const UInt64 * hashes, const UInt32 * multiplicities, size_t size)
     {
-        /// A store through `UInt8 *` may alias the members, so the loop keeps the pointers in locals.
-        UInt8 * const recent = recent_rows.get();
-        UInt16 * const counts = row_counts.get();
         for (size_t i = 0; i < size; ++i)
-            addRows(recent, counts, hashes[i], multiplicities ? multiplicities[i] : 1);
+            add(hashes[i], multiplicities ? multiplicities[i] : 1);
     }
 
     /// Takes `rows` rows out of the bin of `hash`. The caller guarantees that `add` put them there. A
@@ -203,18 +207,6 @@ public:
 
 private:
     friend class AdaptiveTopKPruning;
-
-    static ALWAYS_INLINE void addRows(UInt8 * recent, UInt16 * counts, UInt64 hash, UInt64 rows)
-    {
-        const size_t bin = adaptiveCountBin(hash);
-        rows += recent[bin];
-        if (rows > std::numeric_limits<UInt8>::max()) [[unlikely]]
-        {
-            counts[bin] = static_cast<UInt16>(std::min<UInt64>(counts[bin] + rows, std::numeric_limits<UInt16>::max()));
-            rows = 0;
-        }
-        recent[bin] = static_cast<UInt8>(rows);
-    }
 
     /// The rows of a bin, or the largest counter value when it holds at least that many.
     [[nodiscard]] UInt16 rowCount(size_t bin) const
