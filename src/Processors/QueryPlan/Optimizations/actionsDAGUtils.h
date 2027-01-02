@@ -125,15 +125,20 @@ struct MatchedTrees
 /// an alias has the value of its child
 const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node);
 
+/// `materialize` and `identity` also have the value of their child, but `materialize` of a constant is a full column
+const ActionsDAG::Node * skipAliasesAndTrivialWrappers(const ActionsDAG::Node * node);
+
 /// `max_size_for_sets_from_tuple_to_compare` bounds the cost of comparing `IN`-clause sets
 /// (`ColumnSet` wrapping a `FutureSetFromTuple`) by content hash. Zero disables content-hash
 /// comparison for such sets entirely — two sets are never considered equal. A non-zero value
 /// is the row-count limit above which both sets are treated as non-matching without hashing.
+/// `skip_trivial_wrappers` maps `materialize` and `identity` of `outer_dag` to the mapping of their child, as for an alias.
 MatchedTrees::Matches matchTrees(
     const ActionsDAG::NodeRawConstPtrs & inner_dag,
     const ActionsDAG & outer_dag,
     bool check_monotonicity = true,
-    size_t max_size_for_sets_from_tuple_to_compare = 0);
+    size_t max_size_for_sets_from_tuple_to_compare = 0,
+    bool skip_trivial_wrappers = false);
 
 /// Update SortDescription (inplace) by applying ActionsDAG.
 ///

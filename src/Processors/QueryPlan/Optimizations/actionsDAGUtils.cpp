@@ -49,7 +49,8 @@ static MatchedTrees::Matches matchTreesImpl(
     const ActionsDAG & outer_dag,
     bool check_monotonicity,
     size_t max_size_for_sets_from_tuple_to_compare,
-    const InputNameMap * outer_to_inner_input_names);
+    const InputNameMap * outer_to_inner_input_names,
+    bool skip_trivial_wrappers);
 
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size);
@@ -121,7 +122,8 @@ static bool lambdaBodiesMatch(
     if (!inner_body || !outer_body)
         return false;
 
-    auto matches = matchTreesImpl({inner_body}, outer_dag, /*check_monotonicity=*/false, max_set_size, &outer_to_inner_input_names);
+    auto matches = matchTreesImpl(
+        {inner_body}, outer_dag, /*check_monotonicity=*/false, max_set_size, &outer_to_inner_input_names, /*skip_trivial_wrappers=*/false);
     auto it = matches.find(outer_body);
     return it != matches.end() && it->second.node == inner_body && !it->second.monotonicity;
 }
@@ -226,10 +228,16 @@ MatchedTrees::Matches matchTrees(
     const ActionsDAG::NodeRawConstPtrs & inner_dag,
     const ActionsDAG & outer_dag,
     bool check_monotonicity,
-    size_t max_size_for_sets_from_tuple_to_compare)
+    size_t max_size_for_sets_from_tuple_to_compare,
+    bool skip_trivial_wrappers)
 {
     return matchTreesImpl(
-        inner_dag, outer_dag, check_monotonicity, max_size_for_sets_from_tuple_to_compare, /*outer_to_inner_input_names=*/nullptr);
+        inner_dag,
+        outer_dag,
+        check_monotonicity,
+        max_size_for_sets_from_tuple_to_compare,
+        /*outer_to_inner_input_names=*/nullptr,
+        skip_trivial_wrappers);
 }
 
 const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
@@ -239,13 +247,35 @@ const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
     return node;
 }
 
+static bool isTrivialWrapper(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 1)
+        return false;
+
+    const auto name = node.function_base->getName();
+    return name == "materialize" || name == "identity";
+}
+
+const ActionsDAG::Node * skipAliasesAndTrivialWrappers(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS || isTrivialWrapper(*node))
+        node = node->children.front();
+    return node;
+}
+
 static MatchedTrees::Matches matchTreesImpl(
     const ActionsDAG::NodeRawConstPtrs & inner_dag,
     const ActionsDAG & outer_dag,
     bool check_monotonicity,
     size_t max_size_for_sets_from_tuple_to_compare,
-    const InputNameMap * outer_to_inner_input_names)
+    const InputNameMap * outer_to_inner_input_names,
+    bool skip_trivial_wrappers)
 {
+    auto get_outer_constant = [&](const ActionsDAG::Node * node)
+    {
+        return (skip_trivial_wrappers ? skipAliasesAndTrivialWrappers(node) : node)->column.get();
+    };
+
     using Parents = SetWithMemoryTracking<const ActionsDAG::Node *>;
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, Parents> inner_parents;
     UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> inner_inputs;
@@ -345,7 +375,7 @@ static MatchedTrees::Matches matchTreesImpl(
 
                 match.node = mapped;
             }
-            else if (frame.node->type == ActionsDAG::ActionType::ALIAS)
+            else if (frame.node->type == ActionsDAG::ActionType::ALIAS || (skip_trivial_wrappers && isTrivialWrapper(*frame.node)))
             {
                 match = matches[frame.node->children.at(0)];
             }
@@ -360,7 +390,7 @@ static MatchedTrees::Matches matchTreesImpl(
                 {
                     if (frame.mapped_children[i])
                         any_child = frame.mapped_children[i];
-                    else if (!frame.node->children[i]->column)
+                    else if (!get_outer_constant(frame.node->children[i]))
                         found_all_children = false;
                 }
 
@@ -425,7 +455,7 @@ static MatchedTrees::Matches matchTreesImpl(
                                         if (frame.mapped_children[i] == nullptr)
                                         {
                                             const auto * inner_col = children[i]->column.get();
-                                            const auto * outer_col = frame.node->children[i]->column.get();
+                                            const auto * outer_col = get_outer_constant(frame.node->children[i]);
                                             all_children_matched = inner_col && outer_col
                                                 && constantsMatch(
                                                     inner_col->getDataColumn(),

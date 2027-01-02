@@ -246,8 +246,7 @@ static std::string_view stripTableQualifier(std::string_view name)
 /// Compare the structure because the analyzer adds table qualifiers and literal type suffixes to query column names.
 static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
 {
-    while (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
-        node = node->children.front();
+    node = skipAliasesAndTrivialWrappers(node);
 
     if (const auto * func = ast->as<ASTFunction>())
     {
@@ -347,9 +346,7 @@ bool doesQueryFilterImplyProjectionWhere(
     extractConjunctsFromAST(projection_where, proj_conjuncts);
 
     /// Unwrap the `_projection_filter` alias added by `QueryDAG::build` before splitting a top-level `and`.
-    const auto * filter_root = query_filter_node;
-    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
-        filter_root = filter_root->children.front();
+    const auto * filter_root = skipAliasesAndTrivialWrappers(query_filter_node);
 
     auto query_atoms = ActionsDAG::extractConjunctionAtoms(filter_root);
 
@@ -375,9 +372,7 @@ const ActionsDAG::Node * buildResidualFilterNode(
     if (!query_filter_node || !projection_where)
         return query_filter_node;
 
-    const auto * filter_root = query_filter_node;
-    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
-        filter_root = filter_root->children.front();
+    const auto * filter_root = skipAliasesAndTrivialWrappers(query_filter_node);
 
     auto query_atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_root);
 
@@ -570,16 +565,9 @@ bool QueryDAG::build(QueryPlan::Node & node)
         outputs.insert(outputs.begin(), filter_node);
     }
 
-    /// Remove materialize() and identity() wrappers from the combined DAG.
-    /// This must happen after all expressions are merged and filter nodes are added
-    /// back to outputs, because:
-    /// 1. Removing wrappers before merging would change output column names (e.g.,
-    ///    "materialize(name)" → "name"), causing subsequent merges to fail when they
-    ///    try to match input names to the modified output names.
-    /// 2. removeTrivialWrappers calls removeUnusedActions, which can invalidate raw
-    ///    pointers (like filter_nodes) to nodes that are no longer reachable from outputs.
+    /// Only here, where the filter is an output: it can invalidate the nodes that are not reachable from the outputs.
     if (dag)
-        dag->removeTrivialWrappers();
+        dag->removeUnusedActions();
 
     return true;
 }

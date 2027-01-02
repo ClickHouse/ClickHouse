@@ -1,0 +1,24 @@
+aggregate projection, exception
+10	1000
+aggregate projection, value
+9
+9
+_minmax_count_projection
+5	100
+1
+DISTINCT
+10
+9
+normal projection, value
+100	0
+normal projection, IN with an empty subquery
+100	450
+normal projection, constants of UNION ALL
+200	200
+2
+materialize does not prevent a match
+1	100
+10	1000
+isConstant distinguishes materialize from its argument
+9
+9

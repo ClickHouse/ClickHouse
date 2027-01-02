@@ -2408,9 +2408,7 @@ ActionsDAG ActionsDAG::foldActionsByProjection(
                             /// Use the projection node's type for the INPUT since the actual data
                             /// comes from the projection and has projection types. Using the query
                             /// node's type would create a mismatch between the header and the data.
-                            /// For example, removeTrivialWrappers may strip materialize() from the
-                            /// query, causing a match with a projection column that has different
-                            /// LowCardinality wrapping.
+                            /// The types can differ, for example in the LowCardinality wrapping.
                             mapped_input = &dag.addInput(input_name, rename->result_type);
                             if (folded_inputs)
                                 folded_inputs->emplace(mapped_input, rename);
@@ -3063,35 +3061,6 @@ const ActionsDAG::Node & ActionsDAG::materializeNode(const Node & node, bool mat
 {
     const auto & func = materializeNodeWithoutRename(node, materialize_sparse);
     return addAlias(func, node.result_name);
-}
-
-void ActionsDAG::removeTrivialWrappers()
-{
-    auto is_trivial_wrapper = [](const Node * node)
-    {
-        return node->type == ActionType::FUNCTION && node->children.size() == 1
-            && (node->function_base->getName() == "materialize" || node->function_base->getName() == "identity");
-    };
-
-    for (auto & node : nodes)
-        for (auto & child : node.children)
-            while (is_trivial_wrapper(child))
-                child = child->children[0];
-
-    for (auto *& output : outputs)
-    {
-        if (is_trivial_wrapper(output))
-        {
-            auto original_name = output->result_name;
-            while (is_trivial_wrapper(output))
-                output = output->children[0];
-
-            if (output->result_name != original_name)
-                output = &addAlias(*output, original_name);
-        }
-    }
-
-    removeUnusedActions();
 }
 
 /// Whether the constants `lhs` and `rhs` of the same type are the same value. When `tryIsSameValue` does not know, e.g. for a
