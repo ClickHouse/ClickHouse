@@ -49,7 +49,6 @@
 #include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
 #include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
-#include <Analyzer/Passes/OrderByTupleEliminationPass.h>
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/RegexpFunctionRewritePass.h>
@@ -439,9 +438,6 @@ void addQueryTreeRewritePasses(QueryTreePassManager & manager)
     manager.addPass(std::make_unique<SumIfToCountIfPass>());
 
     manager.addPass(std::make_unique<OptimizeRedundantFunctionsInOrderByPass>());
-
-    manager.addPass(std::make_unique<OrderByTupleEliminationPass>());
-
     manager.addPass(std::make_unique<OptimizeLimitByFunctionKeysPass>());
 
     manager.addPass(std::make_unique<OrderByLimitByDuplicateEliminationPass>());
