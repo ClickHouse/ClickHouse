@@ -69,15 +69,26 @@ private:
     void initMetricFamiliesPipeline();
     std::unique_ptr<TargetPipeline> createTargetPipeline(ViewTarget::Kind kind, const Block & header);
 
-    void consumeTagsAndSamples(const Block & block);
+    /// The identifiers which came with a chunk (see TimeSeriesPrecalculatedIDs). Both are empty if there are none,
+    /// otherwise they have the rows of the chunk, `ids` with default values in the rows without an identifier.
+    struct GivenIDs
+    {
+        ColumnPtr ids;
+        IColumn::Filter is_given;
+    };
+
+    GivenIDs getGivenIDs(const Chunk & chunk) const;
+
+    void consumeTagsAndSamples(const Block & block, GivenIDs given_ids);
     void consumeMetricFamilies(const Block & block);
 
-    /// Makes the tags block from the time series marked in `filter` (`num_time_series` of them): the `id` column calculated
-    /// by the id generator, the columns `metric_name` and the columns from the `tags_to_columns` setting, `tags`,
+    /// Makes the tags block from the time series marked in `filter` (`num_time_series` of them): the `id` column taken from `given_ids`
+    /// or calculated by the id generator, the columns `metric_name` and the columns from the `tags_to_columns` setting, `tags`,
     /// and `min_time`, `max_time` if the tags table stores them (tables of earlier versions).
     Block makeTagsBlock(
         IColumn::FilterView filter,
         size_t num_time_series,
+        const GivenIDs & given_ids,
         const IColumn & metric_name_column,
         IColumn::OffsetsView tags_offsets,
         const IColumn & tags_keys,
@@ -112,7 +123,10 @@ private:
     /// True when the resolved id-generator references the `all_tags` identifier.
     bool id_generator_uses_all_tags = false;
 
-    /// Precomputed ExpressionActions for calculating the "id" column from a tags block.
+    /// Whether the "id" column is calculated by `TimeSeriesDefaultIDCalculator` and not by the actions below.
+    bool calculate_default_id = false;
+
+    /// Precomputed ExpressionActions for calculating the "id" column from a tags block, null if `calculate_default_id`.
     std::shared_ptr<ExpressionActions> calculate_id_actions;
     std::shared_ptr<ExpressionActions> convert_id_actions;
 

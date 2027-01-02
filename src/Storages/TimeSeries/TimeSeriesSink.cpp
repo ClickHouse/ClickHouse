@@ -5,8 +5,8 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
@@ -30,10 +30,13 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesDefaultIDCalculator.h>
 #include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Storages/TimeSeries/TimeSeriesPrecalculatedIDs.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
+#include <Storages/TimeSeries/TimeSeriesTagsRows.h>
 #include <Storages/TimeSeries/detectTimeSeriesHistogramResets.h>
 #include <Storages/TimeSeries/getTimeSeriesBucket.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
@@ -65,10 +68,8 @@ namespace Setting
 namespace TimeSeriesSetting
 {
     extern const TimeSeriesSettingsUInt64 native_histogram_bucket_limit;
-    extern const TimeSeriesSettingsASTFunction id_generator;
     extern const TimeSeriesSettingsUInt64 recent_samples_bucket_step_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
-    extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
     extern const TimeSeriesSettingsMap tags_to_columns;
 }
 
@@ -77,42 +78,12 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TIME_SERIES_TAGS;
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 
 namespace
 {
-    /// Sorts tags by name, removes exact duplicates and tags with empty values,
-    /// and throws if the `__name__` tag is missing or appears with conflicting values.
-    void sortTagsAndRemoveDuplicates(std::vector<std::pair<std::string_view, std::string_view>> & tags)
-    {
-        std::sort(tags.begin(), tags.end());
-        tags.erase(std::unique(tags.begin(), tags.end()), tags.end());
-
-        /// After lexicographic sort, if there is a tag with an empty name it should be first.
-        if (!tags.empty() && tags.front().first.empty())
-            throw Exception(ErrorCodes::ILLEGAL_TIME_SERIES_TAGS, "Tag name must not be empty");
-
-        std::erase_if(tags, [](const auto & x) { return x.second.empty(); });
-
-        auto adjacent = std::adjacent_find(tags.begin(), tags.end(),
-            [](const auto & left, const auto & right) { return left.first == right.first; });
-        if (adjacent != tags.end())
-        {
-            throw Exception(
-                ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
-                "Found two tags with the same name {} but different values {} and {}",
-                adjacent->first, adjacent->second, std::next(adjacent)->second);
-        }
-
-        auto it = std::lower_bound(tags.begin(), tags.end(), TimeSeriesTagNames::MetricName,
-            [](const auto & tag, const char * name) { return tag.first < name; });
-        if (it == tags.end() || it->first != TimeSeriesTagNames::MetricName)
-            throw Exception(ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
-                "Metric name is missing: the `metric_name` column is empty and there is no `{}` tag with a non-empty value",
-                TimeSeriesTagNames::MetricName);
-    }
-
     /// Dispatches one row of already-sorted tags into the appropriate output columns.
     /// Every tag goes to `out_tags_names`/`out_tags_values`; tags matching a key in `columns_by_tag_name`
     /// are also copied to the corresponding column.
@@ -148,6 +119,7 @@ namespace
     }
 
     /// Fills tag columns for the "tags" table by iterating over the columns metric_name and tags.
+    /// Adds the time series to `id_calculator`, except the ones marked in `is_id_given` (it can be empty).
     void fillTagsColumns(
         PaddedSpan<const UInt8> filter,
         const IColumn & metric_name_column,
@@ -157,7 +129,9 @@ namespace
         IColumn & out_tags_names,
         IColumn & out_tags_values,
         IColumn & out_tags_offsets,
-        std::unordered_map<std::string_view, IColumn *> & columns_by_tag_name)
+        std::unordered_map<std::string_view, IColumn *> & columns_by_tag_name,
+        TimeSeriesDefaultIDCalculator * id_calculator,
+        PaddedSpan<const UInt8> is_id_given)
     {
         std::vector<std::pair<std::string_view, std::string_view>> sorted_tags;
 
@@ -170,19 +144,60 @@ namespace
             size_t tags_start = (i == 0) ? 0 : tags_offsets[static_cast<ssize_t>(i) - 1];
             size_t tags_end = tags_offsets[i];
             sorted_tags.reserve(tags_end - tags_start + 1);
-            for (size_t j = tags_start; j < tags_end; ++j)
-                sorted_tags.emplace_back(tags_keys.getDataAt(j), tags_values.getDataAt(j));
             std::string_view metric_name_sv = metric_name_column.getDataAt(i);
             if (!metric_name_sv.empty())
                 sorted_tags.emplace_back(TimeSeriesTagNames::MetricName, metric_name_sv);
+            for (size_t j = tags_start; j < tags_end; ++j)
+                sorted_tags.emplace_back(tags_keys.getDataAt(j), tags_values.getDataAt(j));
 
             sortTagsAndRemoveDuplicates(sorted_tags);
+
+            if (id_calculator && (is_id_given.empty() || !is_id_given[i]))
+                id_calculator->add(sorted_tags);
 
             insertSortedTagsToColumns(
                 sorted_tags,
                 out_tags_names, out_tags_values, out_tags_offsets,
                 columns_by_tag_name);
         }
+    }
+
+    /// Makes the `id` column for the rows passing `filter`. The identifier of row `i` is `given_ids[i]` if `is_given(i)`,
+    /// otherwise it is the next one of `other_ids` (null if all the rows are given).
+    template <typename IsGiven>
+    ColumnPtr mergeIDs(PaddedSpan<const UInt8> filter, const IColumn & given_ids, const IColumn * other_ids, const IsGiven & is_given)
+    {
+        auto res = given_ids.cloneEmpty();
+        res->reserve(filter.size());
+
+        const IColumn * range_source = nullptr;
+        size_t range_start = 0;
+        size_t range_end = 0;
+        const auto copy_range = [&]
+        {
+            if (range_source)
+                res->insertRangeFrom(*range_source, range_start, range_end - range_start);
+        };
+
+        size_t next_other = 0;
+        for (size_t i = 0; i != filter.size(); ++i)
+        {
+            if (!filter[i])
+                continue;
+            const bool given = is_given(i);
+            const IColumn * source = given ? &given_ids : other_ids;
+            const size_t position = given ? i : next_other;
+            next_other += !given;
+            if ((source != range_source) || (position != range_end))
+            {
+                copy_range();
+                range_source = source;
+                range_start = position;
+            }
+            range_end = position + 1;
+        }
+        copy_range();
+        return res;
     }
 
     /// Returns the minimum and maximum values in a range in a column.
@@ -203,16 +218,6 @@ namespace
         }
         return {min_value, max_value};
     }
-
-    /// The timestamps of one kind of samples (the float samples or the histogram samples) in the outer columns of the input block:
-    /// `offsets[i]` is the end of the range of row `i` in `timestamps`.
-    struct TimestampsArray
-    {
-        ColumnArray::OffsetsView offsets;
-        const IColumn & timestamps;
-    };
-
-    using TimestampsArrays = VectorWithMemoryTracking<TimestampsArray>;
 
     /// Fills columns id, min_time and max_time for the "time ranges" table: the time range of a series covers every kind of samples.
     /// Time series without samples are skipped: they have no time range.
@@ -475,29 +480,6 @@ namespace
         if (!array)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected ColumnArray for the column `{}`, got {}", histograms.name, histograms.column->getName());
         return *array;
-    }
-
-    /// Converts a timestamp to `Decimal64` with the scale of the timestamp type.
-    Decimal64 toDecimal64(DateTime64 timestamp)
-    {
-        return timestamp;
-    }
-
-    Decimal64 toDecimal64(UInt32 timestamp)
-    {
-        return Decimal64(timestamp);
-    }
-
-    /// Converts a `Decimal64` value with the scale of the timestamp type back
-    /// to the value type of the timestamp column.
-    template <typename TimestampColumn>
-    typename TimestampColumn::ValueType toTimestamp(Decimal64 value)
-    {
-        using TimestampValue = typename TimestampColumn::ValueType;
-        if constexpr (is_decimal<TimestampValue>)
-            return TimestampValue(value.value);
-        else
-            return static_cast<TimestampValue>(value.value);
     }
 
     /// The type of the `samples` column of a samples block: `Array(Tuple(timestamp <timestamp_type>, value <value_type>))`.
@@ -906,94 +888,6 @@ namespace
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} of timestamps in the column with samples", ts_timestamps.getName());
     }
 
-    /// Splits the rows of the tags block by time buckets for the timestamps stored in `TimestampColumn` (see splitTagsBlockByBuckets).
-    template <typename TimestampColumn>
-    Block splitTagsBlockByBucketsForTimestampType(
-        const Block & tags_block,
-        const PaddedPODArray<UInt8> & filter,
-        const TimestampsArrays & timestamps_arrays,
-        const DataTypePtr & timestamp_type,
-        Decimal64 tags_bucket_step,
-        bool end_inclusive_buckets)
-    {
-        auto bucket_column = timestamp_type->createColumn();
-        auto & bucket_data = assert_cast<TimestampColumn &>(*bucket_column).getData();
-        bucket_data.reserve(tags_block.rows());
-
-        IColumn::Offsets replicate_offsets;
-        replicate_offsets.reserve(tags_block.rows());
-
-        const DateTime64 min_representable_time = timeSeriesMinRepresentableTime(timestamp_type);
-        const DateTime64 max_representable_time = timeSeriesMaxRepresentableTime(timestamp_type);
-
-        VectorWithMemoryTracking<DateTime64> buckets_of_series;
-        size_t num_rows = 0;
-        for (size_t i = 0; i < filter.size(); ++i)
-        {
-            if (!filter[i])
-                continue;
-
-            buckets_of_series.clear();
-            for (const auto & array : timestamps_arrays)
-            {
-                const auto & timestamps = assert_cast<const TimestampColumn &>(array.timestamps).getData();
-                const size_t ts_start = (i == 0) ? 0 : array.offsets[i - 1];
-                const size_t ts_end = array.offsets[i];
-                for (size_t j = ts_start; j != ts_end; ++j)
-                {
-                    const DateTime64 bucket = getTimeSeriesBucket(
-                        toDecimal64(timestamps[j]), tags_bucket_step, end_inclusive_buckets, min_representable_time, max_representable_time);
-                    if (buckets_of_series.empty() || (buckets_of_series.back() != bucket))
-                        buckets_of_series.push_back(bucket);
-                }
-            }
-
-            /// The samples of a series are usually sorted, then the buckets of one kind are distinct already.
-            if (buckets_of_series.size() > 1)
-            {
-                ::sort(buckets_of_series.begin(), buckets_of_series.end());
-                buckets_of_series.erase(std::unique(buckets_of_series.begin(), buckets_of_series.end()), buckets_of_series.end());
-            }
-
-            for (DateTime64 bucket : buckets_of_series)
-                bucket_data.push_back(toTimestamp<TimestampColumn>(bucket));
-            num_rows += buckets_of_series.size();
-            replicate_offsets.push_back(num_rows);
-        }
-        chassert(replicate_offsets.size() == tags_block.rows());
-
-        Block res;
-        for (const auto & column : tags_block)
-            res.insert(ColumnWithTypeAndName{column.column->replicate(replicate_offsets), column.type, column.name});
-        res.insert(ColumnWithTypeAndName{std::move(bucket_column), timestamp_type, TimeSeriesColumnNames::Bucket});
-        return res;
-    }
-
-    /// Splits the rows of the tags block by time buckets of `tags_bucket_step` (with the scale of the timestamp type):
-    /// a time series gets a row for each bucket containing samples of the series (of any kind in `timestamps_arrays`),
-    /// and no rows if it has no samples. The `bucket` column with the buckets is added at the end of the block.
-    Block splitTagsBlockByBuckets(
-        const Block & tags_block,
-        const PaddedPODArray<UInt8> & filter,
-        const TimestampsArrays & timestamps_arrays,
-        const DataTypePtr & timestamp_type,
-        Decimal64 tags_bucket_step,
-        bool end_inclusive_buckets)
-    {
-        /// The timestamps of every kind of samples have the same type.
-        const IColumn & timestamps = timestamps_arrays.at(0).timestamps;
-
-        if (typeid_cast<const ColumnDecimal<DateTime64> *>(&timestamps))
-            return splitTagsBlockByBucketsForTimestampType<ColumnDecimal<DateTime64>>(
-                tags_block, filter, timestamps_arrays, timestamp_type, tags_bucket_step, end_inclusive_buckets);
-
-        if (typeid_cast<const ColumnUInt32 *>(&timestamps))
-            return splitTagsBlockByBucketsForTimestampType<ColumnUInt32>(
-                tags_block, filter, timestamps_arrays, timestamp_type, tags_bucket_step, end_inclusive_buckets);
-
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} of timestamps in the column with samples", timestamps.getName());
-    }
-
     /// Returns the total number of samples in the outer column with samples across all rows.
     size_t getTotalSamples(ColumnArray::OffsetsView ts_offsets)
     {
@@ -1248,10 +1142,44 @@ void TimeSeriesSink::consume(Chunk & chunk)
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
     if (insert_tags_and_samples)
-        consumeTagsAndSamples(block);
+        consumeTagsAndSamples(block, getGivenIDs(chunk));
 
     if (insert_metric_families)
         consumeMetricFamilies(block);
+}
+
+
+TimeSeriesSink::GivenIDs TimeSeriesSink::getGivenIDs(const Chunk & chunk) const
+{
+    const auto info = chunk.getChunkInfos().get<TimeSeriesPrecalculatedIDsInfo>();
+    if (!info)
+        return {};
+
+    const size_t num_rows = chunk.getNumRows();
+    auto ids = id_type->createColumn();
+    ids->reserve(num_rows);
+    IColumn::Filter is_given;
+    is_given.reserve(num_rows);
+
+    for (const auto & part : info->parts)
+    {
+        const size_t num_given = part.ids->ids->size();
+        if ((part.first_row < ids->size()) || (part.first_row + num_given > num_rows))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected position of {} precalculated identifiers in a chunk with {} rows: {}, expected at least {}",
+                num_given, num_rows, part.first_row, ids->size());
+        if (!part.ids->id_type->equals(*id_type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The precalculated identifiers have type {}, and the column `{}` has type {}",
+                part.ids->id_type->getName(), TimeSeriesColumnNames::ID, id_type->getName());
+
+        ids->insertManyDefaults(part.first_row - ids->size());
+        ids->insertRangeFrom(*part.ids->ids, 0, num_given);
+        is_given.resize_fill(part.first_row, static_cast<UInt8>(0));
+        is_given.resize_fill(part.first_row + num_given, static_cast<UInt8>(1));
+    }
+
+    ids->insertManyDefaults(num_rows - ids->size());
+    is_given.resize_fill(num_rows, static_cast<UInt8>(0));
+    return {.ids = std::move(ids), .is_given = std::move(is_given)};
 }
 
 
@@ -1267,14 +1195,9 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
     const auto & settings = *time_series_settings;
 
     /// Resolve the expression for generating `id`.
-    const auto & tags_id_col = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID);
-    id_type = tags_id_col.type;
-    ASTPtr id_generator = settings[TimeSeriesSetting::id_generator].value;
-    if (!id_generator)
-        id_generator = tags_id_col.default_desc.expression;
-    if (!id_generator)
-        id_generator = TimeSeriesID::getDefaultExpression(id_type, time_series_storage.getStorageID());
-    id_generator_uses_all_tags = TimeSeriesID::expressionUsesAllTags(id_generator);
+    const auto id_generator = getTimeSeriesIDGenerator(settings, *tags_target_metadata, time_series_storage.getStorageID());
+    id_type = id_generator.id_type;
+    id_generator_uses_all_tags = TimeSeriesID::expressionUsesAllTags(id_generator.expression);
 
     /// Build the tags header WITHOUT the "id" column (matches what consume() produces before ID calculation).
     auto metric_name_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::MetricName).type;
@@ -1324,34 +1247,38 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         tags_header_before_id.insert(ColumnWithTypeAndName{min_max_time_type, TimeSeriesColumnNames::MaxTime});
     }
 
-    /// Precompute ExpressionActions for calculating the "id" column.
-    ColumnDescription id_column_description{TimeSeriesColumnNames::ID, id_type};
-    id_column_description.default_desc.kind = ColumnDefaultKind::Default;
-    id_column_description.default_desc.expression = id_generator;
+    calculate_default_id = id_generator.is_default;
+    if (!calculate_default_id)
+    {
+        /// Precompute ExpressionActions for calculating the "id" column.
+        ColumnDescription id_column_description{TimeSeriesColumnNames::ID, id_type};
+        id_column_description.default_desc.kind = ColumnDefaultKind::Default;
+        id_column_description.default_desc.expression = id_generator.expression;
 
-    /// A single-column header containing just the "id" column, used to build the ExpressionActions for ID calculation.
-    Block id_header;
-    id_header.insert(ColumnWithTypeAndName{id_type, TimeSeriesColumnNames::ID});
+        /// A single-column header containing just the "id" column, used to build the ExpressionActions for ID calculation.
+        Block id_header;
+        id_header.insert(ColumnWithTypeAndName{id_type, TimeSeriesColumnNames::ID});
 
-    /// Evaluates the id_generator expression (e.g. reinterpretAsUUID(sipHash128(tags)))
-    /// to compute the "id" column from tags columns.
-    auto calculate_id_dag = addMissingDefaults(
-        tags_header_before_id,
-        id_header.getNamesAndTypesList(),
-        ColumnsDescription{id_column_description},
-        getContext());
-    auto calculate_id_result_columns = calculate_id_dag.getResultColumns();
-    calculate_id_actions = std::make_shared<ExpressionActions>(std::move(calculate_id_dag));
+        /// Evaluates the id_generator expression (e.g. reinterpretAsUUID(sipHash128(tags)))
+        /// to compute the "id" column from tags columns.
+        auto calculate_id_dag = addMissingDefaults(
+            tags_header_before_id,
+            id_header.getNamesAndTypesList(),
+            ColumnsDescription{id_column_description},
+            getContext());
+        auto calculate_id_result_columns = calculate_id_dag.getResultColumns();
+        calculate_id_actions = std::make_shared<ExpressionActions>(std::move(calculate_id_dag));
 
-    /// Converts the computed "id" column to the configured id_type.
-    auto convert_id_dag = ActionsDAG::makeConvertingActions(
-        calculate_id_result_columns,
-        id_header.getColumnsWithTypeAndName(),
-        ActionsDAG::MatchColumnsMode::Position,
-        getContext());
-    convert_id_actions = std::make_shared<ExpressionActions>(
-        std::move(convert_id_dag),
-        ExpressionActionsSettings(getContext(), CompileExpressions::yes));
+        /// Converts the computed "id" column to the configured id_type.
+        auto convert_id_dag = ActionsDAG::makeConvertingActions(
+            calculate_id_result_columns,
+            id_header.getColumnsWithTypeAndName(),
+            ActionsDAG::MatchColumnsMode::Position,
+            getContext());
+        convert_id_actions = std::make_shared<ExpressionActions>(
+            std::move(convert_id_dag),
+            ExpressionActionsSettings(getContext(), CompileExpressions::yes));
+    }
 
     /// Build the full tags source header WITH the "id" column (what we push to the pipeline).
     Block tags_header;
@@ -1370,8 +1297,7 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
     {
         /// A row contains the tags of one series which has samples in one time bucket.
         tags_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::Bucket});
-        Int64 timestamp_scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(tryGetDecimalScale(*timestamp_type).value_or(0));
-        tags_bucket_step = Decimal64(static_cast<Int64>(settings[TimeSeriesSetting::tags_bucket_step_seconds].value) * timestamp_scale_multiplier);
+        tags_bucket_step = getTimeSeriesTagsBucketStep(settings, *timestamp_type);
     }
 
     tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_header);
@@ -1443,6 +1369,7 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
 Block TimeSeriesSink::makeTagsBlock(
     IColumn::FilterView filter,
     size_t num_time_series,
+    const GivenIDs & given_ids,
     const IColumn & metric_name_column,
     IColumn::OffsetsView tags_offsets,
     const IColumn & tags_keys,
@@ -1481,12 +1408,18 @@ Block TimeSeriesSink::makeTagsBlock(
     auto new_tags_offsets = ColumnArray::ColumnOffsets::create();
     new_tags_offsets->reserve(num_time_series);
 
+    std::optional<TimeSeriesDefaultIDCalculator> id_calculator;
+    if (calculate_default_id)
+        id_calculator.emplace(id_type);
+
     fillTagsColumns(
         filter,
         metric_name_column,
         tags_offsets, tags_keys, tags_values,
         *new_tags_names, *new_tags_values, *new_tags_offsets,
-        columns_by_tag_name);
+        columns_by_tag_name,
+        id_calculator ? &*id_calculator : nullptr,
+        given_ids.is_given);
 
     /// Fill min_time and max_time columns if the tags table stores them (tables of earlier versions).
     MutableColumnPtr min_time_column;
@@ -1526,10 +1459,17 @@ Block TimeSeriesSink::makeTagsBlock(
         tags_block.insert(ColumnWithTypeAndName{std::move(max_time_column), min_max_time_type, TimeSeriesColumnNames::MaxTime});
     }
 
-    /// Calculate the identifiers with the precomputed expression actions on a copy of the block (the actions add columns
-    /// to the block they run on; a Block copy is cheap, it only copies column pointers). The `all_tags` column is used only for that.
     ColumnPtr id_column;
+    if (id_calculator)
     {
+        id_column = id_calculator->finish();
+        if (given_ids.ids)
+            id_column = mergeIDs(filter, *given_ids.ids, id_column.get(), [&](size_t i) { return given_ids.is_given[i]; });
+    }
+    else
+    {
+        /// Calculate the identifiers with the precomputed expression actions on a copy of the block (the actions add columns
+        /// to the block they run on; a Block copy is cheap, it only copies column pointers). The `all_tags` column is used only for that.
         Block block_for_id = tags_block;
         calculate_id_actions->execute(block_for_id);
         convert_id_actions->execute(block_for_id);
@@ -1543,7 +1483,7 @@ Block TimeSeriesSink::makeTagsBlock(
 }
 
 
-void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
+void TimeSeriesSink::consumeTagsAndSamples(const Block & block, GivenIDs given_ids)
 {
     /// Step 1. Extract columns from the input block.
     const auto & metric_name_col = block.getByName(TimeSeriesColumnNames::MetricName);
@@ -1579,8 +1519,25 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         validateTimeSeriesHistograms(*histograms_array, timestamp_type, native_histogram_bucket_limit);
     const TimeSeriesHistogramsColumnsView * const histograms = histograms_view ? &*histograms_view : nullptr;
 
-    PaddedPODArray<UInt8> filter;
-    size_t num_time_series = findRowsWithMetricNameOrTags(*metric_name_col.column, tags_offsets, filter);
+    PaddedPODArray<UInt8> labels_filter;
+    const size_t num_labelled_time_series = findRowsWithMetricNameOrTags(*metric_name_col.column, tags_offsets, labels_filter);
+
+    /// All the time series: an identifier without labels is a series already written to the "tags" table.
+    PaddedPODArray<UInt8> filter_with_given_ids;
+    size_t num_time_series = num_labelled_time_series;
+    if (given_ids.ids)
+    {
+        filter_with_given_ids.assign(given_ids.is_given);
+        for (size_t i = 0; i != labels_filter.size(); ++i)
+            filter_with_given_ids[i] |= labels_filter[i];
+        num_time_series = countBytesInFilter(filter_with_given_ids);
+
+        /// The id generator has changed since the identifiers were calculated.
+        if (!calculate_default_id)
+            for (size_t i = 0; i != labels_filter.size(); ++i)
+                given_ids.is_given[i] &= !labels_filter[i];
+    }
+    const auto & filter = given_ids.ids ? filter_with_given_ids : labels_filter;
 
     if (!num_time_series)
     {
@@ -1602,12 +1559,6 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     const IColumn & ts_timestamps = ts_tuples->getColumn(0);
     const IColumn & ts_values = ts_tuples->getColumn(1);
 
-    /// Step 2. Make the tags block with the identifiers of the time series.
-    Block tags_block = makeTagsBlock(filter, num_time_series, *metric_name_col.column, tags_offsets, tags_keys, tags_values, ts_offsets, ts_timestamps);
-
-    /// The identifiers are also used for the time ranges and the samples blocks below.
-    ColumnPtr id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
-
     /// The timestamps of both kinds of samples: used to split a bucketed tags block and to build the time ranges block.
     TimestampsArrays timestamps_arrays;
     timestamps_arrays.reserve(2);
@@ -1615,30 +1566,45 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     if (histograms)
         timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
 
-    /// Step 3. Push the tags block without the time series already written to the "tags" table.
-    const bool has_bucketed_tags = (tags_bucket_step.value != 0);
-    if (has_bucketed_tags)
-        tags_block = splitTagsBlockByBuckets(tags_block, filter, timestamps_arrays, timestamp_type, tags_bucket_step, end_inclusive_buckets);
+    /// The identifiers of the time series, used for the time ranges and the samples blocks below.
+    ColumnPtr id_column;
 
-    if (tags_deduplication_cache)
+    if (num_labelled_time_series)
     {
-        const size_t id_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::ID);
+        /// Step 2. Make the tags block with the identifiers of the time series.
+        Block tags_block = makeTagsBlock(
+            labels_filter, num_labelled_time_series, given_ids,
+            *metric_name_col.column, tags_offsets, tags_keys, tags_values, ts_offsets, ts_timestamps);
+        id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
+
+        /// Step 3. Push the tags block without the time series already written to the "tags" table.
+        const bool has_bucketed_tags = (tags_bucket_step.value != 0);
         if (has_bucketed_tags)
+            tags_block = splitTagsBlockByBuckets(tags_block, labels_filter, timestamps_arrays, timestamp_type, tags_bucket_step, end_inclusive_buckets);
+
+        if (tags_deduplication_cache)
         {
-            /// A table with a row per time bucket identifies a row by the time series and the bucket.
-            const size_t bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
-            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags);
+            const size_t id_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::ID);
+            if (has_bucketed_tags)
+            {
+                /// A table with a row per time bucket identifies a row by the time series and the bucket.
+                const size_t bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
+                tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags);
+            }
+            else
+            {
+                tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, id_column_index, pending_tags);
+            }
         }
-        else
-        {
-            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, id_column_index, pending_tags);
-        }
+
+        /// Tags are pushed first so that if the samples insert fails,
+        /// we don't end up with sample rows referencing IDs that were never written to the tags table.
+        if (tags_block.rows())
+            tags_pipeline->push(std::move(tags_block));
     }
 
-    /// Tags are pushed first so that if the samples insert fails,
-    /// we don't end up with sample rows referencing IDs that were never written to the tags table.
-    if (tags_block.rows())
-        tags_pipeline->push(std::move(tags_block));
+    if (num_time_series != num_labelled_time_series)
+        id_column = mergeIDs(filter, *given_ids.ids, id_column.get(), [&](size_t i) { return labels_filter.empty() || !labels_filter[i]; });
 
     /// Step 4. Assemble and push the time ranges block.
     /// The time ranges are pushed before the samples: a time range without samples is harmless (the samples

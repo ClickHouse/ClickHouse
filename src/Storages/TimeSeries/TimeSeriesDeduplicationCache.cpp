@@ -109,6 +109,32 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
     return num_misses;
 }
 
+PaddedPODArray<UInt8> TimeSeriesDeduplicationCache::findWrittenKeys(const Block & block, std::span<const size_t> key_column_indices)
+{
+    const size_t num_rows = block.rows();
+    std::vector<KeyHash> key_hashes;
+    key_hashes.reserve(num_rows);
+    for (size_t row = 0; row != num_rows; ++row)
+        key_hashes.push_back(hashKey(block, key_column_indices, row));
+    const auto written_rows = cache.getMany(key_hashes);
+
+    const auto now = currentTime();
+    PaddedPODArray<UInt8> found;
+    found.reserve(num_rows);
+    for (const auto & written_row : written_rows)
+        found.push_back(written_row && !isExpired(*written_row, now));
+    return found;
+}
+
+TimeSeriesDeduplicationCache::KeyHash TimeSeriesDeduplicationCache::hashKey(
+    const Block & block, std::span<const size_t> key_column_indices, size_t row)
+{
+    SipHash key_hash_calculator;
+    for (size_t key_column_index : key_column_indices)
+        block.getByPosition(key_column_index).column->updateHashWithValue(row, key_hash_calculator);
+    return key_hash_calculator.get128();
+}
+
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
     const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter)
 {
@@ -121,15 +147,11 @@ TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
         if (!filter[row])
             continue;
 
-        SipHash key_hash_calculator;
-        for (size_t key_column_index : key_column_indices)
-            block.getByPosition(key_column_index).column->updateHashWithValue(row, key_hash_calculator);
-
         SipHash row_hash_calculator;
         for (const auto & column : block)
             column.column->updateHashWithValue(row, row_hash_calculator);
 
-        hashed_rows.push_back({.key_hash = key_hash_calculator.get128(), .row_hash = row_hash_calculator.get128(), .row_in_filter = row});
+        hashed_rows.push_back({.key_hash = hashKey(block, key_column_indices, row), .row_hash = row_hash_calculator.get128(), .row_in_filter = row});
     }
     return hashed_rows;
 }

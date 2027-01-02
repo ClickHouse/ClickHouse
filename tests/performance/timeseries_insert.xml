@@ -30,6 +30,19 @@
         WHERE database = 'timeseries_insert_db' AND name LIKE '.inner_id.%' AND name NOT LIKE '.inner_id.metric%'
     </create_query>
 
+    <!-- The labels of a cAdvisor or kube-state-metrics series: 18 with the metric name, the same names in every series. -->
+    <create_query>CREATE TABLE timeseries_insert_db.series_with_18_labels (metric_name String, tags Map(String, String)) ENGINE = Memory</create_query>
+    <fill_query>
+        INSERT INTO timeseries_insert_db.series_with_18_labels
+        SELECT
+            'metric_' || toString(number % 100),
+            mapFromArrays(
+                arrayMap(k -> 'label_' || leftPad(toString(k), 2, '0'), range(17)),
+                arrayMap(k -> 'value-0123456789-' || toString(intDiv(number, 100) % (k * 97 + 1000)), range(17)))
+        FROM numbers(50000)
+        SETTINGS max_insert_threads = 1
+    </fill_query>
+
     <substitutions>
         <substitution>
             <name>table</name>
@@ -50,6 +63,14 @@
             arrayMap(step -> (toDateTime64(toStartOfHour(now()) - 3600 + 1 + step * 15, 3), (sipHash64(number, step) % 1000000) / 1000), range(60))
         FROM numbers(20000)
         SETTINGS max_block_size = 2000, min_insert_block_size_rows = 2000
+    </query>
+
+    <!-- One sample per series, as a Prometheus server sends them: the labels cost more than the sample. -->
+    <query>
+        INSERT INTO timeseries_insert_db.timeseries_insert (metric_name, tags, samples)
+        SELECT metric_name, tags, [(toDateTime64(toStartOfHour(now()) - 3600 + 1, 3), 1.5)]
+        FROM timeseries_insert_db.series_with_18_labels
+        SETTINGS max_block_size = 50000, min_insert_block_size_rows = 50000
     </query>
 
     <drop_query>DROP DATABASE IF EXISTS timeseries_insert_db SYNC</drop_query>

@@ -74,6 +74,7 @@ namespace Setting
 
 namespace TimeSeriesSetting
 {
+    extern const TimeSeriesSettingsASTFunction id_generator;
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_expiration_seconds;
@@ -913,8 +914,10 @@ void StorageTimeSeries::alter(const AlterCommands & params, ContextPtr local_con
         /// The caches are updated after the new settings are published, so they read the published values.
         auto old_settings = storage_settings.get();
         auto setting_changed = [&](const auto & setting) { return (*old_settings)[setting] != (*new_settings)[setting]; };
+        /// A new generator makes the remembered identifiers useless.
         bool tags_cache_changed = setting_changed(TimeSeriesSetting::tags_deduplication_cache_size_bytes)
-            || setting_changed(TimeSeriesSetting::tags_deduplication_cache_expiration_seconds);
+            || setting_changed(TimeSeriesSetting::tags_deduplication_cache_expiration_seconds)
+            || (*old_settings)[TimeSeriesSetting::id_generator].toString() != (*new_settings)[TimeSeriesSetting::id_generator].toString();
         bool metric_families_cache_changed = setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_size_bytes)
             || setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_expiration_seconds);
 

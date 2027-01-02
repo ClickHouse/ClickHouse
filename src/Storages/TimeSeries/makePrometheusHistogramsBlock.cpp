@@ -5,7 +5,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <Core/AccurateComparison.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -18,11 +17,6 @@
 #include <type_traits>
 #include <utility>
 
-
-namespace ProfileEvents
-{
-    extern const Event PrometheusRemoteWriteHistograms;
-}
 
 namespace DB
 {
@@ -332,7 +326,6 @@ Block makePrometheusHistogramsBlock(
     const auto sizes = countSizes(time_series);
     if (!sizes.num_histograms)
         return {};
-    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, sizes.num_histograms);
 
     const auto timestamp_type = getHistogramsTimestampType(metadata);
     const size_t num_rows = time_series.size() + num_metadata_rows;

@@ -3,16 +3,21 @@
 #include "config.h"
 #if USE_PROMETHEUS_PROTOBUFS
 
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
+#include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <IO/Progress.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Context.h>
@@ -24,8 +29,10 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesPrecalculatedIDs.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
+#include <Storages/TimeSeries/TimeSeriesTagsRows.h>
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
 #include <Storages/TimeSeries/makePrometheusHistogramsBlock.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
@@ -34,7 +41,10 @@
 #include <prompb/io/prometheus/write/v2/types.pb.h>
 
 #include <chrono>
+#include <optional>
 #include <span>
+#include <utility>
+#include <vector>
 
 
 namespace ProfileEvents
@@ -189,13 +199,52 @@ bool ALWAYS_INLINE isMetricName(std::string_view label_name, std::string_view la
         TimeSeriesTagNames::MetricName);
 }
 
+template <typename TimeSeriesProto>
+ColumnWithTypeAndName makeSamplesColumn(
+    const SelectedTimeSeries<TimeSeriesProto> & time_series,
+    size_t num_metadata_rows,
+    const StorageInMemoryMetadata & metadata,
+    const String & samples_column_name)
+{
+    const auto time_series_type
+        = typeid_cast<boost::intrusive_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
+    if (!time_series_type)
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
+    auto [timestamp_type, value_type] = splitTimeSeriesType(time_series_type);
+    auto timestamps = timestamp_type->createColumn();
+    auto values = value_type->createColumn();
+    auto time_series_offsets = ColumnArray::ColumnOffsets::create();
+    time_series_offsets->reserve(time_series.size() + num_metadata_rows);
+
+    for (const auto * element : time_series)
+    {
+        for (const auto & sample : element->samples())
+        {
+            insertMillisecondsAsTimeSeriesTimestamp(sample.timestamp(), *timestamps);
+            values->insert(sample.value());
+        }
+        time_series_offsets->insert(timestamps->size());
+    }
+
+    for (size_t i = 0; i != num_metadata_rows; ++i)
+        time_series_offsets->insert(timestamps->size());
+
+    Columns time_series_tuple_columns;
+    time_series_tuple_columns.push_back(std::move(timestamps));
+    time_series_tuple_columns.push_back(std::move(values));
+    auto time_series_column = ColumnArray::create(
+        ColumnTuple::create(std::move(time_series_tuple_columns)), std::move(time_series_offsets));
+    return {std::move(time_series_column), time_series_type, samples_column_name};
+}
+
+/// The time series marked in `known` (it can be empty) get no labels.
 template <typename Labels>
-Block makeTimeSeriesBlock(
+Block makeLabelsBlock(
     const SelectedTimeSeries<typename Labels::TimeSeries> & time_series,
     const Labels & labels,
     size_t num_metadata_rows,
     const StorageInMemoryMetadata & metadata,
-    const String & samples_column_name)
+    const PaddedPODArray<UInt8> & known)
 {
     const size_t num_rows = time_series.size() + num_metadata_rows;
 
@@ -211,21 +260,18 @@ Block makeTimeSeriesBlock(
     auto tags_offsets = ColumnArray::ColumnOffsets::create();
     tags_offsets->reserve(num_rows);
 
-    const auto time_series_type
-        = typeid_cast<boost::intrusive_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
-    if (!time_series_type)
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
-    auto [timestamp_type, value_type] = splitTimeSeriesType(time_series_type);
-    auto timestamps = timestamp_type->createColumn();
-    auto values = value_type->createColumn();
-    auto time_series_offsets = ColumnArray::ColumnOffsets::create();
-    time_series_offsets->reserve(num_rows);
-
-    for (const auto * element : time_series)
+    for (size_t i = 0; i != time_series.size(); ++i)
     {
+        if (!known.empty() && known[i])
+        {
+            metric_name_column->insertDefault();
+            tags_offsets->insert(tags_names->size());
+            continue;
+        }
+
         std::string_view metric_name;
         bool has_metric_name = false;
-        labels.forEachLabel(*element, [&](std::string_view name, std::string_view value) ALWAYS_INLINE
+        labels.forEachLabel(*time_series[i], [&](std::string_view name, std::string_view value) ALWAYS_INLINE
         {
             if (!has_metric_name && isMetricName(name, value))
             {
@@ -242,21 +288,11 @@ Block makeTimeSeriesBlock(
             throwMetricNameIsMissing();
         metric_name_column->insertData(metric_name.data(), metric_name.size());
         tags_offsets->insert(tags_names->size());
-
-        for (const auto & sample : element->samples())
-        {
-            insertMillisecondsAsTimeSeriesTimestamp(sample.timestamp(), *timestamps);
-            values->insert(sample.value());
-        }
-        time_series_offsets->insert(timestamps->size());
     }
 
     metric_name_column->insertManyDefaults(num_metadata_rows);
     for (size_t i = 0; i != num_metadata_rows; ++i)
-    {
         tags_offsets->insert(tags_names->size());
-        time_series_offsets->insert(timestamps->size());
-    }
 
     Columns tags_tuple_columns;
     tags_tuple_columns.push_back(std::move(tags_names));
@@ -264,16 +300,9 @@ Block makeTimeSeriesBlock(
     auto tags_column = ColumnMap::create(
         ColumnArray::create(ColumnTuple::create(std::move(tags_tuple_columns)), std::move(tags_offsets)));
 
-    Columns time_series_tuple_columns;
-    time_series_tuple_columns.push_back(std::move(timestamps));
-    time_series_tuple_columns.push_back(std::move(values));
-    auto time_series_column = ColumnArray::create(
-        ColumnTuple::create(std::move(time_series_tuple_columns)), std::move(time_series_offsets));
-
     Block block;
     block.insert(ColumnWithTypeAndName{std::move(metric_name_column), metric_name_type, TimeSeriesColumnNames::MetricName});
     block.insert(ColumnWithTypeAndName{std::move(tags_column), tags_type, TimeSeriesColumnNames::Tags});
-    block.insert(ColumnWithTypeAndName{std::move(time_series_column), time_series_type, samples_column_name});
     return block;
 }
 
@@ -333,24 +362,80 @@ void appendBlock(Block & block, Block block_to_append)
 }
 
 template <typename Labels>
-Block makeBlock(
+std::shared_ptr<TimeSeriesPrecalculatedIDs> lookUpKnownTimeSeries(
+    const SelectedTimeSeries<typename Labels::TimeSeries> & time_series,
+    const Labels & labels,
+    const ColumnWithTypeAndName & samples,
+    const Block & histograms_block,
+    const StorageTimeSeries & storage,
+    const ContextPtr & context,
+    PaddedPODArray<UInt8> & known)
+{
+    /// The cache tells which time series are stored, and the INSERT checks the access only later.
+    const auto storage_id = storage.getStorageID();
+    const Strings columns{TimeSeriesColumnNames::MetricName, TimeSeriesColumnNames::Tags, samples.name};
+    if (!context->getAccess()->isGranted(AccessType::INSERT, storage_id.database_name, storage_id.table_name, columns))
+        return nullptr;
+
+    const auto & samples_array = assert_cast<const ColumnArray &>(*samples.column);
+    TimestampsArrays timestamps_arrays;
+    timestamps_arrays.reserve(2);
+    timestamps_arrays.push_back({samples_array.getOffsets(), assert_cast<const ColumnTuple &>(samples_array.getData()).getColumn(0)});
+
+    std::optional<TimeSeriesHistogramsColumnsView> histograms;
+    if (histograms_block.columns())
+    {
+        histograms.emplace(assert_cast<const ColumnArray &>(*histograms_block.getByName(TimeSeriesColumnNames::Histograms).column));
+        timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
+    }
+
+    const auto get_labels = [&](size_t i, std::vector<std::pair<std::string_view, std::string_view>> & out)
+    {
+        bool has_metric_name = false;
+        labels.forEachLabel(*time_series[i], [&](std::string_view name, std::string_view value) ALWAYS_INLINE
+        {
+            has_metric_name |= isMetricName(name, value);
+            out.emplace_back(name, value);
+        });
+        if (!has_metric_name)
+            throwMetricNameIsMissing();
+    };
+
+    return tryPrecalculateTimeSeriesIDs(
+        storage, context, time_series.size(), timestamps_arrays, splitTimeSeriesType(samples.type).first, get_labels, known);
+}
+
+template <typename Labels>
+std::pair<Block, std::shared_ptr<TimeSeriesPrecalculatedIDs>> makeBlock(
     const SelectedTimeSeries<typename Labels::TimeSeries> & time_series,
     const Labels & labels,
     std::span<const MetricsMetadataRow> metrics_metadata,
     const StorageTimeSeries & storage,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    bool look_up_known_series)
 {
     auto metadata = storage.getInMemoryMetadataPtr(context, false);
     const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(storage.getVersion());
 
+    Block histograms_block;
+    if (storage.getStorageSettings()->hasHistogramsInSamples())
+        histograms_block = makePrometheusHistogramsBlock<typename Labels::TimeSeries>(time_series, metrics_metadata.size(), *metadata);
+
     Block block;
+    std::shared_ptr<TimeSeriesPrecalculatedIDs> ids;
     if (!time_series.empty())
-        appendBlock(block, makeTimeSeriesBlock(time_series, labels, metrics_metadata.size(), *metadata, samples_column_name));
+    {
+        auto samples = makeSamplesColumn(time_series, metrics_metadata.size(), *metadata, samples_column_name);
+        PaddedPODArray<UInt8> known;
+        if (look_up_known_series)
+            ids = lookUpKnownTimeSeries(time_series, labels, samples, histograms_block, storage, context, known);
+        block = makeLabelsBlock(time_series, labels, metrics_metadata.size(), *metadata, known);
+        block.insert(std::move(samples));
+    }
     if (!metrics_metadata.empty())
         appendBlock(block, makeMetricsMetadataBlock(metrics_metadata, time_series.size(), *metadata));
-    if (storage.getStorageSettings()->hasHistogramsInSamples())
-        appendBlock(block, makePrometheusHistogramsBlock<typename Labels::TimeSeries>(time_series, metrics_metadata.size(), *metadata));
-    return block;
+    appendBlock(block, std::move(histograms_block));
+    return {std::move(block), std::move(ids)};
 }
 
 /// Whether a time series of a request gets a row: whether it has a sample the table stores. A series without one would
@@ -435,8 +520,19 @@ void addMetricsMetadata(
         .help = help});
 }
 
+bool isAsyncInsert(const ContextPtr & context)
+{
+    return context->tryGetAsynchronousInsertQueue() && context->getSettingsRef()[Setting::async_insert];
+}
+
 /// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
-void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutablePtr & context, std::function<void()> on_accepted)
+/// The flush can leave the block out if it has `ids` (see TimeSeriesPrecalculatedIDs::in_flush).
+void insertBlock(
+    Block block,
+    const std::shared_ptr<TimeSeriesPrecalculatedIDs> & ids,
+    const std::shared_ptr<StorageTimeSeries> & storage,
+    const ContextMutablePtr & context,
+    std::function<void()> on_accepted)
 {
     if (!block.rows())
     {
@@ -445,7 +541,7 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
     }
 
     auto insert_query = make_intrusive<ASTInsertQuery>();
-    insert_query->table_id = storage.getStorageID();
+    insert_query->table_id = storage->getStorageID();
     insert_query->format = "Native";
 
     auto columns_ast = make_intrusive<ASTExpressionList>();
@@ -453,8 +549,7 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
         columns_ast->children.emplace_back(make_intrusive<ASTIdentifier>(name));
     insert_query->columns = columns_ast;
 
-    auto * queue = context->tryGetAsynchronousInsertQueue();
-    const bool async_insert = queue && context->getSettingsRef()[Setting::async_insert];
+    const bool async_insert = isAsyncInsert(context);
 
     /// The `INSERT` text is generated by the server, so it is parsed as ClickHouse SQL without parser limits,
     /// regardless of the `dialect` and the parser limits a request may set through URL parameters.
@@ -464,7 +559,28 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
     {
         if (async_insert)
         {
-            auto result = queue->pushQueryWithBlock(ast, std::move(block), context, /*queued_data_tracker=*/ nullptr, std::move(on_accepted));
+            /// The callbacks can outlive this function if the wait below times out.
+            std::function<void()> on_success = on_accepted;
+            AsynchronousInsertQueue::OnFlush on_flush;
+            size_t omitted_bytes = 0;
+            if (ids)
+            {
+                on_success = [ids, on_accepted]
+                {
+                    if (ids->in_flush)
+                        on_accepted();
+                };
+                /// The queue must not delay the removal of a dropped table.
+                on_flush = [ids, weak_storage = std::weak_ptr<const StorageTimeSeries>{storage}](Chunk::ChunkInfoCollection & chunk_infos, size_t first_row)
+                {
+                    const auto locked_storage = weak_storage.lock();
+                    return locked_storage && addPrecalculatedTimeSeriesIDsToFlush(ids, *locked_storage, chunk_infos, first_row);
+                };
+                omitted_bytes = ids->omitted_bytes;
+            }
+
+            auto result = context->tryGetAsynchronousInsertQueue()->pushQueryWithBlock(
+                ast, std::move(block), context, /*queued_data_tracker=*/ nullptr, std::move(on_success), std::move(on_flush), omitted_bytes);
             if (result.status != AsynchronousInsertQueue::PushResult::OK)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected result of pushing a block to the asynchronous insert queue");
 
@@ -540,6 +656,19 @@ PrometheusRemoteWriteProtocol::~PrometheusRemoteWriteProtocol() = default;
 
 PrometheusRemoteWriteProtocol::PreparedRequest PrometheusRemoteWriteProtocol::prepare(const prometheus::WriteRequest & request) const
 {
+    return prepareImpl(request, /*look_up_known_series=*/ isAsyncInsert(getContext()));
+}
+
+PrometheusRemoteWriteProtocol::PreparedRequest
+PrometheusRemoteWriteProtocol::prepare(const io::prometheus::write::v2::Request & request) const
+{
+    return prepareImpl(request, /*look_up_known_series=*/ isAsyncInsert(getContext()));
+}
+
+
+PrometheusRemoteWriteProtocol::PreparedRequest
+PrometheusRemoteWriteProtocol::prepareImpl(const prometheus::WriteRequest & request, bool look_up_known_series) const
+{
     const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
 
     Counts counts;
@@ -559,11 +688,16 @@ PrometheusRemoteWriteProtocol::PreparedRequest PrometheusRemoteWriteProtocol::pr
 
     counts.time_series = time_series.size();
     counts.metrics_metadata = metrics_metadata.size();
-    return {makeBlock(time_series, LabelsV1{}, metrics_metadata, *time_series_storage, getContext()), counts};
+    auto [block, ids] = makeBlock(time_series, LabelsV1{}, metrics_metadata, *time_series_storage, getContext(), look_up_known_series);
+    return {
+        .block = std::move(block),
+        .counts = counts,
+        .ids = std::move(ids),
+        .make_block_with_all_labels = [this, &request] { return prepareImpl(request, /*look_up_known_series=*/ false).block; }};
 }
 
 PrometheusRemoteWriteProtocol::PreparedRequest
-PrometheusRemoteWriteProtocol::prepare(const io::prometheus::write::v2::Request & request) const
+PrometheusRemoteWriteProtocol::prepareImpl(const io::prometheus::write::v2::Request & request, bool look_up_known_series) const
 {
     const SymbolsV2 symbols{request};
     const LabelsV2 labels{symbols};
@@ -588,7 +722,12 @@ PrometheusRemoteWriteProtocol::prepare(const io::prometheus::write::v2::Request 
 
     counts.time_series = time_series.size();
     counts.metrics_metadata = metrics_metadata.size();
-    return {makeBlock(time_series, labels, metrics_metadata, *time_series_storage, getContext()), counts};
+    auto [block, ids] = makeBlock(time_series, labels, metrics_metadata, *time_series_storage, getContext(), look_up_known_series);
+    return {
+        .block = std::move(block),
+        .counts = counts,
+        .ids = std::move(ids),
+        .make_block_with_all_labels = [this, &request] { return prepareImpl(request, /*look_up_known_series=*/ false).block; }};
 }
 
 void PrometheusRemoteWriteProtocol::write(PreparedRequest request)
@@ -602,13 +741,30 @@ void PrometheusRemoteWriteProtocol::write(PreparedRequest request)
         counts.time_series,
         counts.metrics_metadata);
 
+    ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteHistograms, counts.histograms);
     reportDroppedHistograms(counts.dropped_histograms, *time_series_storage, log);
 
-    insertBlock(std::move(request.block), *time_series_storage, getContext(), [num_dropped_exemplars = counts.dropped_exemplars]
+    const std::function<void()> on_accepted = [num_dropped_exemplars = counts.dropped_exemplars]
     {
         if (num_dropped_exemplars)
             ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_dropped_exemplars);
-    });
+    };
+
+    const auto & ids = request.ids;
+    insertBlock(std::move(request.block), ids, time_series_storage, getContext(), on_accepted);
+
+    /// The "tags" table may have lost the known series before their samples were written. If the samples are written twice,
+    /// a query reads one of the copies.
+    if (ids && ids->num_known_series && (!ids->in_flush || (time_series_storage->getTagsDeduplicationCache() != ids->cache)))
+    {
+        LOG_TRACE(log, "{}: Writing the time series again with their labels", storage_id.getNameForLogs());
+        insertBlock(
+            request.make_block_with_all_labels(),
+            /*ids=*/ nullptr,
+            time_series_storage,
+            getContext(),
+            ids->in_flush ? std::function<void()>{[] {}} : on_accepted);
+    }
 
     LOG_TRACE(
         log,

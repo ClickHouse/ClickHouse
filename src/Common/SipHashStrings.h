@@ -31,6 +31,13 @@ void sipHash128CombineWith(UInt128 * hashes, UInt128 rhs, size_t num_rows);
 void sipHash64Combine(UInt64 * hashes, const UInt64 * rhs, size_t num_rows);
 void sipHash64CombineWith(UInt64 * hashes, UInt64 rhs, size_t num_rows);
 
+/// For each `i` in [0, num_rows) and each `j` in [offsets[i - 1], offsets[i]), in order, sets `hashes[i]` to `sipHash128`
+/// of the 32 bytes of `hashes[i]` and `element_hashes[j]`. `offsets[-1]` must be readable.
+void sipHash128CombineArrays(UInt128 * hashes, const UInt128 * element_hashes, const UInt64 * offsets, size_t num_rows);
+
+/// The same with `sipHash64` of the 16 bytes of two 64-bit hashes.
+void sipHash64CombineArrays(UInt64 * hashes, const UInt64 * element_hashes, const UInt64 * offsets, size_t num_rows);
+
 /// Whether the functions above hash several rows at a time. Where they do not, collecting rows for them gains nothing.
 /// It is a function, not a check of `__AVX2__` in this header, because a caller can be compiled without AVX2 while
 /// `SipHashStrings.cpp` is compiled with it.

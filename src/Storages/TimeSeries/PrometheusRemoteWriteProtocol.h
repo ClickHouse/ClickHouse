@@ -9,6 +9,9 @@
 #include <Storages/IStorage_fwd.h>
 #include <prompb/remote.pb.h>
 
+#include <functional>
+#include <memory>
+
 namespace io::prometheus::write::v2
 {
 class Request;
@@ -18,6 +21,7 @@ class Request;
 namespace DB
 {
 class StorageTimeSeries;
+struct TimeSeriesPrecalculatedIDs;
 
 /// Helper class to support the prometheus remote write protocol.
 class PrometheusRemoteWriteProtocol : WithMutableContext
@@ -43,9 +47,14 @@ public:
     {
         Block block;
         Counts counts;
+
+        /// If set, the block has no labels for the time series already written to the "tags" table.
+        std::shared_ptr<TimeSeriesPrecalculatedIDs> ids;
+
+        std::function<Block()> make_block_with_all_labels;
     };
 
-    /// Converts a request to a block. Writes nothing.
+    /// Converts a request to a block. Writes nothing. The request must live until `write` returns.
     [[nodiscard]] PreparedRequest prepare(const prometheus::WriteRequest & request) const;
     [[nodiscard]] PreparedRequest prepare(const io::prometheus::write::v2::Request & request) const;
 
@@ -53,6 +62,9 @@ public:
     void write(PreparedRequest request);
 
 private:
+    [[nodiscard]] PreparedRequest prepareImpl(const prometheus::WriteRequest & request, bool look_up_known_series) const;
+    [[nodiscard]] PreparedRequest prepareImpl(const io::prometheus::write::v2::Request & request, bool look_up_known_series) const;
+
     std::shared_ptr<StorageTimeSeries> time_series_storage;
     LoggerPtr log;
 };
