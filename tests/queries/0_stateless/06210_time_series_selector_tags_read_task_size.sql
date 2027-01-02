@@ -85,6 +85,68 @@ WHERE t.event_date >= yesterday() AND t.logger_name = 'StorageTimeSeriesSelector
 ORDER BY q.log_comment
 SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
 
+-- On remote disks without a filesystem cache, the tags read also asks for tasks of at least 4 MiB, unless the user set that size.
+-- The test runner can set the alias `filesystem_prefetch_min_bytes_for_single_read_task`, so it's reset first.
+SET filesystem_prefetch_min_bytes_for_single_read_task = DEFAULT;
+
+DROP TABLE IF EXISTS ts_s3;
+DROP TABLE IF EXISTS ts_s3_cache;
+DROP TABLE IF EXISTS ts_local_s3;
+
+-- A wide part, because the pool takes the size of a compact part, with its text index, as the size of the columns to read.
+CREATE TABLE ts_s3 ENGINE = TimeSeries TAGS INNER SETTINGS storage_policy = 's3_no_cache', min_bytes_for_wide_part = 0;
+CREATE TABLE ts_s3_cache ENGINE = TimeSeries TAGS INNER SETTINGS storage_policy = 's3_cache';
+CREATE TABLE ts_local_s3 ENGINE = TimeSeries TAGS INNER SETTINGS storage_policy = 'local_remote';
+
+INSERT INTO ts_s3 (metric_name, tags, samples) SELECT 'foo', map('v', randomPrintableASCII(200)), [(toDateTime64(100, 3), 1)] FROM numbers(40000);
+INSERT INTO ts_s3_cache (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+INSERT INTO ts_local_s3 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
+
+-- The prefetched pool logs the size of its tasks. It depends on the columns in PREWHERE, so the matcher has to read the `tags`.
+-- `06210r_s3_user` sets 2 MiB, which is also the default.
+SET max_threads = 1, remote_filesystem_read_method = 'threadpool', allow_prefetched_read_pool_for_remote_filesystem = 1,
+    filesystem_prefetch_step_marks = 0, filesystem_prefetch_step_bytes = 0;
+
+SELECT count() FROM timeSeriesSelector(ts_s3, 'foo{v!=""}', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_s3';
+
+SELECT count() FROM timeSeriesSelector(ts_s3, 'foo{v!=""}', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_s3_user', filesystem_prefetch_min_bytes_for_single_read_task = 2097152;
+
+SELECT count() FROM timeSeriesSelector(ts_s3_cache, 'foo', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_s3_cache';
+
+SELECT count() FROM timeSeriesSelector(ts_local_s3, 'foo', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value', store_tags_in_context = true)
+SETTINGS log_comment = '06210r_local_s3';
+
+SYSTEM FLUSH LOGS query_log, text_log;
+SELECT q.log_comment, extract(t.message, 'merge_tree_min_read_task_size = (\\d+)') AS min_read_task_size,
+    extract(t.message, 'merge_tree_min_bytes_per_task_for_remote_reading = (\\d+)') AS min_bytes_per_task
+FROM system.text_log AS t
+INNER JOIN
+(
+    SELECT query_id, log_comment FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '06210r_')
+) AS q USING (query_id)
+WHERE t.event_date >= yesterday() AND t.logger_name = 'StorageTimeSeriesSelector' AND startsWith(t.message, 'Will execute query:')
+ORDER BY q.log_comment
+SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
+
+-- The pool really cuts bigger tasks: the step of the read is longer than with 2 MiB.
+SELECT maxIf(t.step, q.log_comment = '06210r_s3_user') > 0
+    AND maxIf(t.step, q.log_comment = '06210r_s3') > maxIf(t.step, q.log_comment = '06210r_s3_user')
+FROM
+(
+    SELECT query_id, toUInt64OrZero(extract(message, 'prefetch_step_marks: (\\d+)')) AS step FROM system.text_log
+    WHERE event_date >= yesterday() AND logger_name LIKE '%.inner_id.tags.%' AND message LIKE '%prefetch_step_marks: %'
+) AS t
+INNER JOIN
+(
+    SELECT query_id, log_comment FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '06210r_')
+) AS q USING (query_id)
+SETTINGS max_rows_to_read = 0; -- system.text_log can be really big
+
 DROP TABLE ts;
 DROP TABLE ts12;
 DROP TABLE ts12_nr;
@@ -92,3 +154,6 @@ DROP TABLE ts_g8192;
 DROP TABLE ts_g1024;
 DROP TABLE ts_g3000;
 DROP TABLE ts_g16384;
+DROP TABLE ts_s3;
+DROP TABLE ts_s3_cache;
+DROP TABLE ts_local_s3;
