@@ -246,6 +246,20 @@ std::string TableMetadata::constructLocation(const std::string & endpoint_, DB::
     if (location.ends_with('/'))
         location.pop_back();
 
+    /// An HDFS authority identifies the NameNode, not a bucket. The endpoint can
+    /// override that authority and already include the warehouse directory.
+    if (storage_type_str == "hdfs://" && location.starts_with("hdfs://"))
+    {
+        const auto slash = location.find('/', std::string_view("hdfs://").size());
+        if (slash != std::string::npos)
+        {
+            const std::string_view prefix = std::string_view(location).substr(slash + 1);
+            if (path == prefix || (path.starts_with(prefix) && path[prefix.size()] == '/'))
+                return withTrailingSlash(location.substr(0, slash + 1) + path);
+        }
+        return withTrailingSlash(appendObjectStorageKeySegment(location, path));
+    }
+
     /// For Azure storage, the endpoint format is: https://<account>.dfs.core.windows.net
     /// We need to construct: https://<account>.dfs.core.windows.net/<container>/<path>
     /// The bucket variable contains the container name for Azure.
