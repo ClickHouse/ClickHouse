@@ -1,5 +1,7 @@
 #include <Core/QueryPlanProtocolDefines.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/getEffectiveMaxThreads.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BoundActions.h>
@@ -14,7 +16,6 @@
 #include <Processors/Transforms/MergingAggregatedTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
-#include <Core/Settings.h>
 
 #include <algorithm>
 
@@ -573,7 +574,7 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         .max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size],
         .min_hit_rate_to_use_consecutive_keys_optimization
         = ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        .max_threads = settings[Setting::max_threads],
+        .max_threads = getEffectiveMaxThreads(*ctx.context),
     };
 
     auto merging_aggregated_step = std::make_unique<MergingAggregatedStep>(

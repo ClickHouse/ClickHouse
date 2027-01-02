@@ -13,6 +13,9 @@
 #include <Columns/IColumn_fwd.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
+#include <Storages/IStorage_fwd.h>
+#include <Storages/StorageSnapshot.h>
+#include <Storages/TableLockHolder.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Processors/QueryPlan/WorkerPayload.h>
@@ -176,6 +179,12 @@ public:
     /// not `LOGICAL_ERROR`.
     static QueryPlanAndSets deserialize(
         ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false, bool external_data = false);
+
+    /// Local-only serialization for the query plan cache. It may use a newer private
+    /// format than the distributed query plan protocol.
+    void serializeForQueryPlanCache(WriteBuffer & out) const;
+    static QueryPlanAndSets deserializeForQueryPlanCache(ReadBuffer & in, const ContextPtr & context);
+
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
     static void serializeReadySets(SerializedSetsRegistry & registry, WriteBuffer & out);
@@ -194,6 +203,12 @@ public:
     bool isSerialized() const;
 
     void resolveStorages(const ContextPtr & context);
+    void resolveStorages(
+        const ContextPtr & context,
+        String bound_table_name,
+        StoragePtr bound_storage,
+        StorageSnapshotPtr bound_snapshot,
+        TableLockHolder bound_table_lock);
 
     /// Optimizes the query. With `make_distributed_plan` set, the plan must have been accepted by
     /// `applyDistributedPlanFallbackToLocal` first (`buildQueryPipeline` does it), because set and CTE
@@ -358,6 +373,9 @@ private:
         SizeLimits sets_transfer_limits = {};
         /// The nesting depth of plans for sets from subqueries, used on deserialize to limit the recursion.
         size_t subquery_nesting_depth = 0;
+        /// The stream is a query plan cache entry, written and read by the same server process and never
+        /// sent to another server. See `serializeForQueryPlanCache`.
+        bool for_query_plan_cache = false;
     };
 
     void serialize(WriteBuffer & out, const SerializationFlags & flags) const;

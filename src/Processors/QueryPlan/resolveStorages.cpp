@@ -29,9 +29,11 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 
 #include <Storages/IStorage.h>
-#include <Planner/Utils.h>
 #include <Core/Settings.h>
+#include <Planner/Utils.h>
+#include <Interpreters/getEffectiveMaxThreads.h>
 
+#include <algorithm>
 #include <stack>
 #include <Common/StackWithMemoryTracking.h>
 
@@ -45,7 +47,6 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsNonZeroUInt64 max_block_size;
-    extern const SettingsMaxThreads max_threads;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode union_default_mode;
@@ -128,7 +129,14 @@ static ASTPtr wrapWithUnion(ASTPtr select)
     return select_with_union;
 }
 
-static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const ContextPtr & context)
+static QueryPlanResourceHolder replaceReadingFromTable(
+    QueryPlan::Node & node,
+    QueryPlan::Nodes & nodes,
+    const ContextPtr & context,
+    const String * bound_table_name,
+    const StoragePtr * bound_storage,
+    const StorageSnapshotPtr * bound_snapshot,
+    TableLockHolder * bound_table_lock)
 {
     const auto * reading_from_table = typeid_cast<const ReadFromTableStep *>(node.step.get());
     const auto * reading_from_table_function = typeid_cast<const ReadFromTableFunctionStep *>(node.step.get());
@@ -144,16 +152,46 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     ASTPtr table_function_ast;
     /// Set for the reads the planner checks `SELECT` for.
     std::optional<StorageID> storage_id_to_check;
+    std::optional<Names> columns_to_check;
 
     if (reading_from_table)
     {
-        Identifier identifier = parseTableIdentifier(reading_from_table->getTable(), context);
-        auto table_node = resolveTable(identifier, context);
+        if (bound_storage)
+        {
+            if (reading_from_table->getTable() != *bound_table_name)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Cached query plan references unexpected table {}",
+                    reading_from_table->getTable());
 
-        storage = table_node->getStorage();
-        snapshot = table_node->getStorageSnapshot();
-        storage_id_to_check = table_node->getStorageID();
+            storage = *bound_storage;
+            snapshot = *bound_snapshot;
+            /// Not set: the query plan cache checks access itself when it looks up the plan, by the
+            /// columns the query names, while the physical read can differ (e.g. `count` reads the
+            /// smallest column).
+        }
+        else
+        {
+            Identifier identifier = parseTableIdentifier(reading_from_table->getTable(), context);
+            auto table_node = resolveTable(identifier, context);
+
+            storage = table_node->getStorage();
+            snapshot = table_node->getStorageSnapshot();
+            storage_id_to_check = table_node->getStorageID();
+        }
         select_query_info.table_expression_modifiers = reading_from_table->getTableExpressionModifiers();
+        select_query_info.prewhere_info = reading_from_table->getPrewhereInfo();
+        select_query_info.node_name_to_input_node_column = reading_from_table->getNodeNameToInputNodeColumn();
+
+        /// The output header of the step no longer has the columns that were read only to evaluate
+        /// `PREWHERE` (they are removed after filtering), but the rebuilt read still has to read them,
+        /// as the original `ReadFromMergeTree` did. The columns of the row-level filter are added below.
+        if (select_query_info.prewhere_info)
+            for (const auto & name : select_query_info.prewhere_info->prewhere_actions.getRequiredColumnsNames())
+                if (std::find(column_names.begin(), column_names.end(), name) == column_names.end())
+                    column_names.push_back(name);
+        /// The planner does not check `SELECT` on the columns that only a row policy reads.
+        columns_to_check = column_names;
     }
     else
     {
@@ -215,7 +253,12 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         select_query_info.table_expression_modifiers = reading_from_table_function->getTableExpressionModifiers();
     }
 
-    auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
+    TableLockHolder table_lock;
+    if (reading_from_table && bound_storage && bound_table_lock)
+        table_lock = std::move(*bound_table_lock);
+
+    if (!table_lock)
+        table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     /// The `SelectQueryInfo` built above has no query: the step carries only a table name and the
     /// table expression modifiers. Reads that need one get a `SELECT` over that table synthesized
@@ -233,7 +276,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
 
         for (const auto & name : required_columns)
-            if (!header->has(name))
+            if (std::find(column_names.begin(), column_names.end(), name) == column_names.end())
                 column_names.push_back(name);
 
         select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
@@ -322,7 +365,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         /// A direct read bypasses the planner, which checks `SELECT` on the columns.
         /// like the planner, skip the columns that only the row policy reads
         if (storage_id_to_check)
-            checkAccessRights(storage, *storage_id_to_check, snapshot, header->getNames(), context);
+            checkAccessRights(storage, *storage_id_to_check, snapshot, columns_to_check ? *columns_to_check : column_names, context);
 
         storage->read(
             reading_plan,
@@ -332,8 +375,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
             mutable_context,
             QueryProcessingStage::FetchColumns,
             context->getSettingsRef()[Setting::max_block_size],
-            context->getSettingsRef()[Setting::max_threads]
-        );
+            getEffectiveMaxThreads(*context));
 
         /// Reads of a serialized plan bypass the planner, which records what a read accesses.
         if (context->hasQueryContext())
@@ -377,6 +419,20 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
 
 void QueryPlan::resolveStorages(const ContextPtr & context)
 {
+    resolveStorages(context, {}, {}, {}, {});
+}
+
+void QueryPlan::resolveStorages(
+    const ContextPtr & context,
+    String bound_table_name,
+    StoragePtr bound_storage,
+    StorageSnapshotPtr bound_snapshot,
+    TableLockHolder bound_table_lock)
+{
+    const String * bound_table_name_ptr = bound_storage ? &bound_table_name : nullptr;
+    const StoragePtr * bound_storage_ptr = bound_storage ? &bound_storage : nullptr;
+    const StorageSnapshotPtr * bound_snapshot_ptr = bound_storage ? &bound_snapshot : nullptr;
+
     StackWithMemoryTracking<QueryPlan::Node *> stack;
     stack.push(getRootNode());
     while (!stack.empty())
@@ -400,7 +456,14 @@ void QueryPlan::resolveStorages(const ContextPtr & context)
             stack.push(child);
 
         if (node->children.empty())
-            addResources(replaceReadingFromTable(*node, nodes, context));
+            addResources(replaceReadingFromTable(
+                *node,
+                nodes,
+                context,
+                bound_table_name_ptr,
+                bound_storage_ptr,
+                bound_snapshot_ptr,
+                &bound_table_lock));
     }
 }
 

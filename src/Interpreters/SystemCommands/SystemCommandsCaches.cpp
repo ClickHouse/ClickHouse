@@ -405,6 +405,11 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.getContext()->clearQueryConditionCache();
     });
 
+    factory.registerSimpleCommand(Type::CLEAR_QUERY_PLAN_CACHE, AccessType::SYSTEM_DROP_QUERY_PLAN_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        context.getContext()->clearQueryPlanCache();
+    });
+
     factory.registerSimpleCommand(Type::CLEAR_AUTOMATIC_PARALLEL_REPLICAS_CACHES, AccessType::SYSTEM_DROP_AUTOMATIC_PARALLEL_REPLICAS_CACHES, [](ASTSystemQuery &, SystemCommandContext &)
     {
         getRuntimeDataflowStatisticsCache().clear();

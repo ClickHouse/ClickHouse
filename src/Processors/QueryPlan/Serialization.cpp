@@ -128,6 +128,21 @@ void QueryPlan::serialize(WriteBuffer & out, QueryPlanSerializationChoice choice
     serialize(out, flags);
 }
 
+void QueryPlan::serializeForQueryPlanCache(WriteBuffer & out) const
+{
+    /// A cache entry is written and read by the same server process, so the plan is always
+    /// serialized with the newest version this build knows: individual steps gate their fields on the
+    /// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_*` constants and refuse to serialize below them.
+    const QueryPlanSerializationVersion version(DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    writePlanHeader(version, QueryPlanSerializationFormat::Binary, out);
+
+    SerializationFlags flags;
+    flags.version = version;
+    flags.format = QueryPlanSerializationFormat::Binary;
+    flags.for_query_plan_cache = true;
+    serialize(out, flags);
+}
+
 void QueryPlan::serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const
 {
     checkSupportedVersion(version);
@@ -205,6 +220,7 @@ void QueryPlan::serialize(WriteBuffer & out, const SerializationFlags & flags) c
         settings.write(out);
 
         IQueryPlanStep::Serialization ctx(out, registry, flags.version, step_version);
+        ctx.for_query_plan_cache = flags.for_query_plan_cache;
         node->step->serialize(ctx);
     }
 
@@ -264,6 +280,26 @@ QueryPlanAndSets QueryPlan::deserialize(
         .skip_data = skip_data,
         .header_mismatch_error_code = external_data ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR};
     return deserialize(in, context, flags, max_type_complexity);
+}
+
+QueryPlanAndSets QueryPlan::deserializeForQueryPlanCache(ReadBuffer & in, const ContextPtr & context)
+{
+    UInt64 version_in_stream = 0;
+    readVarUInt(version_in_stream, in);
+    const QueryPlanSerializationVersion version(version_in_stream);
+    checkSupportedVersion(version);
+
+    UInt64 format = static_cast<UInt64>(QueryPlanSerializationFormat::Binary);
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT)
+        readVarUInt(format, in);
+    checkSupportedFormat(format);
+
+    SerializationFlags flags;
+    flags.version = version;
+    flags.format = static_cast<QueryPlanSerializationFormat>(format);
+    flags.for_query_plan_cache = true;
+    /// Cache plans are produced and consumed locally by this server, so binary type decoding is trusted (unlimited).
+    return deserialize(in, context, flags, /*max_type_complexity=*/ 0);
 }
 
 QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & context, const SerializationFlags & flags, size_t max_type_complexity)
@@ -342,6 +378,7 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         IQueryPlanStep::Deserialization ctx(
             in, sets_registry, context, input_headers, output_header, settings,
             flags.version, step_version, max_type_complexity, flags.skip_data, flags.header_mismatch_error_code);
+        ctx.for_query_plan_cache = flags.for_query_plan_cache;
         auto step = step_registry.createStep(step_name, ctx);
 
         /// The plan tree assumes that a step has exactly one input per child, e.g. optimizations iterate

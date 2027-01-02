@@ -62,6 +62,10 @@ struct QueryPlanStepSerialization
     /// `serialize` on it. Zero for a step that has never changed its format.
     UInt64 step_version;
 
+    /// The stream is a query plan cache entry: it is read back only by the same server process, never by
+    /// another server, so a step may write cache-only payloads without changing its wire format.
+    bool for_query_plan_cache = false;
+
     /// The step's input header, set only when serializing for a cache key (see
     /// `calculateHashTableCacheKeys`). It is what gives a column name in a payload an identity beyond
     /// its text - see `writeCacheKeyColumnName`.
@@ -169,6 +173,8 @@ struct QueryPlanStepDeserialization
     const bool skipping;
     /// The error code of a step header mismatch, `INCORRECT_DATA` for a plan from an untrusted source, e.g. a client.
     const int header_mismatch_error_code;
+    /// The stream is a query plan cache entry written by `serializeForQueryPlanCache` of this process.
+    bool for_query_plan_cache = false;
 };
 
 }
