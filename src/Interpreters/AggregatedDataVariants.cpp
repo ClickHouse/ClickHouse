@@ -48,7 +48,7 @@ AggregatedDataVariants::~AggregatedDataVariants()
 }
 
 template <typename Method>
-auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
+static auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
 {
     if constexpr (HasConstructorOfNumberOfElements<typename Method::Data>::value)
     {
@@ -111,7 +111,7 @@ size_t AggregatedDataVariants::size() const
 }
 
 template <typename Method>
-size_t sizeWithEmptyStringOf(const Method & method)
+static size_t sizeWithEmptyStringOf(const Method & method)
 {
     if constexpr (is_keys_and_packed_string<typename Method::Data::key_type>)
         return method.data.sizeWithEmptyString();
