@@ -1619,7 +1619,7 @@ std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToEnumV
     const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
 {
     const auto source_type_id = source_type->getTypeId();
-    TypeIndex enum_type_id;
+    TypeIndex enum_type_id = TypeIndex::Nothing;
     if (source_type_id == TypeIndex::Int8)
         enum_type_id = TypeIndex::Enum8;
     else if (source_type_id == TypeIndex::Int16)
