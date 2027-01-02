@@ -5,9 +5,10 @@
 namespace DB
 {
 
-CopyTransform::CopyTransform(SharedHeader header, size_t num_outputs)
+CopyTransform::CopyTransform(SharedHeader header, size_t num_outputs, bool wait_for_outputs_)
     : IProcessor(InputPorts(1, header), OutputPorts(num_outputs, header))
     , was_output_processed(num_outputs, 0)
+    , wait_for_outputs(wait_for_outputs_)
 {
 }
 
@@ -28,12 +29,14 @@ IProcessor::Status CopyTransform::prepareConsume()
     /// Check all outputs are finished or ready to get data.
 
     bool all_finished = true;
+    bool all_can_push = true;
     for (auto & output : outputs)
     {
         if (output.isFinished())
             continue;
 
         all_finished = false;
+        all_can_push &= output.canPush();
     }
 
     if (all_finished)
@@ -52,6 +55,9 @@ IProcessor::Status CopyTransform::prepareConsume()
         return Status::Finished;
     }
 
+    if (wait_for_outputs && !all_can_push)
+        return Status::PortFull;
+
     if (!was_output_needed && !isAnyOutputNeeded())
         return Status::PortFull;
     was_output_needed = true;
@@ -60,7 +66,7 @@ IProcessor::Status CopyTransform::prepareConsume()
     if (!input.hasData())
         return Status::NeedData;
 
-    data = input.pullData();
+    data = input.pullData(/*set_not_needed=*/ wait_for_outputs);
 
     for (auto & was_processed : was_output_processed)
         was_processed = false;

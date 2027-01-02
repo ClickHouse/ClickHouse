@@ -20,7 +20,7 @@ class Block;
 class ForkProcessor final : public IProcessor
 {
 public:
-    ForkProcessor(const Block & header, size_t num_outputs);
+    ForkProcessor(const Block & header, size_t num_outputs, bool wait_for_outputs_ = false);
 
     String getName() const override { return "Fork"; }
 
@@ -29,6 +29,10 @@ public:
     bool requiresAllOutputsPushable() const override { return true; }
 
     InputPort & getInputPort() { return inputs.front(); }
+
+private:
+    /// Ask for the next chunk only when every output can take it.
+    const bool wait_for_outputs;
 };
 
 }

@@ -114,6 +114,7 @@ namespace Setting
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
+    extern const SettingsUInt64 input_format_max_block_wait_ms;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
     extern const SettingsFloat shrink_over_allocated_columns_min_waste_ratio;
@@ -1582,7 +1583,8 @@ Chain InsertDependenciesBuilder::createChainWithDependencies(InputPort * returni
         {
             /// Copy the data, which is going to be written into the table, to `returning_input`.
             /// The fork is in the middle of the chain, because a chain has to end with a single output.
-            auto fork = std::make_shared<ForkProcessor>(result.getOutputHeader(), 2);
+            auto fork = std::make_shared<ForkProcessor>(
+                result.getOutputHeader(), 2, init_context->getSettingsRef()[Setting::input_format_max_block_wait_ms] != 0);
             connect(result.getOutputPort(), fork->getInputs().front());
             connect(fork->getOutputs().front(), sink.getInputPort());
             connect(fork->getOutputs().back(), *returning_input);
@@ -2339,7 +2341,8 @@ Chain InsertDependenciesBuilder::createPostSink(const StorageIDMaybeEmpty & view
         view_chains.push_back(std::move(chain));
     }
 
-    auto copying_data = std::make_shared<CopyTransform>(output_headers.at(view_id), dependent_views_ids.size());
+    auto copying_data = std::make_shared<CopyTransform>(
+        output_headers.at(view_id), dependent_views_ids.size(), init_context->getSettingsRef()[Setting::input_format_max_block_wait_ms] != 0);
     auto finalizing_views = std::make_shared<FinalizingViewsTransform>(std::move(output_view_chains_headers), dependent_views_ids, shared_from_this(), views_error_registry);
     auto out = copying_data->getOutputs().begin();
     auto in = finalizing_views->getInputs().begin();
