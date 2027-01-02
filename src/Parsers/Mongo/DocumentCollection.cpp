@@ -470,6 +470,22 @@ void rewriteField(
         return;
     }
 
+    if (const auto * identifier = node->as<ASTIdentifier>(); identifier && identifier->compound()
+        && identifier->name_parts.front() == MONGO_INPUT_TABLE_ALIAS)
+    {
+        /// The translator has qualified the field with the input table already, so that no alias
+        /// of the select list captures it (see `qualifySiblingReferences`): it is the same path of
+        /// the document, qualified the same way. The object id already names the column.
+        Strings parts(identifier->name_parts.begin() + 1, identifier->name_parts.end());
+        if (parts.size() == 1 && parts.front() == OBJECT_ID_COLUMN)
+            return;
+        ASTIdentifier field(std::move(parts));
+        auto path = makeDocumentPath(field, String(MONGO_INPUT_TABLE_ALIAS));
+        path->setAlias(identifier->tryGetAlias());
+        node = std::move(path);
+        return;
+    }
+
     if (const auto * identifier = node->as<ASTIdentifier>())
     {
         /// The object id is a column of the table, and a name the query binds itself - an alias of
@@ -519,8 +535,6 @@ void rewriteField(
   */
 String aliasInputTable(ASTSelectQuery & select)
 {
-    static constexpr std::string_view input_alias = "__mongo_input";
-
     const auto tables = select.tables();
     if (!tables || tables->children.empty())
         return {};
@@ -536,7 +550,7 @@ String aliasInputTable(ASTSelectQuery & select)
     if (!with_alias)
         return {};
     if (with_alias->alias.empty())
-        with_alias->setAlias(String(input_alias));
+        with_alias->setAlias(String(MONGO_INPUT_TABLE_ALIAS));
     return with_alias->alias;
 }
 

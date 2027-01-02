@@ -22,6 +22,10 @@ extern const int BAD_ARGUMENTS;
 namespace Mongo
 {
 
+/// The alias a translated select gives the table it reads, to qualify a field of its input where
+/// an alias of its own select list could capture the name.
+inline constexpr std::string_view MONGO_INPUT_TABLE_ALIAS = "__mongo_input";
+
 template <char token>
 const char * findKth(const char * begin, const char * end, size_t k)
 {

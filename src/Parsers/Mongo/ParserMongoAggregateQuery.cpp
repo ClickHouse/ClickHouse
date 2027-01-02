@@ -229,6 +229,16 @@ public:
         union_query.set_of_modes.insert(SelectUnionMode::UNION_ALL);
     }
 
+    /// Gives the table the select reads an alias, unless it has one already, and returns that alias.
+    String aliasSource()
+    {
+        auto * with_alias = dynamic_cast<ASTWithAlias *>(source.get());
+        chassert(with_alias);
+        if (with_alias->alias.empty())
+            with_alias->setAlias(String(MONGO_INPUT_TABLE_ALIAS));
+        return with_alias->alias;
+    }
+
     [[nodiscard]] ASTPtr build() const
     {
         auto select = make_intrusive<ASTSelectQuery>();
@@ -285,6 +295,74 @@ public:
 private:
     ASTPtr source;
 };
+
+/** Binds the references of the computed fields of a stage to the documents the stage reads.
+  *
+  * The fields of a stage are computed from the documents the stage reads: a field the stage adds is
+  * seen only by the stages that follow. The select of a stage aliases every computed field to its
+  * name, and a reference to a column the rows do not have is resolved by the analyzer to an alias -
+  * `prefer_column_name_to_alias` protects only a name that is a column - so
+  * `{a: {$literal: 2}, b: {$ifNull: ["$a", 99]}}` would read the sibling `a` rather than the
+  * missing field of the input. A reference that another field of the stage could capture this way
+  * is qualified with the alias of the table the select reads, which no alias captures: it reads
+  * the column of the input, or fails when the input has none, instead of answering another field.
+  */
+void qualifySiblingReferences(SelectChain & chain, VectorWithMemoryTracking<MongoProjectedField> & fields)
+{
+    auto is_sibling = [&](const std::string & reference, size_t self)
+    {
+        for (size_t j = 0; j < fields.size(); ++j)
+        {
+            if (j == self || fieldOfSubtreeMatcher(*fields[j].expression))
+                continue;
+            if (isInSubtree(reference, fields[j].name) || isInSubtree(fields[j].name, reference))
+                return true;
+        }
+        return false;
+    };
+
+    std::string input_alias;
+    auto qualified = [&](const ASTIdentifier & identifier) -> ASTPtr
+    {
+        if (input_alias.empty())
+            input_alias = chain.aliasSource();
+        Strings parts{input_alias};
+        parts.insert(parts.end(), identifier.name_parts.begin(), identifier.name_parts.end());
+        auto result = make_intrusive<ASTIdentifier>(std::move(parts));
+        result->setAlias(identifier.tryGetAlias());
+        return result;
+    };
+
+    VectorWithMemoryTracking<IAST *> stack;
+    for (size_t i = 0; i < fields.size(); ++i)
+    {
+        auto & expression = fields[i].expression;
+        if (fieldOfSubtreeMatcher(*expression))
+            continue;
+        if (const auto * identifier = expression->as<ASTIdentifier>())
+        {
+            if (is_sibling(identifier->name(), i))
+                expression = qualified(*identifier);
+            continue;
+        }
+        stack.assign(1, expression.get());
+        while (!stack.empty())
+        {
+            IAST * node = stack.back();
+            stack.pop_back();
+            for (auto & child : node->children)
+            {
+                if (const auto * identifier = child->as<ASTIdentifier>())
+                {
+                    if (is_sibling(identifier->name(), i))
+                        child = qualified(*identifier);
+                }
+                else
+                    stack.push_back(child.get());
+            }
+        }
+    }
+}
 
 /** The `HAVING` of an aggregation of the whole stream - a `$count`, a `$group` by `null` - that
   * drops its one row when the stream is empty. Mongo produces no document out of no documents, while
@@ -477,6 +555,7 @@ void translateProject(SelectChain & chain, const rapidjson::Value & stage)
 
     if (!chain.onlyFiltered())
         chain.wrap();
+    qualifySiblingReferences(chain, fields);
 
     auto select_list = make_intrusive<ASTExpressionList>();
 
@@ -525,6 +604,7 @@ void translateSet(SelectChain & chain, const rapidjson::Value & stage)
     replaced.reserve(stage.MemberCount());
     for (auto it = stage.MemberBegin(); it != stage.MemberEnd(); ++it)
         replaced.emplace_back(stringView(it->name));
+    qualifySiblingReferences(chain, fields);
 
     auto select_list = make_intrusive<ASTExpressionList>();
     select_list->children.push_back(makeAsterisk(replaced));
@@ -873,6 +953,7 @@ void translateReplaceRoot(SelectChain & chain, const rapidjson::Value & new_root
 
     if (!chain.onlyFiltered())
         chain.wrap();
+    qualifySiblingReferences(chain, fields);
 
     auto select_list = make_intrusive<ASTExpressionList>();
     for (auto & field : fields)
