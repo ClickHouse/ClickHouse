@@ -65,10 +65,9 @@ void removeSetsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nod
             break;
         }
 
-        /// Unless it reads till end (for totals or `exact_rows_before_limit`), `LIMIT 0` reads no row of its input.
         if (const auto * limit = typeid_cast<const LimitStep *>(current->step.get()))
         {
-            if (limit->getLimitWithOffset() == 0 && !limit->alwaysReadTillEnd())
+            if (limit->takesNoRows())
                 cut = current;
             break;
         }

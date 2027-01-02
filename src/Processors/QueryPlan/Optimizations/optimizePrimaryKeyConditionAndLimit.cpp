@@ -74,9 +74,7 @@ FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack)
             if (array_join_dags.empty())
             {
                 result.limit = limit_step->getLimitWithOffset();
-
-                /// `LIMIT 0` takes no row unless it reads till end, for totals or `exact_rows_before_limit`.
-                result.no_rows_needed = limit_step->getLimitWithOffset() == 0 && !limit_step->alwaysReadTillEnd();
+                result.no_rows_needed = limit_step->takesNoRows();
             }
             break;
         }
