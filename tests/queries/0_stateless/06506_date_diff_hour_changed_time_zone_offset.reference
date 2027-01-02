@@ -1,0 +1,26 @@
+inside an hour, across the start of an hour, 30 and 90 minutes
+Asia/Singapore	0	1	0	1
+Asia/Kuala_Lumpur	0	1	0	1
+Australia/Eucla	0	1	0	1
+dateDiff agrees with toStartOfHour, age is the elapsed time
+Asia/Singapore	0	0
+Asia/Kathmandu	0	0
+Australia/Eucla	0	0
+Asia/Kolkata	0	0
+Europe/Berlin	0	0
+the clock is moved by a part of an hour: dateDiff is how many times toStartOfHour changes
+Asia/Singapore	1
+Asia/Singapore	+30	0	0
+America/Guyana	+45	0	0
+Asia/Pyongyang	-30	0	0
+Australia/Lord_Howe	-30	0	0
+Australia/Lord_Howe	+30	0	0
+the other direction, DateTime64, Date
+-1	-1
+0	1
+10	10
+before 1970 the offset of that time is used too: +02:30:17 in Moscow, +05:21:10 and +05:30 in Kolkata
+0	1
+0	1
+different time zones: 10 hours elapse
+10	10
