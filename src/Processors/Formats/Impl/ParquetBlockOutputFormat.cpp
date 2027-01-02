@@ -3,12 +3,14 @@
 #if USE_PARQUET
 
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Columns/IColumn.h>
 #include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Interpreters/Squashing.h>
 #include <Processors/Port.h>
+#include <base/scope_guard.h>
 
 #include <optional>
 
@@ -18,7 +20,13 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+    extern const char parquet_writer_throw_while_filling_task[];
 }
 
 using namespace Parquet;
@@ -110,6 +118,9 @@ static Chunk concatenateChunks(Chunks chunks)
 
 void ParquetBlockOutputFormat::consume(Chunk chunk)
 {
+    /// A failed write can leave a row group that never completes, and the client finalizes the format even then.
+    SCOPE_FAIL({ write_failed = true; });
+
     /// Poll background tasks.
     if (workers)
     {
@@ -153,8 +164,8 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
 
     const size_t target_rows = std::max(static_cast<UInt64>(1), format_settings.parquet.row_group_rows);
 
-    if (staging_rows < target_rows &&
-        staging_bytes < format_settings.parquet.row_group_bytes)
+    if (staging_rows == 0 ||
+        (staging_rows < target_rows && staging_bytes < format_settings.parquet.row_group_bytes))
         return;
 
     /// In the rare case that more than `row_group_rows` rows arrived in one chunk, split the
@@ -196,6 +207,9 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
 
 void ParquetBlockOutputFormat::finalizeImpl()
 {
+    if (write_failed)
+        return;
+
     if (!staging_chunks.empty())
         writeRowGroup(std::move(staging_chunks));
 
@@ -298,6 +312,7 @@ void ParquetBlockOutputFormat::resetFormatterImpl()
         workers.reset();
     }
 
+    write_failed = false;
     background_exception = nullptr;
     task_queue.clear();
     row_groups.clear();
@@ -373,9 +388,18 @@ void ParquetBlockOutputFormat::writeRowGroupInParallel(Chunks chunks)
 
     for (size_t i = 0; i < header.columns(); ++i)
     {
-        Task & t = task_queue.emplace_back(&r, i, this);
+        Task t(&r, i, this);
         t.column_type = header.getByPosition(i).type;
         t.column_name = header.getByPosition(i).name;
+
+        /// Without `workers` no encoder thread runs yet.
+        if (workers)
+        {
+            fiu_do_on(FailPoints::parquet_writer_throw_while_filling_task,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault while filling a Parquet encoding task");
+            });
+        }
 
         /// Defer concatenating the columns to the threads.
         size_t bytes = 0;
@@ -387,6 +411,7 @@ void ParquetBlockOutputFormat::writeRowGroupInParallel(Chunks chunks)
             t.column_pieces.emplace_back(Columns{std::move(col)}, num_rows);
         }
         t.mem.set(bytes);
+        task_queue.push_back(std::move(t));
     }
 
     if (!workers)

@@ -153,6 +153,7 @@ private:
     std::optional<FormatEncodingWorkers> workers;
 
     std::atomic_bool is_stopped{false};
+    bool write_failed = false; // only the thread that writes uses it
     std::exception_ptr background_exception = nullptr;
 
     std::atomic<size_t> bytes_in_flight{0};
