@@ -20,6 +20,8 @@ void RowRef::set(SortCursor & cursor)
 {
     sort_columns = cursor.impl->sort_columns.data();
     num_columns = cursor.impl->sort_columns.size();
+    sort_values = cursor.impl->sort_value_columns.data();
+    num_values = cursor.impl->sort_value_columns.size();
     row_num = cursor.impl->getRow();
     source_stream_index = cursor.impl->order;
 }
@@ -36,26 +38,6 @@ bool RowRef::checkEquals(size_t size, const IColumn ** lhs, size_t lhs_row, cons
     }
 
     return true;
-}
-
-size_t RowRef::checkEqualsFirstNonEqual(size_t size, size_t offset, const IColumn ** lhs, size_t lhs_row, const IColumn ** rhs, size_t rhs_row)
-{
-    if (size > 0 && 0 != lhs[offset]->compareAt(lhs_row, rhs_row, *rhs[offset], 1))
-        return offset;
-
-    for (size_t col_number = 0; col_number < size; ++col_number)
-    {
-        if (col_number == offset)
-            continue;
-
-        auto & cur_column = lhs[col_number];
-        auto & other_column = rhs[col_number];
-
-        if (0 != cur_column->compareAt(lhs_row, rhs_row, *other_column, 1))
-            return col_number;
-    }
-
-    return size;
 }
 
 bool RowRef::sortValuesEqualGeneric(const SortValueColumn & lhs, size_t lhs_row, const SortValueColumn & rhs, size_t rhs_row)

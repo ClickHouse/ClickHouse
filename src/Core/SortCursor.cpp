@@ -1,4 +1,5 @@
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnTuple.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <Core/callOnTypeIndex.h>
@@ -101,12 +102,30 @@ SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, cons
     set_values.template operator()<UInt8>() || set_values.template operator()<UInt16>() || set_values.template operator()<UInt32>()
         || set_values.template operator()<UInt64>() || set_values.template operator()<Int8>() || set_values.template operator()<Int16>()
         || set_values.template operator()<Int32>() || set_values.template operator()<Int64>()
-        || set_values.template operator()<Float32>() || set_values.template operator()<Float64>()
+        || set_values.template operator()<Float32>() || set_values.template operator()<Float64>() || set_values.template operator()<UUID>()
         || set_decimal_values.template operator()<Decimal32>() || set_decimal_values.template operator()<Decimal64>()
         || set_decimal_values.template operator()<DateTime64>() || set_decimal_values.template operator()<Time64>() || set_ipv4_values();
     return result;
 }
 
+}
+
+void SortCursorImpl::addSortValueColumns(const IColumn * column, const SortColumnOrder & column_desc)
+{
+    if (const auto * tuple_column = typeid_cast<const ColumnTuple *>(column))
+    {
+        for (const auto & element : tuple_column->getColumns())
+            addSortValueColumns(element.get(), column_desc);
+        return;
+    }
+
+    if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column))
+        sort_value_columns.push_back(makeSortValueColumn(&nullable_column->getNestedColumn(), nullable_column->getNullMapRawDataOrZeros()));
+    else
+        sort_value_columns.push_back(makeSortValueColumn(column, nullptr));
+
+    sort_value_columns.back().direction = column_desc.direction;
+    sort_value_columns.back().nulls_direction = column_desc.nulls_direction;
 }
 
 void SortCursorImpl::reset(const Block & block, IColumnPermutation * perm)
@@ -134,10 +153,7 @@ void SortCursorImpl::reset(const Columns & columns, UInt64 num_rows, IColumnPerm
     {
         sort_columns.push_back(columns.at(desc[j].column_number).get());
 
-        if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(sort_columns.back()))
-            sort_value_columns.push_back(makeSortValueColumn(&nullable_column->getNestedColumn(), nullable_column->getNullMapRawDataOrZeros()));
-        else
-            sort_value_columns.push_back(makeSortValueColumn(sort_columns.back(), nullptr));
+        addSortValueColumns(sort_columns.back(), desc[j]);
 
 #if USE_EMBEDDED_COMPILER
         if (desc.compiled_sort_description)
@@ -169,7 +185,7 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
         initializeQueues<SortCursorWithCollation>();
         return;
     }
-    if (sort_description.size() == 1)
+    if (sort_description.size() == 1 && !isTuple(sort_description_types[0]))
     {
         bool result = false;
         if (!sort_description_types[0]->isNullable())

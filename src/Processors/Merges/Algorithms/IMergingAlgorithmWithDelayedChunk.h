@@ -24,10 +24,10 @@ protected:
     SortingQueueForCursor<SortCursor, SortingQueueStrategy::Batch> queue;
     PositionalSortDescription description;
 
-    /// Previous row. May refer to last_chunk_sort_columns or row from source_chunks.
+    /// Previous row. May refer to last_chunk_sort_value_columns or row from source_chunks.
     detail::RowRef last_key;
 
-    ColumnRawPtrs last_chunk_sort_columns; /// Point to last_chunk if valid.
+    VectorWithMemoryTracking<SortCursorImpl::SortValueColumn> last_chunk_sort_value_columns; /// Point to last_chunk if valid.
 
     void initializeQueue(Inputs inputs);
     void updateCursor(Input & input, size_t source_num);
@@ -40,9 +40,9 @@ protected:
         if (lhs.source_stream_index == rhs.source_stream_index && inputs_origin_merge_tree_part_level[lhs.source_stream_index] > 0)
             return true;
 
-        auto first_non_equal = lhs.firstNonEqualSortColumnsWith(prev_unequal_column, rhs);
+        auto first_non_equal = lhs.firstNonEqualSortValueWith(prev_unequal_column, rhs);
 
-        if (first_non_equal < lhs.num_columns)
+        if (first_non_equal < lhs.num_values)
         {
             prev_unequal_column = first_non_equal;
             return true;
