@@ -20,6 +20,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
+#include <algorithm>
+
 
 namespace ProfileEvents
 {
@@ -131,6 +133,11 @@ void CSVRowInputFormat::resetReadBuffer()
 
 void CSVFormatReader::skipRow()
 {
+    /// The batch scanner stops at a quote after a space. In a String field the space can
+    /// be part of the value, so only a quote at the start of the field opens a quoted string.
+    if (skip_row_by_fields)
+        return skipHeaderRow();
+
     bool quotes = false;
     ReadBuffer & istr = *buf;
 
@@ -379,6 +386,9 @@ bool CSVFormatReader::parseRowEndWithDiagnosticInfo(WriteBuffer & out)
 
 void CSVFormatReader::setDataTypes(const DataTypes & types)
 {
+    skip_row_by_fields = format_settings.csv.allow_whitespace_or_tab_as_delimiter
+        && std::ranges::all_of(types, [](const auto & type) { return isString(type); });
+
     skip_whitespaces_before_field.resize(types.size());
     keep_empty_value_for_field.resize(types.size());
     null_as_default_for_field.resize(types.size());
