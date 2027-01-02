@@ -312,7 +312,9 @@ private:
     Creators creators;
 };
 
-ColumnStatisticsDescription::StatisticsTypeDescMap parseColumnStatisticsFromString(const String & str, bool is_implicit = true);
+/// Parses a comma-separated list of statistics types, such as the value of `auto_statistics_types`.
+/// The result has the same form as the `STATISTICS(...)` clause of a column.
+ASTPtr parseStatisticsTypes(const String & statistics_types_str);
 
 void removeImplicitStatistics(ColumnsDescription & columns);
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str);

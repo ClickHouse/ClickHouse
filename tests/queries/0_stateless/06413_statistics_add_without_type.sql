@@ -75,7 +75,24 @@ DROP TABLE IF EXISTS t_stats_mem;
 CREATE TABLE t_stats_mem (id UInt64) ENGINE = Memory;
 ALTER TABLE t_stats_mem ADD STATISTICS id; -- { serverError NOT_IMPLEMENTED }
 
+SELECT '--- 4. Later commands of the same ALTER see the added statistics ---';
+DROP TABLE IF EXISTS t_stats_multi;
+CREATE TABLE t_stats_multi (id UInt64, s String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'tdigest';
+
+ALTER TABLE t_stats_multi (ADD STATISTICS id), (DROP STATISTICS id);
+SELECT name, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_stats_multi' ORDER BY name;
+
+-- `CLEAR STATISTICS` removes only the data, the declaration stays.
+ALTER TABLE t_stats_multi (ADD STATISTICS id), (CLEAR STATISTICS id);
+SELECT name, statistics FROM system.columns WHERE database = currentDatabase() AND table = 't_stats_multi' ORDER BY name;
+
+-- After the reset, the default types are used, and they support `String`, unlike `tdigest`.
+ALTER TABLE t_stats_multi (RESET SETTING auto_statistics_types), (ADD STATISTICS s), (DROP STATISTICS id);
+SELECT create_table_query LIKE '%`s` String STATISTICS(basic, uniq_v2)%' AND create_table_query NOT LIKE '%`id` UInt64 STATISTICS%'
+FROM system.tables WHERE database = currentDatabase() AND name = 't_stats_multi';
+
 DROP TABLE t_stats_default;
 DROP TABLE t_stats_custom;
 DROP TABLE t_stats_err;
 DROP TABLE t_stats_mem;
+DROP TABLE t_stats_multi;

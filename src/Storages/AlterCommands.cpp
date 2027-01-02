@@ -57,7 +57,6 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
@@ -166,27 +165,6 @@ void parseSettingsChangesAndResets(const ASTSetQuery & set_query, SettingsChange
     }
 }
 
-/// Rebuilds the effective `MergeTree` settings from `settings_defaults` overlaid with `metadata.getSettingsChanges()`.
-MergeTreeSettings getEffectiveMergeTreeSettings(
-    const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings_defaults)
-{
-    MergeTreeSettings effective_settings = settings_defaults;
-    if (metadata.hasSettingsChanges())
-    {
-        SettingsChanges builtin_changes;
-        const auto settings_changes_ast = metadata.getSettingsChanges();
-        for (const auto & change : settings_changes_ast->as<ASTSetQuery &>().changes)
-        {
-            if (MergeTreeSettings::hasBuiltin(change.name))
-                builtin_changes.push_back(change);
-        }
-        /// Only settings-derived metadata is read here, and this runs before the statement is
-        /// known to be allowed, so the `disk` setting is left unresolved rather than creating the disk.
-        effective_settings.applyChangesLeavingDiskUnresolved(builtin_changes);
-    }
-    return effective_settings;
-}
-
 /// Rebuilds the implicit minmax indices from the `SETTINGS` clause. A setting dropped from it falls
 /// back to `settings_defaults`, the engine's config defaults. Engines without implicit indices pass none.
 void refreshSettingsDerivedMetadata(
@@ -195,7 +173,17 @@ void refreshSettingsDerivedMetadata(
     if (!settings_defaults)
         return;
 
-    const MergeTreeSettings effective_settings = getEffectiveMergeTreeSettings(metadata, *settings_defaults);
+    MergeTreeSettings effective_settings = *settings_defaults;
+    SettingsChanges builtin_changes;
+    const auto settings_changes_ast = metadata.getSettingsChanges();
+    for (const auto & change : settings_changes_ast->as<ASTSetQuery &>().changes)
+    {
+        if (MergeTreeSettings::hasBuiltin(change.name))
+            builtin_changes.push_back(change);
+    }
+    /// Only the implicit-index settings below are read here, and this runs before the statement is
+    /// known to be allowed, so the `disk` setting is left unresolved rather than creating the disk.
+    effective_settings.applyChangesLeavingDiskUnresolved(builtin_changes);
 
     metadata.add_minmax_index_for_numeric_columns = effective_settings[MergeTreeSetting::add_minmax_index_for_numeric_columns];
     metadata.add_minmax_index_for_string_columns = effective_settings[MergeTreeSetting::add_minmax_index_for_string_columns];
@@ -1204,7 +1192,7 @@ void AlterCommand::apply(
         else
         {
             if (!settings_defaults)
-                return;
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ADD STATISTICS` without `TYPE` is supported only for MergeTree tables");
 
             for (const auto & stats_column_name : statistics_columns)
             {
@@ -1212,38 +1200,28 @@ void AlterCommand::apply(
                     throw Exception(ErrorCodes::INCORRECT_QUERY, "Incorrect column name {}", stats_column_name);
             }
 
-            const MergeTreeSettings effective_settings = getEffectiveMergeTreeSettings(metadata, *settings_defaults);
-            const String auto_stats_str = effective_settings[MergeTreeSetting::auto_statistics_types];
-            if (auto_stats_str.find_first_not_of(" \t\r\n") == String::npos)
+            /// Read from `metadata` because a preceding command of the same `ALTER` may have changed the setting.
+            const Field types_in_table = metadata.getSettingChange("auto_statistics_types");
+            const String types_str = types_in_table.isNull()
+                ? (*settings_defaults)[MergeTreeSetting::auto_statistics_types].value
+                : types_in_table.safeGet<String>();
+            if (types_str.empty())
                 throw Exception(
                     ErrorCodes::ILLEGAL_STATISTICS,
-                    "Cannot add statistics without TYPE because effective `auto_statistics_types` is empty");
+                    "Cannot add statistics without `TYPE` because the effective `auto_statistics_types` is empty");
 
-            auto stats_ast_map = parseColumnStatisticsFromString(auto_stats_str, /*is_implicit=*/ false);
-            const auto & factory = MergeTreeStatisticsFactory::instance();
-
-            VectorWithMemoryTracking<std::pair<String, ColumnStatisticsDescription>> stats_vec;
-            stats_vec.reserve(statistics_columns.size());
-
+            const auto types_ast = parseStatisticsTypes(types_str);
             for (const auto & stats_column_name : statistics_columns)
             {
-                const auto & column = metadata.columns.getPhysical(stats_column_name);
-                ColumnStatisticsDescription candidate;
-                candidate.data_type = column.type;
-                candidate.types_to_desc = stats_ast_map;
-
-                auto filtered = factory.cloneWithSupportedStatistics(candidate, column.type);
-                if (filtered.empty())
+                const auto column_type = metadata.columns.getPhysical(stats_column_name).type;
+                const auto stats = MergeTreeStatisticsFactory::instance().cloneWithSupportedStatistics(
+                    ColumnStatisticsDescription::fromStatisticsDescriptionAST(types_ast, stats_column_name, column_type), column_type);
+                if (stats.empty())
                     throw Exception(
                         ErrorCodes::ILLEGAL_STATISTICS,
                         "Cannot add statistics for column {} of type {}: none of the table's `auto_statistics_types` ('{}') support this data type",
-                        backQuoteIfNeed(stats_column_name), column.type->getName(), auto_stats_str);
+                        backQuoteIfNeed(stats_column_name), column_type->getName(), types_str);
 
-                stats_vec.emplace_back(stats_column_name, std::move(filtered));
-            }
-
-            for (const auto & [stats_column_name, stats] : stats_vec)
-            {
                 metadata.columns.modify(stats_column_name,
                     [&](ColumnDescription & column) { column.statistics.merge(stats, column.name, column.type, if_not_exists); });
             }
@@ -1943,7 +1921,8 @@ bool AlterCommand::isDropOrRename() const
         || type == Type::RENAME_COLUMN;
 }
 
-std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets) const
+std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(
+    StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets, const MergeTreeSettings * settings_defaults) const
 {
     if (!getMutationStageDecision(metadata, context).requires_mutation)
     {
@@ -1951,7 +1930,7 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(Storage
         /// to the metadata so that subsequent commands see the updated state. For example,
         /// ADD COLUMN followed by RENAME COLUMN needs the new column to be visible.
         if (!ignore)
-            apply(metadata, context, share_nested_offsets);
+            apply(metadata, context, share_nested_offsets, /*columns_before_alter=*/ nullptr, settings_defaults);
         return {};
     }
 
@@ -2004,7 +1983,7 @@ std::optional<MutationCommand> AlterCommand::tryConvertToMutationCommand(Storage
     const auto & settings = context->getSettingsRef();
     result.max_parser_depth = settings[Setting::max_parser_depth];
     result.max_parser_backtracks = settings[Setting::max_parser_backtracks];
-    apply(metadata, context, share_nested_offsets);
+    apply(metadata, context, share_nested_offsets, /*columns_before_alter=*/ nullptr, settings_defaults);
     return result;
 }
 
@@ -3095,7 +3074,13 @@ static MutationCommand createMaterializeTTLCommand()
     return command;
 }
 
-MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters, bool share_nested_offsets) const
+MutationCommands AlterCommands::getMutationCommands(
+    StorageInMemoryMetadata metadata,
+    bool materialize_ttl,
+    ContextPtr context,
+    bool with_alters,
+    bool share_nested_offsets,
+    const MergeTreeSettings * settings_defaults) const
 {
     /// Save a copy of the original metadata before applying commands.
     /// We need it for isTTLAlter check below, because apply() updates TTL in metadata,
@@ -3115,7 +3100,7 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     MutationCommands result;
     for (const auto & alter_cmd : *this)
     {
-        if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
+        if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets, settings_defaults); mutation_cmd)
         {
             result.push_back(*mutation_cmd);
         }

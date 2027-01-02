@@ -22,3 +22,9 @@ id	TDigest
 new_col	TDigest
 --- 3. Error cases ---
 1
+--- 4. Later commands of the same ALTER see the added statistics ---
+id	TDigest(auto)
+s	
+id	TDigest
+s	
+1

@@ -271,15 +271,19 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     commands.validate(table, context);
 
     bool share_nested = true;
+    const MergeTreeSettings * settings_defaults = nullptr;
     if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
+    {
         share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+        settings_defaults = merge_tree->supportsReplication() ? &context->getReplicatedMergeTreeSettings() : &context->getMergeTreeSettings();
+    }
 
     StorageInMemoryMetadata metadata_copy = *metadata;
     commands.prepare(metadata_copy, share_nested);
     table->checkAlterIsPossible(commands, context);
     /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
     removeImplicitStatistics(metadata_copy.columns);
-    commands.apply(metadata_copy, context, share_nested);
+    commands.apply(metadata_copy, context, share_nested, settings_defaults);
 
 }
 
