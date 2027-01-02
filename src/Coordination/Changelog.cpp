@@ -16,6 +16,7 @@
 #include <Coordination/KeeperCommon.h>
 #include <Disks/DiskLocal.h>
 #include <IO/ReadBufferFromFile.h>
+#include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
@@ -31,6 +32,8 @@
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/memory.h>
 #include <Common/filesystemHelpers.h>
@@ -39,7 +42,6 @@
 #include <Common/ThreadPool.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <libnuraft/log_val_type.hxx>
 #include <libnuraft/log_entry.hxx>
 #include <libnuraft/raft_server.hxx>
@@ -87,6 +89,8 @@ namespace ErrorCodes
     extern const int CHECKSUM_DOESNT_MATCH;
     extern const int CORRUPTED_DATA;
     extern const int UNKNOWN_FORMAT_VERSION;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
@@ -915,6 +919,73 @@ struct ChangelogReadResult
     bool zero_tail{false};
 };
 
+/// Blobs up to this size are allocated before reading. Larger ones are allocated before reading only if they fit
+/// into the rest of the file, otherwise they are read in fixed-size chunks first (see `readRecordBlob`).
+constexpr size_t MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT = 1024 * 1024;
+
+/// Returns how many bytes are left after the current position of `read_buf`, if it is a file buffer that knows the
+/// file size (an uncompressed log). The size is taken when the file is opened, so it may be smaller than the actual
+/// size of a file that is appended to: a blob that doesn't fit into it is not necessarily garbage.
+std::optional<size_t> tryGetBytesLeftInFile(ReadBuffer & read_buf)
+{
+    auto * file_buf = dynamic_cast<ReadBufferFromFileBase *>(&read_buf);
+    if (!file_buf)
+        return std::nullopt;
+
+    const auto file_size = file_buf->tryGetFileSize();
+    if (!file_size)
+        return std::nullopt;
+
+    const size_t position = file_buf->getPosition();
+    return *file_size > position ? *file_size - position : 0;
+}
+
+/// Reads a blob of `blob_size` bytes. The record header is not validated yet when this is called (its checksum covers
+/// the blob too): a torn or garbage tail (e.g. zero-filled blocks decrypted by `DiskEncrypted`) yields an arbitrary
+/// `blob_size`. A small blob, or a blob that fits into the rest of the file, is allocated and read directly. Otherwise
+/// (a compressed log, or a size that exceeds the known file size), the blob is read in separately allocated chunks of
+/// a fixed size, so the memory is allocated only for the data that is actually read (plus at most one chunk): a garbage
+/// size fails with an end-of-file error instead of a huge or overflowing allocation.
+nuraft::ptr<nuraft::buffer> readRecordBlob(ReadBuffer & read_buf, uint64_t blob_size)
+{
+    auto read_directly = [&]
+    {
+        auto buffer = nuraft::buffer::alloc(blob_size);
+        read_buf.readStrict(reinterpret_cast<char *>(buffer->data_begin()), blob_size);
+        return buffer;
+    };
+
+    if (blob_size <= MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT)
+        return read_directly();
+
+    if (const auto bytes_left = tryGetBytesLeftInFile(read_buf); bytes_left && blob_size <= *bytes_left)
+        return read_directly();
+
+    VectorWithMemoryTracking<PODArray<char>> chunks;
+    uint64_t total_read = 0;
+    while (total_read < blob_size)
+    {
+        /// Fixed-size chunks: a garbage `blob_size` makes us allocate at most one chunk more than the data that is
+        /// actually left in the input, so such a tail reaches the end of file and is recovered instead of failing
+        /// with an allocation error.
+        const size_t chunk_size = std::min<uint64_t>(blob_size - total_read, MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT);
+        auto & chunk = chunks.emplace_back();
+        /// `resize` would round the capacity up to a power of two.
+        chunk.resize_exact(chunk_size);
+        read_buf.readStrict(chunk.data(), chunk_size);
+        total_read += chunk_size;
+    }
+
+    auto buffer = nuraft::buffer::alloc(blob_size);
+    auto * dst = reinterpret_cast<char *>(buffer->data_begin());
+    for (const auto & chunk : chunks)
+    {
+        memcpy(dst, chunk.data(), chunk.size());
+        dst += chunk.size();
+    }
+    return buffer;
+}
+
 /// Reads the rest of a record whose checksum is already read. The header fields come from `header_buf` and the blob
 /// from `read_buf`: these are the same buffer, or `header_buf` is a memory buffer with the header bytes that are
 /// already read from `read_buf`.
@@ -929,18 +1000,9 @@ readChangelogRecordAfterChecksum(Checksum record_checksum, ReadBuffer & header_b
     readIntBinary(record.header.value_type, header_buf);
     readIntBinary(record.header.blob_size, header_buf);
 
-    if (record.header.version > CURRENT_CHANGELOG_VERSION)
-        throw Exception(
-            ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unsupported changelog version {} on path {}", static_cast<uint8_t>(record.header.version), filepath);
-
     /// Read data
     if (record.header.blob_size != 0)
-    {
-        auto buffer = nuraft::buffer::alloc(record.header.blob_size);
-        auto * buffer_begin = reinterpret_cast<char *>(buffer->data_begin());
-        read_buf.readStrict(buffer_begin, record.header.blob_size);
-        record.blob = buffer;
-    }
+        record.blob = readRecordBlob(read_buf, record.header.blob_size);
     else
         record.blob = nullptr;
 
@@ -956,6 +1018,15 @@ readChangelogRecordAfterChecksum(Checksum record_checksum, ReadBuffer & header_b
             record.header.index,
             record.header.blob_size);
     }
+
+    /// Checked only after the checksum, so that a corrupted record (whose version byte is random)
+    /// is treated as a broken log tail rather than as a log written by a newer version.
+    if (record.header.version > CURRENT_CHANGELOG_VERSION)
+        throw Exception(
+            ErrorCodes::UNKNOWN_FORMAT_VERSION,
+            "Unsupported changelog version {} on path {}",
+            static_cast<uint8_t>(record.header.version),
+            filepath);
 
     return record;
 }
@@ -1079,6 +1150,15 @@ size_t cachedLogEntryBytes(const LogEntryPtr & log_entry)
         + cachedLogEntryFixedOverhead();
 }
 
+/// Errors of a startup read that must stop the startup rather than be treated as a broken tail of the log (which
+/// is truncated): a log written by a newer version, or a failure to allocate memory for a record. The latter says
+/// nothing about the log, and truncating it would discard valid entries.
+static bool isFatalStartupReadError(int code)
+{
+    return code == ErrorCodes::UNKNOWN_FORMAT_VERSION || code == ErrorCodes::MEMORY_LIMIT_EXCEEDED
+        || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY;
+}
+
 class ChangelogReader
 {
 public:
@@ -1148,11 +1228,15 @@ public:
         }
         catch (const Exception & ex)
         {
-            if (ex.code() == ErrorCodes::UNKNOWN_FORMAT_VERSION || ex.code() == ErrorCodes::LOGICAL_ERROR)
+            if (isFatalStartupReadError(ex.code()) || ex.code() == ErrorCodes::LOGICAL_ERROR)
                 throw;
 
             result.error = true;
             LOG_WARNING(log, "Cannot completely read changelog on path {}, error: {}", filepath, ex.message());
+        }
+        catch (const std::bad_alloc &)
+        {
+            throw;
         }
         catch (...)
         {
@@ -1265,13 +1349,17 @@ ChangelogFileStartupReadResult readChangelogFile(
     }
     catch (const Exception & ex)
     {
-        if (ex.code() == ErrorCodes::UNKNOWN_FORMAT_VERSION)
+        if (isFatalStartupReadError(ex.code()))
             result.fatal_exception = std::current_exception();
         else
         {
             result.read_result.error = true;
             LOG_WARNING(log, "Cannot completely read changelog on path {}, error: {}", filepath, ex.message());
         }
+    }
+    catch (const std::bad_alloc &)
+    {
+        result.fatal_exception = std::current_exception();
     }
     catch (...)
     {
