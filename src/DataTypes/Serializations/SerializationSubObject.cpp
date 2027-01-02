@@ -1,6 +1,5 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeObject.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <Common/SipHash.h>
 #include <DataTypes/Serializations/SerializationObject.h>
 #include <DataTypes/Serializations/SerializationSubObject.h>
@@ -63,7 +62,7 @@ SerializationPtr SerializationSubObject::create(const String & paths_prefix_, co
     }
     if (!dynamic_serialization->supportsPooling() || (typed_shared_data_serialization_ && !typed_shared_data_serialization_->supportsPooling()))
         return std::shared_ptr<ISerialization>(new SerializationSubObject(paths_prefix_, typed_paths_serializations_, dynamic_type, dynamic_serialization, typed_shared_data_serialization_));
-    return ISerialization::pooled(getHash(paths_prefix_, typed_paths_serializations_, dynamic_type, dynamic_serialization, typed_shared_data_serialization_), [&] { return new SerializationSubObject(paths_prefix_, typed_paths_serializations_, dynamic_type, dynamic_serialization, typed_shared_data_serialization_); });
+    return pooled(getHash(paths_prefix_, typed_paths_serializations_, dynamic_type, dynamic_serialization, typed_shared_data_serialization_), [&] { return new SerializationSubObject(paths_prefix_, typed_paths_serializations_, dynamic_type, dynamic_serialization, typed_shared_data_serialization_); });
 }
 
 bool SerializationSubObject::supportsPooling() const
@@ -80,6 +79,8 @@ bool SerializationSubObject::supportsPooling() const
     return true;
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateSubObject : public ISerialization::DeserializeBinaryBulkState
 {
     std::unordered_map<String, ISerialization::DeserializeBinaryBulkStatePtr> typed_path_states;
@@ -105,6 +106,7 @@ struct DeserializeBinaryBulkStateSubObject : public ISerialization::DeserializeB
         return new_state;
     }
 };
+}
 
 void SerializationSubObject::enumerateStreams(
     DB::ISerialization::EnumerateStreamsSettings & settings,

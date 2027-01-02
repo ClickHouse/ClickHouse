@@ -626,6 +626,8 @@ bool SerializationMap::tryDeserializeTextCSV(IColumn & column, ReadBuffer & istr
     return tryDeserializeText(column, rb, settings, true);
 }
 
+namespace
+{
 /// Serialization state for the `with_buckets` Map format.
 struct SerializeBinaryBulkStateMapWithBuckets : public ISerialization::SerializeBinaryBulkState
 {
@@ -677,9 +679,6 @@ struct DeserializeBinaryBulkStateMap : public ISerialization::DeserializeBinaryB
         return new_state;
     }
 };
-
-namespace
-{
 
 /// Subcolumn creator that wraps a nested Array subcolumn creator and produces
 /// `SerializationMapKeysOrValues` for the serialization layer. Used during
@@ -1150,7 +1149,7 @@ void splitMapToBucketsTyped(
             size_t bucket = getBucketForKeyImpl(src_keys, j, num_buckets);
             dst_keys[bucket]->insertFrom(src_keys, j);
             dst_values[bucket]->insertFrom(src_values, j);
-            bucket_index_col.getData().push_back(static_cast<typename IndexColumn::ValueType>(bucket));
+            bucket_index_col.getData().push_back(static_cast<IndexColumn::ValueType>(bucket));
         }
 
         for (size_t bucket = 0; bucket < num_buckets; ++bucket)
@@ -1327,7 +1326,7 @@ void collectMapFromBucketsWithOrderDispatch(
 /// one per bucket. Each key-value pair is assigned to a bucket by hashing the key via
 /// `getBucketForKeyImpl`. Uses two-level type dispatch (`splitMapToBucketsDispatch`) to
 /// devirtualize `insertFrom` and hash computation for common key/value column types.
-VectorWithMemoryTracking<ColumnPtr> SerializationMap::splitMapToBuckets(const IColumn & map_column, size_t start, size_t end, size_t buckets, IColumn & bucket_index_column) const
+VectorWithMemoryTracking<ColumnPtr> SerializationMap::splitMapToBuckets(const IColumn & map_column, size_t start, size_t end, size_t buckets, IColumn & bucket_index_column)
 {
     VectorWithMemoryTracking<ColumnPtr> map_buckets(buckets);
     std::vector<IColumn *> map_keys_buckets(buckets);
@@ -1363,7 +1362,7 @@ VectorWithMemoryTracking<ColumnPtr> SerializationMap::splitMapToBuckets(const IC
 /// For each row, key-value pairs from all buckets are concatenated back into one map entry.
 /// Used during deserialization to reconstruct the original Map column from the bucketed
 /// on-disk representation.
-void SerializationMap::collectMapFromBuckets(const VectorWithMemoryTracking<ColumnPtr> & map_buckets, IColumn & map_column) const
+void SerializationMap::collectMapFromBuckets(const VectorWithMemoryTracking<ColumnPtr> & map_buckets, IColumn & map_column)
 {
     if (map_buckets.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty list of buckets provided");
@@ -1410,7 +1409,7 @@ void SerializationMap::collectMapFromBuckets(const VectorWithMemoryTracking<Colu
 void SerializationMap::collectMapFromBucketsWithOrder(
     const VectorWithMemoryTracking<ColumnPtr> & map_buckets,
     const IColumn & bucket_index_column,
-    IColumn & map_column) const
+    IColumn & map_column)
 {
     collectMapFromBucketsWithOrderDispatch(map_buckets, bucket_index_column, map_column);
 }

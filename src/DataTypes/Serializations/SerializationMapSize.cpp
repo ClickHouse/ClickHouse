@@ -32,9 +32,11 @@ SerializationPtr SerializationMapSize::create(const SerializationPtr & size_seri
 {
     if (!size_serialization_->supportsPooling())
         return std::shared_ptr<ISerialization>(new SerializationMapSize(size_serialization_, serialization_version_));
-    return ISerialization::pooled(getHash(size_serialization_, serialization_version_), [&] { return new SerializationMapSize(size_serialization_, serialization_version_); });
+    return pooled(getHash(size_serialization_, serialization_version_), [&] { return new SerializationMapSize(size_serialization_, serialization_version_); });
 }
 
+namespace
+{
 /// Deserialization state for the bucketed Map size subcolumn.
 /// Holds the bucket count and per-bucket offset deserialization states.
 struct DeserializeBinaryBulkStateMapSizeWithBuckets : public ISerialization::DeserializeBinaryBulkState
@@ -53,7 +55,7 @@ struct DeserializeBinaryBulkStateMapSizeWithBuckets : public ISerialization::Des
         return new_state;
     }
 };
-
+}
 
 void SerializationMapSize::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const

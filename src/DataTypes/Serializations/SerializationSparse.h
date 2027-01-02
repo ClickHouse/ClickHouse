@@ -127,7 +127,7 @@ private:
     };
 
     template <typename Reader>
-    void deserialize(IColumn & column, Reader && reader) const;
+    static void deserialize(IColumn & column, Reader && reader);
 
     /// Serialization of nested column.
     SerializationPtr nested;

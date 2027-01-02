@@ -18,13 +18,15 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
+namespace
+{
 enum class ArgumentKind : uint8_t
 {
     Optional,
     Mandatory
 };
 
-static PreformattedMessage getExceptionMessage(
+PreformattedMessage getExceptionMessage(
     const String & message, size_t argument_index, const char * argument_name,
     const std::string & context_data_type_name, Field::Types::Which field_type)
 {
@@ -60,7 +62,7 @@ getArgument(const ASTPtr & arguments, size_t argument_index, const char * argume
     return argument->value.safeGet<NearestResultType>();
 }
 
-static DataTypePtr create(const ASTPtr & arguments)
+DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
         return make_intrusive<DataTypeDateTime>();
@@ -79,7 +81,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     return make_intrusive<DataTypeDateTime>(timezone.value_or(String{}));
 }
 
-static DataTypePtr create32(const ASTPtr & arguments)
+DataTypePtr create32(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
         return make_intrusive<DataTypeDateTime>();
@@ -93,7 +95,7 @@ static DataTypePtr create32(const ASTPtr & arguments)
     return make_intrusive<DataTypeDateTime>(timezone);
 }
 
-static DataTypePtr create64(const ASTPtr & arguments)
+DataTypePtr create64(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
         return make_intrusive<DataTypeDateTime64>(DataTypeDateTime64::default_scale);
@@ -107,7 +109,7 @@ static DataTypePtr create64(const ASTPtr & arguments)
 
     return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone.value_or(String{}));
 }
-
+}
 void registerDataTypeDateTime(DataTypeFactory & factory)
 {
     factory.registerDataType("DateTime", create, DataTypeFactory::Case::Insensitive,

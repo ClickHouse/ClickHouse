@@ -456,7 +456,7 @@ void SerializationNullable::serializeForHashCalculation(const IColumn & column, 
 }
 
 template <typename ReturnType>
-ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
+ALWAYS_INLINE static ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
 {
     /// The row is already inserted into the nested column.
     /// A column without a null map has no NULLs, so the map is created only on the first NULL.
@@ -586,7 +586,7 @@ bool SerializationNullable::tryDeserializeNullRaw(DB::ReadBuffer & istr, const D
 }
 
 template<typename ReturnType, bool escaped>
-ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null, const IDataType * nested_type = nullptr)
+static ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null, const IDataType * nested_type = nullptr)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -772,7 +772,7 @@ bool SerializationNullable::tryDeserializeNullQuoted(DB::ReadBuffer & istr)
 }
 
 template<typename ReturnType>
-ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
+static ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -890,7 +890,7 @@ bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(DB::IC
 }
 
 template <typename ReturnType>
-ReturnType deserializeWholeTextImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
+static ReturnType deserializeWholeTextImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -989,7 +989,7 @@ bool SerializationNullable::tryDeserializeNullCSV(DB::ReadBuffer & istr, const D
 }
 
 template<typename ReturnType>
-ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null, const IDataType * nested_type = nullptr)
+static ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null, const IDataType * nested_type = nullptr)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -1213,7 +1213,7 @@ bool SerializationNullable::tryDeserializeNullJSON(DB::ReadBuffer & istr)
 }
 
 template<typename ReturnType>
-ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
+static ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
 {
     auto check_for_null = [](ReadBuffer & buf){ return checkStringByFirstCharacterAndAssertTheRest("null", buf); };
     auto deserialize_nested = [&nested, &settings](IColumn & nested_column, ReadBuffer & buf)

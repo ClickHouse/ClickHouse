@@ -6,11 +6,9 @@
 
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnUnique.h>
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/typeid_cast.h>
-#include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 #include <Core/Field.h>
 
@@ -121,6 +119,8 @@ void SerializationLowCardinality::enumerateStreams(
     settings.path.pop_back();
 }
 
+namespace
+{
 struct KeysSerializationVersion
 {
     enum Value
@@ -162,10 +162,10 @@ struct IndexesSerializationType
         TUInt64,
     };
 
-    Type type;
-    bool has_additional_keys;
-    bool need_global_dictionary;
-    bool need_update_dictionary;
+    Type type = TUInt8;
+    bool has_additional_keys = false;
+    bool need_global_dictionary = false;
+    bool need_update_dictionary = false;
 
     static constexpr SerializationType resetFlags(SerializationType type)
     {
@@ -306,7 +306,7 @@ struct DeserializeStateLowCardinality : public ISerialization::DeserializeBinary
         return std::make_shared<DeserializeStateLowCardinality>(*this);
     }
 };
-
+}
 void SerializationLowCardinality::serializeBinaryBulkStatePrefix(
     const IColumn & /*column*/,
     SerializeBinaryBulkSettings & settings,

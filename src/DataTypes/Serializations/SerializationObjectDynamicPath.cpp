@@ -1,7 +1,5 @@
-#include <Columns/ColumnDynamic.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/Serializations/SerializationObject.h>
 #include <DataTypes/Serializations/SerializationObjectDynamicPath.h>
 #include <DataTypes/Serializations/SerializationObjectSharedDataPath.h>
@@ -33,6 +31,8 @@ SerializationObjectDynamicPath::SerializationObjectDynamicPath(
 {
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateObjectDynamicPath : public ISerialization::DeserializeBinaryBulkState
 {
     ISerialization::DeserializeBinaryBulkStatePtr structure_state;
@@ -48,7 +48,7 @@ struct DeserializeBinaryBulkStateObjectDynamicPath : public ISerialization::Dese
         return new_state;
     }
 };
-
+}
 
 UInt128 SerializationObjectDynamicPath::getHash(const SerializationPtr & nested_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_)
 {

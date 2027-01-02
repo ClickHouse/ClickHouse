@@ -23,156 +23,156 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-namespace FunctionSignatures
+namespace
 {
 
-class TypeMatcherUnsignedInteger : public ITypeMatcher
+class TypeMatcherUnsignedInteger : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "UnsignedInteger"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isUInt(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isUInt(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherInteger : public ITypeMatcher
+class TypeMatcherInteger : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Integer"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isInteger(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isInteger(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherNumber : public ITypeMatcher
+class TypeMatcherNumber : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Number"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isNumber(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isNumber(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherNativeUInt : public ITypeMatcher
+class TypeMatcherNativeUInt : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NativeUInt"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeUInt(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeUInt(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherUInt : public ITypeMatcher
+class TypeMatcherUInt : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "UInt"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isUInt(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isUInt(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherInt : public ITypeMatcher
+class TypeMatcherInt : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Int"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isInt(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isInt(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherNativeInteger : public ITypeMatcher
+class TypeMatcherNativeInteger : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NativeInteger"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeInteger(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeInteger(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherNativeInt : public ITypeMatcher
+class TypeMatcherNativeInt : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NativeInt"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeInt(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeInt(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherStringOrFixedString : public ITypeMatcher
+class TypeMatcherStringOrFixedString : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "StringOrFixedString"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isStringOrFixedString(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isStringOrFixedString(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherEnum : public ITypeMatcher
+class TypeMatcherEnum : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Enum"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isEnum(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isEnum(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherEnum8 : public ITypeMatcher
+class TypeMatcherEnum8 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Enum8"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isEnum8(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isEnum8(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherEnum16 : public ITypeMatcher
+class TypeMatcherEnum16 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Enum16"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isEnum16(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isEnum16(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherNULL : public ITypeMatcher
+class TypeMatcherNULL : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NULL"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return type->onlyNull(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return type->onlyNull(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherRepresentedByNumber : public ITypeMatcher
+class TypeMatcherRepresentedByNumber : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "RepresentedByNumber"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return type->isValueRepresentedByNumber(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return type->isValueRepresentedByNumber(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherSet : public ITypeMatcher
+class TypeMatcherSet : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Set"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return typeid_cast<const DataTypeSet *>(type.get()) != nullptr; }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return typeid_cast<const DataTypeSet *>(type.get()) != nullptr; }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherUnambiguouslyRepresentedInContiguousMemoryRegion : public ITypeMatcher
+class TypeMatcherUnambiguouslyRepresentedInContiguousMemoryRegion : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "UnambiguouslyRepresentedInContiguousMemoryRegion"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override
     {
         return type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
     }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion : public ITypeMatcher
+class TypeMatcherUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "UnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override
     {
         return type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion();
     }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDateOrDateTime : public ITypeMatcher
+class TypeMatcherDateOrDateTime : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "DateOrDateTime"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override
     {
         WhichDataType which(type);
         return which.isDateOrDate32() || which.isDateTime() || which.isDateTime64();
@@ -180,135 +180,135 @@ public:
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherAny : public ITypeMatcher
+class TypeMatcherAny : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Any"; }
-    bool match(const DataTypePtr &, Variables &, size_t, size_t, std::string &) const override { return true; }
+    bool match(const DataTypePtr &, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return true; }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherNativeFloat : public ITypeMatcher
+class TypeMatcherNativeFloat : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NativeFloat"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeFloat(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isNativeFloat(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherFloat : public ITypeMatcher
+class TypeMatcherFloat : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Float"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isFloat(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isFloat(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherNativeNumber : public ITypeMatcher
+class TypeMatcherNativeNumber : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NativeNumber"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isNativeNumber(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isNativeNumber(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDecimal : public ITypeMatcher
+class TypeMatcherDecimal : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Decimal"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isDecimal(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isDecimal(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Matches any type whose value is internally stored as a number — used by hashing functions
 /// that accept Number, Date, DateTime, IPv4, IPv6, Decimal, UUID, Bool, Enum, etc.
-class TypeMatcherValueRepresentedByNumber : public ITypeMatcher
+class TypeMatcherValueRepresentedByNumber : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NumberRepresentable"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return type->isValueRepresentedByNumber(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return type->isValueRepresentedByNumber(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDecimal32 : public ITypeMatcher
+class TypeMatcherDecimal32 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Decimal32"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal32(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal32(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDecimal64 : public ITypeMatcher
+class TypeMatcherDecimal64 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Decimal64"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal64(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal64(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDecimal128 : public ITypeMatcher
+class TypeMatcherDecimal128 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Decimal128"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal128(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal128(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDecimal256 : public ITypeMatcher
+class TypeMatcherDecimal256 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Decimal256"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal256(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal256(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDecimal512 : public ITypeMatcher
+class TypeMatcherDecimal512 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Decimal512"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal512(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDecimal512(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherUUID : public ITypeMatcher
+class TypeMatcherUUID : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "UUID"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isUUID(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isUUID(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherIPv4 : public ITypeMatcher
+class TypeMatcherIPv4 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "IPv4"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isIPv4(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isIPv4(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherIPv6 : public ITypeMatcher
+class TypeMatcherIPv6 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "IPv6"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isIPv6(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isIPv6(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherMap : public ITypeMatcher
+class TypeMatcherMap : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Map"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isMap(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isMap(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherMapOf : public ITypeMatcher
+class TypeMatcherMapOf : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatcherPtr key_matcher;
-    TypeMatcherPtr value_matcher;
+    FunctionSignatures::TypeMatcherPtr key_matcher;
+    FunctionSignatures::TypeMatcherPtr value_matcher;
 public:
-    explicit TypeMatcherMapOf(const TypeMatchers & child_matchers)
+    explicit TypeMatcherMapOf(const FunctionSignatures::TypeMatchers & child_matchers)
     {
         if (child_matchers.size() != 2)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Map type matcher requires exactly two arguments (key and value)");
@@ -318,7 +318,7 @@ public:
 
     [[nodiscard]] std::string toString() const override { return "Map(" + key_matcher->toString() + ", " + value_matcher->toString() + ")"; }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         if (!isMap(type))
         {
@@ -339,91 +339,91 @@ public:
         return true;
     }
 
-    [[nodiscard]] size_t getIndex() const override { return getCommonIndex(key_matcher->getIndex(), value_matcher->getIndex()); }
+    [[nodiscard]] size_t getIndex() const override { return FunctionSignatures::getCommonIndex(key_matcher->getIndex(), value_matcher->getIndex()); }
 
-    [[nodiscard]] bool capturesVariables() const override { return anyCapturesVariables({key_matcher, value_matcher}); }
+    [[nodiscard]] bool capturesVariables() const override { return FunctionSignatures::anyCapturesVariables({key_matcher, value_matcher}); }
 };
 
-class TypeMatcherString : public ITypeMatcher
+class TypeMatcherString : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "String"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isString(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isString(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherFixedString : public ITypeMatcher
+class TypeMatcherFixedString : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "FixedString"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isFixedString(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isFixedString(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Matches any DateTime regardless of timezone metadata.
-class TypeMatcherDateTime : public ITypeMatcher
+class TypeMatcherDateTime : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "DateTime"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDateTime(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDateTime(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Matches any DateTime64 regardless of scale/timezone.
-class TypeMatcherDateTime64 : public ITypeMatcher
+class TypeMatcherDateTime64 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "DateTime64"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDateTime64(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDateTime64(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherTime : public ITypeMatcher
+class TypeMatcherTime : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Time"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isTime(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isTime(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherTime64 : public ITypeMatcher
+class TypeMatcherTime64 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Time64"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isTime64(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isTime64(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDate32 : public ITypeMatcher
+class TypeMatcherDate32 : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Date32"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDate32(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDate32(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDate : public ITypeMatcher
+class TypeMatcherDate : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Date"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDate(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return WhichDataType(type).isDate(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherLowCardinality : public ITypeMatcher
+class TypeMatcherLowCardinality : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "LowCardinality"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return type->lowCardinality(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return type->lowCardinality(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherLowCardinalityOf : public ITypeMatcher
+class TypeMatcherLowCardinalityOf : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatcherPtr child_matcher;
+    FunctionSignatures::TypeMatcherPtr child_matcher;
 public:
-    explicit TypeMatcherLowCardinalityOf(const TypeMatchers & child_matchers)
+    explicit TypeMatcherLowCardinalityOf(const FunctionSignatures::TypeMatchers & child_matchers)
     {
         if (child_matchers.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "LowCardinality type matcher requires single argument");
@@ -432,14 +432,14 @@ public:
 
     [[nodiscard]] std::string toString() const override { return "LowCardinality(" + child_matcher->toString() + ")"; }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         if (!type->lowCardinality())
         {
             out_reason = "expected LowCardinality, got " + type->getName();
             return false;
         }
-        return child_matcher->match(removeLowCardinality(type), variables, iteration, arg_num, out_reason);
+        return child_matcher->match(removeLowCardinality(type),variables, iteration, arg_num, out_reason);
     }
 
     [[nodiscard]] size_t getIndex() const override { return child_matcher->getIndex(); }
@@ -447,35 +447,35 @@ public:
     [[nodiscard]] bool capturesVariables() const override { return child_matcher->capturesVariables(); }
 };
 
-class TypeMatcherJSON : public ITypeMatcher
+class TypeMatcherJSON : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "JSON"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return type->getTypeId() == TypeIndex::Object; }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return type->getTypeId() == TypeIndex::Object; }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Holds a parenthesized list of child matchers. Used as a placeholder carried to a parent
 /// matcher that needs a structured group (e.g. lambda argument-type list inside Function).
 /// Trying to use this directly as a matcher errors.
-class TypeMatcherList : public ITypeMatcher
+class TypeMatcherList : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatchers children;
+    FunctionSignatures::TypeMatchers children;
 public:
-    explicit TypeMatcherList(TypeMatchers children_) : children(std::move(children_)) {}
-    [[nodiscard]] const TypeMatchers & getChildren() const { return children; }
+    explicit TypeMatcherList(FunctionSignatures::TypeMatchers children_) : children(std::move(children_)) {}
+    [[nodiscard]] const FunctionSignatures::TypeMatchers & getChildren() const { return children; }
 
     [[nodiscard]] std::string toString() const override
     {
         WriteBufferFromOwnString out;
         out << "(";
-        writeList(children, [&](const auto & c){ out << c->toString(); }, [&]{ out << ", "; });
+        FunctionSignatures::writeList(children, [&](const auto & c){ out << c->toString(); }, [&]{ out << ", "; });
         out << ")";
         return out.str();
     }
 
-    bool match(const DataTypePtr &, Variables &, size_t, size_t, std::string & out_reason) const override
+    bool match(const DataTypePtr &, FunctionSignatures::Variables &, size_t, size_t, std::string & out_reason) const override
     {
         out_reason = "parenthesized matcher list cannot be used as a top-level type matcher";
         return false;
@@ -485,7 +485,7 @@ public:
     {
         size_t res = 0;
         for (const auto & c : children)
-            res = getCommonIndex(res, c->getIndex());
+            res = FunctionSignatures::getCommonIndex(res, c->getIndex());
         return res;
     }
 
@@ -495,11 +495,11 @@ public:
 
 /// Matches any lambda (DataTypeFunction) — used when the function high-order arg is a
 /// lambda and the caller doesn't constrain its shape.
-class TypeMatcherFunction : public ITypeMatcher
+class TypeMatcherFunction : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Function"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string & out_reason) const override
     {
         if (typeid_cast<const DataTypeFunction *>(type.get()))
             return true;
@@ -509,17 +509,16 @@ public:
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-
 /// Sentinel matcher inserted by the parser when it encounters `...` inside a
 /// parenthesized matcher list (e.g. `Function((T, ...), R)`). It carries no
 /// own matching logic — parent matchers that support variadic lambda args
 /// (currently `TypeMatcherFunctionOf`) detect and consume it during
 /// construction.
-class TypeMatcherEllipsisMarker : public ITypeMatcher
+class TypeMatcherEllipsisMarker : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "..."; }
-    bool match(const DataTypePtr &, Variables &, size_t, size_t, std::string & out_reason) const override
+    bool match(const DataTypePtr &, FunctionSignatures::Variables &, size_t, size_t, std::string & out_reason) const override
     {
         out_reason = "ellipsis marker cannot be used as a top-level matcher";
         return false;
@@ -537,14 +536,14 @@ public:
 /// example, `Function((Any, ...), R)` matches a lambda with zero or more args (each
 /// matched against `Any`); `Function((UInt8, T, ...), R)` matches a lambda whose
 /// first arg is `UInt8` and whose remaining args each match `T`.
-class TypeMatcherFunctionOf : public ITypeMatcher
+class TypeMatcherFunctionOf : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatchers arg_matchers;
+    FunctionSignatures::TypeMatchers arg_matchers;
     bool is_variadic = false;
-    TypeMatcherPtr return_matcher;
+    FunctionSignatures::TypeMatcherPtr return_matcher;
 public:
-    explicit TypeMatcherFunctionOf(const TypeMatchers & children)
+    explicit TypeMatcherFunctionOf(const FunctionSignatures::TypeMatchers & children)
     {
         if (children.size() != 2)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -571,14 +570,14 @@ public:
     {
         WriteBufferFromOwnString out;
         out << "Function((";
-        writeList(arg_matchers, [&](const auto & c){ out << c->toString(); }, [&]{ out << ", "; });
+        FunctionSignatures::writeList(arg_matchers, [&](const auto & c){ out << c->toString(); }, [&]{ out << ", "; });
         if (is_variadic)
             out << ", ...";
         out << "), " << return_matcher->toString() << ")";
         return out.str();
     }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         const auto * fn = typeid_cast<const DataTypeFunction *>(type.get());
         if (!fn)
@@ -598,7 +597,7 @@ public:
             }
             for (size_t i = 0; i < arg_matchers.size(); ++i)
             {
-                if (!arg_matchers[i]->match(fn_args[i], variables, iteration, arg_num, out_reason))
+                if (!arg_matchers[i]->match(fn_args[i],variables, iteration, arg_num, out_reason))
                 {
                     out_reason = "lambda argument " + DB::toString(i) + " doesn't match: " + out_reason;
                     return false;
@@ -618,7 +617,7 @@ public:
             }
             for (size_t i = 0; i < num_fixed; ++i)
             {
-                if (!arg_matchers[i]->match(fn_args[i], variables, iteration, arg_num, out_reason))
+                if (!arg_matchers[i]->match(fn_args[i],variables, iteration, arg_num, out_reason))
                 {
                     out_reason = "lambda argument " + DB::toString(i) + " doesn't match: " + out_reason;
                     return false;
@@ -627,7 +626,7 @@ public:
             const auto & repeat_matcher = arg_matchers.back();
             for (size_t i = num_fixed; i < fn_args.size(); ++i)
             {
-                if (!repeat_matcher->match(fn_args[i], variables, iteration, arg_num, out_reason))
+                if (!repeat_matcher->match(fn_args[i],variables, iteration, arg_num, out_reason))
                 {
                     out_reason = "lambda argument " + DB::toString(i) + " doesn't match: " + out_reason;
                     return false;
@@ -653,7 +652,7 @@ public:
     {
         size_t res = return_matcher->getIndex();
         for (const auto & m : arg_matchers)
-            res = getCommonIndex(res, m->getIndex());
+            res = FunctionSignatures::getCommonIndex(res, m->getIndex());
         return res;
     }
 
@@ -666,7 +665,7 @@ public:
 
 /// Wraps a string literal token; used as a non-matching constraint passed to parent matchers
 /// that need to know an identifier (e.g. an aggregate-function name to require).
-class TypeMatcherStringLiteral : public ITypeMatcher
+class TypeMatcherStringLiteral : public FunctionSignatures::ITypeMatcher
 {
 private:
     std::string literal;
@@ -674,7 +673,7 @@ public:
     explicit TypeMatcherStringLiteral(std::string literal_) : literal(std::move(literal_)) {}
     [[nodiscard]] const std::string & getLiteral() const { return literal; }
     [[nodiscard]] std::string toString() const override { return "'" + literal + "'"; }
-    bool match(const DataTypePtr &, Variables &, size_t, size_t, std::string & out_reason) const override
+    bool match(const DataTypePtr &, FunctionSignatures::Variables &, size_t, size_t, std::string & out_reason) const override
     {
         out_reason = "string literal '" + literal + "' cannot be used as a top-level type matcher";
         return false;
@@ -684,11 +683,11 @@ public:
 
 /// Matches any DataTypeAggregateFunction regardless of aggregator name or arguments —
 /// used when a function consumes "any aggregation state" (e.g. `finalizeAggregation`).
-class TypeMatcherAggregateFunction : public ITypeMatcher
+class TypeMatcherAggregateFunction : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "AggregateFunction"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string & out_reason) const override
     {
         if (typeid_cast<const DataTypeAggregateFunction *>(type.get()))
             return true;
@@ -701,13 +700,13 @@ public:
 
 /// Matches AggregateFunction(<name>, <element matchers...>) where <name> is a string literal
 /// in the signature (e.g. AggregateFunction('groupBitmap', T)).
-class TypeMatcherAggregateFunctionOf : public ITypeMatcher
+class TypeMatcherAggregateFunctionOf : public FunctionSignatures::ITypeMatcher
 {
 private:
     std::string agg_name;
-    TypeMatchers element_matchers;
+    FunctionSignatures::TypeMatchers element_matchers;
 public:
-    explicit TypeMatcherAggregateFunctionOf(const TypeMatchers & children)
+    explicit TypeMatcherAggregateFunctionOf(const FunctionSignatures::TypeMatchers & children)
     {
         if (children.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -729,7 +728,7 @@ public:
         return s;
     }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type,FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         const auto * agg_type = typeid_cast<const DataTypeAggregateFunction *>(type.get());
         if (!agg_type)
@@ -751,7 +750,7 @@ public:
         }
         for (size_t i = 0; i < element_matchers.size(); ++i)
         {
-            if (!element_matchers[i]->match(arg_types[i], variables, iteration, arg_num, out_reason))
+            if (!element_matchers[i]->match(arg_types[i],variables, iteration, arg_num, out_reason))
             {
                 out_reason = "AggregateFunction argument " + DB::toString(i) + " doesn't match: " + out_reason;
                 return false;
@@ -764,7 +763,7 @@ public:
     {
         size_t res = 0;
         for (const auto & m : element_matchers)
-            res = getCommonIndex(res, m->getIndex());
+            res = FunctionSignatures::getCommonIndex(res, m->getIndex());
         return res;
     }
 
@@ -772,50 +771,50 @@ public:
 };
 
 /// Matches `Nullable(Nothing)` — i.e. the type of a literal `NULL` or an `onlyNull` column.
-class TypeMatcherNothing : public ITypeMatcher
+class TypeMatcherNothing : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Nothing"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return type->onlyNull(); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return type->onlyNull(); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Matches the bare `Nothing` data type (e.g. the element type of `Array(Nothing)`
 /// produced by `[]`). Different from `Nothing` above which matches `Nullable(Nothing)`.
-class TypeMatcherIsNothing : public ITypeMatcher
+class TypeMatcherIsNothing : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "IsNothing"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isNothing(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isNothing(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Matches the `Bool` data type (a UInt8 with the custom-name `Bool`).
-class TypeMatcherBool : public ITypeMatcher
+class TypeMatcherBool : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Bool"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isBool(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isBool(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Matches the `QBit(...)` data type.
-class TypeMatcherQBit : public ITypeMatcher
+class TypeMatcherQBit : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "QBit"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isQBit(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isQBit(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 /// Matches a Tuple with at least one element. The bare `Tuple` matcher accepts
 /// any tuple including the empty `Tuple()`; this matcher is for functions
 /// (e.g. `tupleElement`, `flattenTuple`) that require a non-empty tuple.
-class TypeMatcherNonEmptyTuple : public ITypeMatcher
+class TypeMatcherNonEmptyTuple : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "NonEmptyTuple"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string & out_reason) const override
     {
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
         if (!tuple_type)
@@ -834,29 +833,29 @@ public:
 };
 
 /// Matches the `Interval` data type (any `IntervalKind`).
-class TypeMatcherInterval : public ITypeMatcher
+class TypeMatcherInterval : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Interval"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isInterval(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isInterval(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
-class TypeMatcherDynamic : public ITypeMatcher
+class TypeMatcherDynamic : public FunctionSignatures::ITypeMatcher
 {
 public:
     [[nodiscard]] std::string toString() const override { return "Dynamic"; }
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string &) const override { return isDynamic(type); }
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string &) const override { return isDynamic(type); }
     [[nodiscard]] size_t getIndex() const override { return 0; }
 };
 
 
-class TypeMatcherArray : public ITypeMatcher
+class TypeMatcherArray : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatcherPtr child_matcher;
+    FunctionSignatures::TypeMatcherPtr child_matcher;
 public:
-    explicit TypeMatcherArray(const TypeMatchers & child_matchers)
+    explicit TypeMatcherArray(const FunctionSignatures::TypeMatchers & child_matchers)
     {
         if (child_matchers.size() > 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Array type matcher cannot have more than one argument");
@@ -867,7 +866,7 @@ public:
 
     [[nodiscard]] std::string toString() const override { return child_matcher ? "Array(" + child_matcher->toString() + ")" : "Array"; }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type,FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         if (!isArray(type))
         {
@@ -878,7 +877,7 @@ public:
         if (child_matcher)
         {
             const DataTypeArray & arr = typeid_cast<const DataTypeArray &>(*type);
-            if (child_matcher->match(arr.getNestedType(), variables, iteration, arg_num, out_reason))
+            if (child_matcher->match(arr.getNestedType(),variables, iteration, arg_num, out_reason))
                 return true;
             out_reason = "nested type of Array doesn't match " + child_matcher->toString() + (out_reason.empty() ? "" : ": " + out_reason);
             return false;
@@ -898,12 +897,12 @@ public:
 /// types. Useful for signatures that need to constrain tuple arity without enumerating
 /// element matchers (e.g. `mortonEncode((x, y), mask_x, mask_y)` where the tuple has the
 /// same number of elements as the trailing `NativeUInt` arguments).
-class TypeMatcherTupleOfSize : public ITypeMatcher
+class TypeMatcherTupleOfSize : public FunctionSignatures::ITypeMatcher
 {
 private:
     size_t expected_size;
 public:
-    explicit TypeMatcherTupleOfSize(const TypeMatchers & child_matchers)
+    explicit TypeMatcherTupleOfSize(const FunctionSignatures::TypeMatchers & child_matchers)
     {
         if (child_matchers.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -921,7 +920,7 @@ public:
         return "TupleOfSize(" + DB::toString(expected_size) + ")";
     }
 
-    bool match(const DataTypePtr & type, Variables &, size_t, size_t, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables &, size_t, size_t, std::string & out_reason) const override
     {
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
         if (!tuple_type)
@@ -943,12 +942,12 @@ public:
 };
 
 
-class TypeMatcherTuple : public ITypeMatcher
+class TypeMatcherTuple : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatchers child_matchers;
+    FunctionSignatures::TypeMatchers child_matchers;
 public:
-    explicit TypeMatcherTuple(const TypeMatchers & child_matchers_) : child_matchers(child_matchers_) {}
+    explicit TypeMatcherTuple(const FunctionSignatures::TypeMatchers & child_matchers_) : child_matchers(child_matchers_) {}
 
     [[nodiscard]] std::string toString() const override
     {
@@ -959,7 +958,7 @@ public:
         return out.str();
     }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         if (!isTuple(type))
         {
@@ -981,7 +980,7 @@ public:
 
         for (size_t i = 0; i < size; ++i)
         {
-            if (!child_matchers[i]->match(nested_types[i], variables, iteration, arg_num, out_reason))
+            if (!child_matchers[i]->match(nested_types[i],variables, iteration, arg_num, out_reason))
             {
                 out_reason = "element " + DB::toString(i) + " of tuple doesn't match" + (out_reason.empty() ? "" : ": " + out_reason);
                 return false;
@@ -995,7 +994,7 @@ public:
     {
         size_t res = 0;
         for (const auto & child : child_matchers)
-            res = getCommonIndex(res, child->getIndex());
+            res = FunctionSignatures::getCommonIndex(res, child->getIndex());
         return res;
     }
 
@@ -1005,12 +1004,12 @@ public:
 /// `Not(X)` matches everything that `X` does not match. Useful for functions that accept
 /// almost any type but blacklist a few, such as `toIntervalDay`, which converts from any
 /// type except `Decimal`.
-class TypeMatcherNot : public ITypeMatcher
+class TypeMatcherNot : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatcherPtr child_matcher;
+    FunctionSignatures::TypeMatcherPtr child_matcher;
 public:
-    explicit TypeMatcherNot(const TypeMatchers & child_matchers)
+    explicit TypeMatcherNot(const FunctionSignatures::TypeMatchers & child_matchers)
     {
         if (child_matchers.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Not type matcher requires single argument");
@@ -1020,7 +1019,7 @@ public:
 
     [[nodiscard]] std::string toString() const override { return "Not(" + child_matcher->toString() + ")"; }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string &) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string &) const override
     {
         /// The child's mismatch reason describes why the negated matcher *succeeds*, so it is
         /// dropped. Captures the child makes are dropped as well: a variable bound while
@@ -1039,12 +1038,12 @@ public:
 };
 
 
-class TypeMatcherMaybeNullable : public ITypeMatcher
+class TypeMatcherMaybeNullable : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatcherPtr child_matcher;
+    FunctionSignatures::TypeMatcherPtr child_matcher;
 public:
-    explicit TypeMatcherMaybeNullable(const TypeMatchers & child_matchers)
+    explicit TypeMatcherMaybeNullable(const FunctionSignatures::TypeMatchers & child_matchers)
     {
         if (child_matchers.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "MaybeNullable type matcher requires single argument");
@@ -1054,7 +1053,7 @@ public:
 
     [[nodiscard]] std::string toString() const override { return "MaybeNullable(" + child_matcher->toString() + ")"; }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         return child_matcher->match(removeNullable(type), variables, iteration, arg_num, out_reason);
     }
@@ -1068,12 +1067,12 @@ public:
 };
 
 
-class TypeMatcherNullable : public ITypeMatcher
+class TypeMatcherNullable : public FunctionSignatures::ITypeMatcher
 {
 private:
-    TypeMatcherPtr child_matcher;
+    FunctionSignatures::TypeMatcherPtr child_matcher;
 public:
-    explicit TypeMatcherNullable(const TypeMatchers & child_matchers)
+    explicit TypeMatcherNullable(const FunctionSignatures::TypeMatchers & child_matchers)
     {
         if (child_matchers.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Nullable type matcher requires single argument");
@@ -1083,14 +1082,14 @@ public:
 
     [[nodiscard]] std::string toString() const override { return "Nullable(" + child_matcher->toString() + ")"; }
 
-    bool match(const DataTypePtr & type, Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
+    bool match(const DataTypePtr & type, FunctionSignatures::Variables & variables, size_t iteration, size_t arg_num, std::string & out_reason) const override
     {
         if (!type->isNullable())
         {
             out_reason = "expected Nullable type, got " + type->getName();
             return false;
         }
-        return child_matcher->match(removeNullable(type), variables, iteration, arg_num, out_reason);
+        return child_matcher->match(removeNullable(type),variables, iteration, arg_num, out_reason);
     }
 
     [[nodiscard]] size_t getIndex() const override
@@ -1101,14 +1100,13 @@ public:
     [[nodiscard]] bool capturesVariables() const override { return child_matcher->capturesVariables(); }
 };
 
-
 template <typename TypeMatcher>
-void registerTypeMatcherWithNoArguments(TypeMatcherFactory & factory)
+void registerTypeMatcherWithNoArguments(FunctionSignatures::TypeMatcherFactory & factory)
 {
     auto elem = std::make_shared<TypeMatcher>();
     auto name = elem->toString();
     factory.registerElement(name,
-        [captured = std::move(elem)](const TypeMatchers & children) -> TypeMatcherPtr
+        [captured = std::move(elem)](const FunctionSignatures::TypeMatchers & children) -> FunctionSignatures::TypeMatcherPtr
         {
             /// A no-argument matcher whose name is given children (e.g. `FixedString(16)`,
             /// `Decimal(10, 2)`, `DateTime64(3)`) is not a matcher invocation but an exact
@@ -1120,8 +1118,9 @@ void registerTypeMatcherWithNoArguments(TypeMatcherFactory & factory)
             return captured;
         });
 }
-
-
+}
+namespace FunctionSignatures
+{
 void registerTypeMatchers()
 {
     auto & factory = TypeMatcherFactory::instance();
@@ -1166,7 +1165,7 @@ void registerTypeMatchers()
     registerTypeMatcherWithNoArguments<TypeMatcherString>(factory);
     registerTypeMatcherWithNoArguments<TypeMatcherFixedString>(factory);
     /// Map: 0 args matches any Map; (K, V) matches Map(K, V) and captures key/value types.
-    factory.registerElement("Map", [](const TypeMatchers & children) -> TypeMatcherPtr
+    factory.registerElement("Map", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr
     {
         if (children.empty())
             return std::make_shared<TypeMatcherMap>();
@@ -1176,7 +1175,7 @@ void registerTypeMatchers()
     registerTypeMatcherWithNoArguments<TypeMatcherDate32>(factory);
     /// LowCardinality has both a 0-arg form (matches any LowCardinality type) and a
     /// 1-arg form LowCardinality(X) (matches LowCardinality whose inner type matches X).
-    factory.registerElement("LowCardinality", [](const TypeMatchers & children) -> TypeMatcherPtr
+    factory.registerElement("LowCardinality", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr
     {
         if (children.empty())
             return std::make_shared<TypeMatcherLowCardinality>();
@@ -1190,13 +1189,13 @@ void registerTypeMatchers()
     registerTypeMatcherWithNoArguments<TypeMatcherTime>(factory);
     registerTypeMatcherWithNoArguments<TypeMatcherTime64>(factory);
 
-    factory.registerElement("Array", [](const TypeMatchers & children) -> TypeMatcherPtr { return std::make_shared<TypeMatcherArray>(children); });
-    factory.registerElement("Tuple", [](const TypeMatchers & children) -> TypeMatcherPtr { return std::make_shared<TypeMatcherTuple>(children); });
-    factory.registerElement("TupleOfSize", [](const TypeMatchers & children) -> TypeMatcherPtr { return std::make_shared<TypeMatcherTupleOfSize>(children); });
-    factory.registerElement("MaybeNullable", [](const TypeMatchers & children) -> TypeMatcherPtr { return std::make_shared<TypeMatcherMaybeNullable>(children); });
-    factory.registerElement("Not", [](const TypeMatchers & children) -> TypeMatcherPtr { return std::make_shared<TypeMatcherNot>(children); });
-    factory.registerElement("Nullable", [](const TypeMatchers & children) -> TypeMatcherPtr { return std::make_shared<TypeMatcherNullable>(children); });
-    factory.registerElement("AggregateFunction", [](const TypeMatchers & children) -> TypeMatcherPtr
+    factory.registerElement("Array", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr { return std::make_shared<TypeMatcherArray>(children); });
+    factory.registerElement("Tuple", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr { return std::make_shared<TypeMatcherTuple>(children); });
+    factory.registerElement("TupleOfSize", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr { return std::make_shared<TypeMatcherTupleOfSize>(children); });
+    factory.registerElement("MaybeNullable", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr { return std::make_shared<TypeMatcherMaybeNullable>(children); });
+    factory.registerElement("Not", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr { return std::make_shared<TypeMatcherNot>(children); });
+    factory.registerElement("Nullable", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr { return std::make_shared<TypeMatcherNullable>(children); });
+    factory.registerElement("AggregateFunction", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr
     {
         if (children.empty())
             return std::make_shared<TypeMatcherAggregateFunction>();
@@ -1204,7 +1203,7 @@ void registerTypeMatchers()
     });
     /// Function: 0 args matches any lambda; (arg_list, return) matches a specific shape.
     /// Here `arg_list` must be a parenthesized matcher list passed as a single child.
-    factory.registerElement("Function", [](const TypeMatchers & children) -> TypeMatcherPtr
+    factory.registerElement("Function", [](const TypeMatchers & children) ->FunctionSignatures::TypeMatcherPtr
     {
         if (children.empty())
             return std::make_shared<TypeMatcherFunction>();

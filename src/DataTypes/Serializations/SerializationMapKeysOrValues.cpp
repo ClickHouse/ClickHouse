@@ -41,6 +41,8 @@ SerializationPtr SerializationMapKeysOrValues::create(const SerializationPtr & k
     return ISerialization::pooled(getHash(keys_or_values_serialization_, serialization_version_), [&] { return new SerializationMapKeysOrValues(keys_or_values_serialization_, serialization_version_); });
 }
 
+namespace
+{
 /// Deserialization state for the bucketed Map keys/values subcolumn.
 /// Mirrors the structure of `DeserializeBinaryBulkStateMap` but
 /// holds nested states for keys or values only (not the full Map).
@@ -67,7 +69,7 @@ struct DeserializeBinaryBulkStateMapKeysOrValuesWithBuckets : public ISerializat
         return new_state;
     }
 };
-
+}
 
 void SerializationMapKeysOrValues::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const

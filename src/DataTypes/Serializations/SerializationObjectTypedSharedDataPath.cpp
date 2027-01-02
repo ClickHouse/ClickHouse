@@ -32,6 +32,8 @@ SerializationObjectTypedSharedDataPath::SerializationObjectTypedSharedDataPath(
 {
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateObjectTypedSharedDataPath : public ISerialization::DeserializeBinaryBulkState
 {
     /// Shared by the readers of the column.
@@ -50,6 +52,7 @@ struct DeserializeBinaryBulkStateObjectTypedSharedDataPath : public ISerializati
         return new_state;
     }
 };
+}
 
 UInt128 SerializationObjectTypedSharedDataPath::getHash(
     const SerializationPtr & nested_,

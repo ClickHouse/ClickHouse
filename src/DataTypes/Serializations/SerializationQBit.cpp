@@ -3,7 +3,6 @@
 #include <Columns/ColumnQBit.h>
 #include <Columns/ColumnTuple.h>
 
-#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 #include <Formats/ParseError.h>
@@ -655,7 +654,7 @@ SerializationPtr SerializationQBit::create(const SerializationPtr & nested_, siz
 {
     if (!nested_->supportsPooling())
         return std::shared_ptr<ISerialization>(new SerializationQBit(nested_, element_size_, dimension_, stride_));
-    return ISerialization::pooled(
+    return pooled(
         getHash(nested_, element_size_, dimension_, stride_),
         [&] { return new SerializationQBit(nested_, element_size_, dimension_, stride_); });
 }

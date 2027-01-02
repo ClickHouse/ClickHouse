@@ -266,7 +266,7 @@ private:
     bool tryDeserializeVariantFromField(
         IColumn & column,
         const String & field,
-        std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
+        const std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> &try_deserialize_nested,
         const FormatSettings & settings) const;
 
     bool tryDeserializeTextQuotedImpl(IColumn & column, const String & field, const FormatSettings & settings) const;
@@ -277,8 +277,8 @@ private:
     bool tryDeserializeImpl(
         IColumn & column,
         const String & field,
-        std::function<bool(ReadBuffer &)> check_for_null,
-        std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
+        const std::function<bool(ReadBuffer &)> &check_for_null,
+        const std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> &try_deserialize_nested,
         const FormatSettings & settings) const;
 
     VariantTypes variant_types;

@@ -100,6 +100,8 @@ void SerializationObjectSharedData::SerializationVersion::checkVersion(UInt64 ve
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid version for Object shared data serialization: {}", version);
 }
 
+namespace
+{
 struct SerializeBinaryBulkStateObjectSharedData : public ISerialization::SerializeBinaryBulkState
 {
     ISerialization::SerializeBinaryBulkStatePtr map_state;
@@ -123,6 +125,7 @@ struct DeserializeBinaryBulkStateObjectSharedData : public ISerialization::Deser
         return new_state;
     }
 };
+}
 
 void SerializationObjectSharedData::enumerateStreams(
     ISerialization::EnumerateStreamsSettings & settings,

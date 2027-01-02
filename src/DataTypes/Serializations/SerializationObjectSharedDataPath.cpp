@@ -5,7 +5,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnObject.h>
 #include <Common/logger_useful.h>
-#include <Core/NamesAndTypes.h>
 
 namespace DB
 {
@@ -70,6 +69,8 @@ SerializationPtr SerializationObjectSharedDataPath::create(const SerializationPt
         [&] { return new SerializationObjectSharedDataPath(nested_, serialization_version_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, bucket); });
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateObjectSharedDataPath : public ISerialization::DeserializeBinaryBulkState
 {
     ISerialization::DeserializeBinaryBulkStatePtr map_state;
@@ -84,7 +85,7 @@ struct DeserializeBinaryBulkStateObjectSharedDataPath : public ISerialization::D
         return new_state;
     }
 };
-
+}
 
 void SerializationObjectSharedDataPath::enumerateStreams(
     ISerialization::EnumerateStreamsSettings & settings,

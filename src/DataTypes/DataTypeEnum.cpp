@@ -254,13 +254,15 @@ static void checkASTStructure(const ASTPtr & child)
                         "'name' = number, where name is string literal and number is an integer");
 }
 
+namespace
+{
 struct EnumElementLiterals
 {
     const ASTLiteral * name_literal = nullptr;
     const ASTLiteral * value_literal = nullptr;
 };
 
-static EnumElementLiterals getEnumElementLiterals(const ASTPtr & child)
+EnumElementLiterals getEnumElementLiterals(const ASTPtr & child)
 {
     checkASTStructure(child);
 
@@ -280,7 +282,7 @@ static EnumElementLiterals getEnumElementLiterals(const ASTPtr & child)
     return {name_literal, value_literal};
 }
 
-static std::vector<UInt8> autoAssignNumberForEnum(const ASTPtr & arguments, bool allow_relative)
+std::vector<UInt8> autoAssignNumberForEnum(const ASTPtr & arguments, bool allow_relative)
 {
     Int64 literal_child_assign_num = 1;
     ASTs assign_number_child;
@@ -342,7 +344,7 @@ static std::vector<UInt8> autoAssignNumberForEnum(const ASTPtr & arguments, bool
 }
 
 template <typename DataTypeEnum>
-static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bool auto_assign = true, std::vector<UInt8> relative_flags = {})
+DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bool auto_assign = true, std::vector<UInt8> relative_flags = {})
 {
     if (!arguments || arguments->children.empty())
         throw Exception(ErrorCodes::EMPTY_DATA_PASSED, "Enum data type cannot be empty");
@@ -350,7 +352,7 @@ static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bo
     typename DataTypeEnum::Values values;
     values.reserve(arguments->children.size());
 
-    using FieldType = typename DataTypeEnum::FieldType;
+    using FieldType = DataTypeEnum::FieldType;
 
     if (auto_assign)
         relative_flags = autoAssignNumberForEnum(arguments, is_add);
@@ -384,7 +386,7 @@ static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bo
     return make_intrusive<DataTypeEnum>(values, is_add, std::move(relative_flags));
 }
 
-static DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
+DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
 {
     if (!arguments || arguments->children.empty())
         throw Exception(ErrorCodes::EMPTY_DATA_PASSED, "Enum data type cannot be empty");
@@ -412,7 +414,7 @@ static DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
 
     return createExact<DataTypeEnum8>(arguments, is_add, false /*auto_assign*/, std::move(relative_flags));
 }
-
+}
 // Used by ADD ENUM VALUES
 template <typename TypeBase>
 DataTypePtr mergeEnumTypes(const DataTypeEnum<TypeBase> & base, const DataTypeEnum<TypeBase> & add)

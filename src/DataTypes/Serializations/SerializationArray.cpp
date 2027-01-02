@@ -381,7 +381,7 @@ void SerializationArray::serializeOffsetsBinaryBulk(
     const IColumn & offsets_column,
     size_t offset,
     size_t limit,
-    ISerialization::SerializeBinaryBulkSettings & settings)
+    const SerializeBinaryBulkSettings & settings)
 {
     if (auto * stream = settings.getter(settings.path))
         serializeOffsetsBinaryBulk(offsets_column, offset, limit, *stream, settings.position_independent_encoding);
@@ -437,8 +437,8 @@ void SerializationArray::serializeBinaryBulkWithMultipleStreams(
 bool SerializationArray::deserializeOffsetsBinaryBulk(
     IColumn & offsets_column,
     size_t limit,
-    ISerialization::DeserializeBinaryBulkSettings & settings,
-    ISerialization::SubstreamsCache * cache)
+    const DeserializeBinaryBulkSettings & settings,
+    SubstreamsCache * cache)
 {
     if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
     {
@@ -486,8 +486,8 @@ bool SerializationArray::deserializeOffsetsBinaryBulk(
 size_t SerializationArray::deserializeOffsetsBinaryBulkAndGetNestedLimit(
     IColumn & offsets_column,
     size_t limit,
-    ISerialization::DeserializeBinaryBulkSettings & settings,
-    ISerialization::SubstreamsCache * cache)
+    const DeserializeBinaryBulkSettings & settings,
+    SubstreamsCache * cache)
 {
     const auto & offsets_data = assert_cast<const ColumnArray::ColumnOffsets &>(offsets_column).getData();
     size_t prev_last_offset = offsets_data.back();

@@ -69,17 +69,6 @@ void reserveOrThrowTooManyTypes(Container & container, size_t num_types)
     container.reserve(std::min(num_types, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS));
 }
 
-}
-
-UInt128 SerializationDynamic::getHash(size_t max_dynamic_types_, const SerializationInfoSettings & serialization_info_settings_)
-{
-    SipHash hash;
-    hash.update("Dynamic");
-    hash.update(max_dynamic_types_);
-    serialization_info_settings_.updateHash(hash);
-    return hash.get128();
-}
-
 struct SerializeBinaryBulkStateDynamic : public ISerialization::SerializeBinaryBulkState
 {
     SerializationDynamic::SerializationVersion structure_version;
@@ -128,6 +117,16 @@ struct DeserializeBinaryBulkStateDynamic : public ISerialization::DeserializeBin
         return new_state;
     }
 };
+}
+
+UInt128 SerializationDynamic::getHash(size_t max_dynamic_types_, const SerializationInfoSettings & serialization_info_settings_)
+{
+    SipHash hash;
+    hash.update("Dynamic");
+    hash.update(max_dynamic_types_);
+    serialization_info_settings_.updateHash(hash);
+    return hash.get128();
+}
 
 void SerializationDynamic::enumerateStreams(
     EnumerateStreamsSettings & settings,
@@ -593,7 +592,7 @@ void SerializationDynamic::serializeBinaryBulkWithMultipleStreamsAndCountTotalSi
     size_t offset,
     size_t limit,
     SerializeBinaryBulkSettings & settings,
-    SerializeBinaryBulkStatePtr & state,
+    const SerializeBinaryBulkStatePtr & state,
     size_t & total_size_of_variants) const
 {
     const auto & column_dynamic = assert_cast<const ColumnDynamic &>(column);
@@ -785,7 +784,7 @@ void SerializationDynamic::serializeBinary(const IColumn & column, size_t row_nu
     serializeBinary(assert_cast<const ColumnDynamic &>(column), row_num, ostr, settings);
 }
 
-void SerializationDynamic::serializeBinary(const ColumnDynamic & dynamic_column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+void SerializationDynamic::serializeBinary(const ColumnDynamic & dynamic_column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings)
 {
     /// See the comment in `deserializeBinary`: the nesting depth comes from the data.
     checkStackSize();
@@ -913,7 +912,7 @@ void SerializationDynamic::deserializeBinary(IColumn & column, ReadBuffer & istr
     deserializeBinary(assert_cast<ColumnDynamic &>(column), istr, settings);
 }
 
-void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, ReadBuffer & istr, const FormatSettings & settings) const
+void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, ReadBuffer & istr, const FormatSettings & settings)
 {
     /// See the comment in the Field overload: this is the same recursion on the column-building path.
     checkStackSize();

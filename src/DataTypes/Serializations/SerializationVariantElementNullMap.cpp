@@ -16,6 +16,8 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateVariantElementNullMap : public ISerialization::DeserializeBinaryBulkState
 {
     ISerialization::DeserializeBinaryBulkStatePtr discriminators_state;
@@ -27,7 +29,7 @@ struct DeserializeBinaryBulkStateVariantElementNullMap : public ISerialization::
         return new_state;
     }
 };
-
+}
 
 UInt128 SerializationVariantElementNullMap::getHash(const String & variant_element_name_, ColumnVariant::Discriminator variant_discriminator_, size_t num_variants_)
 {

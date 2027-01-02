@@ -55,7 +55,7 @@ namespace
 
         explicit TupleSource(Tuple & tuple_) : tuple(tuple_)
         {
-            const size_t expected_size = Registry::getPayloadElements().size() + 1;
+            constexpr size_t expected_size = Registry::getPayloadElements().size() + 1;
             if (tuple.tupleSize() != expected_size)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "A tuple of histogram samples must have {} elements, got {}: {}",
                     expected_size, tuple.tupleSize(), tuple.getName());

@@ -41,7 +41,6 @@ ReturnType readTimeSecondsText(time_t & x, ReadBuffer & istr, const FormatSettin
     x = static_cast<time_t>(std::clamp(seconds, -max_time_seconds, max_time_seconds));
     return ReturnType(true);
 }
-
 }
 
 inline void readTimeText(
@@ -69,6 +68,7 @@ inline bool tryReadTimeText(
     x = std::max<time_t>(0, x);
     return res;
 }
+
 
 SerializationTime::SerializationTime(const DataTypeTime & /*time_type*/)
 {

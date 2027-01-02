@@ -155,7 +155,8 @@ private:
         const ISerialization * serialization);
 
     void addVariantToPath(SubstreamPath & path) const;
-    void removeVariantFromPath(SubstreamPath & path) const;
+
+    static void removeVariantFromPath(SubstreamPath & path);
 };
 
 }

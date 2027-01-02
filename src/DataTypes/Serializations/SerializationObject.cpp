@@ -162,6 +162,8 @@ void SerializationObject::SerializationVersion::checkVersion(UInt64 version, boo
             version);
 }
 
+namespace
+{
 struct SerializeBinaryBulkStateObject: public ISerialization::SerializeBinaryBulkState
 {
     SerializationObject::SerializationVersion serialization_version;
@@ -220,6 +222,7 @@ struct DeserializeBinaryBulkStateObject : public ISerialization::DeserializeBina
         return new_state;
     }
 };
+}
 
 void SerializationObject::enumerateStreams(EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {

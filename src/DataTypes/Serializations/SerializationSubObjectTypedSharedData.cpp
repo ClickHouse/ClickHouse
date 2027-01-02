@@ -27,6 +27,8 @@ SerializationSubObjectTypedSharedData::SerializationSubObjectTypedSharedData(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Sub-object {} of the typed shared data of Object has no paths", paths_prefix);
 }
 
+namespace
+{
 struct DeserializeBinaryBulkStateSubObjectTypedSharedData : public ISerialization::DeserializeBinaryBulkState
 {
     /// Shared by the readers of the column.
@@ -44,6 +46,7 @@ struct DeserializeBinaryBulkStateSubObjectTypedSharedData : public ISerializatio
         return new_state;
     }
 };
+}
 
 UInt128 SerializationSubObjectTypedSharedData::getHash(
     const String & paths_prefix_, const SharedTypedPaths & paths_, size_t first_path_index_, size_t num_paths_)
@@ -66,7 +69,7 @@ SerializationPtr SerializationSubObjectTypedSharedData::create(
         return std::shared_ptr<ISerialization>(
             new SerializationSubObjectTypedSharedData(paths_prefix_, std::move(paths_), first_path_index_, num_paths_));
 
-    return ISerialization::pooled(
+    return pooled(
         getHash(paths_prefix_, paths_, first_path_index_, num_paths_),
         [&] { return new SerializationSubObjectTypedSharedData(paths_prefix_, std::move(paths_), first_path_index_, num_paths_); });
 }

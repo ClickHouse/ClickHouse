@@ -68,10 +68,10 @@ constexpr size_t MAX_ARRAY_SIZE = 1000000;
 /// In future we can introduce more arguments in the JSON data type definition.
 /// To support such changes, use versioning in the serialization of JSON type.
 /// Version 1 adds a flags byte after each typed path name. It is written only for types with SHARED paths.
-const UInt8 TYPE_JSON_SERIALIZATION_VERSION = 0;
-const UInt8 TYPE_JSON_SERIALIZATION_VERSION_WITH_TYPED_PATH_FLAGS = 1;
+constexpr UInt8 TYPE_JSON_SERIALIZATION_VERSION = 0;
+constexpr UInt8 TYPE_JSON_SERIALIZATION_VERSION_WITH_TYPED_PATH_FLAGS = 1;
 /// Flags of a typed path in version 1. Other bits are reserved.
-const UInt8 TYPED_PATH_FLAG_SHARED = 0x1;
+constexpr UInt8 TYPED_PATH_FLAG_SHARED = 0x1;
 
 BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type)
 {

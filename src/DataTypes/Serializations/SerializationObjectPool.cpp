@@ -28,6 +28,8 @@ namespace SerializationObjectPool
 static constexpr size_t NUM_SHARDS = 64;
 static_assert((NUM_SHARDS & (NUM_SHARDS - 1)) == 0, "NUM_SHARDS must be a power of two");
 
+namespace
+{
 struct alignas(CH_CACHE_LINE_SIZE) Shard
 {
     using SerializationMap = AbslFlatHashMap<UInt128, std::weak_ptr<const ISerialization>>;
@@ -36,6 +38,7 @@ struct alignas(CH_CACHE_LINE_SIZE) Shard
     SharedMutex mutex;
     SerializationMap map TSA_GUARDED_BY(mutex);
 };
+}
 
 using Pool = std::array<Shard, NUM_SHARDS>;
 
