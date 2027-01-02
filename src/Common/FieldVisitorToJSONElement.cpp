@@ -126,7 +126,7 @@ String FieldVisitorToJSONElement::operator() (const Object & x) const
         if (it != x.begin())
             wb << ", ";
 
-        writeDoubleQuoted(it->first, wb);
+        writeJSONStringWithSlashEscaping(it->first, wb, /*escape_forward_slashes=*/false);
         wb << ": " << applyVisitor(*this, it->second);
     }
     wb << '}';

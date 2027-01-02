@@ -43,3 +43,5 @@
 {"a":{"b":42}}	{'a.b':'Int64'}
 {"a":[{"b":42}]}	{'a':'Array(JSON(max_dynamic_types=0, max_dynamic_paths=256))'}
 {"a":[1,"str",[1]]}	{'a':'Tuple(Nullable(Int64), Nullable(String), Array(Nullable(Int64)))'}
+1
+1
