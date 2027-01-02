@@ -3495,12 +3495,40 @@ UnorderedMapWithMemoryTracking<Int64, DictionaryUses> RecordBatchDecoder::collec
     return uses;
 }
 
+namespace
+{
+
+/// Whether a field of this kind is a struct or can have a struct below it (see `RecordBatchDecoder::collectVisibilityOnlyStructs`).
+bool canHaveStruct(TypeKind kind)
+{
+    switch (kind)
+    {
+        case TypeKind::List:
+        case TypeKind::LargeList:
+        case TypeKind::FixedSizeList:
+        case TypeKind::ListView:
+        case TypeKind::LargeListView:
+        case TypeKind::Map:
+        case TypeKind::Struct:
+        case TypeKind::RunEndEncoded:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}
+
 RecordBatchDecoder::VisibilityOnlyStructs RecordBatchDecoder::collectVisibilityOnlyStructs(
     const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields, const RequestedTypes * target_types_) const
 {
     VisibilityOnlyStructs result;
     for (const ArrowField & field : schema.fields)
     {
+        /// A field without structs has no null map to drop: skip it before the lookups, which would otherwise be
+        /// repeated for every field of a wide schema.
+        if (!canHaveStruct(field.type.kind))
+            continue;
         /// The same kept-field test and starting position as `decodeBatch`.
         if (keep_top_level_fields && !keep_top_level_fields->contains(normalizedName(field.name)))
             continue;
@@ -3517,6 +3545,8 @@ void RecordBatchDecoder::collectVisibilityOnlyStructs(
     const ArrowField & field, const DataTypePtr & target_hint, const String & path, size_t list_depth,
     const RequestedTypes * lookup_types, const String & position, UnorderedSetWithMemoryTracking<String> & positions) const
 {
+    if (!canHaveStruct(field.type.kind))
+        return;
     /// The hints, paths and list depths are those of decoding, as in `collectDictionaryUses`.
     const DataTypePtr effective_hint = resolveHint(target_hint, path, list_depth, lookup_types);
     /// The declared nullability is not checked: a field declared non-nullable is decoded as a nullable one when
@@ -3713,16 +3743,6 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
         return types;
     }
 
-    /// The top-level fields the reader decodes: those a header column, or the part of its name before the first
-    /// dot or another dot, names case-insensitively (see `ArrowIPCBlockInputFormat::prepareReader`).
-    UnorderedSetWithMemoryTracking<String> kept_top_level_fields;
-    for (const auto & column : header)
-    {
-        kept_top_level_fields.insert(normalizedName(column.name));
-        for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(column.name))
-            kept_top_level_fields.insert(normalizedName(String(table_name)));
-    }
-
     /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them, with the decoded fields
     /// at each of them and the number of lists above each field.
     struct FieldAtPath
@@ -3775,10 +3795,10 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     FieldSet top_level_fields;
     /// The fields below each top-level field, apart for each of them: the paths of the fields of a struct `t` and of
     /// a separate top-level field `t.s` can overlap (`t.s.size`), and a name bound through the root `t` must only
-    /// find the fields below `t`, as `ArrowIPC::buildChunk` extracts it from `t`.
+    /// find the fields below `t`, as `ArrowIPC::buildChunk` extracts it from `t`. A top-level field that cannot have
+    /// fields below it has no entry, so that a wide schema of plain fields costs no set for each of them.
     UnorderedMapWithMemoryTracking<String, FieldSet> nested_fields_by_root;
-    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<FieldAtPath>> decoded_fields;
-    auto collect = [&](this auto && self, const ArrowType & type, const String & path, size_t list_depth, bool decoded, FieldSet & nested_fields) -> void
+    auto collect = [&](this auto && self, const ArrowType & type, const String & path, size_t list_depth, FieldSet & nested_fields) -> void
     {
         switch (type.kind)
         {
@@ -3788,21 +3808,19 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             case TypeKind::ListView:
             case TypeKind::LargeListView:
             case TypeKind::Map:
-                self(type.children.at(0).type, path, list_depth + 1, decoded, nested_fields);
+                self(type.children.at(0).type, path, list_depth + 1, nested_fields);
                 break;
             case TypeKind::Struct:
                 for (size_t i = 0; i < type.children.size(); ++i)
                 {
                     String child_path = structFieldPath(path, type, i);
-                    if (decoded)
-                        decoded_fields[child_path].push_back({&type.children[i], list_depth});
-                    self(type.children[i].type, child_path, list_depth, decoded, nested_fields);
+                    self(type.children[i].type, child_path, list_depth, nested_fields);
                     nested_fields.field_by_path.try_emplace(child_path, FieldAtPath{&type.children[i], list_depth});
                     nested_fields.fields.insert(std::move(child_path));
                 }
                 break;
             case TypeKind::RunEndEncoded:
-                self(type.children.at(1).type, path, list_depth, decoded, nested_fields);
+                self(type.children.at(1).type, path, list_depth, nested_fields);
                 break;
             default:
                 break;
@@ -3810,16 +3828,67 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     };
     for (const ArrowField & field : schema.fields)
     {
-        const bool decoded = kept_top_level_fields.contains(normalizedName(field.name));
         top_level_fields.fields.insert(field.name);
-        if (decoded)
+        if (canHaveStruct(field.type.kind))
+            collect(field.type, field.name, 0, nested_fields_by_root[field.name]);
+    }
+
+    /// The decoded fields at each path, with the number of lists above each field: only the paths requested with
+    /// several types need them, so they are collected on the first such path.
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<FieldAtPath>> decoded_fields;
+    bool decoded_fields_collected = false;
+    auto collect_decoded = [&](this auto && self, const ArrowType & type, const String & path, size_t list_depth) -> void
+    {
+        switch (type.kind)
         {
+            case TypeKind::List:
+            case TypeKind::LargeList:
+            case TypeKind::FixedSizeList:
+            case TypeKind::ListView:
+            case TypeKind::LargeListView:
+            case TypeKind::Map:
+                self(type.children.at(0).type, path, list_depth + 1);
+                break;
+            case TypeKind::Struct:
+                for (size_t i = 0; i < type.children.size(); ++i)
+                {
+                    String child_path = structFieldPath(path, type, i);
+                    decoded_fields[child_path].push_back({&type.children[i], list_depth});
+                    self(type.children[i].type, child_path, list_depth);
+                }
+                break;
+            case TypeKind::RunEndEncoded:
+                self(type.children.at(1).type, path, list_depth);
+                break;
+            default:
+                break;
+        }
+    };
+    auto get_decoded_fields = [&]() -> const UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<FieldAtPath>> &
+    {
+        if (decoded_fields_collected)
+            return decoded_fields;
+        /// The top-level fields the reader decodes: those a header column, or the part of its name before the first
+        /// dot or another dot, names case-insensitively (see `ArrowIPCBlockInputFormat::prepareReader`).
+        UnorderedSetWithMemoryTracking<String> kept_top_level_fields;
+        for (const auto & column : header)
+        {
+            kept_top_level_fields.insert(normalizedName(column.name));
+            for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(column.name))
+                kept_top_level_fields.insert(normalizedName(String(table_name)));
+        }
+        for (const ArrowField & field : schema.fields)
+        {
+            if (!kept_top_level_fields.contains(normalizedName(field.name)))
+                continue;
             /// The top-level field is the one a column of this name is taken from, so it goes first.
             auto & fields = decoded_fields[field.name];
             fields.insert(fields.begin(), FieldAtPath{&field, 0});
+            collect_decoded(field.type, field.name, 0);
         }
-        collect(field.type, field.name, 0, decoded, nested_fields_by_root[field.name]);
-    }
+        decoded_fields_collected = true;
+        return decoded_fields;
+    };
 
     /// The path of the field a column is read from, as `ArrowIPC::buildChunk` finds the column: the whole name as a
     /// top-level field, else a prefix of it up to a dot as a top-level field (the shortest one first, as
@@ -3840,7 +3909,15 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             if (!root)
                 continue;
             const String prefix = *root + ".";
-            FieldSet & nested_fields = nested_fields_by_root[*root];
+            const auto nested_it = nested_fields_by_root.find(*root);
+            if (nested_it == nested_fields_by_root.end())
+            {
+                /// No fields below the root: the rest names none of them.
+                if (!first_root_path)
+                    first_root_path = prefix + String(rest);
+                continue;
+            }
+            FieldSet & nested_fields = nested_it->second;
             /// A name spelled exactly as a subcolumn of the root is taken before any that differs from it only by
             /// case, as `NestedColumnExtractHelper` resolves it: `s.size` is the size of the string field `s`, not a
             /// field `S.size` of the same struct. A key lookup (`m.key_a`) is not declared by the type, so a field that
@@ -3958,8 +4035,9 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
         {
             merged = merged ? mergeDecodingRequirements(merged, type, case_insensitive) : type;
         };
-        auto fields_it = decoded_fields.find(path);
-        if (fields_it == decoded_fields.end())
+        const auto & decoded_fields_by_path = get_decoded_fields();
+        auto fields_it = decoded_fields_by_path.find(path);
+        if (fields_it == decoded_fields_by_path.end())
         {
             for (const auto & type : requested.shared_types)
                 merge(type);

@@ -99,6 +99,9 @@ private:
     /// `date32` mapped (at any nesting) to a numeric target is read as the raw `Int32` day number without
     /// the `Date32` range check, matching the Apache Arrow library reader's numeric type-hint behavior.
     ArrowIPC::RequestedTypes requested_field_target_types;
+    /// Whether `requested_field_target_types` and `dictionary_uses` are already bound for the current schema (the
+    /// file reader binds them before decoding the dictionaries), so that `prepareReader` does not bind them again.
+    bool requested_types_bound = false;
     /// The structs whose null maps the decoder keeps only for the post-decode conversion, by the top-level
     /// schema field they are decoded from (see `RecordBatchDecoder::collectVisibilityOnlyStructs`).
     ArrowIPC::RecordBatchDecoder::VisibilityOnlyStructs visibility_only_structs;

@@ -160,6 +160,7 @@ void ArrowIPCBlockInputFormat::prepareReader()
     auto normalize = [&](String s) -> String { if (case_insensitive) boost::to_lower(s); return s; };
     requested_top_level_fields.clear();
     visibility_only_structs.clear();
+    requested_types_bound = false;
     for (const auto & header_column : getPort().getHeader())
     {
         requested_top_level_fields.insert(normalize(header_column.name));
@@ -189,14 +190,17 @@ void ArrowIPCBlockInputFormat::prepareReader()
     /// Repeated column names were made unique by `parseSchema`.
     collectDictionaryFields(arrow_schema->fields);
     decoder = std::make_unique<ArrowIPC::RecordBatchDecoder>(*arrow_schema, format_settings, dictionaries);
-    requested_field_target_types = decoder->bindRequestedTypes(getPort().getHeader());
-
     /// Collect the dictionaries the requested columns reference and the field positions each one's values
     /// are decoded for; the stream reader skips the DictionaryBatch bodies of dictionaries used only by
-    /// unrequested columns. (The file reader has already computed and used this above, before
-    /// decoding its dictionaries up front; recomputing it here is cheap and keeps the stream path — whose
-    /// dictionaries are decoded lazily while reading — correct.)
-    dictionary_uses = decoder->collectDictionaryUses(&requested_top_level_fields, &requested_field_target_types);
+    /// unrequested columns. The file reader has already bound both above, before decoding its dictionaries
+    /// up front, from the same schema and header: binding them again would only repeat the work for every
+    /// requested column of every file.
+    if (!requested_types_bound)
+    {
+        requested_field_target_types = decoder->bindRequestedTypes(getPort().getHeader());
+        dictionary_uses = decoder->collectDictionaryUses(&requested_top_level_fields, &requested_field_target_types);
+        requested_types_bound = true;
+    }
     visibility_only_structs = decoder->collectVisibilityOnlyStructs(&requested_top_level_fields, &requested_field_target_types);
 
     prepared = true;
@@ -281,6 +285,7 @@ void ArrowIPCBlockInputFormat::prepareFileReader()
         auto temp_decoder = std::make_unique<ArrowIPC::RecordBatchDecoder>(*arrow_schema, format_settings, dictionaries);
         requested_field_target_types = temp_decoder->bindRequestedTypes(getPort().getHeader());
         dictionary_uses = temp_decoder->collectDictionaryUses(&requested_top_level_fields, &requested_field_target_types);
+        requested_types_bound = true;
         UnorderedSetWithMemoryTracking<Int64> base_dictionary_ids;
         for (const auto & block : footer.dictionary_blocks)
         {
