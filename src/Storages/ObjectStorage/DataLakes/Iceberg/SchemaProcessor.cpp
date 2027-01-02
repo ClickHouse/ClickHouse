@@ -2510,6 +2510,20 @@ ColumnMapper::Paths IcebergSchemaProcessor::collectIcebergOptionalPaths(Poco::JS
     return result;
 }
 
+ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergFieldIds(Poco::JSON::Array::Ptr schema)
+{
+    ColumnMapper::FieldIds result;
+    for (UInt32 i = 0; i < schema->size(); ++i)
+    {
+        auto current_object = schema->getObject(i);
+        if (current_object->has(Iceberg::f_type))
+            forEachFieldId(
+                current_object->get(Iceberg::f_type), current_object->getValue<Int64>(Iceberg::f_id),
+                [&](Int64 field_id, const Poco::Dynamic::Var &) { result.insert(field_id); });
+    }
+    return result;
+}
+
 ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergFieldIdsOfType(Poco::JSON::Array::Ptr schema, const String & type_name)
 {
     ColumnMapper::FieldIds result;
