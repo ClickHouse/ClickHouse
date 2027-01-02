@@ -5396,7 +5396,7 @@ class QueryResultElement extends HTMLElement
         }
         else
         {
-            text = value;
+            text = String(value);
             if (typeof(value) == 'string' && value.match(/^https?:\/\/\S+$/))
             {
                 is_link = true;
@@ -6885,7 +6885,8 @@ class QueryResultElement extends HTMLElement
                 /// detected from the original value (marked in `_renderCell`), not the rendered
                 /// glyph, so a real string value equal to the NULL glyph still gets a color.
                 if (cell.dataset.isNull !== undefined) { continue; }
-                const text = (cell.querySelector('.cell-content') || cell).innerText;
+                /// Expanding a `Map` or `JSON` cell changes its layout, not its category.
+                const text = cell._filterText;
                 if (text === '') { continue; }
                 const hue = this._hashHue(text);
                 cell.style.background = `oklch(var(--viz-cell-lightness) var(--viz-cell-chroma) ${hue})`;
@@ -7111,7 +7112,7 @@ class QueryResultElement extends HTMLElement
                 /// selecting one emphasizes nothing. NULL is detected from the original value marked
                 /// in `_renderCell`, not the rendered glyph, so a real string value equal to the NULL
                 /// glyph is still a category.
-                const text = (cell.querySelector('.cell-content') || cell).innerText;
+                const text = cell._filterText;
                 if (cell.dataset.isNull === undefined && text !== '')
                 {
                     col_idx = idx;
@@ -7146,8 +7147,7 @@ class QueryResultElement extends HTMLElement
             /// A real NULL peer must not match a real string equal to the NULL glyph, so exclude
             /// NULL cells from grouping just like `_applyColumnColor` does. Empty cells never match
             /// here because `active_text` is guaranteed non-empty above.
-            const target = c.querySelector('.cell-content') || c;
-            this._setCellEmphasis(c, c !== cell && c.dataset.isNull === undefined && target.innerText === active_text);
+            this._setCellEmphasis(c, c !== cell && c.dataset.isNull === undefined && c._filterText === active_text);
         }
         this._emphasized_col_idx = col_idx;
         this._emphasized_value = active_text;
@@ -19707,10 +19707,10 @@ function escapeHTML(s) {
 /// columns also accept ClickHouse's single-quoted strings, non-string keys, tuples and special scalars.
 function prettyPrintJSON(json, isMap = false)
 {
-    const fragment = document.createDocumentFragment();
+    let fragment;
     /// Plain text is accumulated and flushed as one node before each highlighted span, so the
     /// punctuation and indentation between two spans make a single text node rather than several.
-    let pending = '';
+    let pending;
     const flush = () =>
     {
         if (pending) { fragment.appendChild(document.createTextNode(pending)); pending = ''; }
@@ -19725,62 +19725,56 @@ function prettyPrintJSON(json, isMap = false)
         fragment.appendChild(span);
     };
 
-    let pos = 0;
-    const fail = () => { throw new SyntaxError(`Invalid ${isMap ? 'Map' : 'JSON'} at position ${pos}`); };
+    let pos;
     const skipSpace = () =>
     {
         while (pos < json.length && ' \t\n\r'.includes(json[pos])) { ++pos; }
     };
-    const expect = (c) =>
+    const consume = (c) =>
     {
         skipSpace();
-        if (json[pos] !== c) { fail(); }
+        if (json[pos] !== c) { return false; }
         ++pos;
+        return true;
     };
-    /// The grammar of the JSON scalars (RFC 8259), matched sticky at the current position.
+    /// `output_format_always_write_decimal_point_in_float_and_decimal` can produce `1.`
+    /// in ClickHouse text. JSON still requires a digit after the decimal point.
+    const number = isMap
+        ? /-?(?:inf|nan|(?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?)/y
+        : /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
     const scalars = [
         [/"(?:[^"\\\u0000-\u001F]|\\(?:["\\\/bfnrt]|u[0-9A-Fa-f]{4}))*"/y, 'json-string'],
-        [/-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y, 'json-number'],
-        [/true|false|null/y, 'json-literal'],
+        [number, 'json-number'],
+        [isMap ? /true|false|null|NULL/y : /true|false|null/y, 'json-literal'],
     ];
-    if (isMap)
-    {
-        scalars.push(
-            [/'(?:[^'\\]|\\.)*'/sy, 'json-string'],
-            [/-?inf|nan/y, 'json-number'],
-            [/NULL/y, 'json-literal'],
-        );
-    }
 
     const render = (indent, key = false) =>
     {
         skipSpace();
         const c = json[pos];
-        if (key && !isMap && c !== '"') { fail(); }
+        if (key && !isMap && c !== '"') { return false; }
         if (c === '{' || c === '[' || (isMap && c === '('))
         {
             const close = c === '{' ? '}' : c === '[' ? ']' : ')';
             ++pos;
             skipSpace();
-            if (json[pos] === close) { ++pos; text(c + close); return; }
+            if (json[pos] === close) { ++pos; text(c + close); return true; }
             const inner = indent + '  ';
             text(c + '\n' + inner);
             for (;;)
             {
                 if (c === '{')
                 {
-                    render(inner, true);
-                    expect(':');
+                    if (!render(inner, true) || !consume(':')) { return false; }
                     text(': ');
                 }
-                render(inner);
-                skipSpace();
-                if (json[pos] !== ',') { break; }
-                ++pos;
+                if (!render(inner)) { return false; }
+                if (!consume(',')) { break; }
                 text(',\n' + inner);
             }
-            expect(close);
+            if (!consume(close)) { return false; }
             text('\n' + indent + close);
+            return true;
         }
         else
         {
@@ -19791,15 +19785,31 @@ function prettyPrintJSON(json, isMap = false)
                 if (!match) { continue; }
                 pos = re.lastIndex;
                 token(key ? 'json-key' : cls, match[0]);
-                return;
+                return true;
             }
-            fail();
+            return false;
         }
     };
 
-    render('');
-    skipSpace();
-    if (pos !== json.length) { fail(); }
+    const renderValue = (quotedString) =>
+    {
+        fragment = document.createDocumentFragment();
+        pending = '';
+        pos = 0;
+        if (quotedString) { scalars.push([quotedString, 'json-string']); }
+        const parsed = render('');
+        if (quotedString) { scalars.pop(); }
+        skipSpace();
+        return parsed && pos === json.length;
+    };
+
+    /// `output_format_values_escape_quote_with_quote` doubles apostrophes and leaves
+    /// backslashes literal. The cell carries no flag for it, and an empty string looks
+    /// like a doubled quote. Require one quoting convention to parse the whole value.
+    const valid = isMap
+        ? renderValue(/'(?:[^'\\]|\\.)*'/sy) || renderValue(/'(?:[^']|'')*'/y)
+        : renderValue();
+    if (!valid) { throw new SyntaxError(`Invalid ${isMap ? 'Map' : 'JSON'} at position ${pos}`); }
     flush();
     return fragment;
 }

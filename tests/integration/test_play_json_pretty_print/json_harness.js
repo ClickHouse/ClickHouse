@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /// Executable regression harness for the pretty-printing of selected `JSON` and `Map` cells in `/play`.
 ///
-/// Runs the REAL `prettyPrintJSON` extracted from the served `play.html` against a minimal stand-in for
-/// the three `document` methods it uses, and asserts the contracts the selected-cell view rests on:
+/// Runs `prettyPrintJSON` and the categorical coloring methods extracted from the served `play.html`
+/// against a minimal stand-in for the DOM, and asserts the contracts the selected-cell view rests on:
 ///
 ///  - the layout: two-space indentation, one member or element per line, `{}` / `[]` kept compact,
 ///    and nothing but whitespace changed - the text of the output, stripped of the whitespace outside
@@ -12,7 +12,8 @@
 ///    come out exactly as they went in (a round trip through `JSON.parse` changes every one of them);
 ///  - the highlighting: keys, strings, numbers and literals are the spans the stylesheet colors, and
 ///    the punctuation stays plain text;
-///  - ClickHouse text syntax is accepted for `Map` cells while `JSON` parsing stays strict.
+///  - ClickHouse text syntax is accepted for `Map` cells while `JSON` parsing stays strict;
+///  - expanding a cell preserves its category and the emphasis on its matching peers.
 ///
 /// Driven by `test.py` inside the `clickhouse/mysql-js-client` container (node:22-alpine),
 /// against the `/play` page served by a real ClickHouse server. Can also be run standalone
@@ -75,6 +76,34 @@ function compact(json) {
     return json.replace(/"(?:[^"\\]|\\.)*"|\s+/g, m => (m[0] === '"' ? m : ''));
 }
 
+function checkCategoricalColor(js, compactText, expandedText) {
+    const start = js.indexOf('class QueryResultElement extends HTMLElement');
+    const end = js.indexOf("customElements.define('query-result'", start);
+    if (start < 0 || end < 0) throw new Error('QueryResultElement not found in the page script');
+    const proto = vm.runInNewContext(js.slice(start, end) + '\nQueryResultElement.prototype', { HTMLElement: class {} });
+    const table = Object.create(proto);
+    const cell = (value, innerText) => {
+        const content = { innerText, style: {} };
+        return { cellIndex: 1, _filterText: value, dataset: {}, style: {}, querySelector: () => content };
+    };
+    const selected = cell(compactText, expandedText);
+    const peer = cell(compactText, compactText);
+    const other = cell('{}', '{}');
+    const rows = [selected, peer, other].map(td => ({ cells: [null, td] }));
+    table._dataTable = { tHead: {}, tBodies: [{ rows }] };
+    table._header = [{ name: 'm' }];
+    table._current_selected_cell = selected;
+    table._emphasized_col_idx = null;
+    table._effectiveColorMode = () => 'categorical';
+
+    table._applyColumnColor('m', 1);
+    table._refreshCategoricalEmphasis();
+    check('categorical', 'recoloring keeps equal cells the same color',
+        selected.style.background === peer.style.background && peer.style.background !== other.style.background, true);
+    check('categorical', 'only the matching peer is emphasized',
+        [selected, peer, other].map(td => td.querySelector('.cell-content').style.fontWeight), ['', '600', '']);
+}
+
 async function main() {
     const src = process.argv[2];
     if (!src) {
@@ -89,7 +118,8 @@ async function main() {
     } else {
         html = fs.readFileSync(src, 'utf8');
     }
-    const prettyPrintJSON = extractPrettyPrinter(extractScript(html));
+    const js = extractScript(html);
+    const prettyPrintJSON = extractPrettyPrinter(js);
     const pretty = (json) => textOf(prettyPrintJSON(json));
 
     /// Contract 1: the layout.
@@ -124,7 +154,7 @@ async function main() {
 
     /// Contract 4: the ClickHouse syntax accepted for a Map must not leak into JSON.
     for (const json of ['', '{', '{"a":1,}', '[1 2]', '{"a" 1}', '01', 'nul', 'NaN', '{"a":1}x', '"\t"', '{a:1}',
-        "{'k':1}", '{1:2}', '{"k":NULL}', '(1,2)']) {
+        "{'k':1}", '{1:2}', '{"k":NULL}', '(1,2)', '{"k":1.}', '1.e2', "{'k':'it''s'}"]) {
         let threw = false;
         try { prettyPrintJSON(json); } catch (e) { threw = e instanceof SyntaxError || e.name === 'SyntaxError'; }
         check('invalid', `${JSON.stringify(json)} throws a SyntaxError`, threw, true);
@@ -132,6 +162,21 @@ async function main() {
 
     /// The default `JSONCompactStrings…` format sends `Map` cells in ClickHouse text syntax.
     const map = (value) => prettyPrintJSON(value, true);
+    const compactMap = "{'k':1}";
+    checkCategoricalColor(js, compactMap, textOf(map(compactMap)));
+    check('map', 'a decimal point without fractional digits stays part of the number',
+        spansOf(map("{'k':[1.,-2.,1.25,3.e+4]}")),
+        [
+            ['json-key', "'k'"], ['json-number', '1.'], ['json-number', '-2.'],
+            ['json-number', '1.25'], ['json-number', '3.e+4'],
+        ]);
+    check('map', 'doubled quotes and literal backslashes in keys and values',
+        textOf(map("{'key\\':'it''s','end':['\\','a\\''b','']}")),
+        "{\n  'key\\': 'it''s',\n  'end': [\n    '\\',\n    'a\\''b',\n    ''\n  ]\n}");
+    check('map', 'a trailing literal backslash without any doubled quotes',
+        textOf(map("{'k':'ends\\'}")), "{\n  'k': 'ends\\'\n}");
+    check('map', 'an empty string does not imply doubled-quote escaping',
+        textOf(map("{'k':['','it\\'s','ends\\\\']}")), "{\n  'k': [\n    '',\n    'it\\'s',\n    'ends\\\\'\n  ]\n}");
     check('map', 'escaped delimiters, repeated keys and exact integers',
         textOf(map("{'it\\'s,}':9007199254740993,'it\\'s,}':'a\\\\b'}")),
         "{\n  'it\\'s,}': 9007199254740993,\n  'it\\'s,}': 'a\\\\b'\n}");
