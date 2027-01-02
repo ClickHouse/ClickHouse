@@ -1,0 +1,9 @@
+1
+1	\N
+2	0.01953125
+L2DistanceTransposed	(QBit, Array(NativeNumber | BFloat16), const UInt8, [const UInt]) -> Float64 OR (FixedString, ..., UInt, Array) -> Float64
+L2DistanceTransposedQuantized	(QBit, Array(NativeNumber | BFloat16), const UInt8, [const UInt]) -> Float64 OR (FixedString, ..., UInt, Array) -> Float64
+cosineDistanceTransposed	(QBit, Array(NativeNumber | BFloat16), const UInt8, [const UInt]) -> Float64 OR (FixedString, ..., UInt, Array) -> Float64
+cosineDistanceTransposedQuantized	(QBit, Array(NativeNumber | BFloat16), const UInt8, [const UInt]) -> Float64 OR (FixedString, ..., UInt, Array) -> Float64
+dotProductTransposed	(QBit, Array(NativeNumber | BFloat16), const UInt8, [const UInt]) -> Float64 OR (FixedString, ..., UInt, Array) -> Float64
+dotProductTransposedQuantized	(QBit, Array(NativeNumber | BFloat16), const UInt8, [const UInt]) -> Float64 OR (FixedString, ..., UInt, Array) -> Float64

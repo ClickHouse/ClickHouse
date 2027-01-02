@@ -361,14 +361,14 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     /// Two call shapes:
-    ///   `<Kernel>DistanceTransposed(qbit, ref_vec, precision)`             — 3 args
+    ///   `<Kernel>DistanceTransposed(qbit, ref_vec, precision[, used_dims])` — 3 or 4 args
     ///   `<Kernel>DistanceTransposed(vec.1, ..., vec.p, qbit_size, ref_vec)` — 2 + p args
     /// The second shape is an internal compiler-generated optimisation and
     /// is not normally written by users; the runtime validates the exact
     /// shape and the QBit/element types. Result is always `Float64`.
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(QBit, Array, const UInt8) -> Float64"
+        return "(QBit, Array(NativeNumber | BFloat16), const UInt8, [const UInt]) -> Float64"
                " OR (FixedString, ..., UInt, Array) -> Float64";
     }
 
@@ -416,6 +416,15 @@ public:
 
         if (!first_arg_type)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Second argument of function {} must be an Array", getName());
+
+        /// The same element types as in the non-transposed distance functions.
+        if (const WhichDataType which_element(first_arg_type->getNestedType());
+            !which_element.isNativeNumber() && !which_element.isBFloat16())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Second argument of function {} must be an Array of native numbers or BFloat16, got {}",
+                getName(),
+                arguments[1].type->getName());
 
         /// Check that precision (third argument) is valid
         const auto & precision_col = arguments[2];
