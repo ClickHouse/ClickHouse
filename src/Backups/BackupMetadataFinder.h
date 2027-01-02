@@ -102,6 +102,10 @@ protected:
     {
         ASTPtr create_table_query;
         String create_table_query_str;
+        /// The table function of `CREATE TABLE ... AS f(...)` as this `RESTORE` created the table with it, with the values of
+        /// the arguments (see `ITableFunction::evaluateArgumentsOfTableDefinition`), on this host or on another replica of
+        /// a `Replicated` database.
+        ASTPtr created_table_function;
         bool is_predefined_table = false;
         bool has_data = false;
         String data_path_in_backup;

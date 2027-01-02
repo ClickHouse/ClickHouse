@@ -7,6 +7,7 @@
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/StorageXDBC.h>
@@ -57,11 +58,14 @@ class ITableFunctionXDBC : public ITableFunction
 
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
     void startBridgeIfNot(ContextPtr context) const;
 
     String connection_string;
     String schema_name;
     String remote_table_name;
+    bool is_named_collection = false;
     mutable BridgeHelperPtr helper;
 };
 
@@ -123,6 +127,8 @@ void ITableFunctionXDBC::parseArguments(const ASTPtr & ast_function, ContextPtr 
 
     if (auto named_collection = tryGetNamedCollectionWithOverrides(ast_function->children.at(0)->children, context, xdbcSecretArguments()))
     {
+        is_named_collection = true;
+
         if (Poco::toLower(getName()) == "jdbc")
         {
             validateNamedCollection<>(*named_collection, {"datasource"}, {"schema", "external_database",
@@ -180,6 +186,17 @@ void ITableFunctionXDBC::parseArguments(const ASTPtr & ast_function, ContextPtr 
             remote_table_name = args[1]->as<ASTLiteral &>().value.safeGet<String>();
         }
     }
+}
+
+ASTPtr ITableFunctionXDBC::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// In a named collection the engine requires the database and the table, which the function takes as optional.
+    if (!columns_inferred_from_this_call || is_named_collection)
+        return nullptr;
+
+    return makeTableEngineDefinition(
+        getEngineNameForAccessCheck(),
+        {make_intrusive<ASTLiteral>(connection_string), make_intrusive<ASTLiteral>(schema_name), make_intrusive<ASTLiteral>(remote_table_name)});
 }
 
 void ITableFunctionXDBC::startBridgeIfNot(ContextPtr context) const

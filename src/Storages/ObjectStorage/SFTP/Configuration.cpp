@@ -392,7 +392,10 @@ void SFTPStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool w
     if (with_structure)
     {
         if (args.size() > 2)
+        {
             structure = checkAndGetLiteralArgument<String>(args[2], "structure");
+            structure_argument_position = 2;
+        }
         if (args.size() > 3)
             compression_method = checkAndGetLiteralArgument<String>(args[3], "compression_method");
     }
