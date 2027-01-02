@@ -177,15 +177,42 @@ public:
                     static_cast<int>(str_len),
                     true, result_lang_top3, pc, bytes, &is_reliable);
 
+                /// CLD2 may return distinct languages (e.g. zh and zh-Hant) that codeISO collapses to the same code.
+                /// Merge their probabilities so the resulting Map does not contain duplicate keys.
+                std::string_view merged_codes[top_N];
+                int32_t merged_percents[top_N]{};
+                size_t merged_size{};
+
                 for (size_t j = 0; j < top_N; ++j)
                 {
                     if (pc[j] == 0)
                         break;
 
                     auto res_str = FunctionDetectLanguageImpl::codeISO(LanguageCode(result_lang_top3[j]));
-                    Float32 res_float = static_cast<Float32>(pc[j]) / 100;
 
-                    keys_data->insertData(res_str.data(), res_str.size());
+                    bool found{};
+                    for (size_t k{}; k < merged_size; ++k)
+                    {
+                        if (merged_codes[k] == res_str)
+                        {
+                            merged_percents[k] += pc[j];
+                            found = true;
+                            break;
+                        }
+                    }
+
+                    if (!found)
+                    {
+                        merged_codes[merged_size] = res_str;
+                        merged_percents[merged_size] = pc[j];
+                        ++merged_size;
+                    }
+                }
+
+                for (size_t j{}; j < merged_size; ++j)
+                {
+                    const Float32 res_float = static_cast<Float32>(merged_percents[j]) / 100;
+                    keys_data->insertData(merged_codes[j].data(), merged_codes[j].size());
                     values_data->insertData(reinterpret_cast<const char *>(&res_float), sizeof(res_float));
                     ++current_offset;
                 }
