@@ -167,6 +167,12 @@ size_t countPartitions(const RangesInDataParts & parts_with_ranges)
     return countPartitions(parts_with_ranges, get_partition_id);
 }
 
+/// The part info of a projection part always has the partition id `all`, so take the id of its parent part.
+const String & getTablePartitionId(const IMergeTreeDataPart & part)
+{
+    return (part.isProjectionPart() ? *part.getParentPart() : part).info.getPartitionId();
+}
+
 /// Floats are excluded: -0.0 and 0.0 merge as one key, but a condition can tell them apart
 NameSet sortingKeyNamesSafeBeforeFinal(const KeyDescription & sorting_key)
 {
@@ -654,7 +660,7 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
     {
         SetWithMemoryTracking<String> partitions;
         for (const auto & part_with_ranges : parts_with_ranges)
-            partitions.insert(part_with_ranges.data_part->info.getPartitionId());
+            partitions.insert(getTablePartitionId(*part_with_ranges.data_part));
         if (partitions.size() > static_cast<size_t>(max_partitions_to_read))
         {
             throw Exception(
@@ -7012,7 +7018,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         for (const auto & part : result.parts_with_ranges)
         {
             partition_names.emplace_back(
-                fmt::format("{}.{}", data.getStorageID().getFullNameNotQuoted(), part.data_part->info.getPartitionId()));
+                fmt::format("{}.{}", data.getStorageID().getFullNameNotQuoted(), getTablePartitionId(*part.data_part)));
         }
         context->getQueryContext()->addQueryAccessInfo(partition_names);
     }
