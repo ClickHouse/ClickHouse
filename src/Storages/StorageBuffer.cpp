@@ -690,6 +690,17 @@ void StorageBuffer::read(
                       * This conversion is not applicable for processed_stage > FetchColumns.
                       * Instead, we rely on the converting actions at the end of this function.
                       */
+
+                    /// The values of `PREWHERE` that the rest of the query uses too are not columns of the table.
+                    for (const auto & column : *query_plan.getCurrentHeader())
+                    {
+                        if (!header.has(column.name))
+                        {
+                            header.insert(column);
+                            header_after_adding_defaults.insert(column);
+                        }
+                    }
+
                     auto actions = addMissingDefaults(
                             *query_plan.getCurrentHeader(),
                             header_after_adding_defaults.getNamesAndTypesList(),

@@ -4,6 +4,7 @@
 
 #include <Analyzer/TableExpressionModifiers.h>
 
+#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Names.h>
 
 #include <memory>
@@ -22,7 +23,11 @@ class ReadNothingStep : public ISourceStep
 
 public:
     static std::unique_ptr<ReadNothingStep> create(SharedHeader header);
-    static std::unique_ptr<ReadNothingStep> create(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, std::optional<TableExpressionModifiers> table_expression_modifiers);
+    static std::unique_ptr<ReadNothingStep> create(
+        const StorageSnapshotPtr & storage_snapshot,
+        const Names & column_names,
+        const ColumnsWithTypeAndName & additional_columns,
+        std::optional<TableExpressionModifiers> table_expression_modifiers);
 
     [[nodiscard]] const std::optional<TableExpressionModifiers> & getTableExpressionModifiers() const { return table_expression_modifiers; }
 

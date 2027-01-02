@@ -1,0 +1,35 @@
+issue	0	1
+issue, no short circuit	0	1
+SELECT	0	1
+WHERE	0	1
+deterministic guard	0	1
+GROUP BY	0	1
+window	0	1
+whole filter	0	1
+lambda	0	1
+lambda in SELECT only	0	1
+ALIAS column	0	1
+ALIAS column over ALIAS column	0	1
+ALIAS column as argument	0	1
+ALIAS column in subquery	0	1
+INNER JOIN	0	1
+LEFT JOIN	0	1
+JOIN ON	0	1
+ARRAY JOIN	0	1
+ARRAY JOIN of the value	0	1
+Memory	0	1
+Memory, virtual column	0	1
+Merge	0	1
+Buffer	0	1
+Buffer, other type	0	1
+remote, window	0	1
+remote and local, window	0	1
+Merge over Distributed, JOIN	0	1
+RIGHT JOIN	0	1000
+RIGHT JOIN, NULL	0	1000
+JOIN ON, function without columns	1	1
+JOIN ON, nested functions without columns	1	1
+FINAL	2000	1
+guard of an exception	999
+guard of an exception, Memory	999
+column with the name of the function	0	1	1

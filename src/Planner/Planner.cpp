@@ -1320,6 +1320,10 @@ void Planner::buildPlanForQueryNode()
     else
     {
         auto top_level_identifiers = collectTopLevelColumnIdentifiers(query_tree, planner_context);
+        for (const auto & [_, table_expression_data] : planner_context->getTableExpressionNodeToData())
+            for (const auto & [name_in_read, names] : table_expression_data.getPrewhereSharedValues())
+                top_level_identifiers.insert(names.begin(), names.end());
+
         join_tree_query_plan = buildJoinTreeQueryPlan(query_tree,
             select_query_info,
             select_query_options,

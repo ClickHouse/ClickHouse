@@ -6,10 +6,14 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/StorageView.h>
+#include <Storages/VirtualColumnUtils.h>
 
+#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/JoinNode.h>
+#include <Analyzer/LambdaNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -23,7 +27,12 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Streaming/Utils.h>
+
+#include <Core/Joins.h>
+
+#include <Common/checkStackSize.h>
 
 
 namespace DB
@@ -38,6 +47,34 @@ namespace ErrorCodes
 
 namespace
 {
+
+bool containsVolatileFunction(const QueryTreeNodePtr & node)
+{
+    checkStackSize();
+
+    if (!node || node->as<QueryNode>() || node->as<UnionNode>())
+        return false;
+
+    const auto * function_node = node->as<FunctionNode>();
+    if (function_node && function_node->isOrdinaryCall() && !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
+        return true;
+
+    return std::ranges::any_of(node->getChildren(), containsVolatileFunction);
+}
+
+/// Whether the function can return another value for the same row when it is computed again.
+bool isVolatileFunction(const QueryTreeNodePtr & node)
+{
+    const auto * function_node = node->as<FunctionNode>();
+    if (!function_node || !function_node->isOrdinaryCall())
+        return false;
+
+    return !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery()
+        || std::ranges::any_of(function_node->getArguments().getNodes(), [](const auto & argument)
+           {
+               return argument->template as<LambdaNode>() && containsVolatileFunction(argument);
+           });
+}
 
 class CollectSourceColumnsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSourceColumnsVisitor>
 {
@@ -136,7 +173,9 @@ public:
                 ActionsDAG alias_column_actions_dag;
                 ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false);
-                auto [outputs, correlated_subtrees] = actions_visitor.visit(alias_column_actions_dag, column_node->getExpression());
+                auto alias_expression = column_node->getExpression()->clone();
+                inlineAliasColumnsInVolatileExpression(alias_expression);
+                auto [outputs, correlated_subtrees] = actions_visitor.visit(alias_column_actions_dag, alias_expression);
                 if (outputs.size() != 1)
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Expected single output in actions dag for alias column {}. Actual {}", column_node->dumpTree(), outputs.size());
@@ -217,6 +256,27 @@ public:
         return column_source->getNodeType() != QueryTreeNodeType::JOIN &&
                column_source->getNodeType() != QueryTreeNodeType::CROSS_JOIN &&
                column_source->getNodeType() != QueryTreeNodeType::ARRAY_JOIN;
+    }
+
+    /// Subqueries are not changed: the set of a subquery is found by the hash of its query tree.
+    static void inlineAliasColumns(QueryTreeNodePtr & node)
+    {
+        checkStackSize();
+
+        while (isAliasColumn(node))
+            node = node->as<ColumnNode &>().getExpression()->clone();
+
+        for (auto & child : node->getChildren())
+            if (child && !child->as<QueryNode>() && !child->as<UnionNode>())
+                inlineAliasColumns(child);
+    }
+
+    /// The value of a volatile function is found by the name of its action, which must not depend on
+    /// whether the function reads an ALIAS column or the expression of that column.
+    static void inlineAliasColumnsInVolatileExpression(QueryTreeNodePtr & node)
+    {
+        if (containsVolatileFunction(node))
+            inlineAliasColumns(node);
     }
 
     /// Check if query node is a subquery and add used in correlated subquery columns to the table expression data.
@@ -431,6 +491,187 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
     }
 }
 
+class PrewhereSharedValuesCollector
+{
+public:
+    PrewhereSharedValuesCollector(
+        const ActionsDAG & prewhere_actions_dag,
+        const QueryTreeNodePtr & table_expression_,
+        const ColumnsDescription & table_columns,
+        const PlannerContext & planner_context_)
+        : table_expression(table_expression_)
+        , planner_context(planner_context_)
+    {
+        const auto lazy_executed_nodes = ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+            prewhere_actions_dag, ExpressionActionsSettings(planner_context.getQueryContext()));
+
+        for (const auto & node : prewhere_actions_dag.getNodes())
+            if (node.type == ActionsDAG::ActionType::FUNCTION && !node.column && !lazy_executed_nodes.contains(&node)
+                && !table_columns.has(node.result_name))
+                prewhere_values.insert(node.result_name);
+    }
+
+    void visit(const QueryTreeNodePtr & node, bool in_join_condition = false, bool in_alias_column = false)
+    {
+        checkStackSize();
+
+        if (!node)
+            return;
+
+        /// An ALIAS column used by a correlated subquery is computed by this query.
+        if (auto * query_node = node->as<QueryNode>())
+        {
+            visit(query_node->getCorrelatedColumnsNode(), in_join_condition, in_alias_column);
+            return;
+        }
+        if (auto * union_node = node->as<UnionNode>())
+        {
+            visit(union_node->getCorrelatedColumnsNode(), in_join_condition, in_alias_column);
+            return;
+        }
+
+        if (const auto * column_node = node->as<ColumnNode>())
+        {
+            const auto source = column_node->getColumnSourceOrNull();
+            if (source.get() == table_expression.get())
+                visit(column_node->getExpression(), in_join_condition, /*in_alias_column=*/ true);
+            else if (source && (source->as<JoinNode>() || source->as<ArrayJoinNode>()))
+                visit(column_node->getExpression(), in_join_condition, in_alias_column);
+            return;
+        }
+
+        if (isVolatileFunction(node) && addValue(node, in_join_condition, in_alias_column))
+            return;
+
+        for (const auto & child : node->getChildren())
+            visit(child, in_join_condition, in_alias_column);
+    }
+
+    PrewhereSharedValues & getValues() { return values; }
+
+private:
+    bool addValue(const QueryTreeNodePtr & node, bool in_join_condition, bool in_alias_column)
+    {
+        /// ALIAS columns are inlined in `PREWHERE`.
+        auto inlined_node = node->clone();
+        CollectSourceColumnsVisitor::inlineAliasColumns(inlined_node);
+
+        std::unordered_set<const IQueryTreeNode *> column_sources{table_expression.get()};
+        if (!readsColumnsOnlyFrom(inlined_node, column_sources))
+            return false;
+
+        auto name_in_read = calculateActionNodeName(inlined_node, planner_context, /*use_column_identifier_as_action_node_name=*/ false);
+        if (!prewhere_values.contains(name_in_read))
+            return false;
+
+        if (in_alias_column)
+        {
+            values.try_emplace(name_in_read);
+        }
+        else if (in_join_condition && collectReferencedColumnNames(inlined_node, table_expression).empty())
+        {
+            /// A call without columns (`rand()`) belongs to no side of the JOIN. As a value of this table, it would make
+            /// a key of the other side depend on both sides, so it could not be a key.
+            if (auto it = values.find(name_in_read); it != values.end())
+                it->second.clear();
+            return false;
+        }
+        else
+        {
+            auto & names = values[name_in_read];
+            auto name = calculateActionNodeName(node, planner_context);
+            if (!std::ranges::contains(names, name))
+                names.push_back(std::move(name));
+        }
+
+        return true;
+    }
+
+    static bool readsColumnsOnlyFrom(const QueryTreeNodePtr & node, std::unordered_set<const IQueryTreeNode *> & column_sources)
+    {
+        if (!node)
+            return true;
+
+        if (const auto * column_node = node->as<ColumnNode>())
+            return column_sources.contains(column_node->getColumnSourceOrNull().get());
+
+        if (const auto * query_node = node->as<QueryNode>())
+            return !query_node->isCorrelated();
+        if (const auto * union_node = node->as<UnionNode>())
+            return !union_node->isCorrelated();
+
+        if (const auto * lambda_node = node->as<LambdaNode>())
+            column_sources.insert(&lambda_node->getArguments());
+
+        return std::ranges::all_of(
+            node->getChildren(), [&](const auto & child) { return readsColumnsOnlyFrom(child, column_sources); });
+    }
+
+    const QueryTreeNodePtr & table_expression;
+    const PlannerContext & planner_context;
+    NameSet prewhere_values;
+    PrewhereSharedValues values;
+};
+
+PrewhereSharedValues collectPrewhereSharedValues(
+    const QueryNode & query_node,
+    const QueryTreeNodePtr & table_expression,
+    const ActionsDAG & prewhere_actions_dag,
+    const PlannerContext & planner_context)
+{
+    if (VirtualColumnUtils::isDeterministicInScopeOfQuery(prewhere_actions_dag.getOutputs().front()))
+        return {};
+
+    const auto * table_node = table_expression->as<TableNode>();
+    const auto * table_function_node = table_expression->as<TableFunctionNode>();
+
+    /// `FINAL` merges the rows after `PREWHERE`, so it would also merge the values.
+    const auto & modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
+    if (modifiers && modifiers->hasFinal())
+        return {};
+
+    const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
+    PrewhereSharedValuesCollector collector(
+        prewhere_actions_dag, table_expression, storage_snapshot->metadata->getColumns(), planner_context);
+
+    for (const auto & child : query_node.getChildren())
+        if (child != query_node.getPrewhere() && child != query_node.getJoinTreeNode())
+            collector.visit(child);
+
+    const auto join_tree_nodes = buildTableExpressionsStack(query_node.getJoinTreeNode());
+
+    for (const auto & join_tree_node : join_tree_nodes)
+        if (const auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
+            collector.visit(array_join_node->getJoinExpressionsNode());
+
+    bool is_padded_by_join = false;
+    for (const auto & join_tree_node : join_tree_nodes)
+    {
+        const auto * join_node = join_tree_node->as<JoinNode>();
+        if (!join_node)
+            continue;
+
+        collector.visit(join_node->getJoinExpression(), /*in_join_condition=*/ true);
+
+        auto is_from = [&](const TableExpressionNodePtr & side)
+        {
+            return std::ranges::any_of(
+                extractTableExpressions(side), [&](const auto & node) { return node.get() == table_expression.get(); });
+        };
+        is_padded_by_join |= (isRightOrFull(join_node->getKind()) && is_from(join_node->getLeftTableExpressionNodeTyped()))
+            || (isLeftOrFull(join_node->getKind()) && is_from(join_node->getRightTableExpressionNodeTyped()));
+    }
+
+    auto values = std::move(collector.getValues());
+
+    /// For the rows without a match, the JOIN would return a default value instead of a value of the function.
+    if (is_padded_by_join)
+        for (auto & [_, names] : values)
+            names.clear();
+
+    return values;
+}
+
 bool hasWatermarkClause(const TableNode & table_node)
 {
     const auto & modifiers = table_node.getTableExpressionModifiers();
@@ -516,6 +757,7 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
 
         collect_source_columns_visitor.setKeepAliasColumns(false);
         collect_source_columns_visitor.visit(query_node_typed.getPrewhere());
+        CollectSourceColumnsVisitor::inlineAliasColumnsInVolatileExpression(query_node_typed.getPrewhere());
 
         ActionsDAG prewhere_actions_dag;
 
@@ -548,7 +790,13 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
             }
         }
 
-        table_expression_data.setPrewhereFilterActions(std::move(prewhere_actions_dag));
+        auto shared_values
+            = collectPrewhereSharedValues(query_node_typed, prewhere_table_expression, prewhere_actions_dag, *planner_context);
+        for (const auto & node : prewhere_actions_dag.getNodes())
+            if (shared_values.contains(node.result_name) && !existing_outputs.contains(&node))
+                prewhere_actions_dag.getOutputs().push_back(&node);
+
+        table_expression_data.setPrewhereFilterActions(std::move(prewhere_actions_dag), std::move(shared_values));
     }
 }
 
