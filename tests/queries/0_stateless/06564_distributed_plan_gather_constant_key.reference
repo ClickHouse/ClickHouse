@@ -1,0 +1,6 @@
+-- the plan has a gather by a constant key above a shuffle
+1	2
+-- ORDER BY a constant
+-- a window ordered by a constant numbers the rows of all buckets together
+1	2
+1000	1000	1000	1000000
