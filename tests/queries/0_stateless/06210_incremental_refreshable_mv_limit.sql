@@ -1,6 +1,6 @@
 -- Tags: atomic-database
--- A refresh of an incremental refreshable materialized view fails when a `LIMIT` stops the read of the source
--- before its end: the view has no position to continue from.
+-- An incremental refreshable materialized view with a `LIMIT` is rejected: the `LIMIT` would stop the read of the source
+-- before its end, and the view would have no position to continue from.
 
 CREATE TABLE src (x UInt64)
 ENGINE = MergeTree ORDER BY x
@@ -16,9 +16,4 @@ CREATE TABLE tgt (x UInt64) ENGINE = MergeTree ORDER BY x;
 CREATE MATERIALIZED VIEW mv
     REFRESH EVERY 10 YEAR SETTINGS refresh_retries = 0 APPEND INCREMENTAL
     TO tgt EMPTY
-    AS SELECT x FROM src LIMIT 1 SETTINGS max_block_size = 10, max_threads = 1;
-
-INSERT INTO src SELECT number FROM numbers(1000);
-
-SYSTEM REFRESH VIEW mv;
-SYSTEM WAIT VIEW mv; -- { serverError REFRESH_FAILED }
+    AS SELECT x FROM src LIMIT 1 SETTINGS max_block_size = 10, max_threads = 1; -- { serverError NOT_IMPLEMENTED }

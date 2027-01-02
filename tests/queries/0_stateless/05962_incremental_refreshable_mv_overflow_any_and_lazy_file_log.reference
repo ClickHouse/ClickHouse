@@ -1,0 +1,8 @@
+--- group_by_overflow_mode = any
+'any' is not supported in the query of an incremental refresh
+'break' is not supported in the query of an incremental refresh
+0
+--- a FileLog source that is not loaded yet
+TableProxy
+whose streaming cursor is local to a server
+0
