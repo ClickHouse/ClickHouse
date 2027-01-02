@@ -1,0 +1,53 @@
+-- the policy applies to the definer
+bob
+-- the invoker cannot read the target
+Code: 497
+-- the invoker reads the view
+2	bob	SECRET_BOB
+-- a column the policy needs is read and dropped
+id	owner	secret
+2	bob	SECRET_BOB
+SECRET_BOB
+-- trivial count
+1
+-- trivial limit
+SECRET_BOB
+-- PREWHERE
+SECRET_BOB
+-- the view as a Merge child
+2
+-- the policies of the view and of its target
+0
+-- SQL SECURITY NONE reads the target with no user
+3
+-- a view without DEFINER and SQL SECURITY, and a policy for all users
+1	mv-public
+-- a refreshable view that reads it
+1
+-- a refreshable view without APPEND
+1
+-- a target that processes the query remotely
+Code: 182
+-- a policy with an IN subquery
+2
+-- parallel replicas, read only by the replicas
+1
+1
+06186_parallel_replicas_0	1
+06186_parallel_replicas_1	1
+-- a policy on an ALIAS column
+2
+-- a policy on an ALIAS column that reads a virtual column
+2
+Code: 497
+-- a target that cannot take the policy as a filter of its read
+2	SECRET_BOB
+1
+-- a view with an inner table
+2	SECRET_BOB
+1
+-- a policy on a virtual column
+2
+Code: 497
+2
+Code: 497
