@@ -1,0 +1,6 @@
+GROUP BY 2
+SELECT COLUMNS(\'^x\') APPLY sum, k GROUP BY k	['k']
+SELECT COLUMNS(\'^x\') APPLY sum, k GROUP BY k	['k']
+0	18	180
+1	12	120
+2	15	150
