@@ -19,9 +19,9 @@ CREATE TABLE ts6 (samples Array(Tuple(DateTime64(6, 'UTC'), Float64))) ENGINE = 
 INSERT INTO ts6 (metric_name, tags, samples) VALUES
     ('m', {'host': 'h1'}, [(toDateTime64(100, 6, 'UTC'), 1), (toDateTime64('1970-01-01 00:02:09.9997', 6, 'UTC'), 10)]);
 
-SELECT * FROM prometheusQuery(ts6, 'sum(m offset 0.0002)', 130) ORDER BY tags;
-SELECT * FROM prometheusQuery(ts6, 'max(m offset 0.0004)', 130) ORDER BY tags;
-SELECT * FROM prometheusQuery(ts6, 'sum(m offset 0.0002) - max(m offset 0.0004)', 130) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts6, 'sum(m offset 0.0002)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts6, 'max(m offset 0.0004)', time = 130) ORDER BY tags;
+SELECT * FROM prometheusQuery(ts6, 'sum(m offset 0.0002) - max(m offset 0.0004)', time = 130) ORDER BY tags;
 
 SET promql_table = 'ts6';
 SET promql_evaluation_time = 130;
