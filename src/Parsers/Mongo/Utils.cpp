@@ -5,6 +5,7 @@
 #include <string>
 
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -364,6 +365,42 @@ size_t jsonNestingDepth(const std::string & input)
 
 }
 
+namespace
+{
+
+/** A field name holding a zero byte, which JSON spells as `\u0000`, cannot be a BSON name, and
+  * every consumer that reads the name as a C string - a filter, a sort, a projection, an update -
+  * would silently cut it at that byte and act on a different field: a delete would remove the
+  * documents matching another field. Such a name is refused before anything is translated. The
+  * walk keeps its own stack, as the nesting of the request is bounded only by the caller.
+  */
+void rejectFieldNamesWithZeroBytes(const rapidjson::Value & root)
+{
+    VectorWithMemoryTracking<const rapidjson::Value *> stack{&root};
+    while (!stack.empty())
+    {
+        const rapidjson::Value * value = stack.back();
+        stack.pop_back();
+        if (value->IsObject())
+        {
+            for (auto it = value->MemberBegin(); it != value->MemberEnd(); ++it)
+            {
+                std::string_view name(it->name.GetString(), it->name.GetStringLength());
+                if (name.find('\0') != std::string_view::npos)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "A field name must not contain a zero byte");
+                stack.push_back(&it->value);
+            }
+        }
+        else if (value->IsArray())
+        {
+            for (const auto & element : value->GetArray())
+                stack.push_back(&element);
+        }
+    }
+}
+
+}
+
 rapidjson::Value
 parseData(const char * begin, const char * end, rapidjson::Document::AllocatorType & allocator, bool wrap_into_array, size_t max_depth)
 {
@@ -386,23 +423,27 @@ parseData(const char * begin, const char * end, rapidjson::Document::AllocatorTy
 
     rapidjson::Document document;
 
-    if (document.Parse(input.data()).HasParseError())
+    if (document.Parse(input.data(), input.size()).HasParseError())
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Error while parsing json in parseData {}", input);
     }
+    rejectFieldNamesWithZeroBytes(document);
     return copyValue(document, allocator);
 }
 
 namespace
 {
 
-/// Every character that is not a letter, a digit or an underscore is taken literally in the pattern.
+/** Every ASCII character that is not a letter, a digit or an underscore is taken literally in the
+  * pattern. A byte of a multibyte UTF-8 sequence is no metacharacter and is kept as it is: a
+  * backslash between the bytes of a character would make the pattern invalid UTF-8.
+  */
 std::string quoteForPattern(const std::string & text)
 {
     std::string result;
     for (const char c : text)
     {
-        if (!isWordCharASCII(c))
+        if (!isWordCharASCII(c) && static_cast<unsigned char>(c) < 0x80)
             result.push_back('\\');
         result.push_back(c);
     }
@@ -466,7 +507,7 @@ std::optional<std::string> fieldOfSubtreeMatcher(const IAST & node)
 std::optional<VectorWithMemoryTracking<std::string>> fieldsOfSubtreePattern(const std::string & pattern)
 {
     /// The pattern is `^<field>(\.|$)` joined by `|`, and a field is quoted so that every
-    /// character that is not a word character is escaped. The suffix therefore cannot appear
+    /// ASCII character that is not a word character is escaped. The suffix therefore cannot appear
     /// inside a quoted field - its `(` would carry a backslash there - so it delimits the fields.
     VectorWithMemoryTracking<std::string> fields;
     size_t position = 0;
