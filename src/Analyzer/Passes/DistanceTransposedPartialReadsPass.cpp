@@ -131,15 +131,13 @@ public:
         }
 
         auto column_source = qbit_node->getColumnSource();
-        auto * table_node = column_source->as<TableNode>();
-        if (!table_node)
+        auto storage = getStorageForColumnSource(column_source);
+        if (!storage || !storage->supportsOptimizationToQBitSubcolumns())
             return;
 
-        const auto & storage = table_node->getStorage();
-        const auto & storage_snapshot = table_node->getStorageSnapshot();
-        auto column_name_type = qbit_node->getColumn();
-
-        if (!storage->supportsOptimizationToSubcolumns() || storage_snapshot->metadata->isVirtualColumn(column_name_type.name))
+        auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
+        const auto & column_name_type = qbit_node->getColumn();
+        if (!storage_snapshot || storage_snapshot->metadata->isVirtualColumn(column_name_type.name))
             return;
 
         auto column_in_table = storage_snapshot->tryGetColumn(GetColumnsOptions::All, column_name_type.name);
@@ -196,6 +194,10 @@ public:
             if (used_dims == 0 || used_dims > dimension || used_dims % stride != 0)
                 return;
         }
+
+        /// Sending every plane to a shard only expands the query and repeats the null map for `Nullable(QBit)`.
+        if (storage->isRemote() && precision == element_size && used_dims == dimension)
+            return;
 
         std::vector<QueryTreeNodePtr> new_args;
 
