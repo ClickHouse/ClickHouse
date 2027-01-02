@@ -2,6 +2,9 @@
 
 #include <Common/setThreadName.h>
 
+#include <array>
+#include <span>
+
 namespace DB
 {
 
@@ -189,49 +192,94 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::updateThreadFunction()
 {
     setThreadName(ThreadName::CACHE_DICTIONARY_UPDATE_QUEUE);
 
+    /// Each update costs one source query and one exclusive lock of the storage. When the dictionary already runs
+    /// max_threads_for_updates workers and recent batches had repeated keys, a worker takes the pending units and updates
+    /// them together, so each repeated key is requested and inserted once. Otherwise units are updated one by one, in parallel.
+    /// While batching is disabled because of low overlap, every probe_period updates a batch is tried again.
+    /// The key limit sums the distinct keys of each unit, so a key requested by several units is counted several times.
+    /// It is an upper bound of the keys of one source request, but the last unit taken and a single large unit can go above it.
+    static constexpr size_t probe_period = 32;
+
+    /// On the stack, so collecting a batch does not allocate: an exception there would lose the units taken from the queue.
+    std::array<CacheDictionaryUpdateUnitPtr<dictionary_key_type>, max_units_in_batch> batch;
+
     while (true)
     {
-        CacheDictionaryUpdateUnitPtr<dictionary_key_type> unit_to_update;
+        bool all_workers_run = false;
         {
             /// The check of the queue and the exit are one step under the mutex.
             /// So a concurrent push either is seen here, or sees the decremented counter and starts a worker.
             std::lock_guard lock(workers_mutex);
-            if (!update_queue.tryPop(unit_to_update))
+            if (!update_queue.tryPop(batch[0]))
             {
                 --running_workers;
                 workers_finished.notify_all();
                 return;
             }
+            all_workers_run = running_workers >= configuration.max_threads_for_updates;
+        }
+        size_t batch_size = 1;
+
+        if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
+        {
+            const bool batch_units = all_workers_run
+                && (repeated_keys_share.load(std::memory_order_relaxed) >= min_repeated_keys_share
+                    || updates_count.fetch_add(1, std::memory_order_relaxed) % probe_period == 0);
+
+            size_t keys_in_batch = batch[0]->distinct_keys_to_update_size;
+            while (batch_units && batch_size < max_units_in_batch && keys_in_batch < max_keys_in_batch
+                   && !update_queue.isFinished() && update_queue.tryPop(batch[batch_size]))
+            {
+                keys_in_batch += batch[batch_size]->distinct_keys_to_update_size;
+                ++batch_size;
+            }
         }
 
+        const std::span<const CacheDictionaryUpdateUnitPtr<dictionary_key_type>> units(batch.data(), batch_size);
+
+        std::exception_ptr exception;
         try
         {
             /// Popped after `stopAndWait` finished the queue: fail it instead of starting it.
             if (update_queue.isFinished())
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
 
-            /// Update
-            update_func(unit_to_update);
+            auto update_keys = update_func(units);
 
+            if (batch_size > 1 && update_keys.unit_keys > 0)
             {
-                /// Notify thread about finished updating the bunch of ids
-                /// where their own ids were included.
-                std::lock_guard lock(unit_to_update->update_mutex);
-                unit_to_update->status = UpdateUnitStatus::Done;
+                double share = 1.0 - static_cast<double>(update_keys.batch_keys) / static_cast<double>(update_keys.unit_keys);
+                double previous = repeated_keys_share.load(std::memory_order_relaxed);
+                repeated_keys_share.store(0.8 * previous + 0.2 * share, std::memory_order_relaxed);
             }
-
-            unit_to_update->is_update_finished.notify_all();
         }
         catch (...)
         {
+            exception = std::current_exception();
+        }
+
+        for (auto & unit : units)
+        {
             {
-                std::lock_guard lock(unit_to_update->update_mutex);
-                unit_to_update->current_exception = std::current_exception(); // NOLINT(bugprone-throw-keyword-missing)
-                unit_to_update->status = UpdateUnitStatus::Failed;
+                /// Notify the threads that wait for the units of this batch.
+                std::lock_guard lock(unit->update_mutex);
+                if (exception)
+                {
+                    unit->current_exception = exception;
+                    unit->status = UpdateUnitStatus::Failed;
+                }
+                else
+                {
+                    unit->status = UpdateUnitStatus::Done;
+                }
             }
 
-            unit_to_update->is_update_finished.notify_all();
+            unit->is_update_finished.notify_all();
         }
+
+        /// Release the units, so their memory and metrics do not stay until the next batch of this size.
+        for (size_t i = 0; i < batch_size; ++i)
+            batch[i].reset();
     }
 }
 
