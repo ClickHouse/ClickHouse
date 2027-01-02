@@ -1,7 +1,5 @@
 #include <IO/Archives/ZipArchiveWriter.h>
 
-#include "config.h"
-
 #include <IO/Archives/ZipCompression.h>
 #include <IO/Archives/ZipEncryption.h>
 #include <IO/Archives/ZipFormat.h>
@@ -25,7 +23,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_PACK_ARCHIVE;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -91,11 +88,7 @@ void addAESExtraField(RecordBuilder & record, UInt16 method)
     /// AE-1: the CRC-32 of the data is kept in the archive along with the authentication code.
     record.addUInt16(AES_VERSION_1);
     record.addBytes("AE");
-#if USE_SSL
     record.addUInt8(ZipEncryption::AES_STRENGTH_256);
-#else
-    record.addUInt8(0);
-#endif
     record.addUInt16(method);
 }
 
@@ -261,12 +254,9 @@ std::unique_ptr<WriteBufferFromFileBase> ZipArchiveWriter::writeFile(const Strin
     const bool is_encrypted = !current_password.empty();
     if (is_encrypted)
     {
-        checkEncryptionIsEnabled();
-#if USE_SSL
         if (current_password.size() > ZipEncryption::AES_MAX_PASSWORD_SIZE)
             throw Exception(ErrorCodes::CANNOT_PACK_ARCHIVE, "The password is too long for a zip archive: {} bytes, the maximum is {}",
                 current_password.size(), ZipEncryption::AES_MAX_PASSWORD_SIZE);
-#endif
     }
 
     if (level == 0)
@@ -356,10 +346,8 @@ std::unique_ptr<WriteBufferFromFileBase> ZipArchiveWriter::writeFile(const Strin
         const WriteBuffer & sink_ref = *sink;
         std::unique_ptr<WriteBuffer> out = std::move(sink);
 
-#if USE_SSL
         if (is_encrypted)
             out = ZipEncryption::createAESEncryptingWriteBuffer(std::move(out), ZipEncryption::AES_STRENGTH_256, current_password);
-#endif
 
         out = ZipCompression::createCompressingWriteBuffer(std::move(out), header.method, level);
 
@@ -569,14 +557,6 @@ void ZipArchiveWriter::checkCompressionMethodIsEnabled(int compression_method_)
         default:
             throw Exception(ErrorCodes::CANNOT_PACK_ARCHIVE, "Unknown compression method specified for a zip archive: {}", compression_method_);
     }
-}
-
-/// Checks that encryption is enabled.
-void ZipArchiveWriter::checkEncryptionIsEnabled()
-{
-#if !USE_SSL
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Encryption in zip archive is disabled");
-#endif
 }
 
 }
